@@ -45,6 +45,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Fixed-size arrays of scalars and structs with checked indexing, `.len`, assignments and value copies.
 - Shared `slice<T>` and exclusive `slice_mut<T>` parameters and locals, checked `view` and `view_mut` ranges, indexed access and `.len`.
 - [Tagged values](#tagged-values), exhaustive two-arm matches and early error propagation.
+- [Explicit generic functions](#explicit-generic-functions) with checked concrete instances.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
@@ -260,7 +261,7 @@ reject indexing and array constructors.
 Arrays copy by value when assigned, passed or returned. A callback with
 an array result uses a named alias for the result type. The seed wraps
 each distinct array type in a C struct to preserve these copy semantics.
-The compiler itself iterates over a `Phase[6]` array of declaration passes.
+The compiler itself iterates over a `Phase[8]` array of declaration passes.
 The [array example](../examples/seed_arrays.c100) checks that an update in
 a callee leaves the caller's original array intact.
 
@@ -430,7 +431,7 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.core`, `std.io`, `std.math`, `std.mem`, `std.search`, `std.slice` and `std.text`
+own standard library. The installed `std.core`, `std.io`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text` and `std.utf8`
 sources fit the seed profile. Other modules still require stage 0.
 
     build/stage3 check std/math.c100 --json
@@ -488,6 +489,53 @@ branch. A pure function may still trap or diverge. The seed rejects
 `#terminates` on callbacks, inline function types, callback types nested
 inside aliases, anonymous functions and closures.
 
+## Explicit generic functions
+
+Use `id::<u8>(42)` to check the literal and function body at a particular
+width. A public template can be called with a module qualifier, for
+example `math.id::<u8>(42)`. The [generics example](../examples/generics.c100)
+also uses a recursive call and propagates an error from a generic function.
+
+```c
+module sample;
+#pure T id<T>(T x) { return x; }
+i32 main() {
+    u8 answer = id::<u8>(42);
+    return cast<i32>(answer);
+}
+```
+
+    build/stage3 build examples/generics.c100 -o build/seed-generics
+    build/seed-generics
+
+Write the type arguments directly after the function name. The seed
+supports scalars, enums, structs, fixed arrays and tagged values as type
+arguments. A template can use `T` in a signature such as `slice<T>`,
+subject to the same restrictions as the equivalent concrete declaration.
+Borrowed values, callbacks and `void` cannot be type arguments. The seed
+reserves `Option` and `Result` as type parameter names. A generic function
+cannot serve as `main`, replace a host stub or be used as a function value.
+
+The compiler resolves each argument in the caller's scope, then checks
+the concrete signature and body in the defining module. It binds type
+parameters to resolved type identities. A private record therefore keeps
+its identity across modules, and two aliases of the same type share one
+specialization. Calls to the same specialization can recurse. Each
+instance undergoes the ordinary checks for contracts, effects, loans and
+required proofs.
+
+Stages 1–3 require at least one concrete use of every template in the
+loaded modules. An unused template gives `E0200` because the seed relies
+on concrete checking to validate the body. Use [stage zero](../docs/generics.md)
+for libraries with unused templates, parenthesized callees, callable type
+arguments or additional diagnostics showing the instantiation chain.
+
+The limits are 32 type parameters per function, 48 instances along one
+expansion path and 1,024 instances per compilation. Each new instance
+also consumes space in the shared token arena, including a copy of the
+declaration with its original byte spans. A large body can exhaust that
+arena before the instance count reaches its limit.
+
 ## Tagged values
 
 The [lookup example](../examples/seed_tags.c100) returns a
@@ -509,8 +557,10 @@ The profile allows up to 32 levels of nesting and 8,192 distinct tagged
 types per compilation, subject to temporary limits. It excludes borrowed
 and callable payloads, tagged record fields and arrays of tags. The
 loop-free verifier checks tagged constructors and their payloads.
-Marked functions with tagged parameters, matching, propagation or
-unproved calls returning tagged values remain outside this fragment.
+It can follow a marked direct call through a match and check both
+arms separately. Propagation requires a marked direct call and an
+enclosing function without postconditions. Tagged parameters remain
+unsupported in marked functions.
 
 ## Loop guards
 
@@ -568,7 +618,11 @@ A function with `#decreases` uses a bounded forward proof. Each loop
 must declare an unsigned variant of the form `hi - lo` or `hi`. The
 verifier supports unit increments and decrements, midpoints with
 positive literal divisors, reads from named slices and early returns.
-It rejects nested loops, `break`, calls, parameter writes in functions
+A `break` discards loop facts at exit. Marked helper calls with no
+preconditions can supply a checked lower result bound. Short-circuit
+conditions and checked sums support the guarded strides in
+[UTF-16 positions](../std/position.c100).
+It rejects nested loops, calls requiring preconditions, parameter writes in functions
 with postconditions, and branches whose two reachable
 paths would require merging mutations. Use stage zero for more complex
 proofs.
@@ -616,8 +670,10 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_termination.py
     python3 tools/test_seed_decreases.py
     python3 tools/test_seed_mem.py
+    python3 tools/test_seed_generics.py
     python3 tools/test_seed_tags.py
     python3 tools/test_seed_io.py
+    python3 tools/test_seed_unicode.py
     python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py
@@ -645,7 +701,8 @@ accepts the whole file.
 
 The profile accepts up to 1,024 source files, 128 import edges along one
 path and 2 MiB of source bytes across the project. The token budget is
-262,141 slots, including one separator between files. Relative import
+262,141 slots, including one separator between files and any generic
+expansions. Relative import
 paths may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary

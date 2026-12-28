@@ -23,6 +23,9 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `ir FILE` and `llvm FILE` | Dump checked instructions or textual LLVM IR to stdout |
 | `index FILE` | Return declarations, resolved uses, type names, signatures and effects as JSON |
 | `prove FILE [--strict] [--timeout MS] [--exhaustive FUNCTION] [--json]` | Check safety and contract obligations |
+| `prove FILE --certify FUNCTION -o ARTIFACT [--strict] [--json]` | Issue checked [integer evidence](../docs/certificates.md) |
+| `replay-proof FILE FUNCTION ARTIFACT [--json]` | Check supplied evidence against the selected typed function |
+| `bench FILE --replace FROM TO [--samples N] [--warmup N] --call FUNCTION [ARGS...]` | [Time incremental edits](../docs/bench.md) through the first interpreted result |
 | `fuzz FILE FUNCTION [--seed N] [--runs N] [--fuel N] [--save PATH] [--from PATH]` | Exercise a pure scalar function, report and shrink a failing input |
 | `replay FILE PATH` | Reproduce a saved witness against matching source |
 | `watch FILE [--native [--llvm-lib ABS_PATH]] [--call FUNCTION ARGS... \| --step FUNCTION]` | [Check and optionally call on save](../docs/live.md) |

@@ -58,7 +58,15 @@ build/c100 client lexer stop
 
 Each invocation connects to the same live compiler and returns one JSON line. Use the `revision` from `status` as the base for `reload`. Concurrent edits are serialized. If two clients request the same base, at most one can publish. The command exits 2 for a transport error. For a completed exchange, inspect `ok` and any `error`, diagnostics or trap in the response. A caller that loses its connection after dispatch should check status before retrying a mutation.
 
-Sessions share the active code, handles, scalar state and pending task. Use distinct names for independent projects and tests. The startup file, import root and engine belong to the server. Clients cannot select another file or compile arbitrary command lines. This is a local, same-user trust boundary. Both ends verify the peer user ID on an abstract Unix socket. Anyone running as that user can call or stop the session. Commands are limited to 16 KiB. An idle connection times out after two seconds. Stopping the process discards the in-memory cache and socket. No TCP port, background autostart, disk cache or automatic reload is involved.
+Sessions share the active code, handles, scalar state and pending task. Use distinct names for independent projects and tests. The startup file, import root and engine belong to the server. Clients cannot select another file or compile arbitrary command lines. This is a local, same-user trust boundary. Both ends verify the peer user ID on an abstract Unix socket. Anyone running as that user can call or stop the session. Stopping the process discards the in-memory cache and socket. No TCP port, background autostart, disk cache or automatic reload is involved.
+
+### Shared session limits
+
+The server tracks up to 32 accepted connections. Additional clients may wait in the kernel's listen queue. The server polls for ready commands and dispatches them one at a time, in accept order among those ready together. A client waiting to send its command or read its response leaves the compiler available to others. Compilation and execution still run synchronously. An expensive reload can delay every request.
+
+Each connection carries one command packet of up to 16 KiB. Embedded line breaks, NUL bytes and oversized packets close the connection without dispatch. Extra arguments to a command such as `reload 1 junk` produce an error without changing the active revision. The server gives an accepted connection two seconds to supply its packet. After dispatch it allows a separate two seconds to send a complete reply, including all packets. These deadlines are checked between commands. Slow readers retain only their serialized replies, so a diagnostic from a rejected edit can arrive after another client has published a newer revision.
+
+Replies are limited to 1 MiB each. The client waits up to two seconds for a full listen queue or blocked send and up to two minutes for a reply. An oversized or interrupted reply causes exit 2 without printing a partial line. A timeout or disconnect does not cancel a dispatched command. The `stop` command ends dispatch, closes idle connections and lets queued replies finish within their remaining send deadlines.
 
 ## Saving a function value
 
@@ -129,4 +137,4 @@ Run `build/c100 lsp` as a [stdio language server](editor.md). It accepts increme
 
 Run `build/c100 mcp DIRECTORY` for a newline-delimited JSON-RPC MCP server. The default directory is the working directory. Use a trusted project root. The tools `c100_check`, `c100_index` and `c100_prove` accept a single string argument named `file` pointing to a C100 source under that directory. They read source and return structured compiler results. The [library discovery tools](discovery.md) query installed public modules. No tool edits files, compiles native code or runs a program. Both servers run the installed C100 handlers with host adapters. They share the CLI discovery commands. The [MCP server](mcp.md) checks project sources in a child process.
 
-Tests in [test_live.py](../tools/test_live.py), [test_async.py](../tools/test_async.py), [test_service.py](../tools/test_service.py) and [test_proof.py](../tools/test_proof.py) exercise these boundaries.
+Tests in [test_session.py](../tools/test_session.py), [test_live.py](../tools/test_live.py), [test_async.py](../tools/test_async.py), [test_service.py](../tools/test_service.py) and [test_proof.py](../tools/test_proof.py) exercise these boundaries.

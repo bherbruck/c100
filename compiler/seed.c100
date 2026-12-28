@@ -57,6 +57,10 @@ const i32 OLD_LO = 45;
 const i32 OLD_HI = 46;
 const i32 LOOP_HEADER = 47;
 const i32 WRITES = 48;
+const i32 TEMPLATES = 49;
+const i32 INSTANCE_HEAD = 50;
+const i32 INSTANCE_TAIL = 51;
+const i32 INSTANCE_COUNT = 52;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -139,6 +143,9 @@ const i32 ERR = 311;
 const i32 PENDING_TAG = 312;
 const i32 PENDING_TRY = 313;
 const i32 DECREASES = 320;
+const i32 TEMPLATE = 321;
+const i32 TYPE_ARG = 322;
+const i32 APPLY = 58058;
 // Nominal IDs sit above every lexer code. The declaring token uniquely
 // identifies an enum even when another module uses the same spelling.
 const i32 ENUM_BASE = 1000000;
@@ -344,7 +351,7 @@ i32 scan(i32 t, i32 offset) {
     }
     i32 pair = c * 1000 + d;
     if (pair == EQ || pair == NE || pair == LE || pair == GE ||
-        pair == OR || pair == AND || pair == 45062 || pair == ARM_ARROW) {
+        pair == OR || pair == AND || pair == 45062 || pair == ARM_ARROW || pair == APPLY) {
         set(END, t, i + 2);
         return pair;
     }
@@ -1636,6 +1643,16 @@ i32 primary() {
         if (s == 0) { reject(301, t); }
     }
     i32 tag = io_get(SYMBOL, s);
+    if (peek() == APPLY) {
+        if (tag != TEMPLATE || io_get(RIGHT, at()) != s) { reject(400, t); }
+        s = io_get(LEFT, at());
+        save(CURSOR, io_get(OPERAND, at()));
+        set(LEFT, t, s);
+        set(VALUE, t, -s);
+        return t;
+    }
+    if (tag == TYPE_ARG) { reject(301, t); }
+    if (tag == TEMPLATE) { reject(400, t); }
     if (peek() == 46 && (tag == ENUM || (alias(s) && enumType(io_get(TYPE_BINDING, s))))) {
         advance();
         i32 name = at();
@@ -2273,32 +2290,46 @@ bool upperBound(i32 hi, i32 expressionNode, i32 base) {
     return kind(expressionNode) == LENGTH && lengthFits(hi, term(io_get(LEFT, expressionNode)));
 }
 
+// Both parts of a true conjunction or a false disjunction hold.
+// In the opposite cases neither alternative is guaranteed.
+bool orderFact(i32 f, i32 a, i32 b, bool strict, i32 base, i32 depth) {
+    proofStep(depth);
+    bool positive = f > 0;
+    if (!positive) { f = -f; }
+    i32 op = kind(f);
+    if (op == AND && positive) {
+        return orderFact(io_get(LEFT, f), a, b, strict, base, depth + 1) ||
+               orderFact(io_get(RIGHT, f), a, b, strict, base, depth + 1);
+    }
+    if (op == OR && !positive) {
+        return orderFact(-io_get(LEFT, f), a, b, strict, base, depth + 1) ||
+               orderFact(-io_get(RIGHT, f), a, b, strict, base, depth + 1);
+    }
+    if (op == 60 || op == 62 || op == LE || op == GE) {
+        i32 lo = io_get(LEFT, f);
+        i32 hi = io_get(RIGHT, f);
+        if ((op == 62 || op == GE) == positive) {
+            i32 swap = hi;
+            hi = lo;
+            lo = swap;
+        }
+        bool stronger = (op == 60 || op == 62) == positive;
+        if ((!strict || stronger) && upperBound(hi, b, base)) {
+            if (identical(a, lo, 0)) { return true; }
+            if (!strict && stronger) {
+                if (natural(a, 1) && natural(lo, 0)) { return true; }
+                if (kind(a) == 43 && natural(io_get(RIGHT, a), 1) &&
+                    identical(io_get(LEFT, a), lo, 0)) { return true; }
+            }
+        }
+    }
+    return false;
+}
+
 bool impliedOrder(i32 a, i32 b, bool strict, i32 base) {
     i32 fact = reg(FACTS);
     while (fact != 0) {
-        proofStep(0);
-        i32 f = io_get(TYPE_BINDING, fact);
-        bool positive = f > 0;
-        if (!positive) { f = -f; }
-        i32 op = kind(f);
-        if (op == 60 || op == 62 || op == LE || op == GE) {
-            i32 lo = io_get(LEFT, f);
-            i32 hi = io_get(RIGHT, f);
-            if ((op == 62 || op == GE) == positive) {
-                i32 swap = hi;
-                hi = lo;
-                lo = swap;
-            }
-            bool stronger = (op == 60 || op == 62) == positive;
-            if ((!strict || stronger) && upperBound(hi, b, base)) {
-                if (identical(a, lo, 0)) { return true; }
-                if (!strict && stronger) {
-                    if (natural(a, 1) && natural(lo, 0)) { return true; }
-                    if (kind(a) == 43 && natural(io_get(RIGHT, a), 1) &&
-                        identical(io_get(LEFT, a), lo, 0)) { return true; }
-                }
-            }
-        }
+        if (orderFact(io_get(TYPE_BINDING, fact), a, b, strict, base, 0)) { return true; }
         fact = io_get(PUBLIC, fact);
     }
     return false;
@@ -2472,6 +2503,11 @@ bool available(i32 offset, u64 distance, i32 base, bool index) {
                 hi = lo;
                 lo = swap;
             }
+            // An immutable local can hold the checked remaining length.
+            if (kind(hi) == ID) {
+                i32 init = io_get(OPERAND, io_get(LEFT, hi));
+                if (init < 0) { hi = -init; }
+            }
             if (kind(lo) == INT) {
                 u64 n = magnitude(lo, 0);
                 bool strict = (op == 60 || op == 62) == positive;
@@ -2570,20 +2606,63 @@ bool safePlus(i32 a, i32 b, i32 ty) {
     return false;
 }
 
+// Follow full-length views back to their fixed array. For a bounded
+// prefix use only its own end. No bound survives a nonzero start.
+bool fixedExtent(i32 hi, i32 base) {
+    if (kind(hi) != INT) { return false; }
+    u64 n = magnitude(hi, 0);
+    while (sliceType(valueType(base))) {
+        proofStep(0);
+        i32 init = io_get(ARITY, io_get(LEFT, base));
+        if (init >= 0) { return false; }
+        i32 root = -init;
+        if (kind(root) == ID) { base = root; continue; }
+        if (!viewKeyword(kind(root)) || !natural(io_get(RIGHT, root), 0)) { return false; }
+        i32 limit = io_get(TYPE_BINDING, root);
+        if (kind(limit) == INT) { return n <= magnitude(limit, 0); }
+        base = io_get(LEFT, root);
+        if (kind(limit) != LENGTH || !identical(io_get(LEFT, limit), base, 0)) { return false; }
+    }
+    return arrayType(valueType(base)) && n <= cast<u64>(arrayLength(valueType(base)));
+}
+
+// On failure ? returns immediately. Without an enclosing postcondition
+// the return is safe once the checked, typed direct call is safe.
+bool checkedTry(i32 operand) {
+    if (kind(operand) != 40 || !directName(io_get(LEFT, operand))) { return false; }
+    i32 clause = io_get(ARITY, reg(CURRENT) - 1);
+    while (clause != 0) {
+        if (kind(clause) == ENSURES) { return false; }
+        clause = io_get(RIGHT, clause);
+    }
+    return true;
+}
+
 void safeExpression(i32 t, i32 depth) {
     if (t == 0) { return; }
     proofStep(depth);
     i32 k = kind(t);
     i32 a = io_get(LEFT, t);
     i32 b = io_get(RIGHT, t);
-    if (tagged(valueType(t))) {
+    if (k == 63) {
+        requireProof(checkedTry(a));
+        safeExpression(a, depth + 1);
+        return;
+    }
+    if (tagged(valueType(t)) && k != 40) {
         // A constructor is total exactly when its payload is safe.
-        // Do not infer a tag or propagate an unproved callee contract.
         requireProof(compatibleTag(k, valueType(t)));
         if (k != NONE) { safeExpression(b, depth + 1); }
         return;
     }
-    if (k == 63) { unproved(reg(CURRENT)); }
+    if (k == RECORD) {
+        i32 field = io_get(LINK, t);
+        while (field != 0) {
+            safeExpression(io_get(RIGHT, field), depth + 1);
+            field = io_get(LINK, field);
+        }
+        return;
+    }
     if (k == INDEX) {
         requireProof(kind(a) == ID && sliceType(valueType(a)) && valueType(t) == U8);
         safeExpression(b, depth + 1);
@@ -2632,7 +2711,8 @@ void safeExpression(i32 t, i32 depth) {
         safeExpression(b, depth + 1);
         safeExpression(hi, depth + 1);
         requireProof(ordered(b, hi, false));
-        requireProof(natural(hi, 0) || lengthFits(hi, a) || impliedOrder(hi, 0, false, a));
+        requireProof(natural(hi, 0) || lengthFits(hi, a) || fixedExtent(hi, a) ||
+                     impliedOrder(hi, 0, false, a));
         return;
     }
     if (k == LENGTH || k == 46) { safeExpression(a, depth + 1); return; }
@@ -2835,8 +2915,7 @@ bool matchHead(i32 t) {
 }
 
 i32 matchStatement() {
-    if (provingLoop()) { rangeRequire(false); }
-    if (terminating(reg(CURRENT))) { unproved(reg(CURRENT)); }
+    i32 matchToken = at();
     advance();
     expect(40);
     i32 root = tree(1);
@@ -2844,6 +2923,10 @@ i32 matchStatement() {
     i32 ty = valueType(root);
     if (!tagged(ty)) { reject(400, root); }
     i32 v = emit(root, ty);
+    obligation(matchToken, root);
+    i32 facts = reg(FACTS);
+    i32 before = reg(RANGE_HEAD);
+    i32 writes = reg(WRITES);
     expect(123);
     i32 previous = 0;
     i32 leaves = 1;
@@ -2879,7 +2962,16 @@ i32 matchStatement() {
             set(VALUE, binding, payload);
             typeName(payload); variable(binding); put(61); payloadField(v, positive); line();
         }
-        leaves = leaves * block();
+        // Prove each arm independently. Do not export local facts or
+        // silently discard a changed binding on a path to the join.
+        i32 exits = block();
+        leaves = leaves * exits;
+        if (provingLoop()) {
+            if (exits == 0) { rangeRequire(writes == reg(WRITES)); }
+            save(RANGE_HEAD, before);
+            writes = reg(WRITES);
+        }
+        save(FACTS, facts);
         save(SCOPE, outer);
         put(125); put(10);
         previous = k;
@@ -2891,8 +2983,9 @@ i32 matchStatement() {
 
 // Functions with a variant use a forward proof over immutable unsigned
 // values. A path is a persistent list of bindings (tag 0), <= (1) and
-// < (2) edges. Positive identities are declarations or expression tokens,
-// negative identities denote lengths of named sequences, zero is literal 0.
+// < (2) edges and bounded usize sums (3). Positive identities denote
+// declarations or expressions. Negative keys denote lengths and derived
+// sums, which occupy disjoint ranges. Zero denotes the literal 0.
 // Keep all snapshots in the register bank below the conversion queue.
 bool provingLoop() { return reg(VARIANT) != 0; }
 
@@ -2943,7 +3036,7 @@ bool orderedPath(i32 a, i32 b, bool strict, i32 depth) {
         proofStep(depth);
         i32 tag = reg(p + 1);
         i32 x = reg(p + 2);
-        if (tag != 0 && reg(p + 4) == 0 && directOrder(a, x, false)) {
+        if ((tag == 1 || tag == 2) && reg(p + 4) == 0 && directOrder(a, x, false)) {
             save(p + 4, 1);
             bool need = strict && tag == 1 && !directOrder(a, x, true);
             bool ok = orderedPath(reg(p + 3), b, need, depth + 1);
@@ -2990,7 +3083,7 @@ void unitStep(i32 t, i32 x, bool up) {
     i32 p = reg(RANGE_HEAD);
     bool safe = !up && ranged(0, x, true);
     while (p != 0) {
-        if (reg(p + 1) != 0) {
+        if (reg(p + 1) == 1 || reg(p + 1) == 2) {
             i32 bound = reg(p + 2);
             if (up) { bound = reg(p + 3); }
             if (up && ranged(x, bound, true)) {
@@ -3007,16 +3100,119 @@ void unitStep(i32 t, i32 x, bool up) {
     else { rangeEdge(2, t, x); }
 }
 
-// Only side-effect-free operations with checked subexpressions are
-// admitted. Do not conflate two reads or two dynamic evaluations.
+// The forward pass cannot rely on a later body or on yet-unparsed
+// preconditions. Check the signature directly, including forward calls.
+// The final call-graph pass discharges every marked callee and cycle.
+void resultFloor(i32 t, i32 callSite, i32 depth) {
+    proofStep(depth);
+    i32 op = kind(t);
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    if (op == AND) {
+        resultFloor(a, callSite, depth + 1);
+        resultFloor(b, callSite, depth + 1);
+    }
+    if (op == GE || op == 62) { i32 swap = a; a = b; b = swap; }
+    if (kind(a) == INT && kind(b) == RESULT) {
+        if (op == LE || op == GE) { rangeEdge(1, a, callSite); }
+        if (op == 60 || op == 62) { rangeEdge(2, a, callSite); }
+    }
+}
+
+bool loopCallee(i32 target, i32 callSite) {
+    if (!terminating(reg(CURRENT)) || !directName(target)) { return false; }
+    i32 s = -valueType(target);
+    if (!terminating(s)) { return false; }
+    i32 t = firstType(s);
+    i32 n = io_get(ARITY, s);
+    if (n == 0) { t = t + 1; }
+    while (n > 0) {
+        t = nextType(t);
+        n = n - 1;
+    }
+    if (kind(t) == 123) { return true; }
+    // Only already bound postconditions can be used here. The final
+    // topological check must prove them independently at every return.
+    if (kind(t) != ENSURES || io_get(ARITY, s - 1) != t) { return false; }
+    while (t != 0) {
+        if (kind(t) != ENSURES) { return false; }
+        if (valueType(callSite) == USIZE) { resultFloor(io_get(LEFT, t), callSite, 0); }
+        t = io_get(RIGHT, t);
+    }
+    return true;
+}
+
+// Add an immutable relation x+y=z. Synthetic sums have keys beyond
+// the host's token limit. A witness must already fit in usize.
+i32 saveSum(i32 x, i32 y, i32 z) {
+    i32 p = reg(RANGE_FREE);
+    if (z == 0) { z = -262144 - p; }
+    rangeEdge(3, x, y);
+    save(p + 4, z);
+    return z;
+}
+
+// Compare both terms independently. x<=a and y<=b imply x+y<=a+b.
+// This both proves representability and preserves progress relations.
+void boundedStep(i32 t, i32 x, i32 y, bool unit) {
+    bool safe = unit;
+    i32 p = reg(RANGE_HEAD);
+    while (p != 0) {
+        if (reg(p + 1) == 3) {
+            i32 a = reg(p + 2);
+            i32 b = reg(p + 3);
+            i32 z = reg(p + 4);
+            if (ranged(x, a, false) && ranged(y, b, false)) {
+                rangeEdge(1, t, z);
+                safe = true;
+            }
+            if (ranged(a, x, false) && ranged(b, y, false)) { rangeEdge(1, z, t); }
+        }
+        p = reg(p);
+    }
+    rangeRequire(safe);
+    if (!unit) {
+        if (ranged(0, y, true)) { rangeEdge(2, x, t); }
+        else { rangeEdge(1, x, t); }
+    }
+    i32 recorded = saveSum(x, y, t);
+}
+
+// Every read or helper evaluation is a fresh opaque value. Only a
+// separately checked guard can constrain the data it returns.
 i32 rangeExpr(i32 t, i32 depth) {
     proofStep(depth);
-    if (t != 0 && (tagged(valueType(t)) || kind(t) == 63)) { rangeRequire(false); }
     if (t == 0) { return 0; }
-    if (simpleRange(t)) { return rangeAtom(t); }
     i32 k = kind(t);
     i32 a = io_get(LEFT, t);
     i32 b = io_get(RIGHT, t);
+    if (k == 40) {
+        rangeRequire(loopCallee(a, t));
+        while (b != 0) {
+            i32 ignored = rangeExpr(b, depth + 1);
+            b = io_get(NEXT, b);
+        }
+        return t;
+    }
+    if (k == 63 || k == 46) {
+        if (k == 63) { rangeRequire(checkedTry(a)); }
+        i32 ignored = rangeExpr(a, depth + 1);
+        return t;
+    }
+    if (tagged(valueType(t))) {
+        rangeRequire(compatibleTag(k, valueType(t)));
+        if (k != NONE) { i32 ignored = rangeExpr(b, depth + 1); }
+        return t;
+    }
+    if (k == RECORD) {
+        i32 field = io_get(LINK, t);
+        while (field != 0) {
+            i32 ignored = rangeExpr(io_get(RIGHT, field), depth + 1);
+            field = io_get(LINK, field);
+        }
+        return t;
+    }
+    if (simpleRange(t)) { return rangeAtom(t); }
     if (k == TRUE || k == FALSE || k == MEMBER || (k == 45 && b == 0)) { return t; }
     if (k == INDEX) {
         rangeRequire(kind(a) == ID);
@@ -3029,6 +3225,16 @@ i32 rangeExpr(i32 t, i32 depth) {
         return t;
     }
     rangeRequire(precedence(k) != 0 && a != 0);
+    if (k == AND || k == OR) {
+        // The right operand runs only on the appropriate path. Neither
+        // that path nor any of its discoveries survive the expression.
+        i32 before = reg(RANGE_HEAD);
+        i32 ignored = rangeExpr(a, depth + 1);
+        rangePredicate(a, k == AND, true, depth + 1);
+        ignored = rangeExpr(b, depth + 1);
+        save(RANGE_HEAD, before);
+        return t;
+    }
     i32 x = rangeExpr(a, depth + 1);
     i32 y = rangeExpr(b, depth + 1);
     if (valueType(t) == BOOL) { return t; }
@@ -3041,6 +3247,11 @@ i32 rangeExpr(i32 t, i32 depth) {
     if (k == 47 && kind(b) == INT && magnitude(b, 0) != 0) { return t; }
     if (k == 43 && kind(b) == INT && magnitude(b, 0) == 1) {
         unitStep(t, x, true);
+        if (valueType(t) == USIZE) { boundedStep(t, x, y, true); }
+        return t;
+    }
+    if (k == 43 && valueType(t) == USIZE && simpleRange(a) && simpleRange(b)) {
+        boundedStep(t, x, y, false);
         return t;
     }
     // lo + floor((hi - lo) / d) lies in [lo,hi] for d >= 1,
@@ -3110,6 +3321,24 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
         if (kind(a) == RESULT) { a = reg(RETURNED); }
         if (kind(b) == RESULT) { b = reg(RETURNED); }
         return signedAtom(a) && signedAtom(b) && signedPredicate(k, a, b) == yes;
+    }
+    if (learn && ty == USIZE && precedence(k) == 4) {
+        i32 lo = a;
+        i32 hi = b;
+        if ((k == 62 || k == GE) == yes) { lo = b; hi = a; }
+        // A guarded subtraction, n <= end - i, implies i+n <= end.
+        // The subtraction and any computed sum were checked separately.
+        if (kind(hi) == 45 && simpleRange(lo) && simpleRange(io_get(LEFT, hi)) &&
+            simpleRange(io_get(RIGHT, hi))) {
+            i32 sum = saveSum(rangeAtom(io_get(RIGHT, hi)), rangeAtom(lo), 0);
+            rangeEdge(1, sum, rangeAtom(io_get(LEFT, hi)));
+        }
+        if (kind(lo) == 43 && simpleRange(hi) && simpleRange(io_get(LEFT, lo)) &&
+            simpleRange(io_get(RIGHT, lo))) {
+            i32 sum = saveSum(rangeAtom(io_get(LEFT, lo)), rangeAtom(io_get(RIGHT, lo)), 0);
+            if ((k == 60 || k == 62) == yes) { rangeEdge(2, sum, rangeAtom(hi)); }
+            else { rangeEdge(1, sum, rangeAtom(hi)); }
+        }
     }
     if (!simpleRange(a) || !simpleRange(b) || integerWidth(ty) == 0) { return learn; }
     i32 x = rangeAtom(a);
@@ -3231,6 +3460,8 @@ void loopHeader(i32 test) {
 
 void loopExit(i32 test, i32 leaves) {
     if (leaves == 0) { backedge(); }
+    // A break can bypass the next invariant check and false loop test.
+    if (reg(LOOP_HEADER) < 0) { save(RANGE_HEAD, 0); return; }
     save(RANGE_HEAD, reg(LOOP_HEADER));
     rangePredicate(test, false, true, 0);
 }
@@ -3245,8 +3476,8 @@ i32 statement() {
     if (k == BREAK || k == CONTINUE) {
         if (reg(LOOPS) == 0) { reject(400, t); }
         if (provingLoop()) {
-            rangeRequire(k == CONTINUE);
-            backedge();
+            if (k == BREAK) { save(LOOP_HEADER, -1); }
+            else { backedge(); }
         }
         advance();
         expect(59);
@@ -3410,8 +3641,10 @@ i32 statement() {
             obligation(at(), root);
             // These scalar locals cannot be reassigned. Retain each
             // initializer for value bounds after all bindings are known.
-            if (terminating(reg(CURRENT)) && integerWidth(k) > 0) {
-                set(OPERAND, s, -root);
+            if (terminating(reg(CURRENT))) {
+                if (integerWidth(k) > 0) { set(OPERAND, s, -root); }
+                // Negative arity is local metadata, never a parameter.
+                if (sliceType(k)) { set(ARITY, s, -root); }
             }
         }
         declare(s, tag, t, at());
@@ -3628,7 +3861,7 @@ void function(i32 pass) {
     } else { /* void */ chars(118111105); put(100); }
     expect(41);
     put(41);
-    if (pass == 0) {
+    if (pass != 1) {
         if (external(s) == 1 && reg(MODULE_ID) != 1) { reject(700, s); }
         if (count > 64) { reject(200, s); }
         set(ARITY, s, count);
@@ -3652,7 +3885,10 @@ void function(i32 pass) {
         }
         set(ARITY, s + 1, first);
         set(VALUE, s + 1, at() - 1);
-        declare(s, k, first, at() - 1);
+        // A specialized function has a private token identity. Its
+        // template already occupies the public name in module scope.
+        if (pass == 2) { set(SYMBOL, s, k); }
+        else { declare(s, k, first, at() - 1); }
         signatureInfo(s);
         signatureType(s);
         if (external(s) == 1) {
@@ -4072,10 +4308,270 @@ void skipType() {
     save(CURSOR, last + 1);
 }
 
+// Generic functions are kept out of the ordinary prototype and body
+// passes. The name owns its module, arity, end token and use flag.
+// The first declaration token carries a negative link to the name.
+bool skipTemplate() {
+    i32 marker = io_get(PUBLIC, at());
+    if (marker >= 0) { return false; }
+    save(CURSOR, io_get(OPERAND, -marker) + 1);
+    return true;
+}
+
+void collectTemplates() {
+    while (peek() != 0) {
+        bool exported = peek() == PUB;
+        if (exported) { advance(); }
+        if (peek() == ENUM || peek() == TYPE || peek() == STRUCT) {
+            skipType();
+            continue;
+        }
+        if (peek() == CONST) {
+            while (peek() != 59 && peek() != 0) { advance(); }
+            expect(59);
+            continue;
+        }
+        i32 first = at();
+        i32 flags = promises();
+        i32 s = typeEnd(at()) + 1;
+        if (kind(s) != ID || kind(s + 1) != 60) {
+            // Leave ordinary signatures to the regular declaration pass.
+            while (peek() != 123 && peek() != 0) {
+                if (peek() == 40) { skipGroup(); }
+                else { advance(); }
+            }
+            skipBlock();
+            continue;
+        }
+        save(CURSOR, s + 2);
+        i32 count = 0;
+        while (true) {
+            i32 name = at();
+            expect(ID);
+            if (resultName(name)) { reject(302, name); }
+            if (word(name, /* Option */ 79112116, 105111110) == 1 ||
+                word(name, /* Result */ 82101115, 117108116) == 1) { reject(200, name); }
+            i32 p = s + 2;
+            while (p < name) {
+                if (equal(p, name) == 1) { reject(302, name); }
+                p = p + 2;
+            }
+            count = count + 1;
+            if (count > 32) { reject(400, name); }
+            if (peek() != 44) { break; }
+            advance();
+        }
+        expect(62);
+        skipGroup();
+        while (peek() == REQUIRES || peek() == ENSURES) { advance(); skipGroup(); }
+        skipBlock();
+        if (mainName(s)) {
+            if (exported) { first = first - 1; }
+            fail(400, start(first), finish(at() - 1));
+        }
+        if (external(s) == 1) { reject(700, s); }
+        declare(s, TEMPLATE, first, at() - 1);
+        if (exported) { set(PUBLIC, s, 1); }
+        set(PUBLIC, first, -s);
+        set(VALUE, s, reg(MODULE_ID));
+        set(ARITY, s, count);
+        set(OPERAND, s, at() - 1);
+        set(VALUE, s + 1, first);
+        set(LINK, s + 1, reg(TEMPLATES));
+        save(TEMPLATES, s);
+    }
+}
+
+// Before checking any bodies, the loop verifier's scratch area is free.
+// Resolve each argument to a canonical type ID in the caller's scope.
+// Hashing narrows the search. Equality still compares the whole tuple.
+const i32 ARG_BASE = 64;
+const i32 INSTANCE_BUCKETS = 96;
+
+bool sameInstance(i32 item, i32 s) {
+    if (io_get(SYMBOL, item) != s) { return false; }
+    i32 count = io_get(ARITY, s);
+    i32 i = 0;
+    while (i < count) {
+        if (io_get(TYPE_BINDING, item + 2 + i * 2) != reg(ARG_BASE + i)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// The primary diagnostic for a bad generic target or expansion covers
+// the complete call, including an import qualifier if present.
+void badApplication(i32 site) {
+    i32 name = site - 1;
+    if (kind(name - 1) == 46) { name = name - 2; }
+    i32 i = site + 1;
+    while (kind(i) != 40) {
+        if (kind(i) == 0 || kind(i) == 59 || kind(i) == 125) { reject(100, i); }
+        i = i + 1;
+    }
+    i32 depth = 1;
+    while (depth > 0) {
+        i = i + 1;
+        if (kind(i) == 0) { reject(100, i); }
+        if (kind(i) == 40) { depth = depth + 1; }
+        if (kind(i) == 41) { depth = depth - 1; }
+    }
+    fail(400, start(name), finish(i));
+}
+
+// A descriptor, one synthetic 'type Name' binding per argument, and a
+// copy of the concrete declaration share the ordinary token arena. The
+// aliases bind in the defining module. Never copy spelling from a caller
+// or rewrite matching identifiers inside an expression or field name.
+i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
+    i32 count = io_get(ARITY, s);
+    i32 first = io_get(VALUE, s + 1);
+    i32 last = io_get(OPERAND, s);
+    i32 item = reg(LEX_NEXT);
+    // Removing '<T,U,...>' frees exactly the descriptor + binding slots.
+    i32 end = item + last - first + 1;
+    if (depth > 48 || reg(INSTANCE_COUNT) >= 1024) { badApplication(site); }
+    if (end >= 262142) { reject(200, site); }
+    save(LEX_NEXT, end + 1);
+    save(INSTANCE_COUNT, reg(INSTANCE_COUNT) + 1);
+    i32 scope = io_get(SYMBOL, io_get(VALUE, s));
+    i32 i = 0;
+    while (i < count) {
+        i32 param = s + 2 + i * 2;
+        i32 binding = item + 2 + i * 2;
+        if (lookupIn(param, scope) != 0) { reject(302, param); }
+        set(KIND, binding - 1, TYPE);
+        set(KIND, binding, ID);
+        set(START, binding, start(param));
+        set(END, binding, finish(param));
+        set(SYMBOL, binding, TYPE_ARG);
+        set(TYPE_BINDING, binding, reg(ARG_BASE + i));
+        set(LINK, binding, scope);
+        scope = binding;
+        i = i + 1;
+    }
+    i32 dest = item + 1 + count * 2;
+    set(PUBLIC, item, dest);
+    set(VALUE, item, dest + s - first);
+    set(TYPE_BINDING, item, scope);
+    set(SYMBOL, item, s);
+    set(ARITY, item, depth);
+    set(LINK, item, reg(bucket));
+    save(bucket, item);
+    i32 src = first;
+    while (src <= last) {
+        set(START, dest, start(src));
+        set(END, dest, finish(src));
+        set(KIND, dest, kind(src));
+        if (src == s) { src = src + 1 + count * 2; }
+        src = src + 1;
+        dest = dest + 1;
+    }
+    set(OPERAND, s + 1, 1);
+    if (reg(INSTANCE_HEAD) == 0) { save(INSTANCE_HEAD, item); }
+    else { set(OPERAND, reg(INSTANCE_TAIL), item); }
+    save(INSTANCE_TAIL, item);
+    return item;
+}
+
+// Discover all explicit applications before emitting a body. Each '::'
+// links to the selected declaration and its concrete function name. The
+// ordinary expression parser rechecks the binding at the point of use.
+void discoverCalls(i32 depth) {
+    while (peek() != 0) {
+        if (skipTemplate()) { continue; }
+        if (peek() != APPLY) { advance(); continue; }
+        i32 site = at();
+        i32 name = site - 1;
+        if (kind(name) != ID) { reject(400, site); }
+        i32 s = lookup(name);
+        if (kind(name - 1) == 46) {
+            i32 qualifier = lookup(name - 2);
+            if (qualifier == 0 || io_get(SYMBOL, qualifier) != IMPORT) { reject(400, site); }
+            s = lookupIn(name, io_get(SYMBOL, io_get(VALUE, qualifier)));
+            if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(name - 2), finish(name)); }
+        }
+        if (s == 0) { reject(301, name); }
+        if (io_get(SYMBOL, s) != TEMPLATE) { badApplication(site); }
+        advance();
+        expect(60);
+        i32 count = 0;
+        i32 hash = s % 1024;
+        while (true) {
+            i32 t = at();
+            if (peek() == 62 || peek() == 44) { reject(100, t); }
+            if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
+            i32 ty = readType();
+            if (sliceType(ty)) { fail(500, start(t), finish(at() - 1)); }
+            if (ty == VOID) { reject(400, t); }
+            if (!dataType(ty)) { reject(200, t); }
+            if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
+            save(ARG_BASE + count, ty);
+            hash = (hash * 257 + ty % 1024) % 1024;
+            count = count + 1;
+            if (peek() != 44) { break; }
+            advance();
+        }
+        expect(62);
+        if (count != io_get(ARITY, s)) { badApplication(site); }
+        if (peek() != 40) { reject(100, at()); }
+        i32 bucket = INSTANCE_BUCKETS + hash;
+        i32 item = reg(bucket);
+        while (item != 0 && !sameInstance(item, s)) { item = io_get(LINK, item); }
+        if (item == 0) { item = enqueueInstance(s, depth, bucket, site); }
+        set(LEFT, site, io_get(VALUE, item));
+        set(RIGHT, site, s);
+        set(OPERAND, site, at());
+    }
+}
+
+void selectInstance(i32 item) {
+    i32 m = io_get(VALUE, io_get(SYMBOL, item));
+    save(MODULE_ID, m);
+    save(SOURCE_BASE, io_get(VALUE, m));
+    save(SCOPE, io_get(TYPE_BINDING, item));
+    save(CURSOR, io_get(PUBLIC, item));
+}
+
+void instantiate() {
+    i32 item = reg(INSTANCE_HEAD);
+    while (item != 0) {
+        selectInstance(item);
+        resolveSequences();
+        selectInstance(item);
+        function(2);
+        i32 s = io_get(SYMBOL, item);
+        if (io_get(PUBLIC, s) == 1) {
+            // Include 'pub' in declaration diagnostics, as for ordinary functions.
+            set(ARITY, io_get(VALUE, item) + 1, io_get(VALUE, s + 1) - 1);
+        }
+        selectInstance(item);
+        discoverCalls(io_get(ARITY, item) + 1);
+        item = io_get(OPERAND, item);
+    }
+}
+
+void instanceBodies() {
+    i32 item = reg(INSTANCE_HEAD);
+    while (item != 0) {
+        selectInstance(item);
+        function(1);
+        item = io_get(OPERAND, item);
+    }
+    // The seed has no separate syntax-only body checker. Every template
+    // needs at least one concrete use, including in imported libraries.
+    i32 s = reg(TEMPLATES);
+    while (s != 0) {
+        if (io_get(OPERAND, s + 1) == 0) { reject(200, s); }
+        s = io_get(LINK, s + 1);
+    }
+}
+
 // Discover signature and alias sequence types before any C function
 // prototype, including types whose aliases are declared in a later file.
 void resolveSequences() {
     while (peek() != 0) {
+        if (skipTemplate()) { continue; }
         if (peek() == 123) { skipBlock(); }
         else {
             if (peek() == REQUIRES || peek() == ENSURES) {
@@ -4112,6 +4608,7 @@ void collectDeclarations() {
         i32 first = at();
         bool exported = peek() == PUB;
         if (exported) { advance(); }
+        if (skipTemplate()) { continue; }
         if (peek() == ENUM || peek() == TYPE || peek() == STRUCT) { skipType(); }
         else {
             if (peek() == CONST) { constant(); }
@@ -4130,6 +4627,7 @@ void collectDeclarations() {
 void checkBodies() {
     while (peek() != 0) {
         if (peek() == PUB) { advance(); }
+        if (skipTemplate()) { continue; }
         if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
             if (peek() == TYPE && kind(at() + 3) == FN) { callbackType(true); }
             else { skipType(); }
@@ -4142,7 +4640,7 @@ void checkBodies() {
     }
 }
 
-enum Phase { Types, Layouts, Definitions, Sequences, Aliases, Declarations, Bodies };
+enum Phase { Types, Layouts, Definitions, Templates, Sequences, Aliases, Declarations, Calls, Bodies };
 
 void visitModules(Phase phase) {
     i32 m = reg(MODULE_HEAD);
@@ -4154,9 +4652,11 @@ void visitModules(Phase phase) {
         if (phase == Phase.Types) { collectTypes(); }
         if (phase == Phase.Layouts) { resolveLayouts(false); }
         if (phase == Phase.Definitions) { resolveLayouts(true); }
+        if (phase == Phase.Templates) { collectTemplates(); }
         if (phase == Phase.Sequences) { resolveSequences(); }
         if (phase == Phase.Aliases) { resolveAliases(); }
         if (phase == Phase.Declarations) { collectDeclarations(); }
+        if (phase == Phase.Calls) { discoverCalls(1); }
         if (phase == Phase.Bodies) { checkBodies(); }
         set(SYMBOL, m, reg(SCOPE));
         m = io_get(LINK, m);
@@ -4167,8 +4667,9 @@ void compile() {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     // Resolve every signature before any body, including recursive calls.
-    const Phase[6] passes = [
-        Phase.Types, Phase.Layouts, Phase.Definitions, Phase.Sequences, Phase.Aliases, Phase.Declarations
+    const Phase[8] passes = [
+        Phase.Types, Phase.Layouts, Phase.Definitions, Phase.Templates,
+        Phase.Sequences, Phase.Aliases, Phase.Declarations, Phase.Calls
     ];
     usize i = 0;
     while (i < passes.len) {
@@ -4176,7 +4677,9 @@ void compile() {
         i = i + 1;
     }
     if (reg(ENTRY) == 0 && io_mode() != 1) { fail(301, 0, 0); }
+    instantiate();
     visitModules(Phase.Bodies);
+    instanceBodies();
     checkEffects();
     proveTermination();
     if (reg(ENTRY) != 0) {

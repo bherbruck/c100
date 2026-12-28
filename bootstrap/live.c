@@ -356,6 +356,11 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
     const char *ws = " \r\n\t";
     char *cmd = strtok(line,ws), *arg = strtok(NULL,ws);
     if (!cmd) { respond(s,"empty command",NULL); return; }
+    if ((!strcmp(cmd,"status") && arg) ||
+        ((!strcmp(cmd,"reload") || !strcmp(cmd,"handle")) && strtok(NULL,ws))) {
+        respond(s,"extra arguments",NULL);
+        return;
+    }
     if (!strcmp(cmd,"status")) { respond(s,NULL,NULL); return; }
     if (!strcmp(cmd,"reload")) {
         char rev[32];

@@ -1,0 +1,50 @@
+module bench;
+
+// Two cold reference calls precede the alternating in-memory edits.
+// The adapter owns the checked snapshots, clock and bounded timing buffer.
+i32 io_count(i32 field) { return -1; }
+i32 io_step(i32 side, i32 mode) { return 2; }
+i32 io_time(i32 index) { return -1; }
+i32 io_report(i32 p50, i32 p95) { return 2; }
+
+// Select the one-based rank without mutating the raw timings. Duplicate
+// times are separate observations. The search interval is in microseconds.
+i32 select_time(i32 count, i32 rank) {
+    i32 low = 0;
+    i32 high = 0;
+    i32 i = 0;
+    while (i < count) {
+        i32 t = io_time(i);
+        if (t < 0) { return -1; }
+        if (t > high) { high = t; }
+        i = i + 1;
+    }
+    while (low < high) {
+        i32 mid = low + (high - low) / 2;
+        i32 upto = 0;
+        i = 0;
+        while (i < count) {
+            if (io_time(i) <= mid) { upto = upto + 1; }
+            i = i + 1;
+        }
+        if (upto < rank) { low = mid + 1; }
+        else { high = mid; }
+    }
+    return low;
+}
+
+i32 main() {
+    i32 count = io_count(0);
+    i32 warm = io_count(1);
+    if (count < 1 || count > 256 || warm < 0 || warm > 64) { return 2; }
+    if (io_step(1, 0) != 0 || io_step(0, 0) != 0) { return 2; }
+    i32 i = 0;
+    while (i < warm + count) {
+        i32 mode = 2;
+        if (i < warm) { mode = 1; }
+        if (io_step(1 - i % 2, mode) != 0) { return 2; }
+        i = i + 1;
+    }
+    return io_report(select_time(count, (count + 1) / 2),
+                     select_time(count, (count * 95 + 99) / 100));
+}

@@ -33,6 +33,8 @@ void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
 bool check_lock(Context *, const char *path, const char *target);
 int write_lock(Context *, const char *path, const char *target);
+int certificate(Context *, const char *, const char *, bool, bool);
+int bench_tool(Context *, int argc, char **argv);
 int rebuild_tool(Context *);
 typedef enum { PACKAGE_TAR, PACKAGE_GZIP, PACKAGE_VERIFY } PackageMode;
 int package_tool(Context *, PackageMode);

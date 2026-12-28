@@ -89,20 +89,24 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
     m->symbols = m; /* finished DFS, replaced by symbol table in sema */
 }
 
-Program *compile(Context *c, Options *o, FILE *report) {
+static bool elaborate(Context *c, Options *o) {
     c->host = o->host != NULL;
     watch_file(c->watch,o->file);
     if (o->locked) watch_file(c->watch,o->locked);
     Module *root = parse_module(c, o->overlay ? o->overlay : load_source(c, o->file));
-    if (!root) return NULL;
+    if (!root) return false;
     c->modules = root;
     if (!strncmp(root->name,"std.",4) &&
-        !library(c,(Span){root->source,0,0},root->name,root->source->path)) return NULL;
+        !library(c,(Span){root->source,0,0},root->name,root->source->path)) return false;
     char *dir = arena_str(c, o->file), *slash = strrchr(dir, '/');
     if (slash) slash[1] = 0; else dir = ".";
     imports(c, root, o->root ? o->root : dir, 0);
-    if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return NULL;
-    if (!check_program(c, root, o->executable)) return NULL;
+    if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
+    return check_program(c, root, o->executable);
+}
+
+Program *compile(Context *c, Options *o, FILE *report) {
+    if (!elaborate(c,o)) return NULL;
     bool reuse = o->previous && compatible(o->previous, c);
     verify(c, reuse ? o->previous : NULL, o->strict, o->timeout, report, o->json);
     if (c->errors || c->failed) return NULL;
@@ -171,11 +175,14 @@ static int usage(FILE *stream) {
           "       c100 rebuild|bootstrap\n"
           "       c100 package [--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
+          "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--strict] [--json]\n"
+          "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
           "       c100 serve FILE --session NAME [--root DIR] [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
+          "       c100 bench FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
           "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 live FILE [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 run|ir|llvm|tokens|index FILE\n"
@@ -191,6 +198,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
+    if (EQS(cmd,"bench")) return bench_tool(c,argc,argv);
     if (EQS(cmd,"--version")) { puts("c100 " C100_VERSION " (stage 0, " C100_TARGET ")"); return 0; }
     if (EQS(cmd,"fmt")) {
         if (argc==3) return format_source(c,argv[2]);
@@ -235,9 +243,16 @@ static int driver(Context *c, int argc, char **argv) {
     const char *session = NULL;
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
+    bool replay = EQS(cmd,"replay-proof");
+    const char *certify = NULL, *evidence = NULL;
+    if (replay) {
+        if (argc<5) return usage(stderr);
+        certify=argv[3];
+        evidence=argv[4];
+    }
     bool locking = EQS(cmd,"lock");
     bool profile = locking || build || EQS(cmd,"check");
-    if (!locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+    if (!replay && !locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"doc") || EQS(cmd,"index")) o.json = true;
@@ -261,12 +276,14 @@ static int driver(Context *c, int argc, char **argv) {
             for (int i=4; i+1<argc; ++i)
                 if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
     }
-    for (int i=3; !eval && !fuzz && i<argc; i++) {
+    for (int i=replay ? 5 : 3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
-        if ((proof || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
+        if ((proof || replay || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
         else if (!locking && !EQS(cmd,"tokens") && EQS(arg,"--locked") && !o.locked &&
                  i+1<argc && *argv[i+1]) o.locked = argv[++i];
+        else if (proof && EQS(arg,"--certify") && i+1<argc && !certify) certify=argv[++i];
+        else if (proof && EQS(arg,"-o") && i+1<argc && !evidence) evidence=argv[++i];
         else if (proof && EQS(arg,"--exhaustive") && i+1<argc && !finite) finite = argv[++i];
         else if (proof && EQS(arg,"--strict")) o.strict = true;
         else if (proof && EQS(arg,"--timeout") && i+1<argc) {
@@ -323,6 +340,19 @@ static int driver(Context *c, int argc, char **argv) {
     if (o.target && (!o.core || (!EQS(o.target,C100_AARCH64) && !EQS(o.target,C100_TARGET)))) {
         fputs("c100: --target requires --freestanding and " C100_AARCH64 " or " C100_TARGET "\n",stderr);
         return 2;
+    }
+    if (certify || evidence) {
+        if (!certify || !*certify || !evidence || !*evidence || finite || o.timeout!=-1 ||
+            (!replay && o.locked && same_file(o.locked,evidence))) return usage(stderr);
+        /* Replay needs checked bindings, never a solver verdict or lowered
+         * program. Ordinary mandatory gates still apply during issuance. */
+        if (elaborate(c,&o)) {
+            if (!replay) verify(c,NULL,o.strict,o.timeout,NULL,false);
+            if (!c->failed && !c->errors)
+                return certificate(c,certify,evidence,replay,o.json);
+        }
+        print_diagnostics(c,o.json);
+        return c->failed ? 2 : 1;
     }
     if (locking && (!o.output || !*o.output)) return usage(stderr);
     if (o.locked && (o.host || (o.output && same_file(o.output,o.locked)))) return usage(stderr);

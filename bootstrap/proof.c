@@ -1,5 +1,6 @@
 #include "proof.h"
 #include "linear.h"
+#include "../runtime/runtime.h"
 #include <stdarg.h>
 #include <string.h>
 #include <time.h>
@@ -13,7 +14,7 @@ typedef struct Binding {
 } Binding;
 
 typedef struct Reason {
-    Span span;
+    Node *origin;
     bool positive;
     struct Reason *next;
 } Reason;
@@ -49,8 +50,40 @@ typedef struct Pending {
     struct Pending *next;
 } Pending;
 
+/* Optional, report-local identities. A source site may yield zero goals
+ * (a pruned branch), or many (returns, backedges, inlined expressions).
+ * Only typed syntax survives a function's temporary symbolic arena. */
+typedef enum { INTEGER, MEMORY, CONTRACT, RESOURCE, FLOATING, LIBRARY, DOMAIN_COUNT } Domain;
+static const char *const domains[] = {
+    "integer-boolean", "memory", "functions-loops", "tasks-resources",
+    "floating-point", "domain-libraries"
+};
+typedef struct {
+    unsigned proved, refuted, unknown, unsupported, timeout;
+} Coverage;
+typedef struct Site {
+    Node *node;
+    const char *kind;
+    unsigned id, owner, generated;
+    struct Site *next, *collision;
+} Site;
+typedef struct Definition {
+    Node *fn;
+    unsigned id, count, returns, propagated;
+    bool infeasible, fallthrough;
+    struct Definition *next;
+} Definition;
+typedef struct {
+    Site *buckets[2048], *first, *last;
+    Definition *functions, *current;
+    unsigned sites, blocked, guarded;
+    Coverage overall, domain[DOMAIN_COUNT];
+} Inventory;
+
 typedef struct {
     Context *ctx, store;
+    Inventory *inventory;
+    Node *premise, *exit;
     Pending *pending[256];
     Tagged *tags[256];
     Node *fn;
@@ -117,8 +150,230 @@ static void snippet(Proof *p, Node *n) {
     append(p, "\"%s\"", buf);
 }
 
+static Domain domain(const char *kind) {
+    if (!strcmp(kind,"overflow") || !strcmp(kind,"cast") ||
+        !strcmp(kind,"division overflow") || !strcmp(kind,"nonzero divisor")) return INTEGER;
+    if (!strcmp(kind,"index bounds") || !strcmp(kind,"view bounds")) return MEMORY;
+    if (!strcmp(kind,"allocation") || !strcmp(kind,"task allocation") ||
+        !strcmp(kind,"await target") || !strcmp(kind,"timer deadline")) return RESOURCE;
+    return CONTRACT;
+}
+
+static Site *site(Proof *p, Node *n, const char *kind) {
+    Inventory *inv=p->inventory;
+    Site **bucket=&inv->buckets[((uintptr_t)n>>4)%2048];
+    for (Site *s=*bucket; s; s=s->collision)
+        if (s->node==n && !strcmp(s->kind,kind)) return s;
+    Site *s=arena_alloc(p->ctx,sizeof *s);
+    *s=(Site){.node=n,.kind=kind,.id=++inv->sites,.collision=*bucket};
+    *bucket=s;
+    if (inv->last) inv->last->next=s;
+    else inv->first=s;
+    inv->last=s;
+    return s;
+}
+
+static void tally(Coverage *c, Verdict v, bool supported, bool timeout) {
+    if (v==PROVED) ++c->proved;
+    else if (v==REFUTED) ++c->refuted;
+    else {
+        ++c->unknown;
+        if (!supported) ++c->unsupported;
+        else if (timeout) ++c->timeout;
+    }
+}
+
+static void source(Proof *p, Node *n) {
+    append(p,"{\"module\":\"%s\",\"start\":%zu,\"end\":%zu}",
+           n->module->name,n->span.start,n->span.end);
+}
+
+static void classify(Proof *p, Node *at, const char *kind, Verdict v, bool blocked, bool supported) {
+    Inventory *inv=p->inventory;
+    Domain d=domain(kind);
+    Site *s=site(p,at,kind);
+    ++s->generated;
+    if (at==p->fn || at->kind==N_REQUIRES) s->owner=inv->current->id;
+    ++inv->current->count;
+    if (!strcmp(kind,"infeasible precondition")) inv->current->infeasible=true;
+    if (blocked) ++inv->blocked;
+    else if (v!=PROVED) ++inv->guarded;
+    tally(&inv->overall,v,supported,p->timeout);
+    tally(&inv->domain[d],v,supported,p->timeout);
+    const char *reason=v!=UNKNOWN ? "decided" : !supported ? "unsupported" :
+                       p->timeout ? "timeout" : "inconclusive";
+    append(p,",\"id\":%u,\"functionId\":%u,\"siteId\":%u,\"domain\":\"%s\","
+           "\"analysis\":\"%s\",\"certificate\":\"missing\",\"scope\":\"typed-ast\"",
+           p->count+1,inv->current->id,s->id,domains[d],reason);
+    if (p->premise) {
+        append(p,",\"clause\":");
+        source(p,p->premise);
+    }
+    if (p->exit) {
+        const char *how=p->exit->kind==N_TRY ? "propagation" :
+                        p->exit->kind==N_RETURN ? "return" : "fallthrough";
+        append(p,",\"exit\":{\"kind\":\"%s\",\"site\":",how);
+        source(p,p->exit);
+        append(p,"}");
+    }
+}
+
+/* Reconcile the generated goals with potential sites independently of
+ * path pruning. Conditional checks can be absent for other reasons too,
+ * e.g. an inlined return needs no separate call termination obligation. */
+static void candidates(Proof *p, Definition *def, Node *nodes) {
+    for (Node *n=nodes; n; n=n->next) {
+        bool total=(def->fn->flags&F_TERMINATES)!=0;
+#define SITE(k) (site(p,n,k)->owner=def->id)
+        switch (n->kind) {
+        case N_LAMBDA: continue; /* inventoried in its own definition */
+        case N_BINARY:
+            if (strchr("+-*",n->name[0])) SITE("overflow");
+            else if (strchr("/%",n->name[0])) {
+                SITE("nonzero divisor");
+                if (n->type->is_signed) SITE("division overflow");
+            }
+            break;
+        case N_UNARY: if (n->name[0]=='-') SITE("overflow"); break;
+        case N_CAST: SITE("cast"); break;
+        case N_INDEX: SITE("index bounds"); break;
+        case N_PAUSE: if (n->left) SITE("timer deadline"); break;
+        case N_AWAIT: SITE("await target"); break;
+        case N_CALL: {
+            Node *callee=n->left;
+            if (callee->kind==N_ID && !callee->binding) {
+                if (!strcmp(callee->name,"alloc")) SITE("allocation");
+                if (!strcmp(callee->name,"view") || !strcmp(callee->name,"view_mut"))
+                    SITE("view bounds");
+                break;
+            }
+            Node *target=callee->binding;
+            bool direct=target && target->kind==N_FUNC;
+            Node *signature=direct ? target : callee->type->decl;
+            for (Node *q=signature->clauses; q; q=q->next)
+                if (q->kind==N_REQUIRES) { SITE("requires"); break; }
+            if (!direct) SITE("indirect call");
+            if (n->type->kind==TY_TASK) SITE("task allocation");
+            else if (total && (!direct || !(target->flags&F_TERMINATES))) SITE("call termination");
+            break;
+        }
+        case N_WHILE: {
+            Node *q=n->clauses;
+            while (q && q->kind!=N_DECREASES) q=q->next;
+            if (total && !q) SITE("loop termination");
+            break;
+        }
+        case N_PROVE: SITE("prove"); break;
+        case N_CHECK: SITE("check"); break;
+        case N_ENSURES: SITE("ensures"); break;
+        case N_DECREASES: SITE("decreases"); break;
+        case N_INVARIANT: SITE("invariant entry"); SITE("invariant preservation"); break;
+        default: break;
+        }
+#undef SITE
+        candidates(p,def,n->left);
+        candidates(p,def,n->right);
+        candidates(p,def,n->args);
+        candidates(p,def,n->body);
+        candidates(p,def,n->other);
+        candidates(p,def,n->clauses);
+    }
+}
+
+static void coverage(Proof *p, Coverage *c) {
+    append(p,"{\"total\":%u,\"proved\":%u,\"refuted\":%u,\"unknown\":%u,"
+           "\"unsupported\":%u,\"timeout\":%u,\"inconclusive\":%u}",
+           c->proved+c->refuted+c->unknown,c->proved,c->refuted,c->unknown,
+           c->unsupported,c->timeout,c->unknown-c->unsupported-c->timeout);
+}
+
+/* Shallow descriptors keep recursive nominal types and shared aggregate
+ * layouts bounded. They locate concrete inputs, not a replayable signature. */
+static void describe(Proof *p, Type *type) {
+    if (!type) { append(p,"null"); return; }
+    append(p,"{\"name\":\"%s\"",type->name);
+    if (type->kind==TY_INT)
+        append(p,",\"bits\":%u,\"signed\":%s",type->bits,type->is_signed ? "true" : "false");
+    append(p,"}");
+}
+
+static void inventory(Proof *p) {
+    Inventory *inv=p->inventory;
+    append(p,",\"inventory\":{\"version\":1,\"obligationVersion\":1,"
+           "\"selection\":\"concrete-functions\",\"scope\":\"typed-ast\","
+           "\"profile\":{\"target\":\"%s\",\"runtimeABI\":%d,\"integers\":\"checked\"},"
+           "\"symbolic\":",C100_TARGET,C100_RUNTIME_ABI);
+    coverage(p,&inv->overall);
+    append(p,",\"enforcement\":{\"static\":%u,\"guarded\":%u,\"blocked\":%u},"
+           "\"replay\":{\"status\":\"not-run\",\"checked\":0,\"missing\":%u},"
+           "\"domains\":[",inv->overall.proved,inv->guarded,inv->blocked,p->count);
+    for (unsigned d=0; d<DOMAIN_COUNT; ++d) {
+        append(p,"%s{\"domain\":\"%s\",\"coverage\":\"%s\",\"symbolic\":",
+               d ? "," : "",domains[d],d>=FLOATING ? "omitted" : "partial");
+        coverage(p,&inv->domain[d]);
+        append(p,"}");
+    }
+    append(p,"],\"omitted\":[\"floating-point\",\"domain-libraries\",\"ownership-and-loans\","
+           "\"initialized-memory\",\"scheduler-progress\",\"peak-resources\",\"native-code\","
+           "\"foreign-behavior\"],\"functions\":[");
+    for (Definition *d=inv->functions; d; d=d->next) {
+        Node *fn=d->fn;
+        const char *name=fn->generic_origin ? fn->generic_origin->name : fn->name;
+        append(p,"%s{\"id\":%u,\"function\":\"%s\",\"source\":",d->id==1 ? "" : ",",
+               d->id,name ? name : "<lambda>");
+        source(p,fn);
+        append(p,",\"resultType\":");
+        describe(p,fn->type->elem);
+        append(p,",\"inputs\":[");
+        for (Node *a=fn->params; a; a=a->next) {
+            append(p,"%s{\"name\":\"%s\",\"type\":",a==fn->params ? "" : ",",a->name);
+            describe(p,a->type);
+            append(p,"}");
+        }
+        append(p,"]");
+        if (fn->generic_use) { append(p,",\"firstUse\":"); source(p,fn->generic_use); }
+        append(p,",\"obligations\":%u,\"entry\":\"%s\",\"assumptions\":[",
+               d->count,d->infeasible ? "infeasible" : "not-established");
+        unsigned count=0;
+        for (Node *q=fn->clauses; q; q=q->next) if (q->kind==N_REQUIRES) {
+            if (count++) append(p,",");
+            source(p,q);
+        }
+        append(p,"],\"exits\":{\"returns\":%u,\"propagations\":%u,\"fallthrough\":%s}}",
+               d->returns,d->propagated,d->fallthrough ? "true" : "false");
+        candidates(p,d,fn->clauses);
+        candidates(p,d,fn->body);
+    }
+    append(p,"],\"templates\":[");
+    unsigned templates=0;
+    for (Module *m=p->ctx->modules; m; m=m->next)
+        for (Node *t=m->templates; t; t=t->next) {
+            append(p,"%s{\"function\":\"%s\",\"source\":",templates++ ? "," : "",t->name);
+            source(p,t);
+            append(p,",\"coverage\":\"instances-only\"}");
+        }
+    append(p,"],\"sites\":[");
+    unsigned skipped=0;
+    for (Site *s=inv->first; s; s=s->next) {
+        if (!s->generated) ++skipped;
+        append(p,"%s{\"id\":%u,\"owner\":",s->id==1 ? "" : ",",s->id);
+        if (s->owner) append(p,"%u",s->owner);
+        else append(p,"null"); /* A predicate from a callback type alias. */
+        append(p,",\"kind\":\"%s\",\"domain\":\"%s\",\"source\":",s->kind,domains[domain(s->kind)]);
+        source(p,s->node);
+        if (s->node->type && s->node->type->kind==TY_INT) {
+            append(p,",\"operationType\":");
+            describe(p,s->node->type);
+        }
+        append(p,",\"generated\":%u,\"coverage\":\"%s\"}",s->generated,
+               s->generated ? "generated" : "not-generated");
+    }
+    append(p,"],\"siteCounts\":{\"selected\":%u,\"generated\":%u,\"notGenerated\":%u}}",
+           inv->sites,inv->sites-skipped,skipped);
+}
+
 static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdict,
-                   bool mandatory) {
+                   bool mandatory, bool supported) {
     bool blocked = (mandatory || p->strict) && verdict != PROVED;
     const char *mode = blocked ? "blocked" : verdict == PROVED ? "static" : "guarded";
     const char *result = verdict == PROVED ? "proved" : verdict == REFUTED ? "refuted" : "unknown";
@@ -141,14 +396,21 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
                p->count ? "," : "", fn->module->name, name ? name : "<lambda>",
                at->span.start, at->span.end, kind, result, mode, at->module->name, ++p->ordinal);
         snippet(p, at);
+        append(p,",\"mandatory\":%s",mandatory ? "true" : "false");
+        classify(p,at,kind,verdict,blocked,supported);
         if (use) append(p,",\"firstUse\":{\"module\":\"%s\",\"start\":%zu,\"end\":%zu}",
                         use->module->name,use->span.start,use->span.end);
         append(p, ",\"path\":[");
         unsigned depth = 0;
-        for (Reason *r = s.path; r && depth < 64; r = r->next, ++depth)
-            append(p, "%s[%zu,%zu,%s]", depth ? "," : "", r->span.start, r->span.end,
+        Reason *r=s.path;
+        for (; r && depth<64; r=r->next, ++depth)
+            append(p,"%s[%zu,%zu,%s]",depth ? "," : "",r->origin->span.start,r->origin->span.end,
                    r->positive ? "true" : "false");
-        append(p, "]}");
+        append(p,"],\"pathTruncated\":%s,\"pathOrigins\":[",r ? "true" : "false");
+        r=s.path;
+        for (unsigned i=0; i<depth; ++i,r=r->next)
+            append(p,"%s\"%s\"",i ? "," : "",r->origin->module->name);
+        append(p,"]}");
     } else if (p->out)
         fprintf(p->out, "%s:%zu-%zu: %s %s (%s)\n", at->span.source->path, at->span.start,
                 at->span.end, kind, result, mode);
@@ -162,7 +424,7 @@ static Verdict obligation(Proof *p, State *s, Node *at, const char *kind, Term *
         v = decide(s->facts, predicate);
         if (expired(p)) v = UNKNOWN;
     }
-    record(p, *s, at, kind, v, p->required || p->terminating);
+    record(p, *s, at, kind, v, p->required || p->terminating, predicate!=NULL);
     return v;
 }
 
@@ -170,7 +432,7 @@ static void learn(Proof *p, State *s, Node *origin, Term *test, bool positive) {
     s->facts = assume(&p->store, s->facts, test, positive);
     if (origin) {
         Reason *r = arena_alloc(&p->store, sizeof *r);
-        *r = (Reason){origin->span, positive, s->path};
+        *r = (Reason){origin, positive, s->path};
         s->path = r;
     }
 }
@@ -259,7 +521,7 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
     }
 }
 static Term *expression(Proof *p, State *s, Node *n);
-static void postconditions(Proof *p, State s, Term *result);
+static void postconditions(Proof *p, State s, Term *result, Node *exit);
 
 static Tagged *tagged(Proof *p, Term *value, Type *type) {
     Tagged **bucket = &p->tags[((uintptr_t)value >> 4) & 255];
@@ -291,7 +553,7 @@ static Term *propagate(Proof *p, State *s, Node *n) {
         State failure = *s;
         learn(p,&failure,n,t->success,false);
         Term *result = variant(p,p->fn->type->elem,false,t->payload[0]);
-        postconditions(p,failure,result);
+        postconditions(p,failure,result,n);
     }
     if (v == REFUTED) s->dead = true;
     learn(p,s,n,t->success,true);
@@ -466,7 +728,9 @@ static Term *call(Proof *p, State *s, Node *n) {
     args.path = s->path;
     for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
         Term *test = expression(p, &args, q->left);
+        p->premise=q;
         obligation(p, &args, n, "requires", test);
+        p->premise=NULL;
         learn(p, &args, n, test, true);
     }
     if (!direct) obligation(p, s, n, "indirect call", NULL);
@@ -571,12 +835,20 @@ static void assertion(Proof *p, State *s, Node *n, const char *kind) {
     learn(p, s, n, test, true);
 }
 
-static void postconditions(Proof *p, State s, Term *result) {
+static void postconditions(Proof *p, State s, Term *result, Node *exit) {
     if (s.dead) return;
+    if (p->inventory) {
+        p->exit=exit;
+        Definition *d=p->inventory->current;
+        if (exit->kind==N_RETURN) ++d->returns;
+        else if (exit->kind==N_TRY) ++d->propagated;
+        else d->fallthrough=true;
+    }
     s.vars = p->entry;
     bind(p,&s,NULL,result);
     for (Node *q=p->fn->clauses; q; q=q->next)
         if (q->kind == N_ENSURES) assertion(p,&s,q,"ensures");
+    p->exit=NULL;
 }
 
 static void block(Proof *p, State *s, Node *block_node, Loop *loop);
@@ -703,7 +975,7 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
             break;
         case N_RETURN: {
             Term *v = expression(p, s, n->left);
-            postconditions(p,*s,v);
+            postconditions(p,*s,v,n);
             s->dead = true;
             break;
         }
@@ -795,6 +1067,14 @@ static void function(Proof *p, Node *fn, Node *old) {
     p->noted_instance = false;
     p->ordinal = 0;
     ++p->functions;
+    if (p->inventory) {
+        Inventory *inv=p->inventory;
+        Definition *d=arena_alloc(p->ctx,sizeof *d);
+        *d=(Definition){.fn=fn,.id=p->functions};
+        if (inv->current) inv->current->next=d;
+        else inv->functions=d;
+        inv->current=d;
+    }
     unsigned failed = p->unknown + p->refuted;
     State s = {0};
     if (p->terminating && !leaf) {
@@ -811,16 +1091,16 @@ static void function(Proof *p, Node *fn, Node *old) {
         bool impossible = !expired(p) && decide(s.facts, test) == REFUTED;
         learn(p, &s, q, test, true);
         if (impossible || (!expired(p) && infeasible(s.facts))) {
-            record(p, s, q, "infeasible precondition", REFUTED, false);
+            record(p, s, q, "infeasible precondition", REFUTED, false, true);
             break;
         }
     }
     block(p, &s, fn->body, NULL);
-    if (!s.dead) postconditions(p,s,NULL);
+    if (!s.dead) postconditions(p,s,NULL,fn);
     if (p->terminating) {
         bool ok = !expired(p) && failed == p->unknown + p->refuted;
         if (ok) ++p->total;
-        record(p, s, fn, "termination", ok ? PROVED : UNKNOWN, true);
+        record(p, s, fn, "termination", ok ? PROVED : UNKNOWN, true, true);
     }
     memset(p->tags,0,sizeof p->tags);
     memset(p->pending,0,sizeof p->pending);
@@ -828,7 +1108,10 @@ static void function(Proof *p, Node *fn, Node *old) {
 }
 void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE *report, bool json) {
     Proof p = {.ctx = ctx, .out = report, .strict = strict, .start = clock(), .limit = timeout_ms};
-    if (json && report) append(&p, ",\"obligations\":[");
+    if (json && report) {
+        p.inventory=arena_alloc(ctx,sizeof *p.inventory);
+        append(&p, ",\"obligations\":[");
+    }
     Module *prev = previous ? previous->modules : NULL;
     for (Module *m = ctx->modules; m; m = m->next) {
         Node *old = prev ? prev->decls : NULL;
@@ -850,6 +1133,7 @@ void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE 
         for (Module *m = ctx->modules; m; m = m->next)
             append(&p, "%s\"%s\"", m == ctx->modules ? "" : ",", m->name);
         append(&p, "]");
+        inventory(&p);
         ctx->json_fields = p.json;
     } else if (report) {
         if (p.asynchronous)

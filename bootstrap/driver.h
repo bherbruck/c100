@@ -1,6 +1,6 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.17"
+#define C100_VERSION "0.18"
 #define C100_AARCH64 "aarch64-linux-gnu"
 #include "ir.h"
 typedef struct {

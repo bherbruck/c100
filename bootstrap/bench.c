@@ -1,0 +1,213 @@
+#define _POSIX_C_SOURCE 200809L
+#include "tool.h"
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+
+/* The installed C100 tool chooses the sequence of edits and computes
+ * quantiles. Only the benchmark adapter sees clocks or compiler contexts.
+ * The measured program always runs with an ordinary, empty service table. */
+enum { COUNT=1, STEP, TIME, REPORT };
+enum { LIMIT=256 };
+typedef struct {
+    Context ctx;
+    Program *program;
+} Snapshot;
+typedef struct {
+    Options options;
+    Source *source[2];
+    Snapshot active;
+    char **call;
+    int argc, status;
+    unsigned warmup, samples, used, seen;
+    unsigned cold[2], times[LIMIT], p50, p95;
+    uint64_t expected[2], checked, reused, ir, proofs;
+    bool reported;
+} Bench;
+
+static int fail(Bench *b, const char *msg) {
+    fprintf(stderr,"c100 bench: %s\n",msg);
+    b->status=2;
+    return 2;
+}
+
+static bool same_imports(Module *a, Module *b) {
+    for (a=a->next,b=b->next; a && b; a=a->next,b=b->next) {
+        Source *x=a->source, *y=b->source;
+        if (strcmp(x->path,y->path) || x->length!=y->length ||
+            memcmp(x->data,y->data,x->length)) return false;
+    }
+    return !a && !b;
+}
+
+static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
+    struct timespec begin,end;
+    if (clock_gettime(CLOCK_MONOTONIC,&begin)) return fail(b,"clock unavailable");
+    Context *c=&next->ctx;
+    Options o=b->options;
+    Source *s=b->source[side];
+    o.overlay=source_text(c,o.file,s->data,s->length);
+    if (mode) {
+        o.previous=&b->active.ctx;
+        o.cache=b->active.program;
+        c->baseline=o.previous->modules;
+    }
+    if (o.overlay) next->program=compile(c,&o,NULL);
+    c->baseline=NULL;
+    if (!next->program) {
+        fprintf(stderr,"c100 bench: %s input failed\n",side?"edited":"original");
+        print_diagnostics(c,false);
+        b->status=c->failed ? 2 : 1;
+        return 2;
+    }
+    Node *fn=find_function(c,b->call[0]);
+    if (!fn || fn->type_params || (fn->flags & F_ASYNC) ||
+        (fn->type->elem->kind!=TY_BOOL && fn->type->elem->kind!=TY_INT))
+        return fail(b,"expected synchronous integer or boolean function");
+    uint64_t args[256];
+    int n=0;
+    for (Node *arg=fn->params; arg; arg=arg->next) {
+        if (n==b->argc || !scalar(arg->type,b->call[n+1],&args[n]))
+            return fail(b,"expected matching scalar arguments");
+        n++;
+    }
+    if (n!=b->argc) return fail(b,"unexpected arguments");
+    Outcome out=evaluate(c,fn,args,UINT64_C(10000000));
+    if (out.trap<0) return fail(b,"evaluation failed");
+    if (out.trap) {
+        fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,out.span.start,out.span.end);
+        b->status=101;
+        return 2;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC,&end)) return fail(b,"clock unavailable");
+    int64_t elapsed=(end.tv_sec-begin.tv_sec)*INT64_C(1000000000)+end.tv_nsec-begin.tv_nsec;
+    if (elapsed<0 || elapsed/1000>INT_MAX) return fail(b,"duration out of range");
+    unsigned us=(unsigned)(elapsed/1000);
+    if (b->active.program && (!same_imports(c->modules,b->active.ctx.modules) ||
+        !compatible(&b->active.ctx,c))) return fail(b,"interface or imports changed");
+    if (!mode) {
+        b->expected[side]=out.value;
+        b->cold[side]=us;
+        b->seen |= 1u<<side;
+    } else if (out.value!=b->expected[side]) {
+        return fail(b,"incremental result differs from clean evaluation");
+    } else if (mode==2) {
+        b->times[b->used++]=us;
+        b->checked+=c->semantic_checked;
+        b->reused+=c->semantic_reused;
+        b->ir+=next->program->reused;
+        b->proofs+=c->proof_reused;
+    }
+    return 0;
+}
+
+static uint32_t service(void *data, unsigned op, const uint64_t *args) {
+    Bench *b=data;
+    unsigned i=(unsigned)args[0];
+    if (b->status || b->reported) return UINT32_MAX;
+    if (op==COUNT) return i ? b->warmup : b->samples;
+    if (op==TIME) return i<b->used ? b->times[i] : UINT32_MAX;
+    if (op==STEP && i<=1 && args[1]<=2 && b->used<b->samples &&
+        (args[1] ? b->seen==3 : !(b->seen & (1u<<i)))) {
+        Snapshot next={0};
+        if (trial(b,i,(unsigned)args[1],&next)) {
+            context_free(&next.ctx);
+            return 2;
+        }
+        context_free(&b->active.ctx);
+        b->active=next;
+        return 0;
+    }
+    if (op==REPORT && b->used==b->samples && i<=args[1] && args[1]<=INT_MAX) {
+        b->p50=i;
+        b->p95=(unsigned)args[1];
+        b->reported=true;
+        return 0;
+    }
+    return fail(b,"invalid tool request");
+}
+
+static int report(Bench *b) {
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF,&usage)) return fail(b,"memory statistics unavailable");
+    printf("{\"schema\":1,\"version\":\"" C100_VERSION "\",\"target\":\"" C100_TARGET
+           "\",\"engine\":\"interpreter\",\"function\":");
+    json_string(stdout,b->call[0]);
+    printf(",\"samples\":%u,\"warmup\":%u,\"cold_us\":[%u,%u],\"p50_us\":%u,\"p95_us\":%u,"
+           "\"peak_rss_kib\":%ld,\"totals\":{\"semantic_checked\":%llu,\"semantic_reused\":%llu,"
+           "\"ir_reused\":%llu,\"proof_reused\":%llu},\"times_us\":[",
+           b->used,b->warmup,b->cold[0],b->cold[1],b->p50,b->p95,usage.ru_maxrss,
+           (unsigned long long)b->checked,(unsigned long long)b->reused,
+           (unsigned long long)b->ir,(unsigned long long)b->proofs);
+    for (unsigned i=0; i<b->used; i++) printf("%s%u",i?",":"",b->times[i]);
+    puts("]}");
+    return (fflush(stdout) || ferror(stdout)) ? 2 : 0;
+}
+
+static bool number(const char *str,unsigned max,unsigned *out) {
+    if (!*str) return false;
+    unsigned n=0;
+    for (; *str; str++) {
+        if (*str<'0' || *str>'9') return false;
+        n=n*10+(unsigned)(*str-'0');
+        if (n>max) return false;
+    }
+    *out=n;
+    return true;
+}
+
+int bench_tool(Context *ctx,int argc,char **argv) {
+    static const ToolService api[]={
+        [COUNT]={"io_count",1},[STEP]={"io_step",2},[TIME]={"io_time",1},
+        [REPORT]={"io_report",2},{0}
+    };
+    Bench b={.samples=30,.warmup=3,.options={.opt="0",.timeout=-1}};
+    const char *from=NULL,*to=NULL;
+    bool samples=false,warm=false;
+    if (argc<3) goto usage;
+    b.options.file=argv[2];
+    for (int i=3; i<argc; i++) {
+        const char *key=argv[i];
+        if (++i==argc) goto usage;
+        if (!strcmp(key,"--call")) {
+            b.call=&argv[i];
+            b.argc=argc-i-1;
+            break;
+        }
+        if (!strcmp(key,"--replace") && !from && i+1<argc) {
+            from=argv[i]; to=argv[++i];
+        } else if (!strcmp(key,"--samples") && !samples) {
+            if (!number(argv[i],LIMIT,&b.samples) || !b.samples) goto usage;
+            samples=true;
+        } else if (!strcmp(key,"--warmup") && !warm) {
+            if (!number(argv[i],64,&b.warmup)) goto usage;
+            warm=true;
+        } else if (!strcmp(key,"--root") && !b.options.root && *argv[i]) b.options.root=argv[i];
+        else if (!strcmp(key,"--locked") && !b.options.locked && *argv[i]) b.options.locked=argv[i];
+        else goto usage;
+    }
+    if (!b.call || b.argc>256 || !from || !*from || !strcmp(from,to)) goto usage;
+    Source *s=b.source[0]=load_source(ctx,b.options.file);
+    if (!s) { print_diagnostics(ctx,false); return ctx->failed ? 2 : 1; }
+    const char *hit=strstr(s->data,from);
+    if (!hit || strstr(hit+1,from)) return fail(&b,"expected exactly one replacement site");
+    size_t prefix=(size_t)(hit-s->data),suffix=s->length-prefix-strlen(from);
+    size_t len=prefix+strlen(to)+suffix;
+    char *edited=arena_alloc(ctx,len+1);
+    memcpy(edited,s->data,prefix);
+    memcpy(edited+prefix,to,strlen(to));
+    memcpy(edited+prefix+strlen(to),hit+strlen(from),suffix);
+    Source alternate={.data=edited,.length=len};
+    b.source[1]=&alternate;
+    Context tool={0};
+    ToolIO io={.invoke=service,.data=&b};
+    int rc=run_tool(&tool,"../tools/bench.c100",api,&io);
+    context_free(&tool);
+    context_free(&b.active.ctx);
+    if (b.status) return b.status;
+    return rc || !b.reported ? 2 : report(&b);
+usage:
+    return fail(&b,"expected FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]");
+}

@@ -1,0 +1,102 @@
+module cert;
+
+// Unsigned midpoint replay kernel, rule set 1. The host supplies a goal
+// reconstructed from checked source and validates artifact framing, version
+// and binding. The artifact supplies only five rows of untrusted evidence.
+// A successful replay covers integer safety and the stated result range
+// for this goal. It says nothing about other functions or native code.
+i32 io_goal(i32 field) { return -1; }
+i32 io_step(i32 row, i32 field) { return -1; }
+
+// Each proposition means u*U + x*X + y*Y + q*Q >= 0 in mathematical
+// integers. U is the maximum representable input. X and Y are the two
+// unsigned inputs. Q denotes floor((Y-X)/K) for the positive divisor K.
+// Keeping U symbolic lets us compare exact coefficients without evaluating
+// a potentially overflowing machine expression on arbitrary inputs.
+struct Form {
+    i64 u;
+    i64 x;
+    i64 y;
+    i64 q;
+};
+
+i64 maximum(i32 width) {
+    if (width == 8) { return 255; }
+    if (width == 16) { return 65535; }
+    if (width == 32) { return 4294967295; }
+    return -1;
+}
+
+// IDs 1..4 are type bounds and 5 is the required X <= Y premise.
+// Once 5 and 8 establish 0 <= Y-X <= U, the unsigned division rule
+// gives 6 and 7 by the definition of floor with K > 0. This is the
+// only nonlinear rule. IDs 8..12 are goals, usable only after replay.
+Form fact(i32 id, i64 k) {
+    if (id == 1) { return Form{u:0, x:1, y:0, q:0}; }
+    if (id == 2) { return Form{u:1, x:-1, y:0, q:0}; }
+    if (id == 3) { return Form{u:0, x:0, y:1, q:0}; }
+    if (id == 4) { return Form{u:1, x:0, y:-1, q:0}; }
+    if (id == 5) { return Form{u:0, x:-1, y:1, q:0}; }
+    if (id == 6) { return Form{u:0, x:0, y:0, q:1}; }
+    if (id == 7) { return Form{u:0, x:-1, y:1, q:-k}; }
+    if (id == 8) { return Form{u:1, x:1, y:-1, q:0}; }
+    if (id == 9) { return Form{u:0, x:-1, y:1, q:-1}; }
+    if (id == 10) { return Form{u:1, x:0, y:0, q:-1}; }
+    if (id == 11) { return Form{u:0, x:1, y:0, q:1}; }
+    // All callers bound the ID to 1..12.
+    return Form{u:1, x:-1, y:0, q:-1};
+}
+
+// Each conclusion is a nonnegative linear combination of two available
+// facts. Rule set 1 fixes the edge order and weights, including references
+// with weight zero. This prevents substituting a different derivation.
+// Absolute coefficients and weights are at most 2^31-1, so two products
+// and their sum fit in i64. No artifact integer is widened before validation.
+bool step(i32 goal, i64 k, i32 left, i32 m, i32 right, i32 n) {
+    if (goal < 8 || goal > 12) { return false; }
+    i32 row = goal - 8;
+    i32 a = io_step(row, 0);
+    i32 p = io_step(row, 1);
+    i32 b = io_step(row, 2);
+    i32 r = io_step(row, 3);
+    i32 last = goal - 1;
+    if (goal == 8) { last = 5; }
+    if (a < 1 || a > last || b < 1 || b > last || p < 0 || r < 0) { return false; }
+    if (a != left || p != m || b != right || r != n) { return false; }
+    Form first = fact(a, k);
+    Form second = fact(b, k);
+    Form target = fact(goal, k);
+    i64 f = cast<i64>(p);
+    i64 g = cast<i64>(r);
+    return f*first.u + g*second.u == target.u &&
+           f*first.x + g*second.x == target.x &&
+           f*first.y + g*second.y == target.y &&
+           f*first.q + g*second.q == target.q;
+}
+
+i32 main() {
+    if (io_goal(2) != 1) { return 1; }
+    i64 limit = maximum(io_goal(0));
+    i32 divisor = io_goal(1);
+    if (limit < 0 || divisor < 1) { return 1; }
+    i64 k = cast<i64>(divisor);
+    if (k > limit) { return 1; }
+
+    // X = Y = 0 witnesses the entry domain. At this point the value
+    // of each input premise is just its U coefficient times U.
+    i32 id = 1;
+    while (id <= 5) {
+        Form premise = fact(id, k);
+        if (premise.u * limit < 0) { return 1; }
+        id = id + 1;
+    }
+
+    // 8 bounds the subtraction. 9 proves X+Q <= Y. 10 bounds Q.
+    // 11 and 12 prove the addition fits. Fact 6 gives X <= X+Q.
+    if (!step(8, k, 4, 1, 1, 1)) { return 1; }
+    if (!step(9, k, 7, 1, 6, divisor - 1)) { return 1; }
+    if (!step(10, k, 8, 1, 9, 1)) { return 1; }
+    if (!step(11, k, 1, 1, 6, 1)) { return 1; }
+    if (!step(12, k, 4, 1, 9, 1)) { return 1; }
+    return 0;
+}

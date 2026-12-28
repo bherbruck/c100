@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include "session.h"
 #include <errno.h>
-#include <signal.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -11,7 +13,15 @@
 /* One atomic command packet per connection, one JSON reply in one or
  * more packets. Linux abstract sockets disappear when the process exits.
  * Both ends verify credentials before exchanging any program data. */
-enum { LIMIT = 16384 };
+enum { LIMIT = 16384, PEERS = 32, REPLY = 1024 * 1024, IO_MS = 2000,
+       CLIENT_MS = 120000 };
+
+static int64_t now_ms(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC,&now)) return -1;
+    return (int64_t)now.tv_sec*1000 + now.tv_nsec/1000000;
+}
+
 static bool same_user(int fd) {
     struct ucred peer;
     socklen_t size = sizeof peer;
@@ -30,9 +40,11 @@ static int endpoint(const char *name, bool server) {
                      (unsigned long)geteuid(),name);
     if (n<0 || (size_t)n>=sizeof addr.sun_path-1) return -1;
     socklen_t size = offsetof(struct sockaddr_un,sun_path)+1+n;
-    int fd = socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0);
+    int fd = socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|(server ? SOCK_NONBLOCK : 0),0);
     struct sockaddr *a = (struct sockaddr *)&addr;
-    if (fd<0 || (server ? (bind(fd,a,size) || listen(fd,32)) : connect(fd,a,size))) {
+    struct timeval timeout = {.tv_sec=IO_MS/1000};
+    if (fd<0 || (server ? (bind(fd,a,size) || listen(fd,PEERS)) :
+        (setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout) || connect(fd,a,size)))) {
         perror("c100: session");
         if (fd>=0) close(fd);
         return -1;
@@ -49,33 +61,153 @@ int session_listen(const char *name) {
     return endpoint(name,true);
 }
 
+typedef struct {
+    int64_t deadline;
+    char *reply;
+    size_t size, sent;
+} Peer;
+
+/* The callback runs to completion before dispatching any other request.
+ * Retain only bytes for a slow reader, never a pointer into an active or
+ * retired snapshot. A failed write cannot retract a completed command. */
+static bool dispatch(int fd, Peer *peer, SessionRequest request, void *data, bool *running) {
+    char line[LIMIT+1];
+    ssize_t n = recv(fd,line,LIMIT,MSG_TRUNC);
+    if (n<0 && (errno==EINTR || errno==EAGAIN)) return true;
+    if (n<=0 || n>LIMIT || memchr(line,0,n) || memchr(line,'\n',n) || memchr(line,'\r',n))
+        return false;
+    line[n]=0;
+    peer->reply=malloc(REPLY+1);
+    if (!peer->reply) return false;
+    FILE *out=fmemopen(peer->reply,REPLY+1,"w");
+    if (!out) return false;
+    *running=request(data,line,out);
+    long len=fflush(out) || ferror(out) ? -1 : ftell(out);
+    if (fclose(out) || len<=0 || len>REPLY || peer->reply[len-1]!='\n') return false;
+    peer->size=(size_t)len;
+    int64_t now=now_ms();
+    if (now<0) return false;
+    peer->deadline=now+IO_MS;
+    return true;
+}
+
+/* True only when the socket needs another poll for write readiness. */
+static bool pending(int fd, Peer *peer) {
+    while (peer->sent<peer->size) {
+        size_t n=peer->size-peer->sent;
+        if (n>LIMIT) n=LIMIT;
+        ssize_t sent=send(fd,peer->reply+peer->sent,n,MSG_NOSIGNAL);
+        if (sent<0 && (errno==EAGAIN || errno==EINTR)) return true;
+        if (sent!=(ssize_t)n) return false;
+        peer->sent+=n;
+    }
+    return false;
+}
+
 int session_loop(int fd, SessionRequest request, void *data) {
-    if (signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
-    bool running = true;
-    while (running) {
-        int client = accept4(fd,NULL,NULL,SOCK_CLOEXEC);
-        if (client<0 && errno==EINTR) continue;
-        if (client<0) { perror("c100: accept"); return 2; }
-        struct timeval timeout = {.tv_sec=2};
-        if (!same_user(client) ||
-            setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout) ||
-            setsockopt(client,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout)) {
-            close(client);
-            continue;
+    struct pollfd sockets[PEERS+1];
+    Peer peers[PEERS+1];
+    size_t count=1;  /* slot zero is the listener */
+    bool running=true;
+    while (running || count>1) {
+        int64_t now=now_ms();
+        if (now<0) break;
+        int timeout=-1;
+        sockets[0]=(struct pollfd){running && count<=PEERS ? fd : -1,POLLIN,0};
+        for (size_t i=1; i<count; ++i) {
+            if (!running && !peers[i].reply) { timeout=0; break; }
+            int64_t left=peers[i].deadline-now;
+            if (left<=0) { timeout=0; break; }
+            if (timeout<0 || left<timeout) timeout=(int)left;
         }
-        char line[LIMIT+1];
-        ssize_t n = recv(client,line,LIMIT,MSG_TRUNC);
-        if (n<=0 || n>LIMIT || memchr(line,0,n) || memchr(line,'\n',n) || memchr(line,'\r',n)) {
-            close(client);
-            continue;
+        if (poll(sockets,count,timeout)<0) {
+            if (errno==EINTR) continue;
+            break;
         }
-        line[n] = 0;
-        FILE *out = fdopen(client,"w");
-        if (!out) { close(client); continue; }
-        running = request(data,line,out);
-        fclose(out);
+        now=now_ms();
+        if (now<0) break;
+        /* Preserve accept order among ready commands. Waiters without
+         * a packet cannot delay later clients. After stop, finish only
+         * already-dispatched replies, within their original deadlines. */
+        size_t next=1;
+        for (size_t i=1; i<count; ++i) {
+            int client=sockets[i].fd;
+            short events=sockets[i].revents;
+            Peer *peer=&peers[i];
+            bool keep=true;
+            if (!peer->reply && !running) keep=false;
+            else if (!peer->reply && (events&POLLIN))
+                keep=dispatch(client,peer,request,data,&running);
+            if (keep && peer->reply && (events&(POLLIN|POLLOUT)))
+                keep=pending(client,peer);
+            if (!keep || (events&(POLLHUP|POLLERR|POLLNVAL)) || now>=peer->deadline) {
+                close(client);
+                free(peer->reply);
+            } else {
+                sockets[next]=(struct pollfd){client,peer->reply ? POLLOUT : POLLIN,0};
+                peers[next++]=*peer;
+            }
+        }
+        count=next;
+        if (running && (sockets[0].revents&(POLLERR|POLLHUP|POLLNVAL))) {
+            errno=EIO;
+            break;
+        }
+        if (running && (sockets[0].revents&POLLIN)) {
+            int client=accept4(fd,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK);
+            if (client<0) {
+                if (errno==EINTR || errno==EAGAIN || errno==ECONNABORTED) continue;
+                break;
+            }
+            if (!same_user(client)) { close(client); continue; }
+            now=now_ms();
+            if (now<0) { close(client); break; }
+            sockets[count]=(struct pollfd){client,POLLIN,0};
+            peers[count++]=(Peer){.deadline=now+IO_MS};
+        }
+    }
+    if (running || count>1) {
+        perror("c100: session");
+        for (size_t i=1; i<count; ++i) {
+            close(sockets[i].fd);
+            free(peers[i].reply);
+        }
+        return 2;
     }
     return 0;
+}
+
+/* Wait longer for execution than for idle connections. A peer sending a
+ * trickle of packets must not indefinitely extend this deadline. Publish
+ * to stdout only after the complete, bounded line has arrived. */
+static int receive_reply(int fd) {
+    int64_t start=now_ms();
+    if (start<0) return 2;
+    char *reply=malloc(REPLY);
+    if (!reply) return 2;
+    size_t size=0;
+    int rc=2;
+    while (size<REPLY) {
+        int64_t now=now_ms();
+        if (now<0 || now-start>=CLIENT_MS) break;
+        struct pollfd in={fd,POLLIN,0};
+        int ready=poll(&in,1,CLIENT_MS-(int)(now-start));
+        if (ready<0 && errno==EINTR) continue;
+        if (ready<=0 || !(in.revents&POLLIN)) break;
+        size_t room=REPLY-size;
+        if (room>LIMIT) room=LIMIT;
+        char *p=reply+size;
+        ssize_t n=recv(fd,p,room,MSG_TRUNC|MSG_DONTWAIT);
+        if (n<0 && (errno==EINTR || errno==EAGAIN)) continue;
+        if (n<=0 || (size_t)n>room || memchr(p,0,n) || memchr(p,'\r',n) || memchr(p,'\n',n-1)) break;
+        size+=(size_t)n;
+        if (p[n-1]=='\n') {
+            if (fwrite(reply,1,size,stdout)==size && !fflush(stdout)) rc=0;
+            break;
+        }
+    }
+    free(reply);
+    return rc;
 }
 
 int session_client(const char *name, int argc, char **argv) {
@@ -93,15 +225,7 @@ int session_client(const char *name, int argc, char **argv) {
     }
     int fd = endpoint(name,false);
     if (fd<0) return 2;
-    int rc = 2;
-    if (send(fd,line,used,MSG_NOSIGNAL)!=(ssize_t)used) goto done;
-    for (;;) {
-        ssize_t n = recv(fd,line,LIMIT,MSG_TRUNC);
-        if (n<0 && errno==EINTR) continue;
-        if (n<=0 || n>LIMIT || fwrite(line,1,n,stdout)!=(size_t)n) break;
-        if (line[n-1]=='\n') { rc=fflush(stdout) ? 2 : 0; break; }
-    }
-done:
+    int rc=send(fd,line,used,MSG_NOSIGNAL)==(ssize_t)used ? receive_reply(fd) : 2;
     close(fd);
     if (rc) fputs("c100: incomplete session response\n",stderr);
     return rc;

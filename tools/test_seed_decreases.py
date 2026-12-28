@@ -142,13 +142,19 @@ i32 main(){
         path.write_text("module loops;" + decl + "i32 main(){return 0;}")
         check(path, code)
 
-    # Proof limits are explicit even when stage zero proves a larger fragment.
-    for body in ("break;", "while(n>0)#decreases(n){n=n-1;}"):
-        path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){" +
-                        body + "}}i32 main(){return 0;}")
-        check(path, "E0700", STAGES[1:])
-        out.write_bytes(b"previous")
-        run(STAGES[2], "build", path, "-o", out, status=1)
-        assert out.read_bytes() == b"previous"
+    # Break exits without learning a false loop test or a new invariant.
+    path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){break;}}")
+    check(path)
+    path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){break;}"
+                    "#check(n==0);}")
+    check(path, "E0700")
+
+    # Nested loops remain outside this proof fragment.
+    path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){"
+                    "while(n>0)#decreases(n){n=n-1;}}}i32 main(){return 0;}")
+    check(path, "E0700", STAGES[1:])
+    out.write_bytes(b"previous")
+    run(STAGES[2], "build", path, "-o", out, status=1)
+    assert out.read_bytes() == b"previous"
 
 print("Seed unsigned loop variants, slice bounds, invariant preservation and progress checks passed")

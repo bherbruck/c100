@@ -24,8 +24,10 @@
 - bench/seed.py
 - bootstrap/README.md
 - bootstrap/accept.c
+- bootstrap/bench.c
 - bootstrap/build_cache.c
 - bootstrap/build_cache.h
+- bootstrap/certificate.c
 - bootstrap/check.c
 - bootstrap/discovery.c
 - bootstrap/document.c
@@ -92,6 +94,7 @@
 - docs/0.15.md
 - docs/0.16.md
 - docs/0.17.md
+- docs/0.18.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -101,7 +104,9 @@
 - docs/acceptance.md
 - docs/addendum-001.md
 - docs/base64.md
+- docs/bench.md
 - docs/build-cache.md
+- docs/certificates.md
 - docs/compiler.md
 - docs/compress.md
 - docs/csv.md
@@ -120,6 +125,7 @@
 - docs/macros.md
 - docs/mcp.md
 - docs/position.md
+- docs/proof-inventory.md
 - docs/rebuild.md
 - docs/roadmap.md
 - docs/semantics.md
@@ -186,6 +192,7 @@
 - runtime/trap.c
 - spec/C100-Addendum-001.md
 - spec/C100-Addendum-002.md
+- spec/C100-Addendum-003.md
 - spec/grammar.md
 - spec/language.md
 - std/README.md
@@ -234,7 +241,9 @@
 - tests/cases/zero_rem.c100
 - tests/manifest.json
 - tools/accept.c100
+- tools/bench.c100
 - tools/bootstrap.py
+- tools/cert.c100
 - tools/discover.c100
 - tools/distribution.txt
 - tools/doc.c100
@@ -258,9 +267,11 @@
 - tools/test_async_metadata.py
 - tools/test_async_sema.py
 - tools/test_base64.py
+- tools/test_bench.py
 - tools/test_bootstrap.py
 - tools/test_borrowed.py
 - tools/test_build_cache.py
+- tools/test_certificate.py
 - tools/test_chunked.py
 - tools/test_compress.py
 - tools/test_core.py
@@ -278,6 +289,7 @@
 - tools/test_http.py
 - tools/test_input_file.py
 - tools/test_intervals.py
+- tools/test_inventory.py
 - tools/test_io.py
 - tools/test_json.py
 - tools/test_json_document.py
@@ -290,6 +302,7 @@
 - tools/test_lsp.py
 - tools/test_mcp.py
 - tools/test_mem.py
+- tools/test_numerical_profile.py
 - tools/test_package.py
 - tools/test_package_gzip.py
 - tools/test_patch.py
@@ -305,6 +318,7 @@
 - tools/test_seed_effects.py
 - tools/test_seed_enums.py
 - tools/test_seed_flow.py
+- tools/test_seed_generics.py
 - tools/test_seed_invariants.py
 - tools/test_seed_io.py
 - tools/test_seed_library.py
@@ -319,6 +333,7 @@
 - tools/test_seed_tags.py
 - tools/test_seed_termination.py
 - tools/test_seed_types.py
+- tools/test_seed_unicode.py
 - tools/test_seed_wide.py
 - tools/test_seed_widths.py
 - tools/test_sema.py

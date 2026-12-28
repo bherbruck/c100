@@ -19,7 +19,7 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. Ordering of the input and the first-match property are outside the current contract language.
 
 [Stages 1–3](../compiler/README.md) can check and import `std.core`,
-`std.io`, `std.math`, `std.mem`, `std.search`, `std.slice` and `std.text` from the installed library. The other modules
+`std.io`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text` and `std.utf8` from the installed library. The other modules
 use features outside the self-hosted profile. See the [scanline
 example](../examples/seed_library.c100).
 

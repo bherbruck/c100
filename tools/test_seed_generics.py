@@ -1,0 +1,231 @@
+"""Compare concrete specializations, generated C, diagnostics and expansion limits."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+STAGES = [BUILD / name for name in ("c100", "stage1", "stage2", "stage3")]
+
+
+def run(*cmd, status=0, env=None):
+    p = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=30, env=env)
+    assert p.returncode == status, (cmd, p.returncode, p.stdout[:500], p.stderr[:500])
+    return p
+
+
+def check(path, code=None, stages=STAGES):
+    results = set()
+    for cc in stages:
+        p = run(cc, "check", path, "--json", status=int(bool(code)))
+        data = json.loads(p.stdout)
+        assert data["ok"] == (not code), (cc, path.read_text(), data)
+        if code:
+            # Stage zero also reports up to eight instantiation sites.
+            d = next(d for d in data["diagnostics"]
+                     if not d["message"].startswith("While specializing "))
+            assert d["code"] == code, (cc, path.read_text()[:500], d)
+            results.add((data["revision"], d["file"], d["start"], d["end"]))
+        else:
+            results.add(data["revision"])
+    assert len(results) == 1, (path.read_text()[:500], results)
+
+
+def compare(path, out, status=42, trap=None):
+    check(path)
+    assert len({run(cc, "tokens", path).stdout for cc in STAGES}) == 1
+    vm = run(STAGES[0], "run", path, status=status)
+    if trap:
+        assert trap in vm.stderr, vm
+    units = {run(cc, "emit-c", path).stdout for cc in STAGES[1:]}
+    assert len(units) == 1, path
+    for cc, opt in zip(STAGES[2:], ("0", "2")):
+        run(cc, "build", path, "--opt", opt, "-o", out)
+        native = run(out, status=status)
+        assert (native.stdout, native.stderr) == (vm.stdout, vm.stderr), (native, vm)
+    return units.pop()
+
+
+def reject_build(path, out):
+    # Reject the source before even attempting to run Clang.
+    out.write_bytes(b"previous output")
+    run(STAGES[2], "build", path, "-o", out, status=1,
+        env=dict(os.environ, C100_CLANG="/no/such/clang"))
+    assert out.read_bytes() == b"previous output"
+
+
+LIB = """module library;
+struct Packet { bool wrong; };
+pub T make<T>(u8 b){ return T{T:b}; }
+pub T first<T>(T x, T y){ return id::<T>(x); }
+#pure T id<T>(T x){ return x; }
+pub T increase<T>(T x){ return x+1; }
+"""
+
+APP = """module demo;
+import library;
+type Small=u16;
+struct Packet { u8 T; };
+i32 main(){
+    auto x=library.make::<Packet>(40);
+    auto y=library.first::<Packet>(x,Packet{T:7});
+    y.T=library.increase::<u8>(y.T);
+    #check(x.T==40 && y.T==41);
+    #check(library.first::<Small>(42,3)==library.first::<u16>(42,1));
+    auto z=library.first::<Option<Packet>>(Some(y),None);
+    match(z){
+        Some(p)=>{return cast<i32>(library.increase::<u8>(p.T));}
+        None=>{return 1;}
+    }
+}
+"""
+
+AGGREGATES = """module aggregates;
+enum State { Start, End };
+struct Row { State state; u8[2] bytes; };
+T[2] pair<T>(T x){ return [x,x]; }
+T id<T>(T x){return x;}
+#effects(external) void put<T>(slice_mut<T> dst, T value) { dst[0]=value; }
+T get<T>(slice<T> src) #requires(src.len>0) {return src[0];}
+i32 main(){
+    auto data=pair::<Row>(Row{state:State.Start,bytes:[0,42]});
+    data[1].bytes[1]=7;
+    auto bytes=id::<u8[2]>(get::<Row>(view(data,0,2)).bytes);
+    auto flags=[State.Start];
+    put::<State>(view_mut(flags,0,1), State.End);
+    #check(flags[0]==State.End);
+    #check(id::<State>(State.Start)==State.Start);
+    #check(data[1].bytes[1]==7);
+    return cast<i32>(bytes[1]);
+}
+"""
+
+RECURSION = """module recursion;
+T left<T>(T x, usize n){ if(n==0){return x;} return right::<T>(x,n-1); }
+U right<U>(U x, usize n){ if(n==0){return x;} return left::<U>(x,n-1); }
+#pure #terminates T id<T>(T x) #ensures(result==x){return x;}
+i32 main(){
+    #check(left::<u64>(18446744073709551615,3)==18446744073709551615);
+    return right::<i32>(id::<i32>(42),6);
+}
+"""
+
+
+def params(n):
+    names = ",".join(f"T{i}" for i in range(n))
+    args = ",".join(["u8"] * n)
+    return f"module arity;void f<{names}>(){{}} i32 main(){{f::<{args}>();return 0;}}"
+
+
+def chain(n):
+    return ("module chain;" +
+            "".join(f"void f{i}<T>(){{f{i+1}::<T>();}}" for i in range(1, n)) +
+            f"void f{n}<T>(){{}}i32 main(){{f1::<u8>();return 0;}}")
+
+
+def count(n):
+    # Many different tuples sharing hash buckets must still be distinct.
+    return ("module many;void nop<A,B>(){} i32 main(){" +
+            "".join(f"nop::<u8[{i//32+1}],u8[{i%32+1}]>();" for i in range(n)) +
+            "return 0;}")
+
+
+with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed generics ") as tmp:
+    work = Path(tmp)
+    path, out = work / "main.c100", work / "app"
+    unit = compare(ROOT / "examples/generics.c100", out, 0)
+    # Two ordinary definitions plus four specializations.
+    assert unit.count(b"{p(") == 6
+    library = work / "library.c100"
+    library.write_text(LIB)
+    path.write_text(APP)
+    unit = compare(path, out)
+    # main, make, increase and three each of first and id. Aliases and
+    # duplicate calls in different expressions share the same function.
+    assert unit.count(b"{p(") == 9
+    path.write_text(APP.replace("Packet>(40)", "Packet>(255)"))
+    compare(path, out, 101, b"T0001")
+    path.write_text(APP.replace("library.first::<Packet>(x,Packet{T:7})", "library.id::<Packet>(x)"))
+    check(path, "E0301")
+    path.write_text("module demo;import library;bool f(){return library.increase::<bool>(true);}")
+    check(path, "E0400")
+    for text in (AGGREGATES, RECURSION):
+        path.write_text(text)
+        compare(path, out)
+
+    for clauses, arg, trap in [
+        ("#requires(x>0)", 0, b"T0004"),
+        ("#ensures(result==x)", 1, b"T0005"),
+        ("", 255, b"T0001"),
+    ]:
+        path.write_text("module trap; T inc<T>(T x) " + clauses + "{return x+1;}"
+                        f"i32 main(){{return cast<i32>(inc::<u8>({arg}));}}")
+        compare(path, out, 101, trap)
+
+    for decl, code in [
+        ("T id<T>(T x){return x;} i32 main(){return id(42);}", "E0400"),
+        ("T id<T>(T x){return x;} void f(){auto g=id;}", "E0400"),
+        ("T id<T,T>(T x){return x;}", "E0302"),
+        ("T main<T>(){return 0;}", "E0400"),
+        ("void f<T>(){} type T=i32;void g(){f::<u8>();}", "E0302"),
+        ("void f<T>(){auto T=0;}void g(){f::<u8>();}", "E0302"),
+        ("void f<T>(){auto x=T;}void g(){f::<u8>();}", "E0301"),
+        ("void f<T>(){}void g(){f::<Missing>();}", "E0301"),
+        ("void f<T>(){}void g(){f::<void>();}", "E0400"),
+        ("void f<T>(){}void g(){f::<slice<u8>>();}", "E0500"),
+        ("void f<T>(){}void g(){f::<slice_mut<u8>>();}", "E0500"),
+        ("void f<T>(){}void g(){f::<>();}", "E0100"),
+        ("void f<T>(){}void g(){f::<u8,u16>();}", "E0400"),
+        ("void f<T,U>(){}void g(){f::<u8>();}", "E0400"),
+        ("void f(){}void g(){f::<u8>();}", "E0400"),
+        ("void f<T>(T x){}void g(){f::<i32>();}", "E0400"),
+        ("void f<T>(T x){}void g(){f::<u8>(256);}", "E0401"),
+        ("void f<T>(T x){}void g(){f::<u8>(true);}", "E0400"),
+        ("T inc<T>(T x){return x+1;}void f(){auto a=inc::<u8>(1);auto b=inc::<bool>(true);}", "E0400"),
+        ("#pure void put<T>(slice_mut<T> dst){dst[0]=1;}"
+         "void g(){auto data=[0];put::<i32>(view_mut(data,0,1));}", "E0600"),
+        ("#terminates T loop<T>(T x){return loop::<T>(x);}i32 main(){return loop::<i32>(0);}", "E0700"),
+        ("T id<T>(T x){return x;}void f() #requires(id::<bool>(true)){}", "E0400"),
+    ]:
+        path.write_text("module rejects;" + decl)
+        check(path, code)
+
+    for decl in [
+        "T unused<T>(T x){return x;}",
+        "T unused<T>(T x){return unresolved();}",
+        "void unused<T>(){unused::<T>();}",
+        "type Callback=fn(i32)->i32;void f<T>(){}void g(){f::<Callback>();}",
+        "void f<T>(){}void g(){f::<u16[257]>();}",
+    ]:
+        path.write_text("module limit;" + decl + "i32 main(){return 0;}")
+        check(path, stages=STAGES[:1])
+        check(path, "E0200", STAGES[1:])
+        reject_build(path, out)
+
+    path.write_text("module test;void grow<T>(){grow::<Option<T>>();}"
+                    "i32 main(){grow::<u8>();return 0;}")
+    check(path, "E0200", STAGES[1:])
+    reject_build(path, out)
+    path.write_text("module host;void io_read<T>(){}i32 main(){io_read::<u8>();return 0;}")
+    for cc in STAGES[1:]:
+        p = run(cc, "check", path, "--host", "bootstrap/host.c", "--json", status=1)
+        assert json.loads(p.stdout)["diagnostics"][0]["code"] == "E0700"
+
+    for source, limit in ((params, 32), (chain, 48), (count, 1024)):
+        path.write_text(source(limit))
+        check(path)
+        path.write_text(source(limit + 1))
+        check(path, "E0400")
+        reject_build(path, out)
+
+    # The source fits, but copies of this body cannot fit in the same
+    # token arena. Reject before an out-of-range access or host failure.
+    path.write_text("module budget;void f<T>(){" + "if(false){}" * 1000 +
+                    "}i32 main(){" + "".join(f"f::<u8[{i}]>();" for i in range(1, 65)) +
+                    "return 0;}")
+    check(path, "E0200", STAGES[1:])
+    reject_build(path, out)
+
+print("Seed explicit generic functions, canonical instances, guards, recursion and rejection limits passed")

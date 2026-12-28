@@ -1,0 +1,95 @@
+# Proof certificates and numerical correctness
+
+[Addendum 003](../spec/C100-Addendum-003.md) tracks six milestones.
+The first independent replay profile covers a single unsigned function.
+A successful replay establishes four claims for that function. Whole-program
+certification and floating-point language support remain open.
+
+## Implementation checklist
+
+| Milestone | Evidence in this tree | Remaining work |
+| --- | --- | --- |
+| P0 · Versioned coverage | [Symbolic inventory](proof-inventory.md) and [consistency tests](../tools/test_inventory.py) account for generated obligations and potential sites, unsupported checks, timeouts and omitted domains. | Extend coverage with each new domain. Report-local IDs cannot identify reusable proofs. |
+| P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize beyond ordered unsigned quotient functions. |
+| P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [optional independent oracle](../tools/test_numerical_profile.py) exercises exact rational test vectors. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
+| P3 · Rounding and error bounds | Proposed product bound and cancellation counterexample. | Check rounding steps, exact rational enclosures and finite conversion. Replay counterexamples against actual operations. |
+| P4 · Reuse and publication | Comments and source shifts preserve the canonical P1 proposition. Replaying an artifact always checks it again. | Version library dependencies, invalidate proof caches, reject stale completions during live updates and measure search and replay separately. |
+| P5 · Domain coverage | The inventory names gaps in the current proof domains. | Add replay rules and both positive and adversarial tests for each admitted family. |
+
+## Issue and replay a certificate
+
+Run from a trusted installation. Neither command needs an external
+solver, Clang, Python or Make.
+
+```sh
+build/c100 prove examples/midpoint.c100 --strict --json
+build/c100 prove examples/midpoint.c100 --certify midpoint -o build/midpoint.cert --json
+build/c100 replay-proof examples/midpoint.c100 midpoint build/midpoint.cert --json
+```
+
+The first command is ordinary symbolic verification. The second enforces
+mandatory checks on the project, constructs evidence for the named root
+function, replays it and atomically replaces the output only on success.
+Add `--strict` to require the ordinary strict checks as well. A certificate
+request cannot be combined with exhaustive enumeration or a symbolic
+time budget. Both evidence commands accept `--root DIR` and `--locked PATH`.
+
+The third command runs in a fresh process. It type-checks the source,
+reconstructs the selected function's proposition and checks the supplied
+evidence. It skips symbolic search on the target. Replay can succeed even
+if an unrelated mandatory theorem fails, so a build must still run its
+normal publication gates. There is no live publication or guard removal
+in either evidence command.
+
+A successful report identifies the checked goals, function span and trust
+boundary. Exit 1 covers rejected source, unsupported theorems and invalid
+proofs. Exit 2 covers bad options, I/O and checker failures. A missing
+artifact and a malformed proof therefore have different outcomes.
+
+## Checked proposition
+
+The complete body must return `x + (y - x) / K`. The only precondition
+is `x <= y` and the postcondition is `x <= result && result <= y`. Inputs
+and return share one of `u8`, `u16` or `u32`. The divisor is a positive
+literal fitting that type and a signed 32-bit integer. The ordered pair
+(0, 0) witnesses the entry domain. The rule excludes other statements,
+extra clauses, signed arithmetic, generic instances and asynchronous
+functions. It uses checked parameter identities, so consistently renaming
+the two binders preserves the proposition.
+
+Put U equal to the type maximum and Q equal to the integer quotient.
+Each line below denotes a nonnegative integer form. The first five
+premises follow from the type bounds and the entry guard.
+
+| ID | Form | Justification |
+| --- | --- | --- |
+| 1–5 | X, U−X, Y, U−Y, Y−X | Unsigned types and the ordered inputs |
+| 8 | U−Y+X | 4 + 1. Together with 5 this bounds the subtraction. |
+| 6–7 | Q, Y−X−KQ | Nonnegative floor division by a positive integer, after 8 |
+| 9 | Y−X−Q | 7 + (K−1) × 6 |
+| 10 | U−Q | 8 + 9 |
+| 11 | X+Q | 1 + 6 |
+| 12 | U−X−Q | 4 + 9 |
+
+Facts 11 and 12 bound the addition. Facts 6 and 9 establish the two
+postcondition inequalities. The kernel compares all four coefficients
+of each linear combination. It checks references and weights before
+arithmetic and rejects a future dependency even with zero weight.
+Coefficients and multipliers have magnitude at most 2³¹−1. The sum of
+two products fits a signed 64-bit integer.
+
+## Artifact and trust boundary
+
+The v1 artifact is at most 8 KiB. Its exact header binds the target, rule,
+module, function, type, premise, expression, conclusion, goals and two
+versioned arithmetic rules. The only allowed evidence is five ordered
+`lin` rows for goals 8 through 12. Each contains two pairs of earlier fact
+IDs and nonnegative coefficients in canonical decimal. Unknown rules,
+leading zeros, missing rows, trailing bytes and altered references fail.
+Source locations are reconstructed on each invocation.
+
+The trusted components are the installed frontend and binding checks,
+the C99 goal extractor and input adapter, the installed C100 kernel and
+its interpreter, and the stated integer and division rules. The evidence
+supplies no axioms. This does not verify the compiler, machine code,
+ownership, the caller in `main`, any unrelated function or platform behavior.

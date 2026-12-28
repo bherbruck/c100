@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.17-linux-x86_64"
+NAME = "c100-0.18-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -108,6 +108,17 @@ def main():
             ["build/seed-message"],
             ["build/stage3", "build", "examples/seed_nested.c100", "-o", "build/seed-nested"],
             ["build/seed-nested"],
+            ["build/stage3", "build", "examples/generics.c100", "-o", "build/seed-generics"],
+            ["build/seed-generics"],
+            ["build/stage3", "build", "examples/positions.c100", "--opt", "2", "-o", "build/seed-positions"],
+            ["build/seed-positions"],
+            ["build/stage3", "check", "tools/cert.c100", "--json"],
+            ["build/stage3", "check", "tools/bench.c100", "--json"],
+            ["build/c100", "bench", "compiler/seed.c100", "--replace", "48 <= c", "49 <= c",
+             "--samples", "4", "--call", "digit", "48"],
+            ["build/c100", "prove", "examples/midpoint.c100", "--certify", "midpoint",
+             "-o", "build/midpoint.cert", "--strict", "--json"],
+            ["build/c100", "replay-proof", "examples/midpoint.c100", "midpoint", "build/midpoint.cert", "--json"],
             ["build/stage3", "build", "examples/memory.c100", "-o", "build/seed-memory"],
             ["build/seed-memory"],
             ["build/c100", "run", "examples/compress.c100"],

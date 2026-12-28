@@ -55,6 +55,15 @@ jobs:
           build/stage3 check compiler/build.c100 --json
           build/stage3 check tools/format.c100 --json
           build/stage3 check tools/lock.c100 --json
+          build/stage3 check tools/bench.c100 --json
+          build/stage3 check tools/cert.c100 --json
+          build/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' --samples 4 --call digit 48
+          build/c100 prove examples/midpoint.c100 --certify midpoint -o build/midpoint.cert --strict --json
+          build/c100 replay-proof examples/midpoint.c100 midpoint build/midpoint.cert --json
+          printf 'damage' >> build/midpoint.cert
+          result=0
+          build/c100 replay-proof examples/midpoint.c100 midpoint build/midpoint.cert --json || result=$?
+          [ "$result" -eq 1 ]
           build/c100 lock examples/project/main.c100 -o build/project.lock
           build/c100 run examples/project/main.c100 --locked build/project.lock
           build/c100 lock examples/project/main.c100 -o build/repeated.lock
@@ -94,6 +103,10 @@ jobs:
           build/seed-message
           build/stage3 build examples/seed_nested.c100 -o build/seed-nested
           build/seed-nested
+          build/stage3 build examples/generics.c100 -o build/seed-generics
+          build/seed-generics
+          build/stage3 build examples/positions.c100 --opt 2 -o build/seed-positions
+          build/seed-positions
           build/stage3 build examples/memory.c100 --opt 2 -o build/seed-memory
           build/seed-memory
           build/c100 run examples/compress.c100
