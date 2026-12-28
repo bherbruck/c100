@@ -16,7 +16,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_RO
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -81,7 +81,12 @@ static const RuleInfo rules[]={
         "\"positions-safe\",\"indices-safe\",\"division-safe\",\"remainder-safe\","
         "\"byte-casts\",\"byte-order\",\"encoded-value\",\"exact-coverage\","
         "\"outside-unchanged\",\"next-offset\",\"termination\"]",
-        "exclusive-slice-usize-v1","typed-byte-store-v1"}
+        "exclusive-slice-usize-v1","typed-byte-store-v1"},
+    [FIRST]={"slice-scan-v2","checked-slice-v1","ind",15,6,
+        "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
+        "\"add-safe\",\"strict-decrease\",\"early-bound\",\"exit-bound\",\"termination\","
+        "\"prefix-exclusion\",\"first-match\",\"absence\"]",
+        "shared-slice-usize-v1","first-match-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -486,7 +491,7 @@ static bool slice_loop(Node *fn,ProofData *d) {
     r[5]=cursor->bits;
     d->width=value->type->bits;
     d->signed_type=value->type->is_signed;
-    d->rule=two ? BISECT : SCAN;
+    d->rule=two ? BISECT : FIRST;
     return true;
 }
 
@@ -904,6 +909,7 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
+        if (d->rule==FIRST && args[0]==9) return d->signed_type;
         /* A constructor, artifact or cache entry cannot assert this fact.
          * Supply only a theorem already replayed for this very program. */
         if (d->rule==EQUAL && (args[0]==28 || args[0]==29)) {
@@ -1208,16 +1214,29 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "goals false true selected-binder\n",
             sign,d->width,r[0] ? "!" : "",pair[r[1]],otherwise,pair[r[2]]);
         break;
-    case SCAN:
+    case SCAN: case FIRST: {
+        /* Keep the legacy header byte-for-byte. V2 binds the actual
+         * order test in both the body and the stronger conclusion. */
+        char claims[192]="";
+        if (d->rule==FIRST) {
+            Node *fn=d->subject;
+            int extra=snprintf(claims,sizeof claims,
+                "signature %u %u %u\npredicate P(j)=a[j]%sv\n"
+                "ensures result=first j in [0,a.len) with P(j) or a.len if none\n",
+                fn->flags,fn->type->effects.declared,fn->type->effects.inferred,comparisons[r[2]]);
+            if (extra<0 || (size_t)extra>=sizeof claims) return -1;
+        }
         n=snprintf(body,space,
             "forall a slice<%c%u> v %c%u cursor usize%u\nrequires true\n"
             "i=%u\nwhile i%sa.len\ninvariant i<=a.len\ndecreases a.len-i\n"
             "if a[i]%sv return i\ni=i+%u\nreturn %s\nensures result<=a.len\n"
-            "goals invariant-entry variant-bounds index-safe invariant-step add-safe "
-            "strict-decrease early-bound exit-bound termination\n",
+            "%sgoals invariant-entry variant-bounds index-safe invariant-step add-safe "
+            "strict-decrease early-bound exit-bound termination%s\n",
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
-            r[3],r[4] ? "a.len" : "i");
+            r[3],r[4] ? "a.len" : "i",claims,
+            d->rule==FIRST ? " prefix-exclusion first-match absence" : "");
         break;
+    }
     case EQUAL: {
         Node *fn=d->subject,*target=d->callee[0]->subject;
         const char *literal=r[7]==0 ? "-1" : r[7]==1 ? "0" : "1";
@@ -1425,8 +1444,8 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
     ProofData *root=&g->entries[g->count-1];
     char header[CAP],bytes[CAP+1];
     int n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
-    if (n<0 || n>=CAP) return 2;
-    size_t size=(size_t)n;
+    if ((n<0 || n>=CAP) && !(replay && root->rule==FIRST)) return 2;
+    size_t size=0;
     if (replay) {
         const Evidence *file=kernel->evidence;
         if (file) size=file->size;
@@ -1435,12 +1454,28 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
             if (status) return status;
         }
         const char *data=file ? file->bytes : bytes;
+        /* Legacy artifacts may discharge exactly the old theorem.
+         * This is a single-root rule. Rebuild its complete header and
+         * switch both the kernel tag and the reported goals together.
+         * Neither cache lookup nor new issuance can take this path. */
+        if (root->rule==FIRST && (n<0 || n>=CAP || size<(size_t)n || memcmp(data,header,n))) {
+            root->rule=SCAN;
+            n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
+            if (n<0 || n>=CAP) return 2;
+            if (size<(size_t)n || memcmp(data,header,n)) {
+                root->rule=FIRST;
+                return 1;
+            }
+        }
         if (size<(size_t)n || memcmp(data,header,n)) return 1;
         size_t at=(size_t)n;
         for (unsigned i=0;i<g->count;i++)
             if (!parse(&g->entries[i],data,size,&at)) return 1;
         if (at!=size) return 1;
-    } else memcpy(bytes,header,size);
+    } else {
+        size=(size_t)n;
+        memcpy(bytes,header,size);
+    }
     for (unsigned i=0;i<g->count;i++) {
         ProofData *d=&g->entries[i];
         d->kernel=kernel;
@@ -1522,6 +1557,8 @@ static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *na
         }
         if (!supported && fn && !path)
             printf(",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
+        if (d.rule==FIRST && !status)
+            printf(",\"predicate\":\"a[i]%sv\"",comparisons[d.branch[2]]);
         if ((d.rule==BYTE_READ || d.rule==BYTE_WRITE) && !status) {
             Node *error=d.subject->type->elem->error->decl;
             printf(",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
@@ -1530,6 +1567,7 @@ static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *na
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==FIRST) printf(",\"linear-induction-v1\",\"integer-total-order-v1\"");
         if (d.rule==BYTE_WRITE) printf(",\"natural-division-v1\",\"euclidean-remainder-v1\"");
         if (d.rule==BYTE_READ || d.rule==BYTE_WRITE)
             printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");

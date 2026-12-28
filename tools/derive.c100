@@ -64,9 +64,26 @@ i32 cursor_rows(i32 base) {
     return 0;
 }
 
+// V2 extends the eight scan bounds with exhaustion equality,
+// a typed empty prefix, its inheritance and all order classes.
 i32 scan() {
-    if (cursor_rows(0) != 0 || io_offer(10,1,6,1) != 0) { return 2; }
-    return io_offer(4,1,7,io_goal(7));
+    if (cursor_rows(0) != 0 || io_offer(10,1,6,1) != 0 ||
+        io_offer(4,1,7,io_goal(7)) != 0 || io_offer(7,1,4,1) != 0 ||
+        io_offer(0,io_goal(0),io_goal(9),8) != 0 || io_offer(0,1,1,4) != 0) { return 2; }
+    i32 op = io_goal(5);
+    i32 rank = 0;
+    while (rank < 3) {
+        bool hit = op == 1 || op == 3 || op == 4;
+        if (rank == 0) { hit = op == 0 || op == 1 || op == 5; }
+        if (rank == 2) { hit = op == 2 || op == 3 || op == 5; }
+        if (hit) {
+            if (io_offer(rank,op,1,14) != 0) { return 2; }
+        } else {
+            if (io_offer(rank,op,2,11) != 0) { return 2; }
+        }
+        rank = rank + 1;
+    }
+    return io_offer(0,3,1+2*io_goal(7),16);
 }
 
 // Convert each literal cut into a proposed half-open interval. The
@@ -244,7 +261,7 @@ i32 main() {
     if (io_goal(2) == 9) { return bisect(); }
     if (io_goal(2) == 8) { return calls(); }
     if (io_goal(2) == 7) { return partition(); }
-    if (io_goal(2) == 6) { return scan(); }
+    if (io_goal(2) == 15) { return scan(); }
     if (io_goal(2) == 5) {
         if (offer_choice(0) != 0) { return 2; }
         return offer_choice(1);

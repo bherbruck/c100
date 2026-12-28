@@ -85,16 +85,17 @@ i32 rank_of(i32 binder, i32 x, i32 a, i32 b) {
     return -1;
 }
 
-bool compare_rank(i32 at, i32 x, i32 a, i32 b) {
-    i32 left = rank_of(io_goal(at), x, a, b);
-    i32 test = io_goal(at + 1);
-    i32 right = rank_of(io_goal(at + 2), x, a, b);
+bool ordered_test(i32 test, i32 left, i32 right) {
     if (test == 0) { return left < right; }
     if (test == 1) { return left <= right; }
     if (test == 2) { return left > right; }
     if (test == 3) { return left >= right; }
     if (test == 4) { return left == right; }
     return left != right;
+}
+
+bool compare_rank(i32 at, i32 x, i32 a, i32 b) {
+    return ordered_test(io_goal(at+1),rank_of(io_goal(at),x,a,b),rank_of(io_goal(at+2),x,a,b));
 }
 
 bool fixed_width() {
@@ -189,7 +190,7 @@ i32 check_choice() {
     return 0;
 }
 
-// Tags 6, 10 and 11. Reuse four coefficients as (U, L, I, 1), where U is
+// Tags 6, 10, 11 and 15. Reuse four coefficients as (U, L, I, 1), where U is
 // the usize maximum, L the length and I the cursor at an arbitrary head.
 // The host binds the slice mode, exact loop, indexed access and exits.
 Form scan_form(i32 id, i32 side) {
@@ -216,6 +217,9 @@ Form scan_form(i32 id, i32 side) {
     // For fill or a failed side of comparison, 14 combines the head invariant L-I and the false guard
     // to give zero. Since both are nonnegative, this forces I = L.
     if (id == 14 && (io_goal(2) == 10 || io_goal(2) == 11)) { return Form{u:0, x:0, y:0, q:0}; }
+    // Tag 15 also needs the equality I=L on exhaustion, even when
+    // the body explicitly returns L and fact 15 only bounds that L.
+    if (id == 16 && io_goal(2) == 15) { return Form{u:0, x:0, y:0, q:0}; }
     // For scan, 14: early return I. 15: fallthrough I or L.
     if (id == 14 || io_goal(7) == 0) { return Form{u:0, x:1, y:-1, q:0}; }
     return Form{u:0, x:0, y:0, q:0};
@@ -258,9 +262,49 @@ bool cursor_induction() {
            induction(11,10,6) && induction(12,11,2) && induction(13,11,6);
 }
 
+// Tag 15. At each head no j in [0,I) satisfies a[j] op v.
+// Endpoints 0,1,2,3 denote zero, I, I+stride and L. A stable shared
+// slice and unchanged parameter preserve the prefix between heads.
+bool first_match() {
+    if (!induction(16,7,4)) { return false; }
+    // The typed order and entry position are fixed for all cases.
+    if (io_goal(9) < 0 || io_goal(9) > 1 || io_goal(3) != 0 ||
+        io_step(9,0) != 0 || io_step(9,1) != io_goal(0) ||
+        io_step(9,2) != io_goal(9) || io_step(9,3) != 8) { return false; }
+    // Preserve [0,I) on both paths. Fact 4 places it within [0,L).
+    if (io_step(10,0) != 0 || io_step(10,1) != 1 ||
+        io_step(10,2) != 1 || io_step(10,3) != 4) { return false; }
+    i32 order = 0;
+    while (order < 3) {
+        // Compare the actual element to the value in less, equal and
+        // greater order. Rank one represents the parameter.
+        i32 row = 11 + order;
+        if (io_step(row,0) != order || io_step(row,1) != io_goal(5)) { return false; }
+        if (ordered_test(io_goal(5),order,1)) {
+            // Fact 10 gives a valid match at I. Return that very
+            // index (14) after the inherited nonmatching prefix.
+            if (io_step(row,2) != 1 || io_step(row,3) != 14) { return false; }
+        } else {
+            // The singleton [I,I+1) is a miss, so adjoining it proves
+            // the invariant for exactly the successor in fact 11.
+            if (io_goal(6) != 1 || io_step(row,2) != 2 || io_step(row,3) != 11) {
+                return false;
+            }
+        }
+        order = order + 1;
+    }
+    // Fact 16 makes [0,I) all of [0,L). The actual final return
+    // selects I or L, both equal to the absence sentinel.
+    i32 exit = 1;
+    if (io_goal(7) == 1) { exit = 3; }
+    return io_step(14,0) == 0 && io_step(14,1) == 3 &&
+           io_step(14,2) == exit && io_step(14,3) == 16;
+}
+
 i32 check_scan() {
     if (io_goal(5) < 0 || io_goal(5) > 5 || io_goal(7) < 0 || io_goal(7) > 1) { return 1; }
     if (!cursor_induction() || !induction(14,10,6) || !induction(15,4,7)) { return 1; }
+    if (io_goal(2) == 15 && !first_match()) { return 1; }
     return 0;
 }
 
@@ -783,7 +827,7 @@ i32 main() {
     if (io_goal(2) == 9) { return check_bisect(); }
     if (io_goal(2) == 8) { return check_calls(); }
     if (io_goal(2) == 7) { return check_bytes(); }
-    if (io_goal(2) == 6) { return check_scan(); }
+    if (io_goal(2) == 6 || io_goal(2) == 15) { return check_scan(); }
     if (io_goal(2) == 5) { return check_choice(); }
     if (io_goal(2) == 4) { return check_extremum(false); }
     if (io_goal(2) == 3) { return check_extremum(true); }
