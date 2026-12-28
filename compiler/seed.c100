@@ -8700,7 +8700,7 @@ void recordLayout() {
         if (!slotType(ty) || count >= 64) { reject(200, begin); }
         // Validate even unused declarations. No alternate backend gets
         // a chance to supply the layout for an unsupported field.
-        if (irMode() && !recordType(ty) && ty != BOOL && integerWidth(ty) == 0) {
+        if (irMode() && !irFieldType(ty)) {
             reject(700,begin);
         }
         if (last == 0) { set(ARITY, s, name); }
@@ -10487,11 +10487,15 @@ i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
 // Boolean. Smaller scalar encodings occupy the low bits, with zeroes
 // above. Addresses never escape. A caller gives each by-value parameter
 // private storage and supplies a separate output buffer for aggregate results.
+#pure bool irFieldType(i32 k) {
+    if (arrayType(k)) { k = arrayElement(k); }
+    return recordType(k) || enumType(k) || k == BOOL || integerWidth(k) != 0;
+}
+
 i32 irItem(i32 k) {
     if (!arrayType(k)) { reject(700,reg(CURRENT)); }
-    i32 ty = arrayElement(k);
-    if (ty != BOOL && !enumType(ty) && integerWidth(ty) == 0) { reject(700,reg(CURRENT)); }
-    return ty;
+    if (!irFieldType(k)) { reject(700,reg(CURRENT)); }
+    return arrayElement(k);
 }
 
 #pure bool irAggregate(i32 k) { return recordType(k) || arrayType(k); }
@@ -10499,7 +10503,7 @@ i32 irItem(i32 k) {
 i32 irCells(i32 k) {
     if (recordType(k)) { return cells(k); }
     i32 item = irItem(k);
-    return arrayLength(k);
+    return tagCells(k);
 }
 
 // One allocation per charged aggregate temporary (newTemp). Fresh
@@ -10535,15 +10539,16 @@ void irCopy(i32 dst, i32 src, i32 k) {
 
 i32 irOwned(i32 t, i32 depth) {
     i32 v = irExpr(t,depth);
-    // A projected record can be a subobject of a live variable.
+    // A projected field or element can be part of a live variable.
     // Each callee or new binding must receive an independent copy.
-    if (!irAggregate(valueType(t)) || (kind(t) != ID && kind(t) != 46)) { return v; }
+    if (!irAggregate(valueType(t)) || (kind(t) != ID && kind(t) != 46 && kind(t) != INDEX)) { return v; }
     i32 dst = irBuffer(valueType(t));
     irCopy(dst,v,valueType(t));
     return dst;
 }
 
 void irWriteCell(i32 dst, i32 ty, i32 value) {
+    if (irAggregate(ty)) { irCopy(dst,value,ty); return; }
     i32 wide = value;
     if (integerWidth(ty) != 64 && integerWidth(ty) != -64) {
         wide = irFresh();
@@ -10553,6 +10558,7 @@ void irWriteCell(i32 dst, i32 ty, i32 value) {
 }
 
 i32 irReadCell(i32 ptr, i32 ty) {
+    if (irAggregate(ty)) { return ptr; }
     i32 wide = irFresh();
     irDef(wide); /* load i64, ptr  */ irChars(108111097); irChars(100032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(ptr); irByte(10);
     if (integerWidth(ty) == 64 || integerWidth(ty) == -64) { return wide; }
@@ -10586,6 +10592,15 @@ i32 irExtent(i32 k, i32 storage) {
 
 i32 irCellAddress(i32 k, i32 storage, i32 index) {
     if (sliceType(k)) { storage = irSlicePart(storage,0); }
+    // The bounds check uses elements. Scale only after that check,
+    // when the entire checked array layout fits in 256 cells.
+    i32 stride = cells(element(k));
+    if (stride > 1) {
+        i32 scaled = irFresh();
+        irDef(scaled); /* mul i64  */ irChars(109117108); irChars(32105054); irChars(52032000);
+        irRef(index); /* ,  */ irChars(44032000); irNum(stride); irByte(10);
+        index = scaled;
+    }
     i32 address = irFresh();
     irDef(address); /* getelementptr i64, ptr  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(storage); /* , i64  */ irChars(44032105); irChars(54052032); irRef(index); irByte(10);
     return address;
@@ -10597,7 +10612,7 @@ i32 irView(i32 t, i32 depth) {
     i32 base = io_get(LEFT,t);
     i32 k = valueType(base);
     i32 ty = irSliceItem(valueType(t));
-    if (kind(base) != ID || !sequence(k) || element(k) != ty) { reject(700,t); }
+    if ((kind(base) != ID && !arrayField(base)) || !sequence(k) || element(k) != ty) { reject(700,t); }
     i32 storage = irExpr(base,depth+1);
     i32 lo = irExpr(io_get(RIGHT,t),depth+1);
     i32 hi = irExpr(io_get(TYPE_BINDING,t),depth+1);
@@ -10653,10 +10668,10 @@ i32 irFieldAddress(i32 t, i32 depth) {
     i32 field = io_get(ARITY,k-STRUCT_BASE);
     i32 offset = 0;
     while (field != 0 && field != io_get(RIGHT,t)) {
-        offset = offset + cells(valueType(field));
+        offset = offset + tagCells(valueType(field));
         field = io_get(LINK,field);
     }
-    if (field == 0 || offset+cells(valueType(t)) > cells(k)) { reject(700,t); }
+    if (field == 0 || offset+tagCells(valueType(t)) > cells(k)) { reject(700,t); }
     return irOffset(irExpr(base,depth+1),offset);
 }
 
@@ -10671,9 +10686,8 @@ i32 irRecordLiteral(i32 t, i32 depth) {
         i32 ty = valueType(name);
         i32 v = irExpr(io_get(RIGHT,name),depth+1);
         i32 address = irOffset(dst,offset);
-        if (recordType(ty)) { irCopy(address,v,ty); }
-        else { irWriteCell(address,ty,v); }
-        offset = offset + cells(ty);
+        irWriteCell(address,ty,v);
+        offset = offset + tagCells(ty);
         name = io_get(LINK,name);
     }
     return dst;
@@ -10687,9 +10701,7 @@ i32 irArrayLiteral(i32 t, i32 depth) {
     i32 i = 0;
     while (p != 0) {
         i32 v = irExpr(p,depth+1);
-        i32 cell = irFresh();
-        irDef(cell); /* getelementptr i64, ptr  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(dst); /* , i64  */ irChars(44032105); irChars(54052032); irNum(i); irByte(10);
-        irWriteCell(cell,ty,v);
+        irWriteCell(irOffset(dst,i*cells(ty)),ty,v);
         i = i+1;
         p = io_get(NEXT,p);
     }
@@ -10711,8 +10723,7 @@ void irAssign(i32 target, i32 name, i32 root) {
     if (kind(target) == 46) {
         i32 address = irFieldAddress(target,0);
         i32 value = irExpr(root,0);
-        if (recordType(k)) { irCopy(address,value,k); }
-        else { irWriteCell(address,k,value); }
+        irWriteCell(address,k,value);
         return;
     }
     if (kind(target) == INDEX) {
@@ -10811,7 +10822,6 @@ i32 irExpr(i32 t, i32 depth) {
     if (op == RECORD) { return irRecordLiteral(t,depth); }
     if (op == 46) {
         i32 address = irFieldAddress(t,depth);
-        if (recordType(k)) { return address; }
         return irReadCell(address,k);
     }
     if (op == ARRAY) { return irArrayLiteral(t,depth); }
