@@ -339,7 +339,7 @@ a callee leaves the caller's original array intact.
     build/seed-arrays
 
 Each fixed array can hold up to 256 logical cells. Each struct can hold
-up to 512. An array counts its length times the size of its element.
+up to 1,023. An array counts its length times the size of its element.
 A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. It fits as a record and exceeds the
@@ -347,7 +347,11 @@ array limit even for a single element. The checker resolves forward
 references before enforcing both bounds, including arrays inside
 `Option` and `Result`. Arrays of arrays still require stage zero.
 
-The [temporary budget](#implementation-limits) applies independently. Constructing
+The largest record plus its temporary identifier fits exactly in the
+[1,024-slot function budget](#implementation-limits). A function can
+forward such a parameter to a `void` callee. A second temporary in
+that function exceeds the budget. Captures, arrays, async frames and
+the interpreter value stack keep their independent limits. Constructing
 a record from two literal `u64[256]` tables would require 1,027
 temporary slots in one function, exceeding the 1,024-slot limit even
 though its declaration is valid.

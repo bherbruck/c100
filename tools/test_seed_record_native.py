@@ -314,6 +314,18 @@ i32 main() {{ return check_copy(make()); }}
 """
 
 
+def record_layout(n):
+    assert n in (513, 1023, 1024)
+    middle = "u64[256] middle;" if n > 513 else ""
+    end = 0 if n == 513 else n - 769
+    return f"""module layout;
+struct Wide {{ u64[256] first; u64[256] second; {middle} u64[{end+1}] tail; }};
+Wide identity(Wide value) {{ return value; }}
+void inspect(Wide value) {{ #check(value.tail[{end}]==42); }}
+void forward(Wide value) {{ inspect(value); }}
+"""
+
+
 def record_frame(n):
     # A yield saves both the entry and current copies of each parameter.
     args = ",".join(f"Pair v{i}" for i in range(n))
@@ -327,8 +339,11 @@ def record_limits():
     for field in ("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;"):
         yield "module forward;struct Outer{" + field + "};type Rows=Row[129];" + \
               "struct Row{u8 x;u8 y;};i32 main(){return 0;}"
-    yield "module over;struct S{u64[256] a;u64[256] b;bool c;};i32 main(){return 0;}"
-    yield "module over;struct S{Option<T> x;};struct T{u8[256] a;u8[256] b;};i32 main(){return 0;}"
+    yield record_layout(1024) + "i32 main(){return 0;}"
+    yield ("module over;struct S{Option<T> x;};"
+           "struct T{u8[256] a;u8[256] b;u8[256] c;u8[255] d;};i32 main(){return 0;}")
+    # Legal 1023-cell layout, two independent temporaries need 1025 slots.
+    yield record_layout(1023) + "void extra(Wide x){auto y=x;auto z=1;}i32 main(){return 0;}"
     yield LARGE + "type List=Packet[1];"
     yield LARGE + "void use(Packet p){auto f=fn[p]()->bool{return p.valid;};}"
     yield record_frame(9)  # 9,216 cells exceed the 8,192-word task frame
@@ -417,6 +432,23 @@ i32 main(){auto v=[42];auto ignored=head(view(v,0,0));return 1;}
     yield "widths", widths(), 42
     yield "wide", wide(), 42
     yield "packet", packet(), 42
+    # Both 513-cell declarations were refused at the former layout boundary.
+    yield "plain_513", "module over;struct S{u64[256] a;u64[256] b;bool c;};i32 main(){return 0;}", 0
+    yield "tagged_513", "module over;struct S{Option<T> x;};struct T{u8[256] a;u8[256] b;};i32 main(){return 0;}", 0
+    for n in (513, 1023):
+        yield f"layout_{n}", record_layout(n) + "i32 main(){return 42;}", 42
+    # The discriminant and the complete inactive union payload must be
+    # reserved across both calls, including on the VM operand stack.
+    yield "tagged_forward", """module tagged;
+struct Big{u64[256] a;u64[256] b;u64[256] c;u64[254] d;};
+void unexpected(){#check(false);}
+void consume(Option<Big> value){
+    match(value){Some(v)=>{unexpected();}None=>{return;}}
+}
+void forward(Option<Big> value){consume(value);}
+void invoke(){forward(None);}
+i32 main(){invoke();return 42;}
+""", 42
     yield "full_layout", LARGE, 0
     yield "record_frame", record_frame(8), 42
     yield "full_packet", full_packet(), 42
@@ -424,7 +456,7 @@ i32 main(){auto v=[42];auto ignored=head(view(v,0,0));return 1;}
     yield "large_copy", large_record(), 42
     yield "large_owner", large_record().replace("return check_copy(make());",
         "own Split* p=alloc(make());p.second[253]=42;i32 x=cast<i32>(p.second[253]);free(p);return x;"), 42
-    yield "max_layout", ("module limits;struct S{u64[256] a;u64[256] b;};"
+    yield "inactive_layout", ("module limits;struct S{u64[256] a;u64[256] b;};"
                          "Option<S> empty(){return None;}i32 main(){match(empty()){"
                          "Some(v)=>{return 1;}None=>{return 42;}}}"), 42
     yield "deep", deep(32), 42

@@ -933,7 +933,10 @@ const i32 CALLBACK_BASE = 400000;
 // Array lengths use eight bits in pointer IDs. Keep their full storage
 // bound distinct from the containing record's transitive layout budget.
 const i32 ARRAY_CELLS = 256;
-const i32 RECORD_CELLS = 512;
+// The largest standalone record temporary must fit with its identifier.
+// Additional temporaries in the same function still count independently.
+const i32 TEMP_SLOTS = 1024;
+const i32 RECORD_CELLS = TEMP_SLOTS - 1;
 i32 cells(i32 k) {
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
@@ -1636,7 +1639,7 @@ i32 newTemp(i32 k) {
     if (sliceType(k)) { x = x + 1; }
     if (tagged(k)) { x = x + tagCells(k); }
     if (closure(k)) { x = x + io_get(SYMBOL, -k + 1); }
-    if (x > 1024) { reject(200, at()); }
+    if (x > TEMP_SLOTS) { reject(200, at()); }
     save(TEMP, x);
     typeName(k);
     temp(x);
@@ -3567,7 +3570,7 @@ const i32 SPILLS = 4096;
 void retain(i32 v, i32 ty) {
     if (reg(POLLING) == 0) { return; }
     i32 top = reg(SPILLS);
-    if (top >= 1024 || v <= 0 || v > 1024) { reject(200, at()); }
+    if (top >= 1024 || v <= 0 || v > TEMP_SLOTS) { reject(200, at()); }
     save(SPILLS + 2 * top + 1, v);
     save(SPILLS + 2 * top + 2, ty);
     save(SPILLS, top + 1);

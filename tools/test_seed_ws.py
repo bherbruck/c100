@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed ws ") as tmp:
         check(path, "E0200", STAGES[1:])
 
     for n in (255, 256):
-        path.write_text("module layout;struct S{Result<u8,Row> value;u8[256] suffix;};"
+        path.write_text("module layout;struct S{Result<u8,Row> value;u8[256] a;u8[256] b;u8[255] c;};"
                         f"struct Row{{u8[{n}] bytes;}};i32 main(){{return 0;}}")
         check(path, stages=STAGES[:1])
         if n == 255:

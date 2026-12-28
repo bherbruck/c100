@@ -244,10 +244,10 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     for decl, code in [
         (chain(33, False), "E0200"),
         (chain(33, True), "E0200"),
-        (dag + "struct Huge{R9 value;bool extra;};", "E0200"),
+        (dag + "struct Huge{R9 a;R9 b;};", "E0200"),
         ("struct Outer{Rows values;};type Rows=Row[129];struct Row{i32 a;i32 b;};", "E0200"),
         ("struct Row{u8[65] data;};type Rows=Row[4];", "E0200"),
-        ("struct S{u8[256] data;u8[256] tail;u8 other;};", "E0200"),
+        ("struct S{u8[256] a;u8[256] b;u8[256] c;u8[256] d;u8 other;};", "E0200"),
         ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),
         ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
