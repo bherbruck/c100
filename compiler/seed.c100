@@ -656,13 +656,24 @@ bool alias(i32 s) { return kind(s - 1) == TYPE; }
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
 
-// Encode the structural type as a pair. Scalar and record type IDs
-// fit in 22 bits, and the maximum supported length is 256 elements.
-#pure i32 arrayElement(i32 k) { return (k - ARRAY_BASE) / 512; }
+// Sequence IDs use an unsigned element code. Callback IDs are negative
+// declaration token numbers. The reserved gap above primitive types and
+// below ENUM_BASE holds every token in the 262144-entry arena.
+const i32 CALLBACK_BASE = 400000;
+#pure i32 packElement(i32 k) {
+    if (k < 0) { return CALLBACK_BASE - k; }
+    return k;
+}
+#pure i32 unpackElement(i32 k) {
+    if (k > CALLBACK_BASE && k < ENUM_BASE) { return CALLBACK_BASE - k; }
+    return k;
+}
+#pure bool elementType(i32 k) { return k < 0 || scalar(k) || recordType(k); }
+#pure i32 arrayElement(i32 k) { return unpackElement((k - ARRAY_BASE) / 512); }
 #pure i32 arrayLength(i32 k) { return (k - ARRAY_BASE) % 512; }
 #pure i32 element(i32 k) {
-    if (mutableSlice(k)) { return k - MUT_BASE; }
-    if (sliceType(k)) { return k - SLICE_BASE; }
+    if (mutableSlice(k)) { return unpackElement(k - MUT_BASE); }
+    if (sliceType(k)) { return unpackElement(k - SLICE_BASE); }
     return arrayElement(k);
 }
 
@@ -676,8 +687,8 @@ i32 cells(i32 k) {
 
 i32 arrayID(i32 elem, i32 count, i32 t) {
     if (elem == VOID) { reject(400, t); }
-    if ((!scalar(elem) && !recordType(elem)) || count > 256 / cells(elem)) { reject(200, t); }
-    return ARRAY_BASE + elem * 512 + count;
+    if (!elementType(elem) || count > 256 / cells(elem)) { reject(200, t); }
+    return ARRAY_BASE + packElement(elem) * 512 + count;
 }
 
 // Tag IDs are structural across imports and aliases. After graph loading
@@ -827,9 +838,9 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         i32 item = resolveBase(t + 2, scope, depth);
         if (item == VOID) { fail(400, start(t), finish(end)); }
         if (sliceType(item)) { fail(500, start(t), finish(end)); }
-        if (!scalar(item) && !recordType(item)) { reject(200, t); }
-        if (kind(t) == MUT_SLICE) { return MUT_BASE + item; }
-        return SLICE_BASE + item;
+        if (!elementType(item)) { reject(200, t); }
+        if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
+        return SLICE_BASE + packElement(item);
     }
     i32 elem = resolveBase(t, scope, depth);
     i32 last = baseEnd(t);
@@ -927,9 +938,17 @@ void recordCall(i32 edge, i32 target) {
 
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
-// Use the space above the register file, bounded by the host bank size.
+// Negative destinations in the queue denote invariant sequences. Their
+// elements must have exactly the same signature, contracts and flags.
 void conversion(i32 t, i32 want) {
-    if (want >= 0 || valueType(t) >= 0) { reject(400, t); }
+    i32 ty = valueType(t);
+    if (sequence(want) && sequence(ty)) {
+        if (element(ty) >= 0 || element(want) >= 0 ||
+            arrayType(ty) != arrayType(want) || mutableSlice(ty) != mutableSlice(want) ||
+            (arrayType(ty) && arrayLength(ty) != arrayLength(want))) { reject(400, t); }
+    } else {
+        if (want >= 0 || ty >= 0) { reject(400, t); }
+    }
     i32 next = reg(CONVERSIONS) + 2;
     if (next >= 262144) { reject(200, t); }
     save(next - 1, t);
@@ -944,6 +963,10 @@ void checkEffects() {
         i32 t = reg(next - 1);
         i32 s = -valueType(t);
         i32 dest = reg(next);
+        if (dest < 0) {
+            if (!sameSlot(element(-s), element(-dest))) { reject(400, t); }
+            continue;
+        }
         if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s))) { reject(400, t); }
         if (!directName(t) && !fitsBound(declaredBound(s), declaredBound(dest))) {
             reject(400, t);
@@ -1023,7 +1046,7 @@ bool sameSlot(i32 a, i32 b) {
     if (a == b) { return true; }
     if (a >= 0 || b >= 0) { return false; }
     return io_get(LINK, -a - 1) == io_get(LINK, -b - 1) &&
-           declaredBound(-a) == declaredBound(-b) && sameSignature(-a, -b);
+           terminating(-a) == terminating(-b) && declaredBound(-a) == declaredBound(-b) && sameSignature(-a, -b);
 }
 
 bool sameSignature(i32 a, i32 b) {
@@ -1495,8 +1518,8 @@ i32 makeView() {
     save(HELD, outer);
     if (n != 3) { reject(400, t); }
     i32 base = io_get(LEFT, t);
-    i32 ty = SLICE_BASE + element(valueType(base));
-    if (exclusive) { ty = MUT_BASE + element(valueType(base)); }
+    i32 ty = SLICE_BASE + packElement(element(valueType(base)));
+    if (exclusive) { ty = MUT_BASE + packElement(element(valueType(base))); }
     ensureSequence(ty);
     set(VALUE, t, ty);
     return t;
@@ -2147,6 +2170,30 @@ i32 atom(i32 t) {
     return v;
 }
 
+// Equivalent callback declarations can have distinct C wrapper types.
+// Evaluate the source once. Rebuild the destination from its typed fields,
+// preserving a slice's pointer and extent without casting either pointer.
+i32 copyCallbacks(i32 t, i32 want) {
+    i32 source = atom(t);
+    i32 dest = newTemp(want);
+    put(123);
+    if (arrayType(want)) {
+        put(123);
+        i32 i = 0;
+        while (i < arrayLength(want)) {
+            if (i != 0) { put(44); }
+            temp(source); /* .d[ */ chars(46100091); num(i); put(93);
+            i = i + 1;
+        }
+        put(125);
+    } else {
+        temp(source); /* .d, */ chars(46100044);
+        temp(source); /* .n */ chars(46110000);
+    }
+    put(125); line();
+    return dest;
+}
+
 // Descend the left spine iteratively. For each binary expression, record
 // the parent on its left child. Only right operands and nested primaries
 // recurse, following the same depth bound as the precedence parser.
@@ -2174,7 +2221,10 @@ i32 emit(i32 root, i32 expected) {
             ty = want;
             set(VALUE, t, ty);
         }
-        if (ty != want) { conversion(t, want); }
+        if (ty != want) {
+            conversion(t, want);
+            if (sequence(want)) { return finishTree(root, t, copyCallbacks(t, want)); }
+        }
         i32 a = io_get(LEFT, t);
         if (precedence(kind(t)) == 0 || a == 0) { return finishTree(root, t, atom(t)); }
         if (ty != BOOL) { set(OPERAND, t, ty); }
@@ -4646,7 +4696,6 @@ void callbackType(bool check) {
         signatureInfo(s);
         set(ARITY, s, count);
         set(OPERAND, s, at());
-        signatureType(s);
     }
     expect(59);
 }
@@ -4825,7 +4874,7 @@ void recordLayout() {
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (sliceType(ty)) { fail(500, start(begin), finish(at() - 1)); }
-        if (!dataType(ty) || count >= 64) { reject(200, begin); }
+        if (!slotType(ty) || count >= 64) { reject(200, begin); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
         set(VALUE, name, ty);
@@ -4836,12 +4885,43 @@ void recordLayout() {
     expect(59);
 }
 
-// Define both alternatives before emitting a tag typedef. All recursive
-// layout paths pass through a record, whose pending mark detects cycles.
+// Emit each named function-pointer typedef only after all parameter
+// and result types. A callback field occupies one cell, but its signature
+// still participates in the dependency graph. Cache the completed height
+// on the fn token and reject recursive signatures before emitting C.
+i32 defineCallback(i32 s, i32 depth) {
+    i32 height = io_get(VALUE, s + 2);
+    if (height < 0) { fail(400, start(s - 1), finish(io_get(OPERAND, s))); }
+    if (depth >= 32 || depth + height > 32) { reject(200, s); }
+    if (height > 0) { return height; }
+    set(VALUE, s + 2, -1);
+    height = 1;
+    i32 ty = io_get(SYMBOL, s);
+    i32 t = firstType(s);
+    i32 n = io_get(ARITY, s);
+    while (true) {
+        i32 child = defineField(ty, depth + 1, s);
+        if (height <= child) { height = child + 1; }
+        // A record may have been incomplete at signature collection.
+        if (arrayType(ty) && tagCells(ty) > 256) { reject(200, s); }
+        if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
+        if (n == 0) { break; }
+        ty = namedType(t);
+        t = nextType(t);
+        n = n - 1;
+    }
+    signatureType(s);
+    set(VALUE, s + 2, height);
+    return height;
+}
+
+// Define both alternatives before emitting a tag typedef. Recursive
+// layout paths pass through a record or a named callback signature.
 // The tag metadata packs tag-only depth, completed layout height (six
 // bits each) and size. Cache both bounds to handle shared subgraphs.
 i32 defineField(i32 ty, i32 depth, i32 field) {
-    if (arrayType(ty)) { ty = arrayElement(ty); }
+    if (sequence(ty)) { ty = element(ty); }
+    if (ty < 0) { return defineCallback(-ty, depth); }
     if (recordType(ty)) { return defineRecord(ty - STRUCT_BASE, depth); }
     if (!tagged(ty)) { return 0; }
     i32 index = tagIndex(ty) + 2;
@@ -4895,6 +4975,11 @@ i32 defineRecord(i32 s, i32 depth) {
 
 void resolveLayouts(bool define) {
     while (peek() != 0) {
+        if (define && peek() == TYPE && kind(at() + 3) == FN) {
+            i32 ignored = defineCallback(at() + 1, 0);
+            skipType();
+            continue;
+        }
         if (peek() == STRUCT) {
             if (define) {
                 i32 ignored = defineRecord(at() + 1, 0);
@@ -5313,8 +5398,8 @@ void compile() {
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     // Resolve every signature before any body, including recursive calls.
     const Phase[8] passes = [
-        Phase.Types, Phase.Layouts, Phase.Definitions, Phase.Templates,
-        Phase.Sequences, Phase.Aliases, Phase.Declarations, Phase.Calls
+        Phase.Types, Phase.Layouts, Phase.Aliases, Phase.Definitions,
+        Phase.Templates, Phase.Sequences, Phase.Declarations, Phase.Calls
     ];
     usize i = 0;
     while (i < passes.len) {

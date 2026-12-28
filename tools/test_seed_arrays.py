@@ -193,7 +193,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         "type A=i32[257];",
         "struct Pair{i32 x;i32 y;};type A=Pair[129];",
         "type A=i32[1];type B=A[2];",
-        "type Fn=fn(i32)->i32;type Callbacks=Fn[2];",
+        "type Fn=fn(i32)->i32;type Callbacks=Fn[257];",
         "void f(){auto nested=[[1],[2]];}",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")

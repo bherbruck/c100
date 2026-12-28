@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed structs ") as tmp:
 
     # Deliberate seed limits. Stage zero accepts both declarations.
     for decl in [
-        "type Fn=fn(i32)->i32; struct S{Fn cb;};",
+        "type Fn=fn(i32)->i32; struct S{Fn[256] items;Fn last;};",
         "struct S{" + "".join(f"u8 f{i};" for i in range(65)) + "};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
