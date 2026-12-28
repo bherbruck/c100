@@ -113,6 +113,42 @@ def async_proofs(path, cli, zero):
     assert refused.returncode == 1 and out.read_bytes() == b"previous executable"
 
 
+
+def byte_offsets(path, report, cli):
+    """Enumerate every potentially trapping pair for 216 guarded u8 updates."""
+    import itertools
+    import operator
+    ops = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
+           ">=": operator.ge, "==": operator.eq, "!=": operator.ne}
+    plan = itertools.product((-2, 0, 2), (-1, 0, 1), ops, (3, 254), (1, -1))
+    source = "module relationships;\n"
+    checks_by_start = {}
+    for j, (dx, dy, op, limit, sign) in enumerate(plan):
+        a = f"x{dx:+d}" if dx else "x"
+        b = f"y{dy:+d}" if dy else "y"
+        cond = f"{a}{op}{b} && y<={limit}" if sign > 0 else f"!({a}{op}{b} || y>{limit})"
+        source += f"u8 pick_{j}(u8 x,u8 y){{if({cond}){{return "
+        # Only x in these two-element sets can fail the final operation.
+        # A trapping guard has no continuation into the body.
+        xs = range(254, 256) if sign > 0 else range(2)
+        unsafe = any(0 <= x + dx <= 255 and 0 <= y + dy <= 255 and
+                     ops[op](x + dx, y + dy) == (sign > 0)
+                     for x in xs for y in range(limit + 1))
+        checks_by_start[len(source)] = unsafe
+        source += f"x{sign * 2:+d};}}return 0;}}\n"
+    path.write_text(source)
+    data = report(cli, path)
+    proved = 0
+    assert sum(checks_by_start.values()) == 119
+    for goal in data["obligations"]:
+        if goal["start"] in checks_by_start:
+            unsafe = checks_by_start.pop(goal["start"])
+            if goal["status"] == "proved":
+                assert not unsafe, goal
+                proved += 1
+    assert not checks_by_start and proved >= 56
+
+
 def exercise(folder, cli, zero):
     def report(cc, path, *args, status=0):
         checks.CC = cc
@@ -258,6 +294,86 @@ def exercise(folder, cli, zero):
     direct, other = compare(path, "--strict")
     assert direct["proved"] == other["proved"] == 5
 
+
+    byte_offsets(path, report, cli)
+
+    # An arbitrary iteration has a fresh counter. A strict guard proves
+    # both the access and the successor, regardless of the input length.
+    counter = ("module f;void f(slice<u8> a,slice<u8> b){"
+               "if(b.len<a.len){return;}usize i=0;"
+               "while(i<a.len)#invariant(i<=a.len){auto byte=b[i];i=i+1;}}")
+    path.write_text(counter)
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] == 4
+    graph = direct["inventory"]["formulas"]
+    snapshot, = [t for t in graph["terms"] if t.get("role") == "counter"]
+    assert snapshot["type"]["name"] == "usize"
+    assert counter[snapshot["source"]["start"]:snapshot["source"]["end"]] == "i"
+    goals = direct["obligations"]
+    assert [g["kind"] for g in goals] == [
+        "invariant entry", "index bounds", "overflow", "invariant preservation"]
+    assert all(root["complete"] for root in graph["roots"])
+    access = graph["terms"][graph["roots"][1]["predicate"]-1]
+    assert access["op"] == "lt" and access["args"][0] == snapshot["id"]
+    assert direct == report(cli, path, "--strict")
+    timed = report(cli, path, "--timeout", "0")
+    assert timed["timeout"] and not timed["proved"]
+
+    for source in (
+        "module f;void f(slice<u8> a,usize n){if(a.len<4||n>a.len-4){return;}auto x=a[n+3];}",
+        "module f;void f(slice<u8> a){usize i=0;while(i<a.len){auto b=view(a,0,i);i=i+1;}}",
+        "module f;void f(u32 n){u32 i=0;while(i<n)#invariant(i<=n){i=i+1;}}",
+    ):
+        path.write_text(source)
+        for result in compare(path, "--strict"):
+            assert result["proved"] and not result["unknown"]
+
+    # The length guard protects this offset only after its own addition
+    # returned normally. A later index proof must never erase that guard.
+    path.write_text("module f;void f(slice<u8> a,usize n){if(a.len!=n+4){return;}auto x=a[n+3];}")
+    direct, other = compare(path, "--strict", status=1)
+    for result in (direct, other):
+        assert [(g["kind"], g["status"]) for g in result["obligations"]] == [
+            ("overflow", "unknown"), ("overflow", "proved"), ("index bounds", "proved")]
+
+    # No assignment, exit, alias or nested loop may carry the guard into
+    # a later read of a different value. The inner loop examples trap on
+    # the second trip around the loop, even before another write.
+    loop = ("module f;void overwrite(mut usize* p,usize n){*p=n;}"
+            "void f(slice<u8> a,slice<u8> b,bool change){usize i=0;BODY}"
+            "i32 main(){u8[2] x=[1,2];f(view(x,0,2),view(x,0,1),true);return 0;}")
+    for body in (
+        "while(i<a.len){i=a.len;auto x=a[i];}",
+        "while(i<a.len){if(change){i=a.len;}auto x=a[i];i=i+1;}",
+        "while(i<a.len){usize j=0;while(j<2){auto x=a[i];i=a.len;j=j+1;}return;}",
+        "while(i<a.len){usize j=0;while(j<2 && a[i]!=0){i=a.len;j=j+1;}return;}",
+        "while(i<a.len){overwrite(&mut i,a.len);auto x=a[i];i=i+1;}",
+        "while(i<a.len){auto x=b[i];i=i+1;}",
+        "while(i<=a.len){auto x=a[i];i=i+1;}",
+        "while(i<a.len){auto x=a[i+1];i=i+1;}",
+        "while(i<a.len){i=i+1;}auto x=a[i];",
+        "while(i<a.len){i=a.len;break;}auto x=a[i];",
+        "if(a.len>b.len && !change){return;}usize k=1;auto x=b[k];",
+        "if(a.len!=b.len+1){return;}auto x=a[b.len+1];",
+        "if(a.len<b.len+1 || !change){return;}auto x=a[b.len+1];",
+    ):
+        denied(loop.replace("BODY", body), "index bounds", b"T0006")
+
+    denied("module f;void f(u64 n){u64 i=n;while(i<=n){i=i+1;}}"
+           "i32 main(){f(18446744073709551615);return 0;}", "overflow", b"T0001")
+    denied("module f;void f(u16 n){if(n>256){return;}auto x=cast<u8>(n);}"
+           "i32 main(){f(256);return 0;}", "cast", b"T0009")
+
+    # A changed starting value fails the base case. A non-unit jump
+    # can violate preservation on continue even if fallthrough is safe.
+    invariant = ("module f;void f(u32 n){u32 i=0;while(i<n)#invariant(i<=n){"
+                 "if(i==1){i=i+2;continue;}i=i+1;}}")
+    for source, kind in ((invariant, "invariant preservation"),
+                         (invariant.replace("i=0", "i=1"), "invariant entry")):
+        path.write_text(source)
+        for result in compare(path, "--strict", status=1):
+            assert any(g["kind"] == kind and g["enforcement"] == "blocked"
+                       for g in result["obligations"])
 
     # These premises are stronger than the old inventory could retain.
     # A callee can rewrite a mutable slice's elements but not its length.
@@ -762,7 +878,17 @@ def coverage(cli, zero, baseline):
     totals = {name: Counter() for name in compilers}
     missing = {name: [] for name in compilers}
     changes = []
+    differences = {}
     unknown = Counter()
+
+    def compare_proofs(name, left, right):
+        # Count source occurrences with multiplicity, independently of
+        # obligation IDs and the order of branch traversal.
+        def proved(data):
+            return occurrences({"obligations": [g for g in data["obligations"] if g["status"] == "proved"]})
+        delta = proved(left) - proved(right)
+        differences.setdefault(name, Counter()).update(k[0] for k in delta.elements())
+
     for path in paths:
         reports = {}
         for name, cc in compilers.items():
@@ -788,12 +914,18 @@ def coverage(cli, zero, baseline):
             totals[name].update(data["inventory"]["symbolic"])
             totals[name]["reports"] += 1
             totals[name]["selected"] += data["inventory"]["siteCounts"]["selected"]
+        compare_proofs("stageZeroOnly", reference, new)
+        compare_proofs("standaloneOnly", new, reference)
+        if baseline:
+            compare_proofs("gained", new, reports["before"])
+            compare_proofs("lost", reports["before"], new)
         unknown.update(g["kind"] for g in new["obligations"] if g["status"] == "unknown")
         if baseline and reports["before"]["inventory"]["symbolic"] != new["inventory"]["symbolic"]:
             changes.append(str(path.relative_to(ROOT)))
     assert missing["stageZero"] == missing["after"] and totals["after"]["reports"]
     print(json.dumps({"entries":len(paths),"withoutInventory":missing,
-                      "common":totals,"changed":changes,"standaloneUnknown":unknown},indent=2))
+                      "common":totals,"changed":changes,"provedDifferences":differences,
+                      "standaloneUnknown":unknown},indent=2))
 
 
 if __name__ == "__main__":
