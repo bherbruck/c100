@@ -1,4 +1,5 @@
 """Cross-mode deterministic witnesses, entry checks and races at publication."""
+import argparse
 import fcntl
 import json
 import os
@@ -6,11 +7,15 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--standalone", action="store_true", help="require an installed C100 toolchain")
+parser.add_argument("compiler", type=Path, nargs="?")
+options = parser.parse_args()
+default = "build/c100-ir-linux-x86_64/bin/c100" if options.standalone else "build/c100"
+CC = (options.compiler or ROOT / default).resolve(strict=True)
 ENTRY = """module app;
 import lib;
 import std.math;
@@ -96,6 +101,8 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     with CC.open("rb") as executable:
         installed = executable.read(10) == b"#!/bin/sh\n" and all(
             CC.with_name(name).is_file() for name in ("c100-plan", "c100-ir"))
+    if options.standalone and not installed:
+        parser.error("expected the installed CLI beside c100-plan and c100-ir")
     if installed:
         tools = work / "install/bin"
         tools.mkdir(parents=True)
