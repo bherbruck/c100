@@ -1,5 +1,9 @@
 # C100
 
+**The C you always hoped nobody would write.**
+
+[I asked when we were getting C100.](https://x.com/bherbruckx/status/2137315423854952589) I should’ve kept my mouth shut.
+
 C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. This repository builds a C99 development compiler and a smaller compiler written in C100 that can compile itself.
 
 ```c
