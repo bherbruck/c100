@@ -8,7 +8,7 @@ import signal
 import subprocess
 import tempfile
 
-from test_lsp import Client, span, unicode_batches
+from test_lsp import Client, document_limits, span, unicode_batches
 from test_seed_stream import ROOT, command, compile_module, tool_env
 
 SOURCE = ROOT / "tools/editor.c100"
@@ -123,7 +123,7 @@ def frame(data):
 
 def recovery(args, folder):
     for data in (b"Content-Length: 2\r\n\r\n{", b"Content-Length: -1\n\n",
-                 b"Content-Length: 2000001\n\n", b"x"*4096,
+                 b"Content-Length: 5242881\n\n", b"x"*4096,
                  b"Content-Length: 0\r\nContent-Length: 0\r\n\r\n"):
         assert not batch(args, data, folder, 2)
     for data in (b'"\xf4\x90\x80\x80"', b'"\\udfff"', b'"\\ud800x"', b"1.", b"[2,]", b"["*70 + b"]"*70):
@@ -686,6 +686,10 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
     for broken in (b"\xff", b"\xef\xbb\xbfmodule app;", b"module\x00", b"\rX"):
         entry.write_bytes(broken)
         command([driver, *flags, *locked], status=2)
+    entry.write_bytes(original.encode().rjust(4194304))
+    command([driver, *flags])
+    entry.write_bytes(b" " * 4194305)
+    command([driver, *flags, *locked], status=2)
     entry.write_text("broken but editable")
     doc = {"uri": entry.as_uri()}
 
@@ -916,8 +920,10 @@ def main():
             sub.mkdir()
             project_session(exe, stream, sub, args.trace)
             entry_session(exe, stream, sub, level, tools, args.zero, args.trace)
-            if args.large and level == 2:
-                compiler_edit(launch, folder)
+            if args.large:
+                document_limits(launch, folder)
+                if level == 2:
+                    compiler_edit(launch, folder)
             if args.trace:
                 audit(exe, stream, folder)
     print("C100 editor passed framing, transactional edits, navigation, UTF-16 diagnostics, reuse and recovery at O0 and O2")

@@ -623,6 +623,49 @@ def text_differential(folder):
         assert actual == responses(Path(sys.argv[2]).resolve(), False), "Baseline replies changed"
 
 
+def document_limits(args, folder):
+    # Use a valid frame at the exact byte limit and a decoded source
+    # exactly one MiB smaller. Later invalid edits must not advance
+    # the version or lose a previously checked high-offset declaration.
+    frame_limit = 5 * 1024 * 1024
+    document_limit = 4 * 1024 * 1024
+    uri = (folder / "boundary.c100").as_uri()
+    text = "module large; i32 value(){return 1;}".rjust(document_limit)
+    with subprocess.Popen(args, cwd=folder, env={"PATH": ""}, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            client = Client(proc)
+            client.request("initialize")
+            doc = {"uri": uri, "version": 1, "languageId": "c100"}
+            body = json.dumps({"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                               "params": {"textDocument": dict(doc, text=text)}}).encode()
+            client.send(body.ljust(frame_limit))
+            assert not client.diagnostics(uri, 1)
+            client.notify("textDocument/didOpen", textDocument=dict(doc, version=2, text=text+" "))
+            assert client.receive()["method"] == "window/logMessage"
+            point = {"line": 0, "character": 0}
+            client.notify("textDocument/didChange", textDocument=dict(uri=uri, version=2),
+                          contentChanges=[{"range": {"start": point, "end": point}, "text": " "},
+                                          {"text": "module lost;"}])
+            assert client.receive()["method"] == "window/logMessage"
+            outline = client.request("textDocument/documentSymbol", textDocument={"uri": uri})
+            assert [item["name"] for item in outline] == ["value"], outline
+            assert outline[0]["range"] == span(text, "i32 value(){return 1;}"), outline
+            client.notify("textDocument/didChange", textDocument=dict(uri=uri, version=2),
+                          contentChanges=[{"range": span(text, "1"), "text": "x"}])
+            issue, = client.diagnostics(uri, 2)
+            assert issue["code"] == "E0301" and issue["range"] == span(text, "1"), issue
+            client.change(uri, 3, text)
+            assert not client.diagnostics(uri, 3)
+            # Leave stdin open. A rejected length cannot wait for a body.
+            proc.stdin.write(b"Content-Length: %d\r\n\r\n" % (frame_limit+1))
+            proc.stdin.flush()
+            assert proc.wait(timeout=10) == 2 and not proc.stdout.read() and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def broken_frames(folder):
     # A malformed frame cannot be resynchronized like a bad JSON body.
     for frame in (b"Content-Length: 8\r\n\r\n{}",
@@ -639,4 +682,5 @@ if __name__ == "__main__":
         session(Path(tmp), False)
         text_differential(Path(tmp))
         broken_frames(Path(tmp))
+        document_limits([CC, "lsp"], Path(tmp))
     print("LSP framing, recovery, unsaved documents, incremental sync, UTF-16 and installed std passed")

@@ -12,23 +12,25 @@ i32 io_read(i32 index) { return -1; }
 i32 io_write(i32 ch) { return 0; }
 i32 io_number(i32 n) { return 0; }
 
-// Independent regions of the compiler host's bounded byte store. Reserve
-// the first megabyte for writes. Text offsets are measured in UTF-8 bytes.
-const i32 LIMIT=2000000;
-const i32 FRAME=1000000;
-const i32 POOL=3000000;
-const i32 LEFT=5000000;
-const i32 RIGHT=7000000;
-const i32 DOCS=9000000;
-const i32 URIS=26000000;
-// After the 64 URI slots, retain one validated capacity diagnostic
-// per document. A pull or exact reuse can outlive the child buffer.
-const i32 NOTES=26500000;
-const i32 OUTPUT=27000000;
-const i32 BASELINE=28000000;
+// Disjoint regions in the 64 MiB host byte store. The first MiB
+// holds writes. JSON decoding never needs more than the frame length.
+// The launch adapter pins path and source offsets between 28 and 33 MiB.
+const i32 MIB=1048576;
+const i32 MAX_FRAME=5*MIB;
+const i32 LIMIT=4*MIB;
+const i32 FRAME=MIB;
+const i32 POOL=FRAME+MAX_FRAME;
+const i32 LEFT=POOL+MAX_FRAME;
+const i32 RIGHT=LEFT+LIMIT;
+const i32 URIS=RIGHT+LIMIT;
+const i32 NOTES=20*MIB;
+const i32 BASELINE=21*MIB;
+const i32 DOCS=34*MIB;
 const i32 MAX_OPEN=64;
-const i32 MAX_TEXT=16777216;
-const i32 MAX_WORK=67108864;
+const i32 MAX_TEXT=16*MIB;
+const i32 GRAPH_BYTES=DOCS+MAX_TEXT;
+const i32 OUTPUT=GRAPH_BYTES+LIMIT;
+const i32 MAX_WORK=64*MIB;
 
 const i32 CURSOR=0;
 const i32 END=1;
@@ -122,7 +124,7 @@ i32 frame() {
             length=0;
             while (pos<n && digit(byte(FRAME+pos))) {
                 length=length*10+byte(FRAME+pos)-48;
-                if (length>LIMIT) { return -2; }
+                if (length>MAX_FRAME) { return -2; }
                 pos=pos+1;
             }
             while (pos<n && (byte(FRAME+pos)==32 || byte(FRAME+pos)==9)) { pos=pos+1; }
@@ -506,14 +508,13 @@ void invalid(i32 id) {
 
 // An entry server has one canonical, byte-for-byte URI. This never
 // grants access to a client path, even if it decodes to the same bytes.
-// Entry URI storage is shared with REPORT, used only by the MCP server.
-const i32 ENTRY_URI=33000000;
+// Keep both URI prefixes across the startup read of the saved entry.
+const i32 ENTRY_URI=25*MIB;
 const i32 ENTRY_SIZE=13;
-const i32 LIBRARY_URI=33010000;
+const i32 LIBRARY_URI=ENTRY_URI+4096;
 const i32 LIBRARY_SIZE=14;
 const i32 GRAPH_COUNT=15;
 const i32 NAV_START=16;
-const i32 GRAPH_BYTES=34000000;
 const i32 GRAPH_FILES=9;
 bool graphMode() { return get(ENTRY_SIZE)>0; }
 void stale(i32 id) {
@@ -560,7 +561,7 @@ bool entryStart() {
     // A saved source can contain syntax errors. The entry grant still
     // requires a regular, bounded UTF-8 file with valid line endings.
     i32 size=io_lock(28,3,0);
-    if (size<0 || (size>=3 && byte(SOURCE)==239 && byte(SOURCE+1)==187 && byte(SOURCE+2)==191)) { return false; }
+    if (size<0 || size>LIMIT || (size>=3 && byte(SOURCE)==239 && byte(SOURCE+1)==187 && byte(SOURCE+2)==191)) { return false; }
     set(CURSOR,SOURCE);
     set(END,SOURCE+size);
     set(FREE,POOL);
@@ -1054,7 +1055,7 @@ void document(i32 params, i32 kind, i32 id) {
         buffer=staged.base;
         size=staged.size;
     }
-    if (get(USED)-old+size>MAX_TEXT) { invalid(id); return; }
+    if (size>LIMIT || get(USED)-old+size>MAX_TEXT) { invalid(id); return; }
     bool reused=io_mode()==57 && exists && meta(slot,ERROR)>=0 && old==size && equal(base,buffer,size);
     if (!reused) {
         // Retain one previous clean text for exact repairs. No fingerprints,
@@ -1513,7 +1514,7 @@ i32 request(i32 size) {
 const i32 PATH_BYTES=30000000;
 const i32 PROOF_NAME=30004096;
 const i32 SOURCE=30010000;
-const i32 REPORT=33000000;
+const i32 REPORT=33*MIB;
 const i32 MAX_REPORT=400000;
 
 const i32 CHECK_TOOL=1;
@@ -1651,7 +1652,7 @@ void discover(i32 id,i32 tool,i32 value) {
             /* "entry":"main.c100","locked": */ lit(2482763016544432802); lit(3486005030058356973); lit(7263091371702523426); lit(7458);
             if (io_lock(28,0,0)==2) { /* true, */ lit(12024904052); } else { /* false, */ lit(1539183423718); }
         }
-        /* "imports":true,"source_bytes":2000000,"graph_bytes":4194304,"tools":[ */ lit(2515211562371478690); lit(8063283255622548026); lit(7343654749024614773); lit(3485998880075452787); lit(6904514173681047088); lit(3560351791448931554); lit(8063846192276888121); lit(3142378649199);
+        /* "imports":true,"source_bytes":4194304,"graph_bytes":4194304,"tools":[ */ lit(2515211562371478690); lit(8063283255622548026); lit(7343654749024614773); lit(3487705631632036211); lit(6904514173681047092); lit(3560351791448931554); lit(8063846192276888121); lit(3142378649199);
         i32 i=1;
         while (i<=COVERAGE_TOOL) {
             if (i!=1) { emit(44); }
