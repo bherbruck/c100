@@ -105,8 +105,8 @@ void set(i32 bank, i32 key, i32 value) {
 
 i32 reg(i32 key) { return io_get(0, key); }
 void save(i32 key, i32 value) { set(0, key, value); }
-void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || (irApi() && io_get(NATIVE_NAMES,3) != 0))) { i32 ignored = io_write(ch); } }
-void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || (irApi() && io_get(NATIVE_NAMES,3) != 0))) { i32 ignored = io_number(n); } }
+void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || (irApi() && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_write(ch); } }
+void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || (irApi() && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_number(n); } }
 
 void fail(i32 code, i32 begin, i32 end) {
     i32 ignored = io_error(code, begin, end);
@@ -12800,8 +12800,8 @@ void compile() {
         if (io_get(NATIVE_NAMES,1) != 0) { irFloatHelpers(); }
         if (io_get(NATIVE_NAMES,1) == 2) { irFusedHelpers(); }
         // Only symbol registration and the C header use the text channel.
-        // Token 3 is part of the module declaration, never an SSA binding.
-        set(NATIVE_NAMES,3,1);
+        // A negative marker replaces the final nonnegative frame list head.
+        set(NATIVE_NAMES,3,-1);
         cApi();
         return;
     }
