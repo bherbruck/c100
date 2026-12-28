@@ -82,6 +82,11 @@ def modules(folder):
     dep.write_text("module math.lib; import root;")
     err = run(CC, "check", source, status=1)
     assert b"cycle" in err.stderr
+    sandbox = folder / "restricted"
+    sandbox.mkdir()
+    (sandbox / "math").symlink_to(api, target_is_directory=True)
+    dep.write_text("module math.lib; pub i32 hidden(){return 0;}")
+    run(CC, "check", source, "--root", sandbox, status=1)
 
 
 def programs(folder):
@@ -114,13 +119,15 @@ def programs(folder):
                 code = f"i32 main(){{{sign}{w} x={x}; auto z=x{op}{y};{check}return 42;}}"
                 cases.append((code, 42 if ok else "T0001"))
     src = folder / "test.c100"
+    src.write_bytes((ROOT / "examples/modules.c100").read_bytes())
+    differential(src, 0, ("--root", ROOT))
     for code, want in cases:
         src.write_text("module test; " + code)
         differential(src, want)
     for name in ("midpoint", "callback", "ledger", "regions", "ownership", "count"):
         src.write_bytes((ROOT / "examples" / (name + ".c100")).read_bytes())
         differential(src,42 if name == "callback" else 0)
-    print("Compared",len(cases)+6,"programs in interpreter and native -O0/-O2")
+    print("Compared",len(cases)+7,"programs in interpreter and native -O0/-O2")
 
 
 with tempfile.TemporaryDirectory(prefix="c100 tests ") as tmp:

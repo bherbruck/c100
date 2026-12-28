@@ -87,6 +87,8 @@ static Function *declare(Builder *b, Node *decl) {
     Program *p = b->program;
     Function *f = arena_alloc(b->ctx, sizeof(*f));
     f->decl = decl;
+    f->origin = decl->span;
+    f->name = decl->name;
     decl->codegen = f;
     f->id = ++p->count;
     if (p->last) p->last->next = f;
@@ -431,6 +433,38 @@ static bool reuse(Context *ctx, Function *f, Function *old) {
     return true;
 }
 
+static bool range(Function *f, unsigned start, uint64_t width) {
+    return start < f->slots && width <= f->slots - start;
+}
+
+static bool numeric(uint64_t encoding) {
+    unsigned bits = encoding & 255;
+    return encoding < 512 && (bits==1 || bits==8 || bits==16 || bits==32 || bits==64);
+}
+
+/* Validate frame accesses and branch targets before handing a checked
+   generation to either executor, including instructions copied on reload. */
+static bool valid(Function *f, Ins x) {
+    if (x.dst >= f->slots || x.a >= f->slots || x.span.source != f->origin.source ||
+        x.span.start > x.span.end || x.span.end > f->origin.source->length) return false;
+    switch (x.op) {
+    case K_COPY: return range(f,x.a,x.imm) && range(f,x.dst,x.imm);
+    case K_LOAD: return range(f,x.dst,x.imm);
+    case K_ALLOC: case K_STORE: return range(f,x.a,x.imm);
+    case K_INDEX: return range(f,x.a,2) && x.b < f->slots && x.imm;
+    case K_VIEW: return range(f,x.a,2) && range(f,x.b,2) && range(f,x.dst,2) && x.imm;
+    case K_OP: return x.b < f->slots && (x.imm>>16) <= NOT && numeric(x.imm & 65535);
+    case K_CAST: return numeric(x.b) && numeric(x.imm);
+    case K_GUARD: return x.imm >= CHECK && x.imm <= INVARIANT;
+    case K_BRANCH: return x.b <= 1 && x.imm < f->count;
+    case K_JUMP: return x.imm < f->count;
+    case K_CALL: return range(f,x.a,2) && range(f,x.b,x.imm);
+    case K_RET: return !x.imm || (x.imm == f->result && range(f,x.a,x.imm));
+    case K_CONST: case K_ADDR: case K_OFFSET: case K_FREE: case K_MARK: case K_RELEASE: return true;
+    }
+    return false;
+}
+
 Program *lower(Context *ctx, Program *previous) {
     Program *p = arena_alloc(ctx, sizeof(*p));
     Builder b = {.ctx=ctx, .program=p};
@@ -447,6 +481,18 @@ Program *lower(Context *ctx, Program *previous) {
         if (old && reuse(ctx, f, old)) p->reused++;
         else function(&b, f);
         if (old) old = old->next;
+    }
+    Function **table = arena_alloc(ctx,(p->count+1u)*sizeof(*table));
+    for (Function *f = p->first; f; f = f->next) {
+        table[f->id] = f;
+        f->table = table;
+        for (unsigned i=0; i<f->count; ++i) {
+            if (!valid(f,f->code[i]) || (i+1==f->count && f->code[i].op!=K_RET)) {
+                ctx->failed = true;
+                fprintf(stderr,"c100: invalid IR in function %u at instruction %u\n",f->id,i);
+                return NULL;
+            }
+        }
     }
     return p;
 }

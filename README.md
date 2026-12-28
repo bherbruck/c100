@@ -1,6 +1,6 @@
-# C100  /  Design draft 0.1
+# C100
 
-C100 is a small systems language for short edit cycles. A function has an interface a caller can depend on, an implementation that can change, and a set of obligations the compiler can report independently.
+C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. This repository builds a C99 development compiler and a smaller compiler written in C100 that can compile itself.
 
 ```c
 module demo;
@@ -19,30 +19,46 @@ i32 main() {
 }
 ```
 
-This repository contains a proposed language, an implementation plan and runnable acceptance harness. No compiler has been implemented yet. The example above targets M2. The full draft is a design target, with narrower milestone profiles defined in the roadmap.
+## Try it
 
-## Start here
+Use Linux x86-64, Make and a C99 compiler. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The tests, editor tools and packaging use Python 3.12 with its standard library.
 
-1. Read [the language](spec/language.md) and [grammar](spec/grammar.md).
-2. Read [the compiler design](docs/compiler.md) and [milestones](docs/roadmap.md).
-3. Give [the kickoff prompt](START.md) to Codex from the root of this directory.
-4. Run `python3 tools/test.py --lint` today. After M1 run `python3 tools/test.py --compiler build/c100`.
+```sh
+make
+build/c100 check examples/midpoint.c100 --json
+build/c100 eval examples/midpoint.c100 midpoint 40 44
+build/c100 run examples/midpoint.c100
+build/c100 prove examples/midpoint.c100 --strict
+build/c100 build examples/midpoint.c100 -o build/midpoint --opt 2
+build/midpoint
+```
 
-Python is test tooling only. The seed implementation uses ISO C99 with a small host adapter. Native builds use external Clang/LLVM. No vendored compiler or third-party libraries in the core. First reference host is Linux x86-64. No project license has been selected.
+The evaluation prints `42`. The interpreter and compiled program exit successfully without output. Try `eval examples/midpoint.c100 midpoint 44 40` to see the precondition trap. Checking, interpreting, proving and fuzzing work without Clang.
 
-## Repository map
+| Command | Result |
+| --- | --- |
+| `make test` | Conformance at both optimization levels, differential execution, ownership, live edits, proof, replay, ABI and protocol tests |
+| `make bootstrap` | Build stages 1–3, compare token boundaries, intermediate output and executable bytes, test stages 2 and 3 |
+| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.1-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
+| `make bench` | Print measurements for 100, 1,000 and 10,000 functions |
+| `make clean` | Remove the generated build directory |
 
-| Path | Responsibility |
-|---|---|
-| bootstrap/ | Finite seed compiler and build instructions |
-| compiler/ | Self-hosted implementation, eventually the only feature-development tree |
-| runtime/ | Trap, allocation, OS and live-session support |
-| std/ | Library written in C100 |
-| spec/ | Normative draft, syntax and safety semantics |
-| docs/ | Implementation decisions, interfaces, validation and milestones |
-| tests/cases/ | One source per independently executable expectation |
-| examples/ | Programs for readers and future integration tests |
-| bench/ | Incremental edit and runtime measurements |
-| tools/ | Developer scripts independent of compiler internals |
+The reference run used GCC 14.2, Clang 19.1.7 and Python 3.12.14 on Debian 13. Keep the extracted directory layout together. The compiler finds its runtime objects beside its own executable. Finished ordinary programs run independently.
 
-Commit decisions with their examples and tests. Keep generated IR, caches and stage binaries out of source control.
+## What is implemented
+
+| Area | Where to start |
+| --- | --- |
+| Language | [Draft reference](spec/language.md), [grammar](spec/grammar.md) and [checker decisions](docs/semantics.md) |
+| Execution | [Driver, IR, runtime and command reference](bootstrap/README.md), [trap codes](runtime/README.md) |
+| Functions and storage | [Callbacks](examples/callback.c100), [records and views](examples/ledger.c100), [loans and closures](examples/ownership.c100), [regions](examples/regions.c100) |
+| Library | [Checked math and binary search](std/README.md), [module imports](examples/modules.c100) |
+| Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [measurements](bench/results.md) |
+| Verification | [Counterexamples, replay, strict and exhaustive verification](docs/verification.md), [loop termination](examples/count.c100) |
+| Self-hosting | [Frozen profile and reproducibility](compiler/README.md), [C100 compiler source](compiler/seed.c100), [host ABI](docs/ffi.md) |
+
+The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the finite scalar seed. Live updates reuse syntax, checked IR and selected proofs, and still recheck semantics across the module graph. Live state is one host-owned `i32`. A general foreign interface, persistent caches, background verification and cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
+
+No project license has been selected.
+
+[Generic functions](docs/generics.md) and [typed macros](docs/macros.md) are separate design proposals. Their syntax remains reserved.

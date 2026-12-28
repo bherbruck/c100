@@ -1,0 +1,23 @@
+module std.search;
+
+// Return the first index whose value is at least key, or values.len.
+// The caller supplies a nondecreasing sequence.
+pub #pure #terminates
+usize lower_bound(slice<i32> values, i32 key)
+    #ensures(result <= values.len)
+{
+    usize lo = 0;
+    usize hi = values.len;
+    while (lo < hi)
+        #invariant(lo <= hi && hi <= values.len)
+        #decreases(hi - lo)
+    {
+        usize mid = lo + (hi - lo) / 2;
+        if (values[mid] < key) {
+            lo = mid + 1;
+            continue;
+        }
+        hi = mid;
+    }
+    return lo;
+}

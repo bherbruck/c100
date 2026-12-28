@@ -161,10 +161,20 @@ static Node *member(Checker *c, Node *n, Type *t) {
     FAIL(n,"E0301","Unknown member '%s' of %s",n->name,t->name);
 }
 
+/* Alias expansion can form a DAG. Remember successful function comparisons
+ * during one conversion, so fn(A,A) nested through aliases stays tractable. */
+typedef struct { const Type *a, *b; } Match;
+typedef struct {
+    Match matches[256];
+    unsigned used, calls;
+} Comparison;
+
+static bool compare_types(Comparison *m, const Type *a, const Type *b);
+
 /* Contracts are positional. Constants and enum members have declaration identity. */
-static bool equal_expr(Node *a, Node *b) {
+static bool equal_expr(Comparison *m, Node *a, Node *b) {
     if (!a || !b) return a == b;
-    if (a->kind != b->kind || !same_type(a->type,b->type)) return false;
+    if (a->kind != b->kind || !compare_types(m,a->type,b->type)) return false;
     if (a->binding != b->binding) {
         if (!a->binding || !b->binding || a->binding->kind != N_PARAM ||
             b->binding->kind != N_PARAM || a->binding->index != b->binding->index)
@@ -172,32 +182,45 @@ static bool equal_expr(Node *a, Node *b) {
     }
     if (a->kind == N_INT || a->kind == N_BOOL) return a->value == b->value;
     if (a->kind != N_ID && a->name && (!b->name || !IS(a->name,b->name))) return false;
-    return equal_expr(a->left,b->left) && equal_expr(a->right,b->right);
+    return equal_expr(m,a->left,b->left) && equal_expr(m,a->right,b->right);
 }
 
-static bool signature(const Type *a, const Type *b) {
+static bool signature(Comparison *m, const Type *a, const Type *b) {
     if (closure(a) || closure(b)) return a == b;
-    if (!same_type(a->elem,b->elem)) return false;
+    if (!compare_types(m,a->elem,b->elem)) return false;
     Node *x = a->decl->params, *y = b->decl->params;
     for (; x && y; x=x->next,y=y->next)
-        if (!same_type(x->type,y->type)) return false;
+        if (!compare_types(m,x->type,y->type)) return false;
     if (x || y) return false;
     x = a->decl->clauses;
     y = b->decl->clauses;
     for (; x && y; x=x->next,y=y->next)
-        if (x->kind != y->kind || !equal_expr(x->left,y->left)) return false;
+        if (x->kind != y->kind || !equal_expr(m,x->left,y->left)) return false;
     return !x && !y;
+}
+
+static bool compare_types(Comparison *m, const Type *a, const Type *b) {
+    if (++m->calls > 1000000) return false;
+    if (a == b) return true;
+    if (!a || !b || a->kind != b->kind || a->flags != b->flags) return false;
+    switch (a->kind) {
+    case TY_FN:
+        for (unsigned i=0; i<m->used && i<256; i++)
+            if (m->matches[i].a == a && m->matches[i].b == b) return true;
+        if (!signature(m,a,b)) return false;
+        m->matches[m->used++ % 256] = (Match){a,b};
+        return true;
+    case TY_ARRAY: case TY_PTR: case TY_SLICE:
+        return a->length == b->length && compare_types(m,a->elem,b->elem);
+    default: return false; /* primitive types are interned, records and enums nominal */
+    }
 }
 
 bool same_type(const Type *a, const Type *b) {
     if (a == b) return true;
-    if (!a || !b || a->kind != b->kind || a->flags != b->flags) return false;
-    switch (a->kind) {
-    case TY_FN: return signature(a,b);
-    case TY_ARRAY: case TY_PTR: case TY_SLICE:
-        return a->length == b->length && same_type(a->elem,b->elem);
-    default: return false; /* primitive types are interned, records and enums nominal */
-    }
+    Comparison m;
+    m.used = m.calls = 0;
+    return compare_types(&m,a,b);
 }
 
 /* Check aggregate size independently of host integer wrap. Scalar slots are
@@ -345,7 +368,10 @@ static bool direct(Node *n) {
 
 static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
     if (same_type(target,src)) return true;
-    if (target->kind != TY_FN || src->kind != TY_FN || !signature(target,src)) return false;
+    if (target->kind != TY_FN || src->kind != TY_FN) return false;
+    Comparison m;
+    m.used = m.calls = 0;
+    if (!signature(&m,target,src)) return false;
     if ((target->flags & F_TERMINATES) && !(src->flags & F_TERMINATES)) return false;
     unsigned required = permitted(target->flags);
     if (!(permitted(src->flags) & ~required)) return true;

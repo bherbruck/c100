@@ -23,6 +23,8 @@ static Z mul(Z a, Z b) {
     return a.n && b.n ? (Z){a.n * b.n, a.sign * b.sign} : zero;
 }
 static Z bound(const Type *t, bool upper) {
+    /* The symbolic value of a slice is its length in elements (usize). */
+    if (t && t->kind == TY_SLICE) return upper ? pos(UINT64_MAX) : zero;
     if (!t || !t->bits || t->bits > 64) return invalid;
     if (!upper) return t->is_signed ? neg(pos(UINT64_C(1) << (t->bits - 1))) : zero;
     return pos(UINT64_MAX >> (64 - t->bits + (t->is_signed ? 1 : 0)));
@@ -275,12 +277,29 @@ static bool same(Term *a, Term *b, int *budget) {
     if (a->op == S_NUM) return a->z.sign == b->z.sign && a->z.n == b->z.n;
     return same(a->a, b->a, budget) && same(a->b, b->b, budget);
 }
+/* Disequalities cannot generally be converted into a single linear row.
+ * Keep them available through dominating conjunctions and negations. */
+static Verdict known(Term *premise, bool positive, Term *want, int *budget) {
+    if (--*budget < 0) return UNKNOWN;
+    if (same(premise, want, budget)) return positive ? PROVED : REFUTED;
+    if (premise->op == S_NOT) return known(premise->a, !positive, want, budget);
+    if ((positive && premise->op == S_AND) || (!positive && premise->op == S_OR)) {
+        Verdict left = known(premise->a, positive, want, budget);
+        return left != UNKNOWN ? left : known(premise->b, positive, want, budget);
+    }
+    if (premise->op == S_EQ && want->op == S_EQ &&
+        same(premise->a, want->b, budget) && same(premise->b, want->a, budget))
+        return positive ? PROVED : REFUTED;
+    return UNKNOWN;
+}
 static Verdict query(Fact *facts, Term *x, int *budget) {
     if (--*budget < 0) return UNKNOWN;
     if (x->op == S_NUM) return x->z.n ? PROVED : REFUTED;
     int matches = VISITS;
-    for (Fact *f = facts; f && matches > 0; f = f->next, matches--)
-        if (same(f->test, x, &matches)) return f->positive ? PROVED : REFUTED;
+    for (Fact *f = facts; f && matches > 0; f = f->next) {
+        Verdict v = known(f->test, f->positive, x, &matches);
+        if (v != UNKNOWN) return v;
+    }
     if (x->op == S_NOT) return invert(query(facts, x->a, budget));
     if (x->op == S_AND || x->op == S_OR) {
         bool and_op = x->op == S_AND;

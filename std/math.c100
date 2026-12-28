@@ -1,0 +1,19 @@
+module std.math;
+
+pub #pure #terminates
+u32 midpoint(u32 a, u32 b)
+    #requires(a <= b)
+    #ensures(a <= result && result <= b)
+{
+    return a + (b - a) / 2;
+}
+
+pub #pure #terminates
+i32 clamp(i32 value, i32 lo, i32 hi)
+    #requires(lo <= hi)
+    #ensures(lo <= result && result <= hi)
+{
+    if (value < lo) { return lo; }
+    if (value > hi) { return hi; }
+    return value;
+}

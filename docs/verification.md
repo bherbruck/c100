@@ -1,0 +1,154 @@
+# Verifying a C100 program
+
+Run these commands from the repository root after `make`. The stage-zero
+compiler performs verification in-process. These commands need no Clang,
+external solver or network access.
+
+## Start with a counterexample
+
+```sh
+build/c100 prove examples/faulty_midpoint.c100 --strict --json
+build/c100 fuzz examples/faulty_midpoint.c100 midpoint --seed 84 --save build/failure.json
+build/c100 replay examples/faulty_midpoint.c100 build/failure.json
+build/c100 prove examples/midpoint.c100 --strict --json
+```
+
+The first two commands intentionally exit 1. In the faulty definition the
+addition can overflow before division. The fuzzer starts with boundary
+values and shrinks the overflow to `[1, 4294967295]`. Its mathematical sum
+is 2³². Both inputs satisfy `a <= b`. Replay checks the same trap, source
+span, coverage bitmap and branch-order fingerprint on the same source
+revision. Choose a fresh output path for another run.
+
+In the corrected definition, put `d = b - a`. The entry guard implies
+`0 <= d <= UINT32_MAX - a`. For `q = d / 2`, truncation gives
+`0 <= q <= d`. Adding `a` proves both that the result fits and that
+`a <= a + q <= b`. The verifier establishes these relations for arbitrary
+admitted inputs before checking the concrete call in `main`.
+
+## Interpreting a report
+
+`prove FILE` analyzes all functions in the loaded module graph, including
+lambdas. Use `--json` for the schema-1 envelope. Each obligation carries
+its enclosing module and function, ordinal, originating module, half-open
+byte span, source snippet up to 512 bytes, kind, status and enforcement.
+The path lists up to 64 recent branch or guard premises as
+`[start, end, polarity]`, newest first. The dependency list conservatively
+includes the whole module graph. The termination summary counts separately
+proved totality claims. Results are synchronous.
+
+| Status | Interpretation |
+| --- | --- |
+| `proved` | The obligation follows from the current premises. |
+| `refuted` | The verifier derived failure under those premises. That path might itself be infeasible. |
+| `unknown` | The analysis could not decide the obligation or reached its time budget. |
+
+A successful ordinary command means the program can run with guards.
+Inspect `unknown` and `refuted` separately. Runtime guards remain in the
+checked IR even when a safety check is marked `static`. Source-level
+`#prove` and `#decreases` require static discharge. An unresolved mandatory
+obligation blocks checking, building, execution and live publication with
+`E0700`. A refuted mandatory obligation gives `E0701`. `--strict` also
+blocks on unresolved or refuted safety checks, including arithmetic inside
+contracts. Detected infeasible entry conditions appear separately and fail
+strict mode.
+
+```sh
+build/c100 prove examples/midpoint.c100 --timeout 0 --json
+build/c100 prove examples/count.c100 --strict
+build/c100 prove examples/count.c100 --timeout 0 --json
+```
+
+The first command keeps the guards. The last command exits 1 because a
+zero millisecond budget prevents discharging the loop variant and local
+theorem. Timeouts measure process CPU time and are checked between proof
+steps. Ordinary symbolic verification has no default deadline.
+
+## What the symbolic verifier checks
+
+- Evaluate expressions in source order with distinct terms for successive
+  assignments. Split short-circuit expressions and branches. Learn guards
+  only on normal continuation. User postconditions refer to entry values.
+- Use signed magnitudes, integer type bounds, dominating comparisons and
+  bounded linear elimination. Derivations that exceed the mathematical
+  representation, row count, term count or expression budget are discarded.
+  Multiplication by small constants and bounds on nonnegative quotients
+  and remainders are supported. General nonlinear reasoning is incomplete.
+- Forget potential writes at control-flow joins and loop headers. Check
+  loop invariants on entry and on each normal backedge, including
+  `continue`. A runtime guard checks the invariant before each loop test.
+  `#decreases` requires a safe unsigned expression and strict decrease on
+  every reaching backedge.
+- For `#terminates`, require proved safety and return contracts, a decreasing
+  variant for repeating loops and an acyclic direct call graph. The verifier
+  handles annotated callees and can specialize a single side-effect-free
+  return expression one level deep. Recursive cycles, unresolved calls,
+  allocation and exhausted analysis budgets can block totality. Strict
+  safety by itself makes no termination promise.
+- Index, view and cast safety are obligations. Imprecise pointer facts,
+  indirect calls, dynamic allocation and complex control flow can produce
+  unknown results. Replaced `io_*` host functions cannot carry verified
+  contracts. Native host implementations are trusted outside this model.
+
+Live updates reuse mandatory results only for byte-identical call-free
+functions without nested lambdas after comparing the complete interfaces,
+contracts and effects of both snapshots. `proof_reused` counts those
+functions. Other proofs are recomputed. Failed candidates leave the
+previous generation callable. Fresh reports never use persisted proofs.
+
+## Optional exhaustive backend
+
+```sh
+build/c100 prove examples/finite.c100 --exhaustive product --strict --json
+```
+
+`--exhaustive NAME` selects a single `#pure` function with integer or
+boolean arguments totaling at most 16 bits. A zero-argument function has
+one possible input. This mode first enforces the same mandatory source
+proofs as every build. It then enumerates **every bit pattern** and executes
+the checked IR, including callees. It can decide small nonlinear examples
+outside the symbolic fragment. Only rejection by a target's own entry
+requirement excludes an input. An empty admitted domain is `infeasible`.
+An ordinary program trap refutes total correctness with its concrete
+arguments. Completion of every admitted input proves safety and termination
+for this function in the interpreter model, subject to the correctness of
+semantic checking, lowering and interpretation. It gives no assurance
+about other entry points or native machine code.
+
+Each input gets 100,000 instructions, 128 MiB of VM storage and 512 call
+frames. A resource limit or an incomplete enumeration gives `unknown`.
+The default CPU deadline is five seconds. Set `--timeout MS` to change it.
+Strict mode requires a completed, nonvacuous proof.
+
+## Fuzzing and replay
+
+```sh
+build/c100 fuzz examples/midpoint.c100 midpoint --runs 500 --seed 84 --fuel 100000
+build/c100 fuzz examples/faulty_midpoint.c100 midpoint --from build/failure.json
+```
+
+The fuzzer accepts a named `#pure` function with up to 32 integer or boolean
+parameters and an integer, boolean or void result. It exercises boundary
+pairs, seeded pseudo-random inputs and single-bit mutations of samples
+that added branch coverage. The 64-bit coverage map may collide. A finite
+fuzz run provides test evidence only.
+
+The default seed is 1. The default sample count is 1,000 with a limit of
+1,000,000. The default instruction allowance is 100,000 per execution and
+the maximum is 100,000,000. VM storage and frame limits match the exhaustive
+backend. `--from PATH` tries a prior case first. A candidate must retain the
+same failure kind and origin through shrinking. The reducer clears bits
+from high to low in each argument's magnitude. It can find a smaller
+witness without guaranteeing global minimality.
+
+Fuzz and replay print JSON. Exit 0 means a nonvacuous run without failure,
+or successful reproduction. Exit 1 means a witness, a vacuous run or a
+replay mismatch. Check `status` for `limit` versus `trap`. Exit 2 indicates
+an invocation, interpreter or file error. `--save PATH` exclusively creates
+a new canonical witness file when a failure occurs. Replay requires that
+format, the recorded VM profile and a matching revision. A revision or
+path fingerprint is a diagnostic aid, never a trust boundary.
+
+Run `python3 tools/test_proof.py build/c100` for the integration suite.
+It also compares invariant failures in native builds at both optimization
+levels, so this final command requires Clang.

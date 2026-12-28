@@ -188,10 +188,10 @@ static void bridge(Emitter *e, Function *f) {
         line("  %%p%u = getelementptr i64, ptr %%args, i64 %u\n", i, i);
         line("  %%a%u = load i32, ptr %%p%u\n", i, i);
     }
-    line("  %%value = call i32 @%s(", f->decl->name);
+    line("  %%value = call i32 @%s(", f->name);
     for (unsigned i = 1; i <= count; i++) line("%si32 %%a%u", i==1?"":", ", i);
     line(")\n  %%wide = zext i32 %%value to i64\n  store i64 %%wide, ptr %%out\n  ret void\n}\n");
-    line("declare i32 @%s(", f->decl->name);
+    line("declare i32 @%s(", f->name);
     for (unsigned i = 1; i <= count; i++) line("%si32", i==1?"":", ");
     line(")\n");
 }
@@ -206,6 +206,7 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n");
+    if (shared) line("declare void @rt_tick(ptr,i64,i64)\n");
     const char *ops[] = {"sadd","ssub","smul","uadd","usub","umul"};
     for (unsigned i = 0; i < 6; ++i)
         for (unsigned w = 8; w <= 64; w *= 2)
@@ -216,16 +217,19 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
     for (Function *f = p->first; f; f = f->next) {
         e->id = 0;
         line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args) {\n", shared?"":"internal ", f->id);
-        if (host && f->decl->name && !strncmp(f->decl->name, "io_", 3)) {
+        if (host && f->name && !strncmp(f->name, "io_", 3)) {
             bridge(e, f);
             continue;
         }
         line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
-             f->slots, f->decl->span.start, f->decl->span.end);
+             f->slots, f->origin.start, f->origin.end);
         line("  call void @llvm.memmove.p0.p0.i64(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", f->input*8);
         line("  br label %%i0\n");
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
+            if (shared)
+                line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
+                     f->code[i].span.start, f->code[i].span.end);
             instruction(e, f->code[i], i);
         }
         line("}\n");

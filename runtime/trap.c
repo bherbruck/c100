@@ -17,6 +17,12 @@ void rt_fail(Machine *m, int trap, uint64_t start, uint64_t end) {
     longjmp(m->unwind, 1);
 }
 
+#ifdef C100_SHARED
+void rt_tick(Machine *m, uint64_t s, uint64_t e) {
+    if (!m->fuel--) rt_fail(m, FUEL, s, e);
+}
+#endif
+
 static uint64_t *reserve(Machine *m, Block **list, unsigned n, uint64_t s, uint64_t e) {
     if (n > FRAME_LIMIT) rt_fail(m, ALLOCATION, s, e);
     size_t bytes = sizeof(Block) + sizeof(uint64_t) * n;

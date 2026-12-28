@@ -21,6 +21,9 @@ typedef struct {
 
 typedef struct Function {
     Node *decl;
+    const char *name;
+    Span origin;
+    struct Function **table;
     unsigned id, slots, input, result, count, capacity;
     Ins *code;
     struct Function *next;

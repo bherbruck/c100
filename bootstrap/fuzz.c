@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 /* Fuzzing and replay execute checked IR, with no native or foreign calls.
  * Keep the work and storage independently bounded for each invocation. */
@@ -137,8 +138,8 @@ static void write_witness(FILE *f, const Witness *w) {
     Module *where = w->c->modules;
     while (where && where->source != w->out.span.source) where = where->next;
     fprintf(f, "],\"trap\":\"T%04d\",\"origin\":\"%s\",\"start\":%zu,\"end\":%zu,"
-            "\"coverage\":%" PRIu64 "}", w->out.trap, where ? where->name : "",
-            w->out.span.start, w->out.span.end, w->out.coverage);
+            "\"coverage\":%" PRIu64 ",\"path\":%" PRIu64 "}", w->out.trap, where ? where->name : "",
+            w->out.span.start, w->out.span.end, w->out.coverage, w->out.path);
 }
 
 static bool save(const char *file, const Witness *w) {
@@ -149,7 +150,8 @@ static bool save(const char *file, const Witness *w) {
     if (!f) { close(fd); unlink(file); return false; }
     write_witness(f, w);
     fputc('\n', f);
-    bool ok = !ferror(f);
+    long length = ftell(f);
+    bool ok = !ferror(f) && length > 0 && length < MAX_BYTES;
     if (fclose(f) != 0 || !ok) { unlink(file); return false; }
     return true;
 }
@@ -227,7 +229,7 @@ static bool read_witness(const char *file, Witness *w) {
     if (!w->out.span.source || !decimal(&s, &start) || !take(&s, ",\"end\":") ||
         !decimal(&s, &end) || start > end || end > w->out.span.source->length ||
         !take(&s, ",\"coverage\":") || !decimal(&s, &w->out.coverage) ||
-        !take(&s, "}")) return false;
+        !take(&s, ",\"path\":") || !decimal(&s, &w->out.path) || !take(&s, "}")) return false;
     w->out.trap = (int)trap;
     w->out.span.start = (size_t)start;
     w->out.span.end = (size_t)end;
@@ -246,7 +248,8 @@ int fuzz_command(Context *ctx, int argc, char **argv) {
             !read_witness(argv[2], &w)) return error("invalid witness or source revision mismatch");
         Outcome actual = run(&w, w.input);
         if (actual.trap < 0) return error("interpreter failure");
-        bool ok = matches(actual, w.out) && actual.coverage == w.out.coverage && !rejected(&w, actual);
+        bool ok = matches(actual, w.out) && actual.coverage == w.out.coverage &&
+                  actual.path == w.out.path && !rejected(&w, actual);
         envelope(&w, ok);
         printf("\"reproduced\":%s,\"witness\":", ok ? "true" : "false");
         write_witness(stdout, &w);
@@ -299,6 +302,9 @@ int fuzz_command(Context *ctx, int argc, char **argv) {
     }
     bool ok = accepted && !w.out.trap;
     envelope(&w, ok);
+    const char *status = !accepted ? "vacuous" : ok ? "passed" :
+                         (w.out.trap == FUEL || w.out.trap == STACK) ? "limit" : "trap";
+    printf("\"status\":\"%s\",", status);
     printf("\"accepted\":%u,\"rejected\":%u,\"vacuous\":%s,\"coverage\":%" PRIu64
            ",\"reductions\":%d,\"witness\":",
            accepted, rejected_count, accepted ? "false" : "true", coverage, reductions);
@@ -306,4 +312,66 @@ int fuzz_command(Context *ctx, int argc, char **argv) {
     else fputs("null", stdout);
     puts("}");
     return ok ? 0 : 1;
+}
+
+/* A separate finite-domain backend. Every scalar bit pattern is visited
+ * exactly once. A partial run (even 65,535 of 65,536 cases) is unknown.
+ * This trusts the checked IR interpreter, not the native code generator. */
+int exhaustive(Context *ctx, Node *fn, bool strict, long timeout_ms, bool json) {
+    Witness w = {.c = ctx, .fuel = 100000};
+    if (!target(&w, fn)) return error("expected a #pure function with integer or bool arguments");
+    unsigned bits = 0;
+    for (unsigned i = 0; i < w.count; ++i) bits += w.types[i]->bits;
+    if (bits > 16) return error("finite-domain verification supports at most 16 input bits");
+    unsigned total = 1u << bits, accepted = 0, filtered = 0;
+    bool timeout = false, limited = false, failed = false;
+    clock_t start = clock();
+    if (timeout_ms < 0) timeout_ms = 5000;
+    for (unsigned index = 0; index < total; ++index) {
+        clock_t now = clock();
+        if (now == (clock_t)-1 || now < start ||
+            (double)(now - start) * 1000.0 / CLOCKS_PER_SEC >= (double)timeout_ms) {
+            timeout = true;
+            break;
+        }
+        unsigned remaining = index;
+        for (unsigned i = 0; i < w.count; ++i) {
+            w.input.v[i] = remaining & mask(w.types[i]);
+            remaining >>= w.types[i]->bits;
+        }
+        w.out = run(&w, w.input);
+        if (w.out.trap < 0) return error("interpreter failure in finite-domain verification");
+        if (rejected(&w, w.out)) { ++filtered; continue; }
+        ++accepted;
+        if (w.out.trap) {
+            limited = w.out.trap == FUEL || w.out.trap == STACK || w.out.trap == ALLOCATION;
+            failed = !limited;
+            break;
+        }
+    }
+    bool complete = accepted + filtered == total && !timeout && !limited && !failed;
+    bool proved = complete && accepted;
+    const char *status = proved ? "proved" : failed ? "refuted" : complete ? "infeasible" : "unknown";
+    if (strict && !proved) {
+        if (failed) diagnose(ctx, w.out.span, "E0701", "Counterexample traps with T%04d", w.out.trap);
+        else diagnose(ctx, fn->span, "E0700", "Finite-domain verification %s", status);
+    }
+    if (json) {
+        printf("{\"schema\":1,\"revision\":\"r%016" PRIx64 "\",\"ok\":%s,\"diagnostics\":",
+               ctx->revision, ctx->errors ? "false" : "true");
+        write_diagnostics(ctx, stdout);
+        printf(",\"backend\":\"exhaustive\",\"function\":\"%s\",\"domain\":%u,\"status\":\"%s\","
+               "\"accepted\":%u,\"rejected\":%u,\"timeout\":%s,\"limit\":%s,\"termination\":\"%s\","
+               "\"witness\":", fn->name, total, status, accepted, filtered, timeout ? "true" : "false",
+               limited ? "true" : "false", proved ? "proved" : failed ? "refuted" : "unknown");
+        if (failed || limited) write_witness(stdout, &w);
+        else fputs("null", stdout);
+        puts("}");
+    } else {
+        printf("%s %s over %u inputs (%u tried, %u rejected)%s\n", fn->name, status, total,
+               accepted, filtered, timeout ? " (timeout)" : "");
+        if (failed || limited) { write_witness(stdout, &w); puts(""); }
+        print_diagnostics(ctx, false);
+    }
+    return ctx->failed || ferror(stdout) ? 2 : ctx->errors ? 1 : 0;
 }

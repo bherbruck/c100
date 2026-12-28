@@ -1,0 +1,38 @@
+# Bootstrap host ABI
+
+Stage zero supports one explicit native host profile. It is intended for the seed compiler's trusted byte I/O, storage and process adapter.
+
+```sh
+make
+build/c100 build compiler/seed.c100 --host bootstrap/host.c -o build/seed --opt 2
+build/seed check tests/cases/zero.c100 --json
+python3 tools/test_abi.py build/c100
+```
+
+An ordinary build compiles the C100 bodies of functions named `io_*`. Supplying `--host FILE.c` explicitly authorizes compiling and linking the specified C implementation. Treat it as trusted native code with the process's permissions. The interpreter and proof checker cannot certify its behavior. Host mode cannot be combined with shared-library output.
+
+## Services and obligations
+
+The [header](../runtime/host.h) defines the ABI. The runtime calls `void c100_host_init(int argc, char **argv)` once before C100 entry. The host can read the process arguments during this invocation of the executable. Argument strings belong to the process. C100 code never receives those pointers.
+
+All bridge arguments and return values are signed 32-bit integers passed by value using the target's C calling convention. Each service must be a private, uncontracted root function of the specified name and arity. The C100 body is a stub replaced in native host builds. Every selected service conservatively permits allocation and external effects. Imported replacements, additional services, effect promises and function contracts on these stubs are rejected. No pointer, callback, aggregate or ownership transfer crosses this boundary.
+
+| C100 signature | Behavior of the supplied adapter |
+| --- | --- |
+| `i32 io_mode()` | 0 for build, 1 for check, 2 for tokens, 3 for emit-c |
+| `i32 io_host()` | 1 when the seed was asked to link its host, otherwise 0 |
+| `i32 io_read(i32 offset)` | Returns one input byte as 0–255, or −1 outside the source |
+| `i32 io_get(i32 bank, i32 index)` | Reads a checked host-owned integer cell |
+| `i32 io_set(i32 bank, i32 index, i32 value)` | Updates a checked cell and returns zero |
+| `i32 io_write(i32 ch)` | Emits a byte to the active stream and returns zero |
+| `i32 io_number(i32 value)` | Emits decimal digits to the active stream and returns zero |
+| `i32 io_error(i32 code, i32 begin, i32 end)` | Reports a source rejection and exits with status 1 |
+| `i32 io_finish()` | Finalizes output and returns a command status |
+
+Stage zero checks the C100 signature before invoking Clang and includes the ABI header while compiling the supplied C file. An invalid C100 signature is a source rejection. An incompatible C definition or link failure is a tool failure. These checks cannot enforce the behavior of a dishonest host. The provided [adapter](../bootstrap/host.c) owns its buffers for the process lifetime and bounds its indexing. A private runtime trap leaves the host through the runtime's execution boundary. Host implementations must not unwind through C100, retain C100 addresses or invoke C100 callbacks.
+
+## Layout and portability
+
+Native execution is supported on little-endian Linux x86-64. Scalar values occupy 64-bit cells with significant bits at the low end. The bridge reads the low 32 bits of each argument cell and zero-extends the returned bit pattern to a cell. Slot zero holds a private environment pointer and is omitted from C arguments. Internal views occupy an address and a count. Function values occupy a slot and an environment. Neither pair is an exported C type. A record stores its fields in declaration order, with no inter-field padding beyond each field's cell width.
+
+The ABI suite checks a freestanding C layout probe and compiles the generated LLVM for [ledger](../examples/ledger.c100) to ELF objects for x86-64 and AArch64 Linux. It verifies the object machine identifiers, frame offsets and record strides. The AArch64 probe overrides the emitted target triple only for object generation. It does not link or execute a runtime on that target. Native host calls, invalid signatures and preservation of prior output on failure are tested on x86-64. General FFI, live function-handle export, callbacks and cross-target execution remain outside this profile.

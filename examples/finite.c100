@@ -1,0 +1,13 @@
+module finite;
+
+#pure
+u8 product(u8 a, u8 b)
+    #requires(a <= 15 && b <= 15)
+{
+    return a * b;
+}
+
+i32 main() {
+    #check(product(15, 15) == 225);
+    return 0;
+}

@@ -1,13 +1,24 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "driver.h"
 #include "proof.h"
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #define EQS(a,b) (!strcmp((a),(b)))
+
+static bool inside(const char *root, const char *file) {
+    char dir[PATH_MAX], path[PATH_MAX];
+    struct stat meta;
+    if (!realpath(root,dir) || !realpath(file,path) || stat(path,&meta) ||
+        !S_ISREG(meta.st_mode)) return false;
+    size_t n = strlen(dir);
+    return !strncmp(dir,path,n) && (n==1 || path[n]=='/');
+}
 
 static void imports(Context *c, Module *m, const char *root, unsigned depth) {
     if (depth > 128) {
@@ -22,9 +33,10 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
         } else {
             char *rel = arena_str(c, n->name);
             for (char *p=rel; *p; p++) if (*p == '.') *p = '/';
-            char *path = arena_alloc(c, strlen(root)+strlen(rel)+8);
-            sprintf(path, "%s/%s.c100", root, rel);
-            if (access(path, R_OK)) {
+            size_t length = strlen(root)+strlen(rel)+8;
+            char *path = arena_alloc(c,length);
+            snprintf(path, length, "%s/%s.c100", root, rel);
+            if (!inside(root,path) || access(path, R_OK)) {
                 diagnose(c, n->span, "E0301", "Cannot find module %s", n->name);
                 return;
             }
@@ -111,54 +123,63 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
     return 0;
 }
 
-static int usage(void) {
+static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR]\n"
           "       c100 build FILE -o PATH [--opt 0|2] [--host FILE.c | --shared]\n"
-          "       c100 prove FILE [--strict] [--timeout MS] [--json]\n"
+          "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|ir|llvm|tokens|index|live FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
-          "       c100 test|fmt|doc|status|lsp|mcp ...\n", stderr);
+          "       c100 test|fmt|doc|status|lsp|mcp ...\n", stream);
     return 2;
 }
 
 static int driver(Context *c, int argc, char **argv) {
-    if (argc < 2) return usage();
+    if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
+    if (EQS(cmd,"--help")) { usage(stdout); return 0; }
+    if (EQS(cmd,"--version")) { puts("c100 0.1 (stage 0, x86_64-pc-linux-gnu)"); return 0; }
     if (EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"fmt") || EQS(cmd,"doc") ||
         EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
-    if (argc < 3) return usage();
+    if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
     if (!build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
-        !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage();
+        !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"index")) o.json = true;
-    if (eval && argc < 4) return usage();
+    const char *finite = NULL;
+    if (eval && argc < 4) return usage(stderr);
     for (int i=3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
         if ((proof || EQS(cmd,"check")) && EQS(arg,"--json")) o.json = true;
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
+        else if (proof && EQS(arg,"--exhaustive") && i+1<argc && !finite) finite = argv[++i];
         else if (proof && EQS(arg,"--strict")) o.strict = true;
         else if (proof && EQS(arg,"--timeout") && i+1<argc) {
             char *end;
             errno = 0;
             o.timeout = strtol(argv[++i],&end,10);
-            if (errno || *end || !*argv[i] || o.timeout<0) return usage();
+            if (errno || *end || !*argv[i] || o.timeout<0) return usage(stderr);
         } else if (build && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
         else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (EQS(cmd,"live") && EQS(arg,"--native")) o.shared = true;
-        else return usage();
+        else return usage(stderr);
     }
     if (build && (!o.output || !*o.output || (o.shared && o.host) ||
-                  (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage();
+                  (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
     o.executable = run || (build && !o.shared);
     if (EQS(cmd,"live")) return live(&o);
     if (EQS(cmd,"tokens")) dump_tokens(c, load_source(c,o.file), stdout);
     else {
-        Program *p = compile(c, &o, proof ? stdout : NULL);
+        /* Finite-domain verification has a selected root. The ordinary
+         * mandatory obligations still gate lowering of the whole program. */
+        bool strict = o.strict;
+        if (finite) o.strict = false;
+        Program *p = compile(c, &o, proof && !finite ? stdout : NULL);
         if (p) {
+            if (finite) return exhaustive(c,find_function(c,finite),strict,o.timeout,o.json);
             if (EQS(cmd,"index")) { index_module(c); return 0; }
             if (build) return native(c, p, &o);
             if (run || eval) return invoke(c,find_function(c,run?"main":argv[3]),

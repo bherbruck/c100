@@ -17,6 +17,9 @@ PAIR = "void pair(mut i32* a, i32* b) { *a = *b; } "
 CLOSURE = "i32 x = 3; auto f = fn[&x](i32 k) -> i32 { return x * k; }; "
 ARRAY = "auto a = [1,2]; auto v = view(a,0,2); "
 CASES = [
+    ("", body("", "type A0=i32; type B0=i32;" + "".join(
+        f"type {p}{i+1}=fn({p}{i},{p}{i})->i32;" for p in "AB" for i in range(30))
+        + "void invoke(A30 a){ B30 b=a; }")),
     ("", body("i8 n = -128; #check(-127 - 1 == n);")),
     ("", body("u64 v = 18446744073709551615; #check(v > 0);")),
     ("", body("u16 n = 42; auto m = 1 + 2 * n;")),

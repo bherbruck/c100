@@ -11,6 +11,7 @@ typedef struct Type Type; /* Defined by sema. */
 typedef struct Source {
     char *path, *data;
     size_t length;
+    struct Token *tokens;
 } Source;
 typedef struct {
     Source *source;
@@ -76,7 +77,8 @@ typedef struct {
     struct ArenaBlock *arena;
     Module *modules;
     Diagnostic *diagnostics;
-    unsigned errors, proof_reused;
+    unsigned errors, proof_reused, parsed_reused;
+    Module *baseline; /* immutable, borrowed only while parsing live candidates */
     bool host; /* native build replaces bootstrap host stubs */
     bool failed; /* tool failure */
     uint64_t revision;

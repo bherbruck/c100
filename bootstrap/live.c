@@ -71,8 +71,8 @@ static void discard(Snapshot *s) {
 }
 
 static void respond(Snapshot *s, const char *err, Context *candidate) {
-    printf("{\"schema\":1,\"revision\":%u,\"ok\":%s,\"reused\":%u,\"proof_reused\":%u,\"diagnostics\":",
-           s->rev,err?"false":"true",s->p?s->p->reused:0,s->ctx.proof_reused);
+    printf("{\"schema\":1,\"revision\":%u,\"ok\":%s,\"reused\":%u,\"proof_reused\":%u,\"syntax_reused\":%u,\"diagnostics\":",
+           s->rev,err?"false":"true",s->p?s->p->reused:0,s->ctx.proof_reused,s->ctx.parsed_reused);
     if (candidate) write_diagnostics(candidate,stdout); else fputs("[]",stdout);
     if (err) { fputs(",\"error\":",stdout); json_string(stdout,err); }
     puts("}");
@@ -82,7 +82,9 @@ static bool publish(Snapshot *current, Options o) {
     Snapshot next = {.rev=current->rev+1};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
+    next.ctx.baseline = current->ctx.modules;
     next.p = compile(&next.ctx,&o,NULL);
+    next.ctx.baseline = NULL;
     const char *err = NULL;
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
     else if (current->p && (!compatible(&current->ctx,&next.ctx) || !environments(current->p,next.p)))
@@ -109,6 +111,7 @@ static Outcome native_call(void *image, Function *fn, uint64_t *input) {
     if (!entry) return (Outcome){.trap=-1};
     Machine *m = calloc(1,sizeof(*m));
     if (!m) return (Outcome){.trap=-1};
+    m->fuel = 10000000;
     uint64_t value = 0;
     if (!setjmp(m->unwind)) entry(m,&value,input);
     Outcome out = {.trap=m->trap,.value=m->trap?0:value,.span={NULL,m->start,m->end}};

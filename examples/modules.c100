@@ -1,0 +1,15 @@
+module demo;
+import std.math;
+import std.search;
+
+i32 main() {
+    auto sorted = [10, 20, 20, 30, 45];
+    auto values = view(sorted, 0, sorted.len);
+    #check(search.lower_bound(values, 20) == 1);
+    #check(search.lower_bound(values, 31) == 4);
+    #check(search.lower_bound(values, 50) == values.len);
+    #check(search.lower_bound(view(sorted, 0, 0), 0) == 0);
+    #check(math.midpoint(4294967293, 4294967295) == 4294967294);
+    #check(math.clamp(70, 40, 42) == 42);
+    return 0;
+}

@@ -38,7 +38,8 @@ typedef struct {
     FILE *out;
     char *json;
     size_t used, capacity;
-    unsigned count, unknown, refuted, depth;
+    unsigned count, unknown, refuted, depth, ordinal;
+    unsigned functions, total;
     bool strict, required, timeout, terminating;
     clock_t start;
     long limit;
@@ -75,6 +76,27 @@ static void append(Proof *p, const char *format, ...) {
     p->used += (size_t)len;
 }
 
+/* Retain a bounded snippet for tools. Byte spans always point to the
+ * unmodified source, including expressions too large to quote here. */
+static void snippet(Proof *p, Node *n) {
+    Span span = n->span;
+    size_t size = span.end - span.start;
+    if (size > 512) { append(p, "null"); return; }
+    const char *data = span.source->data + span.start;
+    char buf[6 * 512 + 1];
+    size_t j = 0;
+    for (size_t i = 0; i < size; ++i) {
+        unsigned char ch = (unsigned char)data[i];
+        if (ch < 32) { snprintf(buf+j, 7, "\\u%04x", (unsigned)ch); j += 6; }
+        else {
+            if (ch == '"' || ch == '\\') buf[j++] = '\\';
+            buf[j++] = (char)ch;
+        }
+    }
+    buf[j] = 0;
+    append(p, "\"%s\"", buf);
+}
+
 static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdict,
                    bool mandatory) {
     bool blocked = (mandatory || p->strict) && verdict != PROVED;
@@ -87,9 +109,12 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
     if (verdict == UNKNOWN) ++p->unknown;
     if (p->json) {
         append(p, "%s{\"module\":\"%s\",\"function\":\"%s\",\"start\":%zu,\"end\":%zu,"
-               "\"kind\":\"%s\",\"status\":\"%s\",\"enforcement\":\"%s\",\"path\":[",
+               "\"kind\":\"%s\",\"status\":\"%s\",\"enforcement\":\"%s\","
+               "\"origin\":\"%s\",\"ordinal\":%u,\"expression\":",
                p->count ? "," : "", p->fn->module->name, p->fn->name ? p->fn->name : "<lambda>",
-               at->span.start, at->span.end, kind, result, mode);
+               at->span.start, at->span.end, kind, result, mode, at->module->name, ++p->ordinal);
+        snippet(p, at);
+        append(p, ",\"path\":[");
         unsigned depth = 0;
         for (Reason *r = s.path; r && depth < 64; r = r->next, ++depth)
             append(p, "%s[%zu,%zu,%s]", depth ? "," : "", r->span.start, r->span.end,
@@ -208,8 +233,21 @@ static Term *binary(Proof *p, State *s, Node *n) {
             learn(p, s, NULL, combine(c, S_LE, z, q), true);
             learn(p, s, NULL, combine(c, S_LE, q, a), true);
             if (*op == '%') learn(p, s, NULL, combine(c, S_LT, q, b), true);
+            /* With a nonempty interval, halving its length selects an
+               element strictly before the exclusive upper bound. */
+            else if (decide(s->facts, combine(c, S_LT, z, a)) == PROVED &&
+                     decide(s->facts, combine(c, S_LT, number(c, 1), b)) == PROVED)
+                learn(p, s, NULL, combine(c, S_LT, q, a), true);
         }
         return q;
+    }
+    /* Both evaluated operands already fit their unsigned machine type.
+       Subtracting a nonnegative operand can only cross its lower bound. */
+    if (*op == '-' && !n->type->is_signed) {
+        Term *safe = combine(c, S_LE, b, a);
+        obligation(p, s, n, "overflow", safe);
+        learn(p, s, NULL, safe, true);
+        return combine(c, S_SUB, a, b);
     }
     SymbolOp k = *op == '+' ? S_ADD : *op == '-' ? S_SUB : S_MUL;
     return checked(p, s, n, combine(c, k, a, b));
@@ -269,7 +307,7 @@ static Term *call(Proof *p, State *s, Node *n) {
         ++p->depth;
         result = expression(p, &args, stmt->left);
         --p->depth;
-    } else if (p->terminating)
+    } else if (p->terminating && (!direct || !(target->flags & F_TERMINATES)))
         obligation(p, s, n, "call termination", NULL);
     bind(p, &args, NULL, result);
     for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_ENSURES) {
@@ -446,10 +484,43 @@ static bool scan(Proof *p, Node *nodes, bool *leaf) {
     }
     return mandatory;
 }
+/* A totality promise may rely on other total functions, but never a
+ * recursive chain of such promises. Bound both traversal and stack use. */
+typedef struct Path {
+    Node *fn;
+    struct Path *parent;
+} Path;
+static bool acyclic(Node *list, Path *path, unsigned depth, int *budget) {
+    if (depth > 512) return false;
+    for (Node *n = list; n; n = n->next) {
+        if (--*budget < 0) return false;
+        if (n->kind == N_LAMBDA) continue;
+        if (n->kind == N_CALL) {
+            Node *target = n->left->binding;
+            if (target && target->kind == N_FUNC) {
+                for (Path *f = path; f; f = f->parent)
+                    if (f->fn == target) return false;
+                Path nested = {target, path};
+                if (!acyclic(target->body, &nested, depth + 1, budget)) return false;
+            }
+        }
+        if (!acyclic(n->left, path, depth+1, budget) ||
+            !acyclic(n->right, path, depth+1, budget) ||
+            !acyclic(n->body, path, depth+1, budget) ||
+            !acyclic(n->other, path, depth+1, budget) ||
+            !acyclic(n->args, path, depth+1, budget)) return false;
+    }
+    return true;
+}
 static void function(Proof *p, Node *fn, Node *old) {
     bool leaf = true;
     bool mandatory = scan(p, fn->body, &leaf);
     p->terminating = (fn->flags & F_TERMINATES) != 0;
+    if (p->ctx->host && fn->name && !strncmp(fn->name, "io_", 3) &&
+        (fn->clauses || p->terminating || mandatory)) {
+        diagnose(p->ctx, fn->span, "E0700", "Cannot verify contracts for a replaced host function");
+        return;
+    }
     if (!mandatory && !p->terminating && !p->strict && !p->out) return;
     /* A call-free declaration has no dependency on other function bodies.
      * The driver has already compared imports, contracts, constants, effects,
@@ -464,8 +535,16 @@ static void function(Proof *p, Node *fn, Node *old) {
         }
     }
     p->fn = fn;
+    p->ordinal = 0;
+    ++p->functions;
     unsigned failed = p->unknown + p->refuted;
     State s = {0};
+    if (p->terminating && !leaf) {
+        Path root = {fn, NULL};
+        int budget = 50000;
+        if (!acyclic(fn->body, &root, 0, &budget))
+            obligation(p, &s, fn, "acyclic call graph", NULL);
+    }
     for (Node *a = fn->params; a; a = a->next)
         bind(p, &s, a, fresh(&p->store, a->type));
     p->entry = s.vars;
@@ -486,6 +565,7 @@ static void function(Proof *p, Node *fn, Node *old) {
     }
     if (p->terminating) {
         bool ok = !expired(p) && failed == p->unknown + p->refuted;
+        if (ok) ++p->total;
         record(p, s, fn, "termination", ok ? PROVED : UNKNOWN, true);
     }
     context_free(&p->store);
@@ -506,6 +586,11 @@ void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE 
         append(&p, "],\"strict\":%s,\"timeout\":%s,\"proved\":%u,\"unknown\":%u,\"refuted\":%u",
                strict ? "true" : "false", p.timeout ? "true" : "false",
                p.count - p.unknown - p.refuted, p.unknown, p.refuted);
+        append(&p, ",\"termination\":{\"proved\":%u,\"functions\":%u},\"dependencies\":[",
+               p.total, p.functions);
+        for (Module *m = ctx->modules; m; m = m->next)
+            append(&p, "%s\"%s\"", m == ctx->modules ? "" : ",", m->name);
+        append(&p, "]");
         ctx->json_fields = p.json;
     } else if (report) {
         fprintf(report, "%u proved, %u unknown, %u refuted%s\n",

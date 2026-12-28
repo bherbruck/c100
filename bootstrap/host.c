@@ -51,9 +51,12 @@ void c100_host_init(int argc, char **argv) {
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
     if (output) {
         struct stat src, dest;
-        if (!stat(output, &dest) && !stat(input, &src) &&
-            src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
-            fail("output would overwrite source");
+        const char *sources[] = {input, "compiler/seed_rt.h", "runtime/host.h", bridge, NULL};
+        if (!stat(output, &dest)) {
+            for (size_t i = 0; sources[i]; ++i)
+                if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
+                    fail("output would overwrite source");
+        }
     }
     FILE *src = fopen(input, "rb");
     if (!src) fail(strerror(errno));

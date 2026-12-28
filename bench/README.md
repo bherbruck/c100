@@ -3,3 +3,27 @@
 Generate 100, 1,000 and 10,000 function modules with a fixed seed. Include a long call chain, broad fan-out and disconnected groups. Measure cold process start separately from warm daemon requests. After 20 warm-ups collect 200 samples per edit class. Report median, p95, peak RSS, reused queries, rechecked functions, emitted bytes, target, CPU, flags and tool versions.
 
 Time from accepted edit to diagnostics, then to first successful call of the changed implementation. Separate native Clang process and link time from interpreter publication. Test a private leaf edit, contract edit, shared record edit, syntax error and repair. Track background verification latency separately. Initial goals on a named reference machine are under 5 ms p95 for warm local checking and 20 ms p95 for compatible interpreter publication on the 1,000-function private edit. These are targets awaiting measurement.
+
+## Running the protocol
+
+From the repository root on Linux, run the following commands with the same compiler settings for both steps.
+
+    make
+    python3 bench/edits.py > bench/results.md
+
+For a quick smoke run, use `python3 bench/edits.py --sizes 100 --warmup 1 --samples 3`. The [recorded run](results.md) uses the full protocol. The benchmark copies the compiler and runtime to a private staging directory and removes generated inputs and binaries on exit.
+
+The generator uses a chain of up to 400 calls, one fan-out function calling an eighth of the module's functions, two users of a shared record, and independently connected pairs. The fan-out targets include mandatory proofs. The live process runs these proofs synchronously, so their latency is included in the reply. There is no background verifier in this build.
+
+| Row | Trial |
+| --- | --- |
+| cold | Launch a fresh live process and read the first checked generation |
+| leaf | Change one private function's returned literal and call the changed function |
+| contract | Add a conjunct to a precondition and confirm publication requires restart |
+| layout | Extend a record and confirm publication requires restart |
+| syntax | Append an unterminated comment and confirm source rejection |
+| repair | Submit a malformed comment, then time its repair and a changed return value |
+
+The clock starts after the source write completes, immediately before sending the reload request. It stops after receiving and decoding the reply, then again after the changed function returns. Each call's result and revision must match the edit. Rejections leave the active generation unchanged. They have no first-call measurement. The counters for rejected candidates describe the previous generation, so those cells are left blank. Syntax reuse counts declarations, including the shared record. IR and proof reuse count functions. The semantic recheck count follows the frontend's whole-module traversal on every parsed candidate.
+
+Reported percentiles use nearest rank. Peak resident memory is the live process's Linux VmHWM for all edit classes at a given size. Native compilation and linking are separate single samples on the final repaired source and are sensitive to host load. The recorded machine is a shared cloud instance. Compare these figures with repeated runs on the intended development host before drawing performance conclusions.

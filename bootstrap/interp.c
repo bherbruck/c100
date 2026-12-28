@@ -11,7 +11,7 @@ typedef struct {
 
 static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args) {
     Machine *m = &vm->m;
-    Span origin = fn->decl->span;
+    Span origin = fn->origin;
     uint64_t *v = rt_enter(m, fn->slots, origin.start, origin.end);
     memcpy(v, args, fn->input * sizeof(*v));
     unsigned pc = 0;
@@ -42,6 +42,10 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
         case K_CAST: *d = rt_cast(m, x.b, x.imm, *a, s, e); break;
         case K_GUARD: if (!*a) rt_fail(m, x.imm, s, e); break;
         case K_BRANCH:
+            /* Replaying in the same revision checks the order of branches
+             * as well as the small bitmap used for mutation selection. */
+            vm->out.path ^= ((uint64_t)fn->id << 32) ^ ((uint64_t)pc << 1) ^ *a;
+            vm->out.path *= UINT64_C(1099511628211);
             vm->out.coverage |= UINT64_C(1) << ((pc*17 + fn->id*7 + *a) % 64);
             if (*a == x.b) pc = x.imm;
             break;
@@ -66,7 +70,7 @@ static void run_vm(VM *vm, Function *fn, const uint64_t *in) {
 
 Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel) {
     Function *fn = function->codegen;
-    if (!fn || fn->result != 1) return (Outcome){.trap=-1};
+    if (!c || !fn || fn->result != 1) return (Outcome){.trap=-1};
     unsigned count = 0;
     for (Node *p = function->params; p; p = p->next) {
         TypeKind k = p->type->kind;
@@ -74,21 +78,13 @@ Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel
         count++;
     }
     if (count+1 != fn->input || (count && !args)) return (Outcome){.trap=-1};
-    Function *first = NULL;
-    for (Module *m = c->modules; m && !first; m = m->next)
-        for (Node *n = m->decls; n && !first; n = n->next)
-            if (n->kind == N_FUNC) first = n->codegen;
-    unsigned total = 1;
-    for (Function *f = first; f; f = f->next) total++;
     VM *vm = calloc(1, sizeof(*vm));
     uint64_t *in = calloc(fn->input, sizeof(*in));
-    Function **table = calloc(total, sizeof(*table));
-    if (!vm || !in || !table) {
-        free(vm); free(in); free(table);
+    if (!vm || !in) {
+        free(vm); free(in);
         return (Outcome){.trap=-1};
     }
-    for (Function *f = first; f; f = f->next) table[f->id] = f;
-    vm->table = table;
+    vm->table = fn->table;
     vm->fuel = fuel;
     if (count) memcpy(in+1, args, count*8);
     run_vm(vm, fn, in);
@@ -96,6 +92,6 @@ Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel
     vm->out.depth = vm->m.depth;
     Outcome out = vm->out;
     rt_clear(&vm->m);
-    free(vm); free(table); free(in);
+    free(vm); free(in);
     return out;
 }

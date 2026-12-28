@@ -26,8 +26,8 @@ def run(*cmd, data=None, status=0, env=None):
 
 def same(label, a, b):
     if a != b:
-        raise RuntimeError(f"{label} mismatch at byte "
-                           f"{next((i for i, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a), len(b)))}")
+        first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        raise RuntimeError(f"{label} mismatch at byte {first}")
 
 
 def negative_tests(cc, src, out):
@@ -45,6 +45,9 @@ def negative_tests(cc, src, out):
         b"module m; i32 main() { return 0; return 1; }",
         b"module m; i32 main() { if (false) { return 0; } }",
         b"module m; i32 main() { return -2147483649; }",
+        b"module m; i32 main() { i32 u8 = 0; return u8; }",
+        b"module m; i32 main() { i32 continue = 0; return continue; }",
+        b"module m; i32 main() { return " + b"1+" * 600 + b"1; }",
     ]:
         src.write_bytes(text)
         run(cc, "build", src, "-o", out, status=1,
@@ -58,6 +61,16 @@ def profile_tests(cc):
         src = Path(folder) / 'seed "test".c100'
         out = Path(folder) / "out $(false)"
         negative_tests(cc, src, out)
+        for stub in ("i32 io_read(){return 0;}", "i32 io_missing(){return 0;}",
+                     "i32 io_host(){return foo();}"):
+            src.write_text(f"module demo; {stub} i32 main() {{return 1;}}")
+            run(cc, "check", src, *HOST, status=1)
+        src.write_text("module demo; i32 main(){return main();}")
+        run(cc, "build", src, "-o", src, status=2)
+        run(cc, "build", src, "-o", out)
+        trapped = subprocess.run([out], capture_output=True, timeout=5)
+        if trapped.returncode != 101 or b"T0011" not in trapped.stderr:
+            raise RuntimeError("missing recursion guard")
         src.write_text("""
 module test;
 const i32 N = 6;
@@ -77,7 +90,9 @@ i32 add(i32 a, i32 b) { if (b == 0) { return a; } else { return add(a + 1, b - 1
 """)
         unavailable = dict(os.environ, C100_CLANG="/nonexistent/c100-clang")
         run(cc, "check", src, "--json", env=unavailable)
+        before = out.read_bytes()
         run(cc, "build", src, "-o", out, status=2, env=unavailable)
+        same("unchanged output on tool failure", before, out.read_bytes())
         for opt in ("0", "2"):
             run(cc, "build", src, "-o", out, "--opt", opt)
             run(out, status=42)

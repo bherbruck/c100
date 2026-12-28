@@ -112,8 +112,9 @@ int native(Context *c, Program *p, Options *o) {
     if (!realpath(dir, parent) || (o->host && !realpath(o->host, host))) {
         perror("c100: path"); return 2;
     }
-    char *tmp = arena_alloc(c, strlen(parent)+32);
-    sprintf(tmp, "%s/.c100-XXXXXX", parent);
+    size_t capacity = strlen(parent)+32;
+    char *tmp = arena_alloc(c, capacity);
+    snprintf(tmp, capacity, "%s/.c100-XXXXXX", parent);
     if (!mkdtemp(tmp)) { perror("c100: temporary directory"); return 2; }
     char *ll = arena_alloc(c, strlen(tmp)+16), *out = arena_alloc(c, strlen(tmp)+16);
     sprintf(ll, "%s/unit.ll", tmp);

@@ -14,12 +14,13 @@ typedef struct Block Block;
 typedef struct {
     jmp_buf unwind;
     Block *heap, *region, *frames;
-    uint64_t bytes;
+    uint64_t bytes, fuel;
     unsigned depth;
     int trap;
     uint64_t start, end;
 } Machine;
 
+void rt_tick(Machine *, uint64_t, uint64_t);
 void rt_clear(Machine *);
 void rt_fail(Machine *, int, uint64_t start, uint64_t end);
 uint64_t *rt_enter(Machine *, unsigned slots, uint64_t start, uint64_t end);

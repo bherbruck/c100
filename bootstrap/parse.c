@@ -10,6 +10,7 @@ typedef struct Token {
     Span span;
     char *text;
     struct Token *next;
+    Node *cached;
 } Token;
 
 static bool digit(char c) { return '0' <= c && c <= '9'; }
@@ -40,7 +41,52 @@ static Token *lex(Context *ctx, Source *src) {
     const char *s = src->data;
     size_t i = 0, count = 0;
     Token *head = NULL, **tail = &head;
+    /* Jump over unchanged declarations only at a neutral lexical boundary.
+       Relex all intervening trivia, so unbalanced comment edits invalidate
+       every declaration they cover. Each declaration ends in } or ;. */
+    Module *prior = ctx->baseline;
+    while (prior && strcmp(prior->source->path,src->path)) prior = prior->next;
+    Node *decl = prior ? prior->decls : NULL;
+    Token *old = prior ? prior->source->tokens : NULL;
+    size_t prefix = 0, suffix = 0;
+    if (prior) {
+        Source *prev = prior->source;
+        size_t n = src->length < prev->length ? src->length : prev->length;
+        while (prefix < n && s[prefix] == prev->data[prefix]) prefix++;
+        while (suffix < n-prefix && s[src->length-1-suffix] == prev->data[prev->length-1-suffix]) suffix++;
+    }
     for (;;) {
+        while (decl) {
+            Span span = decl->span;
+            if (span.end <= prefix) { /* same offset */ }
+            else if (span.start >= prior->source->length-suffix) {
+                span.start = src->length - (prior->source->length-span.start);
+                span.end = src->length - (prior->source->length-span.end);
+            } else { decl = decl->next; continue; }
+            if (i < span.start) break;
+            if (i == span.start) {
+                while (old->span.start < decl->span.start) old = old->next;
+                bool first = true;
+                while (old->span.start < decl->span.end) {
+                    Token *t = arena_alloc(ctx, sizeof *t);
+                    *tail = t;
+                    tail = &t->next;
+                    t->kind = old->kind;
+                    t->text = arena_str(ctx,old->text);
+                    t->cached = first ? decl : NULL;
+                    first = false;
+                    t->span = (Span){src, i + (old->span.start-decl->span.start),
+                                         i + (old->span.end-decl->span.start)};
+                    if (++count > 1000000) {
+                        diagnose(ctx,t->span,"E0100","Token limit exceeded");
+                        return NULL;
+                    }
+                    old = old->next;
+                }
+                i = span.end;
+            }
+            decl = decl->next;
+        }
         size_t start = i;
         TokenKind kind;
         char c = s[i];
@@ -95,6 +141,7 @@ static Token *lex(Context *ctx, Source *src) {
         t->kind = kind == ID ? classify(t->text) : kind;
         if (kind == END) {
             t->next = t; /* lookahead past EOF stays at EOF */
+            src->tokens = head;
             return head;
         }
     }
@@ -593,8 +640,39 @@ static Node *decl(Parser *p) {
     return finish(p, n);
 }
 
+/* Copy syntax alone. Bindings, inferred types, ownership facts and compiled
+   slots must never point into the generation we are about to retire. */
+static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool list) {
+    Node *head = NULL, **tail = &head;
+    for (; n; n=n->next) {
+        Node *copy = arena_alloc(p->ctx,sizeof(*copy));
+        copy->kind = n->kind;
+        copy->height = n->height;
+        copy->flags = n->flags;
+        copy->module = p->module;
+        copy->span = (Span){p->module->source, offset+(n->span.start-base), offset+(n->span.end-base)};
+        if (n->name) copy->name = arena_str(p->ctx,n->name);
+#define CHILD(field) copy->field = clone_tree(p,n->field,base,offset,true)
+        CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
+        CHILD(other); CHILD(captures); CHILD(left); CHILD(right); CHILD(args);
+#undef CHILD
+        *tail = copy;
+        tail = &copy->next;
+        if (!list) break;
+    }
+    return head;
+}
+
 /* Recover at a full declaration boundary. Never publish a partial module. */
 static Node *try_decl(Parser *p) {
+    if (p->token->cached) {
+        Node *old = p->token->cached;
+        p->token->cached = NULL;
+        Node *copy = clone_tree(p,old,old->span.start,p->token->span.start,false);
+        while (p->token->span.start < copy->span.end) advance(p);
+        p->ctx->parsed_reused++;
+        return copy;
+    }
     Token *volatile start = p->token;
     if (!setjmp(p->recovery)) return decl(p);
     unsigned braces = 0;

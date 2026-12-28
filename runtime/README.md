@@ -1,1 +1,23 @@
-Start with trap.c. Keep the host bridge, allocator and live loader separate from source semantics. Document every externally visible symbol and its ownership contract.
+# Runtime ABI 1
+
+The stage-zero interpreter and generated programs share [runtime.h](runtime.h) and [trap.c](trap.c). Each top-level invocation owns a machine with a frame list, a heap and a region stack. A frame holds up to 1,048,576 64-bit cells. An invocation allows 512 frames and 128 MiB of managed storage including block headers. Individual allocations are limited to one frame's cell count. There is no garbage collector.
+
+A trap stops the current invocation before the invalid operation. The host releases remaining private storage without invoking user code. A standalone trap writes its code and half-open byte offsets to stderr and exits 101. A normal return of 101 produces no trap record.
+
+| Code | Reason |
+| --- | --- |
+| T0001 | Integer overflow, including signed minimum divided or remaindered by −1 |
+| T0002 | Zero divisor |
+| T0003 | Failed check |
+| T0004 | Failed precondition |
+| T0005 | Failed postcondition |
+| T0006 | Index or view outside its bounds |
+| T0007 | Allocation failed or exceeded the managed storage limit |
+| T0008 | Failed loop invariant |
+| T0009 | Cast would lose information |
+| T0010 | Execution exhausted its instruction allowance |
+| T0011 | Call depth exceeded |
+
+The private `rt_enter` and `rt_leave` pair pushes and pops frames. `rt_alloc` copies initialized cells into a fresh block. Only the owner can pass the block to `rt_free`. `rt_mark` returns a borrowed region checkpoint and `rt_release` releases all newer region allocations. `rt_clear` releases everything still owned by a machine. `rt_fail` transfers control to that machine's execution boundary. Shared objects use `rt_tick` to bound execution. `rt_number` and `rt_cast` operate on value bits without retaining references. The compiler generates `c100_entry` for ordinary root programs. Arguments and result cells belong to the caller.
+
+The [host adapter](../docs/ffi.md) is the only supported interface to foreign code. The self-hosted scalar profile uses [its own compact runtime](../compiler/seed_rt.h).

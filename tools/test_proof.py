@@ -27,7 +27,12 @@ def report(*args, status=0):
 
 
 def verify(directory):
+    for module in ("math", "search"):
+        lib = report("prove", ROOT / "std" / (module + ".c100"), "--strict")
+        assert lib["proved"] > 0 and lib["termination"]["proved"] == lib["termination"]["functions"]
     safe = report("prove", GOOD, "--strict")
+    assert safe["dependencies"] == ["demo"] and safe["termination"]["functions"] == 2
+    assert safe["obligations"][0]["expression"] == "b - a"
     assert safe["proved"] >= 4 and safe["unknown"] == safe["refuted"] == 0
     assert any(o["kind"] == "ensures" and o["path"] for o in safe["obligations"])
     bad = report("prove", BAD, "--strict", status=1)
@@ -47,6 +52,9 @@ def verify(directory):
     src = directory / "proof.c100"
     for body in [
         "i32 main() { #prove(false); return 0; }",
+        "i32 f(u32 x) { #prove(x / 2 < x); return 0; }",
+        "i32 f(u32 x) { #prove(x / 1 < x); return 0; }",
+        "i32 f(u32 x) { #prove(x - 1 < x); return 0; }",
         "i32 f(bool x) { #prove(x && true); return 0; }",
         "i32 f(bool x) { #prove(!(x || false)); return 0; }",
         "i32 f(i32 x) { #prove(x < 3); return 0; }",
@@ -55,6 +63,8 @@ def verify(directory):
         "i32 f(bool x) { i32 z = 1; if (x) { z = 0; } #prove(z > 0); return z; }",
         "i32 f(u32 x) { while(x > 0) #decreases(x) { continue; } return 0; }",
         "#terminates i32 f() { return f(); }",
+        "#terminates i32 f() { if(false){return f();} return 0; }",
+        "#terminates i32 f() { return g(); } #terminates i32 g() { return f(); }",
         "#terminates i32 f(bool x) { while(true) { if(x) { break; } continue; } return 0; }",
         "i32 f() { auto g = fn() -> i32 { #prove(false); return 1; }; return g(); }",
         "i32 f() { #prove(1/0 == 0); return 0; }",
@@ -66,6 +76,7 @@ def verify(directory):
         "i32 f(i32 x) { #check(x > 0); #prove(x > 0); return x; }",
         "i32 f(i32 x) { if (x < 0) { return 0; } #prove(x >= 0); return x; }",
         "i32 f(u64 x) { #prove(x <= 18446744073709551615); return 0; }",
+        "#terminates i32 g(i32 x){ i32 a=x; return a; } #terminates i32 f(){ return g(0); }",
         "i32 f() { #prove(true || 1/0 == 0); return 0; }",
         "i32 f(u32 x) { #check(x != 0); #prove(x != 0); return 0; }",
     ]:
@@ -75,6 +86,14 @@ def verify(directory):
     src.write_text("module p; i32 f(i32 n) #requires(n > 0) #requires(n <= 0) { return n; }")
     empty = report("prove", src, "--strict", status=1)
     assert any(o["kind"] == "infeasible precondition" for o in empty["obligations"])
+
+    src.write_text("""module p;
+        i32 div(i32 x, i32 y) #requires(0!=x && y>=0) { return y/x; }
+        bool read(usize i) #requires(i < 2) { auto x=[true, false]; return x[i]; }
+        u64 inc(u64 x) #requires(x < 18446744073709551615) { return x+1; }
+        i64 neg(i64 x) #requires(x > -9223372036854775808) { return -x; }
+    """)
+    report("prove", src, "--strict")
 
     # Entry holds. The invariant fails after one trip round the loop.
     src.write_text("module p; i32 main(){ i32 x=0; while(x<1) #invariant(x==0) { x=x+1; } return x; }")
@@ -87,6 +106,29 @@ def verify(directory):
         run("build", src, "--opt", opt, "-o", exe)
         child = subprocess.run([exe], capture_output=True, text=True, timeout=10)
         assert child.returncode == 101 and "T0008" in child.stderr, child
+
+
+def exhaustive(directory):
+    src = directory / "finite.c100"
+    src.write_text("""module finite;
+        #pure u8 product(u8 a, u8 b) #requires(a<=15 && b<=15) { return a*b; }
+        #pure u8 bad(u8 a) { return a+1; }
+        #pure i32 none(bool flag) #requires(false) { return 0; }
+        #pure i32 loops() { while(true){} return 0; }
+    """)
+    def check(name, *args, status=0):
+        return report("prove", src, "--strict", "--exhaustive", name, *args, status=status)
+
+    good = check("product")
+    assert good["domain"] == 65536 and good["accepted"] == 256 and good["rejected"] == 65280
+    assert good["termination"] == good["status"] == "proved"
+    bad = check("bad", status=1)
+    assert bad["status"] == "refuted" and bad["witness"]["args"] == [255]
+    assert check("none", status=1)["status"] == "infeasible"
+    unknown = check("loops", status=1)
+    assert unknown["limit"] and unknown["status"] == "unknown"
+    assert check("product", "--timeout", "0", status=1)["timeout"]
+    run("prove", GOOD, "--exhaustive", "midpoint", status=2)
 
 
 def fuzz(directory):
@@ -120,6 +162,10 @@ def fuzz(directory):
     signed = directory / "signed.json"
     failure = report("fuzz", src, "abs", "--save", signed, status=1)
     assert failure["witness"]["args"] == [-(2**63)] and report("replay", src, signed)["reproduced"]
+    witness = failure["witness"]
+    witness["path"] ^= 1
+    signed.write_text(json.dumps(witness, separators=(",", ":")))
+    assert not report("replay", src, signed, status=1)["reproduced"]
 
 
 def live(directory):
@@ -153,6 +199,6 @@ def live(directory):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="c100 proof ") as tmp:
-        for suite in (verify, fuzz, live):
+        for suite in (verify, exhaustive, fuzz, live):
             suite(Path(tmp))
-    print("Proof, invariant guards, fuzzing, replay and live proof invalidation passed")
+    print("Proof, finite domains, invariant guards, fuzzing, replay and live proof invalidation passed")

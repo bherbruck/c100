@@ -1,1 +1,42 @@
-Seed sources live here. Start with main.c, source.c, parse.c, check.c, ir.c and llvm.c plus narrow headers. Split as needed. Keep OS-specific process code separate.
+# Stage zero
+
+Run `make` at the repository root. The build compiles the C99 core and a Linux host adapter. The resulting `build/c100` uses no solver, LLVM library or third-party package. Native builds launch Clang by argument vector and link the matching private runtime object.
+
+## Command reference
+
+| Command after `build/c100` | Purpose |
+| --- | --- |
+| `check FILE [--json]` | Check a library or executable including mandatory proofs |
+| `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
+| `run FILE` | Execute the root `i32 main()` in the checked interpreter |
+| `eval FILE FUNCTION [ARGS...]` | Call a scalar function with decimal or boolean arguments and print its result |
+| `tokens FILE` | Print half-open byte ranges of nontrivia tokens |
+| `ir FILE` and `llvm FILE` | Dump checked instructions or textual LLVM IR to stdout |
+| `index FILE` | Return declarations, resolved uses, type names, signatures and effects as JSON |
+| `prove FILE [--strict] [--timeout MS] [--exhaustive FUNCTION] [--json]` | Check safety and contract obligations |
+| `fuzz FILE FUNCTION [--seed N] [--runs N] [--fuel N] [--save PATH] [--from PATH]` | Exercise a pure scalar function, report and shrink a failing input |
+| `replay FILE PATH` | Reproduce a saved witness against matching source |
+| `live FILE [--native]` | Start a versioned line-oriented session |
+| `test [FILE]` | Run the acceptance manifest or execute one file's main |
+| `fmt FILE` | Reindent lines using tokenized braces, preserving comments. Writes to stdout |
+| `doc FILE` | Generate Markdown function signatures and effects on stdout |
+| `status [FILE]` | Report target and ABI information or the current source index |
+| `lsp` and `mcp [ROOT]` | Start a stdio language server or read-only agent service |
+
+Imports map `a.b` to `a/b.c100` under the root file's directory. Use `--root DIR` with check, build, run, prove, index or live to set a different import root. Each module has one source. Imports that resolve outside that directory, name mismatches, cycles and duplicate qualifiers are rejected. Access public imports using the final module component.
+
+Use `--host bootstrap/host.c` with build only for the [trusted self-hosting profile](../docs/ffi.md). Use `--shared` to produce a native live image with the private slot ABI. The two options are exclusive. Standalone executable builds require a root `main`.
+
+Successful commands exit 0. Source errors exit 1. Invalid invocations, file and tool errors exit 2. Run propagates the low byte of the program result. A [trap](../runtime/README.md) exits 101 with a code on stderr. Evaluation prints the full scalar and exits 0. Fuzz and replay have [additional outcomes](../docs/verification.md).
+
+## Pipeline
+
+1. [Source storage](source.c) owns immutable file bytes, half-open spans, deterministic diagnostics and the snapshot arena. [Parsing](parse.c) validates tokens and builds bounded declaration trees. The driver loads imports before checking.
+2. [Resolution and typing](check.c) collect signatures, evaluate checked constants, resolve names, check contracts and propagate effects. [Resource analysis](ownership.c) computes backward loan liveness and forward ownership on control-flow edges.
+3. [Verification](proof.c) and [bounded linear reasoning](linear.c) discharge mandatory claims before lowering. Optional reports include the path, source and enforcement decision.
+4. [Lowering](ir.c) preserves left-to-right evaluation in typed frame slots. Arguments, operands, return values and entry snapshots occupy separate cells. An assignment computes its place before its right-hand side. Branches implement short-circuit operators. Every normal exit crossing an arena releases its allocations. Checked numerical instructions encode width and signedness.
+5. The [interpreter](interp.c) executes those instructions with a fuel budget. The [LLVM emitter](llvm.c) produces explicit branches, overflow intrinsics and guarded division. [Native publication](native.c) uses a private directory beside the destination and renames the executable only after a successful link. A failed build preserves an existing executable.
+
+This implementation uses frame offsets for mutable storage and LLVM SSA temporaries for scalar operations. It does not build a separate optimizing SSA graph. The draft's persistent query database and asynchronous scheduling are outside this build. On Linux the private host adapter uses POSIX process and file interfaces and `/proc/self/exe`.
+
+Input files are bounded to 16 MiB, one million tokens, parser descent of 128, and a constructed tree height of 512. Additional [checker limits](../docs/semantics.md) and [runtime limits](../runtime/README.md) apply. Resource exhaustion at the host level can stop compilation.
