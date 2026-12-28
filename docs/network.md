@@ -129,3 +129,67 @@ waits, partial transfers, real send-queue pressure, orderly shutdown, reset,
 connection refusal, resource limits, stale handles, malformed answers,
 descriptor isolation and trap rollback. General resolver cases use a
 controlled local executable. No external service or DNS lookup is needed.
+
+## Optional TLS with system OpenSSL 3
+
+Define `C100_NET_OPENSSL` for the host and [network.c](../runtime/network.c)
+and link with `-lssl -lcrypto` at the end of the command. Other builds
+have no OpenSSL dependency. The [provider adapter](../runtime/network_tls.h)
+uses the system OpenSSL 3 API. Check `c100_net_tls_provider()` for its
+runtime version. The tests exercise TLS 1.2 and 1.3 with OpenSSL 3.5.7 on
+Linux x86-64. The system's policies and trust configuration are part of
+the host's trusted deployment.
+
+1. Include `C100_NET_TLS` in the grants in addition to the necessary TCP
+   and address-family permissions. Establish a TCP stream. A client must
+   finish `c100_net_connected` before starting TLS.
+2. Before any application I/O, call
+   `c100_net_tls_client(net, socket, identity, ca_file)` or
+   `c100_net_tls_server(net, socket, chain, key)`. The identity is the
+   expected DNS hostname or numeric IP address, independent of the endpoint.
+   The client checks the certificate chain and subject alternative name.
+   It sends SNI for DNS names. A null CA path uses the default trust
+   store. A non-null path selects a PEM trust file. The server takes a
+   PEM certificate chain and matching unencrypted private key. Loading
+   these trusted local files is synchronous. There is no password prompt.
+3. Call `c100_net_tls_handshake(net, socket, ms)` on each side until
+   successful. A zero timeout permits a single nonblocking step. Retry
+   after `EAGAIN`, `ETIMEDOUT` or a reset cancellation. Check the negotiated
+   version with `c100_net_tls_protocol(net, socket)`. It returns null outside
+   the active secure state. The client never disables peer verification.
+4. Use `c100_net_read` and `c100_net_write` as for ordinary streams. The
+   adapter stages up to one 16 KiB fragment per direction, in addition
+   to OpenSSL's internal state. A write may accept only the first 16 KiB.
+   On a stalled send, retry with the same unsent bytes. Changing an
+   outstanding write, reading around it or initiating shutdown returns
+   `EALREADY`. Prior transport progress cannot be rolled back. Closing
+   the handle abandons the operation.
+5. Drain application data and call `c100_net_tls_shutdown(net, socket, ms)`
+   for an authenticated bidirectional shutdown. Retry transient waits
+   as for the handshake. A peer's `close_notify` yields a successful
+   zero-length read. A missing notification reports a protocol or socket
+   error. Always call `c100_net_close` to release local resources, including
+   on failures. Closing alone does not exchange shutdown alerts.
+
+Granting TLS does not upgrade sockets automatically. The host must request
+it before using the connection. Once requested, **there is no plaintext
+fallback**. Setup, identity, trust, handshake and fatal transport failures
+disable application I/O for that handle. A new TCP connection is required
+to try again. The adapter accepts no TLS downgrade option, blocks
+renegotiation, and suppresses SIGPIPE on individual writes without changing
+process signal handlers. Server-side client certificate authentication,
+application protocol negotiation, revocation services and DTLS are outside
+this profile.
+
+```sh
+python3 tools/test_network_tls.py build/c100
+C100_NETWORK_SANITIZE=1 python3 tools/test_network_tls.py build/c100
+```
+
+The TLS tests require the OpenSSL 3 command and development files. They
+generate temporary local roots, a server key and a signed certificate.
+They select each protocol version independently, check both DNS and IP
+identities and exercise real C100 request handling, stalled writes,
+cancellation and orderly and abrupt shutdown. Wrong identities, an
+untrusted root, mismatched keys and a plaintext peer all fail closed.
+No fixture key or certificate is installed.

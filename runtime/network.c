@@ -15,13 +15,22 @@
 #include <time.h>
 #include <unistd.h>
 
-enum State { VACANT, LISTENER, CONNECTING, STREAM, DATAGRAM, FAILED };
+enum State { VACANT, LISTENER, CONNECTING, STREAM, DATAGRAM, FAILED,
+             NEGOTIATING, SECURE, CLOSING, CLOSED };
 typedef struct {
     uint64_t key;
     enum State state;
     int fd;
     unsigned family;
+#ifdef C100_NET_OPENSSL
+    int used;
+    struct Secure *tls;
+#endif
 } Slot;
+
+#ifdef C100_NET_OPENSSL
+static void tls_free(Slot *slot);
+#endif
 
 struct C100Net {
     unsigned grants;
@@ -34,6 +43,9 @@ struct C100Net {
 int c100_net_create(unsigned grants, C100Net **out) {
     unsigned known=C100_NET_IPV4|C100_NET_IPV6|C100_NET_CLIENT|C100_NET_SERVER|
                    C100_NET_UDP|C100_NET_DNS|C100_NET_EXTERNAL;
+#ifdef C100_NET_OPENSSL
+    known|=C100_NET_TLS;
+#endif
     if (!out || (grants & ~known)) return EINVAL;
     C100Net *net=calloc(1,sizeof *net);
     if (!net) return ENOMEM;
@@ -50,8 +62,10 @@ int c100_net_create(unsigned grants, C100Net **out) {
 
 void c100_net_destroy(C100Net *net) {
     if (!net) return;
-    for (unsigned i=0; i<C100_NET_SLOTS; ++i)
-        if (net->slots[i].state!=VACANT) close(net->slots[i].fd);
+    for (unsigned i=0; i<C100_NET_SLOTS; ++i) {
+        Slot *slot=&net->slots[i];
+        if (slot->state!=VACANT) c100_net_close(net,(C100Socket){net,slot->key});
+    }
     close(net->cancel);
     free(net);
 }
@@ -147,7 +161,7 @@ static void install(C100Net *net, Slot *slot, int fd, unsigned family,
                     enum State state, C100Socket *out) {
     uint64_t key=net->next+(unsigned)(slot-net->slots);
     net->next+=C100_NET_SLOTS;
-    *slot=(Slot){key,state,fd,family};
+    *slot=(Slot){.key=key,.state=state,.fd=fd,.family=family};
     *out=(C100Socket){net,key};
 }
 
@@ -160,6 +174,9 @@ static Slot *lookup(C100Net *net, C100Socket s) {
 int c100_net_close(C100Net *net, C100Socket s) {
     Slot *slot=lookup(net,s);
     if (!slot) return EBADF;
+#ifdef C100_NET_OPENSSL
+    tls_free(slot);
+#endif
     slot->state=VACANT;
     return close(slot->fd) ? errno : 0;
 }
@@ -290,10 +307,18 @@ int c100_net_accept(C100Net *net, C100Socket s, unsigned ms, C100Socket *out,
     return 0;
 }
 
+#ifdef C100_NET_OPENSSL
+static int valid_name(const char *name);
+#include "network_tls.h"
+#endif
+
 int c100_net_shutdown_write(C100Net *net, C100Socket s) {
     Slot *slot=lookup(net,s);
     if (!slot) return EBADF;
     if (slot->state!=STREAM) return ENOTCONN;
+#ifdef C100_NET_OPENSSL
+    slot->used=1;
+#endif
     return shutdown(slot->fd,SHUT_WR) ? errno : 0;
 }
 
@@ -301,9 +326,13 @@ int c100_net_read(C100Net *net, C100Socket s, void *buffer,
                   size_t capacity, unsigned ms, size_t *count) {
     Slot *slot=lookup(net,s);
     if (!slot) return EBADF;
-    if (slot->state!=STREAM) return ENOTCONN;
     if (!buffer || !capacity || !count) return EINVAL;
     if (capacity>C100_NET_BYTES) return E2BIG;
+#ifdef C100_NET_OPENSSL
+    if (slot->state==SECURE) return tls_read(net,slot,buffer,capacity,ms,count);
+    if (slot->state==STREAM) slot->used=1;
+#endif
+    if (slot->state!=STREAM) return ENOTCONN;
     int err=ready(net,slot->fd,POLLIN,ms);
     if (err) return err;
     ssize_t n=recv(slot->fd,buffer,capacity,MSG_DONTWAIT);
@@ -316,9 +345,13 @@ int c100_net_write(C100Net *net, C100Socket s, const void *data,
                    size_t size, unsigned ms, size_t *count) {
     Slot *slot=lookup(net,s);
     if (!slot) return EBADF;
-    if (slot->state!=STREAM) return ENOTCONN;
     if (!data || !size || !count) return EINVAL;
     if (size>C100_NET_BYTES) return E2BIG;
+#ifdef C100_NET_OPENSSL
+    if (slot->state==SECURE) return tls_write(net,slot,data,size,ms,count);
+    if (slot->state==STREAM) slot->used=1;
+#endif
+    if (slot->state!=STREAM) return ENOTCONN;
     int err=ready(net,slot->fd,POLLOUT,ms);
     if (err) return err;
     ssize_t n=send(slot->fd,data,size,MSG_DONTWAIT|MSG_NOSIGNAL);

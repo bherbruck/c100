@@ -59,6 +59,21 @@ int c100_net_send(C100Net *net, C100Socket socket, C100Endpoint peer,
 int c100_net_receive(C100Net *net, C100Socket socket, void *buffer,
                      size_t capacity, unsigned ms, size_t *count, C100Endpoint *peer);
 
+#ifdef C100_NET_OPENSSL
+/* Explicit system OpenSSL 3 provider. Set up before first application
+ * I/O, then finish the handshake. Setup/verification errors close off all
+ * I/O until c100_net_close. A null CA path uses the system trust store. */
+enum { C100_NET_TLS=128 };
+const char *c100_net_tls_provider(void);
+const char *c100_net_tls_protocol(C100Net *net, C100Socket socket);
+int c100_net_tls_client(C100Net *net, C100Socket socket, const char *identity,
+                        const char *ca_file);
+int c100_net_tls_server(C100Net *net, C100Socket socket, const char *chain,
+                        const char *key);
+int c100_net_tls_handshake(C100Net *net, C100Socket socket, unsigned ms);
+int c100_net_tls_shutdown(C100Net *net, C100Socket socket, unsigned ms);
+#endif
+
 /* Optional network_filter.c links one C100 transform_main. The same
  * operation handles scripted buffers without a network grant. */
 int c100_net_filter(const uint8_t *input, size_t size, uint8_t *reply,
