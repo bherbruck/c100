@@ -304,7 +304,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 else reject()
             }
             if ($2 ~ /\/pack$/) {
-                if (NF!=7 || $4!=$2 || $6!="--check") reject()
+                if (NF!=7 || $4!=$2 || $6!="--check-modules") reject()
                 verifier=1
                 verified++
             }

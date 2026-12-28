@@ -81,8 +81,9 @@ both optimization settings. Keep timing separate from CI correctness.
   workers. Preserve deterministic serial execution, isolation, ordered
   failures, cancellation, joins, generation lifetime and atomic output.
   The [process pool](seed-parallel-map.md#direct-llvm-workers) has
-  [measurements](../bench/pool.md) and failure tests. Its scheduler still
-  uses LLVM templates. The general checked C100 scheduler remains open.
+  [measurements](../bench/pool.md) and failure tests. Checked C100 handles team width, growth,
+  dispatch, failure ordering and teardown. LLVM still handles atomic work
+  claims, isolated workers, data movement and system calls.
 - [ ] [#10](https://github.com/bherbruck/c100/issues/10) Measure the
   serial crossover, account for affinity and quotas, then evaluate
   chunking and bounded stealing against the simple queue.

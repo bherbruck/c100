@@ -238,7 +238,12 @@ fi
 # this verifier from the included source, without a prebuilt generator.
 "$compiler" --compiler < "$work/tools/pack-ir.c100" > "$work/pack.ll"
 link_module "$work/pack"
-"$work/pack" --check < "$src" || fail "stale LLVM templates"
+# The scheduler is generated from the first five checked functions of
+# the packer. Compare that code and all packed template bytes together.
+cat "$src" > "$work/templates"
+printf '\000' >> "$work/templates"
+cat "$work/pack.ll" >> "$work/templates"
+"$work/pack" --check-modules < "$work/templates" || fail "stale scheduler or LLVM templates"
 
 # Build the installed command planner from its source, then check a
 # representative invocation before creating the distribution.
