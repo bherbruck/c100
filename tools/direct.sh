@@ -27,7 +27,7 @@ help_text() {
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 status [--json] | index|status FILE [--bindings] [--root DIR] [--locked PIN]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
-        'c100 bench --project DIR --replace FROM TO [--locked PINS] [--require-cert NAME[@RULE] CERT] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
+        'c100 bench --project DIR --replace FROM TO [--locked PINS] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 bench FILE --replace FROM TO [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
@@ -1905,10 +1905,12 @@ EOFPLAN
         kind=--bench
         if [ "$project" = 61 ]; then
             kind=--bench-project
-            if [ -n "$options" ]; then
-                live_guard "$@"
-                guard_copy "$evidence" "$work/proof"
-            fi
+            case $options in
+                '235 '*) pick "${options#235 }" "$@"; selector=$selected ;;
+                '47 '*) live_guard "$@"; guard_copy "$evidence" "$work/proof" ;;
+                '') ;;
+                *) fail 'invalid benchmark proof plan' ;;
+            esac
             pick "$fromarg" "$@"; from=$selected
             pick "$((fromarg+1))" "$@"; to=$selected
         else
@@ -1939,9 +1941,10 @@ EOFPLAN
             set -- "$kind" "$work/original" "$work/candidate"
         fi
         if [ "$project" = 61 ]; then
-            if [ -n "$options" ]; then
-                set -- "$@" --require-cert "$selector" "$work/proof"
-            fi
+            case $options in
+                '235 '*) set -- "$@" --derive-cert "$selector" ;;
+                '47 '*) set -- "$@" --require-cert "$selector" "$work/proof" ;;
+            esac
             # Both cold checks and every timed reload consume one private
             # lock. Never use a candidate's own imports as its reference.
             if [ -n "$pin" ]; then
@@ -1965,7 +1968,7 @@ EOFPLAN
                 [ -f "$supplied" ] && [ ! -L "$supplied" ] &&
                     cmp -s -- "$supplied" "$pin" || fail 'stale benchmark lock'
             fi
-            if [ -n "$options" ]; then
+            if [ "${options%% *}" = 47 ]; then
                 guard_copy "$evidence" "$work/final-proof"
                 cmp -s -- "$work/proof" "$work/final-proof" || fail 'stale benchmark certificate'
             fi

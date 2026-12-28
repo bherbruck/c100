@@ -1201,13 +1201,33 @@ regular file of at most 8192 bytes. Missing, oversized, symlinked, stale or
 incompatible evidence aborts the run. As with lock checks, a transient
 external change restored between reads is outside this guarantee.
 
+To measure a change in the claim itself, use `--derive-cert NAME[@RULE]`
+without a proof file. Each cold call, warmup and measured edit constructs
+evidence from its own checked graph, serializes at most 8192 bytes in the
+worker and replays those bytes before publication. This example uses
+the same directory and calls the changed function directly.
+
+```sh
+"$C100_HOME/bin/c100" bench --project quotient \
+    --derive-cert midpoint@ordered-quotient-v1 \
+    --replace ' / 2;' ' / 4;' --samples 5 --warmup 1 --call midpoint 40 48
+```
+
+The original returns 44 and the edit returns 42. The guard applies to the
+selected function. The command does not execute the example's `main`
+or establish its assertion for the edited divisor. A parameter pin,
+such as an exact byte predicate, must hold on both versions. A missing
+or stale supplied file never triggers derivation. A benchmark accepts
+one requirement. Project options can precede or follow the replacement
+pair and must appear before `--call`.
+
 The project report includes one `requirements` object with `function`,
-`evidence` set to `supplied` and, when specified, `requiredRule` including
-any policy parameters. It omits the artifact path and proof contents.
-`totals.certificate_replays` counts measured samples only. The `snapshot`
-phase includes loading the private proof and `finish` includes replay.
-Generating a certificate during measurement and combining several
-requirements are outside this standalone benchmark profile.
+`evidence` set to `supplied` or `derived` and, when specified, `requiredRule`
+including any policy parameters. It omits the artifact path and proof
+contents. `totals.certificate_replays` counts measured samples only.
+The `snapshot` phase includes loading any private proof file. The
+`finish` phase includes construction when requested and always includes
+replay for guarded trials.
 
 ### Measure native patches
 

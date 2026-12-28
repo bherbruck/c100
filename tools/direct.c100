@@ -3737,8 +3737,9 @@ i32 editSource() {
     return io_finish();
 }
 
-// bench FILE | --project DIR [--locked PINS] [--require-cert NAME CERT], one private
+// bench FILE | --project DIR [--locked PINS] [--require-cert NAME CERT | --derive-cert NAME], one private
 // replacement, optional native backend, sample counts and a scalar call.
+const i32 BENCH_DERIVE=235;
 i32 benchPlan(i32 cursor) {
     i32 end=limit(cursor+1);
     if (end<0) { return 2; }
@@ -3754,6 +3755,7 @@ i32 benchPlan(i32 cursor) {
     }
     i32 fromArg=0;
     i32 guards=0;
+    bool derive=false;
     i32 action=192;
     i32 backend=0;
     i32 samples= -1;
@@ -3780,6 +3782,17 @@ i32 benchPlan(i32 cursor) {
             pin=count;
             continue;
         }
+        if (project && guards==0 && end-start==13 &&
+            triple(start,end)==45045100 && triple(start+3,end)==101114105 &&
+            triple(start+6,end)==118101045 && triple(start+9,end)==99101114 && io_read(start+12)==116) {
+            i32 selector=end+1;
+            end=limit(selector);
+            if (end<0 || !addRequirement(0,count+2,selector,end)) { return 2; }
+            derive=true;
+            guards=1;
+            count=count+2;
+            continue;
+        }
         if (project && key==REQUIRE_CERT && guards==0) {
             i32 name=end+1;
             end=limit(name);
@@ -3790,9 +3803,9 @@ i32 benchPlan(i32 cursor) {
             count=count+3;
             continue;
         }
-        if (fromArg==0) { return 2; }
+        if (!project && fromArg==0) { return 2; }
         if (end-start==6 && triple(start,end)==45045099 && triple(start+3,end)==97108108) { break; }
-        if (key==NATIVE_FLAG && backend==0 && samples<0 && warm<0) {
+        if (key==NATIVE_FLAG && backend==0 && (project || (samples<0 && warm<0))) {
             backend=count+2;
             if (io_read(end+1)!=47) { return 2; }
             end=limit(end+1);
@@ -3818,6 +3831,7 @@ i32 benchPlan(i32 cursor) {
         }
         count=count+2;
     }
+    if (fromArg==0) { return 2; }
     i32 skip=count+1;
     i32 name=end+1;
     end=limit(name);
@@ -3836,7 +3850,11 @@ i32 benchPlan(i32 cursor) {
     if (project) { send(3); send(pin); send(0); send(APP); }
     else { send(0); send(0); send(0); }
     send(action); send(skip); send(samples); send(warm);
-    if (project) { send(fromArg); send(backend); emitRequirements(guards); }
+    if (project) {
+        send(fromArg); send(backend);
+        if (derive) { send(BENCH_DERIVE); send(io_get(0,0)); }
+        else { emitRequirements(guards); }
+    }
     return io_finish();
 }
 
