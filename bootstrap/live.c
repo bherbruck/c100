@@ -393,6 +393,7 @@ static void reply(Snapshot *s, const char *err, Context *candidate, const char *
             if (i) fputc(',',s->out);
             fputs("{\"function\":",s->out);
             json_string(s->out,s->checked->function[i]);
+            if (!s->checked->artifact[i]) fputs(",\"evidence\":\"derived\"",s->out);
             fprintf(s->out,",\"revision\":%u,\"scope\":\"typed-ast\",\"status\":\"checked\"}",s->rev);
         }
         if (many) fputc(']',s->out);
@@ -488,16 +489,27 @@ static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *
 static int publish(Snapshot *current,Options o,Watch *files) {
     Snapshot next;
     if (!candidate(current,o,files,&next)) return 1;
+    Context inputs={0};
+    ProofInputs *frozen=NULL;
+    int rc=0;
     if (o.required) {
         unsigned checked;
-        int rc=replay_required(&next.ctx,o.required,&checked);
+        /* Even foreground construction uses a closed, immutable tool set.
+         * Plain replay keeps the original synchronous file contract. */
+        for (unsigned i=0;i<o.required->count;i++) {
+            if (o.required->artifact[i]) continue;
+            rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
+            break;
+        }
+        if (!rc) rc=replay_frozen(&next.ctx,o.required,frozen,&checked);
         if (rc) {
             reply(current,proof_error(rc),&next.ctx,o.required->function[checked]);
             discard(&next);
-            return rc;
         }
     }
-    return install(current,next,o,NULL);
+    if (!rc) rc=install(current,next,o,frozen);
+    context_free(&inputs);
+    return rc;
 }
 
 static void worker(ProofJob *job,const RequiredProofs *set,pid_t parent) {

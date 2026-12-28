@@ -115,6 +115,7 @@ test: all
 	python3 tools/test_proof_cache.py $(TEST_CC)
 	python3 tools/test_live_certificate.py $(TEST_CC)
 	python3 tools/test_proof_jobs.py $(TEST_CC)
+	python3 tools/test_derive_jobs.py $(TEST_CC)
 	python3 tools/test_build_certificate.py $(TEST_CC)
 	python3 tools/test_certificate_set.py $(TEST_CC)
 	python3 tools/test_inventory.py $(TEST_CC)

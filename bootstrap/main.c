@@ -139,7 +139,7 @@ static bool elaborate(Context *c, Options *o) {
     watch_file(c->watch,o->file);
     if (o->locked) watch_file(c->watch,o->locked);
     for (unsigned i=0; o->required && i<o->required->count; ++i)
-        watch_file(c->watch,o->required->artifact[i]);
+        if (o->required->artifact[i]) watch_file(c->watch,o->required->artifact[i]);
     Module *root = parse_module(c, o->overlay ? o->overlay : load_source(c, o->file));
     if (!root) return false;
     c->modules = root;
@@ -278,11 +278,11 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT]... [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT | --derive-cert FUNCTION]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
           "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
-          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]...\n"
+          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT | --derive-cert FUNCTION]...\n"
           "       c100 run FILE [--print-result] [--locked PATH] [--require-cert FUNCTION ARTIFACT]...\n"
           "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
@@ -476,12 +476,14 @@ static int driver(Context *c, int argc, char **argv) {
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
-        else if ((interactive || build || run || EQS(cmd,"check")) && EQS(arg,"--require-cert")) {
-            if (required.count==REQUIRED_LIMIT || i+2>=argc) return usage(stderr);
-            const char *name=argv[++i], *path=argv[++i];
+        else if (((interactive || build || run || EQS(cmd,"check")) && EQS(arg,"--require-cert")) ||
+                 ((serving || EQS(cmd,"live")) && EQS(arg,"--derive-cert"))) {
+            bool derive=EQS(arg,"--derive-cert");
+            if (required.count==REQUIRED_LIMIT || argc-i < (derive ? 2 : 3)) return usage(stderr);
+            const char *name=argv[++i], *path=derive ? NULL : argv[++i];
             if (!*name || (*name>='0' && *name<='9') ||
                 name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
-                !*path || !strncmp(path,"--",2)) return usage(stderr);
+                (path && (!*path || !strncmp(path,"--",2)))) return usage(stderr);
             for (unsigned j=0; j<required.count; ++j)
                 if (EQS(required.function[j],name)) return usage(stderr);
             required.function[required.count]=name;
@@ -496,7 +498,8 @@ static int driver(Context *c, int argc, char **argv) {
             if (argc-i>258 || (EQS(arg,"--step") && i+2!=argc)) return usage(stderr);
             size_t size = 6;
             for (int j=i+1; j<argc; ++j) {
-                if (!*argv[j] || EQS(argv[j],"--require-cert") || strpbrk(argv[j]," \t\r\n"))
+                if (!*argv[j] || EQS(argv[j],"--require-cert") ||
+                    EQS(argv[j],"--derive-cert") || strpbrk(argv[j]," \t\r\n"))
                     return usage(stderr);
                 size += strlen(argv[j])+1;
             }
@@ -519,7 +522,7 @@ static int driver(Context *c, int argc, char **argv) {
         struct stat dst, artifact;
         if (o.output && !stat(o.output,&dst)) {
             for (unsigned i=0; i<required.count; ++i)
-                if (!stat(required.artifact[i],&artifact) && dst.st_dev==artifact.st_dev &&
+                if (required.artifact[i] && !stat(required.artifact[i],&artifact) && dst.st_dev==artifact.st_dev &&
                     dst.st_ino==artifact.st_ino) {
                     fputs("c100: output would overwrite required certificate\n",stderr);
                     return 2;

@@ -6,6 +6,7 @@
 enum { REQUIRED_LIMIT = 16 };
 typedef struct {
     unsigned count;
+    /* Only --derive-cert requests have a null artifact path. */
     const char *function[REQUIRED_LIMIT], *artifact[REQUIRED_LIMIT];
 } RequiredProofs;
 typedef struct {

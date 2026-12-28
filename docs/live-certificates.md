@@ -38,7 +38,7 @@ ones after the first failure. A successful retry replays the full set.
 
 1. A stale reload base or an active async task prevents a new attempt. The session keeps the running generation pinned.
 2. The compiler checks the candidate and its normal mandatory obligations, prepares its checked IR and compares interfaces against the active generation.
-3. For an eligible candidate the compiler reconstructs each selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
+3. For an eligible candidate with file requirements the compiler reconstructs each selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
 4. Every [imported range proof](call-certificate.md) must replay against the candidate imports. Only successful replay allows native patch compilation and publication to proceed. The compiler switches the active table only after all required work succeeds. A failure leaves the previous revision, callable handles, code and step state intact.
 
 Ordinary `reload`, startup and watch updates remain synchronous.
@@ -46,9 +46,48 @@ File events during a watch attempt can schedule a later attempt.
 Changing or removing the on-disk artifact does not revoke an already
 active revision.
 
+## In-memory construction
+
+In `live` and `serve`, use `--derive-cert FUNCTION` to require freshly
+constructed evidence for a supported [typed claim](certificate-coverage.md).
+Use it for claims whose operands or constants you plan to edit. For example,
+start a session with the following command.
+
+```sh
+build/c100 live examples/midpoint.c100 --derive-cert midpoint
+```
+
+Edit the divisor, then submit `prepare 1`. The proof worker runs the
+installed [constructor](../tools/derive.c100) and the independent
+[checker](../tools/cert.c100) while the previous revision stays available.
+The worker checks every required row against the typed goal. A success
+code or the right number of rows alone cannot authorize publication.
+Wait for `status` to show a checked job and use `commit 1` for the first
+ticket. Startup and an explicit `reload` do this work in the foreground.
+
+Derived requirements appear with `"evidence":"derived"` in the active
+certificate report. Each such proof uses the ordinary encoding size limit.
+No file or cache entry is written. Use `prove --certify` separately to
+export a replayable artifact. You can mix both options for up to 16
+distinct functions. A missing or stale file selected by `--require-cert`
+still fails even if the constructor could regenerate it.
+
+A candidate owns the checker and constructor sources and all supplied
+evidence. The driver compares those bytes and the program's inputs again
+before publication, including after native compilation. Changing the
+constructor during background work makes that ticket stale. Each tool
+is compiled at most once per attempt. Interpreter state, evidence and
+fuel are separate for each claim. Construction does not run automatically
+in watch mode or change the meaning of ordinary builds.
+
+Run `python3 bench/proof_jobs.py --derive` to compare synchronous reload,
+calling the old handle during construction and the complete staged edit
+under 16 simultaneous proof requirements. The [regression suite](../tools/test_derive_jobs.py)
+checks false evidence, failed tools, mixed policies and stale completions.
+
 ## Background replay
 
-In `live` or `serve` with at least one required certificate, use
+In `live` or `serve` with at least one required or derived certificate, use
 `prepare REVISION` to keep calling the old code while the checker runs.
 After the first example above, send these commands on separate lines.
 
@@ -89,7 +128,7 @@ collects its exit status even when no requests are arriving. A signal,
 an abnormal exit or a checker error cannot authorize publication.
 Closing the session discards the staged code and stops any worker.
 The background path requires Linux `close_range` support to release
-inherited sockets. The synchronous path does not use a worker.
+inherited sockets. The synchronous replay path does not start a proof worker.
 
 Commit compares the current revision, source and import bytes, module
 locations, lock when supplied, checker and all artifacts. A change gives
@@ -97,8 +136,7 @@ locations, lock when supplied, checker and all artifacts. A change gives
 compilation, before any slot switch. As with a regular build, checks on
 multiple files are sequential. They do not lock out external writers.
 A commit always installs the exact checked snapshot. To apply later disk
-edits, prepare a new candidate. There is no background proof construction
-or automatic publication. Native compilation and the final switch are
+edits, prepare a new candidate. Publication always requires an explicit command in these sessions. Native compilation and the final switch are
 serialized. The [tests](../tools/test_proof_jobs.py) cover input
 replacement during native compilation, malformed evidence, pinned tasks,
 concurrent commit attempts, cancellation and stale tickets.

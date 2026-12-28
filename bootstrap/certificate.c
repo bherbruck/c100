@@ -54,7 +54,7 @@ typedef struct {
 } Evidence;
 
 struct ProofInputs {
-    Source *checker;
+    Source *checker, *constructor;
     Evidence artifacts[REQUIRED_LIMIT];
 };
 
@@ -62,7 +62,7 @@ struct ProofInputs {
  * service bindings never outlive the single publication attempt. */
 typedef struct {
     Context context;
-    Source *checker;
+    Source *source;
     const Evidence *evidence;
     Program *program;
     unsigned *services;
@@ -85,7 +85,6 @@ struct ProofData {
 };
 
 typedef struct {
-    ReplayKernel constructor;
     ProofData entries[FUNCTIONS];
     Node *active[FUNCTIONS];
     unsigned count;
@@ -495,8 +494,8 @@ static int solve(ProofData *d,bool generate) {
     struct timespec begin,end;
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
     if (!tool->program) {
-        tool->program=generate ? load_tool(&tool->context,"../tools/derive.c100",maker,&io)
-                               : load_tool_source(&tool->context,"../tools/cert.c100",api,&io,tool->checker);
+        tool->program=generate ? load_tool_source(&tool->context,"../tools/derive.c100",maker,&io,tool->source)
+                               : load_tool_source(&tool->context,"../tools/cert.c100",api,&io,tool->source);
         tool->services=io.services;
     }
     int rc=2;
@@ -558,6 +557,16 @@ int freeze_proofs(Context *pool,const RequiredProofs *set,ProofInputs **out,unsi
     const char *path=sibling(pool,"../tools/cert.c100");
     if (!path || !(inputs->checker=load_source(pool,path))) return 2;
     for (unsigned i=0;i<set->count;i++) {
+        if (!set->artifact[i]) {
+            if (!inputs->constructor) {
+                path=sibling(pool,"../tools/derive.c100");
+                if (!path || !(inputs->constructor=load_source(pool,path))) {
+                    *failed=i;
+                    return 2;
+                }
+            }
+            continue;
+        }
         Evidence *file=&inputs->artifacts[i];
         int rc=read_artifact(set->artifact[i],file->bytes,&file->size);
         if (rc) { *failed=i; return rc; }
@@ -567,8 +576,10 @@ int freeze_proofs(Context *pool,const RequiredProofs *set,ProofInputs **out,unsi
 }
 
 bool proofs_current(const ProofInputs *inputs,const RequiredProofs *set) {
-    if (!source_current(inputs->checker)) return false;
+    if (!source_current(inputs->checker) ||
+        (inputs->constructor && !source_current(inputs->constructor))) return false;
     for (unsigned i=0;i<set->count;i++) {
+        if (!set->artifact[i]) continue;
         const Evidence *old=&inputs->artifacts[i];
         Evidence file;
         if (read_artifact(set->artifact[i],file.bytes,&file.size) ||
@@ -814,7 +825,7 @@ static int lookup(Context *c,ProofData *d,const char *path) {
 /* Replay the entire postorder bundle even when a caller lemma hits. Never
  * consult a lemma cache or the constructor while checking a bound artifact. */
 static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
-                   const char *cache,ReplayKernel *kernel) {
+                   const char *cache,ReplayKernel *kernel,ReplayKernel *constructor) {
     ProofData *root=&g->entries[g->count-1];
     char header[CAP],bytes[CAP+1];
     int n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
@@ -837,7 +848,7 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
     for (unsigned i=0;i<g->count;i++) {
         ProofData *d=&g->entries[i];
         d->kernel=kernel;
-        d->constructor=&g->constructor;
+        d->constructor=constructor;
         d->cache=cache;
         int status;
         if (replay) status=solve(d,false);
@@ -850,18 +861,20 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
         d->verified=true;
         if (!replay && encode(d,bytes,&size)) return 2;
     }
-    return replay ? 0 : publish(c,path,bytes,size);
+    /* Live derivation keeps the same size bound and independent replay.
+     * It cannot write a file or replace a required artifact. */
+    return replay || !path ? 0 : publish(c,path,bytes,size);
 }
 
 int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
     ProofGraph graph={0};
-    ReplayKernel kernel={0};
+    ReplayKernel kernel={0},constructor={0};
     Node *fn=find_function(c,name);
     ProofData *root=reconstruct(&graph,fn);
     bool supported=root!=NULL;
-    int status=supported ? execute(c,&graph,path,replay,cache,&kernel) : 1;
+    int status=supported ? execute(c,&graph,path,replay,cache,&kernel,&constructor) : 1;
     context_free(&kernel.context);
-    context_free(&graph.constructor.context);
+    context_free(&constructor.context);
     ProofData d=root ? *root : (ProofData){0};
     const char *result=!supported ? "unsupported" : status==2 ? "tool failure" :
                        status ? "rejected" : "checked";
@@ -911,11 +924,13 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
     return ferror(stdout)?2:status;
 }
 
-static int replay_one(Context *c,const char *name,const char *path,ReplayKernel *kernel) {
+static int check_one(Context *c,const char *name,const char *path,ReplayKernel *kernel,
+                     ReplayKernel *constructor) {
+    if (!path && !constructor->source) return 2;
     ProofGraph graph={0};
     Node *fn=find_function(c,name);
     if (!reconstruct(&graph,fn)) return 1;
-    return execute(c,&graph,path,true,NULL,kernel);
+    return execute(c,&graph,path,path!=NULL,NULL,kernel,constructor);
 }
 
 /* Separate bundles never share assumptions. A failure in any bundle
@@ -925,15 +940,17 @@ int replay_required(Context *c,const RequiredProofs *set,unsigned *checked) {
 }
 
 int replay_frozen(Context *c,const RequiredProofs *set,const ProofInputs *inputs,unsigned *checked) {
-    ReplayKernel kernel={.checker=inputs ? inputs->checker : NULL};
+    ReplayKernel kernel={.source=inputs ? inputs->checker : NULL};
+    ReplayKernel constructor={.source=inputs ? inputs->constructor : NULL};
     int rc=0;
     *checked=0;
     for (unsigned i=0; i<set->count; ++i) {
-        if (inputs) kernel.evidence=&inputs->artifacts[i];
-        rc=replay_one(c,set->function[i],set->artifact[i],&kernel);
+        kernel.evidence=inputs && set->artifact[i] ? &inputs->artifacts[i] : NULL;
+        rc=check_one(c,set->function[i],set->artifact[i],&kernel,&constructor);
         if (rc) break;
         ++*checked;
     }
     context_free(&kernel.context);
+    context_free(&constructor.context);
     return rc;
 }

@@ -34,6 +34,7 @@ jobs:
         run: |
           python3 bench/diagnostics.py --samples 2 --warmup 1
           python3 bench/proof_jobs.py --samples 4 --warmup 1
+          python3 bench/proof_jobs.py --derive --samples 4 --warmup 1
           python3 bench/proof_dependencies.py --samples 2 --warmup 0
           python3 bench/tool_sessions.py --warmup 0 --samples 2
           python3 bench/editor.py --samples 2 --warmup 1

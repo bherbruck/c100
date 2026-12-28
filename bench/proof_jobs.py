@@ -12,7 +12,7 @@ import time
 from proof_sets import ENV, ROOT, TEMPLATE
 
 
-def measure(cc, folder, warmup, samples):
+def measure(cc, folder, warmup, samples, derive):
     src = folder / "parts.c100"
     base = "module parts;\n" + "".join(TEMPLATE.format(n=i, d=i+2) for i in range(16))
 
@@ -23,6 +23,9 @@ def measure(cc, folder, warmup, samples):
     flags = []
     for i in range(16):
         name = f"part{i}"
+        if derive:
+            flags.extend(["--derive-cert", name])
+            continue
         proof = folder / name
         subprocess.check_output([cc, "prove", src, "--certify", name, "-o", proof, "--json"],
                                 env=ENV, timeout=15)
@@ -42,6 +45,7 @@ def measure(cc, folder, warmup, samples):
 
         def check(r, revision):
             assert r["revision"] == revision and len(r["activeCertificates"]) == 16
+            assert all((p.get("evidence") == "derived") == derive for p in r["activeCertificates"])
             assert all(p["status"] == "checked" and p["revision"] == revision
                        for p in r["activeCertificates"])
 
@@ -92,12 +96,13 @@ if __name__ == "__main__":
     parser.add_argument("--compiler", type=Path, default=ROOT / "build/c100")
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--warmup", type=int, default=5)
+    parser.add_argument("--derive", action="store_true", help="construct and replay all 16 proofs")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     if not __debug__ or not 1 <= args.samples <= 1000 or not 0 <= args.warmup <= 100:
         parser.error("use assertions, 1..1000 samples and 0..100 warm-ups")
     with tempfile.TemporaryDirectory(prefix="staged proof ") as temp:
-        rows = measure(args.compiler.resolve(), Path(temp), args.warmup, args.samples)
+        rows = measure(args.compiler.resolve(), Path(temp), args.warmup, args.samples, args.derive)
     for key in ("reload_ns", "old_ns", "staged_ns"):
         ms = sorted(r[key] / 1e6 for r in rows)
         print(f"{key} median {statistics.median(ms):.3f} ms, p95 {ms[math.ceil(.95*len(ms))-1]:.3f} ms")
