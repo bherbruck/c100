@@ -21676,6 +21676,7 @@ const i32 IV_REQUIRED=20;
 const i32 IV_OMITTED=21;
 const i32 IV_LOOP=22;
 const i32 IV_PLACE=23;
+const i32 IV_INLINE_DEPTH=39;
 i32 iv(i32 i) { return io_get(VM_FRAME,i); }
 void ivSet(i32 i,i32 n) { set(VM_FRAME,i,n); }
 i32 ivInc(i32 i,i32 maximum) {
@@ -22018,13 +22019,22 @@ bool ivCan(i32 test,i32 depth) {
     if (op==AND) { return ivCan(x,depth+1) && ivCan(y,depth+1); }
     if ((op==LE || op==60) && ivOrdered(test)) { return true; }
     if ((op==EQ || op==33) && ivEnumPath(test)) { return true; }
-    if (op!=LE && op!=EQ) { return false; }
-    if (ivSameValue(x,y)) { return true; }
+    if (op!=LE && op!=EQ && op!=60) { return false; }
+    if (op!=60 && ivSameValue(x,y)) { return true; }
+    // Both evaluations have their own arithmetic guards. On successful
+    // return an identical integer operation on the same two snapshots
+    // has the same value. Never equate distinct reads by spelling.
+    i32 arithmetic=ivTerm(x,0);
+    if (op==EQ && (arithmetic==43 || arithmetic==45 || arithmetic==42) &&
+        ivTerm(y,0)==arithmetic && ivSameValue(ivTerm(x,1),ivTerm(y,1)) &&
+        ivSameValue(ivTerm(x,2),ivTerm(y,2))) { return true; }
     i32 fact=iv(IV_CHAIN);
     while (fact!=0) {
         ivTick();
         i32 role=ivFact(fact,0);
-        if (ivFact(fact,7)!=0 && (role==IV_ENSURES ||
+        // A nested call is reached only after its enclosing callee's
+        // entry guards. The enclosing call still has its own obligation.
+        if (ivFact(fact,7)!=0 && (role==IV_ENSURES || role==IV_REQUIRES ||
             (role==IV_SOURCE && kind(ivFact(fact,2))==REQUIRES))) {
             i32 prior=ivFact(fact,1);
             i32 relation=ivTerm(prior,0);
@@ -23295,12 +23305,16 @@ i32 ivCall(i32 t,i32 depth) {
         }
         return 0;
     }
-    // Bind call inputs into the caller's term namespace. No recursive
-    // inlining or reuse of a previous function's symbolic values.
+    // Only an explicit total context has passed the acyclic proof
+    // graph. Its nested callees cannot overwrite any active ancestor's
+    // argument bindings. Ordinary contexts still specialize one body.
+    bool total=terminating(ivFn(iv(IV_CONTEXT),0));
+    bool unmarked=!terminating(s);
     i32 divisor=ivFn(child,8);
     bool pure=inferredBound(s)==0;
     bool outer=caller==iv(IV_CONTEXT);
-    bool fresh=child!=caller && child!=iv(IV_CONTEXT) && (outer || (pure && divisor!=0));
+    bool fresh=child!=caller && child!=iv(IV_CONTEXT) &&
+        (outer || total || (pure && (divisor!=0 || ivFn(child,9)>0)));
     if (fresh) {
         i32 p=firstType(s);
         arg=io_get(RIGHT,t);
@@ -23330,18 +23344,47 @@ i32 ivCall(i32 t,i32 depth) {
         q=io_get(RIGHT,q);
     }
     i32 value=0;
-    bool inlineCall=fresh && outer && ivFn(child,9)>0 && pure;
-    if (terminating(ivFn(caller,0)) && !terminating(s) && !handle(valueType(t))) {
-        if (inlineCall) { i32 selected=ivSelect(t,IV_CALL_TOTAL,t); }
-        else { ivGuard(t,IV_CALL_TOTAL,0); }
+    i32 level=iv(IV_INLINE_DEPTH);
+    bool inlineCall=fresh && pure && ivFn(child,9)>0 && (outer || (total && unmarked && level<32));
+    if (total && unmarked && !handle(valueType(t))) {
+        if (!inlineCall) { ivGuard(t,IV_CALL_TOTAL,0); }
+        else {
+            // Only a lexically marked caller has this potential site.
+            if (terminating(ivFn(caller,0))) { i32 selected=ivSelect(t,IV_CALL_TOTAL,t); }
+        }
     }
     if (inlineCall) {
         i32 prior=iv(IV_THEOREM);
         ivSet(IV_THEOREM,0);
         if (known) { ivSet(IV_THEOREM,divisor); }
         ivSet(IV_OWNER,child);
+        ivSet(IV_INLINE_DEPTH,level+1);
         value=ivExpr(ivFn(child,9),depth+1);
+        ivSet(IV_INLINE_DEPTH,level);
         ivSet(IV_OWNER,caller);
+        ivSet(IV_THEOREM,prior);
+    }
+    if (fresh && pure && divisor==0 && (integerWidth(valueType(t))!=0 || valueType(t)==BOOL) &&
+        (inlineCall || !outer)) {
+        // A private proof covers checks within the exit predicates too.
+        // They have the helper's source and the caller's analysis context,
+        // without inventing another lexical return or a declaration promise.
+        i32 before=iv(IV_OUT);
+        i32 prior=iv(IV_THEOREM);
+        ivSet(IV_THEOREM,0);
+        ivSet(IV_OUT,value);
+        ivSet(IV_OWNER,child);
+        q=io_get(ARITY,s-1);
+        while (q!=0) {
+            ivTick();
+            if (kind(q)==ENSURES && kind(io_get(RIGHT,q))!=ACCURACY) {
+                i32 test=ivExpr(io_get(LEFT,q),depth+1);
+                if (total && unmarked && inlineCall) { ivRecord(q,q,IV_POST,test,0,0); }
+            }
+            q=io_get(RIGHT,q);
+        }
+        ivSet(IV_OWNER,caller);
+        ivSet(IV_OUT,before);
         ivSet(IV_THEOREM,prior);
     }
     if (handle(valueType(t)) && fresh && known) {
@@ -23939,6 +23982,7 @@ void ivAnalyze(i32 f) {
     ivForgetRead();
     ivSet(IV_CONTEXT,f);
     ivSet(IV_OWNER,f);
+    ivSet(IV_INLINE_DEPTH,0);
     ivLocals(f);
     ivSet(IV_NOW,0);
     ivSet(IV_CHAIN,0);

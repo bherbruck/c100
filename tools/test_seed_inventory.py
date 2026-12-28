@@ -782,6 +782,74 @@ def guarded_calls(path, compare):
                              ("g", "termination", "proved", True)], goals
 
 
+def nested_calls(path, compare):
+    # Each use specializes a fresh set of arguments. A helper's checks
+    # keep their lexical owner even when generated in another module.
+    child = path.with_name("worker.c100")
+    child.write_text("""module worker;
+        pub i32 f(i32 x)#requires(x<2147483647)#ensures(result==x+1){return x+1;}
+    """)
+    relay = ("module app; import worker; "
+             "i32 h(i32 y)#requires(y<2147483647){return worker.f(y);}")
+    entry = "i32 g(){auto a=h(1);return h(3);}"
+    for marked in (True, False):
+        path.write_text(relay + ("#terminates " if marked else "") + entry)
+        for data in compare(path, "--strict"):
+            rows = [g for g in data["obligations"] if g["function"] == "g"]
+            # Ordinary callers visit both sets of contracts. Only total
+            # callers also visit the nested body and prove its exit guard.
+            expected = ["requires", "requires", "overflow"]
+            if marked:
+                expected += ["overflow", "ensures"]
+            assert [g["kind"] for g in rows] == expected*2 + ["termination"]*marked
+            assert all(g["mandatory"] == marked and g["status"] == "proved" for g in rows)
+            assert not any("exit" in g for g in rows)
+            for g in rows:
+                if g["kind"] in ("overflow", "ensures"):
+                    assert g["origin"] == "worker"
+                    site = data["inventory"]["sites"][g["siteId"]-1]
+                    assert data["inventory"]["functions"][site["owner"]-1]["function"] == "f"
+        if marked:
+            for data in compare(path, "--timeout", "0", status=1):
+                assert data["timeout"] and not data["proved"]
+    child.unlink()
+
+    # A non-total helper's arithmetic can be unknown globally, proved
+    # twice under the marked caller and refuted at an unrelated call.
+    path.write_text("""module app;
+        i32 f(i32 n){return n+1;}
+        i32 h(){return f(1);}
+        #terminates i32 g(){auto a=h();return h();}
+        i32 other(){return f(2147483647);}
+    """)
+    for data in compare(path, "--strict", status=1):
+        rows = [(g["function"], g["status"], g["mandatory"])
+                for g in data["obligations"] if g["kind"] == "overflow"]
+        assert rows == [("f", "unknown", False), ("h", "proved", False),
+                        ("g", "proved", True), ("g", "proved", True),
+                        ("other", "refuted", False)], rows
+
+    # The enclosing guard justifies its repeated use inside h, never
+    # a same-spelled parameter in g or the converse bound.
+    path.write_text("""module app;
+        i32 f(i32 x)#requires(x>0){return x;}
+        i32 h(i32 x)#requires(x>0){return f(x);}
+        i32 g(i32 y,i32 x)#requires(y>0){return h(x);}
+    """)
+    for data in compare(path, "--strict", status=1):
+        rows = [g["status"] for g in data["obligations"] if g["function"] == "g"]
+        assert rows == ["unknown", "proved"], rows
+
+    # Equal arithmetic on distinct input snapshots is not an identity.
+    path.write_text("""module app;
+        i32 f(i32 x,i32 y)#requires(x<2147483647)#requires(y<2147483647)
+            #ensures(result==x+1){return y+1;}
+    """)
+    for data in compare(path, "--strict", status=1):
+        assert data["obligations"][-1]["kind"] == "ensures"
+        assert data["obligations"][-1]["enforcement"] == "blocked"
+
+
 def library_inventory(folder, cli, zero):
     # Include all installed declarations. Every import must resolve
     # from the corresponding installation, never a project shadow.
@@ -820,6 +888,7 @@ def exercise(folder, cli, zero):
         return native, ref
 
     guarded_calls(folder/"guarded.c100", compare)
+    nested_calls(folder/"nested.c100", compare)
     checks.CC=cli
     checks.field_dispatch(folder/"table.c100")
     sample = ROOT/"examples/midpoint.c100"

@@ -48,6 +48,24 @@ return expressions can add specialized checks in another function's
 context. A separate pass joins those checks to their lexical owner.
 Active terms and facts refer to earlier IDs in the same analysis context.
 
+An ordinary caller specializes one direct, pure scalar return expression.
+A `#terminates` caller can also follow nested unannotated helpers after
+the [termination pass](../compiler/README.md) checks the complete acyclic
+graph. The inventory follows at most 32 return expressions along a chain.
+Each call binds its own arguments. A check in a nested helper retains
+the helper's source span and site owner, while its obligation belongs to
+the analyzed caller. Calling the same helper twice can therefore contribute
+two obligations for one site.
+
+The inventory checks arithmetic inside the helper's exit clauses as well
+as its body. The total caller also has to establish the unannotated
+helper's postconditions. These call-specific checks have no lexical
+`exit` field. The helper's own report still checks its actual returns
+independently. For example, `i32 inc(i32 x){return x+1;}` can produce a
+proved overflow obligation through a call with `41`, an unknown in its
+own body and a refutation through a call with `2147483647` in one report.
+Runtime guards remain active in all three contexts.
+
 The inventory evaluates invariant expressions at entry and again at the
 loop header. Each reachable `continue` and normal end of the body generates
 its own preservation checks in source order, then the variant checks when
