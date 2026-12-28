@@ -1,0 +1,26 @@
+module geometry;
+
+// Twelve row-major affine coefficients followed by interleaved xyz points.
+// Write the transformed points, then the xyz minima and xyz maxima.
+pub void transform(slice<f64> src, slice_mut<f64> dst) {
+    #check(src.len >= 15 && src.len % 3 == 0);
+    usize n = src.len - 12;
+    #check(dst.len == n + 6);
+    usize i = 0;
+    while (i < n) {
+        f64 x = src[i + 12];
+        f64 y = src[i + 13];
+        f64 z = src[i + 14];
+        usize axis = 0;
+        while (axis < 3) {
+            usize j = 4 * axis;
+            f64 v = ((src[j] * x + src[j + 1] * y) + src[j + 2] * z) + src[j + 3];
+            dst[i + axis] = v;
+            // The first zero wins ties. A NaN poisons both bounds on this axis.
+            if (i == 0 || v != v || v < dst[n + axis]) { dst[n + axis] = v; }
+            if (i == 0 || v != v || v > dst[n + 3 + axis]) { dst[n + 3 + axis] = v; }
+            axis = axis + 1;
+        }
+        i = i + 3;
+    }
+}
