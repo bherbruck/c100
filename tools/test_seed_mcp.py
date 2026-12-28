@@ -107,7 +107,7 @@ def reports(args):
     assert data[8]["tools"] == ["c100_" + n for n in NAMES]
     assert not data[9]["ok"]
     assert data[10]["module"] == "seed" and len(data[10]["symbols"]) > 500
-    assert not data[11]["ok"] and data[12]["ok"]
+    assert data[11]["ok"] and data[12]["ok"]
 
 
 def denied(args, outside):
@@ -173,8 +173,79 @@ def pinning(exe, stream, folder, trace):
         assert calls.count("execve(") == 1 and calls.count("execveat(") == 4, calls
         assert calls.count("openat2(") == 3 and calls.count("open(") == 2
         assert calls.count("alarm(20)") == 4 and calls.count("close_range(") == 4
-        for op in ("--check", "--symbols", '--certify", "midpoint', '--replay-proof", "midpoint'):
+        for op in ("--editor-check", "--editor-symbols",
+                   '--editor-certify", "midpoint', '--editor-replay", "midpoint'):
             assert calls.count(f'["c100-ir", "{op}"]') == 1, calls
+
+
+def projects(exe, stream, folder, trace):
+    root = folder / "imports"
+    root.mkdir()
+    plain = [exe, "--mcp", stream, root]
+    project = [*plain, ROOT]
+    entry = root / "app.c100"
+    extra = root / "extra.c100"
+
+    def interval(name, expr):
+        return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
+                f"#ensures(x<=result&&result<=y){{return {expr};}}")
+
+    extra.write_text("module extra; import std.math; pub " +
+                     interval("lower", "math.midpoint(x,math.midpoint(x,y))"))
+    text = ("module app; /*🌙*/ import extra; import std.math;" +
+            interval("range", "math.midpoint(extra.lower(x,y),y)"))
+    entry.write_text(text)
+    check = call("check", 1, file=entry.name)
+    index = call("index", 2, file=entry.name)
+    prove = call("prove", 3, file=entry.name, function="range")
+    # The project directory cannot grant itself standard library authority.
+    assert not report(query(plain, [check])[0])["ok"]
+    cmd = project
+    if trace:
+        log = folder / "imports.log"
+        cmd = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log, "-e",
+               "trace=execve,execveat,openat2,dup2", *cmd]
+    checked, symbols, proof = map(report, query(cmd, [check, index, prove]))
+    assert checked["ok"] and symbols["ok"] and proof["ok"]
+    assert [s["name"] for s in symbols["symbols"]] == ["range"]
+    assert [d["module"] for d in proof["dependencies"]] == ["std.math", "extra"]
+    assert proof["rule"] == "ordered-calls-v1" and proof["certificate"] == "checked"
+    if trace:
+        actions = log.read_text()
+        assert actions.count("execveat(") == 4
+        assert 'openat2(3, "extra.c100"' in actions and 'openat2(4, "std/math.c100"' in actions
+        for line in actions.splitlines():
+            if "openat2(" in line:
+                assert "RESOLVE_BENEATH" in line and "RESOLVE_NO_XDEV" in line
+                assert "RESOLVE_NO_SYMLINKS" in line
+    # Imported failures point to the direct import, even through another file.
+    extra.write_text("module extra; import nested;")
+    nested = root / "nested.c100"
+    nested.write_text("module nested; i32 f(){return missing;}")
+    start = text.encode().index(b"import extra;")
+    expected = {"code": "E0301", "start": start, "end": start + len("import extra;"), "dependency": True}
+    for item in query(project, [check, index, prove]):
+        assert report(item)["diagnostics"] == [expected], item
+
+    entry.write_text("module app; import extra;")
+    extra.write_text("module extra; import app;")
+    assert report(query(plain, [check])[0])["diagnostics"][0]["code"] == "E0303"
+    extra.write_text("module wrong;")
+    assert not report(query(plain, [check])[0])["ok"]
+    extra.write_text("module extra;" + " " * 2097152)
+    assert not report(query(plain, [check])[0])["ok"]
+    (folder / "outside.c100").write_text("module extra;")
+    extra.unlink()
+    extra.symlink_to(folder / "outside.c100")
+    assert not report(query(plain, [check])[0])["ok"]
+    extra.unlink()
+    os.mkfifo(extra)
+    assert not report(query(plain, [check])[0])["ok"]
+    entry.write_text("module app; import std.math;")
+    (root / "std").mkdir()
+    (root / "std/math.c100").write_text("module std.math;")
+    assert not report(query(plain, [check])[0])["ok"]
+    assert report(query(project, [check])[0])["diagnostics"][0]["code"] == "E0302"
 
 
 def main():
@@ -222,6 +293,7 @@ def main():
             sub = folder / str(level)
             sub.mkdir()
             pinning(exe, stream, sub, args.trace)
+            projects(exe, stream, sub, args.trace)
     print("Standalone MCP passed seven tools, proof replay, checked index and confinement at O0 and O2")
 
 

@@ -1,7 +1,7 @@
 # Standalone editor diagnostics in C100
 
 [The editor](../tools/editor.c100) implements a stdio Language Server
-Protocol subset for unsaved, single-module C100 source. It owns JSON-RPC
+Protocol subset for unsaved C100 entry buffers. It owns JSON-RPC
 framing, request parsing, UTF-16 positions, incremental edits, versions,
 diagnostic caching and response formatting. A pinned [direct compiler](direct-dist.md)
 checks changed document text. The two static Linux x86-64 executables
@@ -36,6 +36,38 @@ or client request. Use a trusted regular executable and stable directories.
 The final component cannot be a symlink. Restart the server to select a
 new checker after replacing the executable.
 
+## Read-only project mode
+
+The raw server accepts an explicit source directory, followed by an
+optional trusted installation directory containing `std/`. For example,
+with the installation extracted in `$C100_HOME`, launch it using
+
+```sh
+build/c100-lsp --stdio "$C100_IR" "$PWD" "$C100_HOME"
+```
+
+Omitting both directories keeps the disk-free document mode. Supplying
+only the source directory allows local imports. A client-supplied URI,
+`rootUri` or workspace setting cannot grant a directory. Open documents
+provide unsaved **entry** text. Each document gets checked as an
+independent root. Its dependencies come from disk, even if another open
+document has unsaved edits to that dependency. Save dependencies and
+request `textDocument/diagnostic` to refresh their effects on an entry.
+
+Project mode always checks opens, accepted edits and diagnostic pulls
+against the current files. It skips the single-document undo cache
+because dependencies can change without any change to the entry text.
+A diagnostic from an imported file points at the direct import through
+which the compiler first reached the failing file. Its message begins
+with `Imported module`. Entry diagnostics retain their exact ranges.
+There is no filesystem watcher or cross-document publication.
+
+Project checks use the [same pinned roots and import limits](seed-mcp.md#authority-and-limits)
+as MCP. The checker child receives a private entry snapshot on stdin,
+project directory descriptor 3 and optional installation directory
+descriptor 4, with the fixed argument `--editor-check` and a 20-second
+alarm. No client-selected path becomes a command argument.
+
 ## Supported requests
 
 Initialization advertises incremental synchronization, UTF-16 positions
@@ -53,7 +85,7 @@ Invalid ranges, positions splitting a surrogate pair, mismatched
 `rangeLength` and budget failures reject the whole batch. Positions
 beyond the line or document clamp to its end. Stale versions are ignored.
 
-The server retains the current diagnostics of every open document and
+In single-document mode the server retains current diagnostics and
 one previous clean text for exact undo or repair. The
 `params.c100.diagnostic_reused` field in a diagnostic notification
 reports byte-identical reuse. Repeated requests for current diagnostics
@@ -63,7 +95,7 @@ byte span. The server maps that span to UTF-16 and supplies a short
 message. A checker execution failure yields an infrastructure diagnostic
 and cannot populate the success cache.
 
-This profile has no project imports, symbol index, hover, definitions,
+This profile has no symbol index, hover, definitions,
 references, workspace diagnostics or function-level incremental semantic
 checking. The [stage-zero server](editor.md) supports richer queries and
 project overlays. Do not rely on identical diagnostic wording or all
@@ -78,16 +110,17 @@ A batch may contain up to 1,024 changes with at most 64 MiB of cumulative
 pre-edit snapshots. A malformed JSON payload consumes one known-length
 frame. Invalid framing stops the server with status 2.
 
-The [compiler host](../compiler/seed.c100) binds the editor's byte store,
+In either mode the [compiler host](../compiler/seed.c100) binds the byte store,
 stdio and fixed checker action. It opens the checker before reading any
 requests. Linux `memfd_create` supplies anonymous input and diagnostic
 files. The child redirects standard streams, marks other descriptors
 close-on-exec with `close_range` and executes the pinned file descriptor
-with `execveat`, an empty environment and the single option `--check`.
+with `execveat` and an empty environment. In single-document mode the
+only checker option is `--check`.
 The parent waits for that child and closes both temporary files.
 Use a Linux kernel supporting `CLOSE_RANGE_CLOEXEC`. The checker is
-trusted and synchronous. These process boundaries provide no timeout or
-sandbox for an untrusted checker.
+trusted and synchronous. The single-document mode has no child timeout.
+Neither mode provides a sandbox for an untrusted checker.
 
 ## Verification
 
@@ -98,5 +131,5 @@ python3 tools/test_seed_editor.py --stream "$C100_IR" --zero build/c100 --trace 
 The suite builds at LLC levels 0 and 2. The optional `--zero` compares
 diagnostic codes and ranges with the stage-zero server. The optional
 `--trace` uses strace to verify the pinned executable, fixed arguments,
-process count and reuse across an edit and repair. The optional `--large`
+process count, project reads and reuse across an edit and repair. The optional `--large`
 opens the actual compiler, introduces an unresolved name and repairs it.
