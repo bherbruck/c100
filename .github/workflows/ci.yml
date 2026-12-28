@@ -29,6 +29,7 @@ jobs:
           python3 bench/auto_session.py --samples 2 --warmup 0 --llvm-lib "$lib"
           python3 tools/test_extend.py build/c100 "$lib"
           python3 tools/test_project_watch.py build/c100 "$lib"
+          python3 tools/test_project_session.py build/c100 "$lib"
           python3 tools/test_bench.py build/c100 "$lib"
           python3 bench/llvm_edits.py --rounds 1 --samples 3 --warmup 1 --llvm-lib "$lib"
           python3 bench/extensions.py --samples 35 --warmup 0 --llvm-lib "$lib"
@@ -86,6 +87,11 @@ jobs:
           result=0
           build/answer || result=$?
           test "$result" = 42
+          build/stage3 build examples/channels.c100 --async example --opt 2 -o build/channel-example
+          result=0
+          build/channel-example || result=$?
+          test "$result" = 42
+          PATH="" build/c100 prove std/channels.c100 --strict
           build/stage3 build examples/packets.c100 --async example --input-hex 034331300100 -o build/packets
           result=0
           build/packets || result=$?

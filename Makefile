@@ -100,6 +100,7 @@ test: all
 	python3 tools/test_project_coverage.py $(TEST_CC)
 	python3 tools/test_project_entry.py $(TEST_CC)
 	python3 tools/test_project_watch.py $(TEST_CC)
+	python3 tools/test_project_session.py $(TEST_CC)
 	python3 tools/test_project_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
@@ -119,6 +120,7 @@ test: all
 	python3 tools/test_selection_certificate.py $(TEST_CC)
 	python3 tools/test_scan_certificate.py $(TEST_CC)
 	python3 tools/test_bisect_certificate.py $(TEST_CC)
+	python3 tools/test_affine_certificate.py $(TEST_CC)
 	python3 tools/test_fill_certificate.py $(TEST_CC)
 	python3 tools/test_compare_certificate.py $(TEST_CC)
 	python3 tools/test_equal_certificate.py $(TEST_CC)
@@ -176,6 +178,7 @@ test: all
 	python3 tools/test_stdin.py $(TEST_CC)
 	python3 tools/test_input_file.py $(TEST_CC)
 	python3 tools/test_stream.py $(TEST_CC)
+	python3 tools/test_channels.py $(TEST_CC)
 	python3 tools/test_http.py $(TEST_CC)
 	python3 tools/test_compress.py $(TEST_CC)
 	python3 tools/test_chunked.py $(TEST_CC)
@@ -209,6 +212,7 @@ bootstrap: all
 	python3 tools/test_seed_aggregate_ownership.py
 	python3 tools/test_seed_projected_loans.py
 	python3 tools/test_seed_projected_views.py
+	python3 tools/test_seed_projected_proofs.py
 	python3 tools/test_seed_async.py
 	python3 tools/test_seed_async_callbacks.py
 	python3 tools/test_async_project.py build/c100
