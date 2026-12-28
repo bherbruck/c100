@@ -295,6 +295,8 @@ const i32 WATCH_REQUIRED = 56;
 const i32 START_MCP = 57;
 const i32 CHECKED_INDEX = 58;
 const i32 START_NATIVE = 59;
+const i32 NATIVE_THEN_PROOF = 103;
+const i32 PROOF_THEN_NATIVE = 104;
 const i32 RENDER = 70;
 const i32 VERIFY_FORMAT = 71;
 const i32 DOCUMENT_FILE = 90;
@@ -636,7 +638,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (command == INTERPRET) { action = VM_RUN; }
     if (command == LIVE) {
         action = VM_LIVE;
-        if (io_read(end+1) > 0) {
+        while (io_read(end+1) > 0) {
             i32 flag = end+1;
             end = limit(flag);
             if (end < 0) { return 2; }
@@ -649,9 +651,20 @@ i32 streamPlan(i32 command, i32 cursor) {
             if (mode == NATIVE_FLAG && (io_read(name) != 47 || io_read(end+1) != 47)) { return 2; }
             end = limit(end+1);
             if (end < 0) { return 2; }
-            count = 5;
-            if (mode == NATIVE_FLAG) { action = START_NATIVE; }
-            else { action = GUARDED_LIVE; }
+            count = count+3;
+            if (mode == NATIVE_FLAG) {
+                if (action == VM_LIVE) { action = START_NATIVE; }
+                else {
+                    if (action != GUARDED_LIVE) { return 2; }
+                    action = PROOF_THEN_NATIVE;
+                }
+            } else {
+                if (action == VM_LIVE) { action = GUARDED_LIVE; }
+                else {
+                    if (action != START_NATIVE) { return 2; }
+                    action = NATIVE_THEN_PROOF;
+                }
+            }
         }
     }
     if (command == FORMAT) {

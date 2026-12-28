@@ -34,7 +34,7 @@ usage() {
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--locked PINS]' \
-        'c100 live FILE --native /path/to/llc /path/to/ld' \
+        'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME CERT]' \
         'c100 live FILE [--require-cert NAME CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
@@ -774,6 +774,8 @@ case $actions in
     96) exec "$bin/c100-ir" --live-project 3< "$root" 4< "$bin/.." ;;
     97) exec "$bin/c100-ir" --live-project-locked 3< "$root" 4< "$bin/.." 5< "$pins" ;;
     59) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" ;;
+    103) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" --require-cert "$7" "$8" ;;
+    104) exec "$bin/c100-ir" --live-native "$source" "$7" "$8" --require-cert "$4" "$5" ;;
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
     52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;

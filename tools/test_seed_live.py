@@ -463,6 +463,25 @@ def guarded_live(folder):
         live = [cli,"live",src,"--require-cert","midpoint",proof]
         subprocess.run(issue,check=True)
         good = proof.read_bytes()
+        from test_seed_native import tool_env
+        tools = tool_env()
+        backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+        guard = live[3:]
+        for options in (backend+guard, guard+backend):
+            run = subprocess.run([*live[:3], *options], capture_output=True, env=tools,
+                                 input=b"call midpoint 4 10\nquit\n", timeout=20, check=True)
+            report, value = map(json.loads, run.stdout.splitlines())
+            assert report["native"] and report["native_emitted"] == 2 and value["value"] == 7
+            proof.write_bytes(good[:-1])
+            denied = subprocess.run([*live[:3], *options], capture_output=True, env=tools, timeout=20)
+            assert denied.returncode == 1 and json.loads(denied.stdout)["revision"] == 0
+            proof.write_bytes(good)
+        for invalid in (backend+backend, guard+guard, backend+guard+guard, guard+backend+backend,
+                        guard+["--native", "llc", "ld"], backend+guard[:-1],
+                        backend+["--require-cert", "not a function", proof]):
+            error = subprocess.run([*live[:3], *invalid], capture_output=True, env=tools,
+                                   input=b"", timeout=10)
+            assert error.returncode == 2 and not error.stdout
         with subprocess.Popen(live,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE,env={"PATH":""}) as proc:
             def request(line=None):
