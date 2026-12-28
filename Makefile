@@ -91,6 +91,7 @@ test: all
 	python3 tools/test_format.py $(TEST_CC)
 	python3 tools/test_doc.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
+	python3 tools/test_intervals.py $(TEST_CC)
 	python3 tools/test_extension_syntax.py $(TEST_CC)
 	python3 tools/test_extension_sema.py $(TEST_CC)
 	python3 tools/test_extension_flow.py $(TEST_CC)

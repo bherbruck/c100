@@ -9,6 +9,9 @@ typedef struct { uint64_t n; int sign; } Z;
 static const Z invalid = {0, 0}, zero = {0, 1}, one = {1, 1};
 static Z pos(uint64_t n) { return (Z){n, 1}; }
 static Z neg(Z a) { return (Z){a.n, a.n ? -a.sign : a.sign}; }
+static bool smaller(Z a, Z b) {
+    return a.sign != b.sign ? a.sign < b.sign : (a.sign > 0 ? a.n < b.n : a.n > b.n);
+}
 static Z add(Z a, Z b) {
     if (!a.sign || !b.sign) return invalid;
     if (a.sign == b.sign) {
@@ -69,8 +72,7 @@ Term *combine(Context *c, SymbolOp op, Term *a, Term *b) {
     if (a->op == S_NUM && b && b->op == S_NUM) {
         Z l = a->z, r = b->z;
         bool eq = l.n == r.n && l.sign == r.sign;
-        bool lt = l.sign == r.sign ? (l.sign > 0 ? l.n < r.n : l.n > r.n)
-                                   : l.sign < r.sign;
+        bool lt = smaller(l,r);
         switch (op) {
         case S_ADD: return constant(c, add(l, r));
         case S_SUB: return constant(c, add(l, neg(r)));
@@ -292,6 +294,31 @@ static Verdict known(Term *premise, bool positive, Term *want, int *budget) {
         return positive ? PROVED : REFUTED;
     return UNKNOWN;
 }
+
+/* Endpoint arithmetic can prove bounds when the linear eliminator would
+ * have to scale a row by a large coefficient (e.g. packing four bytes).
+ * Return no fact when a signed magnitude or the traversal budget runs out. */
+static Z endpoint(Term *x, bool upper, int *budget) {
+    if (--*budget < 0) return invalid;
+    switch (x->op) {
+    case S_NUM: return x->z;
+    case S_VAR: return bound(x->type,upper);
+    case S_ADD: case S_SUB: {
+        Z a = endpoint(x->a,upper,budget);
+        Z b = endpoint(x->b,x->op == S_SUB ? !upper : upper,budget);
+        return add(a,x->op == S_SUB ? neg(b) : b);
+    }
+    case S_MUL:
+        if (x->a->op == S_NUM || x->b->op == S_NUM) {
+            Term *f = x->a->op == S_NUM ? x->a : x->b;
+            Term *v = f == x->a ? x->b : x->a;
+            return mul(f->z,endpoint(v,f->z.sign > 0 ? upper : !upper,budget));
+        }
+        return invalid;
+    default: return invalid;
+    }
+}
+
 static Verdict query(Fact *facts, Term *x, int *budget) {
     if (--*budget < 0) return UNKNOWN;
     if (x->op == S_NUM) return x->z.n ? PROVED : REFUTED;
@@ -324,6 +351,10 @@ static Verdict query(Fact *facts, Term *x, int *budget) {
             if (contradict(facts, a, b, false) && contradict(facts, b, a, false)) return PROVED;
             if (contradict(facts, a, b, true) || contradict(facts, b, a, true)) return REFUTED;
         } else {
+            int visits = VISITS;
+            Z hi = endpoint(a,true,&visits), lo = endpoint(b,false,&visits);
+            if (hi.sign && lo.sign && (x->op == S_LT ? smaller(hi,lo) : !smaller(lo,hi)))
+                return PROVED;
             if (contradict(facts, a, b, x->op == S_LT)) return PROVED;
             if (contradict(facts, b, a, x->op == S_LE)) return REFUTED;
         }
