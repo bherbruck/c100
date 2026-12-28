@@ -180,3 +180,32 @@ pre-change hashes in both pipelines. They illustrate the timing
 variation possible even on identical code. Reproduce this comparison
 with the command above using the `3898174` stream for `--before` and
 the `6b97d01` stream for `--after`.
+
+## Small recursive calls
+
+The next [paired run](transform-recursion.json) used the same harness
+and settings with the `6b97d01` stream before and `a048f73` after.
+Bounded expansion of small unary integer recurrences reduced the cost
+of entering a native frame. The maximum optimized ratio across all
+18 workloads was 1.36× C on both clocks. Fibonacci now meets the target
+even with llc alone. Sieve, insertion sort and the contiguous sum still
+exceed 2× C in the llc-only build.
+
+Fibonacci medians below are thread CPU microseconds per call. The two
+ratio columns compare the new optimized object to the C reference on
+the corresponding clock.
+
+| Layout | C | llc before | llc after | opt before | opt after | CPU / C | Wall / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| kernels | 902.53 | 2,011.74 | 1,627.80 | 1,359.01 | 1,084.08 | 1.20× | 1.20× |
+| combined | 1,234.94 | 2,613.13 | 2,187.36 | 2,340.95 | 1,515.97 | 1.23× | 1.23× |
+| split | 1,234.94 | 2,681.91 | 2,267.82 | 2,303.92 | 1,538.87 | 1.25× | 1.25× |
+
+Expansion has a code size cost. Optimized text sizes in bytes and
+median object build CPU times in milliseconds follow.
+
+| Layout | Text before | Text after | CPU ms before | CPU ms after |
+| --- | ---: | ---: | ---: | ---: |
+| kernels | 2558 | 2894 | 152.10 | 159.64 |
+| combined | 2391 | 2727 | 146.92 | 138.37 |
+| split | 2423 | 2759 | 134.69 | 167.13 |

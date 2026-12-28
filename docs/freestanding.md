@@ -237,7 +237,23 @@ argument locally when the callee opens with `if (x < literal) { return x; }`.
 This requires one integer parameter, the same return type, no contracts
 and sufficient logical depth and scratch for the nested frame. All other
 cases enter the original callee. These shortcuts leave the logical slot
-charge unchanged. See the [paired ABI measurements](../bench/transform-results.md).
+charge unchanged.
+
+A small unary integer function can also expand two levels of direct
+self-calls. It must open with an integer comparison against a literal,
+return the argument or an integer literal in the first arm, and follow
+with one final arithmetic return expression. The selector excludes
+contracts, other state, indirect calls, other callees and recursive
+calls inside arguments. It allows at most two self-calls in the final
+expression and limits expression depth to six. At most seven copies of
+the original body can execute inline before a native call is required.
+
+Each expansion checks the depth, then the complete logical scratch
+charge. The compiler evaluates arguments and operands in source order,
+emitting the ordinary guards at their original expressions. Failure
+skips all later work. The deepest calls use the normal checked function.
+The original path remains available to every function outside this
+profile. See the [paired ABI measurements](../bench/transform-results.md#small-recursive-calls).
 
 ## Linux AArch64 objects
 
