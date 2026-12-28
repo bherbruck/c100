@@ -261,6 +261,12 @@ may include local and installed imports. Both commands can report the
 checked obligations and the trust boundary in JSON. The [proof guide](seed-certificates.md)
 describes the exact proposition and the raw stream format.
 
+To audit a complete module, run
+`bin/c100 prove examples/midpoint.c100 --certificate-coverage --json`.
+The [inventory](seed-certificates.md#scanning-a-module) lists declarations
+that have no supported proof as well as the claims that passed replay.
+It accepts `--root DIR` and `--locked PIN` and needs no external tools.
+
 ### Require evidence before using a program
 
     bin/c100 check examples/midpoint.c100 --require-cert midpoint build/mid.cert
