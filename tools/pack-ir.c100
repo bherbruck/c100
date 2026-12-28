@@ -209,6 +209,99 @@ bool driveTasks(usize root,QueueHead ready,QueueHead timers,
     return false;
 }
 
+// At most one reader has permission to consume. Timers and runnable
+// tasks take priority over blocking input. Retry Linux EINTR in place.
+type PollInput = fn(isize timeout)->isize;
+type InputFlag = fn()->bool;
+type ReadInput = fn(usize destination)->isize;
+
+bool notifyReader(usize first,usize pending,bool ended,usize ready,usize timers,
+                  PollInput probe,TaskAction selectReader,ReadTask next,
+                  TaskAction setReaders,TaskAction enqueue) {
+    if (first==0 || pending!=0) { return true; }
+    if (!ended) {
+        isize timeout=0;
+        if (ready==0 && timers==0) { timeout=-1; }
+        isize status=probe(timeout);
+        while (status==-4) { status=probe(timeout); }
+        if (status<0) { return false; }
+        if (status==0) { return true; }
+    }
+    selectReader(first);
+    setReaders(next(first));
+    enqueue(first);
+    return true;
+}
+
+// Destination and task handles are opaque. Expose a value only on a
+// one-byte transfer. Zero means None, -1 reports T0013, and -2 denotes
+// an invalid resumption. Stale readiness preserves FIFO priority by
+// returning the same reader to the front without consuming a byte.
+isize readDescriptor(usize item,usize destination,InputFlag stopped,NotifyInput yieldOnce,
+                     QueueHead readers,ReadTask next,SetTask link,TaskAction setReaders,
+                     ReadTask waitForRead,TaskAction selectReader,InputFlag ended,
+                     ReadInput receive,NotifyInput markEnd) {
+    if (stopped()) { yieldOnce(); return 0; }
+    usize last=0;
+    usize cursor=readers();
+    while (cursor!=0) { last=cursor; cursor=next(cursor); }
+    link(item,0);
+    if (last==0) { setReaders(item); }
+    else { link(last,item); }
+    while (true) {
+        usize pending=waitForRead(item);
+        if (pending==item) { selectReader(0); }
+        if (stopped()) { return 0; }
+        if (pending!=item) { return -2; }
+        if (ended()) { return 0; }
+        isize count=receive(destination);
+        while (count==-4) { count=receive(destination); }
+        if (count==-11) {
+            link(item,readers());
+            setReaders(item);
+            continue;
+        }
+        if (count<0 || count>1) { return -1; }
+        if (count==0) { markEnd(); }
+        return count;
+    }
+    return -2;
+}
+
+// A descriptor is private until every check passes. Rollback issues
+// one close, never a retry that could close a reused descriptor.
+type AcquireInput = fn(usize token)->isize;
+type InspectInput = fn(isize fd)->isize;
+type SocketMatch = fn(isize fd,isize option,i32 expected)->bool;
+
+isize acquireFile(usize path,AcquireInput openFile,InspectInput fileKind,InspectInput release) {
+    isize fd=openFile(path);
+    while (fd==-4) { fd=openFile(path); }
+    if (fd<0) { return -1; }
+    if (fileKind(fd)!=32768) {
+        isize ignored=release(fd);
+        return -1;
+    }
+    return fd;
+}
+
+isize acquireSocket(usize source,AcquireInput duplicate,SocketMatch option,
+                    InspectInput peerFamily,InspectInput release) {
+    if (source<3 || source>2147483647) { return -1; }
+    isize fd=duplicate(source);
+    if (fd<3) { return -1; }
+    // SO_TYPE, SO_PROTOCOL, SO_RCVLOWAT, then AF_INET or AF_INET6.
+    bool stream=option(fd,3,1);
+    bool tcp=option(fd,38,6);
+    bool low=option(fd,18,1);
+    if (stream && tcp && low) {
+        isize family=peerFamily(fd);
+        if (family==2 || family==10) { return fd; }
+    }
+    isize ignored=release(fd);
+    return -1;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -320,10 +413,11 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the twelve leading scalar policy functions
+// checked --compiler output. Only the sixteen leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
-// @queue0..4, @pages5..6, @views7 and @tasks8..11. No inter-function references.
+// @queue0..4, @pages5..6, @views7 @tasks8..11, @reads12..13, @files14 and
+// @socks15. No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11; }
 bool comparing() { return io_mode()==1 || io_mode()==11; }
 
@@ -342,6 +436,9 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+task\n */ 750820625285328687)) { return 2; }
     if (bytesAt(p+4,/* //+view\n */ 754182966236360495)) { return 3; }
     if (bytesAt(p+4,/* //+fifo\n */ 751932265665867567)) { return 4; }
+    if (bytesAt(p+4,/* //+read\n */ 748830526385368879)) { return 5; }
+    if (bytesAt(p+4,/* //+file\n */ 749124112968527663)) { return 6; }
+    if (bytesAt(p+4,/* //+sock\n */ 750803093212049199)) { return 7; }
     return 0;
 }
 
@@ -362,6 +459,9 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==2) { first=5; limit=7; prefix=495622513008; }
     if (policy==3) { first=7; limit=8; prefix=495924373878; }
     if (policy==4) { first=8; limit=12; prefix=495723962740; }
+    if (policy==5) { first=12; limit=14; prefix=495605343602; }
+    if (policy==6) { first=14; limit=15; prefix=495622842726; }
+    if (policy==7) { first=15; limit=16; prefix=495722917747; }
     i32 total=io_read(-2);
     while (io_read(p)>=0) { p=p+1; }
     p=p+1;
@@ -380,7 +480,7 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || index>=13)) { return -1; }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             while (true) {
@@ -443,20 +543,20 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool pool=false;
-    bool task=false;
-    bool views=false;
-    bool fifo=false;
+    bool[7] found=[false,false,false,false,false,false,false];
+    i32 markers=0;
     i32 p=0;
     i32 blocks=0;
     while (io_read(p)>=0) {
         if (!literal(p) && policy==0) {
             if (policyMode()) {
                 policy=policyMarker(p);
-                if (policy==1) { if (pool) { return 2; } pool=true; }
-                if (policy==2) { if (task) { return 2; } task=true; }
-                if (policy==3) { if (views) { return 2; } views=true; }
-                if (policy==4) { if (fifo) { return 2; } fifo=true; }
+                if (policy!=0) {
+                    usize index=cast<usize>(policy-1);
+                    if (found[index]) { return 2; }
+                    found[index]=true;
+                    markers=markers+1;
+                }
             }
             if (generated(p)) { return 2; }
             while (io_read(p)>=0) {
@@ -503,7 +603,7 @@ i32 main() {
             p=p+3;
         }
     }
-    if (blocks==0 || policy!=0 || (policyMode() && (!pool || !task || !views || !fifo))) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=7)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

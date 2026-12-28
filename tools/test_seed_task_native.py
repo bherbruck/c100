@@ -6,6 +6,7 @@ import resource
 import shutil
 import statistics
 import struct
+import subprocess
 import tempfile
 import time
 
@@ -195,6 +196,144 @@ async i32 answer(){
             assert run(exe, status=101, env=env) == (b"", b"T0012 at [0,0)\n")
 
 
+READER = """module bytes;
+async i32 one(){
+    match(await read_byte()){
+        Some(b)=>{return cast<i32>(b);}
+        None=>{return -1;}
+    }
+}
+async i32 probe(){BODY}
+"""
+
+
+def descriptor_faults(folder, env):
+    observer = shutil.which("strace")
+    assert observer
+    source, log, path = folder/"owner.c100", folder/"trace", folder/"file"
+    path.write_bytes(b"*")
+    failed = b"T0013 at [41,58)\n"
+    bad_file = b"c100: expected a regular input file\n"
+    bad_socket = b"c100: expected a connected TCP stream descriptor\n"
+
+    def compile_reader(flag, body="return await one();", corrupt=False):
+        source.write_text(READER.replace("BODY", body))
+        ir, _ = run(SEEDS[-1], "emit-llvm", source, "--async", "probe", flag, env=env)
+        if corrupt:
+            # Simulate a wakeup without a matching notification token.
+            point = b"  ret i64 %pending\n"
+            assert ir.count(point) == 1
+            ir = ir.replace(point, b"  ret i64 0\n")
+        if level and env.get("C100_OPT"):
+            ir = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], ir)
+        return compile_module(folder, "owned", ir, level, env)[1]
+
+    def trace(*args, data=b"", fds=(), faults=(), status=42, error=b""):
+        calls = "open,fstat,fcntl,getsockopt,getpeername,close,poll,read,recvfrom,mmap"
+        options = [observer, "-qq", "-o", log, "-e", "trace="+calls]
+        for fault in faults:
+            options.extend(["-e", f"inject={fault}:when=1"])
+        result = subprocess.run([*options, *args], input=data, pass_fds=fds, capture_output=True,
+                                timeout=15, env=env)
+        text = log.read_text()
+        assert (result.returncode, result.stdout, result.stderr) == (status, b"", error), (result, text)
+        assert text.count("(INJECTED)") == len(faults), text
+        # A failed open or duplicate owns nothing. Every successful one
+        # must be released exactly once, even on an error during rollback.
+        acquired = re.findall(r"^(?:open|fcntl)\(.*\) += (\d+)$", text, re.M)
+        closed = re.findall(r"^close\((\d+)\)", text, re.M)
+        assert closed == acquired and len(closed) <= 1, text
+        assert all(str(fd) not in closed for fd in fds), text
+        return text
+
+    for level in (0, 2):
+        app = compile_reader("--input-file")
+        # A file may occupy descriptor zero. Its ownership still comes
+        # from open, while stdin below is borrowed.
+        result = subprocess.run([app, path], preexec_fn=tasks.close_stdin,
+                                capture_output=True, timeout=15, env=env)
+        assert (result.returncode, result.stdout, result.stderr) == (42, b"", b"")
+        for faults, status, error in (
+            ((), 42, b""),
+            (("open:error=EINTR",), 42, b""),
+            (("open:error=EACCES",), 2, bad_file),
+            (("fstat:error=EIO", "close:error=EINTR"), 2, bad_file),
+            (("close:error=EIO",), 42, b""),
+            (("mmap:error=ENOMEM",), 101, b"T0007 at [136,174)\n"),
+            (("poll:error=EIO",), 101, failed),
+            (("read:error=EIO", "close:error=EINTR"), 101, failed),
+            (("read:retval=2",), 101, failed),
+        ):
+            text = trace(app, path, faults=faults, status=status, error=error)
+            if status == 2:
+                assert "mmap(" not in text and "read(" not in text
+        trace(app, folder, status=2, error=bad_file)
+
+        app = compile_reader("--input-tcp")
+        for faults, status, error in (
+            ((), 42, b""),
+            (("fcntl:error=EMFILE",), 2, bad_socket),
+            (("getsockopt:error=EIO",), 2, bad_socket),
+            (("getpeername:error=ENOTCONN", "close:error=EINTR"), 2, bad_socket),
+            (("poll:error=EINTR", "recvfrom:error=EAGAIN"), 42, b""),
+            (("recvfrom:error=EIO",), 101, failed),
+        ):
+            with test_tcp.connection() as (reader, writer):
+                fd = reader.fileno()
+                writer.sendall(b"*!")
+                text = trace(app, str(fd), fds=(fd,), faults=faults, status=status, error=error)
+                reader.settimeout(5)
+                assert reader.recv(1) == (b"!" if status == 42 else b"*")
+                if status == 2:
+                    assert "recvfrom(" not in text and "mmap(" not in text
+                else:
+                    assert "MSG_DONTWAIT" in text
+                if "EAGAIN" in text:
+                    assert text.count("poll(") == 3 and text.count("recvfrom(") == 2
+
+        app = compile_reader("--stdin", """
+    scope {
+        auto first=spawn one();
+        auto second=spawn one();
+        i32 b=await second;
+        i32 a=await first;
+        #check(a==1 && b==2);
+    }
+    return 42;
+""")
+        # The second waiter must stay behind a reader that lost readiness.
+        text = trace(app, data=b"\1\2", faults=("read:error=EAGAIN",))
+        assert text.count("read(") == 3 and "close(" not in text
+        text = trace(app, data=b"\1\2", faults=("read:error=EINTR",))
+        assert text.count("read(") == 3 and text.count("poll(") == 2
+
+        app = compile_reader("--stdin", """
+    scope {
+        auto first=spawn one();
+        await yield_now();
+        request_cancel(first);
+        i32 a=await first;
+        #check(a==-1);
+    }
+    return await one();
+""")
+        # Already notified but cancelled before dispatch. The next reader
+        # still sees the first byte, and stdin remains borrowed.
+        text = trace(app, data=b"*")
+        assert text.count("read(") == 1 and text.count("poll(") == 2 and "close(" not in text
+        app = compile_reader("--stdin", """
+    i32 a=await one();
+    i32 b=await one();
+    #check(a==-1 && b==-1);
+    return 42;
+""")
+        text = trace(app)
+        assert text.count("read(") == 1 and text.count("poll(") == 1
+        app = compile_reader("--stdin", corrupt=True)
+        text = trace(app, data=b"*", status=101, error=b"T0012 at [0,0)\n")
+        assert "read(" not in text
+
+
 def mapping_faults(folder, env):
     # Distinct root and child spans. On an error the process exits at the
     # original guard. A failed child must never release the parent's stack.
@@ -271,12 +410,57 @@ def rejection(folder, env):
         run(out, status=expected, env=env)
 
 
-def benchmark(folder, env, compilers):
-    """Optional paired measurements, using uninstrumented standalone compilers."""
-    def child_ns():
-        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return round((usage.ru_utime + usage.ru_stime) * 1e9)
+def descriptor_cases():
+    readers = """module pulse;
+async i32 consume(i32 count,i32 expected){
+    i32 i=0;
+    while(i<count){
+        match(await read_byte()){
+            Some(x)=>{#check(cast<i32>(x)==expected);}
+            None=>{return -1;}
+        }
+        i=i+1;
+    }
+    return i;
+}
+async i32 probe(){BODY}
+"""
+    yield "single", readers.replace("BODY", """
+    i32 n=await consume(16384,42);
+    #check(n==16384);
+    return 42;
+"""), b"*" * 16384, 16384
+    yield "pair", readers.replace("BODY", """
+    scope {
+        auto first=spawn consume(8192,1);
+        auto second=spawn consume(8192,2);
+        i32 b=await second;
+        i32 a=await first;
+        #check(a==8192 && b==8192);
+    }
+    return 42;
+"""), b"\1\2" * 8192, 16384
+    yield "cancel", READER.replace("BODY", """
+    i32 i=0;
+    while(i<1024){
+        scope {
+            auto first=spawn one();
+            await yield_now();
+            request_cancel(first);
+            i32 skipped=await first;
+            #check(skipped==-1);
+        }
+        match(await read_byte()){
+            Some(x)=>{#check(x==42);}
+            None=>{return -1;}
+        }
+        i=i+1;
+    }
+    return 42;
+"""), b"*" * 1024, 1024
 
+
+def scheduler_cases():
     cases = []
     count = 2000000
     for name, action in (("yield", "yield_now()"), ("sleep", "sleep_ticks(3)")):
@@ -292,11 +476,27 @@ async i32 probe(){{
     data = bytes((113*i+5) % 256 for i in range(1024))
     left, right, _ = test_task_fifo.model(data)
     cases.append(("fifo", test_task_fifo.body.replace("LEFT", str(left)).replace("RIGHT", str(right)), data, 512))
+    return cases
+
+
+def benchmark(folder, env, compilers, *, descriptors=False):
+    """Optional paired measurements, using uninstrumented standalone compilers."""
+    def child_ns():
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return round((usage.ru_utime + usage.ru_stime) * 1e9)
+
+    cases = descriptor_cases() if descriptors else scheduler_cases()
     for name, source, data, size in cases:
-        pair = []
+        pair, args = [], []
+        if descriptors:
+            path = folder/"bytes"
+            path.write_bytes(data)
+            args.append(path)
         for index, compiler in enumerate(compilers):
             flags = ["--async", "probe"]
-            if data:
+            if descriptors:
+                flags.append("--input-file")
+            elif data:
                 flags.extend(["--input-hex", data.hex()])
             unit = command([compiler.resolve(strict=True), *flags], source.encode())
             module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], unit)
@@ -307,7 +507,7 @@ async i32 probe(){{
             for index in (trial % 2, 1 - trial % 2):
                 before = child_ns()
                 start = time.perf_counter_ns()
-                result = run(pair[index], status=42, env=env)
+                result = run(pair[index], *args, status=42, env=env)
                 elapsed = time.perf_counter_ns() - start
                 assert result == (b"", b"")
                 if trial >= 0:
@@ -321,13 +521,18 @@ async i32 probe(){{
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark", nargs=2, type=Path, metavar=("OLD", "NEW"))
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--benchmark-input", nargs=2, type=Path, metavar=("OLD", "NEW"))
+    group.add_argument("--benchmark", nargs=2, type=Path, metavar=("OLD", "NEW"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="direct tasks ") as tmp:
+        if args.benchmark_input:
+            return benchmark(Path(tmp), tool_env(), args.benchmark_input, descriptors=True)
         if args.benchmark:
             return benchmark(Path(tmp), tool_env(), args.benchmark)
         ordered_turns(Path(tmp), tool_env())
         scheduler_faults(Path(tmp), tool_env())
+        descriptor_faults(Path(tmp), tool_env())
         mapping_faults(Path(tmp), tool_env())
         rejection(Path(tmp), tool_env())
         descriptors(Path(tmp), tool_env())

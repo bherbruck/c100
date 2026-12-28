@@ -269,6 +269,8 @@ mode requires exactly one marker per runtime component. It replaces
 `//+task` with the next two [mapping functions](seed-async.md#stack-allocation-and-rollback),
 `//+view` with the eighth function for [scratch accounting](seed-imports.md)
 and `//+fifo` with four [task scheduler functions](seed-async.md#checked-fifo-scheduler).
+The `//+read`, `//+file` and `//+sock` blocks contain the two reader
+functions and one acquisition function per [input type](seed-async.md#checked-descriptor-input).
 Only programs using the corresponding runtime receive each block.
 The packer renames their definitions to avoid collisions with application symbols. Their
 bodies, including contracts, overflow checks and stack restoration,
@@ -277,7 +279,7 @@ transformer and assumes compiler-generated input. It cannot verify
 arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input `--check-modules` additionally checks all twelve runtime
+The two-input `--check-modules` additionally checks all sixteen runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
