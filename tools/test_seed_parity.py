@@ -56,8 +56,12 @@ def check(argv, data=None):
     if not p.returncode:
         assert not p.stderr
         return None
-    m = re.fullmatch(rb'(E[0-9]{4}) at \[([0-9]+),([0-9]+)\)\n', p.stderr)
-    assert m, p.stderr[:120]
+    first, newline, detail = p.stderr.partition(b"\n")
+    m = re.fullmatch(rb'(E[0-9]{4}) at \[([0-9]+),([0-9]+)\)', first)
+    assert m and newline, p.stderr[:120]
+    if detail:
+        assert m[1] == b"E0200" and re.fullmatch(
+            rb'Exceeded [a-z ]+ \(limit [0-9]+, requested [0-9]+\)\n', detail), detail[:120]
     return m[1].decode(), int(m[2]), int(m[3])
 
 
