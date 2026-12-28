@@ -966,8 +966,9 @@ successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 The file command checks a single module without templates, imports,
-native code, pointers or external effects. It
-compares all declaration tokens outside function bodies, plus the inferred
+foreign code, heap ownership or external effects. It accepts
+[stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas).
+It compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
@@ -976,8 +977,8 @@ with scalar arguments, supported instructions and no contracts.
 Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and
 checks inferred effects again before publication. Proof requirements,
-termination dependencies, async declarations, explicit lambda captures
-and project imports disable this optimization.
+termination dependencies, async declarations, explicit lambda captures,
+address expressions, scoped arenas and project imports disable this optimization.
 See the [compiler edit measurements](../bench/live-mixed.md) in the
 source checkout. Diagnostics report a code and byte range.
 For automatic updates,
@@ -1093,8 +1094,9 @@ Changing the capture to `fn[&a]` conflicts with the assignment.
 Even if you remove the assignment, the shared loan would survive
 the suspension. Both edits fail with E0500. The usual
 [task frame and loan checks](seed-async.md) apply. The lambda itself
-cannot suspend. General address expressions and ownership operations
-remain unavailable in live mode. [Native live](seed-live-native.md#local-captures)
+cannot suspend. Shared and mutable loans stay within their checked
+lifetimes. Heap owners remain unavailable in live mode.
+[Native live](seed-live-native.md#local-captures)
 also accepts local closures, [thin function values](seed-live-native.md#thin-functions)
 and [borrowed callbacks](seed-live-native.md#borrowed-callbacks)
 inside synchronous programs. Tasks and async callbacks remain outside

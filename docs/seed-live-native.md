@@ -134,7 +134,7 @@ Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Each fixed array occupies
 at most 256 guest cells, counting the full width of records and nested arrays.
-Direct record-valued fields, pointers, tasks, async
+Direct record-valued fields, heap owners, tasks, async
 callbacks, generics, enums and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
@@ -157,6 +157,46 @@ invocation executes the published static image in its own
 process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
+
+## Stack loans and scoped arenas
+
+Both live engines accept checked shared and mutable borrows of locals and
+scoped allocations. A callee can borrow an array, record, tagged value
+or scalar, including a field or indexed element. The same loan rules apply
+to reborrows, assignments and closure captures as in ordinary
+[interpreted code](seed-ownership.md). Pointers cannot enter through
+the command protocol or escape in a result.
+
+For example, `call tick 41` returns 42. The command `call bump 1` fails
+argument validation.
+
+```c100
+module watch;
+type Pair=i32[2];
+void bump(mut Pair* p){(*p)[1]=(*p)[1]+1;}
+i32 tick(i32 n){
+    arena scratch{
+        mut Pair* row=alloc(scratch,[n,n]);
+        bump(row);
+        return (*row)[1];
+    }
+}
+```
+
+Each `alloc(scratch, value)` site reserves its full payload in the
+activation's frame, even when control skips the site. Repeated visits
+reuse its slots after the preceding lifetime ends. The descriptor itself
+takes one cell. Recursion reserves fresh slots and counts against the
+usual stack limit. Accesses use checked guest indices. Replacing a
+callback or reloading code cannot preserve a borrowed address across
+commands.
+
+An arena allocation has an allocation effect. Adding the first one to
+a function may change its inferred effects and require a restart.
+For the live interpreter, an active arena or outstanding loan across a
+suspension fails the ordinary task checks. Live sessions exclude `own`,
+`move`, `free` and heap allocation. The ordinary interpreter's heap
+storage overlaps the live publication tables.
 
 ## Thin functions
 

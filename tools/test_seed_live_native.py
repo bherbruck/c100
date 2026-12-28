@@ -1152,6 +1152,7 @@ pub Op pick(){return inc;}
                 proc.kill()
 
     borrowed_project(args, entry, leaf, issue, cold)
+    loan_project(args, entry, leaf, issue, cold)
     tagged_callbacks_project(args, entry, leaf, issue, cold)
 
 
@@ -1716,7 +1717,7 @@ i32 read(i32 n){
         vm = batch([exe, "--live", source], "", 1)[0]["diagnostics"][0]
         denied, = batch(native(exe, source, tools), "", 1)
         assert denied["revision"] == 0 and denied["diagnostics"][0] == vm, denied
-        if "mut i32*" in text or "free(alloc(" in text:
+        if "free(alloc(" in text:
             assert vm["code"] == "E0700"  # Outside both live profiles.
         else:
             for key in ("code", "start", "end"):
@@ -2025,9 +2026,205 @@ i32 main(){return tick(41);}
                     proc.kill()
 
 
+STACK_LOANS = """module app;
+type Row=i32[3];
+struct Cell {i32 first; Row values; i32 last;};
+void set(mut i32* p, i32 x){*p=x+1;}
+void bump(mut Cell* p){
+    p.last=p.first+1;
+    i32 x=p.first; set(&mut p.values[1],x);
+}
+i32 read(Row* p){return (*p)[1];}
+i32 tick(i32 n){
+    Cell c=Cell{first:n,values:[0,n,2],last:-1};
+    arena r{
+        mut Cell* p=alloc(r,c);
+        bump(p);
+        #check(p.last==n+1);
+        #check(c.last==-1 && c.values[1]==n);
+        return read(&p.values);
+    }
+}
+i32 main(){return tick(41);}
+"""
+
+
+def stack_loans(exe, source, tools):
+    from test_seed_native import ZERO
+    from test_seed_ownership import ARENAS, LOANS
+    from test_seed_loan_captures import LOCAL
+    from test_seed_projected_loans import ORDER, SLICE_ORDER
+
+    hosted = [ZERO, "live", source]
+    vm = [exe, "--live", source]
+    compiled = native(exe, source, tools)
+    # Same projected loans and effectful index order as the regular
+    # owner fixture, changing only the storage to a scoped slot.
+    order = ORDER.replace("auto p=alloc(table);", "arena region{auto p=alloc(region,table);")
+    order = order.replace("free(p);", "").replace("return answer;", "return answer;}")
+    for body in (ARENAS, LOANS, SLICE_ORDER, LOCAL, order, STACK_LOANS):
+        source.write_text(body)
+        assert command([exe, "--eval", "main"], body.encode()) == b"42\n"
+        for args in (hosted, vm, compiled):
+            assert batch(args, "call main\nquit\n")[1]["value"] == 42, body
+
+    # The interpreter has its own bounded heap outside live mode.
+    # Its successful owner transfers must not enable a live heap.
+    owned = STACK_LOANS.replace("mut Cell* p=alloc(r,c);", "own Cell* p=alloc(c);")
+    owned = owned.replace("bump(p);", "bump(&mut *p);")
+    owned = owned.replace("return read(&p.values);", "i32 y=read(&p.values);free(p);return y;")
+    source.write_text(owned)
+    assert command([exe, "--eval", "main"], owned.encode()) == b"42\n"
+    assert batch(hosted, "call main\nquit\n")[1]["value"] == 42
+    for args in (vm, compiled):
+        assert batch(args, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+
+    # More than a heap's worth of loop iterations use one array slot.
+    # Three lexical sites per recursion instead reserve three payloads.
+    wide = ("module levels;type Row=i32[256];"
+            "i32 walk(Row* base,i32 n){arena a{auto x0=alloc(a,*base);auto x1=alloc(a,*base);"
+            "auto x2=alloc(a,*base);if(n>0){return walk(base,n-1);}return (*x2)[0];}}"
+            "i32 run(i32 n){Row base=[" + ",".join(["42"]*256) + "];"
+            "if(n>=0){return walk(&base,n);}"
+            "while(n<0){arena r{auto p=alloc(r,base);(*p)[0]=n;#check((*p)[0]==n);}n=n+1;}"
+            "return base[0];}")
+    source.write_text(wide)
+    # Each walk frame needs 776 cells, including the parameter copies.
+    # The next activation fits, but its first 256-cell dereference cannot.
+    lines = "call run -260\ncall run 335\ncall run 336\ncall run 1\nquit\n"
+    rows = batch(vm, lines)[1:]
+    assert batch(compiled, lines)[1:] == rows
+    assert rows[0]["value"] == rows[1]["value"] == rows[3]["value"] == 42
+    assert rows[2]["trap"] == "T0010" and wide[rows[2]["start"]:rows[2]["end"]] == "*base", rows
+    assert command([exe, "--eval", "run", "336"], wide.encode(), 101) == (
+        f'T0010 at [{rows[2]["start"]},{rows[2]["end"]})\n'.encode())
+
+    # Tasks may call a scoped helper or allocate after a suspension.
+    # No loan or active region may survive suspension.
+    source.write_text("""module apply;
+i32 tick(i32 x){
+    arena r{auto p=alloc(r,[x,x+1]);return (*p)[1];}
+}
+async i32 answer(){
+    i32 n=tick(40);
+    await yield_now();
+    arena r{auto p=alloc(r,n+1);return *p;}
+}
+""")
+    for args in (hosted, vm):
+        rows = batch(args, "start answer\npoll\nstep tick\nreload 1\ndrain\nquit\n")
+        assert rows[2]["pending"] and rows[3]["value"] == 1
+        assert rows[4]["error"] == "busy" and rows[5]["value"] == 42
+    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+    for code, text in (
+        ("E0500", STACK_LOANS.replace("p.values[1],x", "p.values[1],p.first")),
+        ("E0400", STACK_LOANS.replace("set(mut", "set(")),
+        ("E0500", "module bad;i32* leak(){arena r{auto x=alloc(r,1);return &*x;}}"),
+        ("E0500", "module bad;void test(){arena a{arena b{auto p=alloc(a,1);}}}"),
+        ("E0500", "module bad;struct Bad {i32* p;};"),
+        ("E0500", "module bad;i32 test(){arena r{auto p=alloc(r,42);auto f=&*p;*p=0;return *f;}}"),
+        ("E0500", "module bad;async i32 test(){arena r{auto p=alloc(r,42);await yield_now();return *p;}}"),
+        ("E0500", "module bad;async i32 test(){i32 x=42;auto p=&x;await yield_now();return *p;}"),
+        ("E0600", "module bad;#noalloc void test(){arena r{auto p=alloc(r,1);}}"),
+    ):
+        source.write_text(text)
+        expected = batch(hosted, "", 1)[0]["diagnostics"][0]
+        assert expected["code"] == code
+        for args in (vm, compiled):
+            diag = batch(args, "", 1)[0]["diagnostics"][0]
+            if args == compiled and "async " in text:
+                assert diag["code"] == "E0700"
+            else:
+                assert all(diag[k] == expected[k] for k in ("code", "start", "end")), diag
+
+
+@contextmanager
+def loan_session(args):
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["revision"] == 1
+            yield ask
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def loan_reload(exe, source, tools):
+    from test_seed_native import ZERO
+
+    original = STACK_LOANS
+    hosted = [ZERO, "live", source]
+    compiled = native(exe, source, tools)
+    for args in (hosted, [exe, "--live", source], compiled):
+        source.write_text(original)
+        with loan_session(args) as ask:
+            def edit(rev, text, emitted):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["revision"] == rev+1, row
+                if args != hosted:
+                    assert row["semantic_checked"] == 5 and row["semantic_reused"] == 0
+                if args == compiled:
+                    assert row["native_emitted"] == emitted and row["native_reused"] == 5-emitted, row
+
+            assert ask("step @4")["value"] == 1
+            assert ask("call read 1")["error"] == "invalid scalar arguments"
+            assert not ask("call bump 0")["ok"]
+            edit(1, original.replace("x+1", "x+2"), 1)
+            assert ask("step @4")["value"] == 3
+            for rev, before, after, count, code, span in (
+                (2, "x+1", "x/0", 1, "T0002", "x/0"),
+                (3, "p.values[1]", "p.values[3]", 2, "T0006", "p.values[3]"),
+            ):
+                failed = original.replace(before, after)
+                edit(rev, failed, count)
+                trap = ask("step @4")
+                assert trap["trap"] == code and failed[trap["start"]:trap["end"]] == span, trap
+            edit(4, original.replace("x+1", "x+3"), 2)
+            assert ask("step @4")["value"] == 6
+            source.write_text(original.replace("p.values[1],x", "p.values[1],p.first"))
+            failed = ask("reload 5")
+            assert failed["revision"] == 5 and failed["diagnostics"][0]["code"] == "E0500"
+            source.write_text(original.replace("mut Cell* p=alloc(r,c);", "Cell z=c;mut Cell* p=&mut z;"))
+            changed = ask("reload 5")
+            assert changed["revision"] == 5 and changed["error"].startswith("incompatible interface")
+            assert ask("step @4")["value"] == 9
+
+
+def loan_project(args, entry, leaf, issue, cold):
+    entry.write_text("module root;import leaf;i32 main(){arena a{auto p=alloc(a,[41,0]);"
+                     "leaf.bump(p);return (*p)[0];}}")
+    original = "module leaf;type Row=i32[2];pub void bump(mut Row* p){(*p)[0]=(*p)[0]+1;}"
+    leaf.write_text(original)
+    issue()
+    with loan_session(args) as ask:
+        assert ask("call main") == cold() and ask("call @1")["value"] == 42
+        failed = original.replace("[0]+1", "[2]+1")
+        leaf.write_text(failed)
+        rejected = ask("reload 1")
+        assert rejected["revision"] == 1 and rejected["diagnostics"][0]["code"] == "E0304"
+        assert ask("call main")["value"] == 42
+        issue()
+        patch = ask("reload 1")
+        assert patch["native_emitted"] == patch["native_reused"] == 1, patch
+        trap = ask("call main")
+        assert trap == {**cold(), "revision": 2} and trap["trap"] == "T0006", trap
+        # Both checkers start an indexed dereference at its '*' token.
+        assert trap["origin"] == "leaf" and failed[trap["start"]:trap["end"]] == "*p)[2]", trap
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    stack_loans(exe, source, tools)
+    loan_reload(exe, source, tools)
     tagged_callbacks(exe, source, tools)
     tagged_reload(exe, source, tools)
     borrowed_values(exe, source, tools)
@@ -2063,6 +2260,7 @@ def main():
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
         borrowed_gate(optimized, folder, tools)
         thin_gate(optimized, folder, tools)
+        loan_reload(optimized, folder / "guest.c100", tools)
         tagged_reload(optimized, folder / "guest.c100", tools)
         borrowed_reload(optimized, folder / "guest.c100", tools)
         thin_reload(optimized, folder / "guest.c100", tools)

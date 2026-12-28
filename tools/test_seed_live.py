@@ -181,7 +181,7 @@ i32 tail(){return 3;}
                 (changed.replace("fn[a]", "fn[&a]").replace("a[1][2]=9;", ""), "E0500"),
                 (changed.replace("return a[1][2]", "await yield_now();return a[1][2]"), "E0400"),
                 (changed.replace("return a[1][2]", "#prove(false);return a[1][2]"), "E0701"),
-                (changed.replace("return x+y;", "auto p=&x;return *p+y;"), "E0700"),
+                (changed.replace("return x+y;", "auto p=&x;*p=0;return *p+y;"), "E0400"),
                 (changed.replace("fn[x,&y]", "fn[x,&]"), "E0700"),
                 (changed.replace("fn[x,&y]", "fn[x,&x]"), "E0302"),
             ):
@@ -198,6 +198,9 @@ i32 tail(){return 3;}
             assert err["trap"] == "T0002" and not err["pending"]
             assert trap[err["start"]:err["end"]] == "a[1][2]/0", err
             assert ask("step tick")["value"] == 3
+            src.write_text(changed.replace("return x+y;", "auto p=&x;return *p+y;"))
+            assert ask("reload 3")["revision"] == 4
+            assert ask("call shared 41")["value"] == 42
 
         # A same-size edit must rebuild the hidden closure and all edges,
         # including inferred effects. Only top-level functions count.
@@ -907,8 +910,8 @@ i32 main(){return adjust(change(39));}
                     compare("guard",rng.choice(["0","1","-1","256"]))
                 for broken in (text.replace("i32 "+a+"()", "i32 "+b+"()"),
                                text.replace("return 22;", "auto p=alloc(22);auto x=*p;free(p);return x;"),
-                               text.replace("return 22;", "i32 x=22;i32* p=&x;return *p;"),
-                               text.replace("return 22;", "arena a{auto p=alloc(a,22);return *p;}"),
+                               text.replace("return 22;", "i32 x=22;i32* p=&x;x=23;return *p;"),
+                               text.replace("return 22;", "arena a{arena b{auto p=alloc(a,22);return *p;}}"),
                                text.replace("i32 "+a+"()", "async i32 "+a+"()"),
                                text+"type Async=async fn()->i32;",
                                text+"i32 extra(async fn(i32)->i32 step){return 0;}",
@@ -922,6 +925,16 @@ i32 main(){return adjust(change(39));}
                 source.write_text(text.replace("return 22;", "i32[1] xs=[22];return xs[0];"))
                 full = query(f"reload {edits+1}")
                 assert full["ok"] and full["semantic_checked"] == 9,full
+                compare("main")
+                source.write_text(text.replace("return 22;", "i32 x=22;i32* p=&x;return *p;"))
+                loan = query(f"reload {edits+2}")
+                assert loan["ok"] and loan["semantic_checked"] == 9, loan
+                compare("main")
+                # Allocation is a new effect. Check the new program on its
+                # own and verify the old publication survives the edit.
+                source.write_text(text.replace("return 22;", "arena a{auto p=alloc(a,22);return *p;}"))
+                denied = query(f"reload {edits+3}")
+                assert denied["revision"] == edits+3 and denied["error"] == "incompatible interface", denied
                 compare("main")
                 print("quit",file=proc.stdin,flush=True)
                 assert proc.wait(timeout=5) == 0
