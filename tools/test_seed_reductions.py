@@ -43,9 +43,17 @@ def cases():
             if base is None:
                 base = data.replace("CHECK", "")
             yield data.replace("CHECK", ""), 42, True
+            limited = data.replace("while (pos < xs.len)",
+                                   "usize end = xs.len; while (pos < end)")
+            yield limited.replace("CHECK", ""), 42, True
+            short = limited.replace("usize end = xs.len;", "usize end = 5;")
+            yield short.replace("CHECK", ""), ("T0006", "xs[pos]"), True
             # The first part of the sum fits but the final add must fail.
             source = data.replace("CHECK", f"auto ignored=add(view(values,0,4),0,{high-top-1});")
             yield source, ("T0001", f"acc + cast<{total}>(xs[pos])"), True
+
+    yield base.replace("while (pos < xs.len)", "while (pos < pos)"), (
+        "T0003", "#check(pos >= xs.len);"), False
 
     # A similar-looking expression may address a different slice or use
     # a different destination. Neither may inherit the range check.
