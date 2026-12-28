@@ -524,6 +524,8 @@ exercise_cli() {
                 else reject()
                 scan=1
             }
+            if ($6=="--inventory-strict-locked" && NF==7 && $4==$2) strictChecks++
+            if ($6=="--inventory-expired-locked" && NF==7 && $4==$2) expiredChecks++
             if ($6=="--format-map") maps++
             next
         }
@@ -585,6 +587,7 @@ exercise_cli() {
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
             queries!=3 || synchronous!=24 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
+            strictChecks!=1 || expiredChecks!=1 ||
             interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=6 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             llcVersions!=opt || optVersions!=passes || banners!=llcVersions+optVersions ||
