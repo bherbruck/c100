@@ -243,6 +243,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_widths.py
     python3 tools/test_seed_wide.py
     python3 tools/test_seed_modules.py
+    python3 tools/test_seed_sanitize.py
 
 ## Implementation limits
 

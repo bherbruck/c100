@@ -232,6 +232,7 @@
 - tools/test_seed_effects.py
 - tools/test_seed_flow.py
 - tools/test_seed_modules.py
+- tools/test_seed_sanitize.py
 - tools/test_seed_types.py
 - tools/test_seed_wide.py
 - tools/test_seed_widths.py

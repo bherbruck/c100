@@ -150,5 +150,6 @@ ci:
 	$(MAKE) CFLAGS="-O2 -g -Werror" test
 	$(MAKE) sanitize
 	$(MAKE) dist
+	python3 tools/test_seed_sanitize.py
 	python3 tools/test_bootstrap.py
 	python3 tools/test_rebuild.py

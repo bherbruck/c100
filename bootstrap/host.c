@@ -72,11 +72,9 @@ void c100_host_init(int argc, char **argv) {
         }
     }
     if (!root) {
-        char *parent = strdup(input);
-        if (!parent) fail("out of memory");
-        char *slash = strrchr(parent, '/');
-        if (slash) slash[1] = 0;
-        root = slash ? parent : ".";
+        const char *slash = strrchr(input, '/');
+        root = slash ? strndup(input, (size_t)(slash-input)+1) : ".";
+        if (!root) fail("out of memory");
     }
     FILE *src = fopen(input, "rb");
     if (!src) fail(strerror(errno));
@@ -152,8 +150,11 @@ int io_load(int offset, int bytes) {
         free(display);
         return -301;
     }
-    if (output && !stat(output, &out) && meta.st_dev == out.st_dev && meta.st_ino == out.st_ino)
+    if (output && !stat(output, &out) && meta.st_dev == out.st_dev && meta.st_ino == out.st_ino) {
+        close(fd);
+        free(display);
         fail("output would overwrite imported source");
+    }
     for (size_t i = 0; i < count; ++i) {
         if (files[i].device == meta.st_dev && files[i].inode == meta.st_ino) {
             close(fd);
@@ -162,12 +163,14 @@ int io_load(int offset, int bytes) {
         }
     }
     FILE *src = fdopen(fd, "rb");
-    if (!src) fail("cannot open import");
+    if (!src) { close(fd); free(display); fail("cannot open import"); }
     size_t base = length + 1, remaining = MAX_BYTES - (base - count);
     size_t size = fread(data + base, 1, remaining + 1, src);
     int bad = ferror(src);
-    if (fclose(src) || bad) fail("import read failed");
-    if (size > remaining) fail("combined sources exceed 2 MiB");
+    if (fclose(src) || bad || size > remaining) {
+        free(display);
+        fail(size > remaining ? "combined sources exceed 2 MiB" : "import read failed");
+    }
     files[count++] = (Source){display, base, size, meta.st_dev, meta.st_ino};
     length = base + size;
     return (int)base;
@@ -246,8 +249,8 @@ static int compile(void) {
     char *slash = strrchr(parent, '/');
     if (slash) slash[1] = 0;
     char *dir = realpath(slash ? parent : ".", NULL);
-    if (!dir) fail("invalid output directory");
     free(parent);
+    if (!dir) fail("invalid output directory");
     size_t capacity = strlen(dir) + 40;
     char *tmp = malloc(capacity);
     if (!tmp) fail("out of memory");
