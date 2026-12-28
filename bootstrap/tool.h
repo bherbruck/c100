@@ -39,5 +39,6 @@ int bench_tool(Context *, int argc, char **argv);
 int rebuild_tool(Context *);
 typedef enum { PACKAGE_TAR, PACKAGE_GZIP, PACKAGE_VERIFY } PackageMode;
 int package_tool(Context *, PackageMode);
+int manifest_tool(Context *, bool check);
 int acceptance(Context *, int stage, bool lint);
 #endif

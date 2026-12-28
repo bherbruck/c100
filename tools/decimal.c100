@@ -1,0 +1,280 @@
+module tools.decimal;
+
+// Experimental Addendum 003 conversion of a complete ASCII byte slice.
+// Accept [+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?
+// Reject more than 1200 bytes first, then invalid syntax, then an
+// explicit exponent magnitude above 4096. These limits apply to zero too.
+// No whitespace, suffixes, NaNs or infinities. Range overflow from a valid
+// decimal rounds to infinity. Underflow can produce signed zero.
+//
+// Results are unsigned IEEE encodings. The implementation uses only C100
+// integers. This experiment adds no literal syntax or certification rules.
+
+pub enum DecimalError { InvalidSyntax, TooLong, ExponentRange };
+
+const usize MAX_BYTES = 1200;
+const i32 MAX_EXPONENT = 4096;
+
+struct Number {
+    bool negative;
+    usize first;
+    usize end;
+    i32 significant;
+    i32 scale;
+};
+
+#pure Result<Number, DecimalError> scan(slice<u8> text) {
+    if (text.len > MAX_BYTES) { return Err(DecimalError.TooLong); }
+    usize pos = 0;
+    bool negative = false;
+    if (pos < text.len && (text[pos] == 43 || text[pos] == 45)) {
+        negative = text[pos] == 45;
+        pos = pos + 1;
+    }
+    usize first = pos;
+    bool point = false;
+    bool digit = false;
+    i32 significant = 0;
+    i32 fraction = 0;
+    while (pos < text.len) {
+        u8 c = text[pos];
+        if (c == 69 || c == 101) { break; }
+        if (c == 46 && !point) { point = true; }
+        else {
+            if (c < 48 || c > 57) { return Err(DecimalError.InvalidSyntax); }
+            digit = true;
+            if (point) { fraction = fraction + 1; }
+            if (c != 48 || significant != 0) { significant = significant + 1; }
+        }
+        pos = pos + 1;
+    }
+    if (!digit) { return Err(DecimalError.InvalidSyntax); }
+    usize end = pos;
+    i32 exponent = 0;
+    if (pos < text.len) {
+        pos = pos + 1;
+        bool inverse = false;
+        if (pos < text.len && (text[pos] == 43 || text[pos] == 45)) {
+            inverse = text[pos] == 45;
+            pos = pos + 1;
+        }
+        if (pos == text.len) { return Err(DecimalError.InvalidSyntax); }
+        while (pos < text.len) {
+            u8 c = text[pos];
+            if (c < 48 || c > 57) { return Err(DecimalError.InvalidSyntax); }
+            // Keep checking syntax after exceeding the limit. The largest
+            // intermediate value is 40969, even for a thousand digits.
+            if (exponent <= MAX_EXPONENT) {
+                exponent = exponent * 10 + cast<i32>(c - 48);
+            }
+            pos = pos + 1;
+        }
+        if (exponent > MAX_EXPONENT) { return Err(DecimalError.ExponentRange); }
+        if (inverse) { exponent = -exponent; }
+    }
+    return Ok(Number{negative: negative, first: first, end: end,
+        significant: significant, scale: exponent - fraction});
+}
+
+// Little-endian limbs. A zero has no active limbs. After the decimal
+// order cutoffs, the denominator is at most 10^1523. The numerator is
+// initially at most 1200 significant digits. Even scanning leading zeros
+// plus 308 implicit zeros fits. Normalization and long division never
+// exceed four times the larger operand. 171 limbs hold 1539 digits.
+const u64 RADIX = 1000000000;
+type Digits = u64[171];
+
+#pure Digits blank() {
+    return [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+}
+
+#pure u64 ten_power(usize n) #requires(n <= 8) {
+    u64 value = 1;
+    while (n > 0) {
+        value = value * 10;
+        n = n - 1;
+    }
+    return value;
+}
+
+#pure Digits numerator(slice<u8> text, Number number) {
+    auto value = blank();
+    usize zeros = 0;
+    if (number.scale > 0) { zeros = cast<usize>(number.scale); }
+    usize at = zeros / 9;
+    u64 weight = ten_power(zeros % 9);
+    usize pos = number.end;
+    while (pos > number.first) {
+        pos = pos - 1;
+        if (text[pos] != 46) {
+            u64 digit = cast<u64>(text[pos] - 48);
+            value[at] = value[at] + digit * weight;
+            weight = weight * 10;
+            if (weight == RADIX) {
+                weight = 1;
+                at = at + 1;
+            }
+        }
+    }
+    return value;
+}
+
+#pure Digits denominator(Number number) {
+    auto value = blank();
+    usize zeros = 0;
+    if (number.scale < 0) { zeros = cast<usize>(-number.scale); }
+    value[zeros / 9] = ten_power(zeros % 9);
+    return value;
+}
+
+#pure usize used(slice<u64> limbs) {
+    usize n = limbs.len;
+    while (n > 0 && limbs[n - 1] == 0) { n = n - 1; }
+    return n;
+}
+
+#pure i32 compare(slice<u64> a, slice<u64> b) {
+    if (a.len < b.len) { return -1; }
+    if (a.len > b.len) { return 1; }
+    usize i = a.len;
+    while (i > 0) {
+        i = i - 1;
+        if (a[i] < b[i]) { return -1; }
+        if (a[i] > b[i]) { return 1; }
+    }
+    return 0;
+}
+
+#pure Digits times(Digits value, usize count, u64 factor)
+    #requires(count < value.len && (factor == 2 || factor == 536870912))
+{
+    // Each step is below RADIX * 2^29, and carry stays below factor.
+    u64 carry = 0;
+    usize i = 0;
+    while (i < count) {
+        u64 limb = value[i] * factor + carry;
+        value[i] = limb % RADIX;
+        carry = limb / RADIX;
+        i = i + 1;
+    }
+    value[count] = carry;
+    return value;
+}
+
+// Called only when a >= b.
+#pure Digits subtract(Digits a, usize count, slice<u64> b) {
+    u64 borrow = 0;
+    usize i = 0;
+    while (i < count) {
+        u64 amount = borrow;
+        if (i < b.len) { amount = amount + b[i]; }
+        borrow = 0;
+        if (a[i] < amount) {
+            a[i] = a[i] + RADIX;
+            borrow = 1;
+        }
+        a[i] = a[i] - amount;
+        i = i + 1;
+    }
+    #check(borrow == 0);
+    return a;
+}
+
+struct Format {
+    i32 bias;
+    i32 fraction_bits;
+    u64 unit;
+    u64 sign;
+    i32 min_order;
+    i32 max_order;
+};
+
+#pure u64 extract(Format fmt, i32 exponent, Digits n, usize size, slice<u64> d) {
+    if (exponent > fmt.bias) { return fmt.sign - fmt.unit; }
+    i32 stored = exponent;
+    if (stored < 1 - fmt.bias) { stored = 1 - fmt.bias; }
+    i32 bits = 1 + fmt.fraction_bits + exponent - stored;
+    if (bits < 0) { return 0; }
+
+    // For subnormals, extract fewer bits directly. At zero bits the
+    // ratio still distinguishes half a minimum subnormal from just above.
+    u64 kept = 0;
+    while (bits > 0) {
+        kept = kept * 2;
+        if (compare(view(n, 0, size), d) >= 0) {
+            n = subtract(n, size, d);
+            kept = kept + 1;
+        }
+        n = times(n, size, 2);
+        size = used(view(n, 0, size + 1));
+        bits = bits - 1;
+    }
+    // n is twice the remainder. Resolve a tie using the last retained
+    // bit, allowing carries into the next binade or infinity.
+    i32 side = compare(view(n, 0, size), d);
+    if (side > 0 || (side == 0 && kept % 2 != 0)) { kept = kept + 1; }
+    return cast<u64>(stored + fmt.bias - 1) * fmt.unit + kept;
+}
+
+// Normalize the exact ratio so d <= n < 2*d and preserve the input as
+// (n/d)*2^exponent. Advancing 29 bits cannot overshoot when the active
+// lengths differ by at least two, since 2^29 < RADIX.
+#pure u64 round_ratio(Format fmt, Digits n, Digits d) {
+    usize a = used(view(n, 0, n.len));
+    usize b = used(view(d, 0, d.len));
+    #check(a > 0 && b > 0);
+    i32 exponent = 0;
+    while (compare(view(n, 0, a), view(d, 0, b)) >= 0) {
+        u64 factor = 2;
+        i32 shift = 1;
+        if (a > b + 1) { factor = 536870912; shift = 29; }
+        d = times(d, b, factor);
+        if (d[b] != 0) { b = b + 1; }
+        exponent = exponent + shift;
+    }
+    while (compare(view(n, 0, a), view(d, 0, b)) < 0) {
+        u64 factor = 2;
+        i32 shift = 1;
+        if (b > a + 1) { factor = 536870912; shift = 29; }
+        n = times(n, a, factor);
+        if (n[a] != 0) { a = a + 1; }
+        exponent = exponent - shift;
+    }
+    return extract(fmt, exponent, n, a, view(d, 0, b));
+}
+
+#pure Result<u64, DecimalError> convert(Format fmt, slice<u8> text) {
+    auto number = scan(text)?;
+    u64 sign = 0;
+    if (number.negative) { sign = fmt.sign; }
+    if (number.significant == 0) { return Ok(sign); }
+    i32 order = number.significant - 1 + number.scale;
+    // Decimal orders strictly outside this band round unconditionally.
+    // Exact integer comparisons below decide both boundary orders.
+    if (order < fmt.min_order) { return Ok(sign); }
+    if (order > fmt.max_order) { return Ok(sign + (fmt.sign - fmt.unit)); }
+    return Ok(sign + round_ratio(fmt, numerator(text, number), denominator(number)));
+}
+
+pub #pure Result<u32, DecimalError> parse32(slice<u8> text) {
+    auto fmt = Format{bias: 127, fraction_bits: 23, unit: 8388608,
+        sign: 2147483648, min_order: -46, max_order: 38};
+    u64 bits = convert(fmt, text)?;
+    return Ok(cast<u32>(bits));
+}
+
+pub #pure Result<u64, DecimalError> parse64(slice<u8> text) {
+    auto fmt = Format{bias: 1023, fraction_bits: 52, unit: 4503599627370496,
+        sign: 9223372036854775808, min_order: -324, max_order: 308};
+    return convert(fmt, text);
+}

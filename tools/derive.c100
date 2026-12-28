@@ -1,11 +1,39 @@
 module derive;
 
-// Candidate construction for ordered-quotient-v1. The replay kernel has
+// Construct quotient and branch-selection evidence. The replay kernel has
 // its own rule table and checks all coefficients sent by this tool.
 i32 io_goal(i32 field) { return -1; }
 i32 io_offer(i32 first, i32 times, i32 second, i32 weight) { return 2; }
 
+// Offer an exit for each ordered partition of the three input binders.
+// The checker independently enumerates the required rows and tests the
+// result bounds. This constructor cannot certify its own choices.
+bool take(i32 start, i32 x, i32 a, i32 b) {
+    auto ranks = [x, a, b];
+    i32 l = ranks[cast<usize>(io_goal(start))];
+    i32 r = ranks[cast<usize>(io_goal(start + 2))];
+    i32 op = io_goal(start + 1);
+    if (l == r) { return op == 1 || op == 3 || op == 4; }
+    if (l < r) { return op == 0 || op == 1 || op == 5; }
+    return op == 2 || op == 3 || op == 5;
+}
+
+i32 offer_order(i32 x, i32 a, i32 b) {
+    if (take(3, x, a, b)) { return io_offer(x, a, b, 0); }
+    if (take(6, x, a, b)) { return io_offer(x, a, b, 1); }
+    return io_offer(x, a, b, 2);
+}
+
+i32 orders() {
+    if (offer_order(0,0,0) != 0 || offer_order(0,0,1) != 0 ||
+        offer_order(0,1,1) != 0 || offer_order(0,1,2) != 0 ||
+        offer_order(1,0,0) != 0 || offer_order(1,0,1) != 0 ||
+        offer_order(1,0,2) != 0 || offer_order(2,0,1) != 0) { return 2; }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 2) { return orders(); }
     if (io_goal(2) != 1) { return 1; }
     i32 divisor = io_goal(1);
     if (divisor < 1) { return 1; }

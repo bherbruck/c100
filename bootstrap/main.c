@@ -106,12 +106,39 @@ static bool elaborate(Context *c, Options *o) {
     return check_program(c, root, o->executable);
 }
 
-Program *compile(Context *c, Options *o, FILE *report) {
+static bool require_certificate(Context *c, Options *o) {
+    const char *name = o->required_function;
+    int rc = replay_required(c,name,o->required_artifact);
+    const char *result = rc==2 ? "tool failure" : rc ? "rejected" : "checked";
+    if (o->json) {
+        /* The option parser restricts names to ASCII identifiers. */
+        size_t size = strlen(name)+192;
+        char *fields = arena_alloc(c,size);
+        snprintf(fields,size,",\"certificate\":\"%s\",\"scope\":\"typed-ast\",\"function\":\"%s\","
+                             "\"whole_program\":false,\"native_code\":false",result,name);
+        c->json_fields = fields;
+    }
+    if (!rc) return true;
+    Node *fn = find_function(c,name);
+    diagnose(c,fn ? fn->span : (Span){c->modules->source,0,0},"E0700",
+             "Required certificate %s for %s",result,name);
+    if (rc==2) c->failed = true;
+    return false;
+}
+
+static Program *compile_candidate(Context *c, Options *o, FILE *report, bool standalone) {
     if (!elaborate(c,o)) return NULL;
     bool reuse = o->previous && compatible(o->previous, c);
     verify(c, reuse ? o->previous : NULL, o->strict, o->timeout, report, o->json);
     if (c->errors || c->failed) return NULL;
+    /* Standalone checks gate lowering itself, including every native cache
+     * lookup. Live sessions replay separately after interface compatibility. */
+    if (standalone && o->required_function && !require_certificate(c,o)) return NULL;
     return lower(c, reuse ? o->cache : NULL);
+}
+
+Program *compile(Context *c, Options *o, FILE *report) {
+    return compile_candidate(c,o,report,false);
 }
 
 Node *find_function(Context *c, const char *name) {
@@ -170,12 +197,12 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 }
 
 static int usage(FILE *stream) {
-    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH]\n"
+    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION ARTIFACT]\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap\n"
-          "       c100 package [--gzip|--verify]\n"
-          "       c100 build FILE -o PATH [--locked PATH] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
+          "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
+          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION ARTIFACT] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
@@ -186,7 +213,8 @@ static int usage(FILE *stream) {
           "       c100 bench FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
           "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 live FILE [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]\n"
-          "       c100 run|ir|llvm|tokens|index FILE\n"
+          "       c100 run FILE [--locked PATH] [--require-cert FUNCTION ARTIFACT]\n"
+          "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test [FILE | --lint | --stage 0|1|2|3]\n"
@@ -232,6 +260,8 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
     if (EQS(cmd,"package")) {
         if (argc==2) return package_tool(c,PACKAGE_TAR);
+        if (argc==3 && EQS(argv[2],"--manifest")) return manifest_tool(c,false);
+        if (argc==3 && EQS(argv[2],"--check-manifest")) return manifest_tool(c,true);
         if (argc==3 && EQS(argv[2],"--gzip")) return package_tool(c,PACKAGE_GZIP);
         if (argc==3 && EQS(argv[2],"--verify")) return package_tool(c,PACKAGE_VERIFY);
         return usage(stderr);
@@ -324,7 +354,7 @@ static int driver(Context *c, int argc, char **argv) {
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
-        else if (interactive && EQS(arg,"--require-cert")) {
+        else if ((interactive || build || run || EQS(cmd,"check")) && EQS(arg,"--require-cert")) {
             if (o.required_function || i+2>=argc) return usage(stderr);
             const char *name=argv[++i], *path=argv[++i];
             if (!*name || (*name>='0' && *name<='9') ||
@@ -354,6 +384,18 @@ static int driver(Context *c, int argc, char **argv) {
     if (o.target && (!o.core || (!EQS(o.target,C100_AARCH64) && !EQS(o.target,C100_TARGET)))) {
         fputs("c100: --target requires --freestanding and " C100_AARCH64 " or " C100_TARGET "\n",stderr);
         return 2;
+    }
+    if (o.required_function) {
+        if (o.host || (o.target && !EQS(o.target,C100_TARGET))) {
+            fputs("c100: --require-cert requires " C100_TARGET " without --host\n",stderr);
+            return 2;
+        }
+        struct stat dst, artifact;
+        if (o.output && !stat(o.output,&dst) && !stat(o.required_artifact,&artifact) &&
+            dst.st_dev==artifact.st_dev && dst.st_ino==artifact.st_ino) {
+            fputs("c100: output would overwrite required certificate\n",stderr);
+            return 2;
+        }
     }
     if (certify || evidence || proof_cache) {
         if (!certify || !*certify || !evidence || !*evidence || finite || o.timeout!=-1 ||
@@ -388,7 +430,7 @@ static int driver(Context *c, int argc, char **argv) {
          * mandatory obligations still gate lowering of the whole program. */
         bool strict = o.strict;
         if (finite) o.strict = false;
-        Program *p = compile(c, &o, proof && !finite ? stdout : NULL);
+        Program *p = compile_candidate(c, &o, proof && !finite ? stdout : NULL,true);
         if (p) {
             if (o.core && !build && !core_profile(c,p)) {
                 print_diagnostics(c,o.json);

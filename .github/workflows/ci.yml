@@ -48,6 +48,9 @@ jobs:
           export C100_CLANG="$(command -v clang)"
           export PATH="$tools"
           sh bootstrap/stage0.sh
+          build/c100 package --check-manifest
+          build/c100 package --manifest > build/list
+          cmp build/list tools/distribution.txt
           build/c100 rebuild
           build/c100 rebuild
           build/c100 bootstrap
@@ -57,6 +60,11 @@ jobs:
           build/stage3 check tools/lock.c100 --json
           build/stage3 check tools/bench.c100 --json
           build/stage3 check tools/cert.c100 --json
+          build/stage3 check tools/decimal.c100 --json
+          build/stage3 check tools/manifest.c100 --json
+          build/c100 prove std/math.c100 --certify clamp -o build/clamp.cert --json
+          build/c100 replay-proof std/math.c100 clamp build/clamp.cert --json
+          build/c100 check std/math.c100 --require-cert clamp build/clamp.cert --json
           build/stage3 check tools/derive.c100 --json
           build/stage3 check tools/ieee.c100 --json
           sum=$(build/c100 eval tools/ieee.c100 add64 4845873199050653696 4607182418800017408)
@@ -66,6 +74,9 @@ jobs:
           build/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' --samples 4 --call digit 48
           build/c100 prove examples/midpoint.c100 --certify midpoint -o build/midpoint.cert --strict --json
           build/c100 replay-proof examples/midpoint.c100 midpoint build/midpoint.cert --json
+          build/c100 run examples/midpoint.c100 --require-cert midpoint build/midpoint.cert
+          build/c100 build examples/midpoint.c100 --require-cert midpoint build/midpoint.cert --cache build/checked-cache -o build/checked-mid
+          build/checked-mid
           build/c100 prove examples/midpoint.c100 --certify midpoint -o build/checked.cert --proof-cache build/lemmas --json
           cmp build/checked.cert build/midpoint.cert
           reply=$(build/c100 prove std/math.c100 --certify midpoint -o build/math.cert --proof-cache build/lemmas --json)
@@ -123,6 +134,8 @@ jobs:
           build/seed-binary
           build/stage3 build examples/csv_fields.c100 -o build/seed-csv
           build/seed-csv
+          build/stage3 build examples/base64.c100 -o build/seed-base64
+          build/seed-base64
           build/stage3 build examples/memory.c100 --opt 2 -o build/seed-memory
           build/seed-memory
           build/c100 run examples/compress.c100

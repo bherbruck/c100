@@ -2335,6 +2335,8 @@ bool orderFact(i32 f, i32 a, i32 b, bool strict, i32 base, i32 depth) {
         bool stronger = (op == 60 || op == 62) == positive;
         if ((!strict || stronger) && upperBound(hi, b, base)) {
             if (identical(a, lo, 0)) { return true; }
+            if (kind(a) == INT && kind(lo) == INT &&
+                magnitude(a, 0) <= magnitude(lo, 0)) { return true; }
             if (!strict && stronger) {
                 if (natural(a, 1) && natural(lo, 0)) { return true; }
                 if (kind(a) == 43 && natural(io_get(RIGHT, a), 1) &&
@@ -2365,6 +2367,18 @@ bool ordered(i32 x, i32 y, bool strict) {
         u64 left = magnitude(a, 0);
         u64 right = magnitude(b, 0);
         return left < right || (!strict && left == right);
+    }
+    // Every unsigned operand fits the actual maximum of its type.
+    // A name alone proves nothing. Inspect its checked immutable literal.
+    if (!strict && integerWidth(valueType(a)) > 0 && valueType(a) == valueType(b)) {
+        i32 hi = b;
+        if (kind(b) == ID) {
+            i32 init = io_get(OPERAND, io_get(LEFT, b));
+            if (init < 0) { hi = -init; }
+        }
+        if (kind(hi) == INT && magnitude(hi, 0) == literalLimit(valueType(a), 0)) {
+            return true;
+        }
     }
     if (!strict && kind(b) == LENGTH && lengthFits(a, term(io_get(LEFT, b)))) { return true; }
     return impliedOrder(a, b, strict, 0);
@@ -2506,42 +2520,52 @@ void bindArguments(i32 s, i32 arg) {
 // An index requires a strict inequality, whereas the cursor returned
 // after a write may equal len. Do not form offset+n in the verifier.
 // A zero offset token denotes a literal distance from the beginning.
-bool available(i32 offset, u64 distance, i32 base, bool index) {
-    i32 fact = reg(FACTS);
-    while (fact != 0) {
-        proofStep(0);
-        i32 f = io_get(TYPE_BINDING, fact);
-        bool positive = f > 0;
-        if (!positive) { f = -f; }
-        i32 op = kind(f);
-        if (op == 60 || op == 62 || op == LE || op == GE) {
-            i32 lo = io_get(LEFT, f);
-            i32 hi = io_get(RIGHT, f);
-            if ((op == 62 || op == GE) == positive) {
-                i32 swap = hi;
-                hi = lo;
-                lo = swap;
-            }
-            // An immutable local can hold the checked remaining length.
-            if (kind(hi) == ID) {
-                i32 init = io_get(OPERAND, io_get(LEFT, hi));
-                if (init < 0) { hi = -init; }
-            }
-            if (kind(lo) == INT) {
-                u64 n = magnitude(lo, 0);
-                bool strict = (op == 60 || op == 62) == positive;
-                if (n > distance || (n == distance && (!index || strict))) {
-                    if (offset == 0 && lengthFits(hi, base)) { return true; }
-                    if (offset != 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
-                        identical(offset, io_get(RIGHT, hi), 0)) {
-                        i32 length = io_get(LEFT, hi);
-                        if (kind(length) == LENGTH && (base == 0 || lengthFits(length, base))) {
-                            return true;
-                        }
+bool roomFact(i32 f, i32 offset, u64 distance, i32 base, bool index, i32 depth) {
+    proofStep(depth);
+    bool positive = f > 0;
+    if (!positive) { f = -f; }
+    i32 op = kind(f);
+    if ((positive && op == AND) || (!positive && op == OR)) {
+        i32 sign = 1;
+        if (!positive) { sign = -1; }
+        return roomFact(sign * io_get(LEFT, f), offset, distance, base, index, depth + 1) ||
+               roomFact(sign * io_get(RIGHT, f), offset, distance, base, index, depth + 1);
+    }
+    if (op == 60 || op == 62 || op == LE || op == GE) {
+        i32 lo = io_get(LEFT, f);
+        i32 hi = io_get(RIGHT, f);
+        if ((op == 62 || op == GE) == positive) {
+            i32 swap = hi;
+            hi = lo;
+            lo = swap;
+        }
+        // An immutable local can hold the checked remaining length.
+        if (kind(hi) == ID) {
+            i32 init = io_get(OPERAND, io_get(LEFT, hi));
+            if (init < 0) { hi = -init; }
+        }
+        if (kind(lo) == INT) {
+            u64 n = magnitude(lo, 0);
+            bool strict = (op == 60 || op == 62) == positive;
+            if (n > distance || (n == distance && (!index || strict))) {
+                if (offset == 0 && lengthFits(hi, base)) { return true; }
+                if (offset != 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
+                    identical(offset, io_get(RIGHT, hi), 0)) {
+                    i32 length = io_get(LEFT, hi);
+                    if (kind(length) == LENGTH && (base == 0 || lengthFits(length, base))) {
+                        return true;
                     }
                 }
             }
         }
+    }
+    return false;
+}
+
+bool available(i32 offset, u64 distance, i32 base, bool index) {
+    i32 fact = reg(FACTS);
+    while (fact != 0) {
+        if (roomFact(io_get(TYPE_BINDING, fact), offset, distance, base, index, 0)) { return true; }
         fact = io_get(PUBLIC, fact);
     }
     return false;
@@ -2602,24 +2626,46 @@ u64 unsignedMax(i32 t, i32 depth) {
     return limit;
 }
 
-bool safePlus(i32 a, i32 b, i32 ty) {
-    if (kind(b) != INT) { return false; }
+// For unsigned values a <= ceiling - b implies a+b fits. The guard's
+// own evaluation has a separate safety obligation. Alternatively, compare
+// a literal increment with the remaining space above a known upper bound.
+bool sumFact(i32 f, i32 a, i32 b, i32 ty, i32 depth) {
+    proofStep(depth);
+    bool positive = f > 0;
+    if (!positive) { f = -f; }
+    i32 op = kind(f);
+    if ((positive && op == AND) || (!positive && op == OR)) {
+        i32 sign = 1;
+        if (!positive) { sign = -1; }
+        return sumFact(sign * io_get(LEFT, f), a, b, ty, depth + 1) ||
+               sumFact(sign * io_get(RIGHT, f), a, b, ty, depth + 1);
+    }
+    if (op != 60 && op != 62 && op != LE && op != GE) { return false; }
+    i32 lo = io_get(LEFT, f);
+    i32 hi = io_get(RIGHT, f);
+    if ((op == 62 || op == GE) == positive) { i32 swap = hi; hi = lo; lo = swap; }
+    if (!identical(a, lo, 0)) { return false; }
+    if (integerWidth(ty) > 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
+        valueType(hi) == ty && identical(b, io_get(RIGHT, hi), 0)) { return true; }
+    if (kind(hi) != INT || kind(b) != INT) { return false; }
     u64 n = magnitude(b, 0);
     if (n == 0) { return true; }
-    if (ty == USIZE && ((n == 1 && impliedOrder(a, 0, true, 0)) ||
-                        available(a, n, 0, false))) { return true; }
     u64 limit = literalLimit(ty, 0) - n;
-    if (kind(a) == INT) { return magnitude(a, 0) <= limit; }
+    return magnitude(hi, 0) <= limit ||
+           ((op == 60 || op == 62) == positive && natural(hi, limit + 1));
+}
+
+bool safePlus(i32 a, i32 b, i32 ty) {
+    if (kind(b) == INT) {
+        u64 n = magnitude(b, 0);
+        if (n == 0) { return true; }
+        if (ty == USIZE && ((n == 1 && impliedOrder(a, 0, true, 0)) ||
+                            available(a, n, 0, false))) { return true; }
+        if (kind(a) == INT) { return magnitude(a, 0) <= literalLimit(ty, 0) - n; }
+    }
     i32 fact = reg(FACTS);
     while (fact != 0) {
-        proofStep(0);
-        i32 f = io_get(TYPE_BINDING, fact);
-        if (f > 0 && (kind(f) == LE || kind(f) == 60) &&
-            identical(a, io_get(LEFT, f), 0)) {
-            i32 hi = io_get(RIGHT, f);
-            if (kind(hi) == INT && magnitude(hi, 0) <= limit) { return true; }
-            if (kind(f) == 60 && natural(hi, limit + 1)) { return true; }
-        }
+        if (sumFact(io_get(TYPE_BINDING, fact), a, b, ty, 0)) { return true; }
         fact = io_get(PUBLIC, fact);
     }
     return false;
@@ -2742,10 +2788,21 @@ void safeExpression(i32 t, i32 depth) {
     if (k == 33) { safeExpression(b, depth + 1); return; }
     requireProof(precedence(k) != 0 && a != 0);
     safeExpression(a, depth + 1);
+    if (k == AND || k == OR) {
+        // The right operand runs only on this branch. Restore the
+        // incoming facts before leaving the expression.
+        i32 prior = reg(FACTS);
+        if (k == AND) { premise(t, a); }
+        else { premise(t, -a); }
+        safeExpression(b, depth + 1);
+        save(FACTS, prior);
+        return;
+    }
     safeExpression(b, depth + 1);
     if (valueType(t) == BOOL) { return; }
     bool unsignedType = integerWidth(valueType(t)) > 0;
-    if (k == 43 && (boundedSum(t) != 0 || safePlus(a, b, valueType(t)))) { return; }
+    if (k == 43 && (boundedSum(t) != 0 || safePlus(a, b, valueType(t)) ||
+                    (kind(a) == INT && safePlus(b, a, valueType(t))))) { return; }
     if (k == 45 && unsignedType && ordered(b, a, false)) { return; }
     if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return; }
     if (k == 42 && (natural(b, 0) || natural(b, 1))) { return; }
@@ -3221,7 +3278,8 @@ void boundedStep(i32 t, i32 x, i32 y, bool unit) {
             i32 b = reg(p + 3);
             i32 z = reg(p + 4);
             if (ranged(x, a, false) && ranged(y, b, false)) {
-                rangeEdge(1, t, z);
+                if (ranged(y, b, true)) { rangeEdge(2, t, z); }
+                else { rangeEdge(1, t, z); }
                 safe = true;
             }
             if (ranged(a, x, false) && ranged(b, y, false)) { rangeEdge(1, z, t); }
@@ -3302,7 +3360,7 @@ i32 rangeExpr(i32 t, i32 depth) {
         else { rangeRequire(ranged(y, x, false)); }
         return t;
     }
-    if (k == 47 && kind(b) == INT && magnitude(b, 0) != 0) { return t; }
+    if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return t; }
     if (k == 43 && kind(b) == INT && magnitude(b, 0) == 1) {
         unitStep(t, x, true);
         if (valueType(t) == USIZE) { boundedStep(t, x, y, true); }
@@ -3388,8 +3446,11 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
         // The subtraction and any computed sum were checked separately.
         if (kind(hi) == 45 && simpleRange(lo) && simpleRange(io_get(LEFT, hi)) &&
             simpleRange(io_get(RIGHT, hi))) {
-            i32 sum = saveSum(rangeAtom(io_get(RIGHT, hi)), rangeAtom(lo), 0);
+            i32 x = rangeAtom(io_get(RIGHT, hi));
+            i32 y = rangeAtom(lo);
+            i32 sum = saveSum(x, y, 0);
             rangeEdge(1, sum, rangeAtom(io_get(LEFT, hi)));
+            if (ranged(0, y, true)) { rangeEdge(2, x, sum); }
         }
         if (kind(lo) == 43 && simpleRange(hi) && simpleRange(io_get(LEFT, lo)) &&
             simpleRange(io_get(RIGHT, lo))) {
@@ -3768,8 +3829,10 @@ i32 statement() {
                 // A store changes no length. The graph records immutable
                 // snapshots of reads and never assumes any current element.
                 i32 key = rangeExpr(reg(LAST_EXPR), 0);
-                if (access == 0) { rangeEdge(0, s, key); }
-                save(WRITES, reg(WRITES) + 1);
+                if (access == 0) {
+                    rangeEdge(0, s, key);
+                    save(WRITES, reg(WRITES) + 1);
+                }
             } else {
                 obligation(at(), reg(LAST_EXPR));
                 if (terminating(reg(CURRENT)) && access == 0) {
@@ -3841,6 +3904,7 @@ void constant() {
             i32 token = at();
             expect(INT);
             emitLiteral(k, token, negative);
+            if (integerWidth(k) > 0 && negative == 0) { set(OPERAND, t, -token); }
         }
     }
     expect(59);

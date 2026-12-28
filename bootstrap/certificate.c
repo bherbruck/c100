@@ -17,7 +17,10 @@ typedef struct {
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
-    unsigned steps[5][4];
+    unsigned steps[8][4];
+    /* Two typed binary tests and three selected return binders. */
+    unsigned branch[9];
+    bool ordered, signed_type;
 } ProofData;
 
 static bool op(Node *n, const char *name) {
@@ -31,7 +34,7 @@ static bool ref(Node *n, Node *param) {
 
 /* Recognize the entire function, including the order and number of
  * clauses and statements. x and y denote binders, not textual names. */
-static bool reconstruct(Node *fn, ProofData *d) {
+static bool quotient(Node *fn, ProofData *d) {
     if (!fn || fn->type_params || fn->generic_origin || (fn->flags & F_ASYNC) ||
         !fn->params || !fn->params->next || fn->params->next->next) return false;
     Node *x=fn->params,*y=x->next;
@@ -60,21 +63,86 @@ static bool reconstruct(Node *fn, ProofData *d) {
     return true;
 }
 
+/* Conditional selection preserves any weak order on the three inputs.
+ * No arithmetic, literal, local, call or side effect can occur in this
+ * rule. Both branches have one return and the final return is mandatory. */
+static const char *const comparisons[]={"<","<=",">",">=","==","!="};
+
+static unsigned binder(Node *fn,Node *expr) {
+    unsigned i=0;
+    for (Node *p=fn->params;p;p=p->next,++i)
+        if (ref(expr,p)) return i;
+    return 3;
+}
+
+static bool select_range(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC)) return false;
+    Type *t=fn->type->elem;
+    if (t->kind!=TY_INT || !strcmp(t->name,"usize") ||
+        (t->bits!=8 && t->bits!=16 && t->bits!=32 && t->bits!=64)) return false;
+    unsigned count=0;
+    for (Node *p=fn->params;p;p=p->next) {
+        if (!same_type(t,p->type)) return false;
+        count++;
+    }
+    if (count!=3) return false;
+    Node *a=fn->params->next,*b=a->next,*req=fn->clauses;
+    if (!req || req->kind!=N_REQUIRES || !op(req->left,"<=") ||
+        !ref(req->left->left,a) || !ref(req->left->right,b)) return false;
+    Node *post=req->next;
+    if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"&&")) return false;
+    Node *lo=post->left->left,*hi=post->left->right;
+    if (!op(lo,"<=") || !ref(lo->left,a) || !ref(lo->right,NULL) ||
+        !op(hi,"<=") || !ref(hi->left,NULL) || !ref(hi->right,b)) return false;
+    Node *stmt=fn->body ? fn->body->body : NULL;
+    for (unsigned i=0;i<3;i++) {
+        Node *ret=stmt;
+        if (i<2) {
+            if (!stmt || stmt->kind!=N_IF || stmt->other || !stmt->body) return false;
+            Node *test=stmt->left;
+            unsigned k=0;
+            while (k<6 && !op(test,comparisons[k])) k++;
+            if (k==6) return false;
+            unsigned l=binder(fn,test->left),r=binder(fn,test->right);
+            if (l==3 || r==3) return false;
+            d->branch[i*3]=l;
+            d->branch[i*3+1]=k;
+            d->branch[i*3+2]=r;
+            ret=stmt->body->body;
+            stmt=stmt->next;
+        }
+        if (!ret || ret->next || ret->kind!=N_RETURN) return false;
+        d->branch[6+i]=binder(fn,ret->left);
+        if (d->branch[6+i]==3) return false;
+    }
+    d->ordered=true;
+    d->signed_type=t->is_signed;
+    d->width=t->bits;
+    return true;
+}
+
+static bool reconstruct(Node *fn,ProofData *d) {
+    return quotient(fn,d) || select_range(fn,d);
+}
+
+static unsigned rows(ProofData *d) { return d->ordered ? 8 : 5; }
+
 static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
     ProofData *d=data;
     if (id==GOAL) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
-        if (args[0]==2) return 1;
+        if (args[0]==2) return d->ordered ? 2 : 1;
+        if (d->ordered && args[0]>=3 && args[0]<12) return d->branch[args[0]-3];
     }
-    if (id==STEP && args[0]<5 && args[1]<4) return d->steps[args[0]][args[1]];
+    if (id==STEP && args[0]<rows(d) && args[1]<4) return d->steps[args[0]][args[1]];
     return UINT32_MAX;
 }
 
 static uint32_t offer(void *data, unsigned id, const uint64_t *args) {
     ProofData *d=data;
     if (id==GOAL) return read_fact(data,id,args);
-    if (id!=STEP || d->offered>=5) return 2;
+    if (id!=STEP || d->offered>=rows(d)) return 2;
     for (unsigned j=0;j<4;j++) {
         if (args[j]>INT32_MAX) return 2;
         d->steps[d->offered][j]=(unsigned)args[j];
@@ -109,16 +177,16 @@ static int solve(ProofData *d,bool generate) {
     long long ns=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
     if (generate) d->derive_ns+=ns;
     else d->replay_ns+=ns;
-    if (generate && !rc && d->offered!=5) return 2;
+    if (generate && !rc && d->offered!=rows(d)) return 2;
     return rc;
 }
 
-/* v1 has exactly five rows. Enforce canonical decimal encodings, checked
+/* The rule fixes the row count. Enforce canonical decimal encodings, checked
  * integer conversion, exact field separators and complete consumption. */
 static bool parse(ProofData *d, const char *data, size_t size) {
     size_t at=0;
-    for (unsigned i=0;i<5;i++) {
-        if (size-at<4 || memcmp(data+at,"lin ",4)) return false;
+    for (unsigned i=0;i<rows(d);i++) {
+        if (size-at<4 || memcmp(data+at,d->ordered ? "ord " : "lin ",4)) return false;
         at+=4;
         for (unsigned j=0;j<4;j++) {
             unsigned n=0;
@@ -173,6 +241,20 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
 }
 
 static int goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
+    if (d->ordered) {
+        const char *ids="xab";
+        unsigned *r=d->branch;
+        return snprintf(header,CAP,
+            "%s 1\nprofile checked-order-v1 " C100_TARGET "\n"
+            "rule branch-selection-v1\nmodule %s\nfunction %s\n"
+            "forall x a b %c%u\nrequires a<=b\n"
+            "if %c%s%c return %c\nif %c%s%c return %c\nreturn %c\n"
+            "ensures a<=result<=b\ngoals first second fallthrough range\n"
+            "dependencies integer-total-order-v1 rank-substitution-v1\n",
+            format,module,name,d->signed_type ? 'i' : 'u',d->width,
+            ids[r[0]],comparisons[r[1]],ids[r[2]],ids[r[6]],
+            ids[r[3]],comparisons[r[4]],ids[r[5]],ids[r[7]],ids[r[8]]);
+    }
     return snprintf(header,CAP,
         "%s 1\nprofile checked-unsigned-v1 " C100_TARGET "\n"
         "rule ordered-quotient-v1\nmodule %s\nfunction %s\n"
@@ -185,7 +267,7 @@ static int goal(char *header,const char *format,const char *module,const char *n
 
 /* A bounded direct-mapped library of 64 proofs. The filename is only a
  * slot. A hit requires the complete typed, versioned proposition and a
- * fresh replay of all five evidence rows. Replace source names with
+ * fresh replay of every evidence row. Replace source names with
  * non-identifier placeholders only in the universal lemma, never in a
  * certificate returned to a caller. */
 static const char *slot(Context *c,ProofData *d,const char *path) {
@@ -195,7 +277,12 @@ static const char *slot(Context *c,ProofData *d,const char *path) {
         dir.st_uid!=geteuid() || (dir.st_mode&077)) return NULL;
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
-    snprintf(file,n,"%s/c100-proof-%02u",d->cache,(d->width*7+d->divisor)%64);
+    unsigned key=d->width*7+d->divisor;
+    if (d->ordered) {
+        key+=d->signed_type;
+        for (unsigned j=0;j<9;j++) key=key*31+d->branch[j];
+    }
+    snprintf(file,n,"%s/c100-proof-%02u",d->cache,key%64);
     /* Even a nonexistent destination must not alias this slot. */
     const char *tail=strrchr(path,'/');
     if (!strncmp(tail ? tail+1 : path,"c100-proof-",11)) {
@@ -216,9 +303,10 @@ static const char *slot(Context *c,ProofData *d,const char *path) {
 }
 
 static int encode(ProofData *d,char *buffer,size_t *len) {
-    for (unsigned i=0;i<5;i++) {
+    for (unsigned i=0;i<rows(d);i++) {
         unsigned *r=d->steps[i];
-        int n=snprintf(buffer+*len,CAP+1-*len,"lin %u %u %u %u\n",r[0],r[1],r[2],r[3]);
+        int n=snprintf(buffer+*len,CAP+1-*len,"%s %u %u %u %u\n",
+                       d->ordered ? "ord" : "lin",r[0],r[1],r[2],r[3]);
         if (n<0 || (size_t)n>CAP-*len) return 2;
         *len+=(size_t)n;
     }
@@ -277,17 +365,23 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
                        status ? "rejected" : "checked";
     if (json) {
         printf("{\"schema\":1,\"ok\":%s,\"certificate\":\"%s\","
-               "\"scope\":\"typed-ast\",\"profile\":\"checked-unsigned-v1\","
-               "\"rule\":\"ordered-quotient-v1\",\"function\":",status?"false":"true",result);
+               "\"scope\":\"typed-ast\",\"profile\":\"%s\",\"rule\":\"%s\",\"function\":",
+               status?"false":"true",result,d.ordered ? "checked-order-v1" : "checked-unsigned-v1",
+               d.ordered ? "branch-selection-v1" : "ordered-quotient-v1");
         if (fn) json_string(stdout,fn->name); else fputs("null",stdout);
         if (cache) printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
                           d.hit?"true":"false",d.derive_ns,d.replay_ns);
-        if (supported) printf(",\"start\":%zu,\"end\":%zu,\"width\":%u,\"divisor\":%u",
-                              fn->span.start,fn->span.end,d.width,d.divisor);
+        if (supported) {
+            printf(",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
+            if (d.ordered) printf(",\"signed\":%s",d.signed_type?"true":"false");
+            else printf(",\"divisor\":%u",d.divisor);
+        }
+        const char *goals=d.ordered ? "[\"first\",\"second\",\"fallthrough\",\"range\"]"
+                                    : "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]";
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
-               "\"C100 checker and interpreter\",\"natural-division-v1\",\"nonnegative-linear-v1\"],"
-               "\"whole_program\":false,\"native_code\":false}\n",
-               status?"[]":"[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]");
+               "\"C100 checker and interpreter\",%s],\"whole_program\":false,\"native_code\":false}\n",
+               status?"[]":goals,d.ordered ? "\"integer-total-order-v1\",\"rank-substitution-v1\""
+                                          : "\"natural-division-v1\",\"nonnegative-linear-v1\"");
     } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(stdout)?2:status;
 }

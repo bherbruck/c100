@@ -52,6 +52,7 @@
 - bootstrap/lock.c
 - bootstrap/lsp.c
 - bootstrap/main.c
+- bootstrap/manifest.c
 - bootstrap/mcp.c
 - bootstrap/native.c
 - bootstrap/ownership.c
@@ -98,6 +99,7 @@
 - docs/0.17.md
 - docs/0.18.md
 - docs/0.19.md
+- docs/0.20.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -109,6 +111,7 @@
 - docs/base64.md
 - docs/bench.md
 - docs/build-cache.md
+- docs/build-certificates.md
 - docs/certificates.md
 - docs/compiler.md
 - docs/compress.md
@@ -128,7 +131,9 @@
 - docs/llvm-live.md
 - docs/lock.md
 - docs/macros.md
+- docs/manifest.md
 - docs/mcp.md
+- docs/order-certificate.md
 - docs/position.md
 - docs/proof-cache.md
 - docs/proof-inventory.md
@@ -250,6 +255,7 @@
 - tools/bench.c100
 - tools/bootstrap.py
 - tools/cert.c100
+- tools/decimal.c100
 - tools/derive.c100
 - tools/discover.c100
 - tools/distribution.txt
@@ -260,6 +266,7 @@
 - tools/ieee.c100
 - tools/lock.c100
 - tools/lsp.c100
+- tools/manifest.c100
 - tools/mcp.c100
 - tools/package.c100
 - tools/package.py
@@ -279,11 +286,13 @@
 - tools/test_bootstrap.py
 - tools/test_borrowed.py
 - tools/test_build_cache.py
+- tools/test_build_certificate.py
 - tools/test_certificate.py
 - tools/test_chunked.py
 - tools/test_compress.py
 - tools/test_core.py
 - tools/test_csv.py
+- tools/test_decimal.py
 - tools/test_discovery.py
 - tools/test_doc.py
 - tools/test_driver.py
@@ -310,9 +319,11 @@
 - tools/test_llvm.py
 - tools/test_lock.py
 - tools/test_lsp.py
+- tools/test_manifest.py
 - tools/test_mcp.py
 - tools/test_mem.py
 - tools/test_numerical_profile.py
+- tools/test_order_certificate.py
 - tools/test_package.py
 - tools/test_package_gzip.py
 - tools/test_patch.py
@@ -322,6 +333,7 @@
 - tools/test_rebuild.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
+- tools/test_seed_base64.py
 - tools/test_seed_binary.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_contracts.py

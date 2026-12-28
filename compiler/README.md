@@ -431,7 +431,7 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.core`, `std.csv`, `std.io`, `std.math`,
+own standard library. The installed `std.base64`, `std.core`, `std.csv`, `std.io`, `std.math`,
 `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text` and `std.utf8`
 sources fit the seed profile. Other modules still require stage 0.
 
@@ -609,6 +609,14 @@ locals supply initializer bounds. Unsigned parameter writes require a
 function without postconditions. Fixed byte arrays also admit reads when
 the verifier proves the index below the declared length.
 
+The right operand of `&&` can rely on the left operand being true. For
+`||` it can rely on the left operand being false. Those assumptions expire
+at the end of the expression. The same rules let a guard such as
+`if (at > bytes.len || bytes.len - at < 4) { return false; }` establish
+that four bytes are available. For unsigned addition, the verifier can
+use `x <= ceiling - y` after checking that the subtraction itself is safe.
+It can recognize an immutable literal equal to a type's maximum value.
+
 Other assignments, indirect calls, host replacements and unrecognized
 arithmetic remain unsupported in this loop-free fragment.
 A proof search has a 50,000-step budget per function and a depth limit
@@ -654,8 +662,17 @@ of a `usize` index the verifier requires a strict bound before adding one.
 
 In the unsigned loop fragment the verifier also checks indexed stores
 through named mutable slices. It proves the index lies below that slice's
-length and checks the right-hand side separately. It tracks no contents
-across stores. A signed literal returned from a loop function can
+length and checks the right-hand side separately. Conditional stores
+preserve lengths. The verifier tracks no contents across stores.
+
+The [Base64 decoder](../std/base64.c100) checks
+`width <= out.len - pos` before writing. If `width >= 2`, the second
+byte fits because `pos + 1 < pos + width <= out.len`. A cursor may
+reach the length, while each stored index must be strictly smaller.
+See the [example](../examples/base64.c100) and
+[boundary tests](../tools/test_seed_base64.py).
+
+A signed literal returned from a loop function can
 discharge a comparison in a postcondition. Zero and negative zero compare
 equal, including in a disjunction.
 
@@ -691,6 +708,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_io.py
     python3 tools/test_seed_unicode.py
     python3 tools/test_seed_binary.py
+    python3 tools/test_seed_base64.py
     python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py

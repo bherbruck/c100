@@ -238,6 +238,16 @@ static int lookup(BuildCache *b, Options *o, const char *parent) {
     struct stat st;
     if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=1 || st.st_uid!=geteuid() ||
         (st.st_mode&0077)) { close(fd); return -1; }
+    /* A mismatched record is normally replaceable on a miss. Never replace
+     * this invocation's proof input even if placed at that exact cache key. */
+    if (o->required_artifact) {
+        struct stat proof;
+        if (stat(o->required_artifact,&proof) ||
+            (proof.st_dev==st.st_dev && proof.st_ino==st.st_ino)) {
+            close(fd);
+            return -1;
+        }
+    }
     FILE *record = fdopen(fd,"rb");
     if (!record) { close(fd); return -1; }
     int result = restore(b,record,st.st_size);

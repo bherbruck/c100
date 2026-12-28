@@ -1,7 +1,7 @@
 # Proof certificates and numerical correctness
 
 [Addendum 003](../spec/C100-Addendum-003.md) tracks six milestones.
-The first independent replay profile covers a single unsigned function.
+Each replay selects one unsigned quotient or [integer selection](order-certificate.md) function.
 A successful replay establishes four claims for that function. Whole-program
 certification and floating-point language support remain open.
 
@@ -10,11 +10,29 @@ certification and floating-point language support remain open.
 | Milestone | Evidence in this tree | Remaining work |
 | --- | --- | --- |
 | P0 · Versioned coverage | [Symbolic inventory](proof-inventory.md) and [consistency tests](../tools/test_inventory.py) account for generated obligations and potential sites, unsupported checks, timeouts and omitted domains. | Extend coverage with each new domain. Report-local IDs cannot identify reusable proofs. |
-| P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize beyond ordered unsigned quotient functions. |
-| P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator](ieee.md) runs against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
+| P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize arithmetic beyond ordered unsigned quotients. |
+| P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator and decimal converter](ieee.md) run against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
 | P3 · Rounding and error bounds | Proposed product bound and cancellation counterexample. | Check rounding steps, exact rational enclosures and finite conversion. Replay counterexamples against actual operations. |
-| P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Live publication](live-certificates.md) rejects stale and invalid candidates. [Measurements](../bench/certificate-results.md) separate construction and replay. | Generalize to other domains, imported proof dependencies and asynchronous work. |
-| P5 · Domain coverage | The inventory names gaps in the current proof domains. | Add replay rules and both positive and adversarial tests for each admitted family. |
+| P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Ordinary builds](build-certificates.md) can require evidence even on cache hits. [Live publication](live-certificates.md) rejects stale and invalid candidates. [Measurements](../bench/certificate-results.md) separate construction and replay. | Generalize to other domains, imported proof dependencies and asynchronous work. |
+| P5 · Domain coverage | The [integer order rule](order-certificate.md) covers all three return paths in clamp. See the [coverage matrix](#replay-coverage). | Add replay rules and both positive and adversarial tests for each admitted family. |
+
+## Replay coverage
+
+These rows describe the independent checker. Normal program checks still
+run on a build with required replay. A successful row covers only the
+declared function and claims. The [inventory](proof-inventory.md) records
+ordinary symbolic obligations separately.
+
+| Rule or domain | Positive evidence | Adversarial evidence or gap |
+| --- | --- | --- |
+| Unsigned arithmetic and integer division | [Midpoint](../examples/midpoint.c100) on ordered arguments | [Mutated premises, coefficients, forward references and divisors](../tools/test_certificate.py) fail replay. |
+| Integer comparisons and branch selection | [Clamp](../std/math.c100) under ordered bounds, including equal bounds | [Changed exits, conditions and rank rows](../tools/test_order_certificate.py) fail replay. |
+| Boolean expressions | Comparisons within the two rules above | No general Boolean derivations. |
+| Memory and ownership | None | Bounds, initialization, moves and loans require new rules. |
+| Calls and loops | Entry and exit bounds within the two rules above | No call substitution, induction or termination replay. |
+| Floating point | None | Arithmetic and decimal tests compare results. They supply no replayable rounding proof. |
+| Tasks and resources | None | No scheduling, cancellation or storage proofs. |
+| Domain libraries | None beyond individual integer functions | No geometry or approximation rules. |
 
 ## Issue and replay a certificate
 
@@ -39,7 +57,7 @@ reconstructs the selected function's proposition and checks the supplied
 evidence. It skips symbolic search on the target. Replay can succeed even
 if an unrelated mandatory theorem fails, so a build must still run its
 normal publication gates. Neither command publishes live code or removes guards. Use
-[`--require-cert`](live-certificates.md) to gate live publication or
+[`--require-cert`](live-certificates.md) to gate live publication or [require evidence for check, run and build](build-certificates.md). Use
 [`--proof-cache`](proof-cache.md) to reuse a checked derivation.
 
 A successful report identifies the checked goals, function span and trust
@@ -47,7 +65,7 @@ boundary. Exit 1 covers rejected source, unsupported theorems and invalid
 proofs. Exit 2 covers bad options, I/O and checker failures. A missing
 artifact and a malformed proof therefore have different outcomes.
 
-## Checked proposition
+## Checked unsigned quotient proposition
 
 The complete body must return `x + (y - x) / K`. The only precondition
 is `x <= y` and the postcondition is `x <= result && result <= y`. Inputs
@@ -83,14 +101,15 @@ two products fits a signed 64-bit integer.
 
 The v1 artifact is at most 8 KiB. Its exact header binds the target, rule,
 module, function, type, premise, expression, conclusion, goals and two
-versioned arithmetic rules. The only allowed evidence is five ordered
+versioned arithmetic rules. Quotient evidence has five ordered
 `lin` rows for goals 8 through 12. Each contains two pairs of earlier fact
 IDs and nonnegative coefficients in canonical decimal. Unknown rules,
 leading zeros, missing rows, trailing bytes and altered references fail.
+The [order rule](order-certificate.md) uses eight exit rows instead.
 Source locations are reconstructed on each invocation.
 
 The trusted components are the installed frontend and binding checks,
 the C99 goal extractor and input adapter, the installed C100 kernel and
-its interpreter, and the stated integer and division rules. The evidence
+its interpreter, and the stated integer, division and order rules. The evidence
 supplies no axioms. This does not verify the compiler, machine code,
 ownership, the caller in `main`, any unrelated function or platform behavior.

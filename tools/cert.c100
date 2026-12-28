@@ -1,8 +1,8 @@
 module cert;
 
-// Unsigned midpoint replay kernel, rule set 1. The host supplies a goal
+// Integer replay kernel, rule set 1. The host supplies a goal
 // reconstructed from checked source and validates artifact framing, version
-// and binding. The artifact supplies only five rows of untrusted evidence.
+// and binding. The artifact supplies untrusted rows for one of two rules.
 // A successful replay covers integer safety and the stated result range
 // for this goal. It says nothing about other functions or native code.
 i32 io_goal(i32 field) { return -1; }
@@ -74,7 +74,67 @@ bool step(i32 goal, i64 k, i32 left, i32 m, i32 right, i32 n) {
            f*first.q + g*second.q == target.q;
 }
 
+// A branch-selection goal uses three inputs X, A, B of the same integer
+// type and requires A <= B. Every operation is a comparison or selection,
+// so replacing distinct inputs with their sorted zero-based ranks preserves
+// both branches and the postcondition. Three ranks suffice for every width.
+i32 rank_of(i32 binder, i32 x, i32 a, i32 b) {
+    if (binder == 0) { return x; }
+    if (binder == 1) { return a; }
+    if (binder == 2) { return b; }
+    return -1;
+}
+
+bool compare_rank(i32 at, i32 x, i32 a, i32 b) {
+    i32 left = rank_of(io_goal(at), x, a, b);
+    i32 test = io_goal(at + 1);
+    i32 right = rank_of(io_goal(at + 2), x, a, b);
+    if (test == 0) { return left < right; }
+    if (test == 1) { return left <= right; }
+    if (test == 2) { return left > right; }
+    if (test == 3) { return left >= right; }
+    if (test == 4) { return left == right; }
+    return left != right;
+}
+
+i32 check_orders() {
+    i32 width = io_goal(0);
+    if (width != 8 && width != 16 && width != 32 && width != 64) { return 1; }
+    i32 i = 3;
+    while (i < 12) {
+        i32 limit = 2;
+        if (i == 4 || i == 7) { limit = 5; }
+        if (io_goal(i) < 0 || io_goal(i) > limit) { return 1; }
+        i = i + 1;
+    }
+    i32 row = 0;
+    i = 0;
+    while (i < 27) {
+        i32 x = i / 9;
+        i32 a = i / 3 % 3;
+        i32 b = i % 3;
+        i = i + 1;
+        if (a > b) { continue; }
+        // The used ranks must form a nonempty initial segment of 0,1,2.
+        if (x != 0 && a != 0) { continue; }
+        if ((x == 2 || b == 2) && x != 1 && a != 1 && b != 1) { continue; }
+        if (io_step(row, 0) != x || io_step(row, 1) != a || io_step(row, 2) != b) {
+            return 1;
+        }
+        i32 exit_id = 2;
+        if (compare_rank(3, x, a, b)) { exit_id = 0; }
+        else { if (compare_rank(6, x, a, b)) { exit_id = 1; } }
+        if (io_step(row, 3) != exit_id) { return 1; }
+        i32 chosen = rank_of(io_goal(9 + exit_id), x, a, b);
+        if (chosen < a || chosen > b) { return 1; }
+        row = row + 1;
+    }
+    if (row != 8) { return 1; }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 2) { return check_orders(); }
     if (io_goal(2) != 1) { return 1; }
     i64 limit = maximum(io_goal(0));
     i32 divisor = io_goal(1);

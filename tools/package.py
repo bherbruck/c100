@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.19-linux-x86_64"
+NAME = "c100-0.20-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -16,7 +16,8 @@ def main():
     for directory in ("bootstrap", "compiler", "runtime", "tools", "spec", "std",
                       "docs", "bench", "examples", "tests"):
         files.extend(f for f in (ROOT/directory).rglob("*")
-                     if f.is_file() and f.suffix in {".c", ".h", ".sh", ".c100", ".py", ".md", ".json"})
+                     if {"build", ".git", ".c100-cache", ".pytest_cache", "__pycache__"}.isdisjoint(
+                         f.relative_to(ROOT).parts[:-1]) and f.is_file() and f.suffix in {".c", ".h", ".sh", ".c100", ".py", ".md", ".json"})
     files.extend(BUILD / name for name in BINS)
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)
@@ -47,6 +48,8 @@ def main():
             package.extractall(tmp, filter="data")
         install = tmp / NAME
         for command in [
+            ["build/c100", "package", "--check-manifest"],
+            ["build/stage3", "check", "tools/manifest.c100", "--json"],
             ["build/c100", "check", "examples/callback.c100", "--json"],
             ["build/c100", "build", "examples/midpoint.c100", "-o", "build/smoke", "--opt", "2"],
             ["build/smoke"],
@@ -116,18 +119,27 @@ def main():
             ["build/seed-binary"],
             ["build/stage3", "build", "examples/csv_fields.c100", "-o", "build/seed-csv"],
             ["build/seed-csv"],
+            ["build/stage3", "build", "examples/base64.c100", "-o", "build/seed-base64"],
+            ["build/seed-base64"],
             ["build/stage3", "check", "tools/derive.c100", "--json"],
             ["build/stage3", "check", "tools/ieee.c100", "--json"],
             ["build/c100", "prove", "std/math.c100", "--certify", "midpoint", "-o", "build/math.cert",
              "--proof-cache", "build/lemmas", "--json"],
             ["build/c100", "replay-proof", "std/math.c100", "midpoint", "build/math.cert", "--json"],
             ["build/stage3", "check", "tools/cert.c100", "--json"],
+            ["build/stage3", "check", "tools/decimal.c100", "--json"],
+            ["build/c100", "prove", "std/math.c100", "--certify", "clamp", "-o", "build/clamp.cert", "--json"],
+            ["build/c100", "replay-proof", "std/math.c100", "clamp", "build/clamp.cert", "--json"],
+            ["build/c100", "check", "std/math.c100", "--require-cert", "clamp", "build/clamp.cert", "--json"],
             ["build/stage3", "check", "tools/bench.c100", "--json"],
             ["build/c100", "bench", "compiler/seed.c100", "--replace", "48 <= c", "49 <= c",
              "--samples", "4", "--call", "digit", "48"],
             ["build/c100", "prove", "examples/midpoint.c100", "--certify", "midpoint",
              "-o", "build/midpoint.cert", "--strict", "--json"],
             ["build/c100", "replay-proof", "examples/midpoint.c100", "midpoint", "build/midpoint.cert", "--json"],
+            ["build/c100", "run", "examples/midpoint.c100", "--require-cert", "midpoint", "build/midpoint.cert"],
+            ["build/c100", "build", "examples/midpoint.c100", "--require-cert", "midpoint", "build/midpoint.cert", "--cache", "build/checked-cache", "-o", "build/checked-mid"],
+            ["build/checked-mid"],
             ["build/stage3", "build", "examples/memory.c100", "-o", "build/seed-memory"],
             ["build/seed-memory"],
             ["build/c100", "run", "examples/compress.c100"],

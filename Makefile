@@ -73,6 +73,8 @@ build/c100-sanitize: $(SANOBJECTS) build/.link | $(RUNTIME)
 TEST_CC ?= build/c100
 
 test: all
+	$(TEST_CC) package --check-manifest
+	python3 tools/test_manifest.py $(TEST_CC)
 	$(TEST_CC) test --lint
 	$(TEST_CC) test
 	python3 tools/test_accept.py $(TEST_CC)
@@ -101,11 +103,14 @@ test: all
 	python3 tools/test_package_gzip.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
 	python3 tools/test_certificate.py $(TEST_CC)
+	python3 tools/test_order_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
 	python3 tools/test_live_certificate.py $(TEST_CC)
+	python3 tools/test_build_certificate.py $(TEST_CC)
 	python3 tools/test_inventory.py $(TEST_CC)
 	python3 tools/test_numerical_profile.py
 	python3 tools/test_ieee.py $(TEST_CC)
+	python3 tools/test_decimal.py $(TEST_CC)
 	python3 tools/test_intervals.py $(TEST_CC)
 	python3 tools/test_extension_syntax.py $(TEST_CC)
 	python3 tools/test_extension_sema.py $(TEST_CC)
@@ -168,6 +173,7 @@ bootstrap: all
 	python3 tools/test_seed_io.py
 	python3 tools/test_seed_unicode.py
 	python3 tools/test_seed_binary.py
+	python3 tools/test_seed_base64.py
 	python3 tools/test_seed_generics.py
 	python3 tools/test_seed_nested.py
 	python3 tools/test_seed_std.py

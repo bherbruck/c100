@@ -197,7 +197,7 @@ def startup(source, artifact, flags):
                  ["--require-cert", "midpoint", "--native"], [*flags, *flags]):
         run("live", source, *tail, status=2)
     run("watch", source, "--call", "midpoint", "40", "46", *flags, status=2)
-    run("check", source, *flags, status=2)
+    run("ir", source, *flags, status=2)
 
 
 with tempfile.TemporaryDirectory(prefix="live certificate ") as tmp:

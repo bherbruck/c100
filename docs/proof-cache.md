@@ -21,8 +21,9 @@ replay implementation. A lemma file never serves as a bound certificate.
 ## Matching and invalidation
 
 The compiler reconstructs the selected function's typed goal on each request.
-The canonical lemma identifies the target, checked unsigned profile, width,
-ordered entry premise, expression and divisor, conclusion, selected safety
+The canonical lemma identifies the target, integer profile, width,
+entry premise, expression and divisor or branch conditions and selections,
+conclusion, selected safety
 goals and versioned arithmetic rules. Locations and parameter spellings do
 not participate. The rule accepts no helper calls, imported facts or foreign
 assumptions. It therefore cannot reuse a proof across arbitrary changes to

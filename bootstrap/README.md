@@ -4,11 +4,13 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 
 ## Command reference
 
+The `check`, `run` and `build` commands accept [`--require-cert FUNCTION ARTIFACT`](../docs/build-certificates.md), including cached builds.
 The `live`, `watch` and `serve` commands accept [`--require-cert FUNCTION ARTIFACT`](../docs/live-certificates.md).
 
 | Command after `build/c100` | Purpose |
 | --- | --- |
 | `rebuild` | [Incrementally rebuild stage zero](../docs/rebuild.md) from the source root |
+| `package --manifest` or `package --check-manifest` | [Generate or check the release file list](../docs/manifest.md) without building the stages |
 | `package [--gzip]` | Write a deterministic tar with all four stages and sources. [Compression](../docs/gzip.md) requires a trusted installation and Clang |
 | `bootstrap` | Build stages 1–3 from a trusted checkout and compare the last two executables |
 | `check FILE [--json]` | Check a library or executable including mandatory proofs |
