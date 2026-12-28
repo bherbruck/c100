@@ -569,16 +569,11 @@ static int publish(Snapshot *current,Options o,Watch *files) {
     int rc=0;
     if (o.required) {
         unsigned checked;
-        /* Eligibility for project publication requires the same complete
-         * evidence and constructor snapshot as a prepared job. */
+        /* Even a synchronous file-backed replay can become stale while
+         * native code is linked. Keep its inputs through install(), just
+         * as for a prepared job or in-memory derivation. */
         if (o.entry) rc=project_freeze(&o,&frozen,&checked);
-        else {
-            for (unsigned i=0;i<o.required->count;i++) {
-                if (!current->automatic && o.required->artifact[i]) continue;
-                rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
-                break;
-            }
-        }
+        else rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
         if (!rc) rc=replay_frozen(&next.ctx,o.required,frozen,&checked);
         if (rc) {
             reply(current,proof_error(rc),&next.ctx,o.required->function[checked]);

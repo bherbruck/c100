@@ -266,6 +266,45 @@ def publication():
             assert proc.wait(timeout=10)==0
 
 
+def synchronous_inputs():
+    # Edit a watched input after replay but before the new image returns
+    # from clang. File-only foreground publication needs both checks too.
+    src.write_text(APP+ENTRY)
+    leaf.write_text(LEAF)
+    report(*issue)
+    original=cert.read_bytes()
+    wrapper=tmp/"edit while linking"
+    destination=tmp/"destination"
+    replacement=tmp/"replacement"
+    wrapper.write_text('#!/bin/sh\nset -eu\n'
+                       'if test -s "$DEST"; then\n'
+                       '  IFS= read -r path < "$DEST"\n'
+                       '  cat "$REPLACEMENT" > "$path"\n'
+                       'fi\nexec "$COMPILER" "$@"\n')
+    wrapper.chmod(0o700)
+    env=dict(os.environ, C100_CLANG=str(wrapper), DEST=str(destination),
+             REPLACEMENT=str(replacement), COMPILER=os.environ.get("C100_CLANG","clang"))
+    with start("live",src,"--native","--require-cert",pin("test",BASE),cert,env=env) as (proc,read):
+        active=read()["activeCertificate"]
+        updated=APP+ENTRY.replace("return 1","return 2")
+        src.write_text(updated)
+        for target,changed in ((leaf,LEAF.replace("57","58").encode()),
+                               (src,updated.replace("return 2","return 3").encode()),
+                               (cert,original+b"!")):
+            old=target.read_bytes()
+            replacement.write_bytes(changed)
+            destination.write_text(str(target)+"\n")
+            result=read("reload 1")
+            assert target.read_bytes()==changed
+            assert result.get("error")=="stale inputs" and result["revision"]==1,result
+            assert result["activeCertificate"]==active and read("call probe")["value"]==1
+            target.write_bytes(old)
+        destination.unlink()
+        assert read("reload 1")["revision"]==2 and read("call probe")["value"]==2
+        proc.stdin.write(b"quit\n")
+        assert proc.wait(timeout=10)==0
+
+
 def limits():
     src.write_text("module app;bool test(u8 x){return x==0;}")
     report(*issue)
@@ -309,5 +348,6 @@ with tempfile.TemporaryDirectory(prefix="byte acceptance ") as directory:
     count=generate()
     composition()
     publication()
+    synchronous_inputs()
     limits()
     print(f"Verified all 256 inputs for eight library predicates and {count} generated programs, masks and rollback")
