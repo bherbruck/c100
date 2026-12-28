@@ -1271,6 +1271,13 @@ static void iteration(Proof *p, State *s, Node *n) {
     if (!loop.breaks) learn(p, s, n->left, test, false);
 }
 
+/* Compare both paths to the incoming state. A break or an alias
+ * write can invalidate the same bindings on both paths, leaving
+ * identical tails (even NULL) which no longer justify the old facts. */
+static bool bindings_changed(const State *entry, const State *path) {
+    return entry->vars!=path->vars || entry->clock!=path->clock;
+}
+
 static void branch(Proof *p, State *s, Node *n, Loop *loop) {
     Term *test = expression(p, s, n->left);
     State yes = *s, no = *s;
@@ -1283,7 +1290,7 @@ static void branch(Proof *p, State *s, Node *n, Loop *loop) {
     else if (n->other) block(p, &no, n->other, loop);
     if (yes.dead) *s = no;
     else if (no.dead) *s = yes;
-    else if (yes.vars != no.vars || s->clock != yes.clock || s->clock != no.clock) {
+    else if (bindings_changed(s,&yes) || bindings_changed(s,&no)) {
         forget_writes(p, s, n->body);
         forget_writes(p, s, n->other);
     }
@@ -1308,7 +1315,7 @@ static void match(Proof *p, State *s, Node *n, Loop *loop) {
     }
     if (arms[0].dead) *s = arms[1];
     else if (arms[1].dead) *s = arms[0];
-    else if (arms[0].vars != arms[1].vars || s->clock != arms[0].clock || s->clock != arms[1].clock)
+    else if (bindings_changed(s,&arms[0]) || bindings_changed(s,&arms[1]))
         forget_writes(p,s,n->args);
 }
 

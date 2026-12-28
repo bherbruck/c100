@@ -96,6 +96,8 @@ i32 main(){
         SAMPLE.replace("view(input","view_mut(input"),
         SAMPLE.replace("add_five, 3","add_five, true"),
         SAMPLE.replace("add_five, 3","add_five"),
+        SAMPLE.replace("return x + 5;", "u32 k=0; if(x==0){while(true){k=1;break;}}"
+                       "else{while(true){k=1;break;}}while(k!=0){}return x;"),
         SAMPLE.replace("#pure ",""), SAMPLE.replace("#terminates",""),
         SAMPLE.replace("u32[5] output","u64[5] output"),
         SAMPLE.replace("i32 main", "#noalloc i32 main"),
