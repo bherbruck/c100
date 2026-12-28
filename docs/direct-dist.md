@@ -287,14 +287,21 @@ participate in checks without a section of their own. Only relative
 project paths appear in module headings and their indented path blocks.
 
 A private pipe carries two complete passes of file identities, source
-bytes and rendered sections. The compiler checks their equality and
-requires a final success marker before writing to stdout. Each pass
-allows up to 16,384 module visits and 4 MiB minus one byte of framed
-data, including repeated imports. Each checked graph keeps the ordinary
-4 MiB source limit. A source or lock rejection exits 1. Invalid inventory,
-inconsistent passes and report capacity failures exit 2. Keep inputs
-stable during generation. A change after the final read can escape
-detection.
+bytes and rendered sections. The launcher marks every expected root.
+The compiler checks the number of modules in each graph and the number
+of public function sections in each module before deduplicating output.
+It checks both passes for equality and requires a final success marker
+before writing to stdout.
+
+Each pass allows up to 16,384 module visits and 4 MiB minus one byte
+of framed data, including repeated imports. The completeness checks use
+five bytes per root, one byte per installed module, four bytes per
+project module and one byte per public function section. Each checked
+graph keeps the ordinary 4 MiB source limit. A source or lock rejection
+in the first pass exits 1. Invalid inventory, changes detected during
+the second pass, incomplete reports and capacity failures exit 2.
+Keep inputs stable during generation. A change after the final read
+can escape detection.
 
 ## Format a file
 

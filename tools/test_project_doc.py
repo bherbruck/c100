@@ -14,8 +14,10 @@ CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(str
 
 
 def run(*args, status=0):
+    # Only the installed lock publisher may use filesystem utilities.
+    env = publishing if installed and args[0] == "lock" else offline
     proc = subprocess.run([driver, *args], capture_output=True, text=True,
-                          timeout=45, cwd=work, env=offline)
+                          timeout=45, cwd=work, env=env)
     assert proc.returncode == status, (args, proc.returncode, proc.stdout[:300], proc.stderr[:500])
     if status:
         assert proc.stderr and not proc.stdout, proc
@@ -65,12 +67,27 @@ def change_during_check(late, change):
 with tempfile.TemporaryDirectory(prefix='doc "checked" ') as tmp:
     work = Path(tmp)
     install = work / "installed"
-    (install / "build").mkdir(parents=True)
-    (install / "tools").mkdir()
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
-    renderer = Path(shutil.copy2(ROOT / "tools/doc.c100", install / "tools"))
-    shutil.copytree(ROOT / "std", install / "std")
+    with CC.open("rb") as executable:
+        installed = executable.read(10) == b"#!/bin/sh\n" and all(
+            CC.with_name(name).is_file() for name in ("c100-plan", "c100-ir"))
+    if installed:
+        (install / "bin").mkdir(parents=True)
+        driver = Path(shutil.copy2(CC, install / "bin/c100"))
+        planner = Path(shutil.copy2(CC.with_name("c100-plan"), install / "bin"))
+        renderer = Path(shutil.copy2(CC.with_name("c100-ir"), install / "bin"))
+        shutil.copytree(CC.parent.parent / "std", install / "std")
+        utilities = work / "file utilities"
+        utilities.mkdir()
+        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm"):
+            (utilities / name).symlink_to(shutil.which(name))
+        publishing = dict(os.environ, PATH=str(utilities), TMPDIR=str(work))
+    else:
+        (install / "build").mkdir(parents=True)
+        (install / "tools").mkdir()
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
+        renderer = Path(shutil.copy2(ROOT / "tools/doc.c100", install / "tools"))
+        shutil.copytree(ROOT / "std", install / "std")
     hook = work / "clang"
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
@@ -161,7 +178,8 @@ i32 main(){#check(false);return 1;}
     assert run("doc", "--project", moved) == text
 
     # No earlier Markdown may escape when a later source or lock fails.
-    writer = Path(shutil.copy2(ROOT / "tools/lock.c100", install / "tools"))
+    if not installed:
+        writer = Path(shutil.copy2(ROOT / "tools/lock.c100", install / "tools"))
     run("lock", "--project", root, "-o", pins)
     (pins / "extra").write_text("unrelated")
     assert run(*locked) == text
@@ -193,19 +211,66 @@ i32 main(){#check(false);return 1;}
 
     # A missing tool, skipped root or skipped public declaration never
     # produces a plausible-looking prefix or an incomplete success.
-    original = planner.read_text()
-    planner.write_text(original.replace("auto status = io_check(id);", "auto status = 0;"))
-    run(*args, status=2)
-    planner.write_text(original)
-    original = renderer.read_text()
-    renderer.write_text(original.replace("while (id < count)", "while (id + 1 < count)"))
-    run(*args, status=2)
-    renderer.write_text(original)
-    writer.unlink()
-    run(*locked, status=2)
-    assert run(*args) == text
-    renderer.unlink()
-    run(*args, status=2)
+    if installed:
+        # The installed renderer and lock validator share the compiler.
+        # Interpose only on private root producers, leaving the C100 join
+        # intact. Repeating the same omission defeats a byte comparison.
+        engine = renderer.rename(renderer.with_name("engine"))
+
+        def producer(when, body):
+            renderer.write_text(f'#!/bin/sh\nif [ "$1" = --document ] && {when}; then\n'
+                                f'{body}\nfi\nexec "${{0%/*}}/engine" "$@"\n')
+            renderer.chmod(0o755)
+
+        def capture(source):
+            selected = f'[ "$3" = tests/{source.name} ]'
+            offline["REPORT_SOURCE"] = str(source)
+            producer(selected, '"${0%/*}/engine" "$@" < "$REPORT_SOURCE" > report || exit 2')
+            assert run(*args) == text
+            return selected, (work / "report").read_bytes()
+
+        def incomplete(selected, report):
+            encoded = "".join(f"\\{c:03o}" for c in report)
+            producer(selected, f"printf '{encoded}'\nexit 0")
+            assert "incomplete" in run(*args, status=2)
+
+        # Simulate a successful producer without its final graph.
+        selected, report = capture(shared)
+        incomplete(selected, b"")
+        # Keep its source and header while omitting one public section.
+        section = report.index(b"\xff\n### one\n")
+        assert report.endswith(b"\0")
+        incomplete(selected, report[:section] + b"\0")
+
+        # Keep a complete root module but drop its checked imports.
+        selected, report = capture(second)
+        # Skip the four-byte graph header, marker and 16-byte file ID.
+        source_end = report.index(b"\0", 21)
+        module_end = report.index(b"\0", source_end + 1) + 1
+        assert report[module_end] == 1
+        incomplete(selected, report[:module_end])
+        producer('[ "$2" = 1 ]', "exit 2")
+        run(*locked, status=2)
+        assert run(*args) == text
+        renderer.unlink()
+        run(*args, status=2)
+        engine.rename(renderer)
+        planner.unlink()
+        run(*args, status=2)
+    else:
+        original = planner.read_text()
+        planner.write_text(original.replace("auto status = io_check(id);", "auto status = 0;"))
+        run(*args, status=2)
+        planner.write_text(original)
+        original = renderer.read_text()
+        renderer.write_text(original.replace("while (id < count)", "while (id + 1 < count)"))
+        run(*args, status=2)
+        renderer.write_text(original)
+        writer.unlink()
+        run(*locked, status=2)
+        assert run(*args) == text
+        renderer.unlink()
+        run(*args, status=2)
     assert not (work / "invoked").exists()
 
 print("Offline project API, checked public metadata, physical deduplication and atomic output passed")

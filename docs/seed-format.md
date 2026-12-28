@@ -33,6 +33,8 @@ inventory, missing lock files, incomplete passes and tool failures exit 2.
 The compiler preserves original lexer brace offsets before type checking.
 Its [private project pipe](direct-dist.md#generate-checked-markdown)
 compares two passes over file identities, paths and reversible brace maps.
+The launcher adds one byte per expected root so the compiler can reject
+an omitted report even when both passes skip the same root.
 Each pass can contain 16,384 module visits and up to 4 MiB minus one byte
 of framed data, including repeated imports. Each graph has the usual
 4 MiB source and compiler token limits. Both checks finish before any
