@@ -20,7 +20,7 @@ usage() {
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
-        'c100 prove FILE --certify NAME -o CERT [--root DIR] [--locked PIN] [--json]' \
+        'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
@@ -104,6 +104,14 @@ EOF
             pick "$inputarg" "$@"
             if [ "$inputmode" = 13 ]; then script=$selected; else runtime_arg=$selected; fi
         fi ;;
+esac
+cache_path=
+case $actions in
+    '72 '*)
+        read -r prefix cachearg actions <<EOF
+$actions
+EOF
+        pick "$cachearg" "$@"; cache_path=$selected ;;
 esac
 proof_target=
 case $actions in
@@ -218,11 +226,120 @@ api_parent() {
         rest=${rest#*/}
         case $part in ''|.) continue ;; esac
         dir=/proc/self/fd/6/$part
-        [ -d "$dir" ] && [ ! -L "$dir" ] || fail 'invalid API directory component'
+        [ -d "$dir" ] && [ ! -L "$dir" ] || fail 'invalid directory component'
         exec 8< "$dir"
-        [ ! -L "$dir" ] && [ "$dir" -ef /proc/self/fd/8 ] || fail 'API directory changed'
+        [ ! -L "$dir" ] && [ "$dir" -ef /proc/self/fd/8 ] || fail 'directory changed'
         exec 6<&8 8<&-
     done
+}
+# The manifest and each candidate live only in this command's private
+# workspace. Open the cache once and retain its descriptor for all I/O.
+cache_directory() {
+    while [ "${cache_path%/}" != "$cache_path" ]; do cache_path=${cache_path%/}; done
+    [ -n "$cache_path" ] || fail 'invalid cache directory'
+    case $cache_path in */*) container=${cache_path%/*}; container=${container:-/} ;; *) container=. ;; esac
+    api_parent "$container"
+    directory=/proc/self/fd/6/${cache_path##*/}
+    if [ ! -e "$directory" ]; then
+        mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || fail 'cannot create proof cache'
+    fi
+    [ -d "$directory" ] && [ ! -L "$directory" ] || fail 'invalid proof cache'
+    exec 7< "$directory"
+    cache=/proc/self/fd/7
+    [ ! -L "$directory" ] && [ "$directory" -ef "$cache" ] || fail 'proof cache replaced'
+    exec 6<&-
+    owner=$(id -u)
+    [ "$(stat -Lc %u:%a -- "$cache")" = "$owner:700" ] || fail 'expected a private proof cache'
+    [ ! "$parent" -ef "$cache" ] || fail 'write the certificate outside the proof cache'
+    staging=$(mktemp -d "$cache/.c100.XXXXXXXX") || fail 'cannot stage lemmas'
+    trap 'rm -rf -- "$work" "$staging"' EXIT
+    printf 'C100-LEMMA 1' > "$work/magic"
+}
+cache_read() {
+    slot=$cache/c100-proof-$1
+    [ ! -L "$slot" ] || fail 'symlink proof slot'
+    if [ ! -e "$slot" ]; then : > "$2"; return; fi
+    [ -f "$slot" ] && [ "$(stat -c %u:%h -- "$slot")" = "$owner:1" ] ||
+        fail 'invalid proof slot'
+    for input in "$cache_source" "$cache_pin" "$out"; do
+        if [ -n "$input" ] && [ "$slot" -ef "$input" ]; then fail 'proof slot aliases an input or output'; fi
+    done
+    dd if="$slot" of="$2" iflag=nofollow,nonblock,fullblock bs=8193 count=1 status=none ||
+        fail 'cannot read proof slot'
+    cmp -s -n 12 -- "$work/magic" "$2" || fail 'unrecognized file in proof slot'
+}
+cache_inputs() {
+    compile --proof-goals-project-locked "$proof_target" > "$work/goals"
+    printf '\377' >> "$work/goals"
+    { printf L; cat "$work/goals"; } > "$work/list"
+    slots=$("$bin/c100-plan" --compiler < "$work/list") || fail 'invalid proof manifest'
+    [ -n "$slots" ] || fail 'missing proof slots'
+    cache_directory
+    { printf B; cat "$work/goals"; } > "$work/lookup"
+    lemmas=0
+    for number in $slots; do
+        case $number in [0-5][0-9]|6[0-3]) ;; *) fail 'invalid slot number' ;; esac
+        lemmas=$((lemmas+1))
+        record=$work/record.$lemmas
+        cache_read "$number" "$record"
+        wc -c < "$record" >> "$work/lookup"
+        cat "$record" >> "$work/lookup"
+    done
+}
+# A missing or rejected row rebuilds the bundle. Split only the exact
+# bytes accepted by the independent locked replay. Count matching local
+# lemmas even if one of their siblings required the bundle to be rebuilt.
+cache_save() {
+    hits=0
+    index=0
+    for number in $slots; do
+        index=$((index+1))
+        { printf S; cat "$work/goals"; printf '%s\n' "$index"; cat "$work/product"; } > "$work/split"
+        "$bin/c100-plan" --compiler < "$work/split" > "$staging/$index" || fail 'cannot split checked evidence'
+        if cmp -s -- "$work/record.$index" "$staging/$index"; then
+            hits=$((hits+1))
+        else
+            cache_read "$number" "$work/latest"
+            mv -T -- "$staging/$index" "$slot" || fail 'cannot install checked lemma'
+        fi
+    done
+}
+cache_issue() {
+    cache_source=$source
+    cache_pin=$pin
+    proof_snapshot
+    started=$(date +%s%N)
+    cache_inputs
+    hit=false
+    derive=0
+    checked=0
+    if "$bin/c100-plan" --compiler < "$work/lookup" > "$work/product"; then
+        from=$(date +%s%N)
+        if replay "$proof_target" "$work/product" > "$work/report" 2> "$work/rejected"; then
+            hit=true
+            hits=$lemmas
+        else
+            status=$?
+            if [ "$status" != 1 ]; then cat "$work/rejected" >&2; exit "$status"; fi
+        fi
+        checked=$(($(date +%s%N)-from))
+    else
+        [ "$?" = 3 ] || fail 'invalid cache lookup'
+    fi
+    if [ "$hit" = false ]; then
+        from=$(date +%s%N)
+        compile --certify-project-locked "$proof_target" > "$work/product"
+        now=$(date +%s%N)
+        derive=$((now-from))
+        replay "$proof_target" "$work/product" > "$work/report"
+        checked=$((checked+$(date +%s%N)-now))
+        cache_save
+    fi
+    elapsed=$(($(date +%s%N)-started))
+    payload=$(cat "$work/report")
+    case $payload in *'}') ;; *) fail 'missing proof report' ;; esac
+    printf '%s,"cacheHit":%s,"lemmaHits":%d,"lemmas":%d,"derive_ns":%d,"replay_ns":%d,"cache_ns":%d}\n' \
+        "${payload%?}" "$hit" "$hits" "$lemmas" "$derive" "$checked" "$((elapsed-derive-checked))" > "$work/report"
 }
 api_snapshot() {
     requested_parent=$parent
@@ -346,6 +463,7 @@ perform() {
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
             38) exec "$bin/c100-ir" --live "$source" ;;
             39)
+                if [ -n "$cache_path" ]; then cache_issue; continue; fi
                 proof_snapshot
                 compile --certify-project-locked "$proof_target" > "$work/product"
                 replay "$proof_target" "$work/product" > "$work/report" ;;

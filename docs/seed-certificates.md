@@ -242,6 +242,63 @@ and omit descriptor 5. These modes use the ordinary project limits and
 resolver. Evidence is read separately from the source graph. Missing,
 truncated, oversized or nonregular evidence fails replay.
 
+## Reusing checked lemmas
+
+All thirteen rules can use the [persistent lemma cache](proof-cache.md)
+during issuance. For example, run these two commands from the checkout
+with the standalone installation on PATH.
+
+```sh
+mkdir -p build
+c100 prove examples/midpoint.c100 --certify midpoint \
+    --proof-cache build/lemmas -o build/first.cert --json
+c100 prove examples/midpoint.c100 --certify midpoint \
+    --proof-cache build/lemmas -o build/second.cert --json
+```
+
+On a full hit the second command reports `"cacheHit":true` and
+`"derive_ns":0`. It still rechecks the source and replays every proof
+row, including all transitive dependencies in dependency order. A
+private snapshot and lock keep the source and imports consistent
+across those passes. Pass `--locked PIN` to require a specific graph.
+Neither replay, coverage nor `--require-cert` consults this cache.
+
+Stage zero and the direct compiler share the same 64 slots and
+`C100-LEMMA 1` records. The root name and module are placeholders.
+The target, width, arithmetic profile, premises, rule versions,
+operations, claims, called declarations and reachable helper goals
+remain in the exact key. A slot collision can cost a hit. The driver
+binds the checked input's module and function name into the candidate.
+Only the independent locked replay can accept it as a certificate.
+No execution guard changes.
+
+Use a separate cache directory owned by the current user with mode
+0700. The driver can create the final directory. Write the public
+certificate outside it. The Linux adapter holds the directory open,
+rejects symlinks along its path and refuses nonregular, linked,
+foreign-owned or unrelated files in a selected slot. Keep the private
+directory under your control. The adapter uses `/proc/self/fd`, GNU
+coreutils and `cmp` for file operations. Each slot holds at most 8 KiB
+and publication uses atomic replacement. Corrupt recognized records
+can be replaced only after fresh checked issuance. A failed request
+leaves the previous public certificate untouched.
+
+The direct path rebuilds the bundle if any lemma misses or replay
+rejects a candidate. `lemmas` counts the reachable declarations including
+the root. `lemmaHits` counts records that match the checked local
+derivations, including unchanged records on a partial miss. The direct
+timings use elapsed wall time in nanoseconds around complete subprocesses.
+`derive_ns` covers fresh issuance, `replay_ns` covers all locked replay
+attempts and `cache_ns` includes goal reconstruction and slot handling.
+These times include process startup. File operations and checking extra
+passes can outweigh construction for small goals.
+
+The internal `--proof-goals-project-locked NAME` mode uses the same
+descriptors as locked issuance. It emits a bound header and a sequence
+of slot seeds, local row counts and canonical lemma headers. This binary
+manifest carries no proof rows or verdict. The planner uses it only to
+assemble a candidate for replay or split an already replayed artifact.
+
 ## Scanning a module
 
 The standalone driver reports the certificate status of every named
@@ -336,8 +393,7 @@ both flag values and the selected parameter identity. A forged trace
 that faithfully reports a wrong return still fails replay.
 
 See [required evidence](direct-dist.md#require-evidence-before-using-a-program)
-for checked publication. Other certificate families and proof cache operations
-remain in the [stage-zero driver](certificates.md).
+for checked publication. Other certificate families remain in the [stage-zero driver](certificates.md).
 
 From the repository, the [interchange test](../tools/test_seed_certificates.py)
 checks both issuers against both replay paths and tests mutations of

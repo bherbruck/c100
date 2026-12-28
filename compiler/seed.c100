@@ -11284,12 +11284,13 @@ const i32 REPLAY_PROJECT = 63;
 const i32 ISSUE_PINNED = 64;
 const i32 REPLAY_PINNED = 65;
 
+const i32 CERT_LEMMAS = 88;
 const i32 CERT_SCAN = 72;
 const i32 CERT_SCAN_PROJECT = 73;
 const i32 CERT_SCAN_PINNED = 74;
 bool certificateCoverage() { return io_mode()>=CERT_SCAN && io_mode()<=CERT_SCAN_PINNED; }
 bool certificateProject() {
-    return (io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED) ||
+    return io_mode()==CERT_LEMMAS || (io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED) ||
            io_mode()==CERT_SCAN_PROJECT || io_mode()==CERT_SCAN_PINNED ||
            io_mode()==EDITOR_ISSUE || io_mode()==EDITOR_REPLAY;
 }
@@ -12210,15 +12211,18 @@ bool certCheckCalls(i32 node, i32 width) {
     return true;
 }
 
+void certDependency(i32 child, i32 width) {
+    certHeader(certNode(child,0),width,certNode(child,1),child,false);
+    if (certNode(child,1)!=0) { certSignature(certNode(child,0)); certByte(10); }
+}
+
 bool certCallExchange(i32 width) {
     i32 count=io_get(CERT_STATE,CERT_DONE);
     bool predicate=certGoal(2)==CERT_PREDICATE;
     if ((!predicate && count<2) || count<1 || count>16 || count!=io_get(CERT_STATE,CERT_COUNT) || certPost(count-1)!=1) { return false; }
     i32 i=0;
     while (i<count-1) {
-        i32 child=certPost(i);
-        certHeader(certNode(child,0),width,certNode(child,1),child);
-        if (certNode(child,1)!=0) { certSignature(certNode(child,0)); certByte(10); }
+        certDependency(certPost(i),width);
         i=i+1;
     }
     i=0;
@@ -12561,16 +12565,18 @@ void certOrderHeader(i32 rule, bool negative, i32 width) {
     /* dependencies integer-total-order-v1 rank-substitution-v1\n */ certText(7196073973044228836); certText(7479304112423367401); certText(3303820952957843813); certText(2333948103422982511); certText(8342310944914518258); certText(3305008048904156404); certText(170230);
 }
 
-void certHeader(i32 s, i32 width, i32 divisor, i32 node) {
+void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     i32 rule = certGoal(2);
+    if (node>1 && divisor!=0) { rule=CERT_QUOTIENT; }
     i32 m=1;
-    if (node>1) {
+    if (lemma) {
+        /* C100-LEMMA 1\nprofile  */ certText(5592087976064325827); certText(7623960399490863169); certText(537324);
+    } else { if (node>1) {
         m=certNode(node,2);
-        if (divisor!=0) { rule=CERT_QUOTIENT; }
         /* C100-DEPENDENCY 1\nprofile  */ certText(5017315798743259331); certText(748304301751886414); certText(18462340460312944);
     } else {
         /* C100-CERT 1\nprofile  */ certText(6099305574859282627); certText(7841782346717239456); certText(4197);
-    }
+    } }
     if (rule==CERT_QUOTIENT || rule==CERT_CALLS) { /* checked-unsigned-v1 */ certText(8456514554258093155); certText(8528572149109783022); certText(49); }
     else {
         if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
@@ -12595,8 +12601,9 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node) {
     if (rule==CERT_SEPARATE) { /* ieee-mul-add-v1 */ certText(3303908655622615785); certText(1715398586977); }
     if (rule==CERT_LINKED) { /* ieee-product-add-v1 */ certText(7268752086508597993); certText(8528572111138927093); certText(49); }
     /* \nmodule  */ certText(18462343677343370);
-    certModule(m);
-    /* \nfunction  */ certText(7989288596422882058); certText(32); certName(s);
+    if (lemma) { certByte(42); } else { certModule(m); }
+    /* \nfunction  */ certText(7989288596422882058); certText(32);
+    if (lemma) { certByte(42); } else { certName(s); }
     if (rule==CERT_FOLD) { certFoldGoal(s); return; }
     if (rule==CERT_PARTITION) { certPartitionGoal(s,width); return; }
     if (rule==CERT_PREDICATE) { certPredicateGoal(node); return; }
@@ -12695,7 +12702,7 @@ i32 certReadNumber() {
     return n;
 }
 
-void certRows(i32 rule, i32 node) {
+i32 certRowCount(i32 rule, i32 node) {
     i32 count = 3;
     if (rule==CERT_FOLD) { count=2*certFoldField(0); }
     if (rule==CERT_PARTITION) { count=certCut(0)+1; }
@@ -12705,6 +12712,11 @@ void certRows(i32 rule, i32 node) {
     if (rule==CERT_QUOTIENT) { count=5; }
     if (rule==CERT_SELECT || rule==CERT_PRODUCT) { count=2; }
     if (rule==CERT_LINKED) { count=6; }
+    return count;
+}
+
+void certRows(i32 rule, i32 node) {
+    i32 count=certRowCount(rule,node);
     i32 positionIndex = 0;
     while (positionIndex < count) {
         i32 row = positionIndex;
@@ -13204,6 +13216,98 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
 
 // Called only after all ordinary mandatory checks. The stream holds
 // bytes until io_finish, so even a failed issue publishes no prefix.
+// A locked goal request supplies no verdict and reads no evidence.
+// Emit the exact bound header, then each reachable lemma's slot seed,
+// local row count and universal header. Headers end in NUL. As with
+// bound evidence, none of these records may exceed the 8 KiB limit.
+i32 certSlot(i32 rule, i32 s, i32 k) {
+    i32 key=certGoal(0)*7+k%64;
+    if (rule==CERT_QUOTIENT) { return key%64; }
+    // Bit 6 requests folding all canonical header bytes into
+    // this slot number. The planner always compares the entire goal.
+    if (rule>CERT_SELECT && rule!=CERT_PARTITION) { return 64+key%64; }
+    if (integerWidth(io_get(SYMBOL,s))<0) { key=key+1; }
+    i32 count=9;
+    if (rule!=CERT_CLAMP) {
+        key=key*31+rule*2+io_get(CERT_STATE,CERT_ELSE);
+        count=5;
+        if (rule==CERT_SELECT) { count=3; }
+        if (rule==CERT_PARTITION) { count=26; }
+    }
+    i32 i=0;
+    while (i<count) {
+        i32 field=0;
+        if (rule==CERT_PARTITION) {
+            if (i<3) { field=certCut(i); }
+            if (i==3 && io_get(SYMBOL,s)==USIZE) { field=1; }
+            if (i>=4 && i<=4+3*certCut(0)) { field=certCut(i-1); }
+        } else { field=certGoal(3+i); }
+        key=(key*31+field%64)%64;
+        i=i+1;
+    }
+    return key;
+}
+
+// Rewalk only this lemma's dependencies. Filtering the caller's
+// postorder would make a sibling's calls part of a shared lemma's key.
+void certClosure(i32 node, i32 root) {
+    if (certNode(node,5)==root) { return; }
+    certStore(node,5,root);
+    i32 step=3;
+    if (certGoal(2)==CERT_PREDICATE) { step=1; }
+    i32 i=0;
+    while (i<certNode(node,3)) {
+        certClosure(certNode(node,6+step*i),root);
+        i=i+1;
+    }
+    if (node!=root) { certDependency(node,certGoal(0)); }
+}
+
+void certLemma(i32 s, i32 k, i32 node) {
+    i32 rule=certGoal(2);
+    if (k!=0) { rule=CERT_QUOTIENT; }
+    irByte(certSlot(rule,s,k));
+    i32 rows=certRowCount(rule,node);
+    if (rule==CERT_LINKED) { rows=rows-2; }
+    irByte(rows);
+    set(CERT_STATE,CERT_CURSOR,0);
+    certHeader(s,certGoal(0),k,node,true);
+    if (node!=0) { certClosure(node,node); }
+    irByte(0);
+}
+
+i32 certManifest(i32 s, i32 k, i32 node) {
+    i32 width=certGoal(0);
+    certHeader(s,width,k,node,false);
+    i32 i=0;
+    if (node!=0) {
+        i32 count=io_get(CERT_STATE,CERT_DONE);
+        while (i<count-1) {
+            certDependency(certPost(i),width);
+            i=i+1;
+        }
+        irByte(0);
+        i=0;
+        while (i<count) {
+            i32 child=certPost(i);
+            certLemma(certNode(child,0),certNode(child,1),child);
+            i=i+1;
+        }
+    } else {
+        irByte(0);
+        if (certGoal(2)==CERT_LINKED) {
+            i32 q=certGoal(6);
+            certSet(2,CERT_PRODUCT);
+            certSet(6,certGoal(8));
+            certLemma(certGoal(7),0,0);
+            certSet(6,q);
+            certSet(2,CERT_LINKED);
+        }
+        certLemma(s,k,0);
+    }
+    return 0;
+}
+
 i32 certAttempt(i32 s) {
     i32 divisor = io_get(CERT_STATE,CERT_DIVISOR);
     i32 rule = certGoal(2);
@@ -13226,6 +13330,7 @@ i32 certAttempt(i32 s) {
     if (io_get(SYMBOL,s)==F32) { width=32; }
     if (io_get(SYMBOL,s)==F64) { width=64; }
     certSet(0,width);
+    if (io_mode()==CERT_LEMMAS) { return certManifest(s,divisor,node); }
     bool replay = replayEvidence();
     if (replay) {
         i32 first = finish(io_get(CERT_STATE,CERT_EOF))+1;
@@ -13241,7 +13346,7 @@ i32 certAttempt(i32 s) {
             else { if (rule!=CERT_CALLS && rule!=CERT_PREDICATE) { certOrderDerive(rule); } }
         }
     }
-    certHeader(s,width,divisor,node);
+    certHeader(s,width,divisor,node,false);
     bool valid=false;
     if (rule==CERT_CALLS || rule==CERT_PREDICATE) { valid=certCallExchange(width); }
     else { certRows(rule,node); valid=certReplay(rule,width,divisor); }
@@ -15633,7 +15738,7 @@ const i32 LOCK_PROJECT = 17;
 const i32 PROJECT_LOCKED = 18;
 const i32 CHECK_PROJECT_LOCKED = 19;
 bool pinnedDirectory() {
-    return io_mode() == CERT_SCAN_PINNED || io_mode() == ISSUE_PINNED || io_mode() == REPLAY_PINNED ||
+    return io_mode()==CERT_LEMMAS || io_mode() == CERT_SCAN_PINNED || io_mode() == ISSUE_PINNED || io_mode() == REPLAY_PINNED ||
            io_mode() == PROJECT_LOCKED || io_mode() == CHECK_PROJECT_LOCKED ||
            io_mode() == 54 || io_mode() == 55 || io_mode() == LOOPBACK_PINNED || io_mode() == TLS_PINNED;
 }
@@ -20597,6 +20702,7 @@ void irLoopJump(i32 k) {
 void irStream0() {
     /* @issue_graph = private constant [18 x i8] c"--certify-project\00"\n */ irText6(8272970881928328384,7630717365836724321,8349039402818547958,2337586846455542004,3262168561322971256,3311160915966652845); irText2(3511069511880800624,168240);
     /* @replay_graph = private constant [23 x i8] c"--replay-proof-project\00"\n */ irText6(7475947957231647040,8277758957349253362,7989259322474920809,3703486146720332403,2505834190875409440,3311139027712513709); irText2(8063063387912534384,739929019236545258);
+    /* @lemma_lock = private constant [29 x i8] c"--proof-goals-project-locked\00"\n */ irText6(8059612709982402112,8562411075896096227,8423907778734160481,8665178114195535713,3268077423592092832,7052528639102679408); irText3(7191029792748829164,6686041552830797556,21534768);
     /* @issue_lock = private constant [25 x i8] c"--certify-project-locked\00"\n */ irText6(8059612849581651136,8562411075896096227,8423907778734160481,8665160522009491297,3268077423592092832,8096318976903918307); irText2(8059393457790826482,739929019203024355);
     /* @replay_lock = private constant [30 x i8] c"--replay-proof-project-locked\00"\n */ irText6(7836235927421286720,7630717365836771823,8349039402818547958,2333092042921193716,3262168561322971256,8096318805901932845); irText3(7701097650738427890,7338491892469674469,352825650788);
     /* @cover = private constant [23 x i8] c"--certificate-coverage\00"\n */ irText6(2340327638232199616,7152164422979058032,6575769435210839919,2358447262101150130,7631854442885370211,8054326397368857830); irText2(3486194230051517174,1314);
@@ -20688,7 +20794,9 @@ void irProofOptions() {
     /*   %rl = call i1 @equals(ptr %flag, ptr @replay_lock)\n */ irText6(7151985617843867680,7313988244219836001,8280361901617609457,8088662010123358880,7050881298927729012,5813522742849529);
     /*   %stream_proof = or i1 %issue, %replay\n */ irText5(7909332046704103456,2340327228585064543,8345896900077566319,8127811134839945971,22966508);
     /*   %graph_proof = or i1 %ig, %rg\n */ irText4(6904514173681094688,8016676744683321712,3228981057759629426,2902233760);
-    /*   %pinned_proof = or i1 %il, %rl\n */ irText4(7263104942197002272,2340327228585064543,7841493741812070767,372828098604);
+    /*   %lemmas = call i1 @equals(ptr %flag, ptr @lemma_lock)\n */ irText6(8341712619463856160,7584540498613247648,8347852570478252081,7050835097533888552,7818393638987634279,7766386527168067301); irText(1321);
+    /*   %issue_or_goals = or i1 %il, %lemmas\n */ irText5(6902847932801306656,2371060605788879215,2684364498795221053,7916087218606388841,178657);
+    /*   %pinned_proof = or i1 %issue_or_goals, %rl\n */ irText5(7263104942197002272,2340327228585064543,8345896900077566319,8056798544838359795,781877192645473889);
     /*   %directory_proof = or i1 %graph_proof, %pinned_proof\n */ irText6(8414861101892194336,7412854167137319279,2333890482161589920,8278037533208392613,7985938950484768751,7412854167136973550); irText(10);
     /*   %proof = or i1 %stream_proof, %directory_proof\n */ irText6(2363755932393492512,2684364498795221053,8278037700988942963,8274116550078347247,8278038117890208229,22657007);
     /*   br i1 %proof, label %certificate, label %try_eval\n */ irText6(2684364498795008032,7050527493580388720,8423304817402393314,2331061021839094633,8280031771357655276,47717604225017);
@@ -20700,7 +20808,8 @@ void irProofOptions() {
     /*   %proof_reader = select i1 %directory_proof, i32 15, i32 %single_reader\n */ irText6(6903384356782952480,2340327638194221810,3590076602974417651,8064134040568533664,3228447060849589490,2330847595952141472); irText3(7484322437036546537,8271866830517695212,10);
     /*   %single_request = select i1 %replay, i32 61, i32 60\n */ irText6(7339072399589593120,2371654481138514271,2371584109953470525,7050881298871097577,3561363874729432697,747836145697181740);
     /*   %graph_request = select i1 %rg, i32 63, i32 62\n */ irText6(6904514173681094688,4414041786947498738,7584575374841444768,3734189318248943665,3632053055835181106,21797664);
-    /*   %locked_request = select i1 %rl, i32 65, i32 64\n */ irText6(7263091371702571040,2371654481138514271,2371584109953470525,7584259028069914857,3734189304701262131,2794295346);
+    /*   %pinned_mode = select i1 %rl, i32 65, i32 64\n */ irText6(7263104942197002272,8304907120543528671,2333890482674431589,2334218423713347877,3909346159483361974,1332);
+    /*   %locked_request = select i1 %lemmas, i32 88, i32 %pinned_mode\n */ irText6(7263091371702571040,2371654481138514271,2371584109953470525,7051431053074372841,4066892932901770867,7629261609528610860); irText2(7334603947259819886,10);
     /*   %directory_request = select i1 %pinned_proof, i32 %locked_request, i32 %graph_request\n */ irText6(8414861101892194336,7344182622773213551,7339063755586157171,7629261609372236387,8061385634345482094,7803191773759018598); irText4(8199870740115943919,3632053055972504309,8268507237305668256,47997278583013);
     /*   %proof_interface = select i1 %directory_proof, i32 %directory_request, i32 %single_request\n */ irText6(6903384356782952480,7333979189239691113,8414860894691401376,7342458533378290848,8063065111006018147,2684367060838593391); irText5(8783637368960496868,3236345609593649503,7985952144636048544,7344182622772885095,178803);
     /*   store i32 %proof_reader, ptr @mode\n */ irText5(7584509922241204256,7412854167014218035,2331117681848711519,7334603938795928176,10);
