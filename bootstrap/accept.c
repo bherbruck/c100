@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "tool.h"
+#include "watch.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -795,7 +796,8 @@ int project_locks(Context *ctx, char *root, char *dest, bool verify, bool entry)
 struct ProjectEntry {
     Context *inputs;
     ProofInputs *proofs;
-    struct stat root, lock, project, locks, parent, prior;
+    struct stat root, lock, project, locks, parent, prior, planner, writer;
+    const char *planner_path, *writer_path;
     const char *lock_dir, *output_dir, *leaf;
     bool replace;
 };
@@ -804,10 +806,29 @@ static bool same_inode(const struct stat *a, const struct stat *b) {
     return a->st_ino==b->st_ino && a->st_dev==b->st_dev;
 }
 
+/* Subscribe before validating even the first candidate. If an editor
+ * replaces a missing or invalid directory, lock, entry or tool, the
+ * attempt that saw it missing must still arm a usable subscription. */
+static bool watch_entry(Context *ctx, struct ProjectEntry *e, const char *root, const char *locks) {
+    watch_child(ctx->watch,root,"main.c100");
+    if (locks) watch_child(ctx->watch,locks,"main.c100.lock");
+    e->planner_path=sibling(ctx,"../tools/accept.c100");
+    if (!e->planner_path) return false;
+    watch_file(ctx->watch,e->planner_path);
+    if (locks) {
+        e->writer_path=sibling(ctx,"../tools/lock.c100");
+        if (!e->writer_path) return false;
+        watch_file(ctx->watch,e->writer_path);
+        if (lstat(e->writer_path,&e->writer) || !S_ISREG(e->writer.st_mode)) return false;
+    }
+    return !lstat(e->planner_path,&e->planner) && S_ISREG(e->planner.st_mode);
+}
+
 /* The planner has its own compiler context. Only the validated entry
  * snapshot and optional canonical lock go to the ordinary driver. */
 int project_entry(Context *ctx, Context *inputs, Options *o, char *root, const char *locks) {
     struct ProjectEntry *e=arena_alloc(ctx,sizeof *e);
+    if (ctx->watch && !watch_entry(ctx,e,root,locks)) return 2;
     Case file={0};
     Suite s={.ctx=ctx,.root=root,.locks=locks,.project=true,.entry="main.c100",
              .active=ACCEPT_ALL,.batch_mode=ENTRY_PLAN,.cases=&file,.roots=&e->root,.lock_files=&e->lock};
@@ -904,7 +925,9 @@ static bool safe_destination(Context *ctx, const Options *o) {
  * The lock and all imported bytes must still authorize this snapshot. */
 bool project_entry_current(Context *ctx, const Options *o) {
     struct ProjectEntry *e=o->entry;
-    if (!current_directory(ctx,o->root,&e->project) || !project_file_current(o->file,&e->root) ||
+    if ((e->planner_path && !project_file_current(e->planner_path,&e->planner)) ||
+        (e->writer_path && !project_file_current(e->writer_path,&e->writer)) ||
+        !current_directory(ctx,o->root,&e->project) || !project_file_current(o->file,&e->root) ||
         (o->locked && (!current_directory(ctx,e->lock_dir,&e->locks) ||
                        !project_file_current(o->locked,&e->lock))) || !sources_current(ctx,o)) {
         fputs("c100: project entry, imports or lock changed\n",stderr);

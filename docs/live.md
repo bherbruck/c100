@@ -17,6 +17,51 @@ The [optional LLVM library backend](llvm-live.md) works with `live`,
 `watch` and `serve`. Set `--native --llvm-lib ABS_PATH` before a watch
 action. A session keeps one backend and one library identity.
 
+## Watching a project entry
+
+Use `watch --project DIR` to follow the [application entry](acceptance.md#checking-building-and-running-a-project-entry)
+and its reachable imports. The installed C100 planner selects
+`DIR/main.c100` again on each attempt. The application must have a valid
+synchronous `main`. The watcher executes only the requested action.
+Without `--call` or `--step`, it reports publications without running
+the application. It never searches for tests or project hooks.
+
+```sh
+PATH='' build/c100 lock --project examples/project --entry -o build/watch-pins
+PATH='' build/c100 watch --project examples/project --locked build/watch-pins --call main
+```
+
+Stop the watcher before trying a separate native session. Use
+`--native` to opt into partial native compilation. The
+[shared LLVM backend](llvm-live.md) and `--extend` follow the same rules
+as file watches. Put all options before the action. For example, using
+the [midpoint fixture and artifact](acceptance.md#entry-certificate-requirements)
+created in the project entry walkthrough, run
+
+```sh
+build/c100 watch --project build/quotient --native --locked build/quotient-pins \
+    --require-cert midpoint@ordered-quotient-v1 build/quotient.cert --call midpoint 40 44
+```
+
+`--locked` names a directory containing `main.c100.lock`. Dependency
+edits need a matching reviewed lock. Replace the lock atomically after
+review to trigger another attempt. Repeat `--require-cert` to pin several
+functions. An artifact-only change also triggers replay. The watcher
+does not create evidence, update a lock or publish an executable.
+
+A missing entry, unavailable lock, stale artifact, invalid edit or
+incompatible interface leaves the previous revision and step state in
+place. A failed attempt before the first success reports revision zero.
+Repairing a missing directory or replacing an unsafe file can trigger
+recovery. The watcher subscribes before reading project paths. It checks
+entry and lock identities, reachable source bytes and required proof
+inputs before activating a revision, including after preparing a private
+native image. An observed change during preparation rejects that image
+with `stale inputs`. Queued changes can then trigger another attempt.
+As with other file watches, multiple events may coalesce. Keep the
+toolchain and parent directories trusted. The final checks cannot exclude
+a change between validation and activation.
+
 ## Explicit updates
 
 Start the session from the repository root.

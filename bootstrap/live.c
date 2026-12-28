@@ -451,7 +451,9 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     reply(s,err,candidate,NULL);
 }
 
-static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *result) {
+static bool candidate(Snapshot *current, Options *request, Watch *files, Snapshot *result,
+                      Context *inputs) {
+    Options o=*request;
     if (current->run) {
         respond(current,"busy",NULL);
         return false;
@@ -463,10 +465,22 @@ static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *resu
         return false;
     }
     Snapshot next = {.rev=current->rev+1, .config=config, .ctx={.pool=current->ctx.pool}};
+    next.ctx.watch=files;
+    if (o.watch_project) {
+        /* Never keep a pointer into a prior attempt. The source, paths and
+         * metadata have exactly the same lifetime as the candidate tree. */
+        int status=project_entry(&next.ctx,inputs,&o,o.watch_project,o.locked);
+        if (status) {
+            respond(current,status==1 ? "rejected" : "tool failure",&next.ctx);
+            discard(&next);
+            return false;
+        }
+        *request=o;
+    }
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
     next.automatic=current->automatic;
-    if (current->automatic && o.required) {
+    if ((current->automatic || o.entry) && o.required) {
         const char *checker=sibling(&next.ctx,"../tools/cert.c100");
         if (checker) watch_file(files,checker);
         for (unsigned i=0; i<o.required->count; ++i) {
@@ -476,7 +490,6 @@ static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *resu
             break;
         }
     }
-    next.ctx.watch = files;
     next.ctx.baseline = current->ctx.modules;
     bool same_interface;
     next.p = compile_update(&next.ctx,&o,&same_interface);
@@ -501,6 +514,7 @@ static const char *proof_error(int rc) {
 }
 
 static bool fresh(Snapshot *next, Options *o, const ProofInputs *inputs) {
+    if (o->entry) return project_entry_current(&next->ctx,o);
     if (inputs && !proofs_current(inputs,o->required)) return false;
     return (!inputs && !next->automatic) || sources_current(&next->ctx,o);
 }
@@ -515,8 +529,12 @@ static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *
     if (!fresh(&next,&o,inputs))
         err="stale inputs";
     if (!err && o.shared) {
-        o.previous=current->p ? &current->ctx : NULL;
-        next.image=patch_prepare(&next.ctx,next.p,o,current->image);
+        /* The patch image is private. The entry gate surrounds this whole
+         * operation, including the link, before any slots become visible. */
+        Options patch=o;
+        patch.entry=NULL;
+        patch.previous=current->p ? &current->ctx : NULL;
+        next.image=patch_prepare(&next.ctx,next.p,patch,current->image);
         if (!next.image) err="native build failed";
         else if (!fresh(&next,&o,inputs))
             err="stale inputs";
@@ -544,20 +562,23 @@ static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *
 
 static int publish(Snapshot *current,Options o,Watch *files) {
     Snapshot next;
-    if (!candidate(current,o,files,&next)) return 1;
     Context inputs={0};
+    if (!candidate(current,&o,files,&next,&inputs)) return 1;
     ProofInputs *frozen=NULL;
     int rc=0;
     if (o.required) {
         unsigned checked;
         /* Even foreground construction uses a closed, immutable tool set.
          * Plain replay keeps the original synchronous file contract. */
-        for (unsigned i=0;i<o.required->count;i++) {
-            if (!current->automatic && o.required->artifact[i]) continue;
-            rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
-            break;
+        if (o.entry) rc=project_replay(&next.ctx,&o,&checked);
+        else {
+            for (unsigned i=0;i<o.required->count;i++) {
+                if (!current->automatic && o.required->artifact[i]) continue;
+                rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
+                break;
+            }
+            if (!rc) rc=replay_frozen(&next.ctx,o.required,frozen,&checked);
         }
-        if (!rc) rc=replay_frozen(&next.ctx,o.required,frozen,&checked);
         if (rc) {
             reply(current,proof_error(rc),&next.ctx,o.required->function[checked]);
             discard(&next);
@@ -593,7 +614,7 @@ static void prepare(Snapshot *s,Options *o) {
     if (s->ticket==UINT_MAX) { respond(s,"ticket limit, restart required",NULL); return; }
     ProofJob *job=calloc(1,sizeof *job);
     if (!job) { respond(s,"proof worker unavailable",NULL); return; }
-    if (!candidate(s,*o,s->automatic ? s->automatic->files : NULL,&job->next)) { free(job); return; }
+    if (!candidate(s,o,s->automatic ? s->automatic->files : NULL,&job->next,&job->inputs)) { free(job); return; }
     unsigned failed;
     int rc=freeze_proofs(&job->inputs,o->required,&job->frozen,&failed);
     if (!rc) {

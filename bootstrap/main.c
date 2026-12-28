@@ -204,10 +204,11 @@ static Program *compile_candidate(Context *c, Options *o, FILE *report, bool sta
     /* Proof reuse still requires full compatibility. Only an editor can
      * undo a helper insertion, since it publishes no callable handles. */
     EditKind edit=EDIT_BODY;
-    if (!reuse && o->previous && o->cache && (o->extend || o->overlay)) {
+    bool editor=o->overlay && !o->entry;
+    if (!reuse && o->previous && o->cache && (o->extend || editor)) {
         if (structural_edit(o->previous,c,EDIT_HELPERS) ||
-            (o->overlay && structural_edit(c,o->previous,EDIT_HELPERS))) edit=EDIT_HELPERS;
-        else if (o->overlay && structural_edit(o->previous,c,EDIT_CONSTANTS)) edit=EDIT_CONSTANTS;
+            (editor && structural_edit(c,o->previous,EDIT_HELPERS))) edit=EDIT_HELPERS;
+        else if (editor && structural_edit(o->previous,c,EDIT_CONSTANTS)) edit=EDIT_CONSTANTS;
     }
     Program *prior = reuse || edit!=EDIT_BODY ? o->cache : NULL;
     bool pin = prior && (edit!=EDIT_BODY || prior->pinned);
@@ -304,6 +305,7 @@ static int usage(FILE *stream) {
           "       c100 serve FILE --session NAME [--watch] [--extend] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
+          "       c100 watch --project DIR [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--extend] [--native [--llvm-lib ABS_PATH]] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]...\n"
           "       c100 run FILE [--print-result] [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
@@ -474,7 +476,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
                 if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
     }
     bool checking=EQS(cmd,"check");
-    bool project=(run || build || checking) && EQS(argv[2],"--project");
+    bool project=(run || build || checking || watching) && EQS(argv[2],"--project");
     bool entry=false, optimized=false;
     char *lock_path=NULL;
     if (project && (argc<4 || !*argv[3])) return usage(stderr);
@@ -515,8 +517,8 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         }
         /* Project entries share the ordinary option grammar above. Never
          * accept a second root, alternate ABI, hook or implicit entry. */
-        else if (project) return usage(stderr);
-        else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
+        else if (project && !watching) return usage(stderr);
+        else if (!project && EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
         else if (proof && EQS(arg,"--proof-cache") && !proof_cache && i+1<argc && *argv[i+1])
             proof_cache=argv[++i];
         else if (proof && EQS(arg,"--certificate-coverage") && !coverage) coverage=true;
@@ -565,7 +567,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             if (argc-i>258 || (EQS(arg,"--step") && i+2!=argc)) return usage(stderr);
             size_t size = 6;
             for (int j=i+1; j<argc; ++j) {
-                if (!*argv[j] || EQS(argv[j],"--require-cert") ||
+                if (!*argv[j] || (project && !strncmp(argv[j],"--",2)) || EQS(argv[j],"--require-cert") ||
                     EQS(argv[j],"--derive-cert") || strpbrk(argv[j]," \t\r\n"))
                     return usage(stderr);
                 size += strlen(argv[j])+1;
@@ -584,7 +586,8 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (lock_path) o.locked=lock_path;
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
-    if (project) {
+    if (project && watching) o.watch_project=argv[3];
+    else if (project) {
         int status=project_entry(c,inputs,&o,argv[3],lock_path);
         if (status) {
             if (status==2) c->failed=true;
@@ -634,7 +637,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
-    o.executable = !async && (entry || run || (build && !o.shared && !o.core));
+    o.executable = !async && (o.watch_project || entry || run || (build && !o.shared && !o.core));
     if (o.llvm_lib && !o.shared) return usage(stderr);
     if (serving) return session ? serve(&o,session,automatic) : usage(stderr);
     if (watching) return watch(&o,action);

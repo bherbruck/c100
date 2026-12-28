@@ -67,6 +67,10 @@ standard module are rejected. Keep the toolchain and directories trusted
 and stable. The final checks detect observed changes and cannot exclude a
 write between the last check and the rename.
 
+For repeated edits, [watch the project entry](live.md#watching-a-project-entry).
+The watcher preserves the last successful revision when a replacement
+fails checking, lock verification or certificate replay.
+
 ## Entry certificate requirements
 
 Use the [same replay requirements](build-certificates.md) with project

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Editors commonly replace a file by renaming a temporary file over it.
@@ -72,6 +73,23 @@ static void directory(Watch *w, const char *path) {
             return;
         }
     }
+}
+
+/* Pin the spelling of each project directory as well as the child.
+ * A missing or unsafe final directory must remain replaceable without
+ * following a symlink into an unrelated tree. */
+void watch_child(Watch *w, const char *dir, const char *name) {
+    if (!w || w->failed) return;
+    size_t n=strlen(dir);
+    char *path=arena_alloc(&w->pool,n+strlen(name)+2);
+    strcpy(path,dir);
+    while (n>1 && path[n-1]=='/') path[--n]=0;
+    directory(w,path);
+    struct stat st;
+    if (lstat(path,&st) || !S_ISDIR(st.st_mode)) return;
+    if (n && path[n-1]!='/') path[n++]='/';
+    strcpy(path+n,name);
+    directory(w,path);
 }
 
 void watch_file(Watch *w, const char *path) {
