@@ -327,6 +327,67 @@ isize mapCells(usize words,usize views,bool dropping,isize handle,
     return address;
 }
 
+// Only wait for an owned child. Interruptions do not count as a failure.
+// After any other wait failure, make one final reap attempt while keeping
+// the original failure. A matched PID must also report a clean exit.
+type WaitChild = fn(isize pid,slice_mut<i32> status)->isize;
+type JoinChild = fn(isize pid)->bool;
+type EndLink = fn(i32 fd)->bool;
+bool reapChild(isize pid,slice_mut<i32> status,WaitChild collect) {
+    if (pid<=0 || pid>2147483647 || status.len!=1) { return false; }
+    bool healthy=true;
+    while (true) {
+        status[0]=-1;
+        isize got=collect(pid,status);
+        if (got==pid) { return healthy && status[0]==0; }
+        if (got!=-4) {
+            if (!healthy) { return false; }
+            healthy=false;
+        }
+    }
+    return false;
+}
+
+// Isolated launches share an opaque job description, private PID slots
+// and the two ends of a single start pipe. Publish the launch decision
+// before closing the writer. No work is authorized on a partial launch.
+type StartChild = fn(usize job,i32 reader,i32 writer,usize slot)->isize;
+type SetGate = fn(usize job,bool ready)->void;
+bool isolatedTeam(slice_mut<isize> pids,usize job,i32 reader,i32 writer,
+                  StartChild launch,EndLink finish,SetGate publish,JoinChild join) {
+    bool ready=pids.len>=2 && pids.len<=16;
+    usize started=0;
+    while (ready && started<pids.len) {
+        isize pid=launch(job,reader,writer,started);
+        if (pid<=0) { ready=false; break; }
+        pids[started]=pid;
+        started=started+1;
+    }
+    if (!finish(reader)) { ready=false; }
+    publish(job,ready);
+    if (!finish(writer)) {
+        // No descriptor can be allocated or reused by the single owner
+        // between these attempts. Preserve failure even after a retry.
+        bool ignored=finish(writer);
+        ready=false;
+    }
+    usize i=0;
+    while (i<started) {
+        if (!join(pids[i])) { ready=false; }
+        i=i+1;
+    }
+    return ready;
+}
+
+// Pool shutdown must break a blocked read even if close fails. Never
+// allow the outcome of one operation to skip the remaining cleanup.
+bool stopChild(i32 fd,isize pid,EndLink shutdown,EndLink finish,JoinChild join) {
+    bool ended=shutdown(fd);
+    bool closed=finish(fd);
+    bool joined=join(pid);
+    return ended && closed && joined;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -438,11 +499,11 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the seventeen leading scalar policy functions
+// checked --compiler output. Only the twenty leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
-// @socks15 and @cells16. No inter-function references.
+// @socks15, @cells16, @reaps17, @gates18 and @stops19. No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11; }
 bool comparing() { return io_mode()==1 || io_mode()==11; }
 
@@ -465,6 +526,9 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+file\n */ 749124112968527663)) { return 6; }
     if (bytesAt(p+4,/* //+sock\n */ 750803093212049199)) { return 7; }
     if (bytesAt(p+4,/* //+heap\n */ 752208225938124591)) { return 8; }
+    if (bytesAt(p+4,/* //+reap\n */ 752208226105896751)) { return 9; }
+    if (bytesAt(p+4,/* //+gate\n */ 749132874718588719)) { return 10; }
+    if (bytesAt(p+4,/* //+stop\n */ 752223683709972271)) { return 11; }
     return 0;
 }
 
@@ -489,6 +553,9 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==6) { first=14; limit=15; prefix=495622842726; }
     if (policy==7) { first=15; limit=16; prefix=495722917747; }
     if (policy==8) { first=16; limit=17; prefix=495740282211; }
+    if (policy==9) { first=17; limit=18; prefix=495806670194; }
+    if (policy==10) { first=18; limit=19; prefix=495623364967; }
+    if (policy==11) { first=19; limit=20; prefix=495807591539; }
     i32 total=io_read(-2);
     while (io_read(p)>=0) { p=p+1; }
     p=p+1;
@@ -507,7 +574,7 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || index>=13)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16))) { return -1; }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             while (true) {
@@ -524,7 +591,7 @@ i32 policyBytes(i32 p,i32 policy) {
                     }
                     n=n+5;
                     if (index>=10) {
-                        i32 tens=io_set(0,n,49);
+                        i32 tens=io_set(0,n,48+index/10);
                         n=n+1;
                     }
                     i32 ignored=io_set(0,n,48+index%10);
@@ -570,7 +637,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[8] found=[false,false,false,false,false,false,false,false];
+    bool[11] found=[false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -630,7 +697,7 @@ i32 main() {
             p=p+3;
         }
     }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=8)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=11)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

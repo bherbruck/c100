@@ -225,11 +225,10 @@ generation until its final acknowledgment or worker reap.
 
 ### Checked scheduling policy
 
-The first five functions in [the C100 packer](../tools/pack-ir.c100)
-are ordinary C100. The direct compiler embeds the checked code for
-these functions in map programs. The scheduler runs at its own call
-depth on the owner. It neither spends the worker's depth allowance nor
-resets the depth passed to a job.
+The direct compiler embeds checked functions from
+[the C100 packer](../tools/pack-ir.c100) in map programs. The scheduler
+runs at its own call depth on the owner. It neither spends the worker's
+depth allowance nor resets the depth passed to a job.
 
 | C100 function | Generated name | Responsibility |
 | --- | --- | --- |
@@ -238,15 +237,32 @@ resets the depth passed to a job.
 | `dispatchTeam` | `@queue2` | Activate the selected workers, then collect every acknowledgment. |
 | `firstFailure` | `@queue3` | Select the record for the earliest unsuccessful input, including a cancellation racing a trap. |
 | `stopTeam` | `@queue4` | Visit every recorded worker, even after an earlier cleanup error. |
+| `reapChild` | `@reaps17` | Wait for one owned PID and require a matching clean exit. |
+| `isolatedTeam` | `@gates18` | Launch an isolated batch, publish the start decision and join the started children in order. |
+| `stopChild` | `@stops19` | Shut down one pool endpoint, close it and join its worker even on error. |
 
-Both process policies share width validation and failure selection.
-The persistent pool also uses the C100 growth, dispatch and teardown
-loops. The isolated path retains its launch gate and per-batch joins.
+Both process modes share width validation, failure selection and the
+same C100 wait policy. Each wait starts with an invalid status word.
+An interrupt retries the same PID. Another wait error or an unexpected
+PID makes the join fail and allows one final attempt to reap the child,
+also retrying interruptions. A successful retry preserves that failure.
+A matching PID with a nonzero or missing status also fails the join.
+Cleanup continues for later workers after any failed join.
+
+For isolation the parent records only successful launches in a private
+array of 16 PID slots. The checked launch loop allows work only if the
+whole team started and the parent closed its reader. The owner publishes
+that decision before closing the pipe writer. If that close fails, the
+single-threaded owner retries once with no intervening descriptor
+allocation. The batch still fails before output publication.
+
 C100 functions call private typed operations supplied by the runtime.
-Direct LLVM still handles the atomic claim and stop operations, memory
-layout and transfers, stack reset, process and socket operations, and
-the worker's per-job loop. Each claim is one index. CPU quotas and job
-cost do not yet adjust the worker count.
+An opaque launch handle refers to one stack-local job description for
+the duration of the isolated call. The child uses its fork snapshot.
+Direct LLVM still handles atomic operations, memory layout and transfers,
+stack reset, individual system calls and the worker's per-job loop.
+Each claim is one index. CPU quotas and job cost do not yet adjust the
+worker count.
 
 #### Regenerate the checked functions
 
@@ -273,6 +289,8 @@ The `//+read`, `//+file` and `//+sock` blocks contain the two reader
 functions and one acquisition function per [input type](seed-async.md#checked-descriptor-input).
 The `//+heap` block contains [`mapCells`](seed-native.md#owned-values-and-loans)
 for owner and imported-view mappings. Arena-only programs do not need it.
+The `//+reap`, `//+gate` and `//+stop` blocks provide the shared wait
+policy, isolated startup and joins, and pool endpoint teardown.
 Only programs using the corresponding runtime receive each block.
 The packer renames their definitions to avoid collisions with application symbols. Their
 bodies, including contracts, overflow checks and stack restoration,
@@ -281,7 +299,7 @@ transformer and assumes compiler-generated input. It cannot verify
 arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input `--check-modules` additionally checks all seventeen runtime
+The two-input `--check-modules` additionally checks all twenty runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
@@ -294,6 +312,7 @@ serial oracle, three self-hosted stages and the stream compiler. They
 exercise both policies at O0 and O2, force the later failure first,
 watch the destination before a trap, repeat 3,072 calls at changing
 widths and check descriptor and PID counts. Host-side `strace` injection
-covers resource failures, interrupted operations, partial launches and
-teardown. See the [pool measurements](../bench/pool.md) for dispatch,
+checks the wait order and retry count for interrupted waits, unexpected
+return values and wait errors. It also covers resource failures, partial
+launches and teardown. See the [pool measurements](../bench/pool.md) for dispatch,
 copy and geometry workloads.
