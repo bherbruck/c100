@@ -193,3 +193,127 @@ for C100 tools that call trusted native services.
 Run `python3 tools/test_interop.py` for a real C compiler and linker test,
 including two optimization levels, stale signatures, conflicting record
 layouts, concurrent calls, rollback, policy checks and failed publication.
+
+## Typed callbacks
+
+On Linux x86-64 with glibc, define `C100_CALLBACKS` before including
+`c100.h` and link one copy of `runtime/callback.c` into the caller.
+Ordinary headers need no callback runtime, dynamic loader or pthreads.
+Each export has a typed pair named `c100cb_type_MODULE_FUNCTION`.
+Pass its `invoke` and `context` together. The first argument to the thunk
+is the context, followed by the ordinary C arguments and output pointer.
+The thunk stays in the caller. Each C100 invocation has a fresh machine,
+the original trap status convention and the same transactional view rules.
+
+The default `c100cb_borrow_MODULE_FUNCTION()` borrows the linked export
+for synchronous use. It has a null context, cannot be retained or replaced,
+and must not be saved by the receiving API. To give another component an
+independent lifetime, use `c100cb_register_MODULE_FUNCTION(path, &pair)`.
+Registration leaves the pair untouched on failure. Supply fresh storage
+for the pair so a successful call cannot overwrite a live reference.
+
+For example, save this caller as `build/callback_client.c` after building
+the numbers example above.
+
+```c
+#define C100_CALLBACKS
+#include "c100.h"
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    int32_t result;
+    c100cb_type_numbers_add borrowed = c100cb_borrow_numbers_add();
+    if (borrowed.invoke(borrowed.context, 20, 22, &result)) return 1;
+    printf("borrowed = %d\n", result);
+
+    c100cb_type_numbers_add held;
+    if (c100cb_register_numbers_add(argv[1], &held)) return 1;
+    int status = held.invoke(held.context, 40, 2, &result);
+    if (!status) printf("registered = %d\n", result);
+    int closed = c100cb_unregister(held.context, 1);
+    int released = c100cb_release(held.context);
+    return status || closed || released;
+}
+```
+
+```sh
+cc -std=c99 -Ibuild/api -Iruntime build/callback_client.c runtime/callback.c \
+  build/api/libc100.so -pthread -ldl -o build/callback_client
+build/callback_client "$PWD/build/api/libc100.so"
+```
+
+A retained-only caller can omit the link to `build/api/libc100.so`.
+The caller still needs the generated header. Neither callback form
+transfers ownership of any arguments or allows C100 to keep them.
+
+### Lifetime and concurrency
+
+* A successful registration owns one reference and starts at generation
+  1. Hold a live reference throughout every operation. Before giving
+  another owner a copy, call `c100cb_retain(context)` and check for zero.
+  Publish the pair with ordinary C synchronization. Each owner calls
+  `c100cb_release(context)` once after its last use. A successful final
+  release also closes and drains the registration if needed. No pointer
+  or copy may be used after its last reference is released.
+* `c100cb_generation(context)` returns the currently published generation,
+  or zero once admission closes. To replace a callback, call
+  `c100cb_replace(context, expected_generation, absolute_path)`. A mismatch
+  fails without changing the live registration. A compatible replacement
+  advances the generation once, even if the bytes match. Calls admitted
+  after that switch use the new image. Earlier calls finish on the
+  original image. Successful replacement waits for those earlier calls
+  and releases the old image before returning.
+* `c100cb_unregister(context, expected_generation)` closes admission
+  permanently and waits for in-flight invocations. Only successful return
+  guarantees draining. Another thread observing generation zero or
+  `C100_CB_CLOSED` may still be racing the drain. Outstanding references
+  stay valid for checking closed status and for release. Unregistering
+  does not consume a reference.
+* One writer per handle may load or retire an image at a time. A caller
+  receiving `C100_CB_BUSY` should synchronize with that writer, then read
+  the generation again. A handle holds at most two images, 65,536 owner
+  references and 65,536 simultaneous invocations per image. There is no
+  forced termination of a running callback.
+* Invocations and lifecycle changes from inside a callback or loader
+  operation on the same thread fail with `C100_CB_RECURSIVE`, including
+  calls through another handle. The generation query is read-only.
+  These functions are not signal-safe. Use normal returns. Do not unwind,
+  jump out, asynchronously cancel a thread, or let foreign exceptions
+  escape across the boundary. Synchronize external context storage and
+  any borrowed buffers just as for direct calls.
+
+### Loading policy
+
+Only register trusted, self-contained C100 shared libraries and trusted
+dependencies. Loading native code can run constructors before signature
+checks. This facility does not sandbox a native library. Use an absolute
+path to a regular file of at most 64 MiB, without a final symlink. Publish
+new files atomically and keep each published file immutable. Each load
+uses a fresh sealed Linux memory file. It checks source identity, size
+and timestamps again before publication, requires the exact encoded
+function symbol, and checks the executable mapping against that file.
+A missing export, a name found only in a dependency, a symbol of the wrong
+kind or a changed record signature fails closed. The host must provide
+`/proc/self/fd`, readable `/proc/self/maps` and executable sealed memory
+files. Each registration pins one export. Replacement checks that export's
+ABI, leaving contracts, behavior and authorization of the new build to
+the caller.
+
+| Callback status | Meaning |
+| --- | --- |
+| `C100_CB_NO_MEMORY` (−2) | Cannot allocate a handle or its synchronization state |
+| `C100_CB_INVALID` (−5) | Invalid argument, missing context or relative path |
+| `C100_CB_CLOSED` (−6) | Registration no longer accepts calls |
+| `C100_CB_STALE` (−7) | Generation mismatch or changed candidate at publication |
+| `C100_CB_BUSY` (−8) | Another lifecycle operation is in progress |
+| `C100_CB_IMAGE` (−9) | Library could not be read, snapshotted or loaded |
+| `C100_CB_SIGNATURE` (−10) | Wrong context, missing export or unverified symbol ownership |
+| `C100_CB_LIMIT` (−11) | Reference, invocation or generation limit |
+| `C100_CB_RECURSIVE` (−12) | Nested callback or lifecycle operation |
+
+Run `python3 tools/test_callbacks.py` to exercise both optimization
+levels with real C callers. The test pauses an admitted call during
+replacement and unregister, races a path change during loading and
+checks recursive calls, trap recovery, incompatible types, descriptor
+cleanup and concurrent readers.
