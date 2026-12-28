@@ -491,6 +491,19 @@ i32 sync(){return 7;}
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         root = Path(tmp)
         src = root / "main.c100"
+        body = "async i32 job(){await yield_now();return 42;}"
+        src.write_text("module grow;" + body)
+        with live_session(cli, src) as ask:
+            assert ask("start job")["function_id"] == 1
+            src.write_text("module grow;async i32 earlier(){return 41;}" + body)
+            assert ask("extend 1", False)["error"] == "busy"
+            assert ask("drain")["value"] == 42
+            assert ask("extend 1")["revision"] == 2
+            for num, name, value in ((1, "job", 42), (2, "earlier", 41)):
+                assert ask("handle " + name)["handle"] == f"@{num}"
+                pending = ask(f"start @{num}")
+                assert pending["slot"] == pending["function_id"] == num, pending
+                assert ask("drain")["value"] == value
         src.write_text(base)
         with subprocess.Popen([cli, "live", src], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,

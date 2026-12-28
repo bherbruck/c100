@@ -2926,9 +2926,105 @@ i32 fail(i32 x){return 12/x;}
             assert ask("call main")["value"] == 43
 
 
+def insert_helpers(exe, source, tools):
+    """A single extend request preserves handles even after several insertions."""
+    root = source.parent / (exe.name + " grow")
+    root.mkdir()
+    entry = root/"main.c100"
+    dep = root/"dep.c100"
+    original = "module dep;pub i32 more(i32 x){return x+1;}"
+    for graph in (False, True):
+        path = entry if graph else source
+        for machine in (False, True):
+            dep.write_text(original)
+            header = "module grow;" + ("import dep;" if graph else "")
+            first = "i32 step(i32 n){return " + ("dep.more(n)" if graph else "n+1") + ";}"
+            last = "i32 main(){return step(40);}"
+            start = header + first + last
+            path.write_text(start)
+            if graph:
+                mode = "--live-project"
+                words = []
+                if machine:
+                    mode += '-native "$3" "$4"'
+                    words = [tools["C100_LLC"], tools["C100_LD"]]
+                args = ["/bin/sh", "-c", 'exec "$1" ' + mode + ' 3< "$2" 4< "$2"',
+                        "checked", exe, root, *words]
+            else:
+                args = native(exe, source, tools) if machine else [exe, "--live", source]
+
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+                def ask(line=None, ok=True):
+                    if line:
+                        print(line, file=proc.stdin, flush=True)
+                    reply = json.loads(proc.stdout.readline())
+                    assert reply["ok"] == ok, (line, args, reply)
+                    return reply
+
+                def refused(text, revision):
+                    path.write_text(text)
+                    assert ask(f"extend {revision}", False)["revision"] == revision
+                    assert ask("call @2")["value"] == (41 if revision == 1 else 45)
+
+                try:
+                    assert ask()["revision"] == 1
+                    assert ask("handle step")["handle"] == "@1"
+                    assert ask("handle main")["handle"] == "@2"
+                    assert ask("step @1")["value"] == 1
+                    helper = "i32 add(i32 n){return n+2;}"
+                    changed = header + helper + first + last.replace("step(40)", "add(40)")
+                    for bad in (header + "pub " + helper + first + last,
+                                header + helper + last + first,
+                                header + "const i32 EXTRA=1;" + helper + first + last,
+                                changed.replace("n+2", "false"),
+                                changed.replace("i32 step", "pub i32 step"),
+                                header + "async i32 job(){return 1;}" + first + last):
+                        refused(bad, 1)
+                    if graph:
+                        dep.write_text(original + helper)
+                        refused(changed, 1)
+                        dep.write_text(original)
+                    path.write_text(changed)
+                    ask("extend 0", False)
+                    ask("reload 1", False)
+                    accepted = ask("extend 1")
+                    assert accepted["revision"] == 2 and accepted["semantic_reused"] == 0
+                    if machine:
+                        assert accepted["native_reused"] == 0
+                    assert ask("step @1")["value"] == 2
+                    assert ask("call @2")["value"] == 42
+                    assert ask("handle add")["handle"] == "@3"
+                    assert ask("call @3 1")["value"] == 3
+                    more = changed.replace("n+2", "n+5")
+                    path.write_text(more)
+                    assert ask("reload 2")["revision"] == 3
+                    assert ask("call @2")["value"] == 45
+                    assert ask("call @3 4")["value"] == 9
+                    refused(start, 3)
+                    extra = "i32 fail(i32 n){return 8/n;}"
+                    text = more.replace(first, extra + first) + "i32 read(){return main();}"
+                    path.write_text(text)
+                    assert ask("extend 3")["revision"] == 4
+                    for number, name in enumerate(("step", "main", "add", "fail", "read"), 1):
+                        assert ask("handle " + name)["handle"] == f"@{number}"
+                    assert ask("call @5")["value"] == 45
+                    trap = ask("call @4 0", False)
+                    offset = text.index("8/n")
+                    assert (trap["trap"], trap["start"], trap["end"]) == ("T0002", offset, offset+3)
+                    ask("call @6", False)
+                    assert ask("step @1")["value"] == 3
+                    print("quit", file=proc.stdin, flush=True)
+                    assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    insert_helpers(exe, source, tools)
     mixed_reload(exe, source, tools)
     stable_dispatch(exe, source, tools)
     heap_calls(exe, source, tools)

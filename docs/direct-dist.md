@@ -1030,6 +1030,34 @@ no new program. The process boundary
 provides rollback for compiler and VM data. It is unsuitable for running
 untrusted native code. The static compiler starts no LLVM tool or C frontend.
 
+### Insert helpers in a running program
+
+Use `extend REV` for a single manual reload that can add private root
+functions. For example, with revision 1 of the file below, `handle read`
+returns `@1` and `call @1` returns 41.
+
+```c100
+module demo;
+i32 read(){return 41;}
+```
+
+Insert `i32 add(i32 x){return x+1;}` before `read` and change its
+caller to `i32 read(){return add(41);}`. Send `extend 1`. After
+publication `call @1` returns 42 and `handle add` returns `@2`.
+Further insertions get fresh handles. Ordinary `reload` retains its
+fixed interface and preserves handles assigned by earlier extensions.
+
+Old declarations keep their order, signatures, contracts and inferred
+effects. Inserting a type, template, constant, public function, new
+`main` or imported declaration fails. A project may grow only in its
+entry module. All proof requirements and locks still apply. The
+interpreter permits new private async functions only in a program
+already using tasks. Drain pending work first. Native sessions remain
+synchronous. A growth edit rebuilds all bodies and, in native mode,
+the whole image. A failed edit preserves the previous image, revision,
+step state and handle assignments. Automatic saves cannot opt into
+growth.
+
 ### Live generic functions
 
 Use a concrete root function to call a synchronous template. For example,

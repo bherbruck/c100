@@ -490,7 +490,11 @@ use external symbols, including forward calls and recursion. No inlining crosses
 that boundary.
 
 Each changed revision must still pass the live checker, proofs and
-interface comparison. Every token outside function bodies must match,
+interface comparison. An explicit [helper insertion](direct-dist.md#insert-helpers-in-a-running-program)
+with `extend REV` assigns stable command handles and builds a new
+relocatable object from scratch. Recompiling every caller and dispatcher
+allows internal ordinals to move without retaining stale relocations.
+For an ordinary reload every token outside function bodies must match,
 including signatures, contracts and global constants. Changes to those
 tokens or inferred effects reject the revision. Within that compatible
 interface, the compiler compares each complete function declaration
