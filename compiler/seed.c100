@@ -16195,6 +16195,24 @@ bool ivThinDispatch(i32 t) {
     return true;
 }
 
+// replayAccuracy has checked both declarations before inventory runs.
+// The three-operand theorem admits only an immediate return with the
+// unchanged x,y as arguments, finite and bounded by stored endpoints
+// no larger than 1000. The linked two-operand theorem requires exactly
+// finiteness and the inclusive 1000 box. Match the proven call and its
+// two clause tokens, never other uses of the same helper.
+bool ivLinkedInput(i32 s,i32 t,i32 clause) {
+    if (iv(IV_OWNER)!=iv(IV_CONTEXT) || io_get(ARITY,s)!=3 || kind(t)!=40) { return false; }
+    i32 q=certAccuracy(s);
+    if (q==0) { return false; }
+    i32 sum=io_get(OPERAND,q);
+    if (kind(sum)!=43 || io_get(LEFT,sum)!=t) { return false; }
+    i32 helper=io_get(LEFT,io_get(LEFT,t));
+    if (io_get(ARITY,helper)!=2 || certAccuracy(helper)==0) { return false; }
+    i32 first=io_get(ARITY,helper-1);
+    return clause==first || clause==io_get(RIGHT,first);
+}
+
 void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     i32 site=ivSelect(t,op,end);
     if (iv(IV_PRUNE)!=0) { return; }
@@ -16232,10 +16250,12 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
             if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
         }
     }
-    // These facts have already been checked by the mandatory forward
-    // or termination pass. Those passes discard their internal state.
+    // These facts have already been checked by the mandatory forward,
+    // numerical or termination pass. Those passes discard their internal state.
     // Keep this provenance explicit and never invent a retained formula.
-    bool alreadyChecked=op==IV_PROVE || op==IV_VARIANT || op==IV_ACCURACY ||
+    bool linked=op==IV_PRE && ivLinkedInput(s,t,related);
+    if (linked) { predicate=0; }
+    bool alreadyChecked=linked || op==IV_PROVE || op==IV_VARIANT || op==IV_ACCURACY ||
         (op==IV_POST && kind(io_get(RIGHT,t))==ACCURACY) ||
         (terminating(s) && (op==IV_ADD || op==IV_NZ || op==IV_DIV || op==IV_CAST ||
          op==IV_INDEX || op==IV_VIEW || op==IV_PRE || op==IV_POST || op==IV_CHECK ||

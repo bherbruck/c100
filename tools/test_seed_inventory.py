@@ -23,6 +23,75 @@ def occurrences(d):
                     g["module"], g["mandatory"]) for g in d["obligations"])
 
 
+def linked_products(path, cli, zero, traps):
+    """Mandatory numerical replay proves only the exact linked call."""
+    caller = ROOT / "examples/numerical/product_add.c100"
+    blend = caller.read_text()
+    product = caller.with_name("accuracy.c100").read_text()
+    dep = path.with_name("accuracy.c100")
+
+    def strict(src, status=0):
+        checks.CC = cli
+        direct = checks.report(src, "--strict", status=status, floating=True)
+        # Stage zero retains IEEE roots outside the standalone graph
+        # vocabulary. Compare the obligations and sites independently.
+        result = subprocess.run([zero, "prove", src, "--strict", "--json"],
+                                timeout=30, capture_output=True)
+        assert result.returncode == status
+        other = json.loads(result.stdout)
+        assert sites(direct) == sites(other) and occurrences(direct) == occurrences(other)
+        def results(data):
+            return Counter((g["function"], g["kind"], g["status"], g["enforcement"]) for g in data["obligations"])
+        assert results(direct) == results(other)
+        assert direct["proved"] == 6
+        for data in (direct, other):
+            goals = [g for g in data["obligations"] if g["kind"] == "requires" and g["function"] == "blend"]
+            assert len(goals) == 2
+            assert all(g["status"] == "proved" and g["clause"]["module"] == "accuracy" for g in goals)
+            for g in goals:
+                root = data["inventory"]["formulas"]["roots"][g["id"]-1]
+                if data is direct:
+                    assert not root["complete"] and root["verifier"] == "mandatory"
+                else:
+                    assert root["kind"] == "ieee-product-add-v1"
+        return direct
+
+    strict(caller)
+    timed = checks.report(caller, "--timeout", "0", status=1, floating=True)
+    assert timed["inventory"]["symbolic"]["timeout"] == 6 and not timed["proved"]
+
+    # Different width, renamed function and the inclusive upper endpoint.
+    dep.write_text(product.replace("f64", "f32").replace("product(", "area(").replace("1000000000", "32"))
+    path.write_text(blend.replace("f64", "f32").replace("product(", "area(")
+                    .replace("800.0", "1000.0").replace("8589934592", "16"))
+    strict(path)
+
+    # A second caller of the very same helper lacks finite and box
+    # hypotheses. The call remains blocked and its runtime guard fires.
+    dep.write_text(product)
+    source = blend + """f64 other(f64 x,f64 y,f64 z){return accuracy.product(x,y)+z;}
+        i32 main(){auto v=other(1001,1,1);return 0;}"""
+    traps(source, b"T0004")
+    rejected = strict(path, 1)
+    unproved = [g for g in rejected["obligations"] if g["function"] == "other"]
+    assert len(unproved) == 2 and all(g["enforcement"] == "blocked" for g in unproved)
+
+    # Reusing a path cannot salvage malformed or refuted hypotheses.
+    for source, helper, code in (
+        (blend.replace("800.0", "1000.0000000000001"), product, b"E0700"),
+        (blend.replace("product(x, y)", "product(y, x)"), product, b"E0700"),
+        (blend, product.replace("1000.0", "700.0"), b"E0700"),
+        (blend, product.replace("1000000000", "99999999999999999"), b"E0701"),
+    ):
+        path.write_text(source)
+        dep.write_text(helper)
+        for cc in (cli, zero):
+            run = subprocess.run([cc, "prove", path, "--strict", "--json"], capture_output=True, timeout=30)
+            assert run.returncode == 1 and code in run.stdout + run.stderr
+            assert b'"inventory"' not in run.stdout
+    dep.unlink()
+
+
 def tagged_records(path, cli, zero, compare):
     from test_semantic_cache import TAGGED
 
@@ -394,6 +463,7 @@ def exercise(folder, cli, zero):
     radical = report(cli, ROOT/"examples/radical.c100", floating=True)
     assert [g["kind"] for g in radical["obligations"] if g["status"] != "proved"] == ["check"] * 4
 
+    linked_products(path, cli, zero, traps)
     wide_bounds(path, report, cli)
     for value, expr in [
             (1 << 63, "(n%9223372036854775809)*2"),
