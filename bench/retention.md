@@ -232,10 +232,12 @@ blocks in the same arena before growing it. Existing objects stay put.
 | Compiler plus 600 lines | 1,866 | 66,543,568 | 61,822,672 | 64,379,824 | 60,052,336 | 1 / 1 |
 | Compiler plus 1,200 lines | 1,886 | 67,222,912 | 62,370,880 | 67,222,912 | 60,600,544 | 1,886 / 1 |
 | Compiler plus 1,800 lines | 1,906 | 67,836,672 | 62,984,640 | 67,836,672 | 61,214,304 | 1,906 / 1 |
+| Compiler plus 6,000 lines | 2,046 | 72,198,560 | 67,084,256 | 72,198,560 | 65,248,352 | 2,046 / 1 |
 
-The updated bootstrap also retained a 2,046-function variant with
-6,000 extra lines at 67,084,256 bytes. This leaves only 24,608 bytes,
-so the exact mix of added statements matters. These counts measure
+At 6,000 extra lines the updated bootstrap retained just 24,608 bytes
+of headroom. At 6,300 extra lines it allocated 67,423,904 bytes,
+exceeded the same limit and rechecked all 2,056 functions on both
+edits. The mix of added statements matters. These counts measure
 completed snapshot arenas. They exclude the temporary checker and
 parser arenas and do not measure peak process memory or edit latency.
 
@@ -256,5 +258,5 @@ awk 'BEGIN {print "module tiny;"; for(i=0;i<100;++i) print "void f" i "(){}";
 python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
     --lines 0 -- build/tiny.c100 build/direct.c100 build/editor.c100
 python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
-    --lines 0 600 1200 1800 6000 -- build/subject.c100
+    --lines 0 600 1200 1800 6000 6300 -- build/subject.c100
 ```
