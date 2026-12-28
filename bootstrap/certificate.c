@@ -11,10 +11,10 @@
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
-enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8 };
+enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
-typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE } Rule;
+typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE, BISECT } Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
@@ -46,7 +46,12 @@ static const RuleInfo rules[]={
         "unsigned-byte-v1","finite-partition-v1"},
     [COMPOSE]={"ordered-calls-v1","checked-unsigned-v1","use",0,25,
         "[\"callee-ranges\",\"call-preconditions\",\"range\"]",
-        "ordered-quotient-v1","bound-substitution-v1"}
+        "ordered-quotient-v1","bound-substitution-v1"},
+    [BISECT]={"slice-bisect-v1","checked-slice-v1","bis",BISECT_ROWS,7,
+        "[\"invariant-entry\",\"variant-bounds\",\"divisor-nonzero\",\"midpoint-safe\","
+        "\"index-safe\",\"increment-safe\",\"both-invariant-steps\",\"both-strict-decreases\","
+        "\"exit-bound\",\"termination\"]",
+        "shared-slice-usize-v1","integer-bisection-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -74,7 +79,7 @@ struct ProofData {
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
-    unsigned steps[8][4];
+    unsigned steps[BISECT_ROWS][4]; /* largest rule */
     /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[26];
     Rule rule;
@@ -279,10 +284,99 @@ static bool scan_literal(Node *n,Type *cursor,unsigned *field) {
     return true;
 }
 
+static bool slice_test(Node *branch,Node *slice,Node *index,unsigned *test) {
+    if (!branch || branch->kind!=N_IF || branch->other || !branch->body) return false;
+    Node *value=slice->next;
+    unsigned k=0;
+    while (k<6 && !op(branch->left,comparisons[k])) k++;
+    if (k==6 || !ref(branch->left->right,value)) return false;
+    Node *read=branch->left->left;
+    if (read->kind!=N_INDEX || !ref(read->left,slice) || !ref(read->right,index) ||
+        !same_type(read->type,value->type)) return false;
+    *test=k;
+    return true;
+}
+
+/* Match the complete two-way narrowing loop, including both backedges.
+ * The kernel must independently establish the initial value, strict
+ * guard, divisor bound and stride from these typed operands. */
+static bool bisect(Node *fn, ProofData *d) {
+    Node *slice=fn->params;
+    Type *t=fn->type->elem;
+    Node *lo=fn->body->body, *hi=lo->next, *loop=hi->next;
+    unsigned *r=d->branch;
+    if (!same_type(hi->type,t) || !length_of(hi->left,slice,t) ||
+        !loop || loop->kind!=N_WHILE || !loop->body ||
+        (!op(loop->left,"<") && !op(loop->left,"<=")) ||
+        !ref(loop->left->left,lo) || !ref(loop->left->right,hi)) return false;
+    r[1]=op(loop->left,"<=");
+    Node *inv=loop->clauses, *variant=inv ? inv->next : NULL;
+    if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
+        !op(inv->left,"&&") || !op(variant->left,"-") ||
+        !ref(variant->left->left,hi) || !ref(variant->left->right,lo) ||
+        !same_type(variant->left->type,t)) return false;
+    Node *order=inv->left->left, *bound=inv->left->right;
+    if (!op(order,"<=") || !ref(order->left,lo) || !ref(order->right,hi) ||
+        !op(bound,"<=") || !ref(bound->left,hi) || !length_of(bound->right,slice,t)) return false;
+
+    Node *mid=loop->body->body;
+    if (!mid || mid->kind!=N_LOCAL || !same_type(mid->type,t) ||
+        !op(mid->left,"+") || !ref(mid->left->left,lo) || !same_type(mid->left->type,t))
+        return false;
+    Node *div=mid->left->right;
+    if (!op(div,"/") || !op(div->left,"-") || !same_type(div->type,t) ||
+        !same_type(div->left->type,t) || !ref(div->left->left,hi) || !ref(div->left->right,lo) ||
+        !scan_literal(div->right,t,&r[6])) return false;
+    Node *branch=mid->next;
+    if (!slice_test(branch,slice,mid,&r[2])) return false;
+    Node *take=branch->body->body, *skip=branch->next;
+    if (!take || take->kind!=N_ASSIGN || !ref(take->left,lo) || !op(take->right,"+") ||
+        !ref(take->right->left,mid) || !same_type(take->right->type,t) ||
+        !scan_literal(take->right->right,t,&r[3]) || !take->next ||
+        take->next->kind!=N_CONTINUE || take->next->next || !skip || skip->next ||
+        skip->kind!=N_ASSIGN || !ref(skip->left,hi) || !ref(skip->right,mid)) return false;
+    Node *last=loop->next;
+    if (!last || last->kind!=N_RETURN || last->next) return false;
+    r[4]=ref(last->left,lo);
+    return r[4] || ref(last->left,hi);
+}
+
+static bool scan(Node *fn,ProofData *d) {
+    Node *slice=fn->params, *i=fn->body->body;
+    Type *cursor=fn->type->elem;
+    unsigned *r=d->branch;
+    Node *loop=i->next;
+    if (!loop || loop->kind!=N_WHILE || !loop->body ||
+        (!op(loop->left,"<") && !op(loop->left,"<=")) || !ref(loop->left->left,i) ||
+        !length_of(loop->left->right,slice,cursor)) return false;
+    r[1]=op(loop->left,"<=");
+    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+    if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
+        !op(inv->left,"<=") || !ref(inv->left->left,i) ||
+        !length_of(inv->left->right,slice,cursor) || !op(variant->left,"-") ||
+        !length_of(variant->left->left,slice,cursor) || !ref(variant->left->right,i) ||
+        !same_type(variant->left->type,cursor)) return false;
+
+    Node *branch=loop->body->body;
+    if (!slice_test(branch,slice,i,&r[2])) return false;
+    Node *early=branch->body->body;
+    if (!early || early->kind!=N_RETURN || early->next || !ref(early->left,i)) return false;
+    Node *step=branch->next;
+    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
+        !op(step->right,"+") || !ref(step->right->left,i) ||
+        !same_type(step->right->type,cursor) || !scan_literal(step->right->right,cursor,&r[3]))
+        return false;
+    Node *last=loop->next;
+    if (!last || last->kind!=N_RETURN || last->next) return false;
+    r[4]=length_of(last->left,slice,cursor);
+    if (!r[4] && !ref(last->left,i)) return false;
+    return true;
+}
+
 /* The input is a shared slice with a stable length. Accept only one
  * bounded loop and one read. Leave the entry, guard strictness, stride
  * and both exits to the kernel, independently of symbolic verification. */
-static bool slice_scan(Node *fn,ProofData *d) {
+static bool slice_loop(Node *fn,ProofData *d) {
     if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES)) return false;
     Node *slice=fn->params,*value=slice ? slice->next : NULL;
@@ -299,41 +393,12 @@ static bool slice_scan(Node *fn,ProofData *d) {
     Node *i=fn->body ? fn->body->body : NULL;
     if (!i || i->kind!=N_LOCAL || !same_type(i->type,cursor) ||
         !scan_literal(i->left,cursor,&r[0])) return false;
-    Node *loop=i->next;
-    if (!loop || loop->kind!=N_WHILE || !loop->body ||
-        (!op(loop->left,"<") && !op(loop->left,"<=")) || !ref(loop->left->left,i) ||
-        !length_of(loop->left->right,slice,cursor)) return false;
-    r[1]=op(loop->left,"<=");
-    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
-    if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
-        !op(inv->left,"<=") || !ref(inv->left->left,i) ||
-        !length_of(inv->left->right,slice,cursor) || !op(variant->left,"-") ||
-        !length_of(variant->left->left,slice,cursor) || !ref(variant->left->right,i) ||
-        !same_type(variant->left->type,cursor)) return false;
-
-    Node *branch=loop->body->body;
-    if (!branch || branch->kind!=N_IF || branch->other || !branch->body) return false;
-    unsigned test=0;
-    while (test<6 && !op(branch->left,comparisons[test])) test++;
-    if (test==6 || !ref(branch->left->right,value)) return false;
-    Node *read=branch->left->left,*early=branch->body->body;
-    if (read->kind!=N_INDEX || !ref(read->left,slice) || !ref(read->right,i) ||
-        !same_type(read->type,value->type) || !early || early->kind!=N_RETURN ||
-        early->next || !ref(early->left,i)) return false;
-    r[2]=test;
-    Node *step=branch->next;
-    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
-        !op(step->right,"+") || !ref(step->right->left,i) ||
-        !same_type(step->right->type,cursor) || !scan_literal(step->right->right,cursor,&r[3]))
-        return false;
-    Node *last=loop->next;
-    if (!last || last->kind!=N_RETURN || last->next) return false;
-    r[4]=length_of(last->left,slice,cursor);
-    if (!r[4] && !ref(last->left,i)) return false;
+    bool two=i->next && i->next->kind==N_LOCAL;
+    if (!(two ? bisect(fn,d) : scan(fn,d))) return false;
     r[5]=cursor->bits;
     d->width=value->type->bits;
     d->signed_type=value->type->is_signed;
-    d->rule=SCAN;
+    d->rule=two ? BISECT : SCAN;
     return true;
 }
 
@@ -437,7 +502,7 @@ static ProofData *ordered_function(ProofGraph *g,Node *fn,unsigned depth) {
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (ordered_signature(fn)) return ordered_function(g,fn,0);
     ProofData *d=g->entries;
-    if (!(select_range(fn,d) || select_pair(fn,d) || slice_scan(fn,d) || byte_partition(fn,d)))
+    if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) || byte_partition(fn,d)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -686,6 +751,17 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
             r[3],r[4] ? "a.len" : "i");
         break;
+    case BISECT:
+        n=snprintf(body,space,
+            "forall a slice<%c%u> v %c%u cursor usize%u\nrequires true\n"
+            "lo=%u hi=a.len\nwhile lo%shi\ninvariant lo<=hi&&hi<=a.len\ndecreases hi-lo\n"
+            "mid=lo+(hi-lo)/%u\nif a[mid]%sv set lo=mid+%u continue\nhi=mid\n"
+            "return %s\nensures result<=a.len\n"
+            "goals invariant-entry variant-bounds divisor-nonzero midpoint-safe index-safe "
+            "increment-safe both-invariant-steps both-strict-decreases exit-bound termination\n",
+            sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],r[6],comparisons[r[2]],
+            r[3],r[4] ? "lo" : "hi");
+        break;
     case PARTITION:
         n=snprintf(body,space,"forall b u8 result %s%u\nrequires true\n",
                    r[3] ? "usize" : "u",d->width);
@@ -918,7 +994,8 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
-        if (d.rule==COMPOSE) printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
+        if (d.rule==COMPOSE || d.rule==BISECT)
+            printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
         printf("],\"whole_program\":false,\"native_code\":false}\n");
     } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(stdout)?2:status;

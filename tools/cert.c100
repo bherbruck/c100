@@ -331,7 +331,98 @@ i32 check_calls() {
     return 0;
 }
 
+// Tag 9. A row describes a nonnegative form in (U,L,A,B,Q,1), where
+// U is the usize maximum, L the shared length, A and B the two bounds,
+// and Q=floor((B-A)/D). The only rounded step uses integrality of Q.
+struct IntervalForm {
+    i64 u;
+    i64 len;
+    i64 lo;
+    i64 hi;
+    i64 q;
+    i64 one;
+};
+
+IntervalForm interval_fact(i32 id) {
+    i64 start = cast<i64>(io_goal(3));
+    i64 gap = 1 - cast<i64>(io_goal(4));
+    i64 stride = cast<i64>(io_goal(6));
+    i64 divisor = cast<i64>(io_goal(9));
+    // Type bounds L, U-L, A. Induction hypotheses B-A, L-B. Guard
+    // B-A-gap, unit 1. Only after checking the variant and D>0 may
+    // the quotient premises Q and B-A-DQ be used.
+    if (id == 1) { return IntervalForm{u:0,len:1,lo:0,hi:0,q:0,one:0}; }
+    if (id == 2) { return IntervalForm{u:1,len:-1,lo:0,hi:0,q:0,one:0}; }
+    if (id == 3) { return IntervalForm{u:0,len:0,lo:1,hi:0,q:0,one:0}; }
+    if (id == 4) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:0,one:0}; }
+    if (id == 5) { return IntervalForm{u:0,len:1,lo:0,hi:-1,q:0,one:0}; }
+    if (id == 6) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:0,one:-gap}; }
+    if (id == 7) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:0,one:1}; }
+    if (id == 8) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:1,one:0}; }
+    if (id == 9) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-divisor,one:0}; }
+    // Initial L-start, U-B, U-(B-A).
+    if (id == 10) { return IntervalForm{u:0,len:1,lo:0,hi:0,q:0,one:-start}; }
+    if (id == 11) { return IntervalForm{u:1,len:0,lo:0,hi:-1,q:0,one:0}; }
+    if (id == 12) { return IntervalForm{u:1,len:0,lo:1,hi:-1,q:0,one:0}; }
+    // B-A-2Q, 2(B-A-Q)-1, B-A-Q-1. Since M=A+Q, the last
+    // form gives M<B and strict progress on the high update B'=M.
+    if (id == 13) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-2,one:0}; }
+    if (id == 14) { return IntervalForm{u:0,len:0,lo:-2,hi:2,q:-2,one:-1}; }
+    if (id == 15) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-1,one:-1}; }
+    // Index and addition bounds L-M-1 and U-M-1.
+    if (id == 16) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:-1,one:-1}; }
+    if (id == 17) { return IntervalForm{u:1,len:0,lo:-1,hi:0,q:-1,one:-1}; }
+    // Low update A'=M+stride. B-A', U-A', A'-A-1.
+    if (id == 18) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-1,one:-stride}; }
+    if (id == 19) { return IntervalForm{u:1,len:0,lo:-1,hi:0,q:-1,one:-stride}; }
+    if (id == 20) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:1,one:stride-1}; }
+    // L-M for the high update. Q>=0 gives A<=M.
+    if (id == 21) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:-1,one:0}; }
+    // Both exits L-A and L-B follow without the true guard.
+    if (io_goal(7) == 1) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:0,one:0}; }
+    return IntervalForm{u:0,len:1,lo:0,hi:-1,q:0,one:0};
+}
+
+bool interval_row(i32 id, i32 left, i32 right) {
+    i32 row = id - 10;
+    i32 a = io_step(row,0);
+    i32 p = io_step(row,1);
+    i32 b = io_step(row,2);
+    i32 n = io_step(row,3);
+    if (a != left || b != right || a >= id || b >= id || n < 0) { return false; }
+    IntervalForm first = interval_fact(a);
+    IntervalForm second = interval_fact(b);
+    IntervalForm target = interval_fact(id);
+    if (id == 15) {
+        // Check first = 2*target+1. A negative integer target would
+        // imply first <= -1, contradicting the preceding row.
+        return p == 2 && n == 1 && first.u == 2*target.u && first.len == 2*target.len &&
+               first.lo == 2*target.lo && first.hi == 2*target.hi &&
+               first.q == 2*target.q && first.one == 2*target.one+1;
+    }
+    // Other rows add two nonnegative forms. All coefficient magnitudes
+    // and weights are <= 2^31-1. Their product plus one coefficient fits.
+    i64 k = cast<i64>(n);
+    return p == 1 && first.u + k*second.u == target.u &&
+           first.len + k*second.len == target.len && first.lo + k*second.lo == target.lo &&
+           first.hi + k*second.hi == target.hi && first.q + k*second.q == target.q &&
+           first.one + k*second.one == target.one;
+}
+
+i32 check_bisect() {
+    if (!fixed_width() || io_goal(8) != 64 || io_goal(3) < 0 || io_goal(6) < 0 ||
+        io_goal(4) < 0 || io_goal(4) > 1 || io_goal(5) < 0 || io_goal(5) > 5 ||
+        io_goal(7) < 0 || io_goal(7) > 1 || io_goal(9) <= 0) { return 1; }
+    if (!interval_row(10,1,7) || !interval_row(11,2,5) || !interval_row(12,11,3) ||
+        !interval_row(13,9,8) || !interval_row(14,13,6) || !interval_row(15,14,7) ||
+        !interval_row(16,15,5) || !interval_row(17,15,11) || !interval_row(18,15,7) ||
+        !interval_row(19,18,11) || !interval_row(20,8,7) || !interval_row(21,16,7) ||
+        !interval_row(22,5,4)) { return 1; }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 9) { return check_bisect(); }
     if (io_goal(2) == 8) { return check_calls(); }
     if (io_goal(2) == 7) { return check_bytes(); }
     if (io_goal(2) == 6) { return check_scan(); }
