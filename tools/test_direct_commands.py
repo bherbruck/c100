@@ -261,7 +261,7 @@ def exercise_programs(folder):
         out, err = batch(good, status=2, **{tool: 'false'})
         assert out == b'0 passed, 0 failed, 1 errors\n'
         assert b'ERROR (tool or input)' in err
-    for args in ([], ['--'], [good, '--opt', '1'], [good, '--opt', '2', '--opt', '0'],
+    for args in (['--'], ['--root', '.'], [good, '--opt', '1'], [good, '--opt', '2', '--opt', '0'],
                  [good, '--locked', 'pin'], [good, '-o', 'out'], [good, '--root', ''],
                  [good, '--unknown'], [good] * 257):
         out, err = batch(*args, status=2)
@@ -987,6 +987,78 @@ def project_commands(folder):
 
 
 
+def installed_commands(folder):
+    import json
+
+    cli = folder / "bin/c100"
+    # The default suite belongs to this installation. A lookalike in
+    # the caller's directory must never select an alternate manifest.
+    cwd = folder / "project with tests"
+    (cwd / "tests").mkdir(parents=True)
+    (cwd / "tests/manifest.json").write_text("invalid")
+
+    def run(*flags, status=0, **env):
+        result = subprocess.run([cli, "test", *flags], cwd=cwd, capture_output=True,
+                                env={**os.environ, **env}, timeout=60)
+        assert result.returncode == status, (flags, result)
+        assert not list(cwd.glob(".c100.*"))
+        if status == 2:
+            assert not result.stdout and result.stderr, result
+        return result
+
+    for flags in [(), ("--opt", "0"), ("--opt", "2")]:
+        assert run(*flags).stdout == b"26 cases, 0 failures\n"
+    assert run(C100_LLC="/missing", C100_LD="/missing").stdout == b"26 cases, 0 failures\n"
+    run("--opt", "0", status=2, C100_LLC="/missing")
+    for flags in (("--opt",), ("--opt", "1"), ("--opt", "2", "--opt", "0"),
+                  ("--root", "."), ("--opt", "0", "--"), ("--manifest",)):
+        run(*flags, status=2)
+
+    suite = folder / "tests"
+    manifest = suite / "manifest.json"
+    cases = suite / "cases"
+    zero = cases / "zero.c100"
+    original = manifest.read_bytes()
+    entries = json.loads(original)
+    assert entries[0]["file"] == "cases/zero.c100"
+    entries[0]["expect"] = 1
+    manifest.write_text(json.dumps(entries))
+    failed = run(status=1)
+    assert failed.stdout == b"26 cases, 1 failures\n" and failed.stderr == b"FAIL cases/zero.c100\n"
+    manifest.write_bytes(original)
+
+    engine = folder / "bin/c100-ir"
+    backup = engine.with_suffix(".saved")
+    engine.rename(backup)
+    try:
+        engine.write_text("#!/bin/sh\necho launched > engine-launched\nexit 2\n")
+        engine.chmod(0o700)
+        for item in (suite, cases, zero, manifest):
+            moved = folder / "saved"
+            item.rename(moved)
+            run(status=2)
+            item.symlink_to(moved)
+            run(status=2)
+            item.unlink()
+            moved.rename(item)
+        for name in ("extra.c100", ".hidden.c100"):
+            extra = cases / name
+            extra.write_bytes(zero.read_bytes())
+            run(status=2)
+            extra.unlink()
+        zero.rename(moved)
+        manifest.write_text(json.dumps(entries[1:]))
+        run(status=2)  # Removing both a file and its expectation must fail.
+        moved.rename(zero)
+        manifest.write_text("not JSON")
+        run(status=2)
+        manifest.write_bytes(original)
+        assert not (cwd / "engine-launched").exists()
+    finally:
+        backup.replace(engine)
+    print("Installed corpus passed all three modes, unrelated working directory and preflight rejection")
+
+
 def manifest_commands(folder):
     cli = folder / "bin/c100"
     base = folder / "suite $data"
@@ -1064,6 +1136,16 @@ if __name__ == "__main__":
                 assert entry.isfile() and entry.mode == 0o755
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
+            corpus = [Path("tests/manifest.json"),
+                      *sorted(p.relative_to(BUILD.parent) for p in (BUILD.parent / "tests/cases").glob("*.c100"))]
+            for rel in corpus:
+                entry = archive.getmember(f"{NAME}/{rel}")
+                assert entry.isfile() and entry.mode == 0o644
+                path = folder / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(archive.extractfile(entry).read())
+                assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
+        installed_commands(folder)
         manifest_commands(folder)
         project_commands(folder)
         stream_commands(folder)

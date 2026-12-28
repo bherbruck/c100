@@ -904,7 +904,10 @@ translates `compiler/seed.c100`, then its output translates that source
 again. Both generations must match in IR, object and executable bytes.
 The second compiler builds the command planner from
 `tools/direct.c100` and tests its selection of a locked optimized run.
-It checks every standard module against the staged
+Before publication, the staged command runs all 26 installed acceptance
+cases in the interpreter. Both packaging and self-rebuild require the
+complete fixture inventory and matching expectations.
+The compiler checks every standard module against the staged
 installation. An additional import of the complete catalog checks that
 every module declares its expected name. Packaging requires the exact
 list of standard sources in the adapter and rejects symlinked inputs.
@@ -1112,7 +1115,17 @@ not roll back an executed command. Check status before retrying.
 
 ### Acceptance cases
 
-Run `bin/c100 test --manifest /path/to/tests/manifest.json` with the
-[checkout's fixtures](acceptance.md#run-the-corpus-with-the-standalone-installation).
-Add `--opt 0` or `--opt 2` for interpreter and native result and span
-comparisons. The fixtures are external inputs to the installed tools.
+Run `bin/c100 test` to check the installed `tests/manifest.json` and
+all 26 fixtures under `tests/cases/` in the interpreter. No source
+checkout is needed. Use `bin/c100 test --opt 0` or `bin/c100 test --opt 2`
+to also compare native results, traps and diagnostic spans at the
+selected optimization level. The interpreter needs the shell and file
+utilities. Native builds also require llc and ld. Provide a writable
+current directory or set `TMPDIR` to a private work directory.
+
+To run a separate trusted suite, use `bin/c100 test --manifest FILE`.
+The command resolves `cases/` beside that manifest. Both modes validate
+and snapshot every case before starting the first program. Missing,
+extra or symlinked sources and invalid manifests exit 2. A completed
+run with a failed expectation exits 1. Project and explicit file tests
+continue to use the sources selected on the command line.

@@ -24,6 +24,7 @@ usage() {
         'c100 index FILE' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT]' \
+        'c100 test [--opt 0|2]' \
         'c100 test --manifest FILE [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
@@ -127,6 +128,9 @@ EOF
         source=$base/main.c100
         if [ "$project" = 62 ]; then entries=project; fi ;;
 
+    132|133|134)
+        source=$bin/../tests/manifest.json
+        resolve_source "$@" ;;
     111|112|113) source=$3; resolve_source "$@" ;;
     119|120|121)
         directory "$3"
@@ -665,6 +669,15 @@ manifest_suite() {
     done
     set -f
     [ "$count" = "$total" ] || fail 'manifest does not cover every source in cases'
+    case $actions in
+        132|133|134)
+            [ "$total" = 26 ] || fail 'incomplete installed test suite'
+            case $actions in
+                132) actions=111 ;;
+                133) actions=112 ;;
+                134) actions=113 ;;
+            esac ;;
+    esac
     failures=0
     while IFS="$tab" read -r want name; do
         local_case=$work/cases/$name
@@ -702,7 +715,7 @@ manifest_suite() {
     if [ "$failures" != 0 ]; then exit 1; fi
     exit 0
 }
-case $actions in 111|112|113) manifest_suite ;; esac
+case $actions in 111|112|113|132|133|134) manifest_suite ;; esac
 
 
 perform() {

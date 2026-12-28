@@ -63,7 +63,12 @@ def exercise(folder, archive):
     rebuild("-o", indirect / dest.name)
     rebuild("-o", dest, C100_LLC="./llvm")
     rebuild("-o", dest, C100_LLC="/missing")
-    for path in ("compiler/seed.c100", "tools/direct.c100", "examples/modules.lock"):
+    extra = install / "tests/cases/unlisted.c100"
+    extra.write_bytes((install / "tests/cases/zero.c100").read_bytes())
+    assert b"expected tests/cases/" in rebuild("-o", dest)
+    extra.unlink()
+    for path in ("compiler/seed.c100", "tools/direct.c100", "examples/modules.lock",
+                 "tests/manifest.json", "tests/cases/zero.c100"):
         file = install / path
         backup = folder / "backup"
         file.rename(backup)

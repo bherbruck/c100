@@ -38,7 +38,7 @@ else
     trap 'rm -rf "$work"' EXIT
     trap 'exit 2' HUP INT TERM
 fi
-mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/examples/network" "$work/std" "$work/tools"
+mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/examples/network" "$work/std" "$work/tests" "$work/tests/cases" "$work/tools"
 
 # Never collect paths from the environment or include an unknown source.
 # Require the entire direct library to match this explicit, ordered set.
@@ -71,13 +71,52 @@ for file in $stdlib; do
     shift
 done
 [ "$#" -eq 0 ] || fail "unexpected standard source"
+# Pin the shipped case inventory independently of the JSON being tested.
+# Never let an omitted test and its removed manifest entry agree silently.
+corpus='tests/cases/add_overflow.c100
+tests/cases/and_skip.c100
+tests/cases/assert.c100
+tests/cases/bad_check.c100
+tests/cases/bad_return.c100
+tests/cases/bad_skip.c100
+tests/cases/div_overflow.c100
+tests/cases/group.c100
+tests/cases/lex.c100
+tests/cases/literal.c100
+tests/cases/logic.c100
+tests/cases/min.c100
+tests/cases/mul_overflow.c100
+tests/cases/neg_overflow.c100
+tests/cases/or_skip.c100
+tests/cases/order.c100
+tests/cases/precedence.c100
+tests/cases/rem_overflow.c100
+tests/cases/remainder.c100
+tests/cases/signed.c100
+tests/cases/sub_overflow.c100
+tests/cases/syntax.c100
+tests/cases/unknown.c100
+tests/cases/zero.c100
+tests/cases/zero_div.c100
+tests/cases/zero_rem.c100'
+[ -d tests ] && [ ! -L tests ] && [ -d tests/cases ] && [ ! -L tests/cases ] ||
+    fail "invalid test directory"
+set -- tests/cases/*.c100
+for file in $corpus; do
+    if [ "$#" -eq 0 ] || [ "$1" != "$file" ]; then fail "expected $file"; fi
+    shift
+done
+[ "$#" -eq 0 ] || fail "unexpected test source"
+for file in tests/cases/.*.c100 tests/cases/.c100; do
+    if [ -e "$file" ] || [ -L "$file" ]; then fail "unexpected hidden test source"; fi
+done
 sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
 tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
-files="$sources $pin $network $stdlib $tools"
-for file in $sources $network $stdlib $tools; do
+files="$sources $pin $network $stdlib $corpus tests/manifest.json $tools"
+for file in $sources $network $stdlib $corpus tests/manifest.json $tools; do
     [ ! -L "${file%/*}" ] && [ ! -L "$file" ] && [ -f "$file" ] || fail "invalid input $file"
     cp -P "$file" "$work/$file"
     [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid copy $file"
@@ -189,6 +228,13 @@ if [ -n "$self" ]; then
     printf '%s %s ' "$header" "$self" | cmp - "$work/plan" >&2 || fail 'incompatible self-rebuild plan'
 fi
 
+# Run the staged planner and compiler against the staged fixtures.
+# This also checks the default installed path before publishing any output.
+TMPDIR="$work" /bin/sh "$work/bin/c100" test > "$work/corpus" ||
+    fail 'installed acceptance suite failed'
+printf '26 cases, 0 failures\n' | cmp - "$work/corpus" >&2 ||
+    fail 'incomplete acceptance suite'
+
 # Compile the static stdio language server with the same checked frontend.
 "$compiler" --compiler < "$work/tools/editor.c100" > "$work/bin/c100-lsp.ll"
 link_module "$work/bin/c100-lsp"
@@ -263,7 +309,7 @@ if [ -n "$self" ]; then
         # compilers, objects, IR, inputs and comparison tarballs private.
         dest=/proc/self/fd/9/installation
         mkdir "$dest"
-        mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/std" "$dest/tools"
+        mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/std" "$dest/tests" "$dest/tests/cases" "$dest/tools"
         for file in $programs $files; do
             cp -P "$work/$file" "$dest/$file"
             [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] &&
