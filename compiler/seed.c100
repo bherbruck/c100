@@ -20888,7 +20888,7 @@ i64 ivSmallUpper(i32 ref,i32 depth) {
 bool ivFits(i32 t,i32 predicate) {
     i32 op=kind(t);
     i32 ty=valueType(t);
-    if (integerWidth(ty)==0 || (op!=CAST && op!=43 && op!=42)) { return false; }
+    if (integerWidth(ty)==0 || (op!=CAST && op!=43 && op!=42 && op!=45)) { return false; }
     if (ivTerm(predicate,0)!=AND) { return false; }
     i32 upper=ivTerm(predicate,2);
     i32 limit=ivTerm(upper,2);
@@ -20900,6 +20900,7 @@ bool ivFits(i32 t,i32 predicate) {
     }
     i32 ref=ivTerm(upper,1);
     if (ivRangeFits(ty,ref)) { return true; }
+    if (op==45) { return false; }
     if (op==43 && ivSpace(ty,ref,0)) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
     if (op==CAST && ivNarrow(ref,ty)) { return true; }
@@ -21130,13 +21131,119 @@ bool ivOrdered(i32 test) {
 // postcondition. Re-match the result ID at both ends of that fact.
 struct IvRange { i64 lo; i64 hi; };
 
+// Exact constants only. In particular the asymmetric i64 lower endpoint
+// must never pass through an absolute value in the signed domain.
+IvRange ivPoint(i32 ref) {
+    i64 n=ivSmallConstant(ref);
+    if (n!=IV_ABSENT) { return IvRange{lo:n,hi:n}; }
+    if (ivTerm(ref,0)==IV_LOW && integerWidth(ivTerm(ref,4))<0) {
+        n=ivSignedMin(ivTerm(ref,4));
+        return IvRange{lo:n,hi:n};
+    }
+    if (ivExactPositive(ref) && ivUnsigned(ref)<=9223372036854775807) {
+        n=cast<i64>(ivUnsigned(ref));
+        return IvRange{lo:n,hi:n};
+    }
+    return IvRange{lo:1,hi:0};
+}
+
+// Intersect the input type with comparisons on the same value. Negative
+// branches reverse ordering and strictness. A disjunction on a true path
+// need not establish either side individually.
+IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth) {
+    if (test==0 || depth>12 || iv(IV_RELATIONS)<=0 || r.lo>r.hi) { return r; }
+    ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (op==33) { return ivSignedFact(a,!yes,ref,r,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        r=ivSignedFact(a,yes,ref,r,depth+1);
+        return ivSignedFact(b,yes,ref,r,depth+1);
+    }
+    if ((op!=60 && op!=LE && (op!=EQ || !yes)) || (a!=ref && b!=ref)) { return r; }
+    i32 other=a;
+    if (a==ref) { other=b; }
+    IvRange point=ivPoint(other);
+    if (point.lo>point.hi) { return r; }
+    i64 n=point.lo;
+    bool strict=op!=EQ && (op==60)==yes;
+    if (op==EQ || (a==ref)==yes) {
+        if (strict && n== -9223372036854775808) { return IvRange{lo:1,hi:0}; }
+        i64 hi=n;
+        if (strict) { hi=n-1; }
+        if (hi<r.hi) { r.hi=hi; }
+    }
+    if (op==EQ || (b==ref)==yes) {
+        if (strict && n==9223372036854775807) { return IvRange{lo:1,hi:0}; }
+        i64 lo=n;
+        if (strict) { lo=n+1; }
+        if (lo>r.lo) { r.lo=lo; }
+    }
+    return r;
+}
+
+IvRange ivSignedInput(i32 ref,i32 ty) {
+    IvRange r=IvRange{lo:ivSignedMin(ty),hi:cast<i64>(literalLimit(ty,0))};
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0 && iv(IV_RELATIONS)>0 && r.lo<=r.hi) {
+        ivTick();
+        ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+        if (ivFact(f,0)==IV_SOURCE) {
+            r=ivSignedFact(ivFact(f,1),ivFact(f,7)!=0,ref,r,0);
+        }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return r;
+}
+
+// Check every endpoint before doing arithmetic in the checker. If even
+// one corner cannot be represented, decline the whole bound.
+bool ivShiftFits(i64 a,i64 b,bool subtract) {
+    if (subtract) {
+        if (b>0) { return a>= -9223372036854775808+b; }
+        return a<=9223372036854775807+b;
+    }
+    if (b>0) { return a<=9223372036854775807-b; }
+    return a>= -9223372036854775808-b;
+}
+
+u64 ivEndpointMagnitude(i64 n) {
+    if (n>=0) { return cast<u64>(n); }
+    return cast<u64>(-(n+1))+1;
+}
+bool ivProductFits(i64 a,i64 b) {
+    if (b==0) { return true; }
+    u64 limit=9223372036854775807;
+    if ((a<0)!=(b<0)) { limit=9223372036854775808; }
+    return ivEndpointMagnitude(a)<=limit/ivEndpointMagnitude(b);
+}
+IvRange ivInclude(IvRange r,i64 n) {
+    if (n<r.lo) { r.lo=n; }
+    if (n>r.hi) { r.hi=n; }
+    return r;
+}
+IvRange ivProductRange(IvRange a,IvRange b) {
+    if (!ivProductFits(a.lo,b.lo) || !ivProductFits(a.lo,b.hi) ||
+        !ivProductFits(a.hi,b.lo) || !ivProductFits(a.hi,b.hi)) { return IvRange{lo:1,hi:0}; }
+    i64 n=a.lo*b.lo;
+    IvRange r=IvRange{lo:n,hi:n};
+    r=ivInclude(r,a.lo*b.hi);
+    r=ivInclude(r,a.hi*b.lo);
+    return ivInclude(r,a.hi*b.hi);
+}
+
 IvRange ivLimits(i32 ref,i32 depth) {
     IvRange missing=IvRange{lo:1,hi:0};
     if (ref==0 || depth>6) { return missing; }
     ivTick();
-    i64 n=ivSmallConstant(ref);
-    if (n!=IV_ABSENT) { return IvRange{lo:n,hi:n}; }
+    IvRange point=ivPoint(ref);
+    if (point.lo<=point.hi) { return point; }
     i32 op=ivTerm(ref,0);
+    if (op==IV_VAR && ivTerm(ref,1)>=0 && integerWidth(ivTerm(ref,4))<0) {
+        return ivSignedInput(ref,ivTerm(ref,4));
+    }
     if (op==IV_VAR && ivTerm(ref,1)== -5) {
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
@@ -21156,18 +21263,23 @@ IvRange ivLimits(i32 ref,i32 depth) {
         }
         return missing;
     }
-    if (op!=43 && op!=45) { return missing; }
+    if (op!=43 && op!=45 && op!=42) { return missing; }
     IvRange left=ivLimits(ivTerm(ref,1),depth+1);
     IvRange right=ivLimits(ivTerm(ref,2),depth+1);
     if (left.lo>left.hi || right.lo>right.hi) { return missing; }
-    // At most 64 leaves, each of magnitude no more than UINT32_MAX.
-    if (op==43) { return IvRange{lo:left.lo+right.lo,hi:left.hi+right.hi}; }
+    if (op==42) { return ivProductRange(left,right); }
+    if (op==43) {
+        if (!ivShiftFits(left.lo,right.lo,false) || !ivShiftFits(left.hi,right.hi,false)) { return missing; }
+        return IvRange{lo:left.lo+right.lo,hi:left.hi+right.hi};
+    }
+    if (!ivShiftFits(left.lo,right.hi,true) || !ivShiftFits(left.hi,right.lo,true)) { return missing; }
     return IvRange{lo:left.lo-right.hi,hi:left.hi-right.lo};
 }
 bool ivRangeFits(i32 ty,i32 ref) {
+    ivSet(IV_RELATIONS,96);
     IvRange r=ivLimits(ref,0);
     if (r.lo>r.hi) { return false; }
-    if (r.lo<0 && (integerWidth(ty)>0 || cast<u64>(-r.lo)>literalLimit(ty,1))) { return false; }
+    if (r.lo<0 && (integerWidth(ty)>0 || r.lo<ivSignedMin(ty))) { return false; }
     return r.hi<=0 || cast<u64>(r.hi)<=literalLimit(ty,0);
 }
 

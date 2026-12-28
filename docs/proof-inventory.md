@@ -204,15 +204,31 @@ the earlier comparison for that changed value. Wide unsigned
 literals and positive signed limits can participate in exact comparisons
 without entering the small-range arithmetic procedure.
 
+For immutable signed integer inputs, the standalone checker starts
+with the input type's full range and narrows it using comparisons to
+known integers on the current path. A branch can contribute both sides
+of a true conjunction or a false disjunction. The search examines up to
+96 path entries and comparison nodes per obligation. It uses the exact
+input term, so a bound on one parameter cannot justify a cast of another.
+
+The checker propagates intervals through up to six levels of addition,
+subtraction and multiplication. For a product it checks all four pairs
+of endpoints, including the product of two negative minima. For example,
+multiplying an `i16` widened to `i32` by 65536 fits exactly at the lower
+limit. Multiplying it by -65536 can produce 2147483648 and remains
+guarded. If any endpoint calculation would overflow `i64`, this rule
+declines the proof. Each intermediate operation and narrowing has a
+separate obligation. Runtime checks remain in place.
+
 A direct pure, terminating signed helper with the single postcondition
 `lo <= result && result <= hi` can supply a fresh bounded result. This
 requires established call premises and a checked helper. The endpoints
 must resolve to integer constants of magnitude at most `UINT32_MAX` via
-literals or stable arguments. The solver follows addition and subtraction
-of these bounds up to six levels and checks the destination type at each
-operation. For example, adding 127 to a value clamped to `[-127, 128]`
-yields a value that fits in `u8`. Raising the high endpoint to 129
-leaves the narrowing obligation open.
+literals or stable arguments. The same interval rules apply to these
+bounds and check the destination type at each operation. For example,
+adding 127 to a value clamped to `[-127, 128]` yields a value that fits
+in `u8`. Raising the high endpoint to 129 leaves the narrowing obligation
+open.
 
 A pure ordered quotient helper must match the checked shape
 `a + (b - a) / K` on `u8`, `u16` or `u32`, with literal `1 <= K <= 2147483647`,

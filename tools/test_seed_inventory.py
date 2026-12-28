@@ -305,6 +305,103 @@ def wide_bounds(path, report, cli):
             assert (goals[2]["status"] == "proved") == total, goals
 
 
+def signed_ranges(path, report, cli, zero):
+    """Signed interval propagation and independently reachable endpoint failures."""
+    import itertools
+    import operator
+
+    path.write_text("""module ranges;
+        i32 prod(i16 x){return cast<i32>(x)* -65535;}
+        i64 prod64(i32 x,i32 y){return cast<i64>(x)*cast<i64>(y);}
+        i16 small(i8 x,i8 y){return cast<i16>(x)*cast<i16>(y);}
+        i32 exact(i32 x){return x*1;}
+        i64 exact64(i64 x){return x*1;}
+        i64 prodshort(i32 x){return cast<i64>(x)*4294967296;}
+        i8 cap64(i64 x) #requires(x>= -128 && x<=127){return cast<i8>(x);}
+        i8 cap(i32 x) #requires(x>= -128 && x<=127){return cast<i8>(x);}
+        i8 cap2(i32 x){if(x<= -129 || x>=128){return 0;}return cast<i8>(x);}
+        i32 positive(i32 x) #requires(x<2147483646){return x+2;}
+        i32 negative(i32 x) #requires(x> -2147483647){return x-2;}
+        i32 negate(i32 x) #requires(x> -2147483648){return -x;}
+    """)
+    direct, hosted = [report(cc, path, "--strict") for cc in (cli, zero)]
+    assert sites(direct) == sites(hosted) and occurrences(direct) == occurrences(hosted)
+    assert direct["proved"] == hosted["proved"] == 18
+    timed = report(cli, path, "--timeout", "0")
+    assert timed["inventory"]["symbolic"]["timeout"] == 18
+
+    path.write_text("""module risky;
+        i64 square(i64 x) #requires(-3037000500<=x && x<=3037000499){return x*x;}
+        i64 times(i64 x){return x * -1;}
+        i64 wide(i32 x){return cast<i64>(x) * 4294967297;}
+        i64 limit(i64 x){return x - -9223372036854775808;}
+        i64 add(i64 x){return x + -9223372036854775808;}
+        i64 shift(i64 x){return x+1;}
+        i64 difference(i64 x){return x-1;}
+        i64 smaller(i64 x) #requires(-1<=x && x<=1){return x * -9223372036854775808;}
+        i32 asymmetric(i16 x){return cast<i32>(x)* -65536;}
+        i8 disjoint(i32 x,i32 y) #requires(y==0 || (-128<=x && x<=127)){return cast<i8>(x);}
+        i8 unchecked(i32 x,i32 y){if(x< -128 || x>127){return 0;}return cast<i8>(y);}
+        i8 bypass(i32 x,i32 y){if(x< -128 && y>0){return 0;}if(x>127){return 0;}return cast<i8>(x);}
+        i8 stale(i32 x,i32 y){i32 z=x;if(z< -128 || z>127){return 0;}z=y;return cast<i8>(z);}
+        i64 grow(i32 x){return (cast<i64>(x)*4294967296)-1;}
+    """)
+    direct, hosted = [report(cc, path, "--strict", status=1) for cc in (cli, zero)]
+    assert sites(direct) == sites(hosted) and occurrences(direct) == occurrences(hosted)
+    calls = ["square -3037000500", "times -9223372036854775808", "wide -2147483648",
+             "limit 0", "add -1", "shift 9223372036854775807", "difference -9223372036854775808",
+             "smaller -1", "asymmetric -32768", "disjoint 128 0", "unchecked 0 -129",
+             "bypass -129 0", "stale 0 128", "grow -2147483648"]
+
+    def failures(data):
+        blocked = {g["function"]: (g["kind"], g["start"], g["end"])
+                   for g in data["obligations"] if g["enforcement"] == "blocked"}
+        assert len(blocked) == data["unknown"] == len(calls)
+        return blocked
+
+    blocked = failures(direct)
+    assert blocked == failures(hosted)
+    for call in calls:
+        name, *args = call.split()
+        results = [subprocess.run([cc, "eval", path, name, *args], capture_output=True,
+                                  timeout=10) for cc in (cli, zero)]
+        kind, start, end = blocked[name]
+        code = "T0009" if kind == "cast" else "T0001"
+        message = f"{code} at [{start},{end})".encode()
+        assert all(r.returncode == 101 and r.stderr.strip() == message for r in results), results
+
+    # Exhaustively classify every pair of values reaching each guarded
+    # operation. Vary the orientation, strictness and polarity of guards.
+    intervals = ((-128, -1), (-127, 0), (-16, 7), (-8, 8), (0, 1), (0, 127))
+    ops = {"+": operator.add, "-": operator.sub, "*": operator.mul}
+
+    def bound(name, pair, reverse):
+        lo, hi = pair
+        if reverse and lo > -128 and hi < 127:
+            return f"{name}>{lo-1} && {hi+1}>{name}"
+        return f"{lo}<={name} && {name}<={hi}"
+
+    source = "module grid;\n"
+    expected = {}
+    for i, (left, right, op) in enumerate(itertools.product(intervals, intervals, ops)):
+        x = bound("x", left, i % 2)
+        y = bound("y", right, i % 3)
+        source += f"i8 f{i}(i8 x,i8 y){{"
+        if i % 2:
+            source += f"if(!({x}) || !({y})){{return 0;}}"
+        else:
+            source += f"if(!({x} && {y})){{return 0;}}"
+        source += f"return x{op}y;}}\n"
+        safe = all(-128 <= ops[op](a, b) <= 127
+                   for a in range(left[0], left[1]+1) for b in range(right[0], right[1]+1))
+        expected[f"f{i}"] = "proved" if safe else "unknown"
+    path.write_text(source)
+    data = report(cli, path)
+    actual = {g["function"]: g["status"] for g in data["obligations"]}
+    assert len(data["obligations"]) == len(expected) and actual == expected, {
+        f: (v, actual.get(f)) for f, v in expected.items() if actual.get(f) != v}
+
+
 def signed_divisions(path, report, cli, zero):
     """Discharge / and % independently and preserve the checked continuations."""
     import itertools
@@ -793,6 +890,7 @@ def exercise(folder, cli, zero):
     slice_results(path, compare, denied)
     midpoint_bounds(path, report, cli, denied)
     byte_offsets(path, report, cli)
+    signed_ranges(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
     # A verified interval justifies both endpoints, not an arbitrary
