@@ -290,20 +290,18 @@ i32 main(){
     check(src)
     for case in [
         "auto a=[x];auto f=fn[&a]()->i32{return a[0];};",
+        "auto a=[x];auto v=view(a,0,1);auto f=fn[v]()->i32{return v[0];};",
         "Option<i32> a=Some(x);auto f=fn[a]()->Option<i32>{return a;};",
     ]:
         src.write_text(BASE+"i32 main(){i32 x=42;"+case+"return 42;}")
         check(src)
-    for case in [
-        "auto a=[x];auto v=view(a,0,1);auto f=fn[v]()->i32{return v[0];};",
-        "auto a=["+",".join(["x"]*256)+"];auto f=fn[a,x]()->i32{return x;};",
-    ]:
-        src.write_text(BASE+"i32 main(){i32 x=42;"+case+"return 42;}")
-        check(src, stages=STAGES[:1])
-        check(src, "E0200", STAGES[1:])
-        out.write_bytes(b"old")
-        run(STAGES[3], "build", src, "-o", out, env=NO_TOOLS, status=1)
-        assert out.read_bytes() == b"old"
+    case = "auto a=["+",".join(["x"]*256)+"];auto f=fn[a,x]()->i32{return x;};"
+    src.write_text(BASE+"i32 main(){i32 x=42;"+case+"return 42;}")
+    check(src, stages=STAGES[:1])
+    check(src, "E0200", STAGES[1:])
+    out.write_bytes(b"old")
+    run(STAGES[3], "build", src, "-o", out, env=NO_TOOLS, status=1)
+    assert out.read_bytes() == b"old"
 
 
 with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:

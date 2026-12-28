@@ -120,12 +120,46 @@ its own scope. Array value captures use this same element interface.
 No pointer to a local wrapper is treated as a pointer to another
 struct type.
 
+## Shared slice captures
+
+`fn[s]` copies a shared slice descriptor. `fn[&s]` borrows the descriptor
+itself. Both forms borrow the same elements, including through a copy
+of the closure or a [forwarded callback](seed-borrowed.md).
+
+```c100
+module windows;
+type Read = fn_ref() -> i32 #pure;
+#pure i32 apply(Read f) { return f(); }
+
+i32 main() {
+    auto data = [1, 40, 2];
+    auto writable = view_mut(data, 0, 3);
+    auto tail = view(writable, 1, 3);
+    auto sum = fn[tail]() -> i32 { return tail[0] + tail[1]; };
+    auto copy = sum;
+    auto answer = apply(borrow_fn(copy));
+    writable[0] = 0;
+    return answer;
+}
+```
+
+This returns 42. Moving the write above the call gives `E0500`
+because the captured view borrows the whole source, including the
+first element. To read a mutable slice from a closure, take a shared
+subview before forming the closure, as shown above.
+
+The generated helper takes a typed pointer to the first element
+and a `usize` length. These two fields cost two cells regardless
+of the slice length. The helper reconstructs a local descriptor without
+copying elements or extending their lifetime. An empty slice can be
+captured, and any attempt to index it traps with `T0006`.
+
 ## Boundaries
 
-- Scalars, enums, records, fixed arrays, tagged values, thin callbacks
-  and [shared pointers](seed-ownership.md) support both capture modes.
-  Read-only slice captures remain unsupported (`E0200`). Mutable slices,
-  owners, mutable pointers and closures cannot be captured.
+- Scalars, enums, records, fixed arrays, tagged values, thin callbacks,
+  shared slices and [shared pointers](seed-ownership.md) support both
+  capture modes. Mutable slices, owners, mutable pointers and closures
+  cannot be captured.
   A captured closure in an explicitly typed array can produce `E0500`
   in the seed and `E0400` in stage zero. Both reject the program.
 - A literal can have at most 64 captures totaling at most 256 value
@@ -151,6 +185,7 @@ After building stage zero, run these checks from the repository root.
 build/c100 bootstrap
 python3 tools/test_seed_lambdas.py
 python3 tools/test_seed_loan_captures.py
+python3 tools/test_seed_slice_captures.py
 ```
 
 The suite compares diagnostic codes and byte ranges, generated C,

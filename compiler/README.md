@@ -399,9 +399,11 @@ i32 main() {
 ```
 
 A shared slice copy refers to the same elements. It can be passed to another
-function or callback, or used as the source of a narrower view. A shared
-slice cannot be reassigned, returned, stored in an aggregate or used to mutate
-its elements. Store a temporary array in a local before taking a view.
+function or callback, [captured by a local closure](../docs/seed-lambdas.md#shared-slice-captures)
+or used as the source of a narrower view. Both capture modes keep the
+underlying storage borrowed. A shared slice cannot be reassigned,
+returned, stored in an aggregate or used to mutate its elements. Store a
+temporary array in a local before taking a view.
 The generated C represents a shared slice with a pointer to const elements
 and a length. No additional allocation is needed.
 
@@ -881,6 +883,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_propagation.py
     python3 tools/test_seed_projected_loans.py
     python3 tools/test_seed_loan_captures.py
+    python3 tools/test_seed_slice_captures.py
     python3 tools/test_seed_projected_views.py
     python3 tools/test_seed_projected_proofs.py
     python3 tools/test_seed_sanitize.py

@@ -12,6 +12,7 @@ from test_seed_projected_loans import FIELDS, ORDER as LOAN_ORDER, SLICES, SLICE
 from test_seed_projected_views import RECORDS as VIEW_RECORDS, POINTERS, ORDER as VIEW_ORDER
 from test_seed_ownership import ARENAS, FLOW, LOANS, TRANSFERS, TYPED
 from test_seed_propagation import ERRORS as TRY_ERRORS, LOANS as TRY_LOANS, OWNERS as TRY_OWNERS
+from test_seed_slice_captures import CALLBACKS, LOCAL as VIEWS, PARAMS, PROJECTED
 from test_seed_tagged_ownership import BRANCHES as TAG_BRANCHES, FIELDS as TAG_FIELDS, OWNERS as TAG_OWNERS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +48,8 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED,
                  ARRAYS, ORDER, PROJECTIONS, RECORDS, FIELDS, LOAN_ORDER, SLICES, SLICE_ORDER,
                  VIEW_RECORDS, POINTERS, VIEW_ORDER, TAG_OWNERS, TAG_BRANCHES, TAG_FIELDS,
-                 TRY_OWNERS, TRY_LOANS, TRY_ERRORS, LOCAL, NAMED, NESTED]:
+                 TRY_OWNERS, TRY_LOANS, TRY_ERRORS, LOCAL, NAMED, NESTED,
+                 CALLBACKS, VIEWS, PARAMS, PROJECTED]:
         owner.write_text(text)
         unit.write_bytes(run(compiler, "emit-c", owner))
         for opt in ("-O0", "-O2"):

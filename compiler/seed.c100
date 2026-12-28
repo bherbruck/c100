@@ -1732,7 +1732,8 @@ bool capturesRoot(i32 ty, i32 source) {
     while (cap != 0) {
         i32 binding = io_get(LEFT, cap);
         if (kind(cap - 1) == 38 && binding == source) { return true; }
-        if (sharedPtr(valueType(cap)) && origin(binding) == source) { return true; }
+        if ((sharedPtr(valueType(cap)) || sliceType(valueType(cap))) &&
+            origin(binding) == source) { return true; }
         cap = nextCapture(cap);
     }
     return false;
@@ -1780,13 +1781,11 @@ void hold(i32 token, i32 action) {
 
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     i32 root = origin(path);
-    // Views of arrays and fields can conflict with captured references
-    // or a pending write even in a function with no explicit pointers.
-    if (reg(POINTERS) == 1 || recordType(bindingType(root)) || arrayType(bindingType(root))) {
-        if (action == EXCLUSIVE) { checkShared(root, node); }
-        if (reg(DESTINATION) != 0 && origin(reg(DESTINATION)) == root &&
-            (action == SHARE || action == EXCLUSIVE)) { reject(500, node); }
-    }
+    // A shared capture can keep even a slice parameter borrowed via
+    // a subview. Check the common root on every exclusive operation.
+    if (action == EXCLUSIVE) { checkShared(root, node); }
+    if (reg(DESTINATION) != 0 && origin(reg(DESTINATION)) == root &&
+        (action == SHARE || action == EXCLUSIVE)) { reject(500, node); }
     i32 token = reg(HELD);
     while (token != 0) {
         i32 link = io_get(PUBLIC, token);
@@ -1978,10 +1977,10 @@ bool fileWrapper(i32 ty) {
 }
 
 // Preserve the actual shared pointer when its wrapper is canonical.
-// An inferred array can have a block-local wrapper. Pass only the
-// typed elements in that case, as for a by-value array capture.
+// Arrays and slices can have block-local wrappers. Pass the typed
+// element buffer, with a separate length for slices.
 i32 captureBuffer(i32 ty) {
-    if (arrayType(ty)) { return ty; }
+    if (sequence(ty)) { return ty; }
     if (sharedPtr(ty) && arrayType(pointee(ty)) && !fileWrapper(pointee(ty))) {
         return pointee(ty);
     }
@@ -2009,15 +2008,18 @@ void bindCaptures(i32 s) {
             source >= cap) { captureError(400, cap); }
         i32 ty = bindingType(source);
         if (handle(ty) || ownedPtr(ty) || mutPtr(ty) || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
-        if (sliceType(ty)) { captureError(200, cap); }
         i32 item = ty;
         if (sharedPtr(ty)) { item = pointee(ty); }
         if (tagged(item) && !fileWrapper(item)) { captureError(200, cap); }
-        if (objectTypeID(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
+        if (objectTypeID(ty) || sliceType(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
                 checkAccess(source, cap - 1, SHARE, cap);
-            } else { checkAccess(source, cap, READ, cap); }
+            } else {
+                // Copying a view borrows the original elements too.
+                if (sliceType(ty)) { checkAccess(source, cap, SHARE, cap); }
+                else { checkAccess(source, cap, READ, cap); }
+            }
         }
         if (kind(cap - 1) == 38 && source == reg(DESTINATION)) { captureError(500, cap); }
         i32 prior = firstCapture(s);
@@ -2033,7 +2035,8 @@ void bindCaptures(i32 s) {
         // Store on the following comma or closing bracket. The name
         // token is reused as a declaration inside the lifted body.
         set(RIGHT, cap + 1, buffer);
-        if (buffer != 0) { size = size + tagCells(buffer); }
+        if (buffer != 0) { ty = buffer; }
+        if (sliceType(ty)) { size = size + 2; }
         else { size = size + tagCells(ty); }
         if (size > 256) { captureError(200, cap); }
         cap = nextCapture(cap);
@@ -2752,7 +2755,7 @@ void adapterHeader(i32 t) {
 }
 
 void contextField(i32 ty, i32 i, i32 buffer) {
-    if (buffer != 0) { ty = arrayElement(buffer); }
+    if (buffer != 0) { ty = element(buffer); }
     else { put(42); }
     put(40); typeName(ty); /* const  */ chars(99111110); chars(115116032);
     /* *)z[ */ chars(42041000); chars(122091000); num(i); put(93);
@@ -2774,6 +2777,10 @@ void adapters() {
         while (cap != 0) {
             contextField(valueType(cap), index, captureLayout(cap));
             index = index + 1;
+            if (sliceType(valueType(cap))) {
+                put(44); contextField(USIZE, index, 0);
+                index = index + 1;
+            }
             cap = nextCapture(cap);
             if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
         }
@@ -2789,12 +2796,14 @@ void adapters() {
 }
 
 // A direct call loads shared fields. A borrowed adapter instead needs
-// their addresses. An array buffer has identical element type in both.
-void captureField(i32 source, i32 cap, bool adapter) {
+// their addresses. Only the typed element pointer crosses the interface
+// for an array buffer. A slice also passes its checked length.
+void captureField(i32 source, i32 cap, bool adapter, bool length) {
     i32 ty = valueType(cap);
     bool shared = kind(cap - 1) == 38;
     bool buffer = captureLayout(cap) != 0;
     bool indirect = shared && buffer && sharedPtr(ty);
+    if (adapter && length) { put(38); }
     if (indirect) { put(40); put(42); }
     if (!buffer) {
         if (shared && !adapter) { put(42); }
@@ -2807,8 +2816,17 @@ void captureField(i32 source, i32 cap, bool adapter) {
     if (buffer) {
         if (shared || sharedPtr(ty)) { /* -> */ put(45); put(62); }
         else { put(46); }
-        put(100);
+        if (length) { put(110); }
+        else { put(100); }
     }
+}
+
+// Direct and erased calls use the same argument order and slot count.
+i32 captureArguments(i32 source, i32 cap, bool adapter) {
+    captureField(source, cap, adapter, false);
+    if (!sliceType(valueType(cap))) { return 1; }
+    put(44); captureField(source, cap, adapter, true);
+    return 2;
 }
 
 // Context slots point to a plain function-pointer object or to the
@@ -2824,8 +2842,7 @@ i32 borrowValue(i32 t) {
     i32 slots = 0;
     if (cap == 0) { put(38); variable(source); slots = 1; }
     while (cap != 0) {
-        captureField(source, cap, true);
-        slots = slots + 1;
+        slots = slots + captureArguments(source, cap, true);
         cap = nextCapture(cap);
         if (cap != 0) { put(44); }
     }
@@ -2862,7 +2879,7 @@ i32 call(i32 t) {
         if (arg != 0) { put(44); }
     }
     while (cap != 0) {
-        captureField(callee, cap, false);
+        i32 ignored = captureArguments(callee, cap, false);
         cap = nextCapture(cap);
         if (cap != 0 || arg != 0) { put(44); }
     }
@@ -6204,14 +6221,20 @@ void hostParameter() {
     declare(t, ID, first, t);
 }
 
-// Inferred arrays may have a block-local wrapper typedef. Only their
-// typed element buffers cross the C function boundary. Recreate the
-// immutable array value in the callee's own type scope.
-void captureArrays(i32 s) {
+// Sequence wrappers may be local to the caller's block. Recreate
+// them with the callee's own typedef. A slice keeps its original
+// checked pointer and length, including for an empty subview.
+void captureSequences(i32 s) {
     i32 cap = firstCapture(s);
     while (cap != 0) {
         i32 ty = captureLayout(cap);
-        if (ty != 0) {
+        if (sliceType(ty)) {
+            ensureSequence(ty);
+            typeName(ty); variable(cap);
+            /* ={d */ chars(61123100); num(cap);
+            /* ,n */ chars(44110000); num(cap); put(125); line();
+        }
+        if (arrayType(ty)) {
             ensureSequence(ty);
             bool loaned = sharedPtr(valueType(cap));
             typeName(ty);
@@ -6248,7 +6271,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     position(finish(io_get(VALUE, s + 1))); put(41); line();
     if (firstCapture(s) != 0) {
         save(TEMP, io_get(SYMBOL, s + 1));
-        captureArrays(s);
+        captureSequences(s);
     }
     contracts(s, count);
     loopStart(s);
@@ -7153,7 +7176,10 @@ void lambdaHeader(i32 s, i32 pass) {
         i32 buffer = captureLayout(cap);
         if (buffer != 0) {
             /* const  */ chars(99111110); chars(115116032);
-            typeName(arrayElement(buffer)); put(42); put(100); num(cap);
+            typeName(element(buffer)); put(42); put(100); num(cap);
+            if (sliceType(buffer)) {
+                put(44); typeName(USIZE); put(110); num(cap);
+            }
         } else { typeName(ty); variable(cap); }
         cap = nextCapture(cap);
         if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }

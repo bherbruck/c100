@@ -294,8 +294,10 @@ array's storage directly.
 A view keeps the entire source object borrowed. Even a different
 field of the same record conflicts with a live mutable view. The
 checker follows shared copies, subviews and element loans back to
-that source. Moving or freeing an owner while a view is live is
-rejected. The seed guards the source while evaluating bounds and
+that source. A [shared slice capture](seed-lambdas.md#shared-slice-captures)
+keeps the loan live through the last use of every closure copy,
+including evaluation of later arguments to a borrowed callback.
+Moving or freeing an owner while a view is live is rejected. The seed guards the source while evaluating bounds and
 immediate subscripts, so an `E0500` diagnostic can point directly to
 a conflicting argument where stage zero marks the containing access.
 
@@ -415,6 +417,7 @@ python3 tools/test_seed_tagged_ownership.py
 python3 tools/test_seed_propagation.py --matrix
 python3 tools/test_seed_projected_loans.py
 python3 tools/test_seed_loan_captures.py
+python3 tools/test_seed_slice_captures.py
 python3 tools/test_seed_projected_views.py
 python3 tools/test_seed_projected_proofs.py
 python3 tools/test_seed_borrowed.py

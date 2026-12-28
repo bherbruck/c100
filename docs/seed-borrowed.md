@@ -76,6 +76,9 @@ per pointer against the existing 1,024-slot function budget.
 - A [shared capture](seed-lambdas.md#array-and-tagged-captures)
   can refer to a whole array, `Option` or `Result`. Its storage
   stays borrowed through the synchronous call and any forwarding.
+  A [shared slice](seed-lambdas.md#shared-slice-captures) uses two
+  context slots, one for the element buffer and one for the address of
+  its length. Both refer to storage that outlives the call.
 
 Run the differential suite after bootstrap.
 
