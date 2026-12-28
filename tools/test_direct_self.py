@@ -127,13 +127,13 @@ def exercise(folder, archive):
     # An unused private body passes ordinary checking, but must still
     # block publication when the staged library proof is incomplete.
     library = install / "std/core.c100"
-    original = library.read_bytes()
+    library_bytes = library.read_bytes()
     try:
-        library.write_bytes(original + b"\ni32 unchecked(i32 x){return x+1;}\n")
+        library.write_bytes(library_bytes + b"\ni32 unchecked(i32 x){return x+1;}\n")
         assert b"strict library proof failed" in rebuild("-o", dest)
         assert not dest.exists()
     finally:
-        library.write_bytes(original)
+        library.write_bytes(library_bytes)
     compiler = install / "bin/c100-ir"
     compiler.rename(backup)
     assert b"missing direct compiler" in rebuild("-o", dest)
