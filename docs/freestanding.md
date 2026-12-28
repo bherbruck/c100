@@ -205,6 +205,33 @@ guard failures and rollback.
 python3 tools/test_seed_transform_native.py --stream bin/c100-ir --zero build/c100
 ```
 
+### Checked loop and call shortcuts
+
+The direct emitter also recognizes an inner loop accumulating byte
+products into an `i32` or `u32`. Each index is a product plus an
+offset, optionally with a leading bias. One stream advances by one
+and the other by an invariant stride. Strides, fixed offsets and the
+exclusive bound are `usize` literals or invariant bindings. Only the
+counter and accumulator may change in the body. The selector checks
+resolved binding identities and the expression tree. Extra statements,
+a loop contract or a changing stride keep the ordinary checked path.
+
+For a nonempty range the compiler tests each last index in unsigned
+128-bit arithmetic before reading either slice. With `M = 2^64 - 1`,
+the largest possible expression is `M*M + 2*M = 2^128 - 1`. A final
+value below the slice length therefore proves all the nonnegative
+intermediate results fit a `usize`. A separate check bounds the
+accumulator by its initial value plus 65,025 per remaining iteration.
+If either proof fails the original loop runs from the original counter,
+preserving the first trap and all earlier effects.
+
+For ABI 2 transforms, a direct recursive call can return its evaluated
+argument locally when the callee opens with `if (x < literal) { return x; }`.
+This requires one integer parameter, the same return type, no contracts
+and sufficient logical depth and scratch for the nested frame. All other
+cases enter the original callee. These shortcuts leave the logical slot
+charge unchanged. See the [paired ABI measurements](../bench/transform-results.md).
+
 ## Linux AArch64 objects
 
 The development driver runs on Linux x86-64. Use `--freestanding` on
