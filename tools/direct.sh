@@ -25,6 +25,7 @@ usage() {
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 prove FILE --json [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
@@ -605,6 +606,13 @@ perform() {
                 replay "$proof_target" "$work/product" > "$work/report" ;;
             40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
+            100|101|102)
+                proof_snapshot
+                case $action in
+                    100) compile --inventory-locked ;;
+                    101) compile --inventory-strict-locked ;;
+                    102) compile --inventory-expired-locked ;;
+                esac ;;
             60)
                 if [ -n "$pin" ]; then compile --certificate-coverage-project-locked
                 else compile --certificate-coverage-project

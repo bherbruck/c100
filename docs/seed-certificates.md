@@ -333,9 +333,10 @@ The highest status wins. An empty module succeeds. Read
 `summary.checked` and `summary.unsupported` alongside `ok`. A successful
 scan can contain functions with no replayed claims. Use `--require-cert`
 when specific evidence is mandatory. The standalone scan covers one
-entry at a time. The stage-zero driver retains the broader
-[rule matrix](certificate-coverage.md), strict symbolic verification and
-project-directory aggregation.
+entry at a time. The separate [standalone obligation inventory](proof-inventory.md#standalone-inventory)
+reports symbolic outcomes and supports strict refusal without issuing
+evidence. The stage-zero driver retains the broader [rule matrix](certificate-coverage.md),
+symbolic reasoning and project-directory aggregation.
 
 The raw single-file form is `c100-ir --certificate-coverage`. For a file
 with imports use `--certificate-coverage-project` or

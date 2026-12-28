@@ -344,6 +344,7 @@ def exercise(folder):
     limits(path)
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    exercise(Path(tmp))
-print("Symbolic inventory, source sites, domain gaps and missing replay evidence passed")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(Path(tmp))
+    print("Symbolic inventory, source sites, domain gaps and missing replay evidence passed")
