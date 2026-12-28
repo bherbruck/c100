@@ -488,7 +488,14 @@ def services(folder, compiler):
     for name in (b"pure", b"check", b"requires", b"terminates", b"invariant"):
         marker = b"#" + name + b"x"
         source = b"module k; " + marker + b" i32 f(){return 0;}"
-        assert command(standalone, source, 1) == f"E0400 at [10,{10+len(marker)})\n".encode()
+        # The scanner sees the complete directive. This is a syntax
+        # diagnostic, with exactly the same location as stage zero.
+        bad = folder / "directive.c100"
+        bad.write_bytes(source)
+        ref = run(ZERO, "check", bad, "--json", status=1)
+        error = json.loads(ref[0])["diagnostics"][0]
+        assert (error["code"], error["start"], error["end"]) == ("E0200", 10, 10+len(marker))
+        assert command(standalone, source, 1) == f"E0200 at [10,{10+len(marker)})\n".encode()
     # Skipping nested blocks must stop at the exact EOF on a missing
     # outer brace, even with more braces inside comments and trivia.
     for levels in (1, 256, 8192):
