@@ -52,6 +52,29 @@ static bool same_imports(Module *a, Module *b) {
     return !a && !b;
 }
 
+/* Each timed async run owns a fresh scheduler. All suspended frames must
+ * drain or unwind before the next trial may rebind retained native slots. */
+static Outcome execute(Context *c, Node *fn, uint64_t *args, NativePatch *image) {
+    const uint64_t fuel=UINT64_C(10000000);
+    Function *f=fn->codegen;
+    if (!(fn->flags & F_ASYNC))
+        return image ? patch_call(image,f->id,args) : evaluate(c,fn,args+1,fuel);
+    NativeEntry entry=patch_entry(image,f->id);
+    if (image && !entry) return (Outcome){.trap=-1};
+    AsyncRun *run=async_open(fn,fuel,entry);
+    if (!run) return (Outcome){.trap=-1};
+    Outcome out;
+    uint64_t task,clock;
+    unsigned slot;
+    int done;
+    do {
+        done=async_step(run,&out,&task,&clock,&slot);
+    } while (!done);
+    async_close(run);
+    if (done<0 && !out.trap) return (Outcome){.trap=-1};
+    return patch_resolve(image,out);
+}
+
 static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     struct timespec begin,end;
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return fail(b,"clock unavailable");
@@ -73,9 +96,12 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         return 2;
     }
     Node *fn=find_function(c,b->call[0]);
-    if (!fn || fn->type_params || (fn->flags & F_ASYNC) ||
+    if (!fn || fn->type_params || !fn->codegen ||
         (fn->type->elem->kind!=TY_BOOL && fn->type->elem->kind!=TY_INT))
-        return fail(b,"expected synchronous integer or boolean function");
+        return fail(b,"expected integer or boolean function");
+    if ((fn->flags & F_ASYNC) &&
+        (fn->params || fn->type->elem->kind!=TY_INT || fn->type->elem->bits!=32))
+        return fail(b,"expected async i32() or u32()");
     uint64_t args[257]={0};
     int n=0;
     for (Node *arg=fn->params; arg; arg=arg->next) {
@@ -84,8 +110,6 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         n++;
     }
     if (n!=b->argc) return fail(b,"unexpected arguments");
-    if (o.shared && next->program->tasks)
-        return fail(b,"native benchmarks require a synchronous program");
     if (b->active.program) {
         Context *prior=&b->active.ctx;
         /* Native code uses the live ABI. Only editor benchmarks can
@@ -96,16 +120,14 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
                structural_edit(prior,c,EDIT_CONSTANTS)))))
             return fail(b,"interface or imports changed");
     }
-    Outcome out;
     if (o.shared) {
         next->image=patch_prepare(c,next->program,o,mode ? b->active.image : NULL);
         if (!next->image) return fail(b,"native build failed");
         /* The benchmark owns both generations exclusively. A failed
          * comparison terminates the run and releases both generations. */
         patch_activate(next->image);
-        Function *f=fn->codegen;
-        out=patch_call(next->image,f->id,args);
-    } else out=evaluate(c,fn,args+1,UINT64_C(10000000));
+    }
+    Outcome out=execute(c,fn,args,next->image);
     if (out.trap<0) return fail(b,"evaluation failed");
     if (out.trap) {
         fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,out.span.start,out.span.end);
@@ -119,7 +141,7 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     if (!mode && o.shared) {
         /* Outside the timed interval, compare each independently built
          * cold program to the interpreter before trusting its answer. */
-        Outcome reference=evaluate(c,fn,args+1,UINT64_C(10000000));
+        Outcome reference=execute(c,fn,args,NULL);
         if (reference.trap || out.value!=reference.value)
             return fail(b,"native result differs from clean interpretation");
     }

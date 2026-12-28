@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_patch import CC, ROOT, SOURCE, session, retirement, async_fallback
+from test_patch import CC, ROOT, SOURCE, session, retirement, async_patches
 
 LIB = Path(sys.argv[2]).resolve(strict=True)
 ENV = dict(os.environ, C100_CLANG="/no/clang")
@@ -175,5 +175,6 @@ with tempfile.TemporaryDirectory(prefix="c100 native test ") as folder:
     recycle(src)
     proof_workers(src)
     retirement(src, LIB)
-    async_fallback(src, LIB)
+    async_patches(src, LIB)
+    retirement(src, LIB, tasks=True)
 print(f"Verified compiler edits, worker restart, proof gates, rollback, trap spans, retirement and async with {LIB.name}")

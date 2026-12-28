@@ -10,7 +10,20 @@ of a nonempty byte string and a different replacement. It never writes
 the source. Put project options `--root DIR` and `--locked PATH` before
 `--call`. Choose a synchronous root function returning an integer or
 boolean with at most 256 scalar arguments. Each call has a ten-million
-instruction budget.
+instruction budget. You can also select a zero-argument async `i32` or
+`u32` root. The timer includes creating a fresh scheduler, running through
+completion and releasing the task state. Scripted input is empty and the
+clock is virtual. A trap stops the trial and reports the current source
+location.
+
+```sh
+build/c100 bench examples/async.c100 --native --replace 'return x;' 'return x+2;' --samples 20 --warmup 3 --call answer
+```
+
+This edit changes a child function used twice by the same parent. Each
+successful trial checks the result against a clean execution. The separate
+[suspension benchmark](../bench/pending.py) measures a request made
+while earlier children are still running.
 
 The [C100 coordinator](../tools/bench.c100) first asks for two independent
 clean compilations and calls, edited then original. It alternates the two
@@ -49,7 +62,7 @@ build/c100 bench compiler/seed.c100 --native --llvm-lib /lib/x86_64-linux-gnu/li
 ```
 
 In native mode the C100 coordinator uses the same alternating snapshots
-and timing policy. Choose a synchronous program with a stable interface
+and timing policy. Choose a program with a stable interface
 and identical imports. Each cold build starts with an empty native table.
 The timed interval includes compiling the selected bodies, linking,
 loading, activating the private table and the first call. After each cold

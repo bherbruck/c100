@@ -123,6 +123,24 @@ i32 answer(){return identity(current());}
     data=run(src,*opts,"--replace","x - 1","x - 2","--samples","2","--warmup","0",
              "--call","f","18446744073709551615",env=ready)
     assert data["totals"]["native_full"]==2 and data["totals"]["peak_images"]==1,data
+    tasks = (ROOT/"examples/async.c100").read_text() + "\ni32 scale(i32 n){return n+5;}\n"
+    src.write_text(tasks)
+    for flags in ([], opts):
+        env = ready if flags else dict(os.environ, PATH="")
+        for before, after, call in [("return x;", "return x+2;", ["answer"]),
+                                    ("n+5", "n+6", ["scale", "2"])]:
+            trial=run(src,*flags,"--replace",before,after,"--samples","4","--warmup","1",
+                      "--call",*call,env=env)
+            if flags:
+                counts=trial["totals"]
+                assert counts["native_emitted"]==4 and counts["native_full"]==0, trial
+                assert counts["peak_images"]==2, trial
+        edits=("--replace","return x;","return x / 0;","--call")
+        run(src,*flags,*edits,"identity","2",status=2,env=env)
+        bad=tasks.replace("return x;", "return x / 0;")
+        start=bad.index("x / 0")
+        trap=run(src,*flags,*edits,"answer",status=101,env=env)
+        assert f"T0002 at [{start},{start+5})".encode() in trap, trap
     src.write_text(text)
     assert src.read_text()==text and list(Path(tmp).iterdir())==[src]
 print("C100 edit benchmark, raw timings, clean evaluations, bounds and failure modes passed")

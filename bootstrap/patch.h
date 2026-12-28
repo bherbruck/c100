@@ -15,6 +15,7 @@ unsigned patch_emitted(NativePatch *);
 unsigned patch_compacted(NativePatch *);
 unsigned patch_images(NativePatch *);
 NativeEntry patch_entry(NativePatch *, unsigned slot);
+Outcome patch_resolve(NativePatch *, Outcome);
 Outcome patch_call(NativePatch *, unsigned slot, uint64_t *input);
 
 /* Internal shared-image backend. A NULL selection requests ordinary output. */

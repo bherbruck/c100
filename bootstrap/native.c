@@ -252,7 +252,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         fputs("c100: --cache supports ordinary synchronous executable builds only\n", stderr);
         return 2;
     }
-    if (selected && (!o->shared || p->tasks || o->core || o->host)) return 2;
+    if (selected && (!o->shared || o->core || o->host)) return 2;
     if (p->tasks && o->host) {
         diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
         print_diagnostics(c,false);

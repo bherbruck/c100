@@ -681,7 +681,7 @@ static void poll_run(Snapshot *s, bool drain) {
     fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,done<0?"false":"true");
     progress(s,!done);
     if (done) {
-        result(s,s->root->decl->type->elem,out);
+        result(s,s->root->decl->type->elem,patch_resolve(s->image,out));
         async_close(s->run);
         s->run = NULL;
         s->root = NULL;

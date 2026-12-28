@@ -183,7 +183,19 @@ benchmark](../bench/extensions.py) calls a saved lexer handle on each edit.
 
 The default engine uses checked IR. Both engines limit each live call to ten million instructions and serialize calls and publication. Handles resolve through the current generation's table every time.
 
-For synchronous native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots. If all 32 images still own code and the patch needs a new image, the loader selects the two with the fewest remaining IR instructions in total. It recompiles their surviving slots together with the changed functions. A successful update then holds 31 images. Until every replacement entry resolves, the old generation remains callable. Async programs use whole images and pin the running generation until completion.
+For native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots. If all 32 images still own code and the patch needs a new image, the loader selects the two with the fewest remaining IR instructions in total. It recompiles their surviving slots together with the changed functions. A successful update then holds 31 images. Until every replacement entry resolves, the old generation remains callable.
+
+For an async function, the slot names a cold constructor. Its private poll
+function lives in the same image. An edit to either part emits both. A
+retained poll body can call a newly compiled synchronous function or
+construct a task using a replaced slot. A suspended root pins its entire
+generation, including the table and every poll function, until it drains
+or traps. The next successful publication can then rebind the table.
+If any stage of a patch fails, the previous table still works. Both direct
+calls and polls recover a trap location from the current slot and
+instruction, even when a comment moved the source without changing code.
+The [suspended-task benchmark](../bench/async-patches.md) checks this update
+path with two live children.
 
 The lexer scans intervening trivia and reuses byte-identical declarations
 in unchanged prefixes and suffixes only at neutral lexical boundaries.

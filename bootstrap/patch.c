@@ -66,11 +66,12 @@ static Image *load(Context *ctx, Program *p, Options opts, const bool *selected)
     return image;
 }
 
-/* Match the complete inputs consumed by the synchronous live emitter.
+/* Match the complete inputs consumed by the live emitter.
  * Call sites refer to stable slot IDs, never the body of an inlined callee.
  * Byte offsets are resolved from the active generation on trap. */
 static bool same_code(Function *a, Function *b) {
-    if (a->id != b->id || a->decl->kind != b->decl->kind || a->slots != b->slots ||
+    if (a->id != b->id || a->decl->kind != b->decl->kind ||
+        ((a->decl->flags ^ b->decl->flags) & F_ASYNC) || a->slots != b->slots ||
         a->input != b->input || a->result != b->result || a->count != b->count)
         return false;
     for (unsigned i=0; i<a->count; ++i) {
@@ -91,9 +92,9 @@ NativePatch *patch_prepare(Context *ctx, Program *p, Options opts, NativePatch *
     bool needed[MAX_IMAGES] = {false};
     uint64_t cost[MAX_IMAGES] = {0};
     unsigned kept = 0;
-    /* A coroutine has a separate constructor and poll body. Keep its whole
-     * image together, with ordinary byte spans, until the run drains. */
-    if (p->tasks || (old && old->program->tasks)) old = NULL;
+    /* Each coroutine slot owns its constructor and private poll body
+     * together. The live loop pins the table until the root drains. */
+    if (old && old->program->tasks != p->tasks) old = NULL;
     if (old && p->count < old->program->count) return NULL;
     for (Function *f=p->first; f; f=f->next) {
         unsigned id = f->id;
@@ -130,7 +131,7 @@ NativePatch *patch_prepare(Context *ctx, Program *p, Options opts, NativePatch *
             }
     }
     if (patch->emitted) {
-        Image *image = load(ctx,p,opts,p->tasks ? NULL : selected);
+        Image *image = load(ctx,p,opts,selected);
         if (!image) return NULL;
         patch->images[patch->count++] = image;
         for (unsigned i=1; i<=p->count; ++i) if (selected[i]) {
@@ -174,6 +175,19 @@ NativeEntry patch_entry(NativePatch *patch, unsigned id) {
     return patch && id && id <= patch->program->count ? patch->entries[id] : NULL;
 }
 
+/* Both ordinary calls and suspended polls use (slot, instruction)
+ * coordinates. The trap may come from a nested callee in any retained
+ * image. Locationless scheduler failures still use the sentinel (0,0). */
+Outcome patch_resolve(NativePatch *patch, Outcome out) {
+    if (!patch || out.trap<=0) return out;
+    if (patch->program->tasks && out.trap==EXECUTOR && !out.span.start && !out.span.end) return out;
+    size_t id=out.span.start, pc=out.span.end;
+    Function *f=id && id<=patch->program->count ? patch->program->first->table[id] : NULL;
+    if (!f || pc>f->count) out.trap=-1;
+    else out.span=pc ? f->code[pc-1].span : f->origin;
+    return out;
+}
+
 Outcome patch_call(NativePatch *patch, unsigned id, uint64_t *input) {
     NativeEntry entry = patch_entry(patch,id);
     if (!entry) return (Outcome){.trap=-1};
@@ -183,13 +197,7 @@ Outcome patch_call(NativePatch *patch, unsigned id, uint64_t *input) {
     uint64_t value = 0;
     if (!setjmp(m->unwind)) entry(m,&value,input);
     Outcome out = {.trap=m->trap,.value=m->trap?0:value,.span={NULL,m->start,m->end}};
-    if (out.trap && !patch->program->tasks) {
-        Function *f = m->start && m->start <= patch->program->count ?
-                      patch->program->first->table[m->start] : NULL;
-        if (!f || m->end > f->count) out.trap = -1;
-        else out.span = m->end ? f->code[m->end-1].span : f->origin;
-    }
     rt_clear(m);
     free(m);
-    return out;
+    return patch_resolve(patch,out);
 }

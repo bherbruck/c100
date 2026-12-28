@@ -39,6 +39,11 @@ here = Path(__file__).parent
 ll = next(Path(a) for a in sys.argv if a.endswith(".ll"))
 text = ll.read_text()
 ids = [int(i) for i in re.findall(r"^define void @f(\d+)\(", text, re.M)]
+# Each emitted constructor's private poll definition stays in the
+# same image, and unselected poll bodies must not leak into a patch.
+polls = re.findall(r"^define internal void @poll(\d+)\(", text, re.M)
+used = re.findall(r"call i64 @rt_create\(ptr %m, ptr @poll(\d+),", text)
+assert polls == used and all(int(slot) in ids for slot in polls)
 with (here / "calls").open("a") as log:
     print(json.dumps(ids), file=log)
 failure = (here / "failure").read_text()
@@ -149,10 +154,14 @@ def replacements(src):
         assert request("call capture 38")["value"] == 74
 
 
-def retirement(src, library=None):
+def retirement(src, library=None, tasks=False):
     count = 40
 
     def source(n):
+        if tasks:
+            funcs = [f"async i32 f{i}(){{await yield_now();return {int(i < n)};}}" for i in range(count)]
+            total = " + ".join(f"(await f{i}())" for i in range(count))
+            return "module many;\n" + "\n".join(funcs) + f"\nasync i32 sum(){{return {total};}}\n"
         funcs = [f"i32 f{i}(){{return {int(i < n)};}}" for i in range(count)]
         total = " + ".join(f"f{i}()" for i in range(count))
         return "module many;\n" + "\n".join(funcs) + f"\ni32 sum(){{return {total};}}\n"
@@ -170,6 +179,12 @@ def retirement(src, library=None):
     with session(src, env, library) as (proc, request):
         assert request()["native_emitted"] == count + 1
         handle = request("handle sum")["handle"]
+        def total():
+            if not tasks:
+                return request("call " + handle)["value"]
+            assert request("start " + handle)["pending"]
+            return request("drain")["value"]
+
         for n in range(1, count + 1):
             src.write_text(source(n))
             compact = n >= 32 and n % 2 == 0
@@ -177,7 +192,7 @@ def retirement(src, library=None):
                 failure.write_text("binding")
                 rejected = request(f"reload {n}")
                 assert not rejected["ok"] and rejected["revision"] == n, rejected
-                assert request("call " + handle)["value"] == n - 1
+                assert total() == n - 1
                 failure.write_text("")
             reply = request(f"reload {n}")
             images = 1+n if n<32 else 31+n%2
@@ -188,24 +203,115 @@ def retirement(src, library=None):
                 ids = json.loads((src.parent/"calls").read_text().splitlines()[-1])
                 assert n in ids and len(ids) == reply["native_emitted"], ids
                 assert count + 1 not in ids, ids  # original sum need not be recompiled
-            assert request("call " + handle)["value"] == n
+            assert total() == n
             # Count mappings by deleted image path to catch a missed dlclose.
             mappings = Path(f"/proc/{proc.pid}/maps").read_text().splitlines()
             paths = {line.split()[-2] for line in mappings if "/c100-live-" in line}
             assert len(paths) == reply["native_images"], (paths, reply)
 
 
-def async_fallback(src, library=None):
-    example = (ROOT / "examples/async.c100").read_text()
-    src.write_text(example)
-    with session(src, library=library) as (_, request):
-        assert request()["native_emitted"] == 2
-        src.write_text(example.replace("a + b", "a + b + 1"))
-        reply = request("reload 1")
-        assert reply["ok"] and reply["native_emitted"] == 2 and reply["native_images"] == 1, reply
-        assert reply["native_full"] and not reply["native_compacted"], reply
-        assert request("start answer")["pending"]
+def async_patches(src, library=None):
+    program = """module tasks;
+i32 scale(i32 n){return 84 / n;}
+async i32 child(i32 n) #requires(n >= 0) {
+    await yield_now();
+    return scale(n) + 1;
+}
+async i32 answer(){
+    auto chosen = child;
+    scope {
+        auto pending = spawn chosen(2);
+        return await pending;
+    }
+}
+"""
+    src.write_text(program)
+    env = None
+    if not library:
+        wrapper = src.parent / "task probe"
+        wrapper.write_text(WRAPPER)
+        wrapper.chmod(0o700)
+        failure = src.parent / "failure"
+        failure.write_text("")
+        env = dict(os.environ, REAL_CLANG=os.environ.get("C100_CLANG", "clang"), C100_CLANG=str(wrapper))
+    with session(src, env, library) as (_, request):
+        ready = request()
+        assert ready["native_full"] and ready["native_emitted"] == 3, ready
+        handle = request("handle answer")["handle"]
+        rev = 1
+
+        def publish(text, ids):
+            nonlocal rev
+            src.write_text(text)
+            log = src.parent / "calls"
+            if not library:
+                log.write_text("")
+            reply = request(f"reload {rev}")
+            rev += 1
+            assert reply["ok"] and reply["revision"] == rev, reply
+            assert not reply["native_full"] and not reply["native_compacted"], reply
+            assert reply["native_emitted"] == len(ids), reply
+            if not library:
+                assert [json.loads(row) for row in log.read_text().splitlines()] == ([ids] if ids else [])
+            return reply
+
+        def answer():
+            assert request("start " + handle)["pending"]
+            return request("drain")
+
+        # A live poll frame must keep both its own image and all callees.
+        assert request("start " + handle)["pending"]
+        for _ in range(2):
+            assert request("poll")["pending"]
+        changed = program.replace(" + 1", " + 2")
+        src.write_text(changed)
+        assert request("reload 1")["error"] == "busy"
         assert request("drain")["value"] == 43
+        assert publish(changed, [2])["native_images"] == 2
+        assert answer()["value"] == 44
+        sync = changed.replace("84 / n", "80 / n")
+        if not library:
+            # A failed lookup in the third image must not rebind the first two.
+            src.write_text(sync)
+            failure.write_text("slot")
+            assert request("reload 2")["error"] == "native build failed"
+            failure.write_text("")
+            assert answer()["value"] == 44
+        assert publish(sync, [1])["native_images"] == 3
+        assert answer()["value"] == 42
+
+        # Trap in the patched synchronous callee, both directly and via
+        # an unchanged child. Location-only edits never invoke the backend.
+        zero = sync.replace("chosen(2)", "chosen(0)")
+        publish(zero, [3])
+        shifted = "// 🕰\n" + zero.replace("80 / n", "80  /  n")
+        publish(shifted, [])
+        for trap in [answer(), request("call scale 0")]:
+            offset = shifted.encode().index(b"80  /  n")
+            assert trap["trap"] == "T0002" and (trap["start"], trap["end"]) == (offset, offset+8), trap
+
+        # Resume a changed poll body and then move its failed operation.
+        bad = shifted.replace("scale(n) + 2", "scale(2) + 1 / n")
+        publish(bad, [2])
+        moved = "// again\n" + bad
+        publish(moved, [])
+        trap = answer()
+        offset = moved.encode().index(b"1 / n")
+        assert trap["trap"] == "T0002" and (trap["start"], trap["end"]) == (offset, offset+5), trap
+
+        # The cold task checks requires before the first suspension.
+        pre = moved.replace("chosen(0)", "chosen(-1)")
+        publish(pre, [3])
+        trap = answer()
+        assert trap["trap"] == "T0004" and not trap["pending"], trap
+        relocated = "// moved\n" + pre
+        publish(relocated, [])
+        again = answer()
+        assert again["trap"] == "T0004" and not again["pending"], again
+        for field in ("start", "end"):
+            assert again[field] == trap[field] + len("// moved\n"), (trap, again)
+        publish(sync, [2,3])
+        assert answer()["value"] == 42
 
 
 def main():
@@ -213,8 +319,9 @@ def main():
         src = Path(path) / "program.c100"
         replacements(src)
         retirement(src)
-        async_fallback(src)
-    print("Native LLVM slot selection, rollback, trap spans, image retirement and async fallback passed")
+        async_patches(src)
+        retirement(src, tasks=True)
+    print("Native LLVM slot selection, rollback, trap spans, image retirement and async patching passed")
 
 
 if __name__ == "__main__":

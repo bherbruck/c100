@@ -32,8 +32,9 @@ and target machine before acknowledging each request. A worker crash
 during a request or a broken channel rejects the edit. The next
 compilation starts a new worker. A location-only edit needs no request.
 The parent links a private shared object with the same
-runtime and checks every selected entry before activating it. Async
-sessions still replace a complete image after active tasks drain.
+runtime and checks every selected entry before activating it. An async
+slot includes both its constructor and poll function. The [active
+generation](live.md#polling-an-async-root) stays pinned until tasks drain.
 A failed load, generation or link rejects publication. There is no
 automatic backend change. LLVM verification concerns IR structure.
 C100's contracts and proof checks still run before code generation.
@@ -136,5 +137,5 @@ See the linked reports for the command lines and checks.
 
 Run `python3 tools/test_llvm.py build/c100 "$lib"` to test loader errors,
 linker failure, worker retirement and crash recovery, background proof gates, handle stability, trap locations, image retirement, compiler
-edits and async fallback. The [CI job](../.github/workflows/ci.yml) also
+edits and async patches. The [CI job](../.github/workflows/ci.yml) also
 runs this suite with a sanitized driver.

@@ -137,16 +137,23 @@ def imports():
         assert call("call tick 1")["value"] == 9
 
 
-def pin():
+def pin(opts):
     task = "async i32 slow(){await yield_now();return tick(1);}"
     save(src, BASE + task)
-    with session("--derive-cert", "midpoint") as call:
-        assert call("start slow")["pending"]
+    with session("--derive-cert", "midpoint", *opts) as call:
+        handle = call("handle slow")["handle"]
+        assert call("start " + handle)["pending"]
+        assert call("poll")["pending"]
         save(src, UPDATE + task)
         assert wait(call, 1, "queued")["revision"] == 1
         assert call("call tick 1")["value"] == 2
         assert call("drain")["value"] == 2
-        assert wait(call, 2)["revision"] == 2
+        update = wait(call, 2)
+        assert update["revision"] == 2
+        if opts:
+            assert update["native_emitted"] == 2 and not update["native_full"], update
+        assert call("start " + handle)["pending"]
+        assert call("drain")["value"] == 5
         assert call("call tick 1")["value"] == 5
 
 
@@ -205,6 +212,7 @@ if __name__ == "__main__":
             opts = ["--native", "--llvm-lib", str(Path(sys.argv[2]).resolve(strict=True))]
             simple(opts)
             proofs(opts)
+            pin(opts)
         else:
             save(src, BASE)
             run("serve", src, "--watch", "--session", "invalid", "--watch", status=2)
@@ -212,8 +220,8 @@ if __name__ == "__main__":
             for opts in ([], ["--native"]):
                 simple(opts)
                 proofs(opts)
+                pin(opts)
             imports()
-            pin()
             installed()
             race()
     print("Watched sessions passed publication, saved handles, errors, proof gating and repair")

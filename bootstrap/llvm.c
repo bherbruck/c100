@@ -665,7 +665,8 @@ static void coroutine(Emitter *e, Function *f) {
     line("  %%handle = call i64 @rt_create(ptr %%m, ptr @poll%u, i32 %u, ptr %%args, "
          "i32 %u, i32 %u, i32 %u, i64 %zu, i64 %zu)\n"
          "  store i64 %%handle, ptr %%out\n  ret void\n}\n",
-         f->id,f->id,f->input,f->slots,f->result,f->origin.start,f->origin.end);
+         f->id,f->id,f->input,f->slots,f->result,
+         e->patch ? f->id : f->origin.start,e->patch ? 0 : f->origin.end);
     line("define internal void @poll%u(ptr %%m, ptr %%out, ptr %%frame) {\n"
          "  %%resume = call i32 @rt_pc(ptr %%m)\n"
          "  switch i32 %%resume, label %%invalid [i32 0, label %%i0\n",f->id);
@@ -834,7 +835,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
             /* A live trap carries (slot, one-based instruction), with zero
-             * reserved for function entry. patch_call maps the location to
+             * reserved for function entry. patch_resolve maps the location to
              * the current source even if this machine code predates edits. */
             Ins x = f->code[i];
             if (selected) x.span = (Span){NULL,f->id,i+1};
