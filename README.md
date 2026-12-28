@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.5 distribution](docs/0.5.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.6 distribution](docs/0.6.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -57,7 +57,7 @@ The midpoint evaluation prints `42`. The interpreter and compiled program exit s
 | `make sanitize` | Repeat the suite with a stage-zero compiler instrumented by AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make ci` | Run the normal, sanitized and distribution checks used by continuous integration |
 | `make bootstrap` | Build stages 1–3, compare token boundaries, intermediate output and executable bytes, test stages 2 and 3 |
-| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.5-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
+| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.6-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
 | `make bench` | Print measurements for 100, 1,000 and 10,000 functions |
 | `make clean` | Remove the generated build directory |
 
@@ -86,7 +86,7 @@ The initial result is 1. Changing the lower bound from 48 to 49 makes it 0. This
 | Functions and storage | [Function values and closure layouts](examples/callables.c100), [callbacks](examples/callback.c100), [records and views](examples/ledger.c100), [loans and closures](examples/ownership.c100), [regions](examples/regions.c100) |
 | Typed errors and generics | [Match and propagation](docs/semantics.md), [explicit specialization](docs/generics.md), [combined example](examples/generics.c100) |
 | Async execution | [Tasks, cancellation, virtual I/O and replay](docs/tasks.md), [example](examples/async.c100), [latency with pending tasks](bench/pending-results.md) |
-| Embedding | [Freestanding objects](docs/freestanding.md), [byte parser](examples/packet.c100), [borrowed callbacks](examples/borrowed.c100) |
+| Embedding | [Freestanding objects](docs/freestanding.md), [byte parser](examples/packet.c100), [CSV fields](docs/csv.md), [JSON documents](docs/json.md), [borrowed callbacks](examples/borrowed.c100) |
 | Library | [Portable modules](std/README.md), [API discovery](docs/discovery.md), [module imports](examples/modules.c100) |
 | Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [interpreter measurements](bench/results.md), [native patch measurements](bench/patch-results.md) |
 | Verification | [Counterexamples, replay, strict and exhaustive verification](docs/verification.md), [loop termination](examples/count.c100) |
@@ -96,4 +96,4 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-Stage zero 0.5 supports cooperative tasks with deterministic input and virtual time. OS-backed async I/O, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.6 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input) and virtual time. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

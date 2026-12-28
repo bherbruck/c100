@@ -17,7 +17,7 @@ The [scalar body cache](live.md#publication-and-reuse) can replay eligible type 
 
 ## Extension gates
 
-Stage zero 0.5 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.6 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
@@ -26,14 +26,14 @@ self-hosting corpus is unchanged. These additional tests run under `make test`.
 | §4.1 | Two-word `fn_ref` parameters can borrow local closures and thin bindings, with forwarding and contract checks. | [Callbacks and rejected escapes](../tools/test_borrowed.py) |
 | B | Copyable [Option and Result values](semantics.md), exhaustive match and propagation through postconditions and cleanup. | [Flow checks](../tools/test_extension_flow.py) |
 | C | [Explicit specialization](generics.md), recursion through identical instances, concrete type reuse and bounded expansion. | [Generics](../tools/test_generics.py) |
-| D | Eight [portable modules](../std/README.md), byte operations, UTF-8 validation, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
+| D | Ten [portable modules](../std/README.md), [JSON](json.md), [CSV](csv.md), byte operations, UTF-8 validation, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
 | E | Cold constructors, explicit suspension, checked frames, live state and join consumption. | [Async semantics](../tools/test_async_sema.py) |
 | F | FIFO execution, scoped children, explicit joins and pinned live generations. | [Differential and live tests](../tools/test_async.py) |
-| G | Scripted input, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |
+| G | Scripted and hosted byte input, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Hosted input](../tools/test_stdin.py), [schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |
 | H | Native LLVM coroutines and interpreter parity on Linux x86-64. Freestanding and hosted linkage checks. | [Pending-task measurements](../bench/pending-results.md), [layout probes](../tools/test_abi.py) |
 
-The [task profile](tasks.md) supports simulated byte streams. Operating
-system event adapters, parallel task migration, owner-carrying tagged
+The [task profile](tasks.md) supports scripted streams and Linux standard input.
+General event adapters, parallel task migration, owner-carrying tagged
 payloads, the wider hosted and protocol libraries and a general C callback
 interface remain outside this release. AArch64 support covers compilation
 of layout probes and generated objects, with no runtime execution claim.

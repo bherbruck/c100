@@ -1,0 +1,292 @@
+module std.json;
+import std.utf8;
+
+pub enum Kind {
+    End, ObjectStart, ObjectEnd, ArrayStart, ArrayEnd, Colon, Comma,
+    String, Number, True, False, Null
+};
+
+pub struct Token {
+    Kind kind;
+    usize start;
+    usize end;
+};
+
+pub enum JsonError {
+    InvalidOffset, UnexpectedByte, InvalidLiteral, InvalidNumber,
+    UnterminatedString, UnescapedControl, InvalidEscape, InvalidSurrogate, InvalidUtf8,
+    UnexpectedToken, UnexpectedEnd, DepthLimit
+};
+
+#pure #terminates
+bool space(u8 c) {
+    return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+#pure #terminates
+bool delimiter(u8 c) {
+    return space(c) || c == 123 || c == 125 || c == 91 || c == 93 || c == 58 || c == 44;
+}
+
+#pure #terminates
+bool digit(u8 c) {
+    return c >= 48 && c <= 57;
+}
+
+#pure #terminates
+bool hex(u8 c) {
+    return digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+enum Unit { Scalar, High, Low };
+
+// Validate all four hex digits. The first two determine whether this is a
+// UTF-16 surrogate and, if so, which half of a pair it represents.
+#pure #terminates
+Result<Unit, JsonError> code_unit(slice<u8> bytes, usize i) {
+    if (i > bytes.len || bytes.len - i < 4) { return Err(JsonError.InvalidEscape); }
+    u8 a = bytes[i];
+    u8 b = bytes[i + 1];
+    if (!hex(a) || !hex(b) || !hex(bytes[i + 2]) || !hex(bytes[i + 3])) {
+        return Err(JsonError.InvalidEscape);
+    }
+    if (a == 68 || a == 100) {
+        if (b == 56 || b == 57 || b == 65 || b == 66 || b == 97 || b == 98) {
+            return Ok(Unit.High);
+        }
+        if (b >= 67) { return Ok(Unit.Low); }
+    }
+    return Ok(Unit.Scalar);
+}
+
+// i points at a backslash. Consume one escape or a complete surrogate pair.
+#pure #terminates
+Result<usize, JsonError> escape(slice<u8> bytes, usize i) {
+    if (i > bytes.len || bytes.len - i < 2) { return Err(JsonError.InvalidEscape); }
+    u8 c = bytes[i + 1];
+    // Quote, backslash, slash, b, f, n, r and t.
+    if (c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116) {
+        return Ok(i + 2);
+    }
+    if (c != 117 || bytes.len - i < 6) { return Err(JsonError.InvalidEscape); }
+    Unit first = code_unit(bytes, i + 2)?;
+    if (first == Unit.Scalar) { return Ok(i + 6); }
+    if (first == Unit.Low || bytes.len - i < 12) { return Err(JsonError.InvalidSurrogate); }
+    if (bytes[i + 6] != 92 || bytes[i + 7] != 117) { return Err(JsonError.InvalidSurrogate); }
+    Unit second = code_unit(bytes, i + 8)?;
+    if (second != Unit.Low) { return Err(JsonError.InvalidSurrogate); }
+    return Ok(i + 12);
+}
+
+#pure #terminates
+Result<Token, JsonError> string_token(slice<u8> bytes, usize start)
+    #requires(start < bytes.len)
+{
+    usize i = start + 1;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        u8 c = bytes[i];
+        if (c == 34) { return Ok(Token{kind: Kind.String, start: start, end: i + 1}); }
+        if (c < 32) { return Err(JsonError.UnescapedControl); }
+        usize end = i + 1;
+        if (c == 92) {
+            end = escape(bytes, i)?;
+        } else {
+            if (c >= 128) {
+                match (utf8.decode(bytes, i)) {
+                    Ok(scalar) => { end = scalar.next; }
+                    Err(code) => { return Err(JsonError.InvalidUtf8); }
+                }
+            }
+        }
+        if (end <= i || end > bytes.len) { return Err(JsonError.InvalidOffset); }
+        i = end;
+    }
+    return Err(JsonError.UnterminatedString);
+}
+
+#pure #terminates
+usize digits(slice<u8> bytes, usize start)
+    #requires(start <= bytes.len)
+    #ensures(start <= result && result <= bytes.len)
+{
+    usize i = start;
+    while (i < bytes.len && digit(bytes[i]))
+        #invariant(start <= i && i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        i = i + 1;
+    }
+    return i;
+}
+
+// A nonzero integer, fraction and exponent each require at least one digit.
+// Keep the decimal spelling as a span, without converting to a machine number.
+#pure #terminates
+Result<Token, JsonError> number_token(slice<u8> bytes, usize start)
+    #requires(start < bytes.len)
+{
+    usize i = start;
+    if (bytes[i] == 45) { i = i + 1; }
+    if (i >= bytes.len || !digit(bytes[i])) { return Err(JsonError.InvalidNumber); }
+    if (bytes[i] == 48) {
+        i = i + 1;
+    } else {
+        i = digits(bytes, i);
+    }
+    if (i < bytes.len && bytes[i] == 46) {
+        i = i + 1;
+        if (i >= bytes.len || !digit(bytes[i])) { return Err(JsonError.InvalidNumber); }
+        i = digits(bytes, i);
+    }
+    if (i < bytes.len && (bytes[i] == 69 || bytes[i] == 101)) {
+        i = i + 1;
+        if (i < bytes.len && (bytes[i] == 43 || bytes[i] == 45)) { i = i + 1; }
+        if (i >= bytes.len || !digit(bytes[i])) { return Err(JsonError.InvalidNumber); }
+        i = digits(bytes, i);
+    }
+    if (i < bytes.len && !delimiter(bytes[i])) { return Err(JsonError.InvalidNumber); }
+    return Ok(Token{kind: Kind.Number, start: start, end: i});
+}
+
+#pure #terminates
+Result<Token, JsonError> literal(slice<u8> bytes, usize start)
+    #requires(start < bytes.len)
+{
+    if (bytes.len - start < 4) { return Err(JsonError.InvalidLiteral); }
+    u8 c = bytes[start];
+    u8 a = bytes[start + 1];
+    u8 b = bytes[start + 2];
+    u8 d = bytes[start + 3];
+    Kind kind = Kind.Null;
+    usize end = start + 4;
+    if (c == 116 && a == 114 && b == 117 && d == 101) {
+        kind = Kind.True;
+    } else {
+        if (c == 102 && a == 97 && b == 108 && d == 115) {
+            if (end >= bytes.len || bytes[end] != 101) { return Err(JsonError.InvalidLiteral); }
+            end = end + 1;
+            kind = Kind.False;
+        } else {
+            if (c != 110 || a != 117 || b != 108 || d != 108) { return Err(JsonError.InvalidLiteral); }
+        }
+    }
+    if (end < bytes.len && !delimiter(bytes[end])) { return Err(JsonError.InvalidLiteral); }
+    return Ok(Token{kind: kind, start: start, end: end});
+}
+
+// Skip JSON whitespace and return one token with a half-open byte span.
+// Pass token.end to the next call. Stop at Kind.End or the first error.
+// Checking the sequence and nesting of tokens is the caller's responsibility.
+pub #pure #terminates
+Result<Token, JsonError> next(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(JsonError.InvalidOffset); }
+    usize i = offset;
+    while (i < bytes.len && space(bytes[i]))
+        #invariant(i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        i = i + 1;
+    }
+    if (i >= bytes.len) { return Ok(Token{kind: Kind.End, start: i, end: i}); }
+    u8 c = bytes[i];
+    if (c == 34) { return string_token(bytes, i); }
+    if (c == 45 || digit(c)) { return number_token(bytes, i); }
+    if (c == 116 || c == 102 || c == 110) { return literal(bytes, i); }
+    usize end = i + 1;
+    if (c == 123) { return Ok(Token{kind: Kind.ObjectStart, start: i, end: end}); }
+    if (c == 125) { return Ok(Token{kind: Kind.ObjectEnd, start: i, end: end}); }
+    if (c == 91) { return Ok(Token{kind: Kind.ArrayStart, start: i, end: end}); }
+    if (c == 93) { return Ok(Token{kind: Kind.ArrayEnd, start: i, end: end}); }
+    if (c == 58) { return Ok(Token{kind: Kind.Colon, start: i, end: end}); }
+    if (c == 44) { return Ok(Token{kind: Kind.Comma, start: i, end: end}); }
+    return Err(JsonError.UnexpectedByte);
+}
+
+enum Phase { Value, FirstKey, FirstItem, Key, Colon, ArrayTail, ObjectTail, Done };
+
+// Validate exactly one complete JSON value and return its first token kind.
+// Arrays and objects can nest up to 64 levels. Duplicate names are accepted.
+pub #pure #terminates
+Result<Kind, JsonError> validate(slice<u8> bytes) {
+    // Each frame records which closing delimiter to expect.
+    u8[64] stack = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    Kind root = Kind.End;
+    Phase state = Phase.Value;
+    usize depth = 0;
+    usize offset = 0;
+    while (offset < bytes.len)
+        #invariant(offset <= bytes.len && depth <= stack.len)
+        #decreases(bytes.len - offset)
+    {
+        Token token = next(bytes, offset)?;
+        Kind k = token.kind;
+        if (k == Kind.End) { break; }
+        usize end = token.end;
+        if (end <= offset || end > bytes.len) { return Err(JsonError.InvalidOffset); }
+        offset = end;
+        if (root == Kind.End) { root = k; }
+        if (state == Phase.Done) { return Err(JsonError.UnexpectedToken); }
+        if (state == Phase.Colon) {
+            if (k != Kind.Colon) { return Err(JsonError.UnexpectedToken); }
+            state = Phase.Value;
+            continue;
+        }
+        if (k == Kind.Comma) {
+            if (state == Phase.ArrayTail) { state = Phase.Value; continue; }
+            if (state == Phase.ObjectTail) { state = Phase.Key; continue; }
+            return Err(JsonError.UnexpectedToken);
+        }
+        if (k == Kind.ObjectEnd || k == Kind.ArrayEnd) {
+            if (depth < 1) { return Err(JsonError.UnexpectedToken); }
+            if (k == Kind.ObjectEnd) {
+                if (state != Phase.FirstKey && state != Phase.ObjectTail) {
+                    return Err(JsonError.UnexpectedToken);
+                }
+            } else {
+                if (state != Phase.FirstItem && state != Phase.ArrayTail) {
+                    return Err(JsonError.UnexpectedToken);
+                }
+            }
+            depth = depth - 1;
+        } else {
+            if (state == Phase.FirstKey || state == Phase.Key) {
+                if (k != Kind.String) { return Err(JsonError.UnexpectedToken); }
+                state = Phase.Colon;
+                continue;
+            }
+            if (state != Phase.Value && state != Phase.FirstItem) {
+                return Err(JsonError.UnexpectedToken);
+            }
+            if (k == Kind.ObjectStart || k == Kind.ArrayStart) {
+                if (depth >= stack.len) { return Err(JsonError.DepthLimit); }
+                if (k == Kind.ArrayStart) {
+                    stack[depth] = 93;
+                    state = Phase.FirstItem;
+                } else {
+                    stack[depth] = 125;
+                    state = Phase.FirstKey;
+                }
+                depth = depth + 1;
+                continue;
+            }
+            if (k == Kind.Colon) { return Err(JsonError.UnexpectedToken); }
+        }
+        if (depth > stack.len) { return Err(JsonError.DepthLimit); }
+        if (depth < 1) {
+            state = Phase.Done;
+        } else {
+            if (stack[depth - 1] == 93) { state = Phase.ArrayTail; }
+            else { state = Phase.ObjectTail; }
+        }
+    }
+    if (state != Phase.Done) { return Err(JsonError.UnexpectedEnd); }
+    return Ok(root);
+}

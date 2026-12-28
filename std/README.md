@@ -42,6 +42,17 @@ shows both byte orders. Strict proofs cover arithmetic, access bounds and
 termination. The [differential suite](../tools/test_io.py) checks byte order
 and verifies that rejected writes leave the buffer intact.
 
+## Working with structured data
+
+[std.csv](../docs/csv.md) reads a field from a complete buffer or an
+incrementally received prefix. It returns offsets and a separator. The
+[example](../examples/csv_fields.c100) handles a split CRLF.
+
+[std.json](../docs/json.md) checks whole JSON documents and scans individual
+tokens. It validates UTF-8, escapes, number spelling and document structure.
+The [example](../examples/json_tokens.c100) validates an object and extracts
+the byte span of a number.
+
 ## Decoding UTF-8
 
 [std.utf8](utf8.c100) accepts borrowed bytes. `decode(bytes, offset)`

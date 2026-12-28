@@ -1,0 +1,44 @@
+module csv_fields;
+import std.csv;
+import std.mem;
+
+// The record delimiter may arrive in a later chunk. Retry from the same
+// field offset after retaining its bytes and appending new input.
+#pure #terminates
+Result<bool, csv.CsvError> records(slice<u8> prefix, slice<u8> data) {
+    csv.Field id = csv.read_field(prefix, 0, false)?;
+    if (id.quoted || id.separator != csv.Separator.Comma) { return Ok(false); }
+    match (csv.read_field(prefix, id.next, false)) {
+        Err(code) => { if (code != csv.CsvError.NeedMore) { return Ok(false); } }
+        Ok(early) => { return Ok(false); }
+    }
+
+    csv.Field name = csv.read_field(data, id.next, true)?;
+    if (!name.quoted || name.separator != csv.Separator.Record) { return Ok(false); }
+    usize start = name.start;
+    usize end = name.end;
+    if (start > end || end > data.len) { return Ok(false); }
+    auto raw = view(data, start, end);
+    // The comma is data. The doubled quote still occupies two bytes.
+    u8[5] expected = [97, 44, 34, 34, 98];
+    if (!mem.equal(raw, view(expected, 0, expected.len))) { return Ok(false); }
+
+    csv.Field first = csv.read_field(data, name.next, true)?;
+    if (first.start != first.end || first.separator != csv.Separator.Comma) { return Ok(false); }
+    csv.Field middle = csv.read_field(data, first.next, true)?;
+    if (middle.separator != csv.Separator.Comma) { return Ok(false); }
+    // A comma promises another field, even at EOF.
+    csv.Field last = csv.read_field(data, middle.next, true)?;
+    return Ok(last.start == last.end && last.next == data.len && last.separator == csv.Separator.End);
+}
+
+#terminates
+i32 main() {
+    // The first record is 1,"a,""b" followed by CRLF. The second is ,z,
+    u8[14] bytes = [49, 44, 34, 97, 44, 34, 34, 98, 34, 13, 10, 44, 122, 44];
+    match (records(view(bytes, 0, 10), view(bytes, 0, bytes.len))) {
+        Ok(valid) => { if (!valid) { return 1; } }
+        Err(code) => { return 2; }
+    }
+    return 0;
+}

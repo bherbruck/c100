@@ -102,10 +102,14 @@ test: all
 	python3 tools/test_mem.py $(TEST_CC)
 	python3 tools/test_io.py $(TEST_CC)
 	python3 tools/test_utf8.py $(TEST_CC)
+	python3 tools/test_csv.py $(TEST_CC)
+	python3 tools/test_json.py $(TEST_CC)
+	python3 tools/test_json_document.py $(TEST_CC)
 	python3 tools/test_async.py $(TEST_CC)
 	python3 tools/test_async_sema.py $(TEST_CC)
 	python3 tools/test_async_metadata.py $(TEST_CC)
 	python3 tools/test_schedule.py $(TEST_CC)
+	python3 tools/test_stdin.py $(TEST_CC)
 
 .PHONY: sanitize
 sanitize: all build/c100-sanitize
@@ -122,6 +126,7 @@ bootstrap: all
 	python3 tools/test_seed_contracts.py
 	python3 tools/test_seed_effects.py
 	python3 tools/test_seed_callbacks.py
+	python3 tools/test_seed_widths.py
 
 .PHONY: dist bench
 dist: bootstrap

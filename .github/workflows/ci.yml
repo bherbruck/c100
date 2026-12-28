@@ -65,4 +65,7 @@ jobs:
           build/c100 status examples/midpoint.c100 > build/status.json
           build/c100 build examples/modules.c100 -o build/modules
           build/modules
+          build/c100 run examples/json_tokens.c100
+          build/c100 run examples/csv_fields.c100
+          printf '\000' | build/c100 run examples/stream.c100 --async packet --stdin
           build/c100 package

@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.5-linux-x86_64"
+NAME = "c100-0.6-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -55,6 +55,8 @@ def main():
             ["build/c100", "run", "examples/memory.c100"],
             ["build/c100", "run", "examples/binary.c100"],
             ["build/c100", "run", "examples/unicode.c100"],
+            ["build/c100", "run", "examples/json_tokens.c100"],
+            ["build/c100", "run", "examples/csv_fields.c100"],
             ["build/stage3", "check", "examples/callback.c100"],
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
@@ -73,6 +75,8 @@ def main():
             ["build/seed-midpoint"],
         ]:
             subprocess.run(command, cwd=install, check=True, timeout=30, stdout=subprocess.DEVNULL)
+        subprocess.run(["build/c100", "run", "examples/stream.c100", "--async", "packet", "--stdin"],
+                       input=b"\x00", cwd=install, check=True, timeout=10)
         assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()
         # Exercise both paths in the extracted toolchain after comparing
         # the exact archive. Rebuilding can change debug source paths.

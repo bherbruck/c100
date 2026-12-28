@@ -1,0 +1,58 @@
+module json_tokens;
+import std.json;
+
+// Count tokens in borrowed input. Stop at End after trailing whitespace.
+#pure #terminates
+Result<usize, json.JsonError> count_tokens(slice<u8> bytes) {
+    usize offset = 0;
+    usize count = 0;
+    while (offset < bytes.len)
+        #invariant(count <= offset && offset <= bytes.len)
+        #decreases(bytes.len - offset)
+    {
+        json.Token token = json.next(bytes, offset)?;
+        if (token.kind == json.Kind.End) { return Ok(count); }
+        usize end = token.end;
+        if (end <= offset || end > bytes.len) { return Err(json.JsonError.InvalidOffset); }
+        offset = end;
+        count = count + 1;
+    }
+    return Ok(count);
+}
+
+#terminates
+i32 main() {
+    // A leading space, {"msg":"Hi ☺","n":-1.25e+4} and a newline.
+    u8[31] data = [
+        32, 123, 34, 109, 115, 103, 34, 58, 34, 72, 105, 32, 226, 152, 186, 34,
+        44, 34, 110, 34, 58, 45, 49, 46, 50, 53, 101, 43, 52, 125, 10
+    ];
+    auto bytes = view(data, 0, data.len);
+    match (json.validate(bytes)) {
+        Ok(kind) => { if (kind != json.Kind.ObjectStart) { return 7; } }
+        Err(code) => { return 8; }
+    }
+    // The closing object delimiter is required.
+    match (json.validate(view(bytes, 0, 29))) {
+        Ok(kind) => { return 9; }
+        Err(code) => { if (code != json.JsonError.UnexpectedEnd) { return 10; } }
+    }
+    match (count_tokens(bytes)) {
+        Ok(count) => { if (count != 9) { return 1; } }
+        Err(code) => { return 2; }
+    }
+    match (json.next(bytes, 21)) {
+        Ok(token) => {
+            if (token.kind != json.Kind.Number || token.start != 21 || token.end != 29) {
+                return 3;
+            }
+        }
+        Err(code) => { return 4; }
+    }
+    // Truncate just after the exponent sign.
+    match (json.next(view(bytes, 0, 28), 21)) {
+        Ok(token) => { return 5; }
+        Err(code) => { if (code != json.JsonError.InvalidNumber) { return 6; } }
+    }
+    return 0;
+}

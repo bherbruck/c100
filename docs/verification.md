@@ -90,7 +90,7 @@ steps. Ordinary symbolic verification has no default deadline.
   representation, row count, term count or expression budget are discarded.
   Multiplication by small constants and bounds on nonnegative quotients
   and remainders are supported. General nonlinear reasoning is incomplete.
-- A direct integer slice store preserves the slice length and local scalar
+- A direct integer array or slice store preserves the slice length and local scalar
   facts. Each element read gets a fresh value. Writes through pointers and
   calls with external writes still discard potentially aliased bindings.
 - Forget potential writes at control-flow joins and loop headers. Check
@@ -193,8 +193,8 @@ or successful reproduction. Exit 1 means a witness, a vacuous run or a
 replay mismatch. Check `status` for `limit` versus `trap`. Exit 2 indicates
 an invocation, interpreter or file error. `--save PATH` exclusively creates
 a new canonical witness file when a failure occurs. Replay requires that
-format, the recorded target, VM profile and a matching revision. ABI 3
-adds cooperative task instructions and extended machine state. Regenerate witnesses
+format, the recorded target, VM profile and a matching revision. ABI 4
+adds input queues and read spans to the cooperative task runtime. Regenerate witnesses
 from earlier builds because coverage, path and fuel counts can change. A revision or
 path fingerprint is a diagnostic aid, never a trust boundary.
 

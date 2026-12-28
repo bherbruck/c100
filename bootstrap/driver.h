@@ -1,6 +1,6 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.5"
+#define C100_VERSION "0.6"
 #include "ir.h"
 typedef struct {
     const char *file, *root, *output, *opt, *host;

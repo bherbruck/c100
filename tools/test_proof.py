@@ -27,7 +27,7 @@ def report(*args, status=0):
 
 
 def verify(directory):
-    for module in ("math", "search", "slice", "core", "text", "mem", "io", "utf8"):
+    for module in ("math", "search", "slice", "core", "text", "mem", "io", "utf8", "csv", "json"):
         lib = report("prove", ROOT / "std" / (module + ".c100"), "--strict")
         assert lib["proved"] > 0 and lib["termination"]["proved"] == lib["termination"]["functions"]
     safe = report("prove", GOOD, "--strict")
@@ -51,6 +51,7 @@ def verify(directory):
 
     src = directory / "proof.c100"
     for body in [
+        "void f() {u8[1] a=[1]; auto prev=a[0]; a[0]=2; auto x=a[0]; #prove(prev==x);}",
         # Memory loads get fresh values. A pointer or call may change the index.
         "void f(slice_mut<u8> b) { if (b.len == 0) {return;} auto old=b[0]; "
         "b[0]=1; auto x=b[0]; #prove(old==x); }",
@@ -79,6 +80,7 @@ def verify(directory):
         obj = report("check", src, status=1)
         assert any(d["code"] in ("E0700", "E0701") for d in obj["diagnostics"]), (body, obj)
     for body in [
+        "void f(usize i) { u8[2] a=[0,0]; if (i<2) { a[i]=1; #prove(i<2); } }",
         "void f(slice_mut<u8> b,usize i) { if(i>=b.len){return;} auto n=b.len; "
         "b[i]=0; #prove(i<n && n==b.len); }",
         "void f(slice_mut<u8> b,usize i) { if(i>=b.len){return;} while(i<b.len) "
@@ -157,8 +159,8 @@ def fuzz(directory):
     run("replay", GOOD, path, status=2)
     run("fuzz", BAD, "midpoint", "--save", path, status=2)
     assert saved == json.loads(path.read_text())
-    assert saved["target"] == "x86_64-pc-linux-gnu" and saved["vm"] == "c100-ir64-v3"
-    for field, wrong in (("target", "other"), ("vm", "c100-ir64-v1")):
+    assert saved["target"] == "x86_64-pc-linux-gnu" and saved["vm"] == "c100-ir64-v4"
+    for field, wrong in (("target", "other"), ("vm", "c100-ir64-v3"), ("vm", "c100-ir64-v1")):
         path.write_text(json.dumps({**saved, field: wrong}, separators=(",", ":")))
         run("replay", BAD, path, status=2)
     path.write_bytes(b'{"schema":1,"revision":null}\x00')

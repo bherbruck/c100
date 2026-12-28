@@ -1,0 +1,87 @@
+module std.csv;
+
+pub enum CsvError {
+    InvalidOffset, NeedMore, Truncated, UnexpectedQuote, TrailingData, InvalidLineEnd
+};
+
+pub enum Separator { Comma, Record, End };
+
+pub struct Field {
+    usize start;
+    usize end;
+    bool quoted;
+    usize next;
+    Separator separator;
+};
+
+// A CR outside quotes must be followed by LF, even at a chunk boundary.
+#pure #terminates
+Result<Field, CsvError> finish(slice<u8> bytes, usize start, usize end, usize at,
+                               bool quoted, bool final)
+    #requires(start <= end && end <= at && at <= bytes.len)
+{
+    if (at >= bytes.len) {
+        if (!final) { return Err(CsvError.NeedMore); }
+        return Ok(Field{start: start, end: end, quoted: quoted, next: at, separator: Separator.End});
+    }
+    u8 ch = bytes[at];
+    usize next = at + 1;
+    if (ch == 44) {
+        return Ok(Field{start: start, end: end, quoted: quoted, next: next, separator: Separator.Comma});
+    }
+    if (ch == 10) {
+        return Ok(Field{start: start, end: end, quoted: quoted, next: next, separator: Separator.Record});
+    }
+    if (ch != 13) { return Err(CsvError.TrailingData); }
+    if (next >= bytes.len) {
+        if (final) { return Err(CsvError.Truncated); }
+        return Err(CsvError.NeedMore);
+    }
+    if (bytes[next] != 10) { return Err(CsvError.InvalidLineEnd); }
+    return Ok(Field{start: start, end: end, quoted: quoted, next: next + 1, separator: Separator.Record});
+}
+
+// Read one CSV field. Its half-open byte range excludes outer quotes and
+// preserves doubled quotes. Retry NeedMore with additional bytes at the
+// same field offset. Set final only when the end of the stream is known.
+pub #pure #terminates
+Result<Field, CsvError> read_field(slice<u8> bytes, usize offset, bool final) {
+    if (offset > bytes.len) { return Err(CsvError.InvalidOffset); }
+    if (offset >= bytes.len) { return finish(bytes, offset, offset, offset, false, final); }
+
+    if (bytes[offset] == 34) {
+        usize start = offset + 1;
+        usize i = start;
+        while (i < bytes.len)
+            #invariant(start <= i && i <= bytes.len)
+            #decreases(bytes.len - i)
+        {
+            if (bytes[i] != 34) {
+                i = i + 1;
+                continue;
+            }
+            usize after = i + 1;
+            if (after >= bytes.len || bytes[after] != 34) {
+                return finish(bytes, start, i, after, true, final);
+            }
+            // Two consecutive quotes represent one literal quote.
+            i = after + 1;
+        }
+        if (final) { return Err(CsvError.Truncated); }
+        return Err(CsvError.NeedMore);
+    }
+
+    usize i = offset;
+    while (i < bytes.len)
+        #invariant(offset <= i && i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        u8 ch = bytes[i];
+        if (ch == 34) { return Err(CsvError.UnexpectedQuote); }
+        if (ch == 44 || ch == 10 || ch == 13) {
+            return finish(bytes, offset, i, i, false, final);
+        }
+        i = i + 1;
+    }
+    return finish(bytes, offset, i, i, false, final);
+}

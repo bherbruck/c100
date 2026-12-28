@@ -226,14 +226,15 @@ static void invalidate(Proof *p, State *s, bool write) {
     s->vars = head;
 }
 
-/* A direct store through an integer slice changes array elements only.
+/* Direct stores to integer arrays and slices change elements only.
  * Views cannot be made from scalar addresses. A slice term models its
  * length and N_INDEX returns a fresh value on every read, so no binding
  * describes the overwritten memory. Keep evaluating the base, index and
  * RHS normally, including any calls with external effects. */
 static bool element_store(Node *place) {
     return place->kind == N_INDEX && place->left->kind == N_ID &&
-           place->left->type->kind == TY_SLICE && place->type->kind == TY_INT;
+           (place->left->type->kind == TY_SLICE || place->left->type->kind == TY_ARRAY) &&
+           place->type->kind == TY_INT;
 }
 
 /* Freshen only bindings that can change. The syntax walk also sees
