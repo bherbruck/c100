@@ -627,6 +627,13 @@ def compare(cli, zero):
         check(*args, status=1)
         lib.write_text("module sub.value; import absent; i32 f(){ /* } */ ")
         check(*args, status=1)
+        # All signatures exist, but both bodies have an unresolved
+        # name. The importer wins, then the dependency after repair.
+        lib.write_text("module sub.value; pub i32 answer(){return absent();}")
+        src.write_text("module entry; import sub.value; i32 main(){return value.unknown();}")
+        check(*args, status=1)
+        src.write_text("module entry; import sub.value; i32 main(){return value.answer();}")
+        check(*args, status=1)
         # The 212th proof edge used to share storage with diagnostic
         # state. Check truth, refutation and subsequent error recovery.
         prefix = "module edges; i32 main(){" + "".join(

@@ -21080,6 +21080,9 @@ void jsonDependency(i32 base,ModulePath path) {
     set(VM_FRAME,3*i,base);
     set(VM_FRAME,3*i+1,path.first);
     set(VM_FRAME,3*i+2,path.last);
+    // The first token of the next lexed module. Up to 1,023
+    // dependencies, disjoint from the diagnostic path triples.
+    set(VM_FRAME,4096+i,reg(LEX_NEXT));
 }
 
 i32 jsonPath(i32 begin) {
@@ -26959,7 +26962,8 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     save(MODULE_HEAD, m);
     set(VALUE, m, base);
     if (reportGraph()) { docModule(m); }
-    if (peek()==IMPORT) { checkModuleEnd(); }
+    i32 eof=reg(LEX_NEXT)-1;
+    if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(); }
     while (peek() == IMPORT) {
         i32 clause = at();
         advance();
@@ -28300,6 +28304,12 @@ enum Phase { Types, Layouts, Definitions, Templates, Sequences, Aliases, Declara
 
 void visitModules(Phase phase) {
     i32 m = reg(MODULE_HEAD);
+    // All signatures are resolved before any body. For JSON checks
+    // report the first failing body in source discovery order, like
+    // the bootstrap. Preserve dependency order for lowering and replay.
+    bool diagnosticOrder=phase==Phase.Bodies && io_mode()==CHECK_JSON;
+    i32 row=0;
+    if (diagnosticOrder) { m=1; }
     while (m != 0) {
         save(MODULE_ID, m);
         save(SOURCE_BASE, io_get(VALUE, m));
@@ -28318,7 +28328,11 @@ void visitModules(Phase phase) {
         if (phase == Phase.Bodies) { checkBodies(); }
         save(RETRY_SYNTAX,0);
         set(SYMBOL, m, reg(SCOPE));
-        m = io_get(LINK, m);
+        if (diagnosticOrder) {
+            row=row+1;
+            if (row>io_get(VM_FRAME,0)) { break; }
+            m=io_get(VM_FRAME,4096+row);
+        } else { m = io_get(LINK, m); }
     }
 }
 
