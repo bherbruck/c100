@@ -43,8 +43,10 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Initialized locals with explicit scalar types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<i32>(x)` and `cast<u32>(x)` on integers. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
+- Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
+- Executable `#requires` and `#ensures` clauses on scalar and void functions. The seed checks predicates at runtime. Use stage 0 for static verification.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including modules, records, storage, contracts, live edits and proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including imports, records, ownership, live edits and proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 
@@ -73,7 +75,44 @@ i32 main() {
 }
 ```
 
-After bootstrap, run `python3 tools/test_seed_types.py` and `python3 tools/test_seed_flow.py` to compare the seed stages with the stage-zero interpreter. These suites check wide literals, nested loops, block scope, inferred locals, invalid declarations and trap spans at both optimization levels.
+Each invocation checks preconditions in source order before running the body.
+Postconditions see the original parameter values and, for a non-void
+function, the value of `result`. A shared exit checks them in source order
+after evaluating the return expression once. A void function reaches the
+same exit on either an explicit return or ordinary fallthrough.
+
+```c
+module guarded;
+i32 next(i32 x)
+    #requires(x < 2147483647)
+    #ensures(result == x + 1)
+{
+    x = x + 1;
+    return x;
+}
+i32 main() { return next(41); }
+```
+
+Predicates may contain scalar parameters, constants, comparisons, checked
+arithmetic and boolean logic. Calls and casts in a predicate are rejected.
+A false precondition traps with `T0004`, a false postcondition with `T0005`
+and a failed body `#check` with `T0003`. Arithmetic traps retain their own
+code and expression span. Replaced host stubs cannot carry contracts.
+
+In this scalar profile, only substituted host stubs introduce effects. The
+checker treats those effects as unknown and follows reverse call edges to
+every caller, including calls inside an unreachable branch. Any of the
+three promises on a function that can reach a host stub gives `E0600`.
+Each function enters the worklist at most once. A pure function may still
+trap or diverge. The seed rejects `#terminates` and explicit `#effects` lists.
+
+After bootstrap, try the [midpoint example](../examples/midpoint.c100)
+to exercise `#pure` with both contracts.
+
+    build/stage2 build examples/midpoint.c100 --opt 2 -o build/seed-midpoint
+    build/seed-midpoint
+
+Run `python3 tools/test_seed_types.py`, `python3 tools/test_seed_flow.py`, `python3 tools/test_seed_contracts.py` and `python3 tools/test_seed_effects.py` to compare the seed stages with the stage-zero interpreter. These suites check wide literals, nested loops, block scope, inferred locals, recursive contracts, invalid declarations and trap spans at both optimization levels.
 
 The scanner validates UTF-8 and records byte spans in indexed buffers. The first parser pass collects top-level signatures. The second resolves names, tracks fallthrough and builds each expression in token-indexed buffers. It propagates operand types before emitting typed temporaries and branches in C. Unsigned decimal literals are range-checked and emitted directly from their digits, avoiding any narrowing through the signed host interface. Calls consume already-evaluated argument values. Only the selected arm of a short-circuit expression evaluates its right operand. [seed_rt.h](seed_rt.h) checks each arithmetic domain and limits generated call depth to 512. No generated source reaches Clang until the compiler accepts the whole file.
 

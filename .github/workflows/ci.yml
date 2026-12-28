@@ -44,6 +44,8 @@ jobs:
           build/stage3 check tools/format.c100 --json
           build/stage3 check tools/accept.c100 --json
           build/stage3 check tools/doc.c100 --json
+          build/stage3 build examples/midpoint.c100 --opt 2 -o build/seed-midpoint
+          build/seed-midpoint
           build/c100 doc tools/doc.c100 > build/doc.md
           build/c100 test --lint
           for stage in 0 1 2 3; do

@@ -60,6 +60,8 @@ def main():
              "--input-hex", "00", "-o", "build/stream"],
             ["build/stream"],
             ["build/stage3", "check", "tests/cases/min.c100", "--json"],
+            ["build/stage3", "build", "examples/midpoint.c100", "--opt", "2", "-o", "build/seed-midpoint"],
+            ["build/seed-midpoint"],
         ]:
             subprocess.run(command, cwd=install, check=True, timeout=30, stdout=subprocess.DEVNULL)
         destination = BUILD / archive.name

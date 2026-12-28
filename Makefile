@@ -115,6 +115,8 @@ bootstrap: all
 	python3 tools/bootstrap.py
 	python3 tools/test_seed_types.py
 	python3 tools/test_seed_flow.py
+	python3 tools/test_seed_contracts.py
+	python3 tools/test_seed_effects.py
 
 .PHONY: dist bench
 dist: bootstrap
