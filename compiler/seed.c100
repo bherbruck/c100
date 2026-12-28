@@ -571,7 +571,10 @@ i32 lookupIn(i32 t, i32 s) {
     if (liveMode()) { indexed = io_get(VM_FRAME,LIVE_ROOT); }
     while (s != 0) {
         if (s == indexed) { return liveLookup(t); }
-        if (equal(t, s) == 1) { return s; }
+        if (equal(t, s) == 1) {
+            if (navigating()) { navUse(t,s); }
+            return s;
+        }
         s = io_get(LINK, s);
     }
     return 0;
@@ -596,6 +599,7 @@ void declare(i32 t, i32 k, i32 first, i32 last) {
         fail(400, start(first), finish(last));
     }
     set(LINK, t, reg(SCOPE));
+    if (navigating()) { navBinding(t,k,first,last); }
     set(SYMBOL, t, k);
     save(SCOPE, t);
 }
@@ -1970,6 +1974,7 @@ i32 construct(i32 t, i32 s) {
                 fail(400, start(name), finish(at() - 1));
             }
             set(LINK, last, name);
+            if (navigating()) { navUse(name,field); }
             set(RIGHT, name, value);
             set(VALUE, name, valueType(field));
             last = name;
@@ -7486,6 +7491,7 @@ void constant() {
     while (peek() != 59 && peek() != 0) { advance(); }
     expect(59);
     declare(t, CONST, first, at() - 1);
+    if (navigating()) { navDeclaration(t,14,first,at()-1); }
     if (!scalar(k)) {
         if (kind(first - 1) == PUB) { first = first - 1; }
         fail(400, start(first), finish(at() - 1));
@@ -12889,8 +12895,75 @@ const i32 EDITOR_CHECK = 81;
 const i32 EDITOR_INDEX = 82;
 const i32 EDITOR_ISSUE = 83;
 const i32 EDITOR_REPLAY = 84;
-bool editorProject() { return io_mode() >= EDITOR_CHECK && io_mode() <= EDITOR_REPLAY; }
+bool editorProject() { return io_mode()==NAV_PROJECT || (io_mode() >= EDITOR_CHECK && io_mode() <= EDITOR_REPLAY); }
 bool indexQuery() { return io_mode() == SYMBOL_INDEX || io_mode() == EDITOR_INDEX; }
+// The private editor navigation stream records compiler token identity.
+// These modes never execute the VM. Its scratch banks keep the original
+// UTF-8 spans even when lowering later folds or widens an expression.
+const i32 NAV_SINGLE = 85;
+const i32 NAV_PROJECT = 86;
+bool navigating() { return io_mode()==NAV_SINGLE || io_mode()==NAV_PROJECT; }
+void navStart() {
+    i32 limit=reg(LEX_NEXT)-1;
+    set(VM_FRAME,0,limit);
+    i32 i=1;
+    while (i<limit) {
+        set(VM_SITE,i,start(i));
+        set(VM_END,i,finish(i));
+        i=i+1;
+    }
+}
+
+void navDeclaration(i32 t,i32 tag,i32 first,i32 last) {
+    if (t>=io_get(VM_FRAME,0)) { return; }
+    if (kind(first-1)==PUB) { first=first-1; }
+    set(VM_OP,t,t);
+    set(VM_ARG,t,tag);
+    set(VM_LOW,t,io_get(VM_SITE,first));
+    set(VM_HIGH,t,io_get(VM_END,last));
+}
+
+void navBinding(i32 t,i32 k,i32 first,i32 last) {
+    if (k==IMPORT) { return; }
+    i32 tag=12;
+    if (k==ID || k==CONST || k==ARENA) { tag=13; }
+    if (k==STRUCT) { tag=23; }
+    if (k==ENUM) { tag=10; }
+    if (k==TYPE) { tag=26; }
+    navDeclaration(t,tag,first,last);
+}
+
+void navUse(i32 t,i32 s) {
+    i32 limit=io_get(VM_FRAME,0);
+    if (t>0 && s>0 && t<limit && s<limit && t!=s && io_get(VM_ARG,t)==0) {
+        set(VM_OP,t,s);
+    }
+}
+
+// Each record contains a one-byte LSP kind and four little-endian
+// 24-bit offsets. Kind zero links a use to the declaring name's start.
+// The root has at most 262142 tokens, so records fit within 4 MiB.
+void navOffset(i32 n) {
+    irByte(n%256); irByte(n/256%256); irByte(n/65536);
+}
+void navFinish() {
+    irByte(78); irByte(65); irByte(86); irByte(1);
+    i32 t=1;
+    while (t<io_get(VM_FRAME,0)) {
+        i32 s=io_get(VM_OP,t);
+        if (s>0 && io_get(VM_ARG,s)>0) {
+            irByte(io_get(VM_ARG,t));
+            navOffset(io_get(VM_SITE,t)); navOffset(io_get(VM_END,t));
+            if (t==s) {
+                navOffset(io_get(VM_LOW,t)); navOffset(io_get(VM_HIGH,t));
+            } else {
+                navOffset(io_get(VM_SITE,s)); navOffset(0);
+            }
+        }
+        t=t+1;
+    }
+}
+
 void indexName(i32 token) {
     i32 pos = start(token);
     while (pos < finish(token)) { irByte(io_read(pos)); pos = pos + 1; }
@@ -13446,6 +13519,7 @@ void enumeration() {
         i32 name = at();
         expect(ID);
         if (lookupIn(name, members) != 0) { reject(302, name); }
+        if (navigating()) { navDeclaration(name,22,name,name); }
         set(LINK, name, members);
         set(VALUE, name, ordinal);
         members = name;
@@ -13505,6 +13579,7 @@ void recordLayout() {
         if (irMode() && !irFieldType(ty)) {
             reject(700,begin);
         }
+        if (navigating()) { navDeclaration(name,8,begin,at()-1); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
         set(VALUE, name, ty);
@@ -14864,7 +14939,7 @@ bool pinnedDirectory() {
            io_mode() == 54 || io_mode() == 55 || io_mode() == LOOPBACK_PINNED || io_mode() == TLS_PINNED;
 }
 bool directoryMode() {
-    return certificateProject() || vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && io_mode() != SYMBOL_INDEX && !irApi() && !interpreting() &&
+    return certificateProject() || vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !irApi() && !interpreting() &&
                            !irTransform() && !importStream() && !certificateMode());
 }
 bool makePin() {
@@ -14872,10 +14947,10 @@ bool makePin() {
            io_mode() == LOOPBACK_LOCK || io_mode() == TLS_LOCK;
 }
 bool checkingOnly() {
-    return certificateMode() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
+    return certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
-bool moduleStream() { return io_mode() >= IR_MODULES && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !irTransform() && !certificateMode(); }
+bool moduleStream() { return io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !irTransform() && !certificateMode(); }
 bool irMode() { return (loopbackMode() && !makePin()) || io_mode() == IR_IMPORTS || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
 void irByte(i32 c) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_write(c); } }
 void irNum(i32 n) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_number(n); } }
@@ -20214,7 +20289,10 @@ void irStream2Part1() {
     /*   %editor_analysis = call i1 @equals(ptr %arg, ptr @editor_project_flag)\n */ irText6(8277566973377335328,8346243021544337631,7584540498613247648,8347852570478252081,7486536371249428520,7262899954423435308); irText3(7701097664185367145,3012775549702320613,10);
     /*   %editor_symbols = call i1 @equals(ptr %arg, ptr @editor_index_flag)\n */ irText6(8277566973377335328,2371061083348564447,3590076330503884861,2947521359723978784,3229022703069215344,7622788779876366368); irText2(8704212842456070132,45417068442463);
     /*   %editor_query = or i1 %editor_analysis, %editor_symbols\n */ irText6(8277566973377335328,2340327882204477663,7262781189694962031,7837313445331204713,7262781188374952441,7123541901379893865); irText(22869615);
-    /*   %editor_reads = or i1 %editor_query, %vm_dir\n */ irText6(8277566973377335328,2340327672279300447,7262781189694962031,8271942145453849193,7622763960708109945,1394);
+    /*   %nav_project = call i1 @equals(ptr %arg, ptr @nav_project_flag)\n */ irText6(8278038010244190240,7151985619960952175,7313988244219836001,8280361901617609457,8421873580389192352,8278038010244632690); irText2(7050837112915588463,169191);
+    /*   %nav_single = call i1 @equals(ptr %arg, ptr @nav_flag)\n */ irText6(7631208513763102752,7045461509303645166,8199648659443824236,2370533336570081525,8280361607670575269,7050837113448407072); irText(169191);
+    /*   %requires_files = or i1 %editor_query, %vm_dir\n */ irText6(8274193946876923936,2371030195807713765,2684364498795221053,8494773608644244069,6907353228008913253,22852836);
+    /*   %editor_reads = or i1 %requires_files, %nav_project\n */ irText6(8277566973377335328,2340327672279300447,7342157133127367023,7623890062372666097,8557887307068011244,786317040603150431);
     /*   %vm_mode = select i1 %editor_reads, i32 15, i32 %net_reader\n */ irText6(7268729529374953504,7191038245345382501,7622787852026925172,8343348421351749620,3200587102521282604,8416023918817375392); irText(6134374218692959);
     /*   store i32 %vm_mode, ptr @mode\n */ irText4(7584509922241204256,8060176074516470067,4630205810101400292,2897819629);
     /*   %vm_plain = select i1 %interpret, i32 50, i32 %iface\n */ irText6(7050881091540439072,7339063755586156393,7985608929887926883,2331126481731498740,7584256950100859369,7333979186688170291); irText(10);
@@ -20223,7 +20301,9 @@ void irStream2Part1() {
     /*   %vm_request = select i1 %vm_pinned, i32 54, i32 %vm_free\n */ irText6(8199870742566359072,7342699084741669621,2684364498799227628,7263104942197962486,3200041744753905708,6907353228020348064); irText(2897836390);
     /*   %single_index = select i1 %index, i32 71, i32 %vm_request\n */ irText6(7339072399589593120,2340327844352865503,3590076602974417651,2331144070155096736,7584256984997468649,7342414883904297267); irText(374978738929);
     /*   %editor_request = select i1 %editor_analysis, i32 81, i32 82\n */ irText6(8277566973377335328,2371654481138514271,2371584109953470525,8064160390854482153,7631322519375998962,3562489774636275315); irText(748970841697046572);
-    /*   %request = select i1 %editor_query, i32 %editor_request, i32 %single_index\n */ irText6(8343999741101166624,7191038245345382516,7622787852026925172,8783593426600638452,7262781189851336748,8494799992624249449); irText3(2334218423713479141,7619975560988096933,2937680494);
+    /*   %regular_request = select i1 %editor_query, i32 %editor_request, i32 %single_index\n */ irText6(7050903354495029280,8423868406377000946,8414860894691401376,8418233938493600928,3239155961314146671,7622787852028146848); irText4(7344182622773098484,2684367060838595187,7985866403242292467,22950628);
+    /*   %root_request = select i1 %nav_single, i32 85, i32 %regular_request\n */ irText6(8268559983261077536,2340327710674221285,3590076602974417651,7985954160685847200,2334218423713232487,2684367060838587064); irText2(8268550705333793522,47997278583013);
+    /*   %request = select i1 %nav_project, i32 86, i32 %root_request\n */ irText6(8343999741101166624,7191038245345382516,8557887307078324340,3236275237892700255,2330852234516821152,8421660463402359273); irText(786387412304099679);
     /*   store i32 %request, ptr @interface\n */ irText5(7584509922241204256,7344182622650112307,4630205810101402227,7333979189239691113,10);
     /*   %export = icmp ne i32 %request, 0\n */ irText4(8423349266967777312,7944846095898123936,7342157133283741797,747739818841701105);
     /*   %sourceMode = or i1 %stream, %dirs\n */ irText5(7334054470649204768,8277196007389345741,7342507427285988512,8351264849909200609,10);
@@ -20575,6 +20655,7 @@ void irEditoreditor0() {
     /* define internal i32 @editor_check(i32 %action, i32 %offset, i32 %size) {\n */ irText6(7985589326853026532,3734191515654468340,8277566973377777714,3734226666184651231,7989288596394299442,7412525877461405740); irText3(3632053055972276710,8881282288386364064,10);
     /* entry:\n */ irText(46006051616613);
     /*   %reporting = icmp ugt i32 %action, 22\n */ irText5(8423349261894766624,7910472706361522025,3632053075272618096,3232950454828159648,21797152);
+    /*   %navigating = icmp eq i32 %action, 27\n */ irText5(7048036342483734560,7192954397104256244,3632053074461735021,3232950454828159648,21879072);
     /*   %evidence_size = load i32, ptr @limit\n */ irText5(7983636733779071008,4413976057837253347,3632053070964979232,7627128574287024172,22885613);
     /*   store i32 0, ptr @limit\n */ irText3(7584509922241204256,8280361607553882419,6143310183473184);
     /*   %valid = icmp ule i32 %offset, 65108864\n */ irText5(2362603536577548320,7848229915894370365,7412525877461405797,3560897061469125094,357670198320);
@@ -20624,7 +20705,9 @@ void irEditoreditor42() {
     /*   %iface = load i32, ptr @interface\n */ irText4(2363139721609695264,3734191240778551357,7602220856873850418,777872652795214446);
     /*   %project = icmp ne i32 %iface, 57\n */ irText4(7191029792748687392,2369376220934525044,7587018991645242094,751772395818774758);
     /*   %check = select i1 %project, ptr @editor_project_argv, ptr @editor_argv\n */ irText6(2366517559293464608,2371584109953470525,7337981823209183465,4630205810101402211,8278037876577038949,7486538386631128431); irText3(7313990480722138742,7486538386119668964,1398);
-    /*   %args = select i1 %reporting, ptr %tool, ptr %check\n */ irText6(4414036980030591008,7584575374841444768,8423349261894766641,2370533334273619817,8421873581725317669,781250490459050098);
+    /*   %operation = select i1 %reporting, ptr %tool, ptr %check\n */ irText6(8413791931815514144,7839584992695662569,8235537317970653669,3229005407139395685,8061391836576299040,7154675643903907436); irText(2910384872);
+    /*   %nav_argv = select i1 %project, ptr @nav_project_args, ptr @nav_args\n */ irText6(8269593760942870560,7339063755586157415,8277779955713587811,8421873583847470447,8278038010244632690,7486538386631128431); irText2(7962508827063490163,6138844742679393);
+    /*   %args = select i1 %navigating, ptr %nav_argv, ptr %operation\n */ irText6(4414036980030591008,7584575374841444768,7048036342483734577,8280361607670510836,7486538387163943584,8019366772359042678); irText(782992257534702320);
 }
 
 void irEditoreditor84() {
@@ -20658,7 +20741,8 @@ void irEditoreditor84() {
     /*   br i1 %reaped, label %read, label %discard\n */ irText5(2684364498795008032,7800431531974488818,7046947224405242209,2367089200400438884,777375672736313893);
     /* read:\n */ irText(359377957618);
     /*   %code = load i32, ptr %result\n */ irText4(4413975303499108384,3632053070964979232,7342157150600040492,2929408755);
-    /*   %cap = select i1 %reporting, i64 2000001, i64 128\n */ irText6(2340327568397914144,3590076602974417651,7631854790090986144,3621124682503893998,7584256983151941680,45918135523894);
+    /*   %report_cap = select i1 %reporting, i64 2000001, i64 128\n */ irText6(8423349261894766624,7342699084732985823,2684364498799227628,7484322492232512242,3486007127495561260,3777857093767010352); irText(2802620576);
+    /*   %cap = select i1 %navigating, i64 4194305, i64 %report_cap\n */ irText6(2340327568397914144,3590076602974417651,8413743692325294752,2335357517759641449,2330847566696962228,8061891462701063017); irText(47855003236978);
     /*   %got = call i64 @live_sys(i64 17, i64 %out, i64 ptrtoint (ptr @source to i64), i64 %cap, i64 0, i64 0, i64 0)\n */ irText6(2340327709603352608,2335357517893939427,8355249325610792512,2330856392049407144,3236354727638539113,8423371233475540128); irText6(8280361879354455279,2363140309765644320,2330794928493836276,3234014554577771369,7584256944505730208,3777857093764651574); irText(21649440);
     /*   %small = icmp ult i64 %got, %cap\n */ irText4(2367119955602264096,7848229915894370365,8056540624718549108,6125440291313268);
     /*   br i1 %small, label %report, label %discard\n */ irText6(2684364498795008032,7050527495184479987,8061891462701986530,7839512471903353458,7270365741700420256,10);
@@ -21189,6 +21273,10 @@ void nativeAdapter() {
 }
 
 void irEditorchild0() {
+    /* @nav_flag = private constant [13 x i8] c"--navigation\00"\n */ irText6(7477016850855393088,8413809661979401888,7981455644181450853,7584590651379339380,7051710584171540152,6691714968644613366); irText(21534768);
+    /* @nav_project_flag = private constant [21 x i8] c"--project-navigation\00"\n */ irText6(7701097664193525568,2364257203360969189,7343549885814935613,8421036030619808160,4094479880583687584,8063063372450025565); irText3(7632905870893445866,3486194541453455591,1314);
+    /* @nav_args = private constant [3 x ptr] [ptr @editor_name, ptr @nav_flag, ptr null]\n */ irText6(8345111895511430976,8413809661979401888,7981455644181450853,8421876172538171508,4630205810224934642,7051932878025421413); irText4(4630205810101400301,3228948331816136942,7843537110909663264,1373);
+    /* @nav_project_args = private constant [3 x ptr] [ptr @editor_name, ptr @nav_project_flag, ptr null]\n */ irText6(7701097664193525568,2371039195897344485,7343549885814935613,8421036030619808160,8280361627921739168,7313990480723103837); irText5(7909370975743718628,7962508827063490149,7191029792749648737,8088662010123366388,773409017560578420);
     // Descriptor 3 is the project, 4 the optional trusted installation.
     // Replay gets the last issued certificate on 6, separate from source.
     // Duplicate the pinned executable above these slots before remapping.
@@ -21466,7 +21554,7 @@ void irLivePart4() {
     /*   %editor = or i1 %single_editor, %project_editor\n */ irText6(8277566973377335328,2333890482161589920,7331745184836385189,8091421960677700836,7263039176025225202,2925263465);
     /*   br i1 %editor, label %stdio, label %ordinary\n */ irText6(2684364498795008032,7800432015703700069,7271568653866856801,7839512471903352809,8269659285778846368,1401);
     /* stdio:\n */ irText(46003348126323);
-    /*   switch i32 %action, label %bad [i32 10, label %input i32 18, label %flush i32 20, label %memory i32 21, label %memory i32 22, label %checker]\n */ irText6(2364829225140932640,7631788318078573033,7839512471903352687,3734448389836280480,7116726461646262322,8425042441994253925); irText6(2330860790091674784,7839804907782189292,3621115783332641269,2367089200400438832,7584597883156526757,7050527479224080691); irText4(8060202441043030754,3631169668953685234,2684623863781462060,773435162615182435);
+    /*   switch i32 %action, label %bad [i32 10, label %input i32 18, label %flush i32 20, label %memory i32 21, label %memory i32 22, label %checker i32 27, label %checker]\n */ irText6(2364829225140932640,7631788318078573033,7839512471903352687,3734448389836280480,7116726461646262322,8425042441994253925); irText6(2330860790091674784,7839804907782189292,3621115783332641269,2367089200400438832,7584597883156526757,7050527479224080691); irText6(8060202441043030754,3631169668953685234,2684623863781462060,7584566649059636323,7050527480834693427,7191020563502674658); irText(2881270507);
     /* memory:\n */ irText(5888774596424429);
     /*   %editor_bound = icmp ult i32 %a, 67108864\n */ irText5(8277566973377335328,2340327159609684319,2371624221749768681,3909321333498747369,5860068529281207);
     /* br i1 %editor_bound, label %editor_access, label %bad\n */ irText6(7262781189694962018,7992692064881736297,2367089200400438884,7043572089847624357,7050527497078272483,777300923488350946);
@@ -22002,7 +22090,9 @@ void irStream8Part1() {
     /*   %dir = zext i32 %op to i64\n */ irText4(2340327639266971680,2334218423864537850,3950364405784131493,1332);
     /*   %file_iface = load i32, ptr @interface\n */ irText5(7619975561507065888,8059334375415279846,8088660176701764193,8271937646906325364,2897801446);
     /*   %file_first = sub i32 %file_iface, 81\n */ irText5(7403802779393282080,8495620589348518249,7623632109994397794,3227830850065789676,21781536);
-    /*   %editor_root = icmp ult i32 %file_first, 4\n */ irText5(8277566973377335328,7584331184213850463,7584575688214853347,6902808003152976179,749991618655597798);
+    /*   %editor_checker = icmp ult i32 %file_first, 4\n */ irText6(8277566973377335328,2370467209881989599,7848229915894370365,7623632109994397812,3236346053025854188,170528);
+    /*   %editor_nav = icmp eq i32 %file_iface, 86\n */ irText5(8277566973377335328,7192954397135501151,3632053074461735021,7409405650942923424,5868926875038177);
+    /*   %editor_root = or i1 %editor_checker, %editor_nav\n */ irText6(8277566973377335328,8016676748441418079,7622787852026925170,7766342410333632500,8418233938493520229,48061184735599);
     /*   %how = select i1 %editor_root, ptr @mcp_how, ptr @how\n */ irText6(2340327812684664864,3590076602974417651,6910139925582664352,8280361607697790962,8637801826629672992,8057222338700906540); irText(1399);
     /*   %opened = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 437, i64 %dir, ptr @name, ptr %how, i64 24)\n */ irText6(7263104634836308000,7584540498613247648,7630931132399753782,2371584108344734436,2511235140995152290,9075183809819349036); irText6(8284006406025952684,9066818725321077988,8284006406032244140,8703148967407343665,3241120100614379133,9075821419811274238); irText6(3992107931714343970,7622506210630717484,7962508827063490162,2370533334273586913,3777857093914850341,2771196192);
     /*   %fd = trunc i64 %opened to i32\n */ irText4(8376964714315993120,2335357517875100402,8377138611635369893,357127835759);
@@ -22085,7 +22175,10 @@ void irStream10() {
     /*   %iface = load i32, ptr @interface\n */ irText4(2363139721609695264,3734191240778551357,7602220856873850418,777872652795214446);
     /* %vm_number = sub i32 %iface, 50\n */ irText4(7333469530154040101,7584496832077582450,7333979186688170291,2785890348);
     /* %vm = icmp ult i32 %vm_number, 7\n */ irText4(7910472706361621285,3632053075283103856,7123524137384776352,358429178213);
-    /*   %banks = select i1 %vm, i32 23, i32 13\n */ irText5(2371056650649423904,2371584109953470525,7584259063503395049,3734189304156002611,2792116274);
+    /*   %nav_first = sub i32 %iface, 85\n */ irText4(7623890164368625696,7128016251571223026,7047470591817610400,45816631472867);
+    /*   %nav = icmp ult i32 %nav_first, 2\n */ irText4(2340327774579413024,2371624221749768681,6912329928189712873,748865718748755174);
+    /*   %expanded = or i1 %vm, %nav\n */ irText4(7268114389896089632,7584566972443538021,7947306771273044017,179041);
+    /*   %banks = select i1 %expanded, i32 23, i32 13\n */ irText6(2371056650649423904,2371584109953470525,7981438221221894377,2334218423713215204,3549058189293722034,1331);
     /*   %a = icmp ult i32 %bank, %banks\n */ irText4(7192954397090467872,3734191793498503277,2331087203956510770,47960789905701);
     /*   %b = icmp ult i32 %index, 262144\n */ irText4(7192954397092565024,3734191793498503277,3238535800499556402,5859997918271776);
     /*   %ok = and i1 %a, %b\n */ irText3(7007870429493284896,3225304123757310574,22581920);
@@ -22423,6 +22516,7 @@ void compile() {
     adapters();
     proveTermination();
     if (liveMode()) { return; }
+    if (navigating()) { navFinish(); return; }
     if (indexQuery()) { irByte(93); irByte(125); irByte(10); return; }
     if (certificateMode()) { certFinish(); return; }
     if (evaluating() && campaignRequested()) { campaign(); return; }
@@ -22455,6 +22549,7 @@ i32 main() {
     if (directoryMode()) { projectInput(); }
     save(LEX_NEXT, 1);
     i32 first = lex(0);
+    if (navigating()) { navStart(); }
     if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
     if (io_mode() == 2) { dump(); } else { compile(); }
     i32 status=io_finish();
