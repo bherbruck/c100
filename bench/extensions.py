@@ -18,6 +18,7 @@ def measure(cc, source, samples, warmup, native, library):
     original, rest = right.split('\n}', 1)
     assert '48 <= c' in original
     helpers = ''
+    images = 1
     records = []
     with tempfile.TemporaryDirectory() as folder:
         src = Path(folder)/'seed.c100'
@@ -57,10 +58,17 @@ def measure(cc, source, samples, warmup, native, library):
                            semantic_reused=total+rev-2, reused=total+rev-2)
                     expect(called, ok=True, revision=rev+1, value=1-rev%2)
                     if native:
-                        # Each old helper stays reachable by its slot. The only
-                        # full emission should consolidate 32 retained images.
-                        assert update['native_emitted'] == (2 if rev % 32 else total+rev), update
-                        assert update['native_images'] == 1 + rev % 32, update
+                        # All preceding helpers remain live. At capacity we
+                        # consolidate two prior images into the new one.
+                        compact = images == 32
+                        images = images - 1 if compact else images + 1
+                        emitted = update['native_emitted']
+                        if compact:
+                            assert 4 <= emitted < total+rev, update
+                        else:
+                            assert emitted == 2, update
+                        assert update['native_images'] == images, update
+                        assert not update['native_full'] and update['native_compacted'] == emitted-2, update
                     records.append(dict(revision=rev+1, warmup=rev<=warmup,
                         publication_ms=(ready-start)/1e6, value_ms=(done-start)/1e6,
                         reused=update['reused'], emitted=update.get('native_emitted'),
@@ -91,7 +99,7 @@ def main():
                for native in (False,True)]
     if args.json:
         args.json.write_text(json.dumps(results,indent=2)+'\n')
-    print('| Engine | Cold ms | Publish ms | First value ms | Peak KiB | Full emissions |')
+    print('| Engine | Cold ms | Publish ms | First value ms | Peak KiB | Consolidations |')
     print('| --- | ---: | ---: | ---: | ---: | ---: |')
     for row in results:
         values = row['records'][args.warmup:]
@@ -100,9 +108,9 @@ def main():
             times = sorted(r[field] for r in values)
             return f'{times[(len(times)-1)//2]:.3f} / {times[math.ceil(.95*len(times))-1]:.3f}'
 
-        full = sum((r['emitted'] or 0)>2 for r in values)
+        merges = sum((r['emitted'] or 0)>2 for r in values)
         print('|',row['engine'],f"| {row['initial_ms']:.3f} |",stats('publication_ms'),
-              '|',stats('value_ms'),'|',row['peak_kib'],'|',full,'|')
+              '|',stats('value_ms'),'|',row['peak_kib'],'|',merges,'|')
 
 
 if __name__=='__main__':

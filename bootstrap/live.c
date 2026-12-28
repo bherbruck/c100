@@ -295,9 +295,13 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     }
     fprintf(s->out,",\"semantic_reused\":%u,\"semantic_checked\":%u",
             s->ctx.semantic_reused,s->ctx.semantic_checked);
-    if (s->image)
-        fprintf(s->out,",\"native_emitted\":%u,\"native_images\":%u,\"native_backend\":\"%s\"",
-                patch_emitted(s->image),patch_images(s->image),s->config.llvm ? "llvm" : "clang");
+    if (s->image) {
+        unsigned emitted = patch_emitted(s->image);
+        fprintf(s->out,",\"native_emitted\":%u,\"native_images\":%u,\"native_backend\":\"%s\","
+                "\"native_compacted\":%u,\"native_full\":%s",
+                emitted,patch_images(s->image),s->config.llvm ? "llvm" : "clang",
+                patch_compacted(s->image),emitted && emitted==s->p->count ? "true" : "false");
+    }
     fputs("}\n",s->out);
 }
 

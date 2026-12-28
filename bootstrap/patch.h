@@ -12,6 +12,7 @@ NativePatch *patch_prepare(Context *, Program *, Options, NativePatch *previous)
 void patch_activate(NativePatch *);
 void patch_discard(NativePatch *);
 unsigned patch_emitted(NativePatch *);
+unsigned patch_compacted(NativePatch *);
 unsigned patch_images(NativePatch *);
 NativeEntry patch_entry(NativePatch *, unsigned slot);
 Outcome patch_call(NativePatch *, unsigned slot, uint64_t *input);

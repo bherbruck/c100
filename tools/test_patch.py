@@ -92,6 +92,7 @@ def replacements(src):
     src.write_text(SOURCE)
     with session(src, env) as (_, request):
         ready = request()
+        assert ready["native_full"] and ready["native_compacted"] == 0
         assert ready["native_emitted"] == 10 and ready["native_images"] == 1, ready
         assert json.loads(log.read_text()) == list(range(1, 11))
         handle = request("call saved")["handle"]
@@ -106,6 +107,7 @@ def replacements(src):
             if error:
                 assert not result["ok"] and error in result["error"], result
             else:
+                assert not result["native_full"] and not result["native_compacted"], result
                 rev += 1
                 assert result["ok"] and result["native_emitted"] == len(ids), result
             assert result["revision"] == rev, result
@@ -148,7 +150,7 @@ def replacements(src):
 
 
 def retirement(src, library=None):
-    count = 33
+    count = 40
 
     def source(n):
         funcs = [f"i32 f{i}(){{return {int(i < n)};}}" for i in range(count)]
@@ -156,14 +158,36 @@ def retirement(src, library=None):
         return "module many;\n" + "\n".join(funcs) + f"\ni32 sum(){{return {total};}}\n"
 
     src.write_text(source(0))
-    with session(src, library=library) as (proc, request):
+    # At capacity a failed consolidation must leave every old image usable.
+    env = None
+    if not library:
+        wrapper = src.parent / "retirement probe"
+        wrapper.write_text(WRAPPER)
+        wrapper.chmod(0o700)
+        failure = src.parent / "failure"
+        failure.write_text("")
+        env = dict(os.environ, REAL_CLANG=os.environ.get("C100_CLANG", "clang"), C100_CLANG=str(wrapper))
+    with session(src, env, library) as (proc, request):
         assert request()["native_emitted"] == count + 1
         handle = request("handle sum")["handle"]
         for n in range(1, count + 1):
             src.write_text(source(n))
+            compact = n >= 32 and n % 2 == 0
+            if not library and n == 32:
+                failure.write_text("binding")
+                rejected = request(f"reload {n}")
+                assert not rejected["ok"] and rejected["revision"] == n, rejected
+                assert request("call " + handle)["value"] == n - 1
+                failure.write_text("")
             reply = request(f"reload {n}")
-            assert reply["ok"] and reply["native_images"] == 1 + n % 32, reply
-            assert reply["native_emitted"] == (count + 1 if n == 32 else 1), reply
+            images = 1+n if n<32 else 31+n%2
+            assert reply["ok"] and reply["native_images"] == images, reply
+            assert reply["native_emitted"] == (3 if compact else 1), reply
+            assert not reply["native_full"] and reply["native_compacted"] == (2 if compact else 0), reply
+            if not library:
+                ids = json.loads((src.parent/"calls").read_text().splitlines()[-1])
+                assert n in ids and len(ids) == reply["native_emitted"], ids
+                assert count + 1 not in ids, ids  # original sum need not be recompiled
             assert request("call " + handle)["value"] == n
             # Count mappings by deleted image path to catch a missed dlclose.
             mappings = Path(f"/proc/{proc.pid}/maps").read_text().splitlines()
@@ -179,6 +203,7 @@ def async_fallback(src, library=None):
         src.write_text(example.replace("a + b", "a + b + 1"))
         reply = request("reload 1")
         assert reply["ok"] and reply["native_emitted"] == 2 and reply["native_images"] == 1, reply
+        assert reply["native_full"] and not reply["native_compacted"], reply
         assert request("start answer")["pending"]
         assert request("drain")["value"] == 43
 

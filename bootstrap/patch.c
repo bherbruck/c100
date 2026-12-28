@@ -20,7 +20,7 @@ struct NativePatch {
     NativeEntry *entries;
     unsigned char *owner;
     Image *images[MAX_IMAGES];
-    unsigned count, emitted;
+    unsigned count, emitted, compacted;
 };
 
 static void release(Image *image) {
@@ -34,6 +34,7 @@ void patch_discard(NativePatch *patch) {
     for (unsigned i=0; i<patch->count; ++i) release(patch->images[i]);
 }
 
+unsigned patch_compacted(NativePatch *patch) { return patch ? patch->compacted : 0; }
 unsigned patch_images(NativePatch *patch) { return patch ? patch->count : 0; }
 unsigned patch_emitted(NativePatch *patch) { return patch ? patch->emitted : 0; }
 
@@ -88,6 +89,7 @@ NativePatch *patch_prepare(Context *ctx, Program *p, Options opts, NativePatch *
     patch->owner = arena_alloc(ctx,n * sizeof(*patch->owner));
     bool *selected = arena_alloc(ctx,n * sizeof(*selected));
     bool needed[MAX_IMAGES] = {false};
+    uint64_t cost[MAX_IMAGES] = {0};
     unsigned kept = 0;
     /* A coroutine has a separate constructor and poll body. Keep its whole
      * image together, with ordinary byte spans, until the run drains. */
@@ -98,18 +100,34 @@ NativePatch *patch_prepare(Context *ctx, Program *p, Options opts, NativePatch *
         if (!old || id>old->program->count || !same_code(f,old->program->first->table[id])) {
             selected[id] = true;
             ++patch->emitted;
-        } else if (!needed[old->owner[id]]) {
-            needed[old->owner[id]] = true;
-            ++kept;
+        } else {
+            unsigned index = old->owner[id];
+            if (!needed[index]) ++kept;
+            needed[index] = true;
+            cost[index] += f->count;
         }
     }
-    /* A long sequence touching distinct functions cannot accumulate a
-     * shared object per function. Compact only if the next would exceed
-     * the bound. Patching the same leaf repeatedly normally keeps two. */
+    /* If every previous image still owns code, free two slots by folding
+     * their surviving functions into this patch. Pick the two with the
+     * least IR. Even for a large initial program a small edit need not
+     * compile the entire table. Retained entries still call through the
+     * common slot table, which changes only on successful publication. */
     if (kept == MAX_IMAGES && patch->emitted) {
-        old = NULL;
-        patch->emitted = p->count;
-        for (unsigned i=1; i<=p->count; ++i) selected[i] = true;
+        unsigned first = cost[0] <= cost[1] ? 0 : 1;
+        unsigned second = 1 - first;
+        for (unsigned j=2; j<MAX_IMAGES; ++j) {
+            if (cost[j] < cost[first]) {
+                second = first;
+                first = j;
+            } else if (cost[j] < cost[second]) second = j;
+        }
+        needed[first] = needed[second] = false;
+        for (unsigned i=1; i<=old->program->count; ++i)
+            if (!selected[i] && !needed[old->owner[i]]) {
+                selected[i] = true;
+                ++patch->emitted;
+                ++patch->compacted;
+            }
     }
     if (patch->emitted) {
         Image *image = load(ctx,p,opts,p->tasks ? NULL : selected);

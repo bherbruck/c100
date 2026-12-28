@@ -141,7 +141,7 @@ benchmark](../bench/extensions.py) calls a saved lexer handle on each edit.
 
 The default engine uses checked IR. Both engines limit each live call to ten million instructions and serialize calls and publication. Handles resolve through the current generation's table every time.
 
-For synchronous native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots and rebuilds the whole program if a patch would exceed 32 retained images. Async programs use whole images and pin the running generation until completion.
+For synchronous native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots. If all 32 images still own code and the patch needs a new image, the loader selects the two with the fewest remaining IR instructions in total. It recompiles their surviving slots together with the changed functions. A successful update then holds 31 images. Until every replacement entry resolves, the old generation remains callable. Async programs use whole images and pin the running generation until completion.
 
 The lexer reuses token ranges of byte-identical declarations in unchanged prefixes and suffixes. It scans the intervening trivia and enters a cached range only in neutral lexical state. The parser copies syntax into a fresh arena. [Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, ordered type declarations and template headers.
 
@@ -166,6 +166,8 @@ Publication and status replies describe the active generation, including after a
 | `reused`, `proof_reused` | Copied IR bodies and reused proof results |
 | `native_backend` | Native session backend, `clang` or `llvm` |
 | `native_emitted`, `native_images` | Newly emitted native functions and retained shared objects |
+| `native_compacted` | Number of unchanged functions included in `native_emitted` to consolidate images |
+| `native_full` | True when all functions were emitted, including initial native publication |
 
 See [interpreter latency](../bench/results.md), [generic edits](../bench/mixed-results.md), [native patch latency](../bench/patch-results.md) and [real compiler edits](../bench/seed-results.md).
 
