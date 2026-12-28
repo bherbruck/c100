@@ -57,11 +57,49 @@ process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
 
-An identical reload keeps the checked snapshot and executable. Compatible
-edits can reuse checked scalar bodies. The reuse counters describe the
-checker. For each changed revision the compiler builds one whole image
-with llc at O0 and links it statically. This is synchronous and can cost
-more than interpreted reloads, particularly for small functions.
+## Function-level publication
+
+The initial build lowers the runtime, entry dispatcher and all functions
+to one static image. The session keeps the corresponding sealed ELF
+relocatable object. Each function has its own COMDAT group, keyed by
+its stable declaration ordinal. Calls are ordinary external symbol
+references, including forward calls and recursion. No inlining crosses
+that boundary.
+
+Each changed revision must still pass the live checker, proofs and
+interface comparison. Every token outside function bodies must match,
+including signatures, contracts and global constants. Changes to those
+tokens or inferred effects reject the revision. Within that compatible
+interface, the compiler compares each complete function declaration
+byte for byte, including comments and whitespace. It emits LLVM
+definitions only for changed declarations. Identical callers retain
+their machine code even when a callee changes. The linker resolves
+their existing references to the new implementation.
+
+The compiler invokes llc at O0 for the patch and passes that object
+first to GNU ld with `-r -x`. The linker selects each replacement group
+before its old copy and removes local symbols so file names do not
+accumulate. The merged object is sealed and statically linked into a
+new image. A startup probe checks a generation marker from the patch.
+This catches even a compiler that reports success and produces an empty
+patch. A successful publication replaces the single previous object
+and executable. There is no chain of prior revisions to replay.
+
+Moving an intact declaration needs no machine-code changes. The worker
+reports traps by function ordinal and declaration-relative byte range.
+The session resolves these against the current checked source, even
+when a preceding edit changes both byte and token counts. If every
+declaration is identical, no LLVM tool runs.
+
+The `native_emitted` and `native_reused` fields in a successful reload
+or status response count function definitions for that publication.
+The `semantic_checked` and `semantic_reused` fields describe the separate
+checker. For example, a contract can require a fresh check even when
+its function has reusable native code. These counts exclude the runtime,
+entry dispatcher and generation marker. Source comparison and both
+link steps still scale with module size.
+
+## Tool and process boundary
 
 The compiler opens the tools once at startup and uses the open files
 for every generation, including after renames. Choose trusted executables,
@@ -80,7 +118,10 @@ snapshot, revision, handles and step state. Initial publication failure
 reports revision 0 and exits. Tool errors may also appear on standard
 error.
 
-The host must support the normal live session system calls as well as
+The cache requires GNU ld with ELF COMDAT support. During a patch
+merge the pinned linker alone also receives the sealed previous object
+on descriptor 3. The host must support the
+normal live session system calls as well as
 `execveat`, `close_range` with `CLOSE_RANGE_CLOEXEC`, executable memfds
 with seals and `/proc/self/fd` for linker input and output. Keep file
 descriptors 0, 1 and 2 open. The process boundary provides rollback.
@@ -98,5 +139,7 @@ This tests both O0 and O2 builds of the compiler. It compares scalar
 cases against stage zero and checks VM-specific resource limits against
 the direct interpreter. It exercises rollback after failed calls,
 failed publication, descriptor exhaustion and a successful linker exit
-with no executable. A syscall trace confirms separate image probes and
-native calls, plus reuse of the image on an identical reload.
+with no executable. Syscall traces check the actual LLVM function
+definitions, executable probes and native calls. The suite also injects
+an empty patch, moves trap sites, edits dependencies and checks stable
+artifact sizes over repeated equal-sized replacements.

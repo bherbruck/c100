@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import resource
 import shutil
 import subprocess
@@ -132,6 +133,7 @@ i32 main(){return tick(41);}
         try:
             opened = query()
             assert opened["native"] and opened["semantic_checked"] == 4
+            assert opened["native_emitted"] == 4 and opened["native_reused"] == 0
             # The open files remain pinned even after replacement. No user
             # source or argument should be passed via a shell or tool argv.
             for path in grants.values():
@@ -153,30 +155,43 @@ i32 main(){return tick(41);}
             source.symlink_to(exe)
             assert query("reload 1")["error"] == "source unavailable"
             source.unlink()
-            # 3 standard descriptors, two pinned tools and one sealed image.
+            # 3 standard descriptors, two pinned tools and a sealed image and object.
             descriptors = Path(f"/proc/{proc.pid}/fd")
-            assert len(list(descriptors.iterdir())) == 6
+            assert len(list(descriptors.iterdir())) == 7
             with limit_fds(proc.pid, 7):
                 assert query("step tick")["error"] == "worker failed"
             source.write_text(base.replace("n+1", "n+2"))
-            with limit_fds(proc.pid, 9):
-                assert query("reload 1")["error"] == "worker failed"
+            # Exhaust the second reservation, the snapshot and patch object
+            # independently. The next edit still needs both prior artifacts.
+            for cap in (8, 9, 11):
+                with limit_fds(proc.pid, cap):
+                    assert query("reload 1")["error"] == "worker failed"
+                assert query("status") == opened
+                assert len(list(descriptors.iterdir())) == 7
             assert query("call main")["value"] == 42
             source.write_text(base.replace("n+1", "9/(n-1)"))
             edit = query("reload 1")
             assert edit["semantic_reused"] == 3 and edit["semantic_checked"] == 1, edit
             assert query("step "+handle)["trap"] == "T0002"
-            assert query("reload 2")["semantic_reused"] == 4
+            same = query("reload 2")
+            assert same["semantic_reused"] == same["native_reused"] == 4
+            sizes = set()
             for i in range(1, 13):
                 changed = base.replace("n+1", f"n+{i}*2")
                 source.write_text(changed)
                 info = query(f"reload {i+2}")
                 assert info["revision"] == i+3 and info["semantic_reused"] == 3, info
+                assert info["native_emitted"] == 1 and info["native_reused"] == 3
+                sizes.add(tuple(sorted(f.stat().st_size for f in descriptors.iterdir()
+                                       if "memfd:" in str(f.readlink()))))
                 assert query("call "+handle+" 1")["value"] == 1+i*2
                 assert query("call loop 4")["value"] == 4+i*6
                 trap = query("call guard -1")
                 assert trap["trap"] == "T0003" and trap["start"] == changed.index("#check")
-                assert len(list(descriptors.iterdir())) == 6
+                assert len(list(descriptors.iterdir())) == 7
+            # No cumulative file symbols, history of replaced COMDAT groups
+            # or duplicate runtime images for same-size immediate changes.
+            assert len(sizes) == 1 and len(next(iter(sizes))) == 2, sizes
             assert query("step tick")["value"] == 25
             print("quit", file=proc.stdin, flush=True)
             assert proc.wait(timeout=10) == 0 and not proc.stdout.read()
@@ -214,10 +229,109 @@ def trace(exe, source, tools):
     replies = batch(run, "step step\nreload 1\ncall step 2147483647\nquit\n")
     assert replies[1]["value"] == 1 and replies[3]["trap"] == "T0001"
     record = log.read_text()
-    assert record.count("F_ADD_SEALS") == 1
+    assert record.count("F_ADD_SEALS") == 2
     assert record.count("-filetype=obj") == record.count("--fatal-warnings") == 1
     # One probe and two native calls. No rebuild on identical reload.
     assert record.count('["live"], NULL, AT_EMPTY_PATH') == 3, record
+
+
+def incremental(exe, source, tools):
+    # Observe actual IR submitted to llc independently of reuse counters.
+    # The same caller must see every changed dependency through relocations.
+    log = source.with_suffix(".reuse")
+    original = """module reload;
+i32 outer(i32 n){return twice(n)+1;}
+i32 leaf(i32 n){return n+1;}
+i32 twice(i32 n){return leaf(leaf(n));}
+i32 rec(i32 n){if(n==0){return 0;}return rec(n-1);}
+i32 trap(i32 n) #requires(n>=0){return outer(n)/n;}
+"""
+    source.write_text(original)
+    args = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+            "trace=execveat,pwrite64", "-o", log, *native(exe, source, tools)]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def query(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def edit(text, revision, count):
+            source.write_text(text)
+            info = query(f"reload {revision}")
+            assert info["native_emitted"] == count and info["native_reused"] == 5-count, info
+            assert info["revision"] == revision+1
+
+        def trap(line, text, code, selection):
+            result = query(line)
+            start = text.encode().index(selection.encode())
+            assert (result["trap"], result["start"], result["end"]) == (
+                code, start, start+len(selection.encode())), result
+
+        try:
+            assert query()["native_emitted"] == 5
+            assert query("call outer 3")["value"] == 6
+            changed = original.replace("n+1", "n*2+1")
+            edit(changed, 1, 1)
+            assert query("call outer 3")["value"] == 16
+            # Relocation-only edit shifts every span but emits no object.
+            shifted = "// λλλ\n"+changed
+            edit(shifted, 2, 0)
+            trap("call trap -1", shifted, "T0004", "#requires(n>=0)")
+            trap("call trap 0", shifted, "T0002", "outer(n)/n")
+            trap("call rec 512", shifted, "T0011", original.splitlines()[4])
+            # One replacement references another new definition. A new
+            # call site also targets a function inherited from the cache.
+            multi = shifted.replace("n*2+1", "n+4").replace("leaf(leaf(n))", "leaf(n)+rec(1)")
+            edit(multi, 3, 2)
+            assert query("call outer 3")["value"] == 8
+            source.write_text(multi.replace("#requires(n>=0)", "#requires(n>0)"))
+            assert query("reload 4")["error"] == "incompatible interface"
+            assert query("call outer 3")["value"] == 8
+            edit(multi.replace("n+4", "n+5"), 4, 1)
+            assert query("call outer 3")["value"] == 9
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    record = log.read_text()
+    ir = [line for line in record.splitlines() if "pwrite64(" in line and "define void @fn" in line]
+    modules = [re.findall(r"define void @fn(\d+)\(", line) for line in ir]
+    assert modules == [["1", "2", "3", "4", "5"], ["2"], ["2", "3"], ["2"]], modules
+    dependencies = [re.findall(r"declare void @fn(\d+)\(", line) for line in ir]
+    assert dependencies == [[], [], ["4"], []], dependencies
+    assert record.count("-filetype=obj") == 4
+    assert record.count('"/proc/self/fd/3"') == 3
+
+
+def missing_patch(module, folder, tools):
+    # Simulate a successful compiler process that wrote no patch. GNU ld
+    # can otherwise accept the empty file and publish the stale code.
+    call = b"%compiled = call i1 @native_exec(i64 %llc, ptr @native_llargs, i64 %ir, i64 %obj)"
+    assert module.count(call) == 1
+    altered = module.replace(call, b"""br i1 %patch, label %skip, label %make
+make:
+  %built = call i1 @native_exec(i64 %llc, ptr @native_llargs, i64 %ir, i64 %obj)
+  br label %skip
+skip:
+  %compiled = phi i1 [true, %compile], [%built, %make]""")
+    _, exe = compile_module(folder, "missing-patch", altered, 0, tools)
+    source = folder / "missing.c100"
+    source.write_text("module m;i32 tick(i32 n){return n+1;}")
+    with subprocess.Popen(native(exe, source, tools), stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, env=ENV) as proc:
+        try:
+            assert json.loads(proc.stdout.readline())["revision"] == 1
+            source.write_text("module m;i32 tick(i32 n){return n+2;}")
+            out, _ = proc.communicate("reload 1\nstep tick\nquit\n", timeout=20)
+            first, second = map(json.loads, out.splitlines())
+            assert first["error"] == "worker failed" and first["revision"] == 1
+            assert second["value"] == 1
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def exercise(exe, folder, tools):
@@ -226,6 +340,7 @@ def exercise(exe, folder, tools):
     replace(exe, source, tools)
     failures(exe, source, tools)
     trace(exe, source, tools)
+    incremental(exe, source, tools)
     print(f"{exe.name} passed {count} native live fixtures, fuel, rollback and pinned tools")
 
 
@@ -234,6 +349,7 @@ def main():
     module = command([SEEDS[-1], "emit-llvm", ROOT / "compiler/seed.c100", "--compiler"])
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="native live ") as tmp:
         folder = Path(tmp)
+        missing_patch(module, folder, tools)
         for level in (0, 2):
             _, exe = compile_module(folder, f"live-O{level}", module, level, tools)
             exercise(exe, folder, tools)
