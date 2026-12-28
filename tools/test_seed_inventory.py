@@ -1535,14 +1535,10 @@ def coverage(cli, zero, baseline):
                 # The ordinary proof command cannot authorize a foreign
                 # implementation. Refuse to count a missing inventory for
                 # any other reason, even if both compilers fail together.
-                if data.get("diagnostics"):
-                    diag, = data["diagnostics"]
-                    assert diag["code"] == "E0600", (path, diag)
-                    span = diag["start"], diag["end"]
-                else:
-                    refusal = re.fullmatch(rb"E0600 at \[(\d+),(\d+)\)\s*", run.stderr)
-                    assert refusal, (path, run.stderr[:400])
-                    span = tuple(map(int, refusal.groups()))
+                assert data.get("schema") == 1 and data.get("ok") is False, (path, run.stderr[:400])
+                diag, = data["diagnostics"]
+                assert diag["code"] == "E0600", (path, diag)
+                span = diag["start"], diag["end"]
                 assert path.read_bytes()[span[0]:span[1]].startswith(b"#extern_c "), (path, span)
                 refusals[name] = span
                 continue
