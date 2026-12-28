@@ -1,6 +1,7 @@
 """Run standalone direct transform objects against ABI 2 on both targets."""
 import argparse
 import ctypes as ct
+import mmap
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,44 @@ import test_transform as abi
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 from direct import kernel_cases, combined_cases, split_program
+
+
+STAGING = """module grouped;
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    usize i=0;
+    i32 total=0;
+    while(i<src.len){total=total+cast<i32>(src[i]);i=i+1;}
+    if(dst.len>0){dst[dst.len-1]=13;}
+    if(src.len>0){#check(src[0]!=0);}
+    return total;
+}
+"""
+
+
+CHECK_STAGING = """
+int test_runner(void) {
+    for(size_t n=0;n<=80;++n){
+        size_t m=(n*11)%81;
+        for(unsigned fail=0;fail<2;++fail){
+            uint8_t input[82], output[82];
+            for(unsigned j=0;j<82;++j){
+                input[j]=j==1 && fail ? 0 : 253-j;
+                output[j]=100+j;
+            }
+            int32_t total=0, result=-99;
+            for(unsigned j=1;j<=n;++j) total+=input[j];
+            int trap=checked_run(scratch,CELLS,input+1,n,output+1,m,&result);
+            CHECK(trap==(n && fail ? 3 : 0));
+            CHECK(result==(trap ? -99 : total));
+            for(unsigned j=0;j<82;++j){
+                CHECK(input[j]==(j==1 && fail ? 0 : 253-j));
+                CHECK(output[j]==(!trap && m && j==m ? 13 : 100+j));
+            }
+        }
+    }
+    return 0;
+}
+"""
 
 
 LIMITED = """module limited;
@@ -333,6 +372,28 @@ def caller(tmp, body, arm):
             src, "-o", src.with_suffix(".o"))
 
 
+def page_limits(fn):
+    # An extra load in a vectorized tail can read beyond an input
+    # without changing its bytes. Stop both spans at inaccessible pages.
+    size = mmap.PAGESIZE
+    protect = ct.CDLL(None).mprotect
+    protect.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_int]
+    scratch = (ct.c_uint64 * 1024)()
+    with mmap.mmap(-1, 2*size) as source, mmap.mmap(-1, 2*size) as output:
+        end = ct.addressof(ct.c_char.from_buffer(source)) + size
+        limit = ct.addressof(ct.c_char.from_buffer(output)) + size
+        assert protect(end, size, 0) == protect(limit, size, 0) == 0
+        for n in range(65):
+            m = 64 - n
+            ct.memset(end-n, 7, n)
+            ct.memset(limit-m, 43, m)
+            result = ct.c_int32(-1)
+            assert fn(scratch, 1024, end-n, n, limit-m, m, ct.byref(result)) == 0
+            assert result.value == n * 7
+            if m:
+                assert ct.string_at(limit-m, m) == b"+" * (m-1) + b"\r"
+
+
 def wrapped_endpoints(fn):
     # Even aligned pointers can overflow before a comparison. Neither
     # scratch nor result may be touched in any of these cases.
@@ -365,6 +426,9 @@ def probe(tmp, args, name, source, tests):
         ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
             assert ir.count(b"icmp ult i128") == 2
+        if name == "staging":
+            assert ir.count(b"call i32 @llvm.vector.reduce.add.v16i32") == 1
+            assert b"store <16 x i8> %group, ptr %dst, align 1" in ir
         if name == "limited":
             assert ir.count(b", 16843009\n") == 3
         if name == "identity":
@@ -389,14 +453,17 @@ def probe(tmp, args, name, source, tests):
             assert run("nm", "-g", "--defined-only", obj).split()[1:] == [b"T", b"c100_transform"]
             run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", obj, "-o", exe)
             run(*([cross.QEMU, exe] if arm else [exe]))
-            if not arm and name == "transform":
-                so = tmp / f"transform-{level}.so"
+            if not arm and name in ("transform", "staging"):
+                so = tmp / f"{name}-{level}.so"
                 run(args.ld, "-shared", "-z", "defs", obj, "-o", so)
                 fn = ct.CDLL(str(so)).c100_transform
                 fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
                                ct.c_void_p, ct.c_size_t, ct.c_void_p]
-                abi.invalid_buffers(fn)
-                wrapped_endpoints(fn)
+                if name == "staging":
+                    page_limits(fn)
+                else:
+                    abi.invalid_buffers(fn)
+                    wrapped_endpoints(fn)
     print(name, "passed on x86-64 and AArch64 at O0, O2 and opt + O2", flush=True)
 
 
@@ -452,6 +519,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
+        probe(tmp, args, "staging", STAGING, CHECK_STAGING)
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
         probe(tmp, args, "trees", TREES, check_trees)
         probe(tmp, args, "identity", IDENTITY, check_identity)
