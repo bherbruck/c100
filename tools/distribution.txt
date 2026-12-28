@@ -689,6 +689,7 @@
 - tools/test_seed_float_proofs.py
 - tools/test_seed_flow.py
 - tools/test_seed_generics.py
+- tools/test_seed_import_native.py
 - tools/test_seed_imports.py
 - tools/test_seed_interpret.py
 - tools/test_seed_invariants.py
