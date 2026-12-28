@@ -6,6 +6,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include "tool.h"
+#include "numerical.h"
 #include "watch.h"
 #include "session.h"
 #include "patch.h"
@@ -517,7 +518,7 @@ static const char *proof_error(int rc) {
 static bool fresh(Snapshot *next, Options *o, const ProofInputs *inputs) {
     if (o->entry) return project_entry_current(&next->ctx,o);
     if (inputs && !proofs_current(inputs,o->required)) return false;
-    return (!inputs && !next->automatic) || sources_current(&next->ctx,o);
+    return !inputs && !next->automatic ? numerical_current(&next->ctx) : sources_current(&next->ctx,o);
 }
 
 /* Both paths pass the proof gate before invoking any native tool. During

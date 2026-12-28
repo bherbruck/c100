@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "patch.h"
+#include "numerical.h"
 #include "build_cache.h"
 #include "../runtime/host.h"
 #include <errno.h>
@@ -280,6 +281,10 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     const char *dest = o->output;
     struct stat src, dst;
     if (!stat(dest, &dst)) {
+        if (proof_input(&dst,o)) {
+            fputs("c100: output would overwrite proof or lock input\n",stderr);
+            return 2;
+        }
         if (o->host && !stat(o->host,&src) &&
             src.st_ino == dst.st_ino && src.st_dev == dst.st_dev) {
             fputs("c100: output would overwrite host source\n", stderr);
@@ -374,6 +379,10 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     }
     if (cache && !build_cache_prepare(cache,hit)) goto done;
     if (o->entry && !project_entry_current(c,o)) goto done;
+    if ((!o->entry && !numerical_current(c)) || (!stat(dest,&dst) && proof_input(&dst,o))) {
+        fputs("c100: stale checker or unsafe proof destination\n",stderr);
+        goto done;
+    }
     if (rename(out, dest)) { perror("c100: publish"); goto done; }
     rc = 0;
 done:

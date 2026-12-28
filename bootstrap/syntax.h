@@ -77,6 +77,7 @@ struct Module {
     Node *imports, *decls;
     Node *templates, *instances;
     Module *next;
+    Module *numerical; /* optional checked replay program owned by this snapshot */
     void *symbols;
 };
 
@@ -114,6 +115,7 @@ typedef struct {
 void *arena_alloc(Context *ctx, size_t size); /* zero-filled */
 char *arena_str(Context *ctx, const char *s);
 void context_free(Context *ctx);
+void arena_adopt(Context *owner, Context *child);
 void arena_pool_trim(ArenaPool *pool, size_t limit);
 void diagnose(Context *ctx, Span span, const char *code, const char *format, ...);
 bool fixture_text(const unsigned char *, size_t);

@@ -3,6 +3,7 @@
  * Keep the internal LLVM slots and runtime local to this one shared object. */
 #define _GNU_SOURCE
 #include "interop.h"
+#include "numerical.h"
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -340,6 +341,10 @@ int c_api(Context *c, Program *p, const Options *o, const CExports *request) {
     }
     /* The header and library become visible together. Never replace even
      * an empty directory or a symlink installed by a competing publisher. */
+    if (!numerical_current(c)) {
+        fputs("c100: stale C API numerical checker inputs\n",stderr);
+        goto cleanup;
+    }
     if (renameat2(AT_FDCWD,tmp,AT_FDCWD,dest,RENAME_NOREPLACE)) {
         perror("c100: C API publication");
         goto cleanup;

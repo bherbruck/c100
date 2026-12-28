@@ -13,7 +13,10 @@ typedef struct {
 } ProductGoal;
 
 bool numerical_product(Node *, ProductGoal *);
-int numerical_replay(const ProductGoal *, unsigned steps[][4], bool generate);
+bool numerical_current(const Context *);
+struct stat;
+bool proof_input(const struct stat *, const Options *);
+int numerical_replay(const Context *, const ProductGoal *, unsigned steps[][4], bool generate);
 bool numerical_increment(Node *);
 int numerical_counterexample(Context *, Node *, bool json);
 #endif
