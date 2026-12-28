@@ -13,6 +13,57 @@ build/c100 test --stage 3
 
 Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
 
+## Checking a project without executing tests
+
+Use `c100 check --project DIR` to check every direct `DIR/tests/*.c100`
+root and its transitive imports. Stage zero runs the installed
+[C100 coordinator](../tools/accept.c100) in process. It needs no child
+compiler, Clang, Make or Python. It runs no project code or hooks and
+writes no cache, lock or executable.
+
+```sh
+PATH='' build/c100 check --project examples/project
+PATH='' build/c100 check --project examples/async_project
+```
+
+The first command prints
+
+```text
+OK tests/range.c100
+Checked 1 project root, 0 failures
+```
+
+Each root gets a fresh compiler context with the same checks as
+`c100 check FILE --root DIR`, including mandatory proof obligations.
+The coordinator uses the [test inventory rules](#testing-a-local-project-offline)
+and byte order below. A suite may mix ordinary programs, async roots
+and modules without entry points. Unreachable files outside the test
+inventory are skipped. Use `c100 test --project DIR` separately to select
+an entry and evaluate its assertions.
+
+Use `--locked LOCKDIR` to require a [lock](lock.md#a-lock-directory-for-project-tests)
+for every root. The coordinator checks for regular files named
+`LOCKDIR/NAME.c100.lock` before compiling the first root and verifies
+their contents against each import graph as it proceeds. Other files
+may share the directory. Use `lock --project DIR --verify LOCKDIR`
+to require an exact set. Keep the checkout and lock directory stable
+during a check. Each root reads its own dependencies independently.
+
+```sh
+build/c100 lock --project examples/project -o build/check-pins
+PATH='' build/c100 check --project examples/project --locked build/check-pins
+```
+
+A completed check exits 0 on success or 1 if any root failed. A source
+error or stale lock prints the original diagnostic and failing root on
+stderr, then checking continues with the remaining roots. An invalid
+inventory, missing lock or tool failure stops the check with status 2
+and no completed summary. For a single root's JSON diagnostics use
+`c100 check FILE --root DIR --json`.
+
+Run `python3 tools/test_project_check.py build/c100` to exercise the
+offline install, exact diagnostics, lock handling and discovery guards.
+
 ## Testing a local project offline
 
 Use `c100 test --project DIR` to run the project's own tests. The installed
@@ -32,8 +83,9 @@ Ran 1 project test, 0 failures
 Put standalone C100 programs in `DIR/tests/`. The coordinator selects
 every direct entry with the exact suffix `.c100` and runs them in byte
 order. Use a nonempty basename and printable ASCII. Each selected entry
-must be a regular file. The test directory and selected entries cannot be
-symlinks. Nested directories and other extensions are ignored. Discovery
+must be a regular file. The project directory, test directory, selected
+entries and optional lock directory must each have a non-symlink final
+component. Nested directories and other extensions are ignored. Discovery
 reads no project manifest and runs no hooks. The inventory is limited to
 16,384 directory entries and 4,096 tests. Empty suites fail.
 

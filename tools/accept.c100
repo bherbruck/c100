@@ -6,6 +6,7 @@ i32 io_get(i32 bank, i32 offset) { return -1; }
 i32 io_case(i32 start, i32 end, i32 expect) { return -1; }
 i32 io_entry(i32 row) { return -1; }
 i32 io_plan(i32 mode) { return -1; }
+i32 io_check(i32 id) { return -1; }
 i32 io_pin(i32 id, i32 step) { return -1; }
 i32 io_count() { return 0; }
 i32 io_mode() { return -1; }
@@ -22,6 +23,7 @@ const i32 PROJECT = 5;
 const i32 NATIVE = 6;
 const i32 LOCK_SET = 11;
 const i32 VERIFY_SET = 12;
+const i32 CHECK_PROJECT = 13;
 const i32 SNAPSHOT = 0;
 const i32 WRITE_LOCKS = 1;
 const i32 CHECK_LOCKS = 2;
@@ -588,6 +590,21 @@ i32 runStage(i32 stage, i32 count, bool native) {
     return status;
 }
 
+// Preflight every root and optional lock before checking any source.
+// A source error affects one root. An unavailable tool invalidates the run.
+i32 checkProject(i32 count) {
+    if (io_plan(0) != 0 || !discoverProject()) { return 2; }
+    i32 verdict = 0;
+    i32 id = 0;
+    while (id < count) {
+        auto status = io_check(id);
+        if (status == 1) { verdict = 1; }
+        if (status != 0 && status != 1) { return 2; }
+        id = id + 1;
+    }
+    return verdict;
+}
+
 // First resolve and check every test, without executing any entry. No
 // writer runs until all graphs are frozen. Recheck the entire staged set
 // before authorizing publication. Verification skips writing altogether.
@@ -611,6 +628,7 @@ i32 main() {
     auto mode = io_mode();
     bool native = mode >= NATIVE;
     i32 count = io_count();
+    if (mode == CHECK_PROJECT) { return checkProject(count); }
     if (mode == LOCK_SET || mode == VERIFY_SET) {
         return lockProject(count, mode == LOCK_SET);
     }

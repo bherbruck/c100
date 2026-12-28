@@ -37,6 +37,8 @@ int write_lock(Context *, const char *path, const char *target);
 bool write_lock_fd(Context *, int fd, const char *target);
 struct stat;
 typedef struct LockPlan LockPlan;
+int project_checks(Context *, char *root, char *locks);
+int check_project_root(Context *, Options *, int tests, const struct stat *inventory);
 int project_locks(Context *, char *root, char *destination, bool verify);
 LockPlan *lock_plan(Context *, char *root, char *destination, bool verify, int tests, unsigned count);
 bool register_lock(LockPlan *, unsigned index, char *path, const struct stat *);

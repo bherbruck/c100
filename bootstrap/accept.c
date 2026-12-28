@@ -15,16 +15,17 @@
 #include <unistd.h>
 
 extern char **environ;
-enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY, PLAN, PIN };
+enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY, PLAN, PIN, CHECK_ROOT };
 static const ToolService api[] = {
     [GET]={"io_get",2}, [REGISTER]={"io_case",3}, [COUNT]={"io_count",0},
     [MODE]={"io_mode",0}, [SELECT]={"io_select",1}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
     [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, [ENTRY]={"io_entry",1},
-    [PLAN]={"io_plan",1}, [PIN]={"io_pin",2}, {0}
+    [PLAN]={"io_plan",1}, [PIN]={"io_pin",2}, [CHECK_ROOT]={"io_check",1}, {0}
 };
 enum { MAX_CASES=4096, MAX_ENTRIES=16384, LIMIT=1024*1024, TIMEOUT=15000 };
 /* Service constants shared with tools/accept.c100. */
-enum { PROJECT=5, NATIVE=6, TOOL_FAILURE=8, NONZERO=11, LOCK_SET=11, VERIFY_SET=12 };
+enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13 };
+enum { TOOL_FAILURE=8, NONZERO=11 };
 typedef struct {
     char *path, *lock;
     unsigned size, expected;
@@ -42,7 +43,8 @@ typedef struct {
     Context *ctx;
     const char *locks;
     LockPlan *pins;
-    unsigned pin_mode;
+    struct stat *roots;
+    unsigned batch_mode, checked;
     char *root, **entries, *task, *script;
     unsigned rows;
     DIR *directory;
@@ -186,12 +188,28 @@ static int by_name(const void *a, const void *b) {
     return strcmp(*(char *const *)a,*(char *const *)b);
 }
 
+static const char *command_name(Suite *s) {
+    return s->batch_mode==CHECK_PROJECT ? "check" : s->batch_mode ? "lock" : "test";
+}
+
+/* A trailing slash moves the directory name out of the final component
+ * that O_NOFOLLOW protects. Keep the original spelling for diagnostics. */
+static int open_directory(Context *ctx, const char *path, int flags) {
+    size_t n=strlen(path);
+    if (n>1 && path[n-1]=='/') {
+        char *dir=arena_str(ctx,path);
+        while (n>1 && dir[n-1]=='/') dir[--n]=0;
+        path=dir;
+    }
+    return open(path,flags);
+}
+
 /* O_NOFOLLOW protects one component at a time. Keep the enumerated
  * directory open while registering each manifest basename. */
 static bool inventory(Suite *s) {
-    const char *command=s->pin_mode ? "lock" : "test";
+    const char *command=command_name(s);
     int flags = O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC;
-    int root = open(s->root,flags);
+    int root = open_directory(s->ctx,s->root,flags);
     if (root<0) {
         if (s->project) fprintf(stderr,"c100 %s: cannot open project %s\n",command,s->root);
         return false;
@@ -199,9 +217,9 @@ static bool inventory(Suite *s) {
     int fd = -1;
     if (s->project) {
         if (s->locks) {
-            int dir = open(s->locks,flags);
+            int dir = open_directory(s->ctx,s->locks,flags);
             if (dir<0 || close(dir)) {
-                fprintf(stderr,"c100 test: cannot open lock directory %s\n",s->locks);
+                fprintf(stderr,"c100 %s: cannot open lock directory %s\n",command,s->locks);
                 close(root);
                 return false;
             }
@@ -246,13 +264,14 @@ static bool project_case(Suite *s, unsigned row) {
     if (!suffix(name)) return false;
     struct stat st;
     if (fstatat(dirfd(s->directory),name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) {
-        fprintf(stderr,"c100 %s: missing or unsafe test tests/%s\n",s->pin_mode ? "lock" : "test",name);
+        fprintf(stderr,"c100 %s: missing or unsafe test tests/%s\n",command_name(s),name);
         return false;
     }
     size_t size = strlen(s->root)+strlen(name)+sizeof "/tests/";
     char *path = arena_alloc(s->ctx,size);
     snprintf(path,size,"%s/tests/%s",s->root,name);
     if (s->registered && strcmp(s->cases[s->registered-1].path,path)>=0) return false;
+    if (s->roots) s->roots[s->registered]=st;
     if (s->pins && !register_lock(s->pins,s->registered,path,&st)) return false;
     char *lock = NULL;
     if (s->locks) {
@@ -260,7 +279,7 @@ static bool project_case(Suite *s, unsigned row) {
         lock = arena_alloc(s->ctx,size);
         snprintf(lock,size,"%s/%s.lock",s->locks,name);
         if (lstat(lock,&st) || !S_ISREG(st.st_mode)) {
-            fprintf(stderr,"c100 test: missing or unsafe lock %s\n",lock);
+            fprintf(stderr,"c100 %s: missing or unsafe lock %s\n",command_name(s),lock);
             return false;
         }
     }
@@ -358,11 +377,37 @@ static int execute(Suite *s, Case *c, unsigned mode) {
     return s->last_exit;
 }
 
+/* Never select an entry or launch a child for a project check. Keep the
+ * ordinary compiler diagnostics intact, including imported source spans. */
+static uint32_t check_root(Suite *s, unsigned i) {
+    if (!s->roots || s->failed || s->registered!=s->count || i>=s->count || i!=s->checked) {
+        s->failed=true;
+        return 2;
+    }
+    Case *c=&s->cases[i];
+    Context check={0};
+    Options opts={.file=c->path,.root=s->root,.locked=c->lock,.timeout=-1};
+    int status=check_project_root(&check,&opts,dirfd(s->directory),&s->roots[i]);
+    context_free(&check);
+    const char *relative=c->path+strlen(s->root)+1;
+    if (status==2) {
+        fprintf(stderr,"c100 check: cannot check %s\n",c->path);
+        s->failed=true;
+        return 2;
+    }
+    if (status) {
+        fprintf(stderr,"FAIL %s: source rejected\n",relative);
+        ++s->failures;
+    } else printf("OK %s\n",relative);
+    ++s->checked;
+    return (uint32_t)status;
+}
+
 static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     Suite *s = data;
     if (id==COUNT) return s->count;
     if (id==MODE) {
-        if (s->pins) return s->pin_mode;
+        if (s->batch_mode) return s->batch_mode;
         if (s->native) return NATIVE+s->requested;
         return s->project ? PROJECT : s->lint ? UINT32_MAX : s->requested;
     }
@@ -400,6 +445,7 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         s->failed = true;
         return UINT32_MAX;
     }
+    if (id==CHECK_ROOT) return check_root(s,i);
     if (id==PIN) {
         if (!s->pins || s->registered!=s->count) {
             s->failed=true;
@@ -553,26 +599,48 @@ int project_tests(Context *ctx, char *root, const char *locks, int stage, char *
     return suite(ctx,stage,false,root,locks,task,script);
 }
 
-/* Lock planning uses exactly the project's test inventory and C100
- * registration rules. No compiler or executable subprocess is enabled. */
-int project_locks(Context *ctx, char *root, char *dest, bool verify) {
+/* Read-only checks and lock planning share the installed C100 inventory.
+ * Neither mode exposes a compiler or executable subprocess. */
+static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
+    bool checking=mode==CHECK_PROJECT, verify=mode==VERIFY_SET;
     Suite s = {.ctx=ctx,.project=true,.root=root,.active=ACCEPT_ALL,
-               .pin_mode=verify ? VERIFY_SET : LOCK_SET};
+               .batch_mode=mode,.locks=checking ? dest : NULL};
     int status=2;
     if (inventory(&s)) {
         s.cases=arena_alloc(ctx,sizeof(Case)*s.count);
-        s.pins=lock_plan(ctx,root,dest,verify,dirfd(s.directory),s.count);
-        if (s.pins) {
+        if (checking) s.roots=arena_alloc(ctx,sizeof *s.roots*s.count);
+        else s.pins=lock_plan(ctx,root,dest,verify,dirfd(s.directory),s.count);
+        if (checking || s.pins) {
             ToolIO io = {.data=&s,.invoke=service};
             status=run_tool(ctx,"../tools/accept.c100",api,&io);
             if (s.failed || s.registered!=s.count) status=2;
-            status=finish_locks(s.pins,status);
+            if (checking) {
+                if (s.checked!=s.count || status!=(s.failures ? 1 : 0)) status=2;
+            } else status=finish_locks(s.pins,status);
         }
     }
-    if (s.directory) closedir(s.directory);
+    if (s.directory) {
+        int error=closedir(s.directory);
+        if (checking && error) status=2;
+    }
+    if (checking) {
+        if (status==2) fputs("c100 check: incomplete project check (invalid inventory or tool failure)\n",stderr);
+        else printf("Checked %u project root%s, %u failure%s\n",s.count,s.count==1 ? "" : "s",
+                    s.failures,s.failures==1 ? "" : "s");
+        if (fflush(stdout) || ferror(stdout) || ferror(stderr)) return 2;
+        return status;
+    }
     if (status==2) fprintf(stderr,"c100 lock: cannot %s project locks in %s\n",
                            verify ? "verify" : "publish",dest);
     if (!status) printf("%s %u project lock%s in %s\n",verify ? "Verified" : "Published",
                         s.count,s.count==1 ? "" : "s",dest);
     return status;
+}
+
+int project_checks(Context *ctx, char *root, char *locks) {
+    return project_batch(ctx,root,locks,CHECK_PROJECT);
+}
+
+int project_locks(Context *ctx, char *root, char *dest, bool verify) {
+    return project_batch(ctx,root,dest,verify ? VERIFY_SET : LOCK_SET);
 }

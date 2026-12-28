@@ -153,31 +153,41 @@ static bool retain(LockPlan *p, Item *item, Module *root) {
     return true;
 }
 
-static int freeze(LockPlan *p, Item *item) {
-    int fd=openat(p->tests,item->name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+/* Both check and lock consume the registered regular file under the
+ * original tests/ descriptor. Each caller owns a fresh compiler context. */
+int check_project_root(Context *ctx, Options *opts, int tests, const struct stat *inventory) {
+    const char *slash=strrchr(opts->file,'/');
+    if (!slash) return 2;
+    const char *name=slash+1;
+    int fd=openat(tests,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0) return 2;
     struct stat st;
-    bool ok=!fstat(fd,&st) && unchanged(&item->root,&st) && (uint64_t)st.st_size<=16*1024*1024;
+    bool ok=!fstat(fd,&st) && unchanged(inventory,&st);
+    if (ok && (uint64_t)st.st_size>16*1024*1024) {
+        fprintf(stderr,"c100: %s: source exceeds 16 MiB\n",opts->file);
+        ok=false;
+    }
     size_t size=ok ? (size_t)st.st_size : 0, used=0;
-    Context check={0};
-    char *bytes=arena_alloc(&check,size+1);
+    char *bytes=arena_alloc(ctx,size+1);
     while (ok && used<=size) {
         ssize_t n=read(fd,bytes+used,size+1-used);
         if (n<0 && errno==EINTR) continue;
         if (n<=0) { ok=n==0; break; }
         used+=(size_t)n;
     }
-    if (close(fd) || used!=size) ok=false;
-    int result=2;
-    if (ok) {
-        Source *src=source_text(&check,item->path,bytes,size);
-        Options opts={.file=item->path,.root=p->project,.overlay=src,.timeout=-1};
-        if (src && compile(&check,&opts,NULL)) result=retain(p,item,check.modules) ? 0 : 2;
-        else {
-            print_diagnostics(&check,false);
-            if (!check.failed && check.errors) result=1;
-        }
-    }
+    if (close(fd) || used!=size || !ok || fstatat(tests,name,&st,AT_SYMLINK_NOFOLLOW) ||
+        !unchanged(inventory,&st)) return 2;
+    opts->overlay=source_text(ctx,opts->file,bytes,size);
+    if (opts->overlay && compile(ctx,opts,NULL)) return 0;
+    print_diagnostics(ctx,false);
+    return !ctx->failed && ctx->errors ? 1 : 2;
+}
+
+static int freeze(LockPlan *p, Item *item) {
+    Context check={0};
+    Options opts={.file=item->path,.root=p->project,.timeout=-1};
+    int result=check_project_root(&check,&opts,p->tests,&item->root);
+    if (!result && !retain(p,item,check.modules)) result=2;
     context_free(&check);
     return result;
 }

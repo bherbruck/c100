@@ -89,6 +89,7 @@ shadow an imported toolchain module such as `std/math.c100` is rejected.
 ```sh
 PATH='' build/c100 lock --project examples/project -o build/range-pins
 PATH='' build/c100 lock --project examples/project --verify build/range-pins
+PATH='' build/c100 check --project examples/project --locked build/range-pins
 PATH='' build/c100 test --project examples/project --locked build/range-pins
 ```
 
@@ -101,6 +102,9 @@ compiler checks each module and its imports without selecting or running
 an entry. This permits a directory containing synchronous tests, async
 tests or both. The separate test command chooses a single entry across
 the suite. A successful lock operation makes no claim about test results.
+[Project checking](acceptance.md#checking-a-project-without-executing-tests)
+also accepts a shared lock directory with unrelated files. It reports
+source and lock rejections across all roots without running their code.
 
 ```sh
 build/c100 lock --project examples/async_project -o build/message-pins
