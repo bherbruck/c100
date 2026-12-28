@@ -58,7 +58,7 @@ array, record, tagged value or closure.
 
 ### Standalone producer
 
-For a single source module, the [standalone command](direct-dist.md#build-a-scalar-c-library)
+The [standalone command](direct-dist.md#build-a-scalar-c-library)
 builds and checks the complete ABI 1 directory in one step.
 
 ```sh
@@ -66,12 +66,17 @@ bin/c100 build examples/c-api/numbers.c100 --c-api --opt 2 -o build/numbers
 ```
 
 Here the example comes from the full source checkout. The standalone
-package guide includes a self-contained example. The CLI takes all
-public entries without a selector, project root or pin. Use the hosted
-driver for a multi-module graph or selected exports.
+package guide includes a self-contained project example. The CLI takes
+all public functions from the entry module. Imported helpers remain
+private. File builds accept `--root DIR` and `--locked PIN`. Directory
+builds select `main.c100` with `--project DIR` and take a lock directory
+with `--locked PINS`. Use the hosted driver for selected exports.
 
-The low-level compiler emits the same header and IR in two separate invocations. Each validates
-all public functions. Use the same source bytes for both commands.
+The low-level compiler emits the same header and IR in two separate
+invocations. For a single module use the commands below. Graphs use
+`--c-api-header-project-locked` and `--c-api-project-locked` with
+the directory and lock descriptors in the package guide. Use the same
+source bytes and lock for both commands.
 This low-level interface puts the caller in charge of the link and
 publication. Both command drivers above perform export verification
 and transactional publication.

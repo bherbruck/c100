@@ -352,7 +352,7 @@ def export_tests(folder):
     assert (folder / "api $0/c100.h").read_bytes() == (folder / "api $2/c100.h").read_bytes()
 
     absent = folder / "unpublished"
-    for options in (["--root", "."], ["--locked", "pin"], ["--print-result"], ["--c-api"],
+    for options in (["--root", ".", "--root", "."], ["--locked", "missing"], ["--print-result"], ["--c-api"],
                     ["--export", "add"], ["--opt", "1"]):
         export(absent, *options, status=2)
     oversized = folder / "oversized.c100"
@@ -362,7 +362,7 @@ def export_tests(folder):
     bad = folder / "unsupported.c100"
     bad.write_text("module bad; pub i32 first(slice<i32> v){return v[0];}")
     assert export(absent, src=bad, status=1, C100_LLC="false").startswith(b"E0700 ")
-    bad.write_text("module bad; import std.math; pub i32 answer(){return 42;}")
+    bad.write_text("module bad; import missing; pub i32 answer(){return 42;}")
     assert export(absent, src=bad, status=1).startswith(b"E0301 ")
     for tool in ("C100_LLC", "C100_LD", "C100_OPT"):
         export(absent, "--opt", "2", status=2, **{tool: "false"})
@@ -412,15 +412,14 @@ def export_tests(folder):
     export(target / "published", status=2, **linker)
     assert target.is_symlink() and not list(absent.iterdir()) and not list((folder / "original").iterdir())
     # Exercise the same scalar caller used by the hosted builds, including
-    # all integer widths, thread-local trap status, depth and fuel. Supply
-    # its private helper in the root since stream exports cannot import it.
+    # all integer widths, thread-local trap status, depth and fuel.
+    # Use the same imported helper and export visibility checks too.
     import test_interop as interop
 
     def library(path, dest, *args):
         export(dest, *args, src=path)
 
-    local = interop.PROGRAM.replace("import helper;", "i32 value(i32 n){return n+1;}")
-    interop.execution(folder, library, program=local.replace("helper.value(n)", "value(n)"))
+    interop.execution(folder, library)
     source.write_text("module scalar; pub f64 same(f64 x){return x;}"
                       "pub f32 sum(f32 a,f32 b){return a+b;}")
     dest = folder / "floating"
@@ -449,6 +448,120 @@ int main(void) {
                     "-lm", "-o", out], timeout=30, check=True)
     subprocess.run([out], timeout=10, check=True)
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
+
+
+def export_projects(folder):
+    """Check root-only exports, locked transitive imports and fail-closed publication."""
+    import test_interop as interop
+
+    cli = folder / "bin/c100"
+    root = folder / "api $ project"
+    (root / "pkg").mkdir(parents=True)
+    nested = root / "pkg/numbers.c100"
+    helper = root / "helper.c100"
+    entry = root / "main.c100"
+    pins = folder / "API pins"
+    pin = pins / "main.c100.lock"
+    absent = folder / "refused library"
+    nested.write_text("module pkg.numbers; import std.math;"
+                      "pub i32 value(i32 x){return math.clamp(x,0,41);}")
+    helper.write_text("module helper; import pkg.numbers;"
+                      "pub i32 value(i32 x)#requires(x>0){return numbers.value(x)+1;}")
+    entry.write_text("module api; import helper; pub i32 value(i32 x){return helper.value(x);}")
+
+    def run(*args, status=0, **tools):
+        result = subprocess.run([cli, *args], cwd=folder, capture_output=True, timeout=30,
+                                env={**os.environ, "C100_CC": "/missing", **tools})
+        assert result.returncode == status and not result.stdout, (args, result)
+        assert not list(folder.rglob(".c100.*")) and not absent.exists()
+        return result.stderr
+
+    lock = ("lock", "--project", root, "--c-api", "--entry")
+    build = ("build", "--project", root, "--c-api")
+    run(*lock, "-o", pins)
+    run(*lock, "--verify", pins, PATH="")
+    # --root never substitutes another same-named entry.
+    copy = folder / "external.c100"
+    copy.write_bytes(entry.read_bytes())
+    (root / copy.name).write_text("module api;pub i32 value(i32 x){return 100;}")
+    src, exe = folder / "graph.c", folder / "graph-caller"
+    src.write_text("""#include "c100.h"
+#include <assert.h>
+int main(void) {
+    int32_t n=11;
+    assert(c100_api_value(-1,&n)==4 && n==11);
+    assert(!c100_api_value(99,&n) && n==42);
+    return 0;
+}
+""")
+    single = ("build", copy, "--root", root, "--c-api")
+    for i, command in enumerate((build, (*build,"--locked",pins),
+                                 single, (*single,"--locked",pin))):
+        dest = folder / f"export graph {i}"
+        run(*command, "-o", dest, "--opt", "2" if i%2 else "0")
+        names = interop.run("nm","-D","--defined-only",dest/"libc100.so").stdout.splitlines()
+        assert len(names)==1 and names[0].endswith(" c100abi1_api_value_ii"), names
+        interop.link(src, exe, dest)
+        interop.run(exe)
+
+    for args in [("--print-result",), ("--require-cert", "value", pin),
+                 ("--root", root), ("--c-api",), ("--locked", pin)]:
+        run(*build, "-o", absent, *args, status=2)
+    run("lock", "--project", root, "--c-api", "-o", absent, status=2)
+    run("run", "--project", root, "--c-api", status=2)
+    # A stale transitive dependency must never reach a backend.
+    saved = nested.read_bytes()
+    nested.write_bytes(saved+b"\n")
+    assert run(*lock, "--verify", pins, status=1).startswith(b"E0304 ")
+    for cmd, dependency in [(build,pins),(single,pin)]:
+        assert run(*cmd,"--locked",dependency,"-o",absent,status=1,
+                   C100_LLC="/missing").startswith(b"E0304 ")
+    nested.write_bytes(saved)
+    # A shadow of an installed module or a redirected local file is forbidden.
+    (root/"std").mkdir()
+    shadow = root/"std/math.c100"
+    shadow.write_bytes((folder/"std/math.c100").read_bytes())
+    assert run(*build, "-o", absent, status=1).startswith(b"E0302 ")
+    shadow.unlink()
+    redirected = folder / "redirect-api"
+    nested.rename(redirected)
+    nested.symlink_to(redirected)
+    run(*build, "-o", absent, status=1)
+    nested.unlink()
+    redirected.rename(nested)
+    nested.write_bytes(saved+b"\ni32 unsupported(){auto p=alloc(0);free(p);return 0;}")
+    assert run(*build, "-o", absent, status=1).startswith(b"E0700 ")
+    nested.write_bytes(saved)
+
+    # Editing a dependency between header and IR must be rejected before
+    # llc, even when the planner made the pin privately.
+    engine = folder / "bin/c100-ir"
+    real = engine.with_suffix(".original")
+    engine.rename(real)
+    try:
+        engine.write_text('#!/bin/sh\nset -eu\n"$REAL_IR" "$@"\n'
+                          'if [ "$1" = --c-api-header-project-locked ]; then printf "\\n" >> "$EDIT"; fi\n')
+        engine.chmod(0o700)
+        for command in (build, (*single, "--locked", pin)):
+            error = run(*command, "-o", absent, status=1, C100_LLC="/missing",
+                        EDIT=str(nested), REAL_IR=str(real))
+            assert error.startswith(b"E0304 ") and nested.read_bytes() == saved+b"\n"
+            nested.write_bytes(saved)
+    finally:
+        real.replace(engine)
+
+    # Even a successful link cannot publish after the entry, supplied
+    # lock, or an indirectly imported body changes during the build.
+    shim = folder / "link-and-edit"
+    shim.write_text('#!/bin/sh\nset -eu\n"$REAL_LD" "$@"\nprintf "\\n" >> "$EDIT"\n')
+    shim.chmod(0o700)
+    for target, status in [(entry,2),(pin,2),(nested,1)]:
+        before = target.read_bytes()
+        run(*build,"--locked",pins,"-o",absent,status=status,
+            C100_LD=str(shim),REAL_LD=os.environ.get("C100_LD","ld"),EDIT=str(target))
+        assert target.read_bytes() == before+b"\n"
+        target.write_bytes(before)
+    print("Standalone ABI 1 passed imported C calls, pin validation, root visibility and graph rollback")
 
 
 def certificate_cache(folder):
@@ -1136,7 +1249,7 @@ if __name__ == "__main__":
                 assert entry.isfile() and entry.mode == 0o755
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
-            corpus = [Path("tests/manifest.json"),
+            corpus = [Path("tests/manifest.json"), Path("std/math.c100"),
                       *sorted(p.relative_to(BUILD.parent) for p in (BUILD.parent / "tests/cases").glob("*.c100"))]
             for rel in corpus:
                 entry = archive.getmember(f"{NAME}/{rel}")
@@ -1165,3 +1278,4 @@ if __name__ == "__main__":
         exercise_programs(folder)
         exercise_optimizer(folder)
         export_tests(folder)
+        export_projects(folder)
