@@ -3815,6 +3815,7 @@ i32 invocation(i32 target) {
     // Charge its poll effects here, before a slot can be reassigned.
     // recordCall uses the declared bound for indirect constructors.
     if (bindingIndex()) { bindingCall(t,target,s); }
+    if (jsonInstances()) { jsonApplication(t,s); }
     recordCall(at() - 1, target, t);
     if (asyncDecl(s)) {
         if (reg(POLLING) == 0) { reject(400, t); }
@@ -21086,7 +21087,29 @@ void jsonDependency(i32 base,ModulePath path) {
     set(VM_FRAME,4096+i,reg(LEX_NEXT));
 }
 
-i32 jsonPath(i32 begin) {
+// Plain check --json only. A concrete body's copied declaration points
+// at its original file. Its application's token belongs to the caller,
+// possibly another specialization. Save the actual checked call span
+// before grouping or an enclosing expression can widen it.
+const i32 JSON_INSTANCE=5120;
+bool jsonInstances() {
+    return io_mode()==CHECK_JSON && reg(MODULE_HEAD)>1 && io_async(-2,0)<=51;
+}
+
+void jsonApplication(i32 t,i32 s) {
+    i32 item=io_get(VM_HIGH,t);
+    if (item==0 || io_get(VALUE,item)!=s) { return; }
+    set(VM_MID,item,start(t));
+    set(VM_SIZE,item,finish(t));
+    set(VM_LOW,item,io_get(VM_FRAME,JSON_INSTANCE));
+}
+
+// Sort by raw path bytes, before JSON escaping. Each of two scratch
+// buffers has 40960 cells. The entire argument packet fits 32768 bytes
+// and loadPath limits the dependency suffix including separator to 4096.
+const i32 JSON_LEFT=8192;
+const i32 JSON_RIGHT=49152;
+i32 jsonPathBytes(i32 begin,i32 dst) {
     i32 item=io_get(VM_FRAME,0);
     while (item>0 && io_get(VM_FRAME,3*item)>begin) { item=item-1; }
     i32 part=0;
@@ -21103,19 +21126,44 @@ i32 jsonPath(i32 begin) {
         if (io_async(-2,p)==0) { part=part-1; }
         p=p+1;
     }
-    while (io_async(-2,p)!=0) { jsonChar(io_async(-2,p)); p=p+1; }
-    if (item==0) { return 0; }
-    if (io_async(-2,p-1)!=47) { irByte(47); }
+    while (io_async(-2,p)!=0) {
+        set(VM_FRAME,dst,io_async(-2,p)); dst=dst+1; p=p+1;
+    }
+    if (item==0) { set(VM_FRAME,dst,0); return 0; }
+    if (io_async(-2,p-1)!=47) { set(VM_FRAME,dst,47); dst=dst+1; }
     while (t<=last) {
-        if (kind(t)==46) { irByte(47); }
+        if (kind(t)==46) { set(VM_FRAME,dst,47); dst=dst+1; }
         else {
             i32 k=start(t);
-            while (k<finish(t)) { irByte(io_read(k)); k=k+1; }
+            while (k<finish(t)) { set(VM_FRAME,dst,io_read(k)); dst=dst+1; k=k+1; }
         }
         t=t+1;
     }
-    /* .c100 */ irChars(46099049); irChars(48048000);
+    // .c100
+    set(VM_FRAME,dst,46); set(VM_FRAME,dst+1,99); set(VM_FRAME,dst+2,49);
+    set(VM_FRAME,dst+3,48); set(VM_FRAME,dst+4,48); set(VM_FRAME,dst+5,0);
     return io_get(VM_FRAME,3*item);
+}
+
+i32 jsonPath(i32 begin) {
+    i32 base=jsonPathBytes(begin,JSON_LEFT);
+    i32 p=JSON_LEFT;
+    while (io_get(VM_FRAME,p)!=0) { jsonChar(io_get(VM_FRAME,p)); p=p+1; }
+    return base;
+}
+
+bool jsonEarlier(i32 a,i32 aEnd,i32 b,i32 bEnd) {
+    i32 x=jsonPathBytes(a,JSON_LEFT);
+    i32 y=jsonPathBytes(b,JSON_RIGHT);
+    i32 i=0;
+    while (io_get(VM_FRAME,JSON_LEFT+i)==io_get(VM_FRAME,JSON_RIGHT+i)) {
+        if (io_get(VM_FRAME,JSON_LEFT+i)==0) {
+            if (a-x==b-y) { return aEnd-x<bEnd-y; }
+            return a-x<b-y;
+        }
+        i=i+1;
+    }
+    return io_get(VM_FRAME,JSON_LEFT+i)<io_get(VM_FRAME,JSON_RIGHT+i);
 }
 
 // A nonzero clause records either a checked numerical clause or the
@@ -21277,6 +21325,67 @@ i32 guardFailure() {
     return outcome;
 }
 
+void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note,i32 name) {
+    /* {"code":"E */ irText2(2482762325580894587,69);
+    if (code<1000) { irByte(48); }
+    if (code<100) { irByte(48); }
+    if (code<10) { irByte(48); }
+    irNum(code);
+    /* ","severity":"error","file":" */ irChars(34044034); irChars(115101118); irChars(101114105); irChars(116121034); irChars(58034101); irChars(114114111); irChars(114034044); irChars(34102105); irChars(108101034); irChars(58034000);
+    i32 base=jsonPath(begin);
+    /* ","start": */ irChars(34044034); irChars(115116097); irChars(114116034); irChars(58000000); irNum(begin-base);
+    /* ,"end": */ irChars(44034101); irChars(110100034); irChars(58000000); irNum(end-base);
+    if (name!=0) {
+        /* ,"message":"While specializing ' */ irText4(7336231435998286124,2363179579405278498,8850614568049277043,10537793385);
+        certReportName(name);
+        irByte(39); irByte(34); irByte(125);
+        return;
+    }
+    if (id!=0) { capacityFields(id,limit,requested); }
+    else { /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034);
+        if (note.clause==0) { jsonMessage(code); }
+        else {
+            if (note.rule==0) { /* Multiply-add enclosure insufficient and no checked counterexample */ irText6(3311187541815409357,8059630746536063585,8495965148773399283,2371632487655437158,7549866406349191009,8493662480440685029); irText2(8132242838203759214,13036); }
+            else { accuracyWords(note,true); }
+        }
+        irByte(34);
+    }
+    irByte(125);
+}
+
+// Report the original E0400 and up to eight applications, just as the
+// hosted checker does. A failure before the caller was checked has no
+// use span. Never borrow a span from another call to the same template.
+void jsonTypeError(i32 begin,i32 end,i32 item) {
+    i32[9] lo=[begin,0,0,0,0,0,0,0,0];
+    i32[9] hi=[end,0,0,0,0,0,0,0,0];
+    i32[9] names=[0,0,0,0,0,0,0,0,0];
+    usize count=1;
+    i32 previous= -1;
+    while (item!=0 && count<=8) {
+        i32 a=io_get(VM_MID,item);
+        i32 b=io_get(VM_SIZE,item);
+        if (b<=a) { break; }
+        if (a!=previous) {
+            usize j=count;
+            while (j>0 && jsonEarlier(a,b,lo[j-1],hi[j-1])) {
+                lo[j]=lo[j-1]; hi[j]=hi[j-1]; names[j]=names[j-1];
+                j=j-1;
+            }
+            lo[j]=a; hi[j]=b; names[j]=io_get(SYMBOL,item);
+            count=count+1;
+            previous=a;
+        }
+        item=io_get(VM_LOW,item);
+    }
+    usize i=0;
+    while (i<count) {
+        if (i>0) { irByte(44); }
+        jsonDiagnostic(400,lo[i],hi[i],0,0,0,noAccuracy(),names[i]);
+        i=i+1;
+    }
+}
+
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     if (proofDiagnostic()) {
         if (code==0) { return; }
@@ -21298,25 +21407,11 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         writeRevision(revisionThrough(parseEnd));
     } else { graphRevision(); }
     if (code==0) { /* ,"ok":true,"diagnostics":[]}\n */ irChars(44034111); irChars(107034058); irChars(116114117); irChars(101044034); irChars(100105097); irChars(103110111); irChars(115116105); irChars(99115034); irChars(58091093); irChars(125010000); return; }
-    /* ,"ok":false,"diagnostics":[{"code":"E */ irChars(44034111); irChars(107034058); irChars(102097108); irChars(115101044); irChars(34100105); irChars(97103110); irChars(111115116); irChars(105099115); irChars(34058091); irChars(123034099); irChars(111100101); irChars(34058034); irChars(69000000);
-    if (code<1000) { irByte(48); }
-    if (code<100) { irByte(48); }
-    if (code<10) { irByte(48); }
-    irNum(code);
-    /* ","severity":"error","file":" */ irChars(34044034); irChars(115101118); irChars(101114105); irChars(116121034); irChars(58034101); irChars(114114111); irChars(114034044); irChars(34102105); irChars(108101034); irChars(58034000);
-    i32 base=jsonPath(begin);
-    /* ","start": */ irChars(34044034); irChars(115116097); irChars(114116034); irChars(58000000); irNum(begin-base);
-    /* ,"end": */ irChars(44034101); irChars(110100034); irChars(58000000); irNum(end-base);
-    if (id!=0) { capacityFields(id,limit,requested); }
-    else { /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034);
-        if (note.clause==0) { jsonMessage(code); }
-        else {
-            if (note.rule==0) { /* Multiply-add enclosure insufficient and no checked counterexample */ irText6(3311187541815409357,8059630746536063585,8495965148773399283,2371632487655437158,7549866406349191009,8493662480440685029); irText2(8132242838203759214,13036); }
-            else { accuracyWords(note,true); }
-        }
-        irByte(34);
-    }
-    irByte(125); irByte(93);
+    /* ,"ok":false,"diagnostics":[ */ irText3(7837276904540066092,7984749434574156531,6590045666498394607);
+    if (code==400 && id==0 && note.clause==0 && jsonInstances() && io_get(VM_FRAME,JSON_INSTANCE)!=0) {
+        jsonTypeError(begin,end,io_get(VM_FRAME,JSON_INSTANCE));
+    } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); }
+    irByte(93);
     accuracyFields(note);
     irByte(125); irByte(10);
     i32 sent=io_finish();
@@ -27483,6 +27578,7 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     // At discovery the cursor is on the first application's opening
     // parenthesis. bindingCall later records the checked expression span.
     if (bindingIndex()) { set(VM_HIGH,item,at()); }
+    if (jsonInstances()) { set(VM_HIGH,at(),item); }
     if (inventoryMode()) {
         set(VM_LOW,io_get(VALUE,item),at());
         set(VM_MID,io_get(VALUE,item),reg(MODULE_ID));
@@ -28153,7 +28249,9 @@ void instanceBodies() {
     while (item != 0) {
         selectInstance(item);
         if (bindingIndex()) { set(VM_OP,io_get(VALUE,item),-item); }
+        if (jsonInstances()) { set(VM_FRAME,JSON_INSTANCE,item); }
         function(1);
+        if (jsonInstances()) { set(VM_FRAME,JSON_INSTANCE,0); }
         item = io_get(OPERAND, item);
     }
     // Check the grammar even for declarations outside the export set.

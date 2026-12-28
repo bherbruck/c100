@@ -3231,6 +3231,67 @@ i32 main() { return go(40); }
     print("Standalone bench passed clean results, compiler edits, counts, quantiles and rollback")
 
 
+def imported_type_errors(folder, zero):
+    """Compare the original cause and every application in hosted diagnostic order."""
+    import json
+
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(prefix='templates "λ" ', dir=folder) as tmp:
+        root = Path(tmp)
+        lib = root / "library.c100"
+        app, module = "demo", "library"
+        header = f"module {app}; import {module}; // λ\r\n"
+        target = "library.increase::<bool>(true)"
+
+        def compare(entry, body, sites):
+            entry.write_text(header + body)
+            reports = []
+            for tool in (zero, cli):
+                proc = subprocess.run([tool, "check", entry, "--root", root, "--json"],
+                                      env={"PATH": ""}, capture_output=True, timeout=15)
+                assert proc.returncode == 1 and not proc.stderr, proc
+                report = json.loads(proc.stdout)
+                assert not report["ok"]
+                rows = report["diagnostics"]
+                assert len(rows) == len(sites)+1, report
+                for row in rows:
+                    assert row["code"] == "E0400" and row["severity"] == "error", row
+                    if not row["message"].startswith("While specializing "):
+                        message = row.pop("message")
+                        assert row["file"] == str(lib) and message, row
+                        assert lib.read_bytes()[row["start"]:row["end"]] == b"1", row
+                calls = [r for r in rows if "message" in r]
+                assert len(calls) == len(sites), report
+                for row, (name, spelling) in zip(calls, sites):
+                    assert row["file"] == str(entry) and row["message"] == f"While specializing '{name}'"
+                    p = entry.read_bytes().index(spelling.encode())
+                    assert (row["start"], row["end"]) == (p, p+len(spelling.encode())), row
+                reports.append(report)
+            assert reports[0] == reports[1], reports
+
+        for prefix in ("pub T id<T>(T x){return x;}",
+                       "struct Packet{u8 a;}; pub T first<T>(T x,T y){return x;}"):
+            lib.write_text(f"module {module}; // 🍁\r\n" + prefix + " pub T increase<T>(T x){return x+1;}")
+            for path in ("@entry.c100", "test.c100"):
+                entry = root / path
+                # A successful specialization and a duplicate use of the bad
+                # one must not displace the first checked call's own span.
+                compare(entry, "i32 ok(){return library.increase::<i32>(0);}"
+                        f"bool bad(){{return ({target}) && {target};}}", [("increase", target)])
+                compare(entry, "bool bad(){return wrap::<bool>(true);}"
+                        "T wrap<T>(T n){return (library.increase)::<T>(n);}",
+                        [("wrap", "wrap::<bool>(true)"), ("increase", "library.increase)::<T>(n)")])
+        # A bad argument is the caller's own error. The concrete body
+        # was never checked and contributes no use diagnostic.
+        entry.write_text(header + "i32 f(){return library.increase::<i32>(true);}")
+        for tool in (zero, cli):
+            p = subprocess.run([tool, "check", entry, "--root", root, "--json"],
+                               env={"PATH": ""}, capture_output=True, timeout=15)
+            assert p.returncode == 1 and not p.stderr, p
+            row, = json.loads(p.stdout)["diagnostics"]
+            assert row["file"] == str(entry) and not row["message"].startswith("While specializing "), row
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -3256,6 +3317,7 @@ if __name__ == "__main__":
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         bench_commands(folder)
         project_bench_commands(folder)
+        imported_type_errors(folder, BUILD / "c100")
         identity_commands(folder)
         discovery_commands(folder)
         source_limits(folder)
