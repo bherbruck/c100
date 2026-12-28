@@ -28,6 +28,7 @@ and [rule matrix](certificate-coverage.md).
   Certify the product example and replay both the tight-bound failure
   and increment counterexample. Reject nonfinite conversion to real values.
   The [integer encoding exercises](rounding.md) are preliminary evidence.
+- [x] Check [fused and separate multiply-add bounds](multiply-add-proofs.md) and replay exact tie cases.
 - [ ] P4. Extend existing proof libraries, dependency invalidation and
   [live replay](live-certificates.md) to the accepted numerical domains.
   Measure construction and replay separately. Reject stale publication.
@@ -54,6 +55,7 @@ and [rule matrix](certificate-coverage.md).
 ## C interoperability
 
 - [x] Export pure scalar functions to [C99 callers](c-api.md) with a generated header and recoverable trap status.
+- [x] Generate Linux x86-64 headers for [imports](c-imports.md) and [exports](c-api.md) including scalar views and flat records. Compare the [seed import header](seed-imports.md) with stage zero.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.

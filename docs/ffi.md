@@ -1,6 +1,6 @@
 # Bootstrap host ABI
 
-Stage zero supports explicit native host profiles. It is intended for the seed compiler's trusted byte I/O, storage and process adapter.
+For native applications, see [C imports](c-imports.md) and [C callers](c-api.md). This page describes the compiler bootstrap. Stage zero supports explicit native host profiles. It is intended for the seed compiler's trusted byte I/O, storage and process adapter.
 
 ```sh
 make

@@ -161,6 +161,7 @@ test: all
 	python3 tools/test_float.py $(TEST_CC)
 	python3 tools/test_float_live.py $(TEST_CC)
 	python3 tools/test_float_proofs.py $(TEST_CC)
+	python3 tools/test_float_madd.py $(TEST_CC)
 	python3 tools/test_float_snapshot.py $(TEST_CC)
 	python3 tools/test_float_runtime.py
 	$(CC) $(CFLAGS) $(WARN) -DC100_INTERPRETER tools/test_strict.c runtime/trap.c -lm -o build/test-strict

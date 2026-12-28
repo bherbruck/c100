@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.45 distribution](docs/0.45.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.46 distribution](docs/0.46.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -118,6 +118,6 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-[Hosted floating point](docs/0.45.md) includes directly rounded decimal literals, explicit fused operations and [bit-level differential tests](docs/float-testing.md). Stage zero checks the [exact product bound](docs/float-proofs.md) from Addendum 003.
+[Hosted floating point](docs/0.45.md) includes directly rounded decimal literals, explicit fused operations and [bit-level differential tests](docs/float-testing.md). Stage zero checks the [exact product bound](docs/float-proofs.md) from Addendum 003 and distinguishes [one rounding from two](docs/multiply-add-proofs.md). The self-hosted stages check [product contracts](docs/seed-float.md).
 
-Stage zero 0.45 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md), [inherited TCP input](docs/tcp.md) and [virtual time](docs/tasks.md#observing-virtual-time). The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. C hosts can [call checked scalar functions](docs/c-api.md), [run independent freestanding jobs in parallel](docs/parallel.md) and [serve checked transforms over sockets](docs/network.md). General OS event handling, parallel task scopes and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.46 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md), [inherited TCP input](docs/tcp.md) and [virtual time](docs/tasks.md#observing-virtual-time). The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. Use [parallel_map](docs/parallel-map.md) for ordered scalar jobs. Native executables can [import C functions](docs/c-imports.md) with generated declarations. C hosts can [call checked functions with borrowed views and records](docs/c-api.md), [run independent freestanding jobs in parallel](docs/parallel.md) and [serve checked transforms over sockets](docs/network.md). General OS event handling, parallel task scopes and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
