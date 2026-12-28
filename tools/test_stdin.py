@@ -81,6 +81,46 @@ def commands(src, entry, work):
         yield [exe]
 
 
+def wait_for_drain(reader, child):
+    deadline = time.monotonic() + 5
+    remaining = array.array("i", [0])
+    while True:
+        # Sample exit first. The child can consume the final byte and
+        # exit between two observations. Only a nonempty pipe sampled
+        # *after* exit proves that it left a fragment unread.
+        status = child.poll()
+        fcntl.ioctl(reader, termios.FIONREAD, remaining, True)
+        if not remaining[0]:
+            return
+        assert status is None, ("reader exited with pending input", status, remaining[0])
+        assert time.monotonic() < deadline, ("reader stalled", remaining[0])
+        time.sleep(0.001)
+
+
+def drain_on_exit():
+    # Force the read and exit at poll time. Checking pending bytes
+    # before polling used to reject this valid final fragment.
+    reader, writer = os.pipe()
+    try:
+        class Finishing:
+            def poll(self):
+                assert os.read(reader, 1) == b"x"
+                return 8
+
+        os.write(writer, b"x")
+        wait_for_drain(reader, Finishing())
+        os.write(writer, b"xy")
+        try:
+            wait_for_drain(reader, Finishing())
+        except AssertionError as error:
+            assert error.args == (("reader exited with pending input", 8, 1),)
+        else:
+            raise AssertionError("unread byte accepted")
+    finally:
+        os.close(writer)
+        os.close(reader)
+
+
 def pipe(args, fragments, expected, *, blocking=False, wait_for_read=False):
     # Leave the producer open. A reader that waits for EOF or blocks
     # a cancellation timer will hang and fail this test.
@@ -92,15 +132,7 @@ def pipe(args, fragments, expected, *, blocking=False, wait_for_read=False):
                 for data in fragments:
                     os.write(writer, data)
                     if wait_for_read:
-                        # Observe the pipe length without consuming input.
-                        deadline = time.monotonic() + 5
-                        remaining = array.array("i", [0])
-                        while True:
-                            fcntl.ioctl(reader, termios.FIONREAD, remaining, True)
-                            if remaining[0] == 0:
-                                break
-                            assert time.monotonic() < deadline and child.poll() is None
-                            time.sleep(0.001)
+                        wait_for_drain(reader, child)
                 stdout, stderr = child.communicate(timeout=10)
                 assert child.returncode == expected, (args, child.returncode, stderr, stdout)
                 assert os.get_blocking(reader) == blocking
@@ -113,6 +145,7 @@ def pipe(args, fragments, expected, *, blocking=False, wait_for_read=False):
 
 
 def main(work):
+    drain_on_exit()
     src = work / "readers.c100"
     src.write_text(SOURCE)
     for args in commands(STREAM, "packet", work):
