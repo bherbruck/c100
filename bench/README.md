@@ -88,3 +88,29 @@ from the compiler's installation. The source root supplies the two examples.
 The recorded run used a private copy of the integrated stage-zero binary,
 runtime object and standard library to keep the toolchain fixed while other
 builds ran on the same machine.
+
+## Background proof replay
+
+```sh
+taskset -c 2,3 python3 bench/proof_jobs.py --samples 100 --warmup 5 --json build/jobs.json
+```
+
+Choose two available CPUs. A single interpreter session alternates the
+order of paired edits, each replacing one function while reusing 16 IR
+bodies. Each revision requires 16 quotient certificates. The harness
+checks the old and new values through a saved handle and all 16 active
+certificates. Measurements include pipe traffic and JSON handling.
+Startup, proof construction and writing the edit are outside the timer.
+
+| Time from request through call | Median | p95 |
+| --- | ---: | ---: |
+| Synchronous reload, new revision | 1.703 ms | 3.766 ms |
+| Prepare, previous revision | 0.660 ms | 1.432 ms |
+| Prepare, previous call, polling, commit, new revision | 2.246 ms | 2.661 ms |
+
+This 0.25 Linux x86-64 run used a GCC-built stage zero on CPUs 2 and 3.
+The worker freed the session to serve the old revision sooner. Reaching
+the new revision took longer at the median, including an extra call,
+worker startup, status polling and input comparisons. Tail latencies
+vary with scheduling. This measures a live interpreter session with a
+single client. It excludes native compilation.

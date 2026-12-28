@@ -1,0 +1,13 @@
+module seed_lambdas;
+
+type Op = fn(i32) -> i32 #pure;
+Op choose(bool double_it) {
+    if (double_it) { return fn(i32 n) -> i32 { return n * 2; }; }
+    return fn(i32 n) -> i32 { return n + 1; };
+}
+i32 main() {
+    auto twice = choose(true);
+    #check(choose(false)(41) == 42);
+    #check(twice(21) == 42);
+    return 0;
+}

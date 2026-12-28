@@ -22,11 +22,10 @@ replay implementation. A lemma file never serves as a bound certificate.
 
 The compiler reconstructs the selected function's typed goal on each request.
 The canonical lemma identifies the target, integer profile, width,
-entry premise, expression and divisor or branch conditions and selections,
-conclusion, selected safety
-goals and versioned arithmetic rules. Locations and parameter spellings do
-not participate. The rule accepts no helper calls, imported facts or foreign
-assumptions. It therefore cannot reuse a proof across arbitrary changes to
+premises, operations, branch or loop structure, conclusions, selected
+safety goals and versioned proof rules. Locations and parameter spellings do
+not participate. These rules accept no helper calls, imported facts or foreign
+assumptions. The cache therefore cannot reuse a proof across arbitrary changes to
 a called function. Code requiring such dependencies remains unsupported.
 
 Use a dedicated private cache directory. The compiler creates it with mode

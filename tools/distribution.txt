@@ -34,6 +34,7 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/proof_jobs.py
 - bench/proof_sets.py
 - bench/results.md
 - bench/seed-llvm.md
@@ -122,6 +123,7 @@
 - docs/0.22.md
 - docs/0.23.md
 - docs/0.24.md
+- docs/0.25.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -134,6 +136,7 @@
 - docs/bench.md
 - docs/build-cache.md
 - docs/build-certificates.md
+- docs/byte-certificate.md
 - docs/certificate-coverage.md
 - docs/certificates.md
 - docs/compiler.md
@@ -164,10 +167,12 @@
 - docs/rebuild.md
 - docs/roadmap.md
 - docs/rounding.md
+- docs/scan-certificate.md
 - docs/seed-assert.md
 - docs/seed-callable-fields.md
 - docs/seed-compress.md
 - docs/seed-json.md
+- docs/seed-lambdas.md
 - docs/seed-transform.md
 - docs/seed-ws.md
 - docs/semantics.md
@@ -213,6 +218,7 @@
 - examples/seed_arrays.c100
 - examples/seed_dispatch.c100
 - examples/seed_enums.c100
+- examples/seed_lambdas.c100
 - examples/seed_library.c100
 - examples/seed_mutable.c100
 - examples/seed_nested.c100
@@ -322,6 +328,7 @@
 - tools/test_borrowed.py
 - tools/test_build_cache.py
 - tools/test_build_certificate.py
+- tools/test_byte_certificate.py
 - tools/test_certificate.py
 - tools/test_certificate_set.py
 - tools/test_chunked.py
@@ -377,6 +384,7 @@
 - tools/test_recursion.py
 - tools/test_reduction.py
 - tools/test_rounding.py
+- tools/test_scan_certificate.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
 - tools/test_seed_assert.py
@@ -395,6 +403,7 @@
 - tools/test_seed_invariants.py
 - tools/test_seed_io.py
 - tools/test_seed_json.py
+- tools/test_seed_lambdas.py
 - tools/test_seed_library.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py

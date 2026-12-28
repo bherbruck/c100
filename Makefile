@@ -109,6 +109,8 @@ test: all
 	python3 tools/test_certificate.py $(TEST_CC)
 	python3 tools/test_order_certificate.py $(TEST_CC)
 	python3 tools/test_selection_certificate.py $(TEST_CC)
+	python3 tools/test_scan_certificate.py $(TEST_CC)
+	python3 tools/test_byte_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
 	python3 tools/test_live_certificate.py $(TEST_CC)
 	python3 tools/test_proof_jobs.py $(TEST_CC)
@@ -177,6 +179,7 @@ bootstrap: all
 	python3 tools/test_seed_effects.py
 	python3 tools/test_seed_effect_sets.py
 	python3 tools/test_seed_callable_fields.py
+	python3 tools/test_seed_lambdas.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py

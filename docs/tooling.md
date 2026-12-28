@@ -16,10 +16,10 @@
 | Library discovery | [C100 query engine](../tools/discover.c100) over checked compiler metadata and resolved example references |
 | Schedule exploration | [C100 coordinator](../tools/schedule.c100) using standard JSON support and the interpreter |
 | Editor and agent protocols | [C100 MCP](mcp.md) and [LSP](editor.md) handlers with C99 host adapters. Both use the C100 discovery queries |
-| Acceptance | [C100 runner](acceptance.md) for installed stages, checked independently by Python |
+| Acceptance | [C100 runner](acceptance.md) checks one stage or all four with `c100 test --stage all`. Python supplies independent checks |
 | Build and check a clean release | [C100 release coordinator and archive reader](dist.md), the shell bootstrap, host C compiler, Clang and system linker |
 | Package stages and sources | [C100 manifest generator and checker](manifest.md), [C100 tar writer](../tools/package.c100) and [C100 gzip writer](gzip.md) with bounded C99 adapters. Clang builds the compressor and freestanding [decoder](compress.md). `package --verify` compares the decoded archive with a fresh tar. Python independently verifies and smoke-tests the distribution |
-| Replay an integer certificate | Separate [C100 constructor](../tools/derive.c100) and [kernel](../tools/cert.c100) over a [reconstructed typed goal](certificates.md) |
+| Replay an integer certificate | Separate [C100 constructor](../tools/derive.c100) and [kernel](../tools/cert.c100) over a [reconstructed typed goal](certificates.md), with optional [background replay](live-certificates.md#background-replay) in live sessions |
 | Time incremental edits | [C100 benchmark coordinator](bench.md) and a C99 clock and compiler adapter for the interpreter and both live native backends |
 | Additional test harnesses and benchmark reports | Python standard library |
 

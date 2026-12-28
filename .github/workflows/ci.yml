@@ -32,6 +32,7 @@ jobs:
       - name: Check real compiler diagnostics and recovery
         run: |
           python3 bench/diagnostics.py --samples 2 --warmup 1
+          python3 bench/proof_jobs.py --samples 4 --warmup 1
           python3 bench/editor.py --samples 2 --warmup 1
 
   source-bootstrap:
@@ -134,9 +135,17 @@ jobs:
           build/seed-count
           build/stage3 build examples/seed_dispatch.c100 --opt 2 -o build/seed-dispatch
           build/seed-dispatch
+          build/stage3 build examples/seed_lambdas.c100 --opt 2 -o build/seed-lambdas
+          build/seed-lambdas
           build/c100 bench compiler/seed.c100 --native --replace '48 <= c' '49 <= c' --samples 3 --warmup 1 --call digit 48
           build/c100 prove std/core.c100 --certify select_u32 -o build/pick.cert --strict --json
           build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json
+          build/c100 prove std/mem.c100 --certify find_byte -o build/find.cert --strict --json
+          build/c100 replay-proof std/mem.c100 find_byte build/find.cert --json
+          build/c100 prove std/position.c100 --certify width -o build/width.cert --strict --json
+          build/c100 replay-proof std/position.c100 width build/width.cert --json
+          reply=$(printf 'prepare 1\ncall midpoint 40 44\ndiscard 1\nquit\n' | build/c100 live std/math.c100 --require-cert midpoint build/math.cert)
+          case "$reply" in *'"proofJob":{"ticket":1'*'"value":42'*) ;; *) exit 1 ;; esac
           build/c100 bench compiler/seed.c100 --replace 'i32 digit(i32 c) {' 'i32 digit_alias(i32 c) {return digit(c);} i32 digit(i32 c) {' --samples 4 --warmup 0 --call digit 48
           build/stage3 build examples/message.c100 --opt 2 -o build/seed-message
           build/seed-message
@@ -182,9 +191,7 @@ jobs:
           build/seed-project
           build/c100 doc tools/doc.c100 > build/doc.md
           build/c100 test --lint
-          for stage in 0 1 2 3; do
-            build/c100 test --stage "$stage"
-          done
+          build/c100 test --stage all
           build/c100 fmt tools/format.c100 > build/formatted.c100
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100
