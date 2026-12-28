@@ -1,4 +1,4 @@
-"""Run standalone direct transform objects against ABI 2 on both targets."""
+"""Run standalone direct freestanding objects against both ABI 2 entries on both targets."""
 import argparse
 import ctypes as ct
 import mmap
@@ -360,11 +360,12 @@ def run(*cmd, data=None, status=0, env=None):
     return p.stdout
 
 
-def caller(tmp, body, arm):
+def caller(tmp, body, arm, symbol):
     entry = tmp / "entry.S"
-    entry.write_text(cross.arm_entry("c100_transform") if arm else cross.X86_ENTRY)
+    entry.write_text(cross.arm_entry(symbol) if arm else cross.X86_ENTRY)
     source = tmp / "caller.c"
-    source.write_text(abi.PREAMBLE.replace("65536", "150000") + body)
+    preamble = cross.HARNESS if symbol == "c100_run" else abi.PREAMBLE.replace("65536", "150000")
+    source.write_text(preamble + body)
     target = ["--target=aarch64-linux-gnu"] if arm else []
     for src in (entry, source):
         run(cross.CLANG, *target, "-c", "-ffreestanding", "-fno-builtin",
@@ -410,7 +411,78 @@ def wrapped_endpoints(fn):
     assert result.value == -1
 
 
-def probe(tmp, args, name, source, tests):
+BYTES = """module outcomes;
+Option<i32> choose(slice<u8> input) {
+    if (input.len==0) { return None; }
+    i32 v=cast<i32>(input[0]);
+    if(v==1){ return Some(2147483647+v); }
+    if(v==2){ return Some(1/(v-2)); }
+    if(v==3){ return Some(cast<i32>(input[1])); }
+    return Some(v);
+}
+Option<i32> copy(Option<i32> x) { return x; }
+i32 bytes_main(slice<u8> input) {
+    Option<i32> r=choose(input);
+    auto q=copy(r);
+    match(q){
+        Some(v) => { return v; }
+        None => { return -1; }
+    }
+}
+"""
+
+
+def byte_budget(frames):
+    need = frames["bytes_main"] + max(frames["choose"], frames["copy"])
+    return """
+int test_runner(void) {
+    CHECK(check(NULL,0,NEED-1,7,0));
+    CHECK(check(NULL,0,NEED,0,-1));
+    const uint8_t good=42;
+    const unsigned status[]={0,1,2,6};
+    for(uint8_t tag=0;tag<4;++tag){
+        CHECK(check(&tag,1,NEED,7,0));
+        CHECK(check(&tag,1,NEED+1,status[tag],0));
+        CHECK(check(&good,1,NEED+1,0,42));
+    }
+    return 0;
+}
+""".replace("NEED", str(need))
+
+
+def byte_addresses(fn):
+    size = mmap.PAGESIZE
+    protect = ct.CDLL(None).mprotect
+    protect.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_int]
+    scratch = (ct.c_uint64 * 1024)()
+    base = ct.addressof(scratch)
+    result = ct.c_int32(42)
+    out = ct.addressof(result)
+    high = 1 << 64
+    # Every pair overlaps in one of these calls. Include the last byte
+    # of scratch, invalid sizes, misalignment and wrapping endpoints.
+    for a, n, b, m, r in (
+        (base, 1024, base+8191, 1, out), (base, 1024, None, 0, base+8188),
+        (base, 1024, out+3, 1, out), (base, 1024, high-1, 1, out),
+        (base, 1024, None, 1, out), (base, 1024, base, 0, None),
+        (base, 1024, None, 0, out+1), (base, 1024, None, 0, high-4),
+        (base+4, 1023, None, 0, out), (high-8, 1024, None, 0, out),
+        (None, 1024, None, 0, out), (base, 1 << 60, None, 0, out),
+        (base, 1024, out, high-1, out),
+    ):
+        assert fn(a, n, b, m, r) == 7
+        assert result.value == 42 and not any(scratch)
+    assert fn(base, 1024, high-1, 0, out) == 0 and result.value == -1
+    with mmap.mmap(-1, 2*size) as source:
+        end = ct.addressof(ct.c_char.from_buffer(source)) + size
+        assert protect(end, size, 0) == 0
+        for n in range(65):
+            ct.memset(end-n, 42, n)
+            assert fn(base, 1024, end-n, n, out) == 0
+            assert result.value == (42 if n else -1)
+
+
+def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     src = tmp / (name + ".c100")
     src.write_text(source)
     # Only a test oracle. The stream compiler runs isolated from the
@@ -421,7 +493,14 @@ def probe(tmp, args, name, source, tests):
     if callable(tests):
         tests = tests(frames)
     for arm in (False, True):
-        caller(tmp, tests, arm)
+        caller(tmp, tests, arm, symbol)
+        if symbol == "c100_run":
+            # Execute the same independent consumer against stage zero.
+            target = ["--target", cross.ARM] if arm else []
+            ref, exe = tmp/"reference.o", tmp/"reference"
+            run(args.zero, "build", src, "--freestanding", *target, "--opt", "2", "-o", ref)
+            run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", ref, "-o", exe)
+            run(*([cross.QEMU, exe] if arm else [exe]))
         mode = "--transform-aarch64" if arm else "--transform"
         ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
@@ -450,13 +529,17 @@ def probe(tmp, args, name, source, tests):
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
             cross.elf(obj, arm, 1)
             assert not run("nm", "-u", obj).strip()
-            assert run("nm", "-g", "--defined-only", obj).split()[1:] == [b"T", b"c100_transform"]
+            assert run("nm", "-g", "--defined-only", obj).split()[1:] == [b"T", symbol.encode()]
             run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", obj, "-o", exe)
             run(*([cross.QEMU, exe] if arm else [exe]))
-            if not arm and name in ("transform", "staging"):
+            if not arm and name in ("transform", "staging", "bytes"):
                 so = tmp / f"{name}-{level}.so"
                 run(args.ld, "-shared", "-z", "defs", obj, "-o", so)
-                fn = ct.CDLL(str(so)).c100_transform
+                fn = getattr(ct.CDLL(str(so)), symbol)
+                if name == "bytes":
+                    fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t, ct.c_void_p]
+                    byte_addresses(fn)
+                    continue
                 fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
                                ct.c_void_p, ct.c_size_t, ct.c_void_p]
                 if name == "staging":
@@ -490,7 +573,13 @@ def retain_checks(stream):
 
 def reject(stream):
     entry = "i32 transform_main(slice<u8> x,slice_mut<u8> y){return 0;}"
-    for text in (entry+"i32 main(){return 0;}", entry+"i32 bytes_main(slice<u8> b){return 0;}",
+    reader = "i32 bytes_main(slice<u8> b){return 0;}"
+    for text in (reader+entry, reader+"i32 main(){return 0;}", "i32 main(){return 0;}",
+                 reader.replace("u8", "i8"), reader.replace("slice", "slice_mut"),
+                 reader.replace("i32", "usize"), reader.replace("slice<u8> b",""),
+                 reader.replace(" b)", " b,i32 n)"), reader.replace("_main(", "_main<T>("),
+                 reader+"Option<Option<i32>> nested(){return None;}", "async "+reader,
+                 "i32 unused(){return 0;}", entry+"i32 main(){return 0;}", entry+"i32 bytes_main(slice<u8> b){return 0;}",
                  entry.replace("slice_mut", "slice"), entry.replace("<u8>", "<i8>"),
                  entry.replace("i32", "u32"), entry.replace(",slice_mut<u8> y", ""),
                  entry.replace("_main(", "_main<T>("), entry+"i32 f(){return true;}",
@@ -518,6 +607,8 @@ def main():
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
+        probe(tmp, args, "bytes", BYTES, byte_budget, "c100_run")
+        probe(tmp, args, "recovery", cross.TRAPS, cross.RECOVERY, "c100_run")
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
         probe(tmp, args, "staging", STAGING, CHECK_STAGING)
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
