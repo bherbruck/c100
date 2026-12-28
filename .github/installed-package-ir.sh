@@ -239,7 +239,7 @@ cp tools/direct.sh "$base/source/tools/direct.sh"
 cp "$archive" "$root/work/"
 cp -L "${C100_LLC:-$(command -v llc)}" "$base/bin/llc"
 cp -L "${C100_LD:-$(command -v ld)}" "$base/bin/ld"
-for tool in sh mkdir mktemp rm cp mv cmp cat wc ln chmod flock stat id strace; do
+for tool in sh mkdir mktemp rm cp mv cmp cat wc ln chmod flock stat id dd strace; do
     cp -L "$(command -v "$tool")" "$base/bin/$tool"
 done
 cp -L /lib64/ld-linux-x86-64.so.2 "$base/lib64/"
@@ -510,6 +510,18 @@ exercise_cli() {
             editors++
             next
         }
+        if ($2=="/bin/dd") {
+            if (NF!=19 || $4!="dd" || ($6!="if=mid.cert" && $6!="if=bad.cert") ||
+                $8 !~ /^of=([.]\/)+[.]c100[.][A-Za-z0-9]+\/guard[.]5([.]final)?$/ ||
+                $10!="iflag=nofollow,nonblock,fullblock" || $12!="conv=excl" ||
+                $14!="bs=8193" || $16!="count=1" || $18!="status=none") reject()
+            if ($8 ~ /[.]final$/) {
+                if ($6!="if=mid.cert") reject()
+                revalidated++
+            } else if ($6=="if=mid.cert") goodProof++
+            else badProof++
+            next
+        }
         if ($2=="/bin/ln") {
             if (NF!=13 || $4!="ln" || $6!="-T" || $8!="--" ||
                 $10 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/case$/ || $12!="case.json") reject()
@@ -546,6 +558,10 @@ exercise_cli() {
         }
         if ($2=="/install/bin/c100-ir") {
             compiles++
+            if ($6=="--replay-proof-project-locked" && $8=="midpoint@ordered-quotient-v1") {
+                if ($4!=$2 || NF!=9) reject()
+                pinnedProofs++
+            }
             if ($6=="--bench") {
                 candidate=$8
                 if (NF!=11 || $4!=$2 || $8 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/original$/ ||
@@ -636,6 +652,7 @@ exercise_cli() {
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
             queries!=3 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
+            goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
             strictChecks!=1 || expiredChecks!=1 ||
             interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=6 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||

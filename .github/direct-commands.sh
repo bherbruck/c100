@@ -120,6 +120,21 @@ cmp issued replayed
 case $(cat replayed) in *'"certificate":"checked"'*) ;; *) exit 1 ;; esac
 
 "$cli" check "$1/examples/midpoint.c100" --require-cert midpoint mid.cert
+rule=midpoint@ordered-quotient-v1
+"$cli" check "$1/examples/midpoint.c100" --require-cert "$rule" mid.cert --json > answer
+case $(cat answer) in
+    *'"ok":true,"diagnostics":[],"certificate":"checked"'*'"requiredRule":"ordered-quotient-v1"'*) ;;
+    *) exit 1 ;;
+esac
+cp mid.cert bad.cert
+printf x >> bad.cert
+rc=0
+"$cli" check "$1/examples/midpoint.c100" --require-cert "$rule" bad.cert --json > answer || rc=$?
+[ "$rc" = 1 ]
+case $(cat answer) in
+    *'"ok":false'*'"code":"E0700"'*'"start":14,"end":141'*'"certificate":"rejected"'*) ;;
+    *) exit 1 ;;
+esac
 printf 'reload 1\ncall midpoint 40 44\nquit\n' |
     PATH='' "$cli" live "$1/examples/midpoint.c100" --require-cert midpoint mid.cert > answer
 case $(cat answer) in *'"revision":2,"ok":true'*'"value":42'*) ;; *) exit 1 ;; esac
