@@ -337,6 +337,9 @@ The `//+join` and `//+take` blocks handle [task joins and result
 consumption](seed-async.md#checked-fifo-scheduler).
 The `//+args` and `//+copy` blocks check [borrowed ranges in C exports](seed-exports.md#checked-export-ranges)
 and control staging, publication and cleanup.
+The `//+turn` block handles [task activation and completion](seed-async.md#checked-fifo-scheduler).
+Only scripted input uses `//+byte`. The packer checks the parameter
+types and callback counts of all four functions in those two blocks.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -353,7 +356,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all thirty-eight runtime
+The two-input verification additionally checks all forty-two runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

@@ -274,6 +274,60 @@ async i32 probe(){BODY}
 """
 
 
+def lifecycle_faults(folder, env):
+    src = folder/"turn.c100"
+    src.write_text(READER.replace("BODY", """
+    i32 a=await one();
+    i32 b=await one();
+    i32 end=await one();
+    #check(a==0 && b==255 && end==-1);
+    return 42;
+"""))
+    args = ["--async", "probe", "--input-hex", "00ff", "--print-result"]
+    oracle = run(ZERO, "run", src, *args)
+    assert oracle == (b"42\n", b"")
+    unit, _ = run(SEEDS[-1], "emit-llvm", src, *args, env=env)
+    for level in (0, 2):
+        module = unit
+        if level and env.get("C100_OPT"):
+            module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+        _, exe = compile_module(folder, "turn", module, level, env)
+        assert run(exe, env=env) == oracle
+
+    # A malformed activation or a broken script must stop the driver.
+    # The one root mapping remains live until the process exits.
+    unit, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "one", "--input-hex", "ff",
+                  "--print-result", env=env)
+    spawn = b"  call void @spawn(ptr %root)\n"
+    back = b"  call void @task_switch(ptr @driver, ptr %t)\n"
+    finish = b"  %ok = call i1 @turns39("
+    observer = shutil.which("strace")
+    assert observer
+    for name, before, after in (
+        ("duplicate", spawn, spawn+spawn),
+        ("claimed", spawn, b"  %bad = ptrtoint ptr %root to i64\n"
+                           b"  call void @task_claim(i32 0, i64 %bad, i64 %bad)\n"+spawn),
+        ("not-ready", b"store i32 1, ptr %state", b"store i32 0, ptr %state"),
+        ("lost-selection", b"store i64 %item, ptr @current", b"store i64 0, ptr @current"),
+        ("wrong-return", back, back+b"  store i64 0, ptr @current\n"),
+        ("still-running", back, back+b"  call void @task_mark(i32 0, i64 %item, i64 2)\n"),
+        ("consumed", back, back+b"  call void @task_mark(i32 0, i64 %item, i64 7)\n"),
+        ("foreign-finish", finish, b"  store i64 0, ptr @current\n"+finish),
+        ("already-done", finish, b"  call void @task_mark(i32 0, i64 %item, i64 5)\n"+finish),
+        ("bad-position", b"@cursor = internal global i64 0", b"@cursor = internal global i64 2"),
+        ("bad-data", b"  ret i64 %byte\n", b"  ret i64 256\n"),
+    ):
+        assert unit.count(before) == 1, name
+        for level in (0, 2):
+            module = unit.replace(before, after)
+            if level and env.get("C100_OPT"):
+                module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+            _, exe = compile_module(folder, "invalid-turn", module, level, env)
+            log = folder/"retire"
+            result = run(observer, "-qq", "-e", "trace=munmap", "-o", log, exe, env=env, status=101)
+            assert result == (b"", b"T0012 at [0,0)\n") and not log.read_bytes(), (name, level, result)
+
+
 def descriptor_faults(folder, env):
     observer = shutil.which("strace")
     assert observer
@@ -607,6 +661,7 @@ def main():
             return benchmark(Path(tmp), tool_env(), args.benchmark)
         ordered_turns(Path(tmp), tool_env())
         join_checks(Path(tmp), tool_env())
+        lifecycle_faults(Path(tmp), tool_env())
         scheduler_faults(Path(tmp), tool_env())
         descriptor_faults(Path(tmp), tool_env())
         mapping_faults(Path(tmp), tool_env())

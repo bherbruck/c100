@@ -212,10 +212,12 @@ PYTHON
 
 ### Checked FIFO scheduler
 
-Seven functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
+Ten scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
 the direct task executor. They use opaque task handles and private typed
 callbacks. A zero link ends a queue. There is no per-turn allocation.
 
+* `spawnTask` accepts a cold task with no claimant. Awaiting a cold child
+  uses the separate claim-before-enqueue path below.
 * `appendReady` clears the outgoing link, appends a task behind any
   existing work and sets the head when the queue was empty.
 * `delayTask` checks the virtual deadline before yielding a cancelled
@@ -228,6 +230,13 @@ callbacks. A zero link ends a queue. There is no per-turn allocation.
   of tied timers in order, checks input readiness, removes one task from
   the FIFO and resumes it. A completed child wakes its waiting parent.
   Root completion returns to the driver for result retrieval and release.
+* `dispatchTask` accepts only a ready task, marks it running and checks
+  the selected handle before switching stacks. On return the same task
+  must have yielded, slept, waited for a join, blocked on a descriptor
+  or completed. The scheduler checks this before consulting any waiter.
+* `completeTask` checks the current handle and running state when the
+  user entry returns. It marks the task complete before switching back
+  to the driver. The transition uses the existing state word.
 * `validWaiter` authorizes waking a parent only if it is waiting.
   An unclaimed result remains in its completed frame.
 * `awaitTask` requires a running caller and a distinct child without
@@ -238,6 +247,12 @@ callbacks. A zero link ends a queue. There is no per-turn allocation.
   It marks the task consumed, copies the result and releases the mapping
   in that order. A void result needs no destination or copy. The driver
   uses this same path with a zero claimant for the single-cell root.
+
+For scripted input an additional checked policy, `readScript`, yields
+once before reading the shared cursor. A cancellation or end of input
+returns `None` without advancing it. Otherwise the policy checks the
+next byte, advances the cursor once and publishes `Some`, including
+for a zero byte. The descriptor modes use their own readiness policy.
 
 The checker still requires a single join on every ordinary exit path.
 The runtime also checks the claim while the mapping exists. Handles
@@ -265,9 +280,11 @@ The uninstrumented differential tests still run at both optimization
 levels. Separate fault fixtures check that virtual clock overflow, a
 missing timer during cancellation and an empty queue before completion
 retain the runtime trap `T0012 at [0,0)`. Additional tests inject
-self-joins, duplicate claims, invalid wakeups, a mismatched resumption,
-lost claims, invalid completion states and mismatched destinations.
-These fail with the same trap before either frame is unmapped. A separate
+duplicate spawns, lost activation, invalid dispatch returns, bad script
+positions and bytes, self-joins, duplicate claims, invalid wakeups, a
+mismatched resumption, lost claims, invalid completion states and
+mismatched destinations.
+These fail with the same trap before any frame is unmapped. A separate
 differential test combines void, packed record and scalar results in
 one expression sequence.
 

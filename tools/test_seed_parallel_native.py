@@ -562,6 +562,36 @@ void queues(){
 bool yesInput(){return true;}
 bool noInput(){return false;}
 void badAction(){#check(false);}
+void finishing(usize item,usize state){#check(item==1 && state==5);}
+void activating(usize item,usize state){#check(item==2 && state==2);}
+usize fetchMax(usize index){#check(index==1);return 255;}
+usize badFetch(usize index){return 256;}
+void noByte(usize destination,usize tag,usize value){#check(false);}
+void noneByte(usize destination,usize tag,usize value){
+    #check(destination==8 && tag==0 && value==0);
+}
+void lastByte(usize destination,usize tag,usize value){
+    #check(destination==8 && tag==1 && value==255);
+}
+void turns(){
+    #check(spawnTask(4,taskState,noParent,cold));
+    #check(!spawnTask(0,forbidden,forbidden,none));
+    #check(!spawnTask(3,taskState,forbidden,none));
+    #check(!spawnTask(2,noParent,claimed,none));
+    #check(completeTask(1,oneItem,taskState,finishing));
+    #check(!completeTask(1,noItems,forbidden,badLink));
+    #check(!completeTask(1,oneItem,noParent,badLink));
+    #check(dispatchTask(0,forbidden,badLink,none,none,noItems)==-1);
+    #check(dispatchTask(1,taskState,badLink,none,none,noItems)==-1);
+    #check(dispatchTask(2,oneWord,activating,checkTwo,none,noItems)==-1);
+    #check(readScript(8,32768,idle,noInput,noItems,fetchMax,checkOne,lastByte));
+    #check(readScript(8,1,idle,yesInput,noItems,forbidden,none,noneByte));
+    #check(readScript(8,1,idle,noInput,oneItem,forbidden,none,noneByte));
+    #check(!readScript(8,0,idle,noInput,oneItem,forbidden,none,noByte));
+    #check(!readScript(0,8,badAction,noInput,noItems,forbidden,none,noByte));
+    #check(!readScript(8,32769,badAction,noInput,noItems,forbidden,none,noByte));
+    #check(!readScript(8,1,idle,noInput,noItems,badFetch,none,noByte));
+}
 void noWaitFirst(usize item,usize following){#check(item==1 && following==0);}
 usize resumedFirst(usize item){#check(item==1);return item;}
 isize waitInput(isize amount){#check(amount==-1);return 1;}
@@ -844,6 +874,7 @@ void tlsPolicy(){
 i32 main(){
     tlsPolicy();
     taskJoins();
+    turns();
     exportRanges();
     exportStorage();
     resourcePolicy();
@@ -883,6 +914,10 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("turn-spawn", POLICY_CASE.replace("taskState,noParent,cold", "taskState,noParent,none")),
+        ("turn-complete", POLICY_CASE.replace("oneItem,taskState,finishing", "oneItem,taskState,badLink")),
+        ("turn-script", POLICY_CASE.replace("fetchMax,checkOne,lastByte", "fetchMax,checkOne,noByte")),
+        ("turn-stop", POLICY_CASE.replace("yesInput,noItems,forbidden,none,noneByte", "yesInput,noItems,forbidden,none,noByte")),
         ("save-zero", POLICY_CASE.replace("nullMap,releaseZero,neverRun", "nullMap,unexpected,neverRun")),
         ("save-publish", POLICY_CASE.replace("sameSize,runCopy,commitCopy", "sameSize,runCopy,discardCopy")),
         ("save-trap", POLICY_CASE.replace("sameSize,trapCopy,discardCopy", "unexpected,trapCopy,discardCopy")),
@@ -940,12 +975,12 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 38
+    assert len(definitions) >= 42
     job = b"module job;async i32 test(){return 0;}"
-    roles = {"pages", "tasks", "joins"}
+    roles = {"pages", "tasks", "joins", "turns"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors"}),
-               (command([stream, "--async", "test"], job), roles)]
+               (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files"}), ("--input-tcp", {"socks"})):
         unit = command([stream, "--async", "test", flag], job)
         modules.append((unit, roles | {"reads"} | extra))
@@ -964,7 +999,7 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage"):
@@ -981,7 +1016,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -995,7 +1030,7 @@ def checked_policy(folder, stream, tools):
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
-                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[37])]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[41])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
                    b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
@@ -1005,11 +1040,12 @@ def checked_policy(folder, stream, tools):
                        (21, b"65536"), (22, b"512"), (23, b"16"), (24, b"9223372036854775807"),
                        (25, b"9223372036854775807"), (26, b"60000"), (27, b"16"),
                        (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
-                       (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576")):
+                       (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
+                       (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i==37:
+        if i==41:
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1017,7 +1053,7 @@ def checked_policy(folder, stream, tools):
     # Reject mismatched signatures, swapped targets, malformed spans
     # or a guard that could return into the old unreachable instruction.
     # Visit this policy first so each rejected variant stops early.
-    reordered = b"".join(markers[-2:]+markers[:-2])
+    reordered = b"".join(markers[-4:]+markers[:-4])
     assert command([pack, "--modules"], reordered + b"\0" + pack_ir).startswith(b"    //+args")
     original = definitions[36]
     for pattern, replacement in (
@@ -1055,6 +1091,17 @@ def checked_policy(folder, stream, tools):
         invalid = reordered + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
+    # All task policies must keep their scalar and callback slots.
+    # A nonlocal function reference or missing policy is also invalid.
+    task_first = b"".join(markers[-2:]+markers[:-2])
+    assert command([pack, "--modules"], task_first + b"\0" + pack_ir).startswith(b"    //+turn")
+    for original in definitions[38:42]:
+        for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
+                         original.replace(b"@guard", b"@f1", 1), b""):
+            assert modified != original
+            invalid = task_first + b"\0" + pack_ir.replace(original, modified)
+            assert command([pack, "--modules"], invalid, 2) == b""
+            assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     assert command([pack, "--archive"], b"PKC1"+compact+b"\0"+foreign+b"\0END1", 2) == b""
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
