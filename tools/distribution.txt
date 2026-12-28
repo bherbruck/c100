@@ -3,6 +3,8 @@
 - bench/README.md
 - bench/bootstrap.md
 - bench/edits.py
+- bench/mixed-results.md
+- bench/mixed.py
 - bench/patch-results.md
 - bench/patch.py
 - bench/pending-results.md
@@ -37,6 +39,7 @@
 - bootstrap/patch.h
 - bootstrap/proof.c
 - bootstrap/proof.h
+- bootstrap/rebuild.c
 - bootstrap/schedule.c
 - bootstrap/sema.h
 - bootstrap/semantic_cache.c
@@ -64,6 +67,7 @@
 - compiler/seed.c100
 - compiler/seed_rt.h
 - docs/0.4.md
+- docs/0.5.md
 - docs/acceptance.md
 - docs/addendum-001.md
 - docs/compiler.md
@@ -73,6 +77,7 @@
 - docs/generics.md
 - docs/live.md
 - docs/macros.md
+- docs/rebuild.md
 - docs/roadmap.md
 - docs/semantics.md
 - docs/tasks.md
@@ -97,6 +102,7 @@
 - examples/packet.c100
 - examples/regions.c100
 - examples/stream.c100
+- examples/unicode.c100
 - runtime/README.md
 - runtime/cast.h
 - runtime/codes.h
@@ -119,6 +125,7 @@
 - std/search.c100
 - std/slice.c100
 - std/text.c100
+- std/utf8.c100
 - tests/cases/add_overflow.c100
 - tests/cases/and_skip.c100
 - tests/cases/assert.c100
@@ -153,6 +160,7 @@
 - tools/format.c100
 - tools/package.c100
 - tools/package.py
+- tools/rebuild.c100
 - tools/schedule.py
 - tools/service.py
 - tools/test.py
@@ -178,7 +186,9 @@
 - tools/test_package.py
 - tools/test_patch.py
 - tools/test_proof.py
+- tools/test_rebuild.py
 - tools/test_schedule.py
+- tools/test_seed_callbacks.py
 - tools/test_seed_contracts.py
 - tools/test_seed_effects.py
 - tools/test_seed_flow.py
@@ -189,4 +199,5 @@
 - tools/test_session.py
 - tools/test_stage0.py
 - tools/test_syntax.py
+- tools/test_utf8.py
 - tools/test_watch.py

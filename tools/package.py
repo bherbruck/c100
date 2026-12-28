@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.4-linux-x86_64"
+NAME = "c100-0.5-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -54,6 +54,8 @@ def main():
             ["build/c100", "run", "examples/message.c100"],
             ["build/c100", "run", "examples/memory.c100"],
             ["build/c100", "run", "examples/binary.c100"],
+            ["build/c100", "run", "examples/unicode.c100"],
+            ["build/stage3", "check", "examples/callback.c100"],
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
             ["build/c100", "doc", "examples/ownership.c100"],
@@ -72,6 +74,11 @@ def main():
         ]:
             subprocess.run(command, cwd=install, check=True, timeout=30, stdout=subprocess.DEVNULL)
         assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()
+        # Exercise both paths in the extracted toolchain after comparing
+        # the exact archive. Rebuilding can change debug source paths.
+        for _ in range(2):
+            subprocess.run(["build/c100", "rebuild"], cwd=install, check=True, timeout=120)
+        subprocess.run(["build/c100", "run", "examples/unicode.c100"], cwd=install, check=True, timeout=20)
         destination = BUILD / archive.name
         archive.replace(destination)
         print(f"Verified {destination}")

@@ -17,7 +17,7 @@ The [scalar body cache](live.md#publication-and-reuse) can replay eligible type 
 
 ## Extension gates
 
-Stage zero 0.4 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.5 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
@@ -26,7 +26,7 @@ self-hosting corpus is unchanged. These additional tests run under `make test`.
 | §4.1 | Two-word `fn_ref` parameters can borrow local closures and thin bindings, with forwarding and contract checks. | [Callbacks and rejected escapes](../tools/test_borrowed.py) |
 | B | Copyable [Option and Result values](semantics.md), exhaustive match and propagation through postconditions and cleanup. | [Flow checks](../tools/test_extension_flow.py) |
 | C | [Explicit specialization](generics.md), recursion through identical instances, concrete type reuse and bounded expansion. | [Generics](../tools/test_generics.py) |
-| D | Seven [portable modules](../std/README.md), byte operations, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
+| D | Eight [portable modules](../std/README.md), byte operations, UTF-8 validation, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
 | E | Cold constructors, explicit suspension, checked frames, live state and join consumption. | [Async semantics](../tools/test_async_sema.py) |
 | F | FIFO execution, scoped children, explicit joins and pinned live generations. | [Differential and live tests](../tools/test_async.py) |
 | G | Scripted input, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |

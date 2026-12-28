@@ -101,6 +101,7 @@ test: all
 	python3 tools/test_core.py $(TEST_CC)
 	python3 tools/test_mem.py $(TEST_CC)
 	python3 tools/test_io.py $(TEST_CC)
+	python3 tools/test_utf8.py $(TEST_CC)
 	python3 tools/test_async.py $(TEST_CC)
 	python3 tools/test_async_sema.py $(TEST_CC)
 	python3 tools/test_async_metadata.py $(TEST_CC)
@@ -120,6 +121,7 @@ bootstrap: all
 	python3 tools/test_seed_flow.py
 	python3 tools/test_seed_contracts.py
 	python3 tools/test_seed_effects.py
+	python3 tools/test_seed_callbacks.py
 
 .PHONY: dist bench
 dist: bootstrap
@@ -135,3 +137,4 @@ ci:
 	$(MAKE) sanitize
 	$(MAKE) dist
 	python3 tools/test_bootstrap.py
+	python3 tools/test_rebuild.py
