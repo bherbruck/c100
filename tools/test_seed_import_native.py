@@ -540,6 +540,165 @@ int main(void) {
     return "\n".join(source), "\n".join(caller+["    return 0;", "}", ""])
 
 
+def view_cases():
+    from test_interop import DATA, DATA_CALLER
+
+    # Exercise both register classes after a view consumes two GPRs.
+    # The pair spills in its entirety. The scalar that follows uses r9.
+    source = DATA + """
+pub struct Pair { i64 x; i64 y; };
+pub Pair spill(i64 a,i64 b,i64 c,slice<i32> v,Pair p,i32 n,f64 f) {
+    #check(a==1 && b==2 && c==3 && v[0]==4 && n==-7 && f==2.5);
+    return p;
+}
+i32 recurse(){return recurse();}
+pub i32 touch(slice_mut<u8> v,i32 mode) {
+    v[0]=1;
+    v[v.len-1]=2;
+    if(mode==1){while(true){}}
+    if(mode==2){return recurse();}
+    #check(mode==0);
+    return 42;
+}
+pub bool read_active(slice<Sample> rows){return rows[0].active;}
+pub void change(slice_mut<Sample> rows) {
+    rows[1].real=rows[0].real;
+    rows[0].active=!rows[0].active;
+}
+"""
+    # The 65th range is the last of 64 views plus the result.
+    params = ",".join(f"slice_mut<u8> v{i}" for i in range(64))
+    source += f"pub usize many({params}){{v0[0]=v63[0];v63[0]=42;return v0.len;}}"
+    args = ",".join(f"buf+{i},1" for i in range(63))
+    caller = DATA_CALLER.replace("int main(void)", "static int common(void)")
+    caller += r"""
+#include <pthread.h>
+#include <stdio.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+static void edge_cases(void) {
+    int32_t x=4, out=73;
+    c100_record_Pair pair={-27,19};
+    assert(!c100_data_spill(1,2,3,&x,1,pair,-7,2.5,&pair));
+    assert(pair.field_x==-27 && pair.field_y==19);
+    /* No read of the first pointer before validation of the last. */
+    const int32_t *unreadable=(const int32_t *)(uintptr_t)4096;
+    int32_t *invalid=(int32_t *)(uintptr_t)1;
+    assert(c100_data_copy(unreadable,1,invalid,1,0,&out)==C100_CALL_BAD_VIEW && out==73);
+    assert(c100_data_copy(NULL,1,NULL,1,0,invalid)==C100_CALL_BAD_OUTPUT);
+    assert(c100_data_copy(&x,1,invalid,SIZE_MAX,0,&x)==C100_CALL_ALIAS && x==4);
+    assert(!c100_data_copy(&x,1,invalid,0,0,&out) && out==42);
+    assert(!c100_data_copy(&x,0,&x,1,0,&out) && x==4);
+    assert(c100_data_share(unreadable,524289,unreadable,524288,&out)==C100_CALL_BAD_VIEW);
+    assert(c100_data_copy((const int32_t *)(UINTPTR_MAX-3),1,&x,1,0,&out)==C100_CALL_BAD_VIEW);
+    Sample rows[2];
+    memset(rows,0x5a,sizeof rows);
+    for(int i=0;i<2;i++){
+        rows[i].field_active=false;
+        rows[i].field_real=-0.0;
+        rows[i].field_weight=1.25f;
+        rows[i].field_label=12;
+        rows[i].field_bias=-12;
+    }
+    assert(c100_data_change((Sample *)(uintptr_t)(UINTPTR_MAX-31),2)==C100_CALL_BAD_VIEW);
+    /* A write into padding still conflicts with the record range. */
+    assert(c100_data_read_active(rows,2,(bool *)((char *)rows+1))==C100_CALL_ALIAS);
+    uint64_t payload=UINT64_C(0xfff8000000000042);
+    memcpy(&rows[0].field_real,&payload,8);
+    unsigned char expected[sizeof rows];
+    memcpy(expected,rows,sizeof expected);
+    expected[0]=1;
+    memcpy(expected+sizeof(Sample)+offsetof(Sample,field_real),&payload,8);
+    assert(!c100_data_change(rows,2) && !memcmp(rows,expected,sizeof rows));
+    uint8_t buf[64]={0};
+    buf[63]=17;
+    size_t n=88;
+    assert(c100_data_many(ARGS,buf,1,&n)==C100_CALL_ALIAS && n==88);
+    assert(c100_data_many(ARGS,(uint8_t *)&n,1,&n)==C100_CALL_ALIAS && n==88);
+    assert(!c100_data_many(ARGS,buf+63,1,&n) && n==1 && buf[0]==17 && buf[63]==42);
+}
+
+static void *worker(void *context) {
+    for(int i=0;i<16;i++){
+        uint8_t v[]={8,9};
+        int32_t out=11;
+        assert(c100_data_touch(v,2,3,&out)==3 && v[0]==8 && v[1]==9 && out==11);
+        assert(!c100_data_touch(v,2,0,&out) && v[0]==1 && v[1]==2 && out==42);
+    }
+    return context;
+}
+
+static void pressure(void) {
+    const size_t n=1048576;
+    uint8_t *bytes=calloc(n,1);
+    assert(bytes);
+    int32_t out=13;
+    struct rlimit original, limit;
+    assert(!getrlimit(RLIMIT_AS,&original));
+    limit=original;
+    /* Forbid every new mapping. Preflight errors still take priority. */
+    limit.rlim_cur=1;
+    assert(!setrlimit(RLIMIT_AS,&limit));
+    assert(c100_data_touch(bytes,n+1,0,&out)==C100_CALL_BAD_VIEW);
+    assert(c100_data_touch(bytes,n,0,&out)==C100_CALL_NO_MEMORY);
+    assert(!setrlimit(RLIMIT_AS,&original));
+    assert(!bytes[0] && !bytes[n-1] && out==13);
+
+    /* Only one full private mapping fits at a time. A leaked mapping
+       on any exit would prevent subsequent invocations. */
+    FILE *stat=fopen("/proc/self/statm","r");
+    unsigned long pages;
+    assert(stat && fscanf(stat,"%lu",&pages)==1 && !fclose(stat));
+    limit.rlim_cur=pages*(unsigned long)sysconf(_SC_PAGESIZE)+12*1024*1024;
+    assert(!setrlimit(RLIMIT_AS,&limit));
+    for(int i=0;i<3;i++){
+        bytes[0]=8;bytes[n-1]=9;out=13;
+        assert(c100_data_touch(bytes,n,i+1,&out)==(i==0?10:i==1?11:3));
+        assert(bytes[0]==8 && bytes[n-1]==9 && out==13);
+        assert(!c100_data_touch(bytes,n,0,&out) && bytes[0]==1 && bytes[n-1]==2 && out==42);
+    }
+    assert(!setrlimit(RLIMIT_AS,&original));
+    free(bytes);
+}
+
+int main(int argc,char **argv) {
+    (void)argv;
+    assert(!common());
+    edge_cases();
+    if(argc==2) pressure();
+    pthread_t peer;
+    assert(!pthread_create(&peer,NULL,worker,NULL));
+    worker(NULL);
+    assert(!pthread_join(peer,NULL));
+    return 0;
+}
+""".replace("ARGS", args)
+    return source, caller
+
+
+def installed_views(work, cli, stream, zero):
+    work.mkdir()
+    source, caller = view_cases()
+    root, host = work/"data.c100", work/"client.c"
+    root.write_text(source)
+    host.write_text(caller)
+    oracle, client = work/"reference", work/"client"
+    clean(zero, "build", root, "--c-api", "--opt", "2", "-o", oracle)
+    header = (oracle/"c100.h").read_bytes()
+    assert header == clean(stream, "--c-api-header", data=root.read_bytes(), isolated=True)
+    clean(CC, *WARNINGS, "-O2", "-I", oracle, host, oracle/"libc100.so", "-pthread", "-o", client)
+    clean(client, isolated=True)
+    for level in ("0", "2"):
+        dest = work/("direct "+level)
+        clean(cli, "build", root, "--c-api", "--opt", level, "-o", dest)
+        assert (dest/"c100.h").read_bytes() == header
+        assert not clean("nm", "-u", dest/"libc100.so")
+        clean(CC, *WARNINGS, "-O"+level, "-I", oracle, host, dest/"libc100.so", "-pthread", "-o", client)
+        clean(client, "mapping-pressure", isolated=True)
+    print("Installed borrowed views passed register, alias, rollback, mapping and resource checks")
+
+
 def installed_exports(work, cli, stream, zero):
     work.mkdir()
     source, caller = export_cases()
@@ -676,6 +835,7 @@ def main():
         if args.cli:
             installed(work/"cli", args.cli.resolve(strict=True), zero)
             installed_exports(work/"exports", args.cli.resolve(strict=True), stream, zero)
+            installed_views(work/"views", args.cli.resolve(strict=True), stream, zero)
         negatives(work, stream, zero)
         mismatches(work, stream, zero)
         positives(work, stream, zero)

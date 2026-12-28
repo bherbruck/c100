@@ -67,7 +67,8 @@ such as `view_mut(*t, 0, 2)` or a projected field such as
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
 for copies, nested bounds checks and loan conflicts. Use the explicit
 [foreign object modes](seed-imports.md#direct-llvm-imports) for C imports. [Direct C exports](seed-exports.md#direct-llvm-exports)
-support scalar ABI 1 and flat records passed by value under ABI 2. The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
+support scalar ABI 1 and ABI 2 flat records and borrowed views.
+The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
 `parallel_map` and `parallel_try_map` work over supported scalar views,
 subject to the same loan and worker rules as the hosted backend.
 An import without the explicit foreign mode produces a diagnostic

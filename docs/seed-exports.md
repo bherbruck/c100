@@ -21,9 +21,10 @@ in stage zero only.
 
 Use `--native --c-api` for Linux x86-64. **ABI 1** covers all integer
 widths, `bool`, `f32` and `f64`. **ABI 2** adds public flat records
-declared in the root module with up to 64 scalar fields. Both return
-a status. A final pointer receives any non-`void` result, including
-large records. The header, symbols, statuses,
+declared in the root module with up to 64 scalar fields, plus borrowed
+views of supported scalars and records. Both return a status. A final
+pointer receives any non-`void` result, including large records.
+The header, symbols, statuses,
 `--export` selection, dependency locks and atomic publication follow
 the same rules as the C11 build. The library producer runs only LLVM
 `llc` and GNU `ld`. A C compiler is needed separately for the example
@@ -59,17 +60,37 @@ enter the private C100 storage. Successful calls store the result fields
 individually, leaving padding alone. A failure preserves every byte of
 the caller's result object.
 
-Use the C11 producer for borrowed views in the public signature. Direct
-exports also exclude array, nested and tagged fields. The direct library
-profile excludes allocation, arenas, parallel maps, async tasks
-and foreign imports throughout the graph. Unsupported declarations never
-trigger a fallback. A private helper can still use a supported local
+A `slice<T>` or `slice_mut<T>` parameter passes as a pointer followed by
+a `size_t` element count. These consume two integer argument positions.
+The wrapper checks the result first, then the views in declaration
+order. Only a zero count permits a null or misaligned pointer. Shared
+views may overlap each other. Every other overlap, including a writable
+range that intersects only padding, fails before the first input load.
+The combined budget is 1,048,576 eight-byte cells. Count each element
+of each view separately, including overlaps and byte views, at one cell
+per scalar or per record field.
+
+Calling an export with views requires Linux `mmap` and `munmap`. After
+validation the wrapper requests one private anonymous read/write mapping
+for the staged cells, at most 8 MiB per call. An all-empty call requests
+eight bytes. The kernel rounds the allocation to pages. A failed mapping
+returns `C100_CALL_NO_MEMORY` (−2). The wrapper releases the mapping on
+both success and trap. The host must permit cleanup. A syscall filter
+that blocks `munmap` is unsupported. Exports without views need no
+mapping. The checked function sees only private copies. The wrapper
+writes mutable elements and the result back only after a successful call.
+See [caller responsibilities and status codes](c-api.md#records-and-borrowed-views).
+
+Direct exports exclude returned views and array, nested and tagged
+fields. The direct library profile excludes C100 allocation, arenas,
+parallel maps, async tasks and foreign imports throughout the graph.
+Unsupported declarations never trigger a fallback. A private helper can still use a supported local
 array, record, tagged value or closure.
 
 ### Standalone producer
 
 The [standalone command](direct-dist.md#build-a-c-library)
-builds and checks a directory containing scalar or record exports in one step.
+builds and checks a directory containing ABI 1 or ABI 2 exports in one step.
 
 ```sh
 bin/c100 build examples/c-api/numbers.c100 --c-api --opt 2 -o build/numbers
@@ -107,11 +128,9 @@ ld -shared -z defs --fatal-warnings --build-id=none -o build/raw/libc100.so buil
 
 The ABI versions, symbol encoding, status codes and callback registration
 interface match the [hosted C API](c-api.md). Scalar calls use ABI 1.
-ABI 2 adds public flat scalar records. The C11 producer also supports
-ABI 2 borrowed scalar and record views. A view passes as a pointer and
-element count. The generated
-header checks C11 sizes, alignments, field types and offsets. Including
-the header with `C100_CALLBACKS` enables typed borrowed and retained
+Both producers support ABI 2 flat records and borrowed views. The
+generated header checks C11 sizes, alignments, field types and offsets.
+Including the header with `C100_CALLBACKS` enables typed borrowed and retained
 callbacks using `runtime/callback.h` and `runtime/callback.c`.
 
 * The boundary checks the result pointer and every range before copying
@@ -163,3 +182,7 @@ python3 tools/test_callbacks.py build/stage3
 The tests compare generated headers across stages, link callers in both
 directions, exercise concurrent traps and rollback, check callback
 replacement and verify that a competing output directory remains intact.
+The installed view tests exercise 64 mutable views plus a result, forced
+mapping failure and repeated maximum-size calls with room for only one
+mapping at a time. They use Linux `/proc/self/statm` and `RLIMIT_AS` in
+the caller to check cleanup after traps.

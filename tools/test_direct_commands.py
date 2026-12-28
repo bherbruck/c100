@@ -419,7 +419,12 @@ def export_tests(folder):
     assert b"exceeds 2 MiB" in export(absent, src=oversized, status=2)
     bad = folder / "unsupported.c100"
     bad.write_text("module bad; pub i32 first(slice<i32> v){return v[0];}")
-    assert export(absent, src=bad, status=1, C100_LLC="false").startswith(b"E0700 ")
+    from test_interop import first_view
+    view = folder / "view"
+    export(view, src=bad)
+    first_view(folder, view, "c100_bad_first")
+    bad.write_text("module bad; struct Hidden{i32 x;};pub i32 first(slice<Hidden> v){return v[0].x;}")
+    assert export(absent, src=bad, status=1, C100_LLC="false").startswith(b"E0400 ")
     bad.write_text("module bad; import missing; pub i32 answer(){return 42;}")
     assert export(absent, src=bad, status=1).startswith(b"E0301 ")
     for tool in ("C100_LLC", "C100_LD", "C100_OPT"):
@@ -690,7 +695,18 @@ int main(void) {
         interop.link(client, root / "caller", dest)
         interop.run(root / "caller")
     assert (root / "0/c100.h").read_bytes()==(root / "2/c100.h").read_bytes()
-    for name in ["missing", "increment", "private", "unsupported", "chosen.first", "fir",
+    # Keep the original declaration named "unsupported" and verify that
+    # its view is now admitted, including through a locked project graph.
+    view = root / "view"
+    run(*graph, "--export", "first", "--export", "unsupported", "--c-api", "-o", view)
+    interop.first_view(root, view, "c100_chosen_unsupported")
+    hidden = root / "hidden.c100"
+    hidden.write_text("module hidden; struct Row{i32 item;};pub i32 first(){return 42;}"
+                      "pub i32 private_row(slice_mut<Row> rows){return rows[0].item;}")
+    assert run("build", hidden, "--export", "first", "--export", "private_row", "--c-api",
+               "-o", bad, status=1).stderr.startswith(b"E0400 ")
+    hidden.unlink()
+    for name in ["missing", "increment", "private", "chosen.first", "fir",
                  "first second", "first\nsecond", "$(touch injected)", "*"]:
         run(*graph, "--export", "first", "--export", name, "--c-api", "-o", bad, status=1)
     assert not (folder / "injected").exists()
