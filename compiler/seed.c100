@@ -880,6 +880,9 @@ i32 payloadDepth(i32 k) {
 }
 
 i32 internTag(i32 a, i32 b, i32 t) {
+    // Check each edge once, including context-inferred constructors.
+    // Walking both alternatives recursively would expand shared DAGs.
+    if (irMode() && (!irPayload(a) || (b != 0 && !irPayload(b)))) { reject(700,t); }
     i32 bucket = BUCKETS + (a % 16384 * 257 + b % 16384) % 16384;
     i32 link = io_get(PATH_BYTES, bucket);
     while (link != 0) {
@@ -5846,6 +5849,14 @@ i32 matchStatement() {
     i32 before = reg(RANGE_HEAD);
     i32 writes = reg(WRITES);
     expect(123);
+    i32 source = 0;
+    i32 alternate = 0;
+    i32 join = 0;
+    if (irMode()) {
+        source = irExpr(root,0);
+        alternate = irFresh();
+        join = irFresh();
+    }
     i32 previous = 0;
     i32 leaves = 1;
     i32 count = 0;
@@ -5869,6 +5880,10 @@ i32 matchStatement() {
             fail(400, start(first), finish(at() - 1));
         }
         bool positive = positiveTag(k);
+        if (irMode()) {
+            if (count == 0) { irTagBranch(source,positive,alternate); }
+            else { irLabel(alternate); }
+        }
         if (count == 0) {
             /* if( */ chars(105102040);
             if (!positive) { put(33); }
@@ -5882,11 +5897,13 @@ i32 matchStatement() {
             declare(binding, ID, binding, binding);
             set(VALUE, binding, payload);
             typeName(payload); variable(binding); put(61); payloadField(v, positive); line();
+            if (irMode()) { irTagBinding(root,source,binding,payload); }
         }
         // Prove each arm independently. Do not export local facts or
         // silently discard a changed binding on a path to the join.
         i32 exits = block();
         if (exits == 0) {
+            if (irMode()) { irJump(join); }
             if (joined != -1 && joined != reg(OWNED)) { fail(500, start(matchToken), finish(at())); }
             joined = reg(OWNED);
         }
@@ -5900,6 +5917,7 @@ i32 matchStatement() {
     }
     expect(125);
     if (joined != -1) { save(OWNED, joined); }
+    if (irMode() && leaves == 0) { irLabel(join); }
     // Each arm started from the incoming snapshot. At the join even a
     // single continuing arm may have overwritten an incoming binding.
     if (provingLoop() && leaves == 0) { forgetWrites(writes); }
@@ -10047,11 +10065,11 @@ void irProfile(i32 first) {
                           kind(i+3) == ID && (kind(i+4) == 59 ||
                           (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
         if (!(k == 91 || k == 93 || fixedAlias || namedAlias || k == APPLY || k == ID || k == INT || k == MODULE || k == IMPORT || k == BOOL || numberType(k) || k == DECIMAL ||
-            k == EFFECTS || k == ENUM || (k == TYPE && i+3 < reg(LEX_NEXT) && kind(i+3) == FN) || k == 45062 ||
+            k == EFFECTS || k == ENUM || (k == TYPE && i+3 < reg(LEX_NEXT) && (kind(i+3) == FN || tagSpelling(i+3))) || k == 45062 ||
             (k == FN && i > 3 && kind(i-3) == TYPE && kind(i-1) == 61) ||
             k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE || k == CHECK ||
             k == AUTO || k == CONST || k == VOID || k == PUB || k == REQUIRES || k == ENSURES ||
-            k == STRUCT || k == 58 ||
+            k == STRUCT || k == 58 || k == ARM_ARROW || k == 63 ||
             k == CAST || k == WHILE || k == BREAK || k == CONTINUE || k == INVARIANT || k == DECREASES ||
             k == PURE || k == NOALLOC || k == NOBLOCK || k == TERMINATES || k == PROVE ||
             k == 40 || k == 41 || k == 123 || k == 125 || k == 59 || k == 44 ||
@@ -10587,7 +10605,7 @@ i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
 // private storage and supplies a separate output buffer for aggregate results.
 #pure bool irFieldType(i32 k) {
     if (arrayType(k)) { k = arrayElement(k); }
-    return recordType(k) || enumType(k) || k == BOOL || integerWidth(k) != 0;
+    return tagged(k) || recordType(k) || enumType(k) || k == BOOL || integerWidth(k) != 0;
 }
 
 i32 irItem(i32 k) {
@@ -10596,9 +10614,10 @@ i32 irItem(i32 k) {
     return arrayElement(k);
 }
 
-#pure bool irAggregate(i32 k) { return recordType(k) || arrayType(k); }
+#pure bool irAggregate(i32 k) { return recordType(k) || arrayType(k) || tagged(k); }
 
 i32 irCells(i32 k) {
+    if (tagged(k)) { return tagCells(k); }
     if (recordType(k)) { return cells(k); }
     i32 item = irItem(k);
     return tagCells(k);
@@ -10635,11 +10654,15 @@ void irCopy(i32 dst, i32 src, i32 k) {
     /* , ptr  */ irChars(44032112); irChars(116114032); irRef(src); /* , i64  */ irChars(44032105); irChars(54052032); irNum(irCells(k)); /* )\n */ irChars(41010000);
 }
 
+// A projected field, element or success payload can be part of a live
+// variable. Calls and literals instead produce private buffers.
+bool irNeedsCopy(i32 t) {
+    return kind(t) == ID || kind(t) == 46 || kind(t) == INDEX || kind(t) == 63;
+}
+
 i32 irOwned(i32 t, i32 depth) {
     i32 v = irExpr(t,depth);
-    // A projected field or element can be part of a live variable.
-    // Each callee or new binding must receive an independent copy.
-    if (!irAggregate(valueType(t)) || (kind(t) != ID && kind(t) != 46 && kind(t) != INDEX)) { return v; }
+    if (!irAggregate(valueType(t)) || !irNeedsCopy(t)) { return v; }
     i32 dst = irBuffer(valueType(t));
     irCopy(dst,v,valueType(t));
     return dst;
@@ -10648,7 +10671,7 @@ i32 irOwned(i32 t, i32 depth) {
 void irWriteCell(i32 dst, i32 ty, i32 value) {
     if (irAggregate(ty)) { irCopy(dst,value,ty); return; }
     i32 wide = value;
-    if (integerWidth(ty) != 64 && integerWidth(ty) != -64) {
+    if (integerWidth(storageKind(ty)) != 64 && integerWidth(storageKind(ty)) != -64) {
         wide = irFresh();
         irDef(wide); /* zext  */ irChars(122101120); irChars(116032000); irValue(ty,value); /*  to i64\n */ irChars(32116111); irChars(32105054); irChars(52010000);
     }
@@ -10659,7 +10682,7 @@ i32 irReadCell(i32 ptr, i32 ty) {
     if (irAggregate(ty)) { return ptr; }
     i32 wide = irFresh();
     irDef(wide); /* load i64, ptr  */ irChars(108111097); irChars(100032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(ptr); irByte(10);
-    if (integerWidth(ty) == 64 || integerWidth(ty) == -64) { return wide; }
+    if (integerWidth(storageKind(ty)) == 64 || integerWidth(storageKind(ty)) == -64) { return wide; }
     i32 v = irFresh();
     irDef(v); /* trunc i64  */ irChars(116114117); irChars(110099032); irChars(105054052); irChars(32000000); irRef(wide); /*  to  */ irChars(32116111); irChars(32000000); irType(ty); irByte(10);
     return v;
@@ -10771,6 +10794,86 @@ i32 irFieldAddress(i32 t, i32 depth) {
     }
     if (field == 0 || offset+tagCells(valueType(t)) > cells(k)) { reject(700,t); }
     return irOffset(irExpr(base,depth+1),offset);
+}
+
+// Tags use a full discriminant cell followed by the larger payload.
+#pure bool irPayload(i32 ty) { return floatType(ty) || irFieldType(ty); }
+
+// All aggregate transfers copy the complete layout. Zero the inactive
+// tail so moving a smaller variant never reads uninitialized memory.
+// The caller only invokes the loop for a strictly positive cell count.
+void irTagPadding() {
+    /* define internal void @pad_tag(ptr %dst, i64 %count) {\n */ irChars(100101102); irChars(105110101); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32118111); irChars(105100032); irChars(64112097); irChars(100095116); irChars(97103040); irChars(112116114); irChars(32037100); irChars(115116044); irChars(32105054); irChars(52032037); irChars(99111117); irChars(110116041); irChars(32123010);
+    /* entry:\n  br label %loop\n */ irChars(101110116); irChars(114121058); irChars(10032032); irChars(98114032); irChars(108097098); irChars(101108032); irChars(37108111); irChars(111112010);
+    /* loop:\n  %i = phi i64 [ 0, %entry ], [ %next, %loop ]\n */ irChars(108111111); irChars(112058010); irChars(32032037); irChars(105032061); irChars(32112104); irChars(105032105); irChars(54052032); irChars(91032048); irChars(44032037); irChars(101110116); irChars(114121032); irChars(93044032); irChars(91032037); irChars(110101120); irChars(116044032); irChars(37108111); irChars(111112032); irChars(93010000);
+    /*   %p = getelementptr i64, ptr %dst, i64 %i\n */ irChars(32032037); irChars(112032061); irChars(32103101); irChars(116101108); irChars(101109101); irChars(110116112); irChars(116114032); irChars(105054052); irChars(44032112); irChars(116114032); irChars(37100115); irChars(116044032); irChars(105054052); irChars(32037105); irChars(10000000);
+    /*   store volatile i64 0, ptr %p\n */ irChars(32032115); irChars(116111114); irChars(101032118); irChars(111108097); irChars(116105108); irChars(101032105); irChars(54052032); irChars(48044032); irChars(112116114); irChars(32037112); irChars(10000000);
+    /*   %next = add i64 %i, 1\n */ irChars(32032037); irChars(110101120); irChars(116032061); irChars(32097100); irChars(100032105); irChars(54052032); irChars(37105044); irChars(32049010);
+    /*   %more = icmp ult i64 %next, %count\n */ irChars(32032037); irChars(109111114); irChars(101032061); irChars(32105099); irChars(109112032); irChars(117108116); irChars(32105054); irChars(52032037); irChars(110101120); irChars(116044032); irChars(37099111); irChars(117110116); irChars(10000000);
+    /*   br i1 %more, label %loop, label %done\n */ irChars(32032098); irChars(114032105); irChars(49032037); irChars(109111114); irChars(101044032); irChars(108097098); irChars(101108032); irChars(37108111); irChars(111112044); irChars(32108097); irChars(98101108); irChars(32037100); irChars(111110101); irChars(10000000);
+    /* done:\n  ret void\n}\n */ irChars(100111110); irChars(101058010); irChars(32032114); irChars(101116032); irChars(118111105); irChars(100010125); irChars(10000000);
+}
+
+i32 irTag(i32 ty, bool positive, i32 value) {
+    i32 dst = irBuffer(ty);
+    i32 payload = errorType(ty);
+    if (positive) {
+        payload = successType(ty);
+        /* store i64 1, ptr  */ irChars(115116111); irChars(114101032); irChars(105054052); irChars(32049044); irChars(32112116); irChars(114032000); irRef(dst); irByte(10);
+    } else { irWriteCell(dst,I64,0); }
+    i32 used = 1;
+    if (payload != 0) {
+        irWriteCell(irOffset(dst,1),payload,value);
+        used = used + tagCells(payload);
+    }
+    i32 count = tagCells(ty) - used;
+    if (count > 0) {
+        i32 tail = irOffset(dst,used);
+        /* call void @pad_tag(ptr  */ irChars(99097108); irChars(108032118); irChars(111105100); irChars(32064112); irChars(97100095); irChars(116097103); irChars(40112116); irChars(114032000); irRef(tail); /* , i64  */ irChars(44032105); irChars(54052032); irNum(count); /* )\n */ irChars(41010000);
+    }
+    return dst;
+}
+
+void irTagBranch(i32 source, bool positive, i32 alternate) {
+    i32 first = irFresh();
+    i32 ok = irReadCell(source,BOOL);
+    if (positive) { irBranch(ok,first,alternate); }
+    else { irBranch(ok,alternate,first); }
+    irLabel(first);
+}
+
+// A mutable binder can take over the storage of a temporary. For a
+// projected value copy just the active payload into its charged slot.
+void irTagBinding(i32 root, i32 source, i32 name, i32 ty) {
+    i32 payload = irOffset(source,1);
+    if (irAggregate(ty)) {
+        if (irNeedsCopy(root)) {
+            i32 dst = irBuffer(ty);
+            irCopy(dst,payload,ty);
+            payload = dst;
+        }
+        irBindBuffer(name,payload,false);
+    } else {
+        i32 v = irReadCell(payload,ty);
+        irLocal(name,ty);
+        /* store  */ irChars(115116111); irChars(114101032); irValue(ty,v); irSlot(name);
+    }
+}
+
+// A failure can cross different success layouts. Rebuild the outgoing
+// tag from its checked error payload and run the common postcondition.
+i32 irTry(i32 t, i32 depth) {
+    i32 source = irExpr(io_get(LEFT,t),depth+1);
+    i32 success = irFresh();
+    irTagBranch(source,false,success);
+    i32 ret = io_get(SYMBOL,reg(CURRENT));
+    i32 err = errorType(ret);
+    i32 value = 0;
+    if (err != 0) { value = irReadCell(irOffset(source,1),err); }
+    irCopy(0,irTag(ret,false,value),ret);
+    /* br label %post\n */ irChars(98114032); irChars(108097098); irChars(101108032); irChars(37112111); irChars(115116010);
+    irLabel(success);
+    return irReadCell(irOffset(source,1),valueType(t));
 }
 
 // Each initializer runs once in source order. Empty records reserve
@@ -10917,6 +11020,12 @@ i32 irExpr(i32 t, i32 depth) {
         return v;
     }
     if (op == 40) { return irCall(t,depth); }
+    if (op == 63) { return irTry(t,depth); }
+    if (op >= SOME && op <= ERR) {
+        i32 payload = 0;
+        if (op != NONE) { payload = irExpr(b,depth+1); }
+        return irTag(k,positiveTag(op),payload);
+    }
     if (op == RECORD) { return irRecordLiteral(t,depth); }
     if (op == 46) {
         i32 address = irFieldAddress(t,depth);
@@ -11029,6 +11138,7 @@ void irEnd(i32 ty) {
 }
 
 void irEntry() {
+    if (reg(TAG_COUNT) != 0) { irTagPadding(); }
     if (io_get(NATIVE_NAMES,1) != 0) { irFloatHelpers(); }
     if (io_get(NATIVE_NAMES,1) == 2) { irFusedHelpers(); }
     if (io_host() == 1) {

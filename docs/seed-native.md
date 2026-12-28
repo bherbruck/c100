@@ -66,6 +66,23 @@ index by its checked layout width only after a successful bounds check.
 The [standalone tests](../tools/test_seed_stream.py) compare guards and
 trap intervals with the interpreter at both optimization levels.
 
+## Tagged values
+
+The direct path accepts `Option<T>`, `Result<T,E>`, their constructors,
+two-arm `match` statements and postfix `?`. Payloads can be scalars
+(including binary32 and binary64), supported arrays and records, or
+other tagged values. A record can also hold a tagged field. Unsupported
+payloads such as an array of callbacks produce E0700, even in an unused
+alias. The existing type, ownership and proof checks apply.
+
+Each value uses a discriminant cell followed by space for its largest
+payload. Constructors initialize unused cells to zero. A match evaluates
+its input once. Mutating the bound payload leaves the source unchanged.
+On failure, `?` repacks the error for the caller's success type, skips the
+rest of the expression and runs the function's postcondition. See the
+[lookup example](../examples/seed_tags.c100) and the
+[direct tests](../tools/test_seed_record_native.py).
+
 ## Checked operations
 
 [The C100 implementation](../compiler/seed.c100) emits integer operands

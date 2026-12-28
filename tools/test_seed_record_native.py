@@ -1,11 +1,11 @@
-"""Checked record layout and by-value semantics in the seed LLVM backend."""
+"""Checked record and tagged-value layout and by-value semantics in the seed LLVM backend."""
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 
 from test_seed_array_native import small_stack
-from test_seed_native import BUILD, SEEDS, oracle, run, tool_env
+from test_seed_native import BUILD, ROOT, SEEDS, oracle, run, tool_env
 
 
 COPY = """module records;
@@ -135,6 +135,98 @@ i32 main() {
 """
 
 
+TAGS = """module tags;
+struct Pair { i32[2] nums; };
+type Data = Result<Option<Pair>, i32[3]>;
+struct Record { i32 head; Data item; bool tail; };
+
+Result<i32, i32[3]> sum(Data input) {
+    auto copy=input?;
+    auto saved=copy;
+    copy=None;
+    match(input) {
+        Ok(o)=>{match(o){Some(p)=>{#check(p.nums[0]==40);} None=>{return Ok(-1);}}}
+        Err(e)=>{return Ok(-2);}
+    }
+    match(saved) {
+        None=>{return Ok(-1);}
+        Some(p)=>{p.nums[0]=p.nums[0]+1;return Ok(p.nums[0]+p.nums[1]);}
+    }
+}
+Result<i32[5], i32[3]> checked(Record r) {
+    auto value=sum(r.item)?;
+    return Ok([value,0,0,0,0]);
+}
+i32 main() {
+    Record r=Record{head:7,item:Ok(Some(Pair{nums:[40,1]})),tail:true};
+    auto original=r;
+    r.item=Err([7,15,20]);
+    #check(r.head==7 && r.tail);
+    match(checked(r)) {
+        Ok(ignored)=>{return -1;}
+        Err(e)=>{#check(e[0]+e[1]+e[2]==42);}
+    }
+    r.item=Ok(None);
+    match(sum(r.item)) {Err(e)=>{return -2;} Ok(n)=>{#check(n==-1);}}
+    match(original.item) {
+        Ok(o)=>{o=None;}
+        Err(e)=>{return -3;}
+    }
+    match(checked(original)) {Err(e)=>{return -4;} Ok(p)=>{return p[0];}}
+}
+"""
+
+TAG_FLOW = """module flow;
+type R=Result<i32, u8>;
+R add(i32 x,i32 y){return Ok(x+y);}
+R step(slice_mut<i32> count) {
+    count[0]=count[0]+1;
+    if(count[0]>2){return Err(7);}
+    return Ok(21);
+}
+R run(slice_mut<i32> count) {
+    i32 total=0;
+    while(true){
+        match(step(count)){
+            Err(e)=>{break;}
+            Ok(n)=>{total=total+n;continue;}
+        }
+    }
+    if(true || Err(9)?){return Ok(total);}
+    return Err(1);
+}
+R bad(){return add(Err(8)?,1/0);}
+i32 main(){
+    i32[1] count=[0];
+    match(bad()){Err(e)=>{#check(e==8);} Ok(n)=>{return -1;}}
+    auto value=run(view_mut(count,0,1));
+    #check(count[0]==3);
+    match(value){Err(e)=>{return -2;} Ok(n)=>{return n;}}
+}
+"""
+
+TAG_BITS = """module bits;
+type T=Result<f64,f32>;
+T pass(T x){return Ok(x?);}
+i32 main(){
+    match(pass(Err(f32_from_bits(2143289345)))){
+        Ok(y)=>{return -1;}
+        Err(x)=>{#check(f32_bits(x)==2143289345);}
+    }
+    match(pass(Ok(-0.0))){
+        Ok(y)=>{#check(f64_bits(y)==9223372036854775808);return 42;}
+        Err(x)=>{return -2;}
+    }
+}
+"""
+
+TAG_POST = """module post;
+Option<i32> missing(){return None;}
+Option<u8> test(i32 n) #ensures(n>0){return Some(cast<u8>(missing()?));}
+i32 main(){auto ignored=test(0);return 0;}
+"""
+
+
 def widths():
     names = ("i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize")
     fields, values, checks = [], [], []
@@ -193,6 +285,11 @@ def deep(n):
 
 
 def fixtures():
+    yield "tags", TAGS, 42
+    yield "tag_flow", TAG_FLOW, 42
+    yield "tag_bits", TAG_BITS, 42
+    yield "tag_post", TAG_POST, ("T0005", "#ensures(n>0)")
+    yield "seed_tags", (ROOT / "examples/seed_tags.c100").read_text(), 0
     yield "copy", COPY, 42
     yield "fields", FIELDS, 42
     for i, (body, code, span) in enumerate([
@@ -246,6 +343,12 @@ def reject(folder, env):
     out.write_bytes(b"saved")
     blocked = dict(env, C100_LLC="/missing/llc", C100_LD="/missing/ld")
     for code, text in [
+        ("E0400", TAG_FLOW.replace("Err(8)?", "None?")),
+        ("E0401", TAG_FLOW.replace("Err(8)?", "Err(256)?")),
+        ("E0400", TAG_FLOW.replace("Err(e)=>{break;}", "Ok(e)=>{break;}")),
+        ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
+        ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
+        ("E0700", "module bad;type Op=fn(i32)->i32;type T=Option<Result<i32,Op[2]>>;i32 main(){return 0;}"),
         ("E0700", "module unused;struct Unused{f32 x;};i32 main(){return 0;}"),
         ("E0700", "module unused;type Op=fn(i32)->i32;struct Unused{Op[2] ops;};i32 main(){return 0;}"),
         ("E0200", "module big;struct TooBig{u8[256] data;bool b;};i32 main(){return 0;}"),
