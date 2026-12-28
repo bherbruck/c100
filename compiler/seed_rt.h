@@ -92,7 +92,15 @@ static inline uint64_t *c100_slot(uint64_t *cells, size_t words, size_t off, siz
     static const unsigned char c100_script[] = { __VA_ARGS__ }; \
     enum { c100_input = (kind) }; \
     typedef char c100_script_size[(kind) < 0 || sizeof c100_script == (size_t)(kind)+1 ? 1 : -1];
-#define ASYNC_ENTRY(fn) \
+#ifdef C100_TEST_RESULT
+static inline void c100_task_result(uint64_t *value, int is_signed) {
+    int printed = is_signed ? printf("%d\n", (int32_t)*value) : printf("%u\n", (uint32_t)*value);
+    *value = printed < 0 || fflush(stdout) ? 2 : 0;
+}
+#else
+#define c100_task_result(value,is_signed) ((void)0)
+#endif
+#define ASYNC_ENTRY(fn,is_signed) \
     void c100_entry(Machine *m, uint64_t *value, uint64_t *arg) { \
         c100_machine = m; \
         if (c100_input == -2) { \
@@ -100,6 +108,7 @@ static inline uint64_t *c100_slot(uint64_t *cells, size_t words, size_t off, siz
         } else if (c100_input == -1) rt_stdin(m); \
         else rt_script(m, c100_script, sizeof c100_script - 1); \
         rt_drive(m, fn(), value); \
+        c100_task_result(value, is_signed); \
     }
 #endif
 

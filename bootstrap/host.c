@@ -106,7 +106,8 @@ void c100_host_init(int argc, char **argv) {
         } else fail("invalid option");
     }
     if ((byte_source && !async_name) ||
-        (async_name && (bridge || print_result || (mode != BUILD && mode != EMIT_C))))
+        (print_result && script_length < 0) ||
+        (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
         fail("invalid async options");
     if (bridge && (print_result || lock || mode == WRITE_LOCK)) fail("invalid host options");
     if (mode == WRITE_LOCK && (!output || !*output)) fail("lock requires -o PATH");

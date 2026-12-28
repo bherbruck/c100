@@ -6867,7 +6867,9 @@ void taskEntry() {
         i = i + 1;
     }
     /* ,0) */ chars(44048041); put(10);
-    /* ASYNC_ENTRY( */ chars(65083089); chars(78067095); chars(69078084); chars(82089040); functionName(reg(TASK_ENTRY)); put(41); put(10);
+    /* ASYNC_ENTRY( */ chars(65083089); chars(78067095); chars(69078084); chars(82089040); functionName(reg(TASK_ENTRY)); put(44);
+    if (io_get(SYMBOL, reg(TASK_ENTRY)) == I32) { put(49); } else { put(48); }
+    put(41); put(10);
 }
 
 void compile() {

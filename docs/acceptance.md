@@ -37,7 +37,7 @@ symlinks. Nested directories and other extensions are ignored. Discovery
 reads no project manifest and runs no hooks. The inventory is limited to
 16,384 directory entries and 4,096 tests. Empty suites fail.
 
-Each file needs a synchronous `i32 main()`. Use `#check` for assertions
+By default each file needs a synchronous `i32 main()`. Use `#check` for assertions
 and return zero on success. The runner invokes the installed interpreter
 in a fresh process per file with standard input set to `/dev/null`.
 It supplies `DIR` as the module root so tests can import the project's
@@ -77,6 +77,44 @@ traps retain statuses 1, 2 and 101. The runner uses this option to catch
 results such as 256 and distinguish a returned 101 from a trap. Plain
 `run FILE` and `test FILE` keep the original process exit behavior.
 
+## Scripted async project tests
+
+Select the same zero-argument `async i32` or `async u32` function in each
+test with `--async NAME`. Each file must define that entry in its root
+module. The runner ignores a synchronous `main` in this mode. Missing
+or mistyped entries fail their tests with E0400.
+
+The [message test](../examples/async_project/tests/message.c100) reads
+a two-byte payload through `std.stream`, checks the bytes and verifies
+that the stream ends. Run it offline, then repeat it on all native stages
+after bootstrap.
+
+```sh
+PATH='' build/c100 test --project examples/async_project --async verify --input-hex 0200ff
+build/c100 lock examples/async_project/tests/message.c100 --root examples/async_project -o build/message.c100.lock
+build/c100 test --project examples/async_project --async verify --input-hex 0200ff --locked build --stage all
+```
+
+Each interpreter process and native executable receives its own copy of
+the script, starting at the first byte. Supply up to 32,768 bytes as pairs
+of hexadecimal digits without separators or a prefix. Omitting
+`--input-hex` or passing an empty string starts at EOF. The runner accepts
+only scripted input. For hosted standard input, input files or schedule
+tracing, run an [individual task](tasks.md) separately.
+
+A zero result passes. The runner reports the selected function and its
+full signed or unsigned nonzero return value. In particular, returning
+256 fails even though the ordinary executable would exit with status 0.
+To inspect one result directly, use
+
+```sh
+build/c100 run examples/async_project/tests/message.c100 --root examples/async_project --async verify --input-hex 0200ff --print-result
+```
+
+After bootstrap, run `python3 tools/test_async_project.py build/c100`
+to check fresh input, concurrent runs, stale locks, malformed results,
+traps and both integer ranges across all four stages.
+
 ## Testing a project across compiler stages
 
 Add `--stage 0`, `--stage 1`, `--stage 2`, `--stage 3` or `--stage all`
@@ -106,11 +144,13 @@ incomplete matrix stops the run with exit 2 and no completed summary.
 Each invocation uses a private temporary directory. The runner removes
 the previous executable before each build and checks the new file before
 running it with no arguments. The opt-in `build --print-result` entry
-point writes the signed decimal result of a synchronous `i32 main()` and
-exits 0 after a normal return. The test passes only for a printed zero.
-Traps retain exit 101 and their diagnostic on stderr. Ordinary builds
-keep the usual eight-bit exit status. The test entry point cannot be used
-with host, cached, shared, asynchronous-entry or freestanding builds.
+point writes the decimal result of a synchronous `i32 main()` or the
+selected scripted async entry and exits 0 after a normal return. The
+test passes only for a printed zero. Traps retain exit 101 and their
+diagnostic on stderr. Ordinary builds keep the usual eight-bit exit
+status. The test entry point excludes host, cached, shared and
+freestanding builds. Async programs also require the installed
+[task runtime](seed-async.md#native-boundary).
 
 Each selected stage checks the [lock](lock.md) against its own in-memory
 source buffers before invoking Clang. Stages 1–3 perform this check

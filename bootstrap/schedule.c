@@ -79,6 +79,10 @@ static int drive(Context *c, Program *p, FILE *stream, uint64_t seed, unsigned b
     } else if (status < 0) {
         fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,out.span.start,out.span.end);
         result = 101;
+    } else if (p->print_result) {
+        int printed = entry->type->elem->is_signed ?
+            printf("%" PRId32 "\n",(int32_t)out.value) : printf("%" PRIu32 "\n",(uint32_t)out.value);
+        if (printed<0 || fflush(stdout)) result = -1;
     } else result = out.value & 255;
     if (outcome) *outcome = out;
     if (steps) *steps = (unsigned)m->steps;

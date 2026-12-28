@@ -1,0 +1,17 @@
+module tests.message;
+import std.stream;
+
+// Read the length-prefixed payload 0x00, 0xff, then require clean EOF.
+async i32 verify() {
+    match (await stream.read_message()) {
+        Ok(message) => {
+            #check(message.size == 2);
+            #check(message.bytes[1] == 0 && message.bytes[2] == 255);
+        }
+        Err(error) => { return 1; }
+    }
+    match (await read_byte()) {
+        Some(value) => { return 2; }
+        None => { return 0; }
+    }
+}

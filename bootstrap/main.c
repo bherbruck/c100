@@ -288,7 +288,7 @@ static int usage(FILE *stream) {
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test [FILE | --lint | --stage 0|1|2|3|all]\n"
-          "       c100 test --project DIR [--locked LOCKDIR] [--stage 0|1|2|3|all]\n"
+          "       c100 test --project DIR [--async NAME [--input-hex HEX]] [--locked LOCKDIR] [--stage 0|1|2|3|all]\n"
           "       c100 mcp [ROOT]\n"
           "       c100 fmt|doc|status|lsp ...\n", stream);
     return 2;
@@ -319,16 +319,19 @@ static int driver(Context *c, int argc, char **argv) {
         if (argc>=3 && EQS(argv[2],"--project")) {
             if (argc<4 || !*argv[3]) return usage(stderr);
             int stage=-1;
-            const char *locks=NULL;
+            char *locks=NULL, *task=NULL, *script=NULL;
             for (int i=4; i<argc; i+=2) {
-                if (i+1>=argc || !*argv[i+1]) return usage(stderr);
+                if (i+1>=argc || (!*argv[i+1] && !EQS(argv[i],"--input-hex"))) return usage(stderr);
                 if (EQS(argv[i],"--locked") && !locks) locks=argv[i+1];
+                else if (EQS(argv[i],"--async") && !task) task=argv[i+1];
+                else if (EQS(argv[i],"--input-hex") && !script) script=argv[i+1];
                 else if (EQS(argv[i],"--stage") && stage<0) {
                     stage=stage_number(argv[i+1]);
                     if (stage<0) return usage(stderr);
                 } else return usage(stderr);
             }
-            return project_tests(c,argv[3],locks,stage);
+            if (script && !task) return usage(stderr);
+            return project_tests(c,argv[3],locks,stage,task,script);
         }
         if (argc==2 || (argc==3 && EQS(argv[2],"--json"))) return acceptance(c,0,false);
         if (argc==3 && EQS(argv[2],"--lint")) return acceptance(c,0,true);
@@ -522,7 +525,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (o.locked && (o.host || (o.output && same_file(o.output,o.locked)))) return usage(stderr);
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
-    if (print_result && (async || o.shared || o.host || o.cache_dir || o.core)) return usage(stderr);
+    if (print_result && (trace || use_stdin || file_input || o.shared || o.host || o.cache_dir || o.core)) return usage(stderr);
     if (use_stdin && file_input) return usage(stderr);
     if ((use_stdin || file_input) && (!async || trace || hex)) return usage(stderr);
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
@@ -556,6 +559,7 @@ static int driver(Context *c, int argc, char **argv) {
                     return 1;
                 }
                 p->entry = entry->codegen;
+                p->print_result = print_result;
                 p->use_stdin = use_stdin;
                 p->file_input = file_input;
                 p->input_path = input_path;

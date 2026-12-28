@@ -856,6 +856,12 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
     }
     release_promotion(&work);
     if (selected) return false;
+    /* Project tests report every result bit separately from traps and tool
+     * failures. Preserve unsigned output for u32 task entries. */
+    if (p->print_result && p->entry)
+        line("@result_fmt = private constant [4 x i8] c\"%%%c\\0A\\00\"\n"
+             "declare i32 @printf(ptr, ...)\ndeclare i32 @fflush(ptr)\n",
+             p->entry->decl->type->elem->is_signed ? 'd' : 'u');
     if (core) {
         line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) \"no-builtins\" {\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%args)\n  ret void\n}\n", p->entry->id);
@@ -878,17 +884,14 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             line("  call void @rt_script(ptr %%m, ptr @script, i64 %zu)\n",p->script_length);
         line("  %%env = alloca i64\n  store i64 0, ptr %%env\n"
              "  %%cold = alloca i64\n  call void @f%u(ptr %%m, ptr %%cold, ptr %%env)\n"
-             "  %%handle = load i64, ptr %%cold\n  call void @rt_drive(ptr %%m, i64 %%handle, ptr %%out)\n"
-             "  ret void\n}\n",p->entry->id);
+             "  %%handle = load i64, ptr %%cold\n  call void @rt_drive(ptr %%m, i64 %%handle, ptr %%out)\n",
+             p->entry->id);
     } else if (p->entry) {
-        /* Opt-in project tests communicate all 32 bits separately from
-         * the runtime's trap and tool statuses. Ordinary entry IR is unchanged. */
-        if (p->print_result)
-            line("@result_fmt = private constant [4 x i8] c\"%%d\\0A\\00\"\n"
-                 "declare i32 @printf(ptr, ...)\ndeclare i32 @fflush(ptr)\n");
         line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n"
              "  %%env = alloca i64\n  store i64 0, ptr %%env\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n", p->entry->id);
+    }
+    if (!core && p->entry) {
         if (p->print_result)
             line("  %%full = load i64, ptr %%out\n"
                  "  %%result = trunc i64 %%full to i32\n"

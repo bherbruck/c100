@@ -15,11 +15,12 @@
 #include <unistd.h>
 
 extern char **environ;
-enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY };
+enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY, PLAN };
 static const ToolService api[] = {
     [GET]={"io_get",2}, [REGISTER]={"io_case",3}, [COUNT]={"io_count",0},
     [MODE]={"io_mode",0}, [SELECT]={"io_select",1}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
-    [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, [ENTRY]={"io_entry",1}, {0}
+    [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, [ENTRY]={"io_entry",1},
+    [PLAN]={"io_plan",1}, {0}
 };
 enum { MAX_CASES=4096, MAX_ENTRIES=16384, LIMIT=1024*1024, TIMEOUT=15000 };
 /* Service constants shared with tools/accept.c100. */
@@ -40,16 +41,16 @@ typedef struct {
 typedef struct {
     Context *ctx;
     const char *locks;
-    char *root, **entries;
+    char *root, **entries, *task, *script;
     unsigned rows;
     DIR *directory;
     Stage stages[ACCEPT_ALL];
     unsigned requested, active;
     char executable[128];
-    Buffer bank[4];
+    Buffer bank[6];
     Case *cases;
     unsigned registered, count, failures;
-    bool project, native, lint, failed;
+    bool project, native, lint, planned, invalid_options, failed;
     int last_exit;
 } Suite;
 
@@ -237,7 +238,7 @@ static bool inventory(Suite *s) {
  * cannot supply a path to a child process. Preflight the complete suite
  * before launching even the first interpreter. */
 static bool project_case(Suite *s, unsigned row) {
-    if (row>=s->rows || s->registered>=s->count) return false;
+    if (!s->planned || row>=s->rows || s->registered>=s->count) return false;
     const char *name = s->entries[row];
     if (!suffix(name)) return false;
     struct stat st;
@@ -290,15 +291,43 @@ static bool emitted(Suite *s) {
     return !lstat(s->executable,&st);
 }
 
+/* The coordinator validates the entry and script once. Use those exact
+ * arguments on every compiler invocation. No case supplies argv options. */
+static int launch_project(Suite *s, Case *c, unsigned mode) {
+    char *args[17] = {s->stages[s->active].compiler,mode==PROJECT ? "run" : "build",c->path};
+    unsigned n = 3;
+    if (mode!=PROJECT) {
+        args[n++] = "-o";
+        args[n++] = s->executable;
+        args[n++] = "--opt";
+        args[n++] = mode==1 ? "0" : "2";
+    }
+    args[n++] = "--print-result";
+    args[n++] = "--root";
+    args[n++] = s->root;
+    if (c->lock) {
+        args[n++] = "--locked";
+        args[n++] = c->lock;
+    }
+    if (s->task) {
+        args[n++] = "--async";
+        args[n++] = s->task;
+        if (s->script) {
+            args[n++] = "--input-hex";
+            args[n++] = s->script;
+        }
+    }
+    args[n] = NULL;
+    return invoke_case(args,s->bank+1);
+}
+
 static int execute(Suite *s, Case *c, unsigned mode) {
     if (s->lint || s->active>=ACCEPT_ALL || s->registered!=s->count) return -1;
     char *compiler = s->stages[s->active].compiler;
     if (s->project && !s->native) {
         if (mode!=PROJECT || c->executed) return -1;
         c->executed = true;
-        char *args[] = {compiler,"run",c->path,"--root",s->root,"--print-result",
-                        c->lock ? "--locked" : NULL,c->lock,NULL};
-        s->last_exit = invoke_case(args,s->bank+1);
+        s->last_exit = launch_project(s,c,mode);
         return s->last_exit;
     }
     if (mode>4) return -1;
@@ -310,16 +339,15 @@ static int execute(Suite *s, Case *c, unsigned mode) {
         if (stage->phase>=2 || mode!=build+stage->phase) return -1;
     }
     char *check[] = {compiler,"check",c->path,"--json",NULL};
-    char *build[] = {compiler,"build",c->path,"-o",s->executable,"--opt",mode==1?"0":"2",
-                     s->native ? "--print-result" : NULL,"--root",s->root,
-                     c->lock ? "--locked" : NULL,c->lock,NULL};
+    char *build[] = {compiler,"build",c->path,"-o",s->executable,"--opt",mode==1?"0":"2",NULL};
     char *run[] = {s->executable,NULL};
     bool running = mode==2 || mode==4;
     if (running) {
         struct stat st;
         if (lstat(s->executable,&st) || !S_ISREG(st.st_mode) || !st.st_size) return -1;
     } else if (unlink(s->executable) && errno!=ENOENT) return -1;
-    s->last_exit = invoke_case(!mode ? check : running ? run : build,s->bank+1);
+    if (s->native && !running) s->last_exit = launch_project(s,c,mode);
+    else s->last_exit = invoke_case(!mode ? check : running ? run : build,s->bank+1);
     if (s->native) stage->phase = !running && !s->last_exit ? 1 : 2;
     if (!mode && !fixture_text(s->bank[1].data,s->bank[1].used)) s->bank[1].used = 0;
     if (!running && s->last_exit==2) return -1;
@@ -335,8 +363,19 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     }
     if (id==EXISTS) return emitted(s);
     unsigned i = (unsigned)args[0];
+    if (id==PLAN) {
+        if (!s->project || s->planned || i!=(s->task ? 1u : 0u)) {
+            s->invalid_options = i==2 || i==3;
+            if (i==2) fputs("c100 test: expected an identifier for --async\n",stderr);
+            if (i==3) fputs("c100 test: --input-hex requires up to 32768 pairs of hex digits\n",stderr);
+            s->failed = true;
+            return UINT32_MAX;
+        }
+        s->planned = true;
+        return 0;
+    }
     if (id==GET) {
-        if (i>=4 || args[1]>=s->bank[i].used) return UINT32_MAX;
+        if (i>=sizeof s->bank/sizeof *s->bank || args[1]>=s->bank[i].used) return UINT32_MAX;
         return s->bank[i].data[args[1]];
     }
     if (id==ENTRY) {
@@ -398,7 +437,8 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         ++stage->failures;
         if (!s->native && s->requested==ACCEPT_ALL) fprintf(stderr,"Stage %u: ",s->active);
         if (s->project && reason==NONZERO)
-            fprintf(stderr,"FAIL %s: main returned %.*s",relative,(int)s->bank[1].used,(char *)s->bank[1].data);
+            fprintf(stderr,"FAIL %s: %s returned %.*s",relative,s->task ? s->task : "main",
+                    (int)s->bank[1].used,(char *)s->bank[1].data);
         else fprintf(stderr,"FAIL %s: %s (last exit %d)\n",relative,
                      reason<sizeof why/sizeof *why ? why[reason] : why[0],s->last_exit);
         Buffer *errors = &s->bank[2];
@@ -410,12 +450,17 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     return UINT32_MAX;
 }
 
-static int suite(Context *ctx, int stage, bool lint, char *project, const char *locks) {
+static int suite(Context *ctx, int stage, bool lint, char *project, const char *locks,
+                 char *task, char *script) {
     char tmp[] = "/tmp/c100-test-XXXXXX", exe[PATH_MAX];
     Suite s = {.ctx=ctx,.lint=lint,.requested=stage<0 ? 0 : stage,.active=ACCEPT_ALL};
     s.native = project && stage>=0;
     s.project = project!=NULL;
     s.locks = locks;
+    s.task = task;
+    s.script = script;
+    if (task) s.bank[4] = (Buffer){(unsigned char *)task,strlen(task)};
+    if (script) s.bank[5] = (Buffer){(unsigned char *)script,strlen(script)};
     s.root = project ? project : sibling(ctx,"../tests");
     if (!s.root) return 2;
     if (!lint) {
@@ -454,6 +499,7 @@ static int suite(Context *ctx, int stage, bool lint, char *project, const char *
         unlink(s.executable);
         if (rmdir(tmp)) { perror("c100 test: cleanup"); return 2; }
     }
+    if (s.invalid_options) return 2;
     if (result==2 || s.failed || s.registered!=s.count) {
         if (project) fputs("c100 test: cannot complete project tests in tests/ (invalid inventory or tool failure)\n",stderr);
         else fputs("c100 test: invalid manifest or tool failure\n",stderr);
@@ -488,9 +534,9 @@ static int suite(Context *ctx, int stage, bool lint, char *project, const char *
 }
 
 int acceptance(Context *ctx, int stage, bool lint) {
-    return suite(ctx,stage,lint,NULL,NULL);
+    return suite(ctx,stage,lint,NULL,NULL,NULL,NULL);
 }
 
-int project_tests(Context *ctx, char *root, const char *locks, int stage) {
-    return suite(ctx,stage,false,root,locks);
+int project_tests(Context *ctx, char *root, const char *locks, int stage, char *task, char *script) {
+    return suite(ctx,stage,false,root,locks,task,script);
 }
