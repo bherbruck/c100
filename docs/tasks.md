@@ -1,6 +1,6 @@
 # Cooperative tasks
 
-Stage zero 0.29 runs a single-threaded executor on Linux x86-64. The
+Stage zero 0.30 runs a single-threaded executor on Linux x86-64. The
 interpreter, LLVM backend and [self-hosted C99 backend](seed-async.md) use the same [scheduler](../runtime/task.c).
 Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
@@ -17,7 +17,7 @@ echo $?
 ```
 
 Both programs return 42. An explicit entry must be an async function with
-no arguments returning `i32` or `u32`. The shell receives the low byte.
+no arguments returning `i32` or `u32`. By default the shell receives the low byte. [Scripted tests](acceptance.md#scripted-async-project-tests) can request the full result with `--print-result`.
 Checking, indexing and IR dumps need no entry. The bootstrap bridge and
 freestanding profile reject programs requiring the task runtime.
 

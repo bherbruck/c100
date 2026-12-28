@@ -40,6 +40,7 @@ jobs:
           python3 bench/proof_dependencies.py --samples 2 --warmup 0
           python3 bench/tool_sessions.py --warmup 0 --samples 2
           python3 bench/editor.py --samples 2 --warmup 1
+          python3 bench/frame_cost.py --rounds 1 --compile-rounds 1
 
   source-bootstrap:
     runs-on: ubuntu-24.04
@@ -172,6 +173,8 @@ jobs:
           build/c100 run examples/quarter.c100 --require-cert lower_quarter build/quarter.cert
           build/c100 prove std/mem.c100 --certify find_byte -o build/find.cert --strict --json
           build/c100 replay-proof std/mem.c100 find_byte build/find.cert --json
+          build/c100 prove std/mem.c100 --certify fill -o build/fill.cert --strict --json
+          build/c100 replay-proof std/mem.c100 fill build/fill.cert --json
           build/c100 prove std/position.c100 --certify width -o build/width.cert --strict --json
           build/c100 replay-proof std/position.c100 width build/width.cert --json
           reply=$(printf 'prepare 1\ncall midpoint 40 44\ndiscard 1\nquit\n' | build/c100 live std/math.c100 --require-cert midpoint build/math.cert)
@@ -229,6 +232,9 @@ jobs:
           build/stage2 check examples/project/tests/range.c100 --root examples/project --locked build/seed.lock --json
           build/c100 test --project examples/project --locked build
           build/c100 test --project examples/project --stage all --locked build
+          PATH="" build/c100 test --project examples/async_project --async verify --input-hex 0200ff
+          build/c100 lock examples/async_project/tests/message.c100 --root examples/async_project -o build/message.c100.lock
+          build/c100 test --project examples/async_project --stage all --locked build --async verify --input-hex 0200ff
           build/c100 fmt tools/format.c100 > build/formatted.c100
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100

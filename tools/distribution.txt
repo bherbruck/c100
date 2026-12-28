@@ -26,6 +26,11 @@
 - bench/edits.py
 - bench/extensions.md
 - bench/extensions.py
+- bench/frame-comparison.md
+- bench/frame-results.json
+- bench/frame.md
+- bench/frame_cost.py
+- bench/frame_driver.c
 - bench/kernel-pre-inline.json
 - bench/kernel-results.json
 - bench/kernel-results.md
@@ -146,6 +151,7 @@
 - docs/0.27.md
 - docs/0.28.md
 - docs/0.29.md
+- docs/0.30.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -171,6 +177,7 @@
 - docs/editor.md
 - docs/explore.md
 - docs/ffi.md
+- docs/fill-certificate.md
 - docs/freestanding.md
 - docs/generics.md
 - docs/gzip.md
@@ -210,6 +217,7 @@
 - docs/verification.md
 - docs/ws.md
 - examples/async.c100
+- examples/async_project/tests/message.c100
 - examples/base64.c100
 - examples/binary.c100
 - examples/borrowed.c100
@@ -350,6 +358,7 @@
 - tools/test_arena.c
 - tools/test_async.py
 - tools/test_async_metadata.py
+- tools/test_async_project.py
 - tools/test_async_sema.py
 - tools/test_auto_session.py
 - tools/test_base64.py
@@ -381,6 +390,7 @@
 - tools/test_extension_flow.py
 - tools/test_extension_sema.py
 - tools/test_extension_syntax.py
+- tools/test_fill_certificate.py
 - tools/test_format.py
 - tools/test_generics.py
 - tools/test_gzip.py
@@ -425,6 +435,7 @@
 - tools/test_seed_arrays.py
 - tools/test_seed_assert.py
 - tools/test_seed_async.py
+- tools/test_seed_async_callbacks.py
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
 - tools/test_seed_borrowed.py

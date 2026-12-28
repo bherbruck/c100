@@ -112,6 +112,7 @@ test: all
 	python3 tools/test_selection_certificate.py $(TEST_CC)
 	python3 tools/test_scan_certificate.py $(TEST_CC)
 	python3 tools/test_bisect_certificate.py $(TEST_CC)
+	python3 tools/test_fill_certificate.py $(TEST_CC)
 	python3 tools/test_byte_certificate.py $(TEST_CC)
 	python3 tools/test_call_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
@@ -192,6 +193,8 @@ bootstrap: all
 	python3 tools/test_seed_lock.py
 	python3 tools/test_seed_ownership.py
 	python3 tools/test_seed_async.py
+	python3 tools/test_seed_async_callbacks.py
+	python3 tools/test_async_project.py build/c100
 	python3 tools/test_task_fifo.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
