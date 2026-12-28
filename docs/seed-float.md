@@ -114,8 +114,9 @@ gives E0700. Failure prevents C or executable publication.
 
 This check covers only the stored product under the strict floating
 profile. Input conversion and measurement errors are outside the bound.
-The self-hosted stages do not issue certificate files or provide the
-stage-zero proof CLI. Ordinary executable postconditions such as the
+The [standalone compiler](seed-certificates.md) issues and replays
+certificates for supported bounds. Ordinary executable postconditions
+such as the
 [increment example](../examples/numerical/increment_delta.c100) can
 still trap at runtime.
 
@@ -190,8 +191,42 @@ For other boxes it tries 1 × 1 plus a positive half-gap above 1. When
 the enclosure is insufficient and this witness fails to violate the
 requested bound, the result is E0700. For example, replacing the ratio
 above with `rational(1,16777216)` yields E0700. Both outcomes block
-emission and publication. The seed emits diagnostics for these checks.
-Only stage zero exposes witness words and replayable certificate files.
+emission and publication.
+
+## Replaying a failed accuracy bound
+
+Run `bin/c100 check FILE --json` or `bin/c100 prove FILE --json` in the
+standalone distribution. For a checked numerical counterexample the
+command exits with status 1 and reports `E0701`, `"certificate":"refuted"`
+and a `witness` object. Its `args` are **decimal strings**. Keep them
+as strings when passing them to the replay tool so binary64 encodings
+and large rational denominators retain all their bits.
+
+For example, tightening the binary64 product example above to
+`rational(0, 1)` gives this replay command from the installation root.
+
+```sh
+bin/c100 eval tools/rounding.c100 --root . replay_product 64 0 1 \
+    4649966615260037120 4649966615260037122 4693313761673478146
+```
+
+The tool prints `1` for a verified violation. Changing the last word to
+`4693313761673478147` gives `-2` for invalid evidence. A replay checks
+one arithmetic trace. The compiler binds it to the declaration, input
+bounds and proposed error when checking the source.
+
+For products the arguments are the format width, rational numerator
+and denominator, both input words and the result word. For
+`replay_multiply_add` the order is width, rounding count, three input
+bounds, numerator, denominator, three input words, intermediate word
+and result word. Fused evaluation uses one rounding and a zero
+intermediate. Separate evaluation and checked product helpers use two
+roundings and the actual stored product. See [rounding](rounding.md)
+for the independent C100 checker.
+
+An insufficient enclosure with no checked violation gives `E0700`
+and `"certificate":"unknown"` with no witness. Other failed mandatory
+proofs can also report `E0701` without a numerical witness.
 
 ## Execution boundary
 
