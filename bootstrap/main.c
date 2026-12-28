@@ -323,6 +323,8 @@ static int usage(FILE *stream) {
           "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]...\n"
           "       c100 run FILE [--print-result] [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 ir|llvm|tokens|index FILE\n"
+          "       c100 fuzz --project DIR FUNCTION [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--runs N] [--seed N] [--fuel N] [--from WITNESS] [--save NEW_WITNESS]\n"
+          "       c100 replay --project DIR WITNESS [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test [FILE | --lint | --examples | --stage 0|1|2|3|all]\n"
@@ -493,10 +495,15 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     unsigned steps = 10000;
     bool trace = false, configured = false, use_stdin = false, file_input = false;
     const char *input_path = NULL;
-    if ((eval || fuzz) && argc < 4) return usage(stderr);
+    bool checking=EQS(cmd,"check");
+    bool project=(run || build || checking || watching || serving || fuzz) && EQS(argv[2],"--project");
+    bool entry=false, optimized=false;
+    char *lock_path=NULL;
+    if (project && (argc<4 || !*argv[3])) return usage(stderr);
+    if ((eval || fuzz) && argc < (project ? 5 : 4)) return usage(stderr);
     /* Positional calls and witness commands keep their existing grammar.
      * Consume project options immediately after the function or witness. */
-    if (eval || fuzz) {
+    if (eval || (fuzz && !project)) {
         while (argc>4 && (EQS(argv[4],"--locked") || EQS(argv[4],"--root"))) {
             const char **field = EQS(argv[4],"--locked") ? &o.locked : &o.root;
             if (*field || argc<6 || !*argv[5]) return usage(stderr);
@@ -508,11 +515,13 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             for (int i=4; i+1<argc; ++i)
                 if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
     }
-    bool checking=EQS(cmd,"check");
-    bool project=(run || build || checking || watching || serving) && EQS(argv[2],"--project");
-    bool entry=false, optimized=false;
-    char *lock_path=NULL;
-    if (project && (argc<4 || !*argv[3])) return usage(stderr);
+    FuzzPlan *plan=NULL;
+    if (fuzz) {
+        if (project) o.live_project=argv[3];
+        int first=project ? 4 : 3;
+        plan=fuzz_plan(c,&o,EQS(cmd,"replay"),argc-first,argv+first);
+        if (!plan) return 2;
+    }
     for (int i=project ? 4 : replay ? 5 : 3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
         if (checking && project && EQS(arg,"--entry") && !entry) entry=true;
@@ -609,7 +618,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
     if (project && (watching || serving)) o.live_project=argv[3];
     else if (project) {
-        int status=project_entry(c,inputs,&o,argv[3],lock_path);
+        int status=project_entry(c,inputs,&o,argv[3],o.locked);
         if (status) {
             if (status==2) c->failed=true;
             print_diagnostics(c,o.json);
@@ -627,8 +636,8 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         }
         struct stat dst, artifact;
         if (o.output && !stat(o.output,&dst)) {
-            for (unsigned i=0; i<required.count; ++i)
-                if (required.artifact[i] && !stat(required.artifact[i],&artifact) && dst.st_dev==artifact.st_dev &&
+            for (unsigned i=0; i<o.required->count; ++i)
+                if (o.required->artifact[i] && !stat(o.required->artifact[i],&artifact) && dst.st_dev==artifact.st_dev &&
                     dst.st_ino==artifact.st_ino) {
                     fputs("c100: output would overwrite required certificate\n",stderr);
                     return 2;
@@ -708,7 +717,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             }
             if (run || eval) return invoke(c,find_function(c,run?"main":argv[3]),
                                             run?0:argc-4,run?NULL:argv+4,run && !print_result);
-            if (fuzz) return fuzz_command(c,argc-1,argv+1);
+            if (fuzz) return fuzz_command(c,&o,plan);
             if (EQS(cmd,"ir")) dump_ir(p,stdout);
             if (EQS(cmd,"llvm")) emit_llvm(p,stdout,false,false,false,NULL);
         }

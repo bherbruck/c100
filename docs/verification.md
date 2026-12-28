@@ -221,7 +221,9 @@ or successful reproduction. Exit 1 means a witness, a vacuous run or a
 replay mismatch. Check `status` for `limit` versus `trap`. Exit 2 indicates
 an invocation, interpreter or file error. `--save PATH` exclusively creates
 a new canonical witness file when a failure occurs. Replay requires that
-format, the recorded target, VM profile and a matching revision. ABI 4
+format, the recorded target, VM profile and a matching revision. Use
+canonical decimal integers without extra leading zeros or negative zero.
+Trap names include four digits, as in `T0001`. ABI 4
 adds input queues and read spans to the cooperative task runtime. Regenerate witnesses
 from earlier builds because coverage, path and fuel counts can change. A revision or
 path fingerprint is a diagnostic aid, never a trust boundary.
@@ -229,3 +231,66 @@ path fingerprint is a diagnostic aid, never a trust boundary.
 Run `python3 tools/test_proof.py build/c100` for the integration suite.
 It also compares invariant failures in native builds at both optimization
 levels, so this final command requires Clang.
+
+## Fuzzing a project entry
+
+Use `fuzz --project DIR FUNCTION` to exercise a pure function defined in
+`DIR/main.c100`. Use `replay --project DIR WITNESS` to reproduce a saved
+trap. The installed [C100 planner](../tools/accept.c100) selects the same
+entry and imports as [project checking](acceptance.md#checking-building-and-running-a-project-entry).
+The ordinary synchronous `i32 main()` signature must check. The driver
+invokes only the selected function in checked IR. It does not run the entry
+as a startup step, discover tests, load hooks or launch Clang.
+
+Try a deliberately faulty midpoint in a new directory. The first fuzz
+command exits 1 and saves the overflow in `lib`. Both replay commands
+exit 0. The last command tries the saved arguments first and exits 1.
+
+```sh
+mkdir build/fuzz-demo
+cat > build/fuzz-demo/main.c100 <<'EOF'
+module demo;
+import lib;
+#pure u32 midpoint(u32 a,u32 b) #requires(a<=b){return lib.sum(a,b)/2;}
+i32 main(){return 0;}
+EOF
+cat > build/fuzz-demo/lib.c100 <<'EOF'
+module lib;
+pub #pure u32 sum(u32 a,u32 b){return a+b;}
+EOF
+PATH='' build/c100 lock --project build/fuzz-demo --entry -o build/fuzz-pins
+PATH='' build/c100 fuzz --project build/fuzz-demo midpoint --seed 84 --locked build/fuzz-pins --save build/fuzz-failure.json
+PATH='' build/c100 replay --project build/fuzz-demo build/fuzz-failure.json --locked build/fuzz-pins
+PATH='' build/c100 replay build/fuzz-demo/main.c100 build/fuzz-failure.json
+PATH='' build/c100 fuzz --project build/fuzz-demo midpoint --runs 1 --from build/fuzz-failure.json
+```
+
+Pass options after the function or witness. Both commands accept
+`--locked LOCKDIR` and repeated [certificate requirements](acceptance.md#entry-certificate-requirements)
+of the form `--require-cert FUNCTION[@RULE] ARTIFACT`. The lock is
+`LOCKDIR/main.c100.lock`. The lock pins imports and allows entry body
+edits. A witness binds the whole source revision, including entry bytes.
+Supply the lock and certificate policy on each invocation. The witness
+contains neither policy. An ordinary single-file replay checks the same
+witness without enforcing project policy.
+
+The existing sample, fuel, shrinking and JSON result rules apply. A
+reproduced trap is evidence about that execution. A passing run cannot
+establish a universal property. The driver rejects invalid signatures,
+failed mandatory proofs, stale dependencies and rejected certificates
+before testing. Source or proof diagnostics exit 1. Invocation, I/O and
+tool failures exit 2. In either case there is no fuzz result.
+
+Project `--from` and replay inputs must be regular files smaller than
+64 KiB with no final symlink. Choose a new `--save` name outside the
+supplied lock directory. The driver checks the destination even for a
+clean run. It saves only a failing case. It rechecks the project, locks,
+proofs, planner and prior witness after evaluation. An observed change
+suppresses the result and exits 2. Keep directories trusted and stable
+through publication, since independent files can change after their last
+check. Saving requires Linux anonymous temporary files (`O_TMPFILE`),
+`/proc/self/fd` and hard links. The driver links the finished witness
+without replacing any existing file. If the filesystem lacks this support
+the save fails with exit 2.
+
+Run `python3 tools/test_project_fuzz.py build/c100` for the offline suite.

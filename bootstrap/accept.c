@@ -865,7 +865,7 @@ int project_entry(Context *ctx, Context *inputs, Options *o, char *root, const c
         if ((!e->replace && errno!=ENOENT) || !*e->leaf || stat(parent,&e->parent) ||
             !S_ISDIR(e->parent.st_mode) || (e->replace && !S_ISREG(e->prior.st_mode)) ||
             (locks && same_inode(&e->parent,&e->locks))) {
-            fprintf(stderr,"c100 build: unsafe project output %s\n",o->output);
+            fprintf(stderr,"c100: unsafe project output %s\n",o->output);
             return 2;
         }
     }
@@ -912,6 +912,19 @@ static bool current_directory(Context *ctx, const char *path, const struct stat 
     return !close(fd) && ok;
 }
 
+/* A no-replace writer publishes relative to the original output directory.
+ * Revalidate the full project (including this path) after staging bytes. */
+int project_new_parent(const Options *o, const char **leaf) {
+    struct ProjectEntry *e=o->entry;
+    if (!e || !e->output_dir || e->replace) return -1;
+    int fd=open(e->output_dir,O_DIRECTORY|O_CLOEXEC|O_PATH);
+    struct stat st;
+    if (fd<0) return -1;
+    if (fstat(fd,&st) || !same_inode(&st,&e->parent)) { close(fd); return -1; }
+    *leaf=e->leaf;
+    return fd;
+}
+
 static bool safe_destination(Context *ctx, const Options *o) {
     struct ProjectEntry *e=o->entry;
     struct stat st;
@@ -953,7 +966,7 @@ bool project_entry_current(Context *ctx, const Options *o) {
         return false;
     }
     if (o->output && !safe_destination(ctx,o)) {
-        fprintf(stderr,"c100 build: changed or unsafe project output %s\n",o->output);
+        fprintf(stderr,"c100: changed or unsafe project output %s\n",o->output);
         return false;
     }
     return true;

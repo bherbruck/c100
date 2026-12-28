@@ -1,4 +1,5 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
+#include "tool.h"
 #include "proof.h"
 #include "engine.h"
 #include "sema.h"
@@ -8,6 +9,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
 
@@ -31,15 +33,16 @@ static int error(const char *msg) {
     return 2;
 }
 static uint64_t mask(Type *t) { return UINT64_MAX >> (64 - t->bits); }
-static bool scalar(Type *t) { return t->kind == TY_BOOL || t->kind == TY_INT; }
+static bool fuzz_scalar(Type *t) { return t->kind == TY_BOOL || t->kind == TY_INT; }
 
 static bool target(Witness *w, Node *fn) {
-    if (!fn || fn->kind != N_FUNC || !(fn->flags & F_PURE) || fn->effects ||
-        (!scalar(fn->type->elem) && fn->type->elem->kind != TY_VOID))
+    if (!fn || fn->kind != N_FUNC || fn->type_params || fn->generic_origin || !fn->codegen ||
+        !(fn->flags & F_PURE) || (fn->flags & F_ASYNC) || fn->effects ||
+        (!fuzz_scalar(fn->type->elem) && fn->type->elem->kind != TY_VOID))
         return false;
     w->fn = fn;
     for (Node *p = fn->params; p; p = p->next) {
-        if (!scalar(p->type) || w->count == MAX_ARGS) return false;
+        if (!fuzz_scalar(p->type) || w->count == MAX_ARGS) return false;
         w->types[w->count++] = p->type;
     }
     return true;
@@ -160,14 +163,6 @@ static bool save(const char *file, const Witness *w) {
     return true;
 }
 
-/* The witness is a canonical JSON record. Accept only this version and
- * exact layout. Validate every number against the checked signature. */
-static bool take(const char **cursor, const char *token) {
-    size_t n = strlen(token);
-    if (strncmp(*cursor, token, n)) return false;
-    *cursor += n;
-    return true;
-}
 static bool decimal(const char **cursor, uint64_t *value) {
     if (**cursor < '0' || **cursor > '9') return false;
     char *end;
@@ -178,13 +173,133 @@ static bool decimal(const char **cursor, uint64_t *value) {
     *value = (uint64_t)n;
     return true;
 }
-static bool read_witness(const char *file, Witness *w) {
-    FILE *f = fopen(file, "rb");
-    if (!f) return false;
+
+struct FuzzPlan {
+    const char *function, *input, *output;
+    struct stat prior;
+    uint64_t seed, fuel, runs;
+    RequiredProofs required;
+};
+
+/* Parse once, before the entry planner captures the destination and the
+ * compiler applies proof gates. Project arguments cannot select another
+ * root or override a preceding run, replay or evidence option. */
+FuzzPlan *fuzz_plan(Context *ctx, Options *o, bool replay, int argc, char **argv) {
+    FuzzPlan *p=arena_alloc(ctx,sizeof *p);
+    bool project=o->live_project!=NULL;
+    if (argc<1 || (project && (!*argv[0] || !strncmp(argv[0],"--",2)))) goto invalid;
+    if (replay) p->input=argv[0];
+    else p->function=argv[0];
+    p->seed=1;
+    p->fuel=100000;
+    p->runs=1000;
+    bool json=false, seed=false, fuel=false, runs=false;
+    for (int i=1; i<argc; ++i) {
+        const char *arg=argv[i];
+        if (!strcmp(arg,"--json") && (!json || (!project && !replay))) { json=true; continue; }
+        if (++i==argc) goto invalid;
+        const char *s=argv[i];
+        if (project && (!*s || !strncmp(s,"--",2))) goto invalid;
+        if (project && !strcmp(arg,"--locked") && !o->locked) o->locked=s;
+        else if (project && !strcmp(arg,"--require-cert")) {
+            if (++i==argc || !add_requirement(ctx,&p->required,s,argv[i])) goto invalid;
+            o->required=&p->required;
+        } else if (replay) goto invalid;
+        else if (!strcmp(arg,"--save") && (!project || !p->output)) p->output=s;
+        else if (!strcmp(arg,"--from") && (!project || !p->input)) p->input=s;
+        else {
+            uint64_t value;
+            if (!decimal(&s,&value) || *s) goto invalid;
+            if (!strcmp(arg,"--seed") && (!project || !seed)) { p->seed=value; seed=true; }
+            else if (!strcmp(arg,"--fuel") && (!project || !fuel)) { p->fuel=value; fuel=true; }
+            else if (!strcmp(arg,"--runs") && (!project || !runs)) { p->runs=value; runs=true; }
+            else goto invalid;
+        }
+    }
+    if (!p->runs || p->runs>MAX_CASES || !p->fuel || p->fuel>MAX_FUEL) {
+        error("runs or fuel outside supported range");
+        return NULL;
+    }
+    if (project && p->input && (lstat(p->input,&p->prior) || !S_ISREG(p->prior.st_mode) ||
+                               p->prior.st_size<=0 || p->prior.st_size>=MAX_BYTES)) {
+        error("expected a bounded regular input witness");
+        return NULL;
+    }
+    if (project && p->output) {
+        struct stat st;
+        if (!lstat(p->output,&st) || errno!=ENOENT) {
+            error("expected a new witness file");
+            return NULL;
+        }
+        o->output=p->output;
+    }
+    return p;
+invalid:
+    error("invalid fuzz or replay arguments");
+    return NULL;
+}
+
+static bool current(Context *ctx, const Options *o, const FuzzPlan *p) {
+    if (!o->entry) return true;
+    if (!project_entry_current(ctx,o)) return false;
+    if (!p->input || project_file_current(p->input,&p->prior)) return true;
+    error("input witness changed");
+    return false;
+}
+
+/* Keep the complete JSON invisible until the last freshness check. An
+ * anonymous inode cannot be swapped under the writer. linkat never
+ * replaces another process's result, even in a publication race. */
+static bool publish(const Options *o, const FuzzPlan *p, const Witness *w) {
+    const char *leaf;
+    int dir=project_new_parent(o,&leaf);
+    if (dir<0) return false;
+    int fd=openat(dir,".",O_TMPFILE|O_WRONLY|O_CLOEXEC,0600);
+    FILE *f=fd<0 ? NULL : fdopen(fd,"w");
+    bool ok=false;
+    if (f) {
+        write_witness(f,w);
+        fputc('\n',f);
+        long length=ftell(f);
+        char path[64];
+        snprintf(path,sizeof path,"/proc/self/fd/%d",fd);
+        ok=length>0 && length<MAX_BYTES && !fflush(f) && !ferror(f) && !fsync(fd) &&
+           current(w->c,o,p) && !linkat(AT_FDCWD,path,dir,leaf,AT_SYMLINK_FOLLOW);
+        if (fclose(f)) ok=false;
+    } else if (fd>=0) close(fd);
+    return !close(dir) && ok;
+}
+
+/* The witness is a canonical JSON record. Accept only this version and
+ * exact layout. Validate every number against the checked signature. */
+static bool take(const char **cursor, const char *token) {
+    size_t n = strlen(token);
+    if (strncmp(*cursor, token, n)) return false;
+    *cursor += n;
+    return true;
+}
+static bool json_integer(const char **cursor, uint64_t *value) {
+    const char *start = *cursor;
+    return decimal(cursor, value) && (*start != '0' || *cursor == start+1);
+}
+static bool read_witness(const Options *o, const FuzzPlan *p, Witness *w) {
+    int fd=open(p->input,O_RDONLY|O_CLOEXEC|(o->entry ? O_NONBLOCK|O_NOFOLLOW : 0));
+    if (fd<0) return false;
+    if (o->entry) {
+        struct stat st;
+        if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_dev!=p->prior.st_dev ||
+            st.st_ino!=p->prior.st_ino || !project_file_current(p->input,&p->prior)) {
+            close(fd);
+            return false;
+        }
+    }
+    FILE *f=fdopen(fd,"rb");
+    if (!f) { close(fd); return false; }
     char *buf = arena_alloc(w->c, MAX_BYTES + 1);
     size_t length = fread(buf, 1, MAX_BYTES, f);
     bool io = !ferror(f);
     if (fclose(f) || !io || length == MAX_BYTES || memchr(buf, 0, length)) return false;
+    if (o->entry && ((off_t)length!=p->prior.st_size || !project_file_current(p->input,&p->prior))) return false;
     buf[length] = 0;
     char prefix[160];
     snprintf(prefix, sizeof prefix, "{\"schema\":1,\"revision\":\"r%016" PRIx64
@@ -200,8 +315,8 @@ static bool read_witness(const char *file, Witness *w) {
             break;
         }
     }
-    if (!w->fn || !decimal(&s, &w->seed) || !take(&s, ",\"fuel\":") ||
-        !decimal(&s, &w->fuel) || !w->fuel || w->fuel > MAX_FUEL ||
+    if (!w->fn || !json_integer(&s, &w->seed) || !take(&s, ",\"fuel\":") ||
+        !json_integer(&s, &w->fuel) || !w->fuel || w->fuel > MAX_FUEL ||
         !take(&s, ",\"memory\":134217728,\"args\":[")) return false;
     for (unsigned i = 0; i < w->count; i++) {
         Type *t = w->types[i];
@@ -213,14 +328,17 @@ static bool read_witness(const char *file, Witness *w) {
             else return false;
         } else {
             bool negative = take(&s, "-");
-            if ((negative && !t->is_signed) || !decimal(&s, &n) ||
+            if ((negative && !t->is_signed) || !json_integer(&s, &n) ||
                 n > (t->is_signed ? mask(t) / 2 + negative : mask(t))) return false;
+            if (negative && !n) return false;
             if (negative) n = -n & mask(t);
         }
         w->input.v[i] = n;
     }
     uint64_t trap, start, end;
-    if (!take(&s, "],\"trap\":\"T") || !decimal(&s, &trap) || !trap || trap > STACK ||
+    if (!take(&s, "],\"trap\":\"T")) return false;
+    const char *digits = s;
+    if (!decimal(&s, &trap) || s-digits != 4 || !trap || trap > STACK ||
         !take(&s, "\",\"origin\":\"")) return false;
     for (Module *m = w->c->modules; m; m = m->next) {
         const char *next = s;
@@ -230,10 +348,10 @@ static bool read_witness(const char *file, Witness *w) {
             break;
         }
     }
-    if (!w->out.span.source || !decimal(&s, &start) || !take(&s, ",\"end\":") ||
-        !decimal(&s, &end) || start > end || end > w->out.span.source->length ||
-        !take(&s, ",\"coverage\":") || !decimal(&s, &w->out.coverage) ||
-        !take(&s, ",\"path\":") || !decimal(&s, &w->out.path) || !take(&s, "}")) return false;
+    if (!w->out.span.source || !json_integer(&s, &start) || !take(&s, ",\"end\":") ||
+        !json_integer(&s, &end) || start > end || end > w->out.span.source->length ||
+        !take(&s, ",\"coverage\":") || !json_integer(&s, &w->out.coverage) ||
+        !take(&s, ",\"path\":") || !json_integer(&s, &w->out.path) || !take(&s, "}")) return false;
     w->out.trap = (int)trap;
     w->out.span.start = (size_t)start;
     w->out.span.end = (size_t)end;
@@ -244,42 +362,22 @@ static void envelope(Witness *w, bool ok) {
            w->c->revision, ok ? "true" : "false");
 }
 
-int fuzz_command(Context *ctx, int argc, char **argv) {
-    if (argc < 3) return error("expected fuzz FILE FUNCTION or replay FILE WITNESS");
-    Witness w = {.c = ctx, .seed = 1, .fuel = 100000};
-    if (!strcmp(argv[0], "replay")) {
-        if ((argc != 3 && !(argc == 4 && !strcmp(argv[3], "--json"))) ||
-            !read_witness(argv[2], &w)) return error("invalid witness or source revision mismatch");
+int fuzz_command(Context *ctx, const Options *o, const FuzzPlan *p) {
+    Witness w = {.c = ctx, .seed = p->seed, .fuel = p->fuel};
+    if (!p->function) {
+        if (!read_witness(o,p,&w)) return error("invalid witness or source revision mismatch");
         Outcome actual = run(&w, w.input);
         if (actual.trap < 0) return error("interpreter failure");
         bool ok = matches(actual, w.out) && actual.coverage == w.out.coverage &&
                   actual.path == w.out.path && !rejected(&w, actual);
+        if (!current(ctx,o,p)) return 2;
         envelope(&w, ok);
         printf("\"reproduced\":%s,\"witness\":", ok ? "true" : "false");
         write_witness(stdout, &w);
         puts("}");
-        return ok ? 0 : 1;
+        return fflush(stdout) || ferror(stdout) ? 2 : ok ? 0 : 1;
     }
-    uint64_t runs = 1000;
-    const char *file = NULL, *prior = NULL;
-    for (int i = 3; i < argc; ++i) {
-        const char *arg = argv[i];
-        if (!strcmp(arg, "--json")) continue;
-        if (++i == argc) return error("missing fuzz option value");
-        const char *s = argv[i];
-        if (!strcmp(arg, "--save")) { file = s; continue; }
-        if (!strcmp(arg, "--from")) { prior = s; continue; }
-        uint64_t value;
-        if (!decimal(&s, &value) || *s) return error("invalid numeric fuzz option");
-        if (!strcmp(arg, "--seed")) w.seed = value;
-        else if (!strcmp(arg, "--fuel")) w.fuel = value;
-        else if (!strcmp(arg, "--runs")) runs = value;
-        else return error("unknown fuzz option");
-    }
-    if (!runs || runs > MAX_CASES || !w.fuel || w.fuel > MAX_FUEL)
-        return error("runs or fuel outside supported range");
-    Node *fn = ctx->modules->decls;
-    while (fn && strcmp(fn->name, argv[2])) fn = fn->next;
+    Node *fn=find_function(ctx,p->function);
     if (!target(&w, fn)) return error("expected a #pure target with up to 32 integer or bool arguments");
 
     Input pool[CORPUS];
@@ -287,10 +385,10 @@ int fuzz_command(Context *ctx, int argc, char **argv) {
     unsigned used = 0, rejected_count = 0, accepted = 0;
     int reductions = 0;
     Witness previous = {.c = ctx};
-    if (prior && (!read_witness(prior, &previous) || previous.fn != fn))
+    if (p->input && (!read_witness(o,p,&previous) || previous.fn != fn))
         return error("invalid prior witness for this target and revision");
-    for (unsigned i = 0; i < runs; ++i) {
-        w.input = prior && !i ? previous.input : sample(&w, &state, i, pool, used);
+    for (unsigned i = 0; i < p->runs; ++i) {
+        w.input = p->input && !i ? previous.input : sample(&w, &state, i, pool, used);
         w.out = run(&w, w.input);
         if (w.out.trap < 0) return error("interpreter failure");
         if (rejected(&w, w.out)) { ++rejected_count; w.out.trap = 0; continue; }
@@ -298,12 +396,14 @@ int fuzz_command(Context *ctx, int argc, char **argv) {
         if (w.out.trap) {
             reductions = shrink(&w);
             if (reductions < 0) return error("interpreter failure during shrinking");
-            if (file && !save(file, &w)) return error("cannot create new witness file");
             break;
         }
         if ((w.out.coverage & ~coverage) && used < CORPUS) pool[used++] = w.input;
         coverage |= w.out.coverage;
     }
+    if (w.out.trap && p->output) {
+        if (!(o->entry ? publish(o,p,&w) : save(p->output,&w))) return error("cannot create new witness file");
+    } else if (!current(ctx,o,p)) return 2;
     bool ok = accepted && !w.out.trap;
     envelope(&w, ok);
     const char *status = !accepted ? "vacuous" : ok ? "passed" :
@@ -315,7 +415,7 @@ int fuzz_command(Context *ctx, int argc, char **argv) {
     if (w.out.trap) write_witness(stdout, &w);
     else fputs("null", stdout);
     puts("}");
-    return ok ? 0 : 1;
+    return fflush(stdout) || ferror(stdout) ? 2 : ok ? 0 : 1;
 }
 
 /* A separate finite-domain backend. Every scalar bit pattern is visited
