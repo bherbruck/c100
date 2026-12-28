@@ -530,6 +530,40 @@ i32 fail(i32 x){return 12/x;}
                 if child.poll() is None:
                     child.kill()
 
+        # Dense scalar runs separated by a checked aggregate. A rejected
+        # contract or unbalanced edit must leave the old offsets intact.
+        boundary = """module sample;
+struct Box { i32 x; };
+i32 adjust(i32 x) #requires(x>=0){Box b=Box{x:x};return b.x+1;}
+i32 change(i32 x){if(x>0){return x+2;}return 0;}
+i32 main(){return adjust(change(39));}
+"""
+        source.write_text(boundary)
+        with subprocess.Popen([exe, "--live", source], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, env={"PATH":""}, text=True) as child:
+            try:
+                assert json.loads(child.stdout.readline())["ok"]
+                assert request("call main")["value"] == 42
+                shifted = boundary.replace("Box b=", "/* } */ Box b=").replace("b.x+1", "b.x+10")
+                source.write_text(shifted)
+                info = request("reload 1")
+                assert info["ok"] and info["semantic_reused"] == 2, info
+                assert request("call main")["value"] == 51
+                for broken in (shifted.replace("x>=0", "x>=1"), shifted.replace("return x+2;}", "return x+2;")):
+                    source.write_text(broken)
+                    info = request("reload 2")
+                    assert not info["ok"] and info["revision"] == 2, info
+                    assert request("call main")["value"] == 51
+                source.write_text(shifted.replace("x+2;", "x+4;"))
+                info = request("reload 2")
+                assert info["ok"] and info["semantic_reused"] == 1, info
+                assert request("call main")["value"] == 53
+                print("quit",file=child.stdin,flush=True)
+                assert child.wait(timeout=5) == 0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
         source.write_text(base.replace("EXPR","x+1"))
         env = {"PATH":""}
         with subprocess.Popen([exe, "--live", source],stdin=subprocess.PIPE,stdout=subprocess.PIPE,

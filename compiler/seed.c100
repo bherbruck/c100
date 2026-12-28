@@ -9749,6 +9749,9 @@ const i32 LIVE_TOTAL = 67002;
 const i32 LIVE_USED = 67003;
 const i32 LIVE_DECLS = 67004;
 const i32 LIVE_SAME = 133000;
+// 65,536 entries in the upper half of VM_FRAME. Only a single-file
+// live check owns this table. VM execution happens in a private child.
+const i32 LIVE_OPEN = 327680;
 
 const i32 LIVE_MIXED = 66996;
 
@@ -9863,7 +9866,7 @@ void liveExtend(i32 s) {
     set(VM_FRAME,LIVE_ROOT,s);
 }
 
-void liveDeclaration(i32 s) {
+void liveDeclaration(i32 s, i32 bodyStart) {
     i32 i = io_get(VM_FRAME,LIVE_TOTAL);
     if (i >= 65536) { exhausted(s,CAP_LIVE_FUNCTIONS,65536,i+1); }
     if (io_get(VM_FRAME,LIVE_SIMPLE) != 0) {
@@ -9879,6 +9882,7 @@ void liveDeclaration(i32 s) {
         }
     }
     set(VM_FRAME,LIVE_DECLS+i,s);
+    set(VM_FRAME,LIVE_OPEN+i,bodyStart);
     set(VM_FRAME,LIVE_TOTAL,i+1);
 }
 
@@ -9891,7 +9895,7 @@ void livePlan() {
     if (!mixed && (io_get(VM_FRAME,LIVE_SIMPLE)==0 ||
         liveOld(VM_FRAME,LIVE_SIMPLE)==0)) { return; }
     i32 n = io_get(VM_FRAME,LIVE_TOTAL);
-    if (n != liveOld(VM_FRAME,LIVE_COUNT)) { return; }
+    if (n != liveOld(VM_FRAME,LIVE_COUNT) || n != liveOld(VM_FRAME,LIVE_TOTAL)) { return; }
     i32 i = 1;
     i32 j = 1;
     i32 cacheIndex = 0;
@@ -9902,8 +9906,8 @@ void livePlan() {
         i32 prior = liveOld(VM_FRAME,LIVE_NAMES+cacheIndex);
         i32 end = io_get(VALUE,s+1);
         i32 prevEnd = liveOld(VALUE,prior+1);
-        i32 brace = liveOpen(end,false);
-        i32 prevBrace = liveOpen(prevEnd,true);
+        i32 brace = io_get(VM_FRAME,LIVE_OPEN+cacheIndex);
+        i32 prevBrace = liveOld(VM_FRAME,LIVE_OPEN+cacheIndex);
         if (brace <= s || prevBrace <= prior || s-i != prior-j ||
             brace-i != prevBrace-j || (!mixed && liveOld(VALUE,prior-1)!=0)) { return; }
         if (mixed) {
@@ -9963,7 +9967,7 @@ bool liveReuse(i32 s) {
     // These functions have no postconditions. The return follows the body.
     if (liveOld(VM_OP,exitPC) != VM_RETURN) { return false; }
     i32 last = io_get(VALUE,s+1);
-    i32 open = liveOpen(last,false);
+    i32 open = io_get(VM_FRAME,LIVE_OPEN+cacheIndex);
     i32 bytes = start(open)-liveOld(START,open-tokens);
     while (open <= last) {
         set(START,open,liveOld(START,open-tokens)+bytes);
@@ -10106,8 +10110,16 @@ bool liveCompatible() {
         if (inferredBound(s) != liveOld(VALUE,prior-1)) { return false; }
         i32 last = io_get(VALUE,s+1);
         i32 previous = liveOld(VALUE,prior+1);
-        i32 brace = liveOpen(last,false);
-        i32 oldBrace = liveOpen(previous,true);
+        i32 brace = 0;
+        i32 oldBrace = 0;
+        if (liveProject() || count!=io_get(VM_FRAME,LIVE_TOTAL) || count!=liveOld(VM_FRAME,LIVE_TOTAL)) {
+            // Project roots are reordered after checking.
+            brace = liveOpen(last,false);
+            oldBrace = liveOpen(previous,true);
+        } else {
+            brace = io_get(VM_FRAME,LIVE_OPEN+n);
+            oldBrace = liveOld(VM_FRAME,LIVE_OPEN+n);
+        }
         if (brace <= s || oldBrace <= prior || brace-i != oldBrace-j) { return false; }
         while (i < brace) {
             if (!liveSameToken(i,j)) { return false; }
@@ -20451,6 +20463,7 @@ void function(i32 pass) {
         }
         if (io_mode()==DOC_GRAPH && pass==0) { docSave(first,s,at()); set(VM_LOW,s,resultStart); }
         if (navigating() && pass==0) { navSignature(s); }
+        i32 bodyStart=at();
         skipBlock();
         if (polling) { taskSignature(s, first, k, count); }
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
@@ -20471,7 +20484,7 @@ void function(i32 pass) {
         // template already occupies the public name in module scope.
         if (pass == 2) { set(SYMBOL, s, k); }
         else { declare(s, k, first, at() - 1); }
-        if (liveMode() && !liveProject() && pass == 0) { liveDeclaration(s); }
+        if (liveMode() && !liveProject() && pass == 0) { liveDeclaration(s,bodyStart); }
         if (indexQuery() && pass == 0 && reg(MODULE_ID) == 1) { indexFunction(first,s,at()-1); }
         signatureInfo(s);
         signatureType(s);
@@ -21510,9 +21523,30 @@ bool knownTagNames(i32 t) {
 void discoverCalls(i32 depth) {
     i32 enclosing = 0;
     i32 nested = 0;
+    i32 planned=0;
+    i32 ordinal=0;
+    if (liveMode() && !liveProject() && depth==1 && io_get(VM_FRAME,LIVE_PLANNED)!=0) {
+        planned=io_get(VM_FRAME,LIVE_TOTAL);
+    }
     while (peek() != 0) {
         if (skipTemplate()) { continue; }
         i32 k = peek();
+        // A reusable scalar body has the same bytes and no templates,
+        // inline callback declarations, tagged declarations or lambdas.
+        // Only skip between the exact braces found by the signature
+        // pass. Visit every contract, changed body and complex function.
+        if (k==123 && ordinal<planned) {
+            while (ordinal<planned && io_get(VM_FRAME,LIVE_OPEN+ordinal)<at()) {
+                ordinal=ordinal+1;
+            }
+            if (ordinal<planned && io_get(VM_FRAME,LIVE_OPEN+ordinal)==at() &&
+                io_get(VM_FRAME,LIVE_SAME+ordinal)!=0) {
+                i32 ownerToken=io_get(VM_FRAME,LIVE_DECLS+ordinal);
+                save(CURSOR,io_get(VALUE,ownerToken+1)+1);
+                ordinal=ordinal+1;
+                continue;
+            }
+        }
         if (k == TYPE) { skipType(); continue; }
         if ((k==FN || k==ID) && inlineLocal()) {
             inlineSignature();
