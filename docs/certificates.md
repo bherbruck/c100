@@ -80,6 +80,10 @@ boundary. Exit 1 covers rejected source, unsupported theorems and invalid
 proofs. Exit 2 covers bad options, I/O and checker failures. A missing
 artifact and a malformed proof therefore have different outcomes.
 
+The [standalone stream compiler](seed-certificates.md) can issue and
+replay the same ordered quotient artifacts from one source file. Both
+stream commands enforce the ordinary mandatory checks.
+
 ## Checked unsigned quotient proposition
 
 The complete body must return `x + (y - x) / K`. The only precondition
