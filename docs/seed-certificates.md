@@ -1,8 +1,7 @@
-# Ordered quotient certificates with the standalone compiler
+# Integer certificates with the standalone compiler
 
-The Linux x86-64 stream compiler can issue and replay the
-[ordered quotient rule](certificates.md#checked-unsigned-quotient-proposition)
-using only its own executable. It accepts the same `C100-CERT 1`
+The Linux x86-64 stream compiler can issue and replay five integer
+rules using only its own executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
 ```sh
@@ -24,11 +23,44 @@ Both commands take exactly one function name. The total input limit is
 2 MiB, including the separator and evidence. The artifact limit is 8 KiB.
 
 A successful replay writes JSON naming the checked function, its
-half-open source byte span, unsigned width, divisor, trust assumptions
-and four checked claims. For `midpoint`, the divisor is two. The proof
+half-open source byte span, integer width, trust assumptions and checked
+claims. Selection reports include signedness. For `midpoint`, the
+reported divisor is two. The proof
 establishes safe subtraction, a nonzero divisor, safe addition and the
 declared range at the typed syntax tree. Neither the whole program nor
 the generated machine code is certified. No runtime guards are removed.
+
+## Supported rules
+
+| Rule | Claim | Rows |
+| --- | --- | ---: |
+| [`ordered-quotient-v1`](certificates.md#checked-unsigned-quotient-proposition) | The single expression `x + (y - x) / K` is safe and lies between the two ordered inputs. | 5 |
+| [`branch-selection-v1`](order-certificate.md) | Both tests and the final fallthrough return a value in the declared interval for every ordered pair of bounds. | 8 |
+| `integer-minimum-v1` | The result equals an input and is at most both inputs. | 3 |
+| `integer-maximum-v1` | The result equals an input and is at least both inputs. | 3 |
+| `boolean-selection-v1` | A true flag selects the first integer and a false flag selects the second. | 2 |
+
+For the four selection rules, the integer parameters and result share
+an 8-, 16-, 32- or 64-bit signed or unsigned type. The profile treats
+`isize` as signed 64-bit on the target and excludes `usize`. The
+[extrema examples](../tests/replay/scalars.c100) use a comparison of
+parameter names and one return per exit. Extrema and Boolean choice
+can use an explicit `else` or a final return. The flag test can negate
+the flag. The range rule takes three integer parameters, requires
+ordered bounds, then tests two conditions in order before the final
+return. It establishes the range alone. A proof does not imply that
+an in-range input is returned unchanged.
+
+Try a minimum certificate from the repository with a standalone compiler.
+
+```sh
+bin/c100-ir --certify least <tests/replay/scalars.c100 >build/least.cert
+{
+    cat tests/replay/scalars.c100
+    printf '\000'
+    cat build/least.cert
+} | bin/c100-ir --replay-proof least
+```
 
 ## Reading a refusal
 
@@ -40,8 +72,8 @@ identify what failed.
 | Span | Interpretation |
 | --- | --- |
 | `[0,0)` | No matching ordinary function was selected. |
-| Selected declaration | The function does not match the supported proposition. |
-| Function name | Evidence is missing, malformed, stale, oversized or failed replay. |
+| Selected declaration | The function does not match a supported proposition. |
+| Function name | Evidence is missing, malformed, stale or oversized, or the checker rejected a candidate. |
 
 No failed proof writes a certificate or success report. The shell
 opens redirected files before the compiler starts. To keep an existing
@@ -50,29 +82,40 @@ only on success. A usage error or stream I/O failure exits with 2.
 
 ## What the checker trusts
 
-The [C100 compiler](../compiler/seed.c100) reconstructs the exact two
-clauses, one return expression, operand types and binder identities
+The [C100 compiler](../compiler/seed.c100) reconstructs all clauses,
+operand types, binder identities, branch tests and returned expressions
 from the checked declaration. A renamed parameter can preserve a proof.
-Changing the module, function, width or divisor requires new evidence.
-The rule accepts only `u8`, `u16` and `u32` with a positive literal
-divisor at most 2,147,483,647 that fits the selected type. It excludes
-generic instances, asynchronous functions, additional statements and
-additional contracts. Inputs cannot import other modules or claim the
-reserved standard library namespace.
+Changing the module, function, width, divisor, comparison or exit
+requires matching evidence. The rules exclude generic instances,
+asynchronous functions, additional statements and additional contracts.
+Inputs cannot import other modules or claim the reserved standard
+library namespace.
 
-Generation and replay use a shared verifier. The generator offers five
-linear combinations. Replay reads the five rows from the supplied
-artifact and skips generation. Both paths check the entry witness,
-permitted earlier facts, nonnegative weights, fixed edge order and exact
-integer coefficients. The embedded quotient rules mirror the
-[C100 replay kernel](../tools/cert.c100). Natural division and
-nonnegative linear combination are the mathematical rules of trust.
+Generation and replay use a shared verifier. Replay reads the candidate
+rows from the supplied artifact and skips generation. The embedded
+rules mirror the [C100 replay kernel](../tools/cert.c100).
+
+The quotient rule accepts `u8`, `u16` and `u32` with a positive literal
+divisor at most 2,147,483,647 that fits the selected type. Verification
+checks the entry witness, permitted earlier facts, nonnegative weights,
+fixed edge order and exact integer coefficients. It relies on natural
+division and nonnegative linear combinations.
+
+For order rules, replacing distinct input values with consecutive ranks
+preserves every admitted comparison and exit. The checker enumerates
+all rank assignments consistent with the entry condition, including
+ties. It checks each row against the actual branch order and verifies
+the selected result against the contract. For Boolean choice it checks
+both flag values and the selected parameter identity. A forged trace
+that faithfully reports a wrong return still fails replay.
+
 Other certificate families, proof cache operations and build gates
 remain in the [stage-zero driver](certificates.md).
 
 From the repository, the [interchange test](../tools/test_seed_certificates.py)
 checks both issuers against both replay paths and tests mutations of
-source, header, numeric fields and row dependencies.
+source, header, numeric fields and row dependencies. It also compares
+branch selection against an independent oracle on concrete inputs.
 
 ```sh
 python3 tools/test_seed_certificates.py --stream bin/c100-ir --zero build/c100
