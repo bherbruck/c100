@@ -6786,11 +6786,20 @@ void requireOrder(i32 t, i32 depth) {
 }
 
 bool loopCallee(i32 target, i32 callSite) {
-    if (!terminating(reg(CURRENT)) || !directName(target)) { return false; }
+    if (!directName(target) || kind(target)!=ID) { return false; }
     i32 s = -valueType(target);
+    if (!terminating(reg(CURRENT))) {
+        // A local decreases proof has no outgoing termination graph.
+        // Admit only a contract-free byte predicate whose signature
+        // already requests its own totality and has no effects. The
+        // argument was checked by rangeExpr. Assume no Boolean result.
+        if (kind(reg(VARIANT))!=DECREASES || !terminating(s) || declaredBound(s)!=0 ||
+            asyncDecl(s) || external(s)!=0 || io_get(SYMBOL,s)!=BOOL || io_get(ARITY,s)!=1) { return false; }
+        i32 param=firstType(s);
+        return kind(param)==U8 && kind(nextType(param))==123;
+    }
     // A contract-free named helper can be forward declared. The final
     // graph must prove it independently before accepting this loop.
-    if (kind(target) != ID) { return false; }
     i32 t = firstType(s);
     i32 n = io_get(ARITY, s);
     if (n == 0) { t = t + 1; }
@@ -13754,7 +13763,8 @@ void certMapReport() {
 // (-binding) from assignment (+place) and bind the exact start and RHS.
 // Leave the write history in LEFT/RIGHT/ARITY intact.
 void certCursorStep(i32 first,i32 target,i32 expr) {
-    if ((certificateMode() || liveRequired()) && terminating(reg(CURRENT)) && peek()==59) {
+    if ((certificateMode() || liveRequired()) && peek()==59 &&
+        (terminating(reg(CURRENT)) || kind(reg(VARIANT))==DECREASES)) {
         set(PUBLIC,at(),first);
         set(VALUE,at(),target);
         set(TYPE_BINDING,at(),expr);
@@ -14176,7 +14186,7 @@ i32 curLiteralBool(i32 t) {
 }
 
 bool curByteRange(i32 s,i32 body) {
-    if (io_get(SYMBOL,s)!=BOOL || io_get(ARITY,s)!=3 || asyncDecl(s) || !terminating(s) ||
+    if (io_get(SYMBOL,s)!=BOOL || io_get(ARITY,s)!=3 || asyncDecl(s) ||
         io_get(ARITY,s-1)!=0) { return false; }
     i32 p=firstType(s);
     i32 data=typeEnd(p)+1;
@@ -14216,13 +14226,14 @@ bool curByteRange(i32 s,i32 body) {
     curSet(10,curLiteralBool(io_get(LEFT,bad)));
     curSet(11,curLiteralBool(io_get(LEFT,step.next+1)));
     if (cur(10)<0 || cur(11)<0) { return false; }
-    // Only closed rejection tests. A helper call would require its own
-    // bound child proof, never just a supplied acceptance mask.
+    // Bind each call to the byte just loaded. Keep the declaration
+    // tokens until forward declarations and imports have been checked.
     curSet(12,io_get(LEFT,load.next));
     // Include the scratch node in the coverage reset even on failure.
     set(CERT_STATE,CERT_COUNT,1);
+    certStore(1,0,s); certStore(1,2,certOwner(s));
     certStore(1,3,0); certStore(1,14,0);
-    if (!certPredicateTerm(1,cur(12),load.name,0) || certNode(1,3)!=0) { return false; }
+    if (!certPredicateTerm(1,cur(12),load.name,0)) { return false; }
     curSet(0,8); curSet(1,0); curSet(2,CERT_RANGE); curSet(7,0); curSet(8,64);
     return true;
 }
@@ -14237,7 +14248,9 @@ void curRangeHeader(i32 s) {
     /* a.len || s */ certText(2376195290458429281); certText(115); certComparisonText(cur(5));
     /* e return  */ certText(2368272932833890405); curBoolText(cur(9));
     /* \ni=s\nwhile i */ certText(7841791389778015370); certText(1724517); certComparisonText(cur(4));
-    /* e\ninvariant i<=e && e<=a.len\ndecreases e-i\nx=a[i]\nif bool postfix */ certText(7049201108892927333); certText(2756649286919273070); certText(7338821252336406566); certText(8341677606339937646); certText(4463114831253748197); certText(7080110825624202721); certText(7415686405878921199); certText(15465);
+    /* e\ninvariant i<=e && e<=a.len\ndecreases e-i\nx=a[i] */ certText(7049201108892927333); certText(2756649286919273070); certText(7338821252336406566); certText(8341677606339937646); certText(4463114831253748197); certText(196767201);
+    certPredicateBindings(1);
+    /* \nif bool postfix */ certText(2367133627652355210); certText(531400979445744);
     certPostfix(1);
     /*  return  */ certText(18502132287764768); curBoolText(cur(10));
     /* \ni=i+ */ certText(11763938442); certNumber(cur(6));
@@ -15801,6 +15814,12 @@ bool certPredicateTerm(i32 node, i32 t, i32 x, i32 depth) {
 
 bool certPredicateBody(i32 node, i32 s, i32 root) {
     if (inferredBound(s)!=0 || !certPredicateTerm(node,root,typeEnd(firstType(s))+1,0)) { return false; }
+    return certPredicateChildren(node);
+}
+
+// The root of a byte-range proof uses the same postfix language as
+// a standalone predicate. Resolve both through the bounded DAG walk.
+bool certPredicateChildren(i32 node) {
     // Finish the bounded expression walk before visiting a dependency.
     // This keeps stack depth additive across a long chain of calls.
     i32 i=0;
@@ -15828,9 +15847,7 @@ void certPostfix(i32 node) {
     }
 }
 
-void certPredicateGoal(i32 node) {
-    /* \nforall x u8\n */ certText(8665404409214923530); certText(21904032);
-    certSignature(certNode(node,0));
+void certPredicateBindings(i32 node) {
     i32 i=0;
     while (i<certNode(node,3)) {
         i32 child=certNode(node,6+i);
@@ -15839,6 +15856,12 @@ void certPredicateGoal(i32 node) {
         certByte(32); certName(certNode(child,0)); certByte(32); certByte(120);
         i=i+1;
     }
+}
+
+void certPredicateGoal(i32 node) {
+    /* \nforall x u8\n */ certText(8665404409214923530); certText(21904032);
+    certSignature(certNode(node,0));
+    certPredicateBindings(node);
     /* \nreturn bool postfix */ certText(7080146348004702474); certText(7415686405878921199); certText(15465);
     certPostfix(node);
     /* \ngoals byte-coverage exact-accepted-set termination\n */ certText(8774282692079121290); certText(7054211203520492276); certText(3308332698227454695); certText(3299334945754378721); certText(7627913797748732659); certText(47790054781166);
@@ -16157,10 +16180,11 @@ const i32 CERT_EQUAL=12;
 const i32 CERT_PREFIX=21;
 const i32 CERT_MAPPED=23;
 bool bundleRule(i32 rule) {
-    return rule==CERT_EQUAL || rule==CERT_PREFIX || rule==CERT_MAPPED;
+    return rule==CERT_EQUAL || rule==CERT_PREFIX || rule==CERT_MAPPED ||
+           (rule==CERT_RANGE && certNode(1,3)>0);
 }
 i32 bundleChild(i32 rule,i32 node) {
-    if (rule==CERT_PREFIX) { return CERT_PREDICATE; }
+    if (rule==CERT_PREFIX || rule==CERT_RANGE) { return CERT_PREDICATE; }
     if (rule==CERT_EQUAL) { return CERT_LEX; }
     if (node==2) { return CERT_MAP; }
     return CERT_FOLD;
@@ -16359,11 +16383,14 @@ i32 bundleGoal(i32 s) {
         if (out==USIZE && bundlePrefix(s,body+1,a,b)) { rule=CERT_PREFIX; }
         if (out==U32 && bundleMapped(s,body+1,a,b)) { rule=CERT_MAPPED; }
     }
-    if (rule==0) { return 0; }
+    if (rule!=0) { bundleRoot(); }
+    return rule;
+}
+
+void bundleRoot() {
     i32 done=io_get(CERT_STATE,CERT_DONE);
     set(CERT_STATE,CERT_ORDER+done,1);
     set(CERT_STATE,CERT_DONE,done+1);
-    return rule;
 }
 
 void bundleName(i32 node) {
@@ -16640,11 +16667,15 @@ bool bundleExchange(i32 rule,i32 width) {
         i=i+1;
     }
     if (!replayEvidence()) {
+        if (rule==CERT_RANGE) { curRangeDerive(); }
         if (rule==CERT_EQUAL) { bundleOfferEqual(); }
         if (rule==CERT_PREFIX) { bundleOfferPrefix(); }
         if (rule==CERT_MAPPED) { bundleOfferMapped(); }
     }
     certRows(rule,1);
+    // Range replay evaluates the rejection program over all bytes.
+    // Calls can see only a previously checked table (node field 5).
+    if (rule==CERT_RANGE) { return cursorCheck(rule,width); }
     if (rule==CERT_EQUAL) { return bundleCheckEqual(width); }
     if (rule==CERT_PREFIX) { return width==8 && bundleCheckPrefix(); }
     return rule==CERT_MAPPED && width==32 && bundleCheckMapped();
@@ -17572,8 +17603,8 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     /* \nfunction  */ certText(7989288596422882058); certText(32);
     if (lemma) { certByte(42); } else { certName(s); }
     if (rule==CERT_AFFINE) { affHeader(s); return; }
-    if (bundleRule(rule)) { bundleHeader(s,rule); return; }
     if (cursorRule(rule)) { curHeader(s,rule); return; }
+    if (bundleRule(rule)) { bundleHeader(s,rule); return; }
     if (codecRule(rule)) { codecHeader(s,width); return; }
     if (rule==CERT_MAP) { certMapHeader(s); return; }
     if (rule==CERT_WINDOW) { certWindowGoal(s); return; }
@@ -18420,6 +18451,11 @@ i32 certAttempt(i32 s) {
     }
     if ((rule==CERT_MAP || rule==CERT_FOLD || rule==CERT_WINDOW) && inferredBound(s)!=0) { certSet(2,0); return CERT_UNSUPPORTED; }
     i32 node=0;
+    if (rule==CERT_RANGE && certNode(1,3)>0) {
+        if (!certPredicateChildren(1)) { certSet(2,0); return CERT_UNSUPPORTED; }
+        node=1;
+        bundleRoot();
+    }
     if (rule==0 && certVisit(s,io_get(SYMBOL,s))==1 && certNode(1,1)==0) {
         node=1;
         rule=CERT_CALLS;

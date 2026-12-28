@@ -460,6 +460,9 @@ def guarded_replay(stream):
         # A fresh child with a stale root and a fully stale artifact both
         # fail. Execute the old revision after each rejection, then the new.
         for name,source,old,new,probe,tag,before,after in (
+                ("allowed", RANGE_SOURCE, b"x<20", b"x<21",
+                 b"i32 probe(){u8[2] a=[20,219];if(allowed(view(a,0,2),0,2)){return 1;}return 0;}",
+                 b"\nrng ", 1, 0),
                 ("prefix", PREFIX_SOURCE, b">=48", b">=49",
                  b"i32 probe(){u8[2] a=[48,49];return cast<i32>(prefix(view(a,0,2),0));}",
                  b"\npfx ", 2, 0),
@@ -685,6 +688,25 @@ def project_proofs(folder, stream, zero):
     helper.write_bytes(helper.read_bytes().replace(b"x>=48",b"x>=49"))
     assert command("--replay-proof-project-locked", "test", 1).startswith(b"E0304")
     assert command("--replay-proof-project", "test", 1).startswith(b"E0700")
+
+    # A range can call two imported predicates sharing one leaf.
+    # Even a semantically equivalent edit must invalidate old evidence.
+    src.write_bytes(b"module app;import extra;import numbers.accuracy;" +
+                    RANGE_BODY.replace(b"!valid(x)||low(x)",b"!(extra.saved(x)||accuracy.digit(x))"))
+    pin.write_bytes(command("--lock-project"))
+    run(folder,zero,"prove",src,"--root",graph,"--certify","allowed","-o",proof,"--json")
+    good = proof.read_bytes()
+    assert command("--certify-project-locked","allowed") == good
+    result = json.loads(command("--replay-proof-project-locked","allowed"))
+    assert result["acceptedBytes"] == sorted(b"123456789A")
+    assert [d["module"] for d in result["dependencies"]] == ["numbers.accuracy","extra"]
+    helper.write_bytes(helper.read_bytes().replace(b"x>=49",b"x>48"))
+    assert command("--replay-proof-project-locked","allowed",1).startswith(b"E0304")
+    assert command("--replay-proof-project","allowed",1).startswith(b"E0700")
+    pin.write_bytes(command("--lock-project"))
+    proof.write_bytes(command("--certify-project-locked","allowed"))
+    assert proof.read_bytes()!=good
+    assert json.loads(command("--replay-proof-project-locked","allowed")) == result
 
     # Same enum spelling and ordinal, different defining modules.
     # A changed but unused error alternative also invalidates the proof.
@@ -970,6 +992,83 @@ def check_bundles(issue, replay, interchange):
         data = cases[name][0].replace(old,new)
         assert issue(data,name,1).startswith(b"E0700")
         assert replay(data,proofs[name],name,1).startswith(b"E0700")
+
+
+# The range checks the negation of a predicate that calls a second,
+# shared predicate. Both calls bind the byte loaded in this iteration.
+RANGE_BODY = CURSOR_CASES["allowed"][3].encode().replace(b"x<20||x>=220",b"!valid(x)||low(x)")
+RANGE_HELPERS = (b"#pure #terminates bool valid(u8 x){return !low(x)&&x<220;}"
+                 b"#pure #terminates bool low(u8 x){return x<20;}")
+RANGE_SOURCE = b"module app;"+RANGE_BODY+RANGE_HELPERS
+
+
+def check_range_calls(folder, stream, issue, replay, interchange):
+    def exact(src, expected):
+        good = interchange(src,"allowed")
+        row = json.loads(replay(src,good,"allowed"))
+        assert row["rule"] == "byte-range-v1" and row["acceptedBytes"] == sorted(expected)
+        assert row["acceptedMask"] == f"{sum(1<<x for x in expected):064x}"
+        assert [d["function"] for d in row["dependencies"]] == ["low","valid"]
+        assert good.count(b"\nset ") == 8 and good.count(b"\nrng ") == 24
+        return good
+
+    good = exact(RANGE_SOURCE,range(20,220))
+    exact(RANGE_SOURCE.replace(b"!valid(x)||low(x)",b"valid(x)&&!low(x)"),
+          set(range(256))-set(range(20,220)))
+    exact(RANGE_SOURCE.replace(b"low(x)",b"low(x)||low(x)",1),range(20,220))
+    # Removing a helper's purity or termination annotation still works
+    # when the root's own mandatory proof reaches this total helper.
+    exact(RANGE_SOURCE.replace(RANGE_HELPERS,RANGE_HELPERS.replace(b"#pure #terminates ",b"")),
+          range(20,220))
+    # A local loop proof may rely on independently checked total,
+    # effect-free predicates, without a whole-function termination claim.
+    unmarked = RANGE_SOURCE.replace(b"#pure #terminates",b"",1)
+    run(folder,stream,"--check",data=unmarked)
+    exact(unmarked,range(20,220))
+    prefix = PREFIX_SOURCE.replace(b"#terminates usize",b"usize").replace(b"bool ",b"#pure #terminates bool ")
+    interchange(prefix,"prefix")
+    for old,new in (
+            (b"#pure #terminates bool valid",b"#pure bool valid"),
+            (b"#pure #terminates bool low",b"#terminates bool low"),
+            (b"low(u8 x){",b"low(u8 x)#requires(x<200){"),
+            (b"return x<20;",b"return x+1<20;"),
+            (b"valid(x)",b"valid(x+1)")):
+        changed = unmarked.replace(old,new)
+        assert run(folder,stream,"--check",data=changed,status=1).startswith(b"E0700")
+        refusal = issue(changed,"allowed",1)
+        assert refusal.startswith(b"E0700") and refusal == replay(changed,good,"allowed",1)
+
+    for old,new in ((b"bind 0 app valid x",b"bind 0 app low x"),
+                    (b"call0 ! call1",b"call1 ! call0"),
+                    (b"function low",b"function valid"),(b"return false",b"return true")):
+        assert old in good
+        assert replay(RANGE_SOURCE,good.replace(old,new,1),"allowed",1).startswith(b"E0700")
+    lines = good.splitlines(keepends=True)
+    # Every helper limb and all four complemented acceptance rows.
+    for i,line in enumerate(lines):
+        if line.startswith(b"set ") or i>=len(lines)-4:
+            for field in range(1,5):
+                words = line.split()
+                words[field] = str(int(words[field]) ^ 1).encode()
+                forged = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+                assert replay(RANGE_SOURCE,forged,"allowed",1).startswith(b"E0700")
+    changed = RANGE_SOURCE.replace(b"x<20",b"x<21")
+    fresh = exact(changed,range(21,220))
+    for forged in (good,good.replace(b"x<20",b"x<21"),
+                   fresh[:fresh.index(b"\nrng ")]+good[good.index(b"\nrng "):]):
+        assert replay(changed,forged,"allowed",1).startswith(b"E0700")
+    for old,new in ((b"valid(x)",b"valid(0)"),(b"valid(x)",b"valid(a[i])"),
+                    (b"low(x)",b"low(1)"),(b"return x<20;",b"return x%2==0;")):
+        changed = RANGE_SOURCE.replace(old,new,1)
+        assert issue(changed,"allowed",1).startswith(b"E0700")
+        assert replay(changed,good,"allowed",1).startswith(b"E0700")
+    for count in (8,9):
+        calls = b"||".join([b"low(x)"]*count)
+        src = RANGE_SOURCE.replace(b"!valid(x)||low(x)",calls)
+        if count==8:
+            assert interchange(src,"allowed").count(b"\nset ") == 4
+        else:
+            assert issue(src,"allowed",1).startswith(b"E0700")
 
 
 def check_cursors(issue, replay, interchange):
@@ -1620,6 +1719,13 @@ def coverage(folder, stream, zero):
 
     affine_coverage(scan)
 
+    # Each coverage root must rebuild the dependency order and masks.
+    # An incomplete DAG cannot leave a checked mask for the next root.
+    reserved = RANGE_BODY.replace(b"allowed(",b"unsupported(").replace(b"valid(x)",b"valid(0)")
+    rows = scan(b"module app;"+reserved+RANGE_BODY+RANGE_HELPERS)["functions"]
+    assert rows[0]["certificate"]=="unsupported" and "acceptedMask" not in rows[0]
+    assert [r["acceptedBytes"] for r in rows[1:]] == [list(range(20,220))]*2+[list(range(20))]
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -1816,6 +1922,7 @@ def exercise(folder, stream, zero):
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
     check_cursors(issue, replay, interchange)
+    check_range_calls(folder, stream, issue, replay, interchange)
     check_affine(issue, replay, interchange)
     check_bundles(issue, replay, interchange)
     check_codecs(issue, replay, interchange)
