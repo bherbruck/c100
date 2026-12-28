@@ -6423,7 +6423,9 @@ i32 matchStatement() {
         if (inventoryMode()) {
             if (witnessToken!=0) { set(END,first,finish(at()-1)); }
             if (witnessToken>0 && exits!=0) { ivNote(IV_TAG_END,matchToken,0,0); }
-            ivNote(-2,matchToken,0,0);
+            // The first close restores the incoming values. At the
+            // second retain only arms that fall through the match.
+            ivNote(IV_ARM_CLOSE,matchToken,count,leaves+2*exits);
         }
         if (exits == 0) {
             if (irMode()) { irJump(join); }
@@ -15119,6 +15121,7 @@ const i32 IV_MATCH= -70;
 const i32 IV_TAG_ARM= -71;
 const i32 IV_TAG_END= -72;
 const i32 IV_TAG_SUMMARY= -73;
+const i32 IV_ARM_CLOSE= -74;
 const i32 IV_FNS=1;
 const i32 IV_EVENTS=2;
 const i32 IV_SITES=3;
@@ -15606,7 +15609,8 @@ bool ivFits(i32 t,i32 predicate) {
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
     if (op==CAST && ivNarrow(ref,ty)) { return true; }
     i64 hi=ivSmallUpper(ref,0);
-    return hi>=0 && cast<u64>(hi)<=literalLimit(ty,0);
+    if (hi>=0 && cast<u64>(hi)<=literalLimit(ty,0)) { return true; }
+    return integerWidth(ty)==64 && (op==43 || op==42) && ivUnsignedBound(ref,0).known;
 }
 
 // Flatten only the two cases where both operands must hold. The
@@ -15914,29 +15918,104 @@ bool ivMinimum(i32 ref,i64 need,bool link) {
 
 bool ivLower(i32 ref,i64 need) { return ivMinimum(ref,need,true); }
 
-// A signed value with separate lower and upper guards can narrow
-// only if both still refer to this very snapshot.
-bool ivUpperFact(i32 test,bool yes,i32 ref,i32 ty,i32 depth) {
-    if (test==0 || depth>12) { return false; }
+// Tighten an unsigned upper endpoint only with guards on the same
+// value. A negated <= is strict in the reversed direction. Never
+// subtract one from zero, even on a contradictory path.
+u64 ivUpperFact(i32 test,bool yes,i32 ref,u64 ceiling,i32 depth) {
+    if (test==0 || depth>12) { return ceiling; }
     ivTick();
     i32 op=ivTerm(test,0);
     i32 a=ivTerm(test,1);
     i32 b=ivTerm(test,2);
-    if (op==33) { return ivUpperFact(a,!yes,ref,ty,depth+1); }
+    if (op==33) { return ivUpperFact(a,!yes,ref,ceiling,depth+1); }
     if ((yes && op==AND) || (!yes && op==OR)) {
-        return ivUpperFact(a,yes,ref,ty,depth+1) || ivUpperFact(b,yes,ref,ty,depth+1);
+        u64 left=ivUpperFact(a,yes,ref,ceiling,depth+1);
+        return ivUpperFact(b,yes,ref,left,depth+1);
     }
-    if (op!=60 && op!=LE) { return false; }
+    if (op!=60 && op!=LE) { return ceiling; }
     if (!yes) { i32 tmp=a; a=b; b=tmp; }
-    return a==ref && ivExactPositive(b) && ivUnsigned(b)<=literalLimit(ty,0);
+    if (a!=ref || !ivExactPositive(b)) { return ceiling; }
+    u64 n=ivUnsigned(b);
+    if (n!=0 && ((op==60)==yes)) { n=n-1; }
+    if (n<ceiling) { return n; }
+    return ceiling;
 }
-bool ivNarrow(i32 ref,i32 ty) {
-    if (!ivLower(ref,0)) { return false; }
+u64 ivCeiling(i32 ref,u64 ceiling) {
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0) {
         ivTick();
-        if (ivFact(f,0)==IV_SOURCE &&
-            ivUpperFact(ivFact(f,1),ivFact(f,7)!=0,ref,ty,0)) { return true; }
+        if (ivFact(f,0)==IV_SOURCE) {
+            ceiling=ivUpperFact(ivFact(f,1),ivFact(f,7)!=0,ref,ceiling,0);
+        }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return ceiling;
+}
+bool ivNarrow(i32 ref,i32 ty) {
+    return ivLower(ref,0) && ivCeiling(ref,18446744073709551615)<=literalLimit(ty,0);
+}
+
+// Propagate nonnegative bounds through an unsigned expression. A
+// saturated result would unsoundly prove the very overflow in question.
+// Check each addition and multiplication in advance. Division and
+// remainder require an exact nonzero divisor, with their own guards.
+struct IvCap { bool known; u64 high; };
+IvCap ivUnsignedBound(i32 ref,i32 depth) {
+    IvCap missing=IvCap{known:false,high:0};
+    if (ref==0 || depth>8) { return missing; }
+    ivTick();
+    if (ivExactPositive(ref)) { return IvCap{known:true,high:ivUnsigned(ref)}; }
+    i32 op=ivTerm(ref,0);
+    if (op==IV_VAR) {
+        i32 ty=ivTerm(ref,4);
+        if (integerWidth(ty)<=0) { return missing; }
+        return IvCap{known:true,high:ivCeiling(ref,literalLimit(ty,0))};
+    }
+    if (op!=43 && op!=42 && op!=47 && op!=37) { return missing; }
+    IvCap a=ivUnsignedBound(ivTerm(ref,1),depth+1);
+    if (!a.known) { return missing; }
+    i32 b=ivTerm(ref,2);
+    if (op==47 || op==37) {
+        if (!ivExactPositive(b) || ivUnsigned(b)==0) { return missing; }
+        u64 n=ivUnsigned(b);
+        if (op==47) { return IvCap{known:true,high:a.high/n}; }
+        if (a.high<n) { return a; }
+        return IvCap{known:true,high:n-1};
+    }
+    IvCap right=ivUnsignedBound(b,depth+1);
+    if (!right.known) { return missing; }
+    if (op==43) {
+        if (a.high>18446744073709551615-right.high) { return missing; }
+        return IvCap{known:true,high:a.high+right.high};
+    }
+    if (right.high!=0 && a.high>18446744073709551615/right.high) { return missing; }
+    return IvCap{known:true,high:a.high*right.high};
+}
+
+// No algebraic substitution is needed when the guard already compares
+// these exact two snapshots, even if their expressions are nonlinear.
+bool ivDeadline(i32 bound,i32 prior) {
+    if (ivTerm(bound,0)!=45 || ivTerm(prior,0)!=45) { return false; }
+    i32 a=ivTerm(bound,1);
+    i32 b=ivTerm(prior,1);
+    return ivTerm(a,0)==IV_HIGH && ivTerm(a,4)==U64 &&
+           ivTerm(b,0)==IV_HIGH && ivTerm(b,4)==U64 &&
+           ivSameValue(ivTerm(bound,2),ivTerm(prior,2));
+}
+bool ivCompared(i32 test,bool timer) {
+    if (ivTerm(test,0)!=LE) { return false; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0) {
+        ivTick();
+        i32 prior=ivFact(f,1);
+        i32 op=ivTerm(prior,0);
+        if (ivFact(f,0)==IV_SOURCE && (op==LE || op==60)) {
+            i32 a=ivTerm(prior,1);
+            i32 b=ivTerm(prior,2);
+            if (ivFact(f,7)==0) { i32 tmp=a; a=b; b=tmp; }
+            if (a==ivTerm(test,1) && (b==ivTerm(test,2) ||
+                (timer && ivDeadline(ivTerm(test,2),b)))) { return true; }
+        }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return false;
@@ -16034,7 +16113,7 @@ bool ivArithmetic(i32 t,i32 test) {
     }
     if (integerWidth(valueType(t))<=0 && kind(t)!=CAST) { return false; }
     if (kind(t)==45) {
-        if (ivOrdered(test)) { return true; }
+        if (ivOrdered(test) || ivCompared(test,false)) { return true; }
         i32 sum=ivTerm(test,2);
         if (ivTerm(test,0)!=LE || ivKnown(ivTerm(test,1))!=1 || ivTerm(sum,0)!=43) { return false; }
         i32 a=ivTerm(sum,1);
@@ -16131,7 +16210,8 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
                 ((op==IV_INIT || op==IV_STEP) && ivCan(predicate,0)) ||
                 ((op==IV_INDEX || op==IV_VIEW) && ivMemory(op,predicate)) ||
                 (op==IV_NZ && ivDivisor(predicate)) ||
-                (op==IV_TIMER && ivTerm(ivTerm(predicate,2),0)==IV_HIGH) ||
+                (op==IV_TIMER && (ivTerm(ivTerm(predicate,2),0)==IV_HIGH ||
+                    ivOrdered(predicate) || ivCompared(predicate,true))) ||
                 (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST)))) { verdict=IV_PROVED; }
             if (op==IV_POST && verdict==IV_OPEN) {
                 i32 answer=ivBoolExit(predicate,related);
@@ -16438,6 +16518,17 @@ void ivComplete(i32 t,i32 creation,i32 value,i32 depth) {
 
 // Traverse only typed operand edges. A node outside the formula
 // fragment still contributes all its observable run-time checks.
+// The virtual clock is stable during one uninterrupted poll. Use
+// only the prefix before the first possible suspension or loop. After
+// either, even an observation in a sibling arm must get a fresh term.
+const i32 IV_NOW=38;
+i32 ivClock(i32 t) {
+    if (iv(IV_NOW)>0) { return iv(IV_NOW); }
+    i32 current=ivNew(IV_VAR,-1,t,U64,t);
+    if (iv(IV_NOW)==0) { ivSet(IV_NOW,current); }
+    return current;
+}
+
 i32 ivExpr(i32 t,i32 depth) {
     if (t==0) { return 0; }
     if (depth>128) { reject(200,t); }
@@ -16470,6 +16561,8 @@ i32 ivExpr(i32 t,i32 depth) {
         if (ref<=0 || ivTerm(ref,3)!=iv(IV_CONTEXT)) { return 0; }
         return ref;
     }
+    if (op==NOW_TICKS && iv(IV_OWNER)==iv(IV_CONTEXT)) { return ivClock(t); }
+    if (op==READ_BYTE) { ivSet(IV_NOW,-1); return 0; }
     if (op==RESULT) { return iv(IV_OUT); }
     if (op==40) { return ivCall(t,depth); }
     if (op==ARRAY || op==RECORD || op==BATCH || floatBuiltin(op)) {
@@ -16485,6 +16578,9 @@ i32 ivExpr(i32 t,i32 depth) {
             else { a=io_get(NEXT,a); }
         }
         if (op==BATCH) { ivGuard(t,IV_MAP,0); }
+        if ((op==BITS32 || op==BITS64) && iv(IV_OWNER)==iv(IV_CONTEXT)) {
+            return ivNew(IV_VAR,-11,t,ty,t);
+        }
         return 0;
     }
     if (op==ADDRESS || (op>=SOME && op<=ERR)) {
@@ -16528,6 +16624,7 @@ i32 ivExpr(i32 t,i32 depth) {
         op==MOVE || op==DEREF || op==LENGTH || op==46 || op==ERASE || op==FREE || op==63) {
         i32 ignored=ivExpr(a,depth+1);
         if (op==WAIT || op==PAUSE) { ivSet(IV_POINTS,iv(IV_POINTS)+1); }
+        if (op==WAIT) { ivSet(IV_NOW,-1); }
         if (op==WAIT) {
             // A directly created handle retains its statically checked
             // target. Other awaits still need an explicit obligation.
@@ -16541,11 +16638,12 @@ i32 ivExpr(i32 t,i32 depth) {
             }
         }
         if (op==PAUSE && a!=0) {
-            i32 clock=ivNew(IV_VAR,-1,t,U64,t);
+            i32 clock=ivClock(t);
             i32 limit=ivNew(IV_HIGH,0,0,U64,0);
             if (ivLiteral(ignored)!=0) { limit=ivOp(45,limit,ignored); }
             ivGuard(t,IV_TIMER,ivOp(LE,clock,limit));
         }
+        if (op==PAUSE) { ivSet(IV_NOW,-1); }
         if (op==ALLOC || op==SCOPED) { ivGuard(t,IV_ALLOC,0); }
         if (op==63) {
             i32 saved=iv(IV_CHAIN);
@@ -16630,6 +16728,10 @@ i32 ivExpr(i32 t,i32 depth) {
         }
     }
     if (floatType(valueType(a)) || floatType(ty)) { return 0; }
+    return ivBinary(t,ty,op,x,y);
+}
+
+i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
     if (op==GE) { return ivOp(LE,y,x); }
     if (op==62) { return ivOp(60,y,x); }
     if (op==NE) { return ivOp(33,ivOp(EQ,x,y),0); }
@@ -16767,63 +16869,74 @@ void ivCounter(i32 root) {
     set(VM_MID,name,ivNew(IV_VAR,-7,t,valueType(t),t));
 }
 
-// Keep two unsigned local snapshots in small structured bodies. The
-// tracked declarations exclude exclusive loans and mutable parameters.
-// Match joins and loops with break use the single-counter rule. Never
-// carry an initial value into an arbitrary iteration of a loop.
+// Keep at most eight unsigned locals. Skip all exclusive loans and
+// mutable parameters. Never carry a starting value into an arbitrary
+// iteration. Two cells per tracked local per nesting level fit in the
+// 768-cell range beginning at 192, before the per-function table.
 const i32 IV_LOCAL_A=28;
-const i32 IV_LOCAL_B=29;
-const i32 IV_LEVEL=30;
+const i32 IV_NLOCALS=36;
+const i32 IV_LEVEL=37;
 bool ivTracks(i32 name) {
-    return name!=0 && (name==iv(IV_LOCAL_A) || name==iv(IV_LOCAL_B));
+    i32 j=0;
+    while (j<iv(IV_NLOCALS)) {
+        if (name==iv(IV_LOCAL_A+j)) { return true; }
+        j=j+1;
+    }
+    return false;
 }
 void ivFreshLocals() {
-    if (iv(IV_LOCAL_A)!=0) { set(VM_MID,iv(IV_LOCAL_A),0); }
-    if (iv(IV_LOCAL_B)!=0) { set(VM_MID,iv(IV_LOCAL_B),0); }
+    i32 j=0;
+    while (j<iv(IV_NLOCALS)) {
+        set(VM_MID,iv(IV_LOCAL_A+j),0);
+        j=j+1;
+    }
 }
 void ivLocals(i32 f) {
-    ivSet(IV_LOCAL_A,0);
-    ivSet(IV_LOCAL_B,0);
+    ivSet(IV_NLOCALS,0);
     ivSet(IV_LEVEL,0);
-    if (asyncDecl(ivFn(f,0))) { return; }
-    i32 first=0;
-    i32 second=0;
+    i32 activeCount=0;
     i32 level=0;
+    i32 deepest=0;
     bool loop=false;
     i32 i=ivFn(f,2);
     while (i<=ivFn(f,3)) {
         ivTick();
         i32 op=ivEvent(i,0);
         i32 t=ivEvent(i,1);
-        if (op==IV_MATCH || op== -6) { return; }
+        if (op== -6) { return; }
         if (op==INVARIANT && ivEvent(i+1,0)!=WHILE) { return; }
-        if (op==WHILE) {
-            if (io_get(VM_OP,t)== -1) { return; }
-            loop=true;
+        if (op==WHILE) { loop=true; }
+        if (op==IF || op==WHILE || op==IV_MATCH) {
+            level=level+1;
+            if (level>deepest) { deepest=level; }
         }
-        if (op==IF || op==WHILE) { level=level+1; if (level>192) { return; } }
-        if (op== -2) { level=level-1; if (level<0) { return; } }
+        if (op== -2 || (op==IV_ARM_CLOSE && ivEvent(i,2)==1)) {
+            level=level-1;
+            if (level<0) { return; }
+        }
         if (op== -4 && io_get(VM_LOW,t)==1 && io_get(ARITY,t)==0 &&
             integerWidth(bindingType(t))>0) {
-            if (bindingType(t)!=USIZE) { return; }
-            if (first==0) { first=t; }
-            else { if (second!=0) { return; } second=t; }
+            if (activeCount==8) { return; }
+            ivSet(IV_LOCAL_A+activeCount,t);
+            activeCount=activeCount+1;
         }
         i=i+1;
     }
-    if (!loop || level!=0) { return; }
-    ivSet(IV_LOCAL_A,first);
-    ivSet(IV_LOCAL_B,second);
+    if (!loop || level!=0 || deepest*activeCount>384) { return; }
+    ivSet(IV_NLOCALS,activeCount);
     ivFreshLocals();
 }
-// Four cells per nesting level in the gap before ivFn. Save incoming
-// values, switch to the other arm, then join only the reaching arms.
-// A zero entry means the next read gets a new unconstrained value.
+// Save incoming values, switch to the other arm, then join only the
+// reaching arms. A zero entry gives the next read a fresh value.
 void ivFork() {
-    if (iv(IV_LOCAL_A)==0) { return; }
-    i32 savedPair=192+4*iv(IV_LEVEL);
-    ivSet(savedPair,io_get(VM_MID,iv(IV_LOCAL_A)));
-    if (iv(IV_LOCAL_B)!=0) { ivSet(savedPair+1,io_get(VM_MID,iv(IV_LOCAL_B))); }
+    i32 count=iv(IV_NLOCALS);
+    if (count==0) { return; }
+    i32 base=192+2*count*iv(IV_LEVEL);
+    i32 j=0;
+    while (j<count) {
+        ivSet(base+2*j,io_get(VM_MID,iv(IV_LOCAL_A+j)));
+        j=j+1;
+    }
     ivSet(IV_LEVEL,iv(IV_LEVEL)+1);
 }
 void ivRestore(i32 name,i32 savedPair,i32 op,i32 end,bool loop) {
@@ -16831,18 +16944,22 @@ void ivRestore(i32 name,i32 savedPair,i32 op,i32 end,bool loop) {
     i32 value=io_get(VM_MID,name);
     if (loop) { set(VM_MID,name,iv(savedPair)); return; }
     if (op== -1) {
-        ivSet(savedPair+2,value);
+        ivSet(savedPair+1,value);
         set(VM_MID,name,iv(savedPair));
         return;
     }
-    if (end==2) { set(VM_MID,name,iv(savedPair+2)); }
-    if (end==0 && value!=iv(savedPair+2)) { set(VM_MID,name,0); }
+    if (end==2) { set(VM_MID,name,iv(savedPair+1)); }
+    if (end==0 && value!=iv(savedPair+1)) { set(VM_MID,name,0); }
 }
 void ivJoin(i32 op,i32 t,i32 end) {
-    if (iv(IV_LOCAL_A)==0) { return; }
+    if (iv(IV_NLOCALS)==0) { return; }
     i32 level=iv(IV_LEVEL)-1;
-    ivRestore(iv(IV_LOCAL_A),192+4*level,op,end,kind(t)==WHILE);
-    ivRestore(iv(IV_LOCAL_B),193+4*level,op,end,kind(t)==WHILE);
+    i32 base=192+2*iv(IV_NLOCALS)*level;
+    i32 j=0;
+    while (j<iv(IV_NLOCALS)) {
+        ivRestore(iv(IV_LOCAL_A+j),base+2*j,op,end,kind(t)==WHILE);
+        j=j+1;
+    }
     if (op== -2) { ivSet(IV_LEVEL,level); }
 }
 
@@ -16851,6 +16968,7 @@ void ivAnalyze(i32 f) {
     ivSet(IV_CONTEXT,f);
     ivSet(IV_OWNER,f);
     ivLocals(f);
+    ivSet(IV_NOW,0);
     ivSet(IV_CHAIN,0);
     ivSet(IV_PRUNE,0);
     ivSet(IV_THEOREM,ivFn(f,8));
@@ -16931,7 +17049,14 @@ void ivAnalyze(i32 f) {
             }
             continue;
         }
+        if (op==IV_ARM_CLOSE) {
+            if (root==0) { ivJoin(-1,t,0); } else { ivJoin(-2,t,end); }
+            ivSet(IV_CHAIN,io_get(VM_LOW,t));
+            ivSet(IV_PRUNE,io_get(VM_LOW,t+1));
+            continue;
+        }
         if (op==IV_MATCH) {
+            ivFork();
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));
             continue;
@@ -16941,7 +17066,10 @@ void ivAnalyze(i32 f) {
             ivJoin(op,t,end);
             ivSet(IV_CHAIN,io_get(VM_LOW,t));
             ivSet(IV_PRUNE,io_get(VM_LOW,t+1));
-            if (op== -1 || end!=0 || (kind(t)==WHILE && iv(IV_LOCAL_A)!=0)) {
+            // A break bypasses the last false condition. No header
+            // fact on its own describes the updated locals on that exit.
+            if (kind(t)==WHILE && io_get(VM_OP,t)== -1) { ivFreshLocals(); continue; }
+            if (op== -1 || end!=0 || (kind(t)==WHILE && iv(IV_NLOCALS)!=0)) {
                 i32 test=io_get(VM_MID,t);
                 bool positive=op== -2 && end==2;
                 if (ivLiteral(test)==0 && positive) { ivSet(IV_PRUNE,1); }
@@ -16984,7 +17112,7 @@ void ivAnalyze(i32 f) {
             i32 header=ivExpr(root,0);
             // The executable invariant guard precedes every condition,
             // including the final false test. Never assume it on entry.
-            if (iv(IV_LOCAL_A)!=0) { ivLearn(IV_SOURCE,header,t,0,true); }
+            if (iv(IV_NLOCALS)!=0) { ivLearn(IV_SOURCE,header,t,0,true); }
             i32 selected=ivSelect(t,IV_STEP,t);
             continue;
         }
@@ -16992,7 +17120,8 @@ void ivAnalyze(i32 f) {
         if (op==PROVE || op== -6) { ivSet(IV_REQUIRED,1); }
         // A write checks the destination bounds but reads no value.
         if (op==WHILE) {
-            if (iv(IV_LOCAL_A)==0) { ivCounter(root); }
+            ivSet(IV_NOW,-1);
+            if (iv(IV_NLOCALS)==0) { ivCounter(root); }
             else {
                 ivForgetRead();
                 if (i-2<ivFn(f,2) || ivEvent(i-2,0)!=INVARIANT) { ivFreshLocals(); }
@@ -17375,6 +17504,7 @@ void ivReportTerm(i32 i) {
         if (a== -3) { /* tag */ irText(1700084); }
         if (a== -4) { /* payload */ irText(443167570555120); }
         if (a== -5) { /* call-result */ irText2(8495925879096684771,14956); }
+        if (a== -11) { /* bits */ irText(243086562); }
         if (a== -10) { /* field */ irText(27071706342); }
         if (a== -9) { /* view */ irText(251229430); }
         if (a== -7) { /* counter */ irText(504879006971875); }
