@@ -14,8 +14,8 @@ build/caller
 Choose a new output directory. By default, all public root functions are
 selected. Repeat `--export NAME` for a subset. Selection never bypasses
 checking of other code in the module graph. A dependency lock may be
-supplied with `--locked FILE`. Proof certificate gating is available
-in stage zero only.
+supplied with `--locked FILE`. Stage zero and the [standalone producer](#standalone-producer)
+can require proof certificates. The hosted stage 1–3 commands omit this option.
 
 ## Direct LLVM exports
 
@@ -103,6 +103,13 @@ a subset. Imported helpers remain private. File builds accept `--root DIR`
 and `--locked PIN`. Directory builds select `main.c100` with `--project DIR`
 and take a lock directory with `--locked PINS`. The standalone compiler
 still requires concrete uses of all templates for C exports.
+
+Both standalone build forms [accept certificate requirements](direct-dist.md#require-certificates-for-a-c-library)
+for up to 16 distinct root functions, including private helpers. The
+driver replays each `--require-cert NAME CERT` against the same checked
+entry and dependency lock before emitting the header or LLVM. It checks
+the evidence bytes again before publication. A certificate covers only
+its stated claims. The normal ABI, effect, loan and trap checks still apply.
 
 The low-level compiler emits the same header and IR in two separate
 invocations. For a single module use the commands below. Graphs use

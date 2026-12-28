@@ -2,7 +2,10 @@
 
 Use the stage-zero driver’s `--require-cert FUNCTION ARTIFACT` option to
 require successful replay of one named root function before interpreting
-a program or producing a native executable.
+a program or producing a native executable or C library. The
+[standalone C library builder](direct-dist.md#require-certificates-for-a-c-library)
+also accepts up to 16 distinct plain function names for its
+[supported rules](seed-certificates.md).
 
 ```sh
 build/c100 prove examples/midpoint.c100 --certify midpoint -o build/midpoint.cert

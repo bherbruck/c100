@@ -447,9 +447,8 @@ Provide valid C objects and at least 8 MiB of available thread stack.
 Depth and execution fuel limits still apply. The full graph must fit
 the export profile. C100 allocation, arenas, parallel maps, async tasks,
 C imports, unused templates, returned views and other aggregate
-signatures are excluded. The command rejects `--require-cert` and
-`--print-result`. Optional callback support still needs the separate
-callback headers and runtime.
+signatures are excluded. The command rejects `--print-result`. Optional
+callback support still needs the separate callback headers and runtime.
 
 Repeat `--export NAME` to select up to 64 distinct, public, non-generic
 entry functions. For example, the following library exports `add` while
@@ -513,6 +512,46 @@ and tools. Linux procfs and openat2, GNU `cp`, `cmp`, `wc`, `mkdir` and
 build leaves no partial directory. An existing destination, including a
 concurrent creator, wins. This provides atomic visibility without crash
 durability.
+
+### Require certificates for a C library
+
+Both `build FILE --c-api` and `build --project DIR --c-api` accept up to
+16 `--require-cert NAME CERT` pairs with distinct unqualified function
+names from the entry module. These names are independent of `--export`.
+For example, require a proof of a private helper while exposing its
+checked caller.
+
+```sh
+mkdir -p build
+cat >build/interval.c100 <<'C100'
+module interval;
+#pure u32 middle(u32 a,u32 b)
+    #requires(a <= b)
+    #ensures(a <= result && result <= b)
+{
+    return a + (b - a) / 2;
+}
+pub u32 center(u32 lo,u32 hi) { return middle(lo,hi); }
+C100
+bin/c100 prove build/interval.c100 --certify middle -o build/middle.cert
+bin/c100 build build/interval.c100 --c-api --export center \
+    --require-cert middle build/middle.cert -o build/interval
+```
+
+The adapter uses GNU `dd` to take a bounded copy of each regular
+certificate file. It replays each proof against the same private entry
+and dependency pin used for the header and LLVM module. A missing,
+malformed, oversized or stale proof stops the build before lowering.
+The adapter compares the evidence again before publishing the directory.
+As with sources and pins, keep the files stable through publication.
+
+The standalone [proof checker](seed-certificates.md) accepts artifacts
+up to 8 KiB for supported rules. It takes plain function names. Use
+[stage zero](build-certificates.md#requiring-a-particular-rule) for
+`NAME@RULE` or exact policy pins. The example checks a range claim for
+`middle`. It leaves every runtime check in place, so passing reversed
+bounds to `c100_interval_center` returns status 4 and preserves the
+caller's previous result.
 
 ## LLVM optimization
 
@@ -697,7 +736,8 @@ or temporary directory outside the installation is required.
     bin/c100 live examples/midpoint.c100 --require-cert midpoint build/mid.cert
 
 Ordinary check, build, run, fuzz and exhaustive commands accept up to
-32 requirements. For issuance and guarded commands the adapter uses
+32 requirements. [C library builds](#require-certificates-for-a-c-library)
+accept up to 16 distinct names. For issuance and guarded commands the adapter uses
 `cp -P` to snapshot the entry and any supplied lock in private storage.
 Without `--locked`, it generates a temporary project lock. Every replay
 and the consuming check, translation or VM campaign must match that

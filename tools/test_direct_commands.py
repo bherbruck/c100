@@ -576,7 +576,10 @@ int main(void) {
         interop.link(src, exe, dest)
         interop.run(exe)
 
-    for args in [("--print-result",), ("--require-cert", "value", pin),
+    # A lock file is not certificate evidence.
+    assert run(*build, "-o", absent, "--require-cert", "value", pin,
+               status=1, C100_LLC="/missing").startswith(b"E0700 ")
+    for args in [("--print-result",),
                  ("--root", root), ("--c-api",), ("--locked", pin)]:
         run(*build, "-o", absent, *args, status=2)
     run("lock", "--project", root, "--c-api", "-o", absent, status=2)
@@ -634,6 +637,166 @@ int main(void) {
         assert target.read_bytes() == before+b"\n"
         target.write_bytes(before)
     print("Standalone ABI 1 passed imported C calls, pin validation, root visibility and graph rollback")
+
+
+def export_evidence(folder):
+    """Require proofs independently of the exported symbol list."""
+    import test_interop as interop
+
+    cli = folder / "bin/c100"
+    root = folder / "API proof $ root"
+    root.mkdir()
+    entry = root / "main.c100"
+    external = folder / "proof external.c100"
+    original = (BUILD.parent / "examples/midpoint.c100").read_text()
+    original = original.replace("module demo;", "module demo; import helper;").replace("#pure", "pub #pure")
+    original += """
+#pure u32 mid(u32 x,u32 y) #requires(x<=y) #ensures(x<=result && result<=y) {
+    return x+(y-x)/3;
+}
+pub u32 adjust(slice_mut<u32> v,u32 upper) {
+    v[1]=17;
+    v[0]=midpoint(v[0],upper);
+    return helper.plus(v[0]);
+}
+"""
+    entry.write_text(original)
+    external.write_text(original)
+    (root / external.name).write_text("module demo;pub i32 wrong(){return 0;}")
+    dependency = root / "helper.c100"
+    dependency.write_text("module helper;pub u32 plus(u32 x){return x+1;}")
+    pins = folder / "certified locks"
+    pin = pins / "main.c100.lock"
+    private = root / "proof '$ (mid)\nfile"
+    public = root / "proof $(touch injected)"
+    absent = folder / "refused API"
+    caller, exe = folder / "certified.c", folder / "certified"
+    caller.write_text("""#include "c100.h"
+#include <assert.h>
+int main(void) {
+    uint32_t v[] = {40,99}, out = 12;
+    assert(c100_demo_adjust(v,2,44,v)==C100_CALL_ALIAS);
+    assert(c100_demo_adjust(v,2,39,&out)==4 && v[1]==99 && out==12);
+    assert(!c100_demo_adjust(v,2,44,&out) && v[0]==42 && v[1]==17 && out==43);
+    v[0]=UINT32_MAX; v[1]=99;
+    assert(c100_demo_adjust(v,2,UINT32_MAX,&out)==1 && v[1]==99 && out==43);
+    assert(!c100_demo_midpoint(2,4,&out) && out==3);
+    return 0;
+}
+""")
+
+    def run(*args, status=0, **tools):
+        r = subprocess.run([cli,*args],cwd=folder,env={**os.environ,"C100_CC":"/missing",**tools},
+                           capture_output=True,timeout=30)
+        assert r.returncode==status and not r.stdout, (args,r)
+        assert not absent.exists() and not list(folder.rglob(".c100.*"))
+        return r.stderr
+
+    graph = ("--project",root)
+    single = (external,"--root",root)
+    run("lock",*graph,"--c-api","--entry","-o",pins)
+    run("prove",*single,"--certify","midpoint","--locked",pin,"-o",public)
+    run("prove",entry,"--certify","mid","-o",private)
+    first = ("--require-cert","midpoint",public)
+    second = ("--require-cert","mid",private)
+    gated = (*first,"--export","adjust","--c-api",*second,"--export","midpoint")
+    for i, args in enumerate((single,graph,(*single,"--locked",pin),(*graph,"--locked",pins))):
+        dest = folder / f"certified API {i}"
+        run("build",*args,*gated,"--opt","2" if i%2 else "0","-o",dest)
+        header = (dest/"c100.h").read_bytes()
+        assert b"c100_demo_mid(" not in header and b"c100_demo_midpoint(" in header
+        assert header == (folder/"certified API 0/c100.h").read_bytes()
+        interop.link(caller,exe,dest)
+        interop.run(exe)
+    # Requiring a private function alone leaves the default ABI intact.
+    all_public = folder / "default API"
+    run("build",entry,"--c-api","-o",all_public,*second)
+    interop.link(caller,exe,all_public)
+    interop.run(exe)
+    assert not (folder/"injected").exists()
+
+    blocked = dict(C100_LLC="/missing",C100_LD="/missing",C100_OPT="/missing")
+    refusal = ("build",*graph,*gated,"-o",absent)
+    for evidence in (public,private):
+        valid = evidence.read_bytes()
+        for changed in (valid[:-1],valid+b"x",valid+b"x"*8192,b""):
+            evidence.write_bytes(changed)
+            assert run(*refusal,status=1,**blocked).startswith(b"E0700 ")
+        evidence.unlink()
+        run(*refusal,status=2,**blocked)
+        evidence.symlink_to(public if evidence==private else private)
+        run(*refusal,status=2,**blocked)
+        evidence.unlink()
+        os.mkfifo(evidence)
+        run(*refusal,status=2,**blocked)
+        evidence.unlink()
+        evidence.write_bytes(valid)
+    redirected = folder/"certificate symlink"
+    redirected.symlink_to(root,target_is_directory=True)
+    run("build",*single,"--c-api",*first[:-1],redirected/public.name,"-o",absent,status=2,**blocked)
+    for other in (first,("--require-cert","mid"),("--require-cert","a.b",private),
+                  ("--require-cert","mid@unknown",private)):
+        run("build",*single,"--c-api","-o",absent,*first,*other,status=2,**blocked)
+    run("build",*graph,"--c-api","-o",absent,*first,*first,status=2,**blocked)
+    run("build",*graph,"--c-api","-o",absent,*first[:-1],private,status=1,**blocked)
+    for text, code in ((original.replace("/ 2","/ 3"),b"E0700 "),
+                       (original+"void bad(){#prove(false);}",b"E0701 ")):
+        entry.write_text(text)
+        assert run(*refusal,status=1,**blocked).startswith(code)
+    # A valid proof cannot authorize allocation in another exported
+    # call graph. The direct profile excludes allocation throughout.
+    entry.write_text(original+"i32 nested(){own i32* p=alloc(1);free(p);return 0;}"
+                     "pub i32 effect(){return nested();}")
+    assert run("build",entry,"--c-api",*first,"-o",absent,status=1,**blocked).startswith(b"E0700 ")
+    entry.write_text(original)
+
+    # Include every distinct name at the C API boundary and refuse 17.
+    for args in (("--project","dir"),("source",)):
+        plan = ["build",*args,"--c-api","-o","dest"]
+        for i in range(17):
+            plan += ["--require-cert",f"func{i}","proof"]
+            if i>=15:
+                result = invoke(cli.with_name("c100-plan"),("\0".join(plan)+"\0\0").encode(),0 if i==15 else 2)
+                if i==15:
+                    fields=list(map(int,result.split()))
+                    offset=fields.index(140)+1
+                    assert fields[offset:offset+48]==[x for j in range(16)
+                                                      for x in (47,plan.index(f"func{j}")+1,plan.index(f"func{j}")+2)]
+
+    # Between replays the first import must remain locked, even when no
+    # lock was supplied. A silent tool success cannot count as evidence.
+    engine = cli.with_name("c100-ir")
+    real = engine.with_suffix(".before")
+    engine.rename(real)
+    before = dependency.read_bytes()
+    try:
+        engine.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --replay-proof-project-locked ] && [ "$2" = midpoint ]; then
+    [ "$EDIT" != silent ] || exit 0
+    "$REAL_IR" "$@"
+    printf '\\n' >> "$EDIT"
+    exit 0
+fi
+exec "$REAL_IR" "$@"
+""")
+        engine.chmod(0o700)
+        assert run(*refusal,status=1,REAL_IR=real,EDIT=dependency,**blocked).startswith(b"E0304 ")
+        dependency.write_bytes(before)
+        assert b"missing API proof" in run(*refusal,status=2,REAL_IR=real,EDIT="silent",**blocked)
+    finally:
+        real.replace(engine)
+    # Late replacement of either proof must cancel publication.
+    shim = folder/"api edit evidence"
+    shim.write_text('#!/bin/sh\nset -eu\n"$REAL_LD" "$@"\nprintf "x" >> "$EDIT"\n')
+    shim.chmod(0o700)
+    for target in (public,private):
+        before = target.read_bytes()
+        assert b"certificate changed" in run(*refusal,"--locked",pins,status=2,EDIT=target,
+                                            C100_LD=shim,REAL_LD=os.environ.get("C100_LD","ld"))
+        assert target.read_bytes()==before+b"x"
+        target.write_bytes(before)
+    print("C exports passed file, project, selector, evidence replay and late-edit checks")
 
 
 def export_selection(folder):
@@ -1927,3 +2090,4 @@ if __name__ == "__main__":
         export_tests(folder)
         export_projects(folder)
         export_selection(folder)
+        export_evidence(folder)
