@@ -48,6 +48,53 @@ midpoint of 40 and 44. Use the same target, LLVM binary, linker, flags
 and input naming convention in every generation. Passing different IR
 filenames to the backend may embed different source names in the objects.
 
+## Upgrade the standalone compiler from 0.89 to 0.90
+
+For this pair of versions, only `compiler/seed.c100` and the generated
+example lock change inside the standalone distribution's source inputs.
+Use a fresh extraction of a trusted [0.89](https://github.com/bherbruck/c100/commit/48669d5)
+standalone archive. Set `next_source` to the absolute path of the 0.90
+`compiler/seed.c100` file. Run these commands in an empty directory with
+`archive` set to the absolute path of the 0.89 tar file and LLVM tools and
+GNU ld on PATH. Leave the original installation untouched.
+
+```sh
+set -eu
+tar xf "$archive"
+cd c100-ir-linux-x86_64
+cp "$next_source" compiler/seed.c100
+bin/c100-ir --compiler <compiler/seed.c100 >../stage1.ll
+llc -O=0 -filetype=obj -o ../stage1.o - <../stage1.ll
+ld -static -e _start --build-id=none --fatal-warnings -o ../stage1 ../stage1.o
+../stage1 --lock-project <examples/modules.c100 3<examples 4<. >examples/modules.lock
+bin/c100 self-rebuild -o ../new
+cd ../new
+bin/c100 test --opt 2
+sh tools/package-ir.sh
+```
+
+The temporary executable creates the 0.90 lock from the example sources.
+The 0.89 installation still performs the three-generation rebuild and
+checks that lock before publishing the new directory. More extensive
+upgrades can require other sources, adapters or a different compiler.
+Check the whole input inventory before using this procedure for another
+pair of revisions.
+
+The Linux x86-64 run used LLVM 19.1.7 and GNU ld 2.44. Tracing
+`bin/c100 self-rebuild -o ../new` showed 15 llc and 15 ld invocations,
+the direct compiler and its rebuilt tools, the example programs, shell
+and file utilities. No C frontend, Make, Python or stage-zero executable
+ran. The resulting installation passed all 26 cases with `--opt 2`.
+The resulting tar matched the archive produced independently from the
+C99 bootstrap through stage 3, byte for byte. Its SHA-256 was
+`5cb04f6b67741346034f4b3697f4bb325a4c143f29c5a34685718daa8bd3e610`
+for [these source inputs](https://github.com/bherbruck/c100/commit/e877941).
+The digest checks reproducibility under those tool versions. Authenticate
+the starting compiler and source separately.
+
+This upgrade was run on the test host. The independent offline check
+below covers same-version rebuilds.
+
 ## Interface and boundaries
 
 * **No arguments** translates one ordinary [native module](seed-native.md)
