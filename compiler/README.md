@@ -660,11 +660,16 @@ specialization. Calls to the same specialization can recurse. Each
 instance undergoes the ordinary checks for contracts, effects, loans and
 required proofs.
 
-Stages 1–3 require at least one concrete use of every template in the
-loaded modules. An unused template gives `E0200` because the seed relies
-on concrete checking to validate the body. Use [stage zero](../docs/generics.md)
-for libraries with unused templates, parenthesized callees, callable type
-arguments or additional diagnostics showing the instantiation chain.
+A template with no concrete use is parsed independently. The compiler
+checks its signature, contracts and statement syntax without registering
+an executable function or making a proof claim. Unresolved names in an
+unused body are allowed. Each specialization still receives all semantic
+checks. This path supports synchronous templates, up to 128 nested parser
+levels and 128 operations in a single unparenthesized expression chain.
+Some inline callback types, async and C API exports with unused templates
+remain outside this path. Use [stage zero](../docs/generics.md) for
+parenthesized callees, callable type arguments or additional diagnostics
+showing the instantiation chain.
 
 The limits are 32 type parameters per function, 48 instances along one
 expansion path and 1,024 instances per compilation. Each new instance

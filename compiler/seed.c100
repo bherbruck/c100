@@ -16842,6 +16842,281 @@ void instantiate() {
     }
 }
 
+// Templates without a concrete use have no type or value environment.
+// Check the syntax independently. Never allocate a symbol, emit a body,
+// collect evidence or publish a callable signature from this walk.
+bool syntaxTake(i32 k) {
+    if (peek()!=k) { return false; }
+    advance();
+    return true;
+}
+
+bool syntaxName(i32 k) {
+    return k==ID || k==ALLOC || k==FREE || k==VIEW || k==MUT_VIEW;
+}
+
+void syntaxId() {
+    if (!syntaxName(peek())) { reject(100,at()); }
+    advance();
+}
+
+void syntaxPath() {
+    syntaxId();
+    if (syntaxTake(46)) { syntaxId(); }
+}
+
+void syntaxArguments() {
+    expect(60);
+    syntaxType();
+    while (syntaxTake(44)) { syntaxType(); }
+    expect(62);
+}
+
+bool syntaxPrimitive(i32 k) {
+    return k==BOOL || k==VOID || k==I32 || k==U32 || (k>=I8 && k<=USIZE);
+}
+
+void syntaxBase() {
+    if (syntaxPrimitive(peek())) { advance(); return; }
+    syntaxPath();
+    if (peek()==60) { syntaxArguments(); }
+}
+
+void syntaxParams(bool optional) {
+    expect(40);
+    if (syntaxTake(41)) { return; }
+    while (true) {
+        syntaxType();
+        if (!optional || syntaxName(peek())) { syntaxId(); }
+        if (!syntaxTake(44)) { break; }
+    }
+    expect(41);
+}
+
+void syntaxPredicate() {
+    expect(40);
+    syntaxExpr();
+    expect(41);
+}
+
+void syntaxContracts() {
+    while (peek()==REQUIRES || peek()==ENSURES) { advance(); syntaxPredicate(); }
+}
+
+void syntaxType() {
+    enter();
+    if (peek()==FN || refWord(at())) {
+        advance();
+        syntaxParams(true);
+        expect(45062);
+        syntaxBase();
+        syntaxContracts();
+    } else {
+        if (syntaxTake(SLICE) || syntaxTake(MUT_SLICE)) {
+            expect(60); syntaxBase(); expect(62);
+        } else {
+            bool pointerType=syntaxTake(OWN) || syntaxTake(MUT);
+            syntaxBase();
+            if (pointerType || peek()==42) { expect(42); }
+            else { if (syntaxTake(91)) { expect(INT); expect(93); } }
+        }
+    }
+    leave();
+}
+
+void syntaxList(i32 close,bool named) {
+    while (true) {
+        if (named) { syntaxId(); expect(58); }
+        syntaxExpr();
+        if (!syntaxTake(44)) { break; }
+    }
+    expect(close);
+}
+
+void syntaxPrimary() {
+    i32 k=peek();
+    if (k==40) { syntaxPredicate(); return; }
+    if (syntaxTake(91)) { syntaxList(93,false); return; }
+    if (syntaxTake(CAST)) {
+        expect(60); syntaxBase(); expect(62);
+        syntaxPredicate();
+        return;
+    }
+    if (k==INT || k==DECIMAL || k==TRUE || k==FALSE ||
+        (k==SLICE && kind(at()+1)==46)) { advance(); return; }
+    if (syntaxTake(FN)) {
+        if (syntaxTake(91)) {
+            while (true) {
+                if (peek()==38) { advance(); }
+                syntaxId();
+                if (!syntaxTake(44)) { break; }
+            }
+            expect(93);
+        }
+        syntaxParams(false);
+        expect(45062);
+        syntaxType();
+        syntaxBlock();
+        return;
+    }
+    if (syntaxName(k) && (kind(at()+1)==123 || (kind(at()+1)==46 &&
+        syntaxName(kind(at()+2)) && kind(at()+3)==123))) {
+        syntaxPath(); expect(123);
+        if (!syntaxTake(125)) { syntaxList(125,true); }
+        return;
+    }
+    syntaxId();
+}
+
+void syntaxExpr() {
+    enter();
+    // No AST is produced. All binary operators require another operand
+    // and there is no assignment or comma expression.
+    i32 chain=0;
+    bool equality=false;
+    bool ordering=false;
+    while (true) {
+        while (peek()==33 || peek()==45 || peek()==42 || peek()==38 ||
+               peek()==MOVE || taskPrefix(at())) {
+            i32 k=peek();
+            advance();
+            if (k==38 && peek()==MUT) { advance(); }
+            chain=chain+1;
+            if (chain>128) { reject(100,at()); }
+        }
+        syntaxPrimary();
+        while (true) {
+            if (chain>128) { reject(100,at()); }
+            if (syntaxTake(46)) { syntaxId(); }
+            else {
+                if (syntaxTake(91)) { syntaxExpr(); expect(93); }
+                else {
+                    if (peek()==APPLY || peek()==40) {
+                        if (syntaxTake(APPLY)) { syntaxArguments(); }
+                        expect(40);
+                        if (!syntaxTake(41)) { syntaxList(41,false); }
+                    } else { if (!syntaxTake(63)) { break; } }
+                }
+            }
+            chain=chain+1;
+        }
+        i32 level=precedence(peek());
+        if (level==0) { break; }
+        // Equality and ordering are nonassociative within their own
+        // precedence groups. E.g. a<b == c<d has two separate groups.
+        if (level<3) { equality=false; }
+        if (level<4) { ordering=false; }
+        if (level==3) {
+            if (equality) { reject(100,at()); }
+            equality=true;
+        }
+        if (level==4) {
+            if (ordering) { reject(100,at()); }
+            ordering=true;
+        }
+        advance();
+        chain=chain+1;
+    }
+    leave();
+}
+
+bool syntaxLocal() {
+    i32 k=peek();
+    if (k==SLICE && kind(at()+1)==46) { return false; }
+    if (syntaxPrimitive(k) || k==SLICE || k==MUT_SLICE || k==MUT ||
+        k==OWN || k==CONST || k==AUTO) { return true; }
+    if (!syntaxName(k)) { return false; }
+    i32 t=at()+1;
+    if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
+    if (kind(t)==60) {
+        i32 nested=1;
+        t=t+1;
+        while (nested>0) {
+            i32 token=kind(t);
+            if (token==0 || token==59 || token==123 || token==125 || token==61) { return false; }
+            if (token==60) { nested=nested+1; }
+            if (token==62) { nested=nested-1; }
+            t=t+1;
+        }
+    }
+    if (kind(t)==42) { t=t+1; }
+    else { if (kind(t)==91 && kind(t+1)==INT && kind(t+2)==93) { t=t+3; } }
+    return syntaxName(kind(t)) && kind(t+1)==61;
+}
+
+void syntaxArm() {
+    syntaxId();
+    if (syntaxTake(40)) { syntaxId(); expect(41); }
+    expect(ARM_ARROW);
+    syntaxBlock();
+}
+
+void syntaxStatement() {
+    if (peek()==123) { syntaxBlock(); return; }
+    if (peek()==ID && matchHead(at())) {
+        advance(); syntaxPredicate(); expect(123);
+        syntaxArm(); syntaxArm(); expect(125); return;
+    }
+    if (syntaxTake(IF)) {
+        syntaxPredicate(); syntaxBlock();
+        if (syntaxTake(ELSE)) { syntaxBlock(); }
+        return;
+    }
+    if (syntaxTake(WHILE)) {
+        syntaxPredicate();
+        while (peek()==INVARIANT || peek()==DECREASES) { advance(); syntaxPredicate(); }
+        syntaxBlock();
+        return;
+    }
+    if (syntaxTake(ARENA)) { syntaxId(); syntaxBlock(); return; }
+    if (syntaxTake(BREAK) || syntaxTake(CONTINUE)) { expect(59); return; }
+    if (syntaxTake(RETURN)) {
+        if (peek()!=59) { syntaxExpr(); }
+    } else {
+        if (syntaxTake(CHECK) || syntaxTake(PROVE)) { syntaxPredicate(); }
+        else {
+            if (syntaxLocal()) {
+                if (peek()==CONST) { advance(); }
+                if (!syntaxTake(AUTO)) { syntaxType(); }
+                syntaxId(); expect(61); syntaxExpr();
+            } else {
+                syntaxExpr();
+                if (syntaxTake(61)) { syntaxExpr(); }
+            }
+        }
+    }
+    expect(59);
+}
+
+void syntaxBlock() {
+    enter();
+    expect(123);
+    while (peek()!=125) { syntaxStatement(); }
+    expect(125);
+    leave();
+}
+
+void unusedTemplate(i32 s) {
+    i32 previous=at();
+    save(CURSOR,io_get(VALUE,s+1));
+    // The declaration pass already validated all flags, the name,
+    // parameter names and arity. Revisit the result and body grammar.
+    while (peek()==PURE || peek()==NOALLOC || peek()==NOBLOCK || peek()==EFFECTS || peek()==TERMINATES) {
+        i32 flag=peek();
+        advance();
+        if (flag==EFFECTS) { skipGroup(); }
+    }
+    if (asyncModifier()) { reject(200,at()); }
+    syntaxType();
+    if (at()!=s) { reject(100,at()); }
+    save(CURSOR,s+2+2*io_get(ARITY,s));
+    syntaxParams(false);
+    syntaxContracts();
+    syntaxBlock();
+    if (at()!=io_get(OPERAND,s)+1) { reject(100,at()); }
+    save(CURSOR,previous);
+}
+
 void instanceBodies() {
     i32 item = reg(INSTANCE_HEAD);
     while (item != 0) {
@@ -16849,14 +17124,14 @@ void instanceBodies() {
         function(1);
         item = io_get(OPERAND, item);
     }
-    // The seed has no separate syntax-only body checker. Every template
-    // needs at least one concrete use, including in imported libraries.
+    // No symbolic execution or unchecked fallback for unused declarations.
     i32 s = reg(TEMPLATES);
     while (s != 0) {
         if (io_get(OPERAND, s + 1) == 0) {
             if (exportMode() && io_get(VALUE,s) == 1 && io_get(PUBLIC,s) == 1 &&
                 io_export(0,0) == 0) { reject(400,s); }
-            reject(200,s);
+            if (exportMode()) { reject(200,s); }
+            unusedTemplate(s);
         }
         s = io_get(LINK, s + 1);
     }

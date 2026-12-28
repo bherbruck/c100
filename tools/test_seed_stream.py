@@ -167,6 +167,8 @@ def specializations(folder, compiler, level, tools):
     cases = [
         (AGGREGATES, 42),
         (RECURSION, 42),
+        ("module blank;void f<T>(){}i32 main(){return 42;}", 42),
+        ("module library;pub T f<T>(T x){return unresolved(x);}i32 main(){return 42;}", 42),
         ((ROOT / "examples/seed_enums.c100").read_text(), 0),
         ("""module values;
             type Small=i32;
@@ -227,7 +229,7 @@ def specializations(folder, compiler, level, tools):
         (chain(49), "E0400"),
         ("module err;T id<T>(T x){return x;}i32 main(){return id::<bool>(1);}", "E0400"),
         ("module err;void f<T>(){}i32 main(){f::<slice<u8>>();return 0;}", "E0500"),
-        ("module err;void f<T>(){}i32 main(){return 0;}", "E0200"),
+        ("module err;void f<T>(){return +;}i32 main(){return 0;}", "E0100"),
     ):
         assert command([compiler], data.encode(), 1).startswith(code.encode()+b" at [")
     print("Direct specializations, record and enum views, checked traps and rejections passed")

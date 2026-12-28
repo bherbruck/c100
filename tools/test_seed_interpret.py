@@ -741,7 +741,7 @@ def generic_rejections(exe):
     source = "module late;i32 main(){return 1/0;}"
     for code, text in [
         ("E0400", params(33)), ("E0400", chain(49)), ("E0400", count(1025)),
-        ("E0200", source + "void unused<T>(){}"),
+        ("E0100", source + "void unused<T>(){return a<b<c;}"),
         ("E0400", source + "T inc<T>(T x){return x+1;}void g(){auto a=inc::<u8>(1);auto b=inc::<bool>(true);}"),
         ("E0401", source + "void f<T>(T x){}void g(){f::<u8>(256);}"),
         ("E0500", source + "void f<T>(){}void g(){f::<slice_mut<u8>>();}"),

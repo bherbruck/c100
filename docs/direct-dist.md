@@ -669,8 +669,8 @@ before returning `None` or the original error.
 
 Call generic functions with explicit type arguments such as
 `id::<u8>(42)`. Calls sharing a resolved type tuple use the same
-checked body, including calls through different aliases. The seed
-requires a concrete use of each template. It limits each template to
+checked body, including calls through different aliases. Unused templates
+are parsed without generating code. The seed limits each template to
 32 parameters, expansion chains to 48 levels and the module to 1,024
 instances. The separate 512-frame limit applies at execution time.
 

@@ -196,6 +196,33 @@ def exercise(tmp):
         "T unused<T>(T x){return x;}",
         "T unused<T>(T x){return unresolved();}",
         "void unused<T>(){unused::<T>();}",
+        "void tags<T>(Option<T> v){match(v){Some(x)=>{use(x);}None=>{}}}",
+        "void local<T>(T x){auto f=fn[&x](T y)->T{return x+y;};}",
+        "T cond<T>(T x) #requires(x<4 && x!=2){if(x<0){return x;}return cast<i32>(x+1);}",
+        "T dead<T>(T x){#prove(false);return x;}",
+        "void mixed<T>(T x){#check(x<y == z<w);}",
+    ]:
+        path.write_text("module library;"+decl+"i32 main(){return 42;}")
+        compare(path, out)
+
+    # The parser still checks every unused declaration. A concrete use
+    # later must resolve names, prove assertions and check types.
+    for body in ["return a < b < c;", "return a == b != c;", "return a < b+1 <= c;",
+                 "return bad::<T>(,);", "return 1+;", "return x", "if (){}",
+                 "auto a=[];", "auto a=record{x:1,};", "u8 y=;", "x=call(1,);"]:
+        path.write_text("module broken; T unused<T>(T x){"+body+"} i32 main(){return 0;}")
+        for cc in STAGES:
+            assert b"E0100" in run(cc, "check", path, "--json", status=1).stdout
+        reject_build(path, out)
+    for decl, code in [
+        ("T f<T>(T x){return unresolved();}", "E0301"),
+        ("T f<T>(T x){#prove(false);return x;}", "E0701"),
+    ]:
+        path.write_text("module used;"+decl+"i32 main(){return f::<i32>(42);}")
+        for cc in STAGES:
+            assert code.encode() in run(cc, "check", path, "--json", status=1).stdout
+        reject_build(path, out)
+    for decl in [
         "type Callback=fn(i32)->i32;void f<T>(){}void g(){f::<Callback>();}",
         "void f<T>(){}void g(){f::<u16[257]>();}",
     ]:

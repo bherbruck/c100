@@ -73,8 +73,8 @@ path merging, aggregate and memory reasoning, and full call summaries.
 It can report additional unknowns and select different contexts for
 complex control flow. Scheduler progress remains unknown. The direct
 report uses `revision: null` and shallow aggregate type names. Its IDs
-are valid only within that report. The direct checker still requires a
-concrete use for every generic template. A rejected mandatory proof
+are valid only within that report. The direct checker parses unused
+templates without emitting symbolic facts for them. A rejected mandatory proof
 prevents publication of the inventory.
 
 The direct tables support 20,000 definitions, 65,000 body events,

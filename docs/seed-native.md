@@ -111,8 +111,8 @@ specialization table as the hosted seed. A type alias and its underlying
 type share a specialization. The direct backend emits a checked function
 for each distinct instance, including mutual recursion and imported
 templates. Each concrete body and parameter type must fit the direct
-profile. Uninstantiated templates, expansion limits and invalid type
-arguments remain subject to the seed's ordinary diagnostics.
+profile. An unused template is syntax-checked without emitting code.
+Concrete uses retain expansion limits and argument checks.
 
 Slice bounds count elements. A view of a multi-cell record scales the
 index by its physical width only after a successful bounds check.

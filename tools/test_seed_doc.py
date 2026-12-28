@@ -52,7 +52,9 @@ def main():
                 src.write_bytes(text.replace("\n", nl).encode())
                 compare(src)
         src.write_text(TEMPLATES)
-        assert b"E0200" in run("doc", src, expected=1)
+        compare(src)
+        src.write_text(TEMPLATES.replace("return x;", "return x+;", 1))
+        assert b"E0100" in run("doc", src, expected=1)
         src.write_bytes(b"module a; // " + b"a" * 2097152)
         run("doc", src, expected=2)
 

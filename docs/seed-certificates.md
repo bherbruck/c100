@@ -313,8 +313,8 @@ c100 prove examples/numerical/product_add.c100 --certificate-coverage --json --l
 Use `--root DIR` for a different import root. The scan checks the source
 graph once. It visits private and public declarations, async functions
 and generic templates in source order. Specializations, anonymous bodies
-and imported functions do not add rows. The seed still requires at least
-one concrete use of every generic template. Source errors and mandatory
+and imported functions do not add rows. Unused templates are syntax-checked
+without certifying a generic body. Source errors and mandatory
 proof failures return a diagnostic with no partial inventory.
 
 Each root gets a fresh proof graph and candidate. The checker counts
