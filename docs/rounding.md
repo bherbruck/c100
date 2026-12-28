@@ -3,8 +3,8 @@
 [Addendum 003](../spec/C100-Addendum-003.md) defines a numerical proof
 profile. This [C100 exercise](../tools/rounding.c100) checks three fixed
 mathematical questions about binary32 and binary64 using unsigned integer
-encodings. It runs independently of the proof artifact checker. It adds no
-floating types, syntax, certificates or publication requirements.
+encodings. The [source certificate checker](float-proofs.md) runs these
+checks on the goals it reconstructs from typed programs.
 
 ## Run the checks
 

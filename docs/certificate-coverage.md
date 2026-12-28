@@ -84,7 +84,7 @@ functions in [std.io](../std/io.c100) have replayable claims.
 | `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. |
 | Other typed errors | Limited to byte conversions and the two offset errors of a byte reader or writer. | No general `Result`, `Option`, `match` or propagation proofs. |
 | Other calls and loops | Unsupported beyond byte predicates, prefix scans, byte ranges, mapped windows, ordered calls, scan, bisection, fill, comparison and equality. | No arbitrary contracts or general induction. |
-| Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
+| Floating point and mathematical libraries | [Bounded product](float-proofs.md) and replayed counterexamples | General transcendentals and interval proofs remain open. |
 
 For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,
 `i32`, `u32`, `i64` and `u64`. Payload parameters and result use the same

@@ -123,3 +123,8 @@ python3 tools/test_float_proofs.py build/c100
 python3 tools/test_float_snapshot.py build/c100
 python3 tools/test_float_live.py build/c100
 ```
+
+For a refutation request, use `--certify` without `--strict`. The
+strict symbolic pass runs before certificate selection and may stop
+with an unknown postcondition. The replay checker only reports a
+counterexample after validating all operand and result words.
