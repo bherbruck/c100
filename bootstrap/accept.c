@@ -15,16 +15,17 @@
 #include <unistd.h>
 
 extern char **environ;
-enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY, PLAN, PIN, CHECK_ROOT };
+enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY, PLAN, PIN, CHECK_ROOT, SOURCES, FORMAT };
 static const ToolService api[] = {
     [GET]={"io_get",2}, [REGISTER]={"io_case",3}, [COUNT]={"io_count",0},
     [MODE]={"io_mode",0}, [SELECT]={"io_select",1}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
     [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, [ENTRY]={"io_entry",1},
-    [PLAN]={"io_plan",1}, [PIN]={"io_pin",2}, [CHECK_ROOT]={"io_check",1}, {0}
+    [PLAN]={"io_plan",1}, [PIN]={"io_pin",2}, [CHECK_ROOT]={"io_check",1},
+    [SOURCES]={"io_sources",0}, [FORMAT]={"io_format",1}, {0}
 };
 enum { MAX_CASES=4096, MAX_ENTRIES=16384, LIMIT=1024*1024, TIMEOUT=15000 };
 /* Service constants shared with tools/accept.c100. */
-enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13 };
+enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13, FORMAT_PROJECT=14 };
 enum { TOOL_FAILURE=8, NONZERO=11 };
 typedef struct {
     char *path, *lock;
@@ -43,8 +44,9 @@ typedef struct {
     Context *ctx;
     const char *locks;
     LockPlan *pins;
-    struct stat *roots;
-    unsigned batch_mode, checked;
+    struct stat *roots, *lock_files;
+    FormatPlan *formats;
+    unsigned batch_mode, checked, formatted, changes;
     char *root, **entries, *task, *script;
     unsigned rows;
     DIR *directory;
@@ -189,6 +191,7 @@ static int by_name(const void *a, const void *b) {
 }
 
 static const char *command_name(Suite *s) {
+    if (s->batch_mode==FORMAT_PROJECT) return "fmt";
     return s->batch_mode==CHECK_PROJECT ? "check" : s->batch_mode ? "lock" : "test";
 }
 
@@ -282,6 +285,7 @@ static bool project_case(Suite *s, unsigned row) {
             fprintf(stderr,"c100 %s: missing or unsafe lock %s\n",command_name(s),lock);
             return false;
         }
+        if (s->lock_files) s->lock_files[s->registered]=st;
     }
     s->cases[s->registered++] = (Case){.path=path,.lock=lock};
     return true;
@@ -388,17 +392,18 @@ static uint32_t check_root(Suite *s, unsigned i) {
     Context check={0};
     Options opts={.file=c->path,.root=s->root,.locked=c->lock,.timeout=-1};
     int status=check_project_root(&check,&opts,dirfd(s->directory),&s->roots[i]);
+    if (!status && s->formats && !collect_formats(s->formats,check.modules)) status=2;
     context_free(&check);
     const char *relative=c->path+strlen(s->root)+1;
     if (status==2) {
-        fprintf(stderr,"c100 check: cannot check %s\n",c->path);
+        fprintf(stderr,"c100 %s: cannot check %s\n",command_name(s),c->path);
         s->failed=true;
         return 2;
     }
     if (status) {
         fprintf(stderr,"FAIL %s: source rejected\n",relative);
         ++s->failures;
-    } else printf("OK %s\n",relative);
+    } else if (!s->formats) printf("OK %s\n",relative);
     ++s->checked;
     return (uint32_t)status;
 }
@@ -410,6 +415,24 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         if (s->batch_mode) return s->batch_mode;
         if (s->native) return NATIVE+s->requested;
         return s->project ? PROJECT : s->lint ? UINT32_MAX : s->requested;
+    }
+    if (id==SOURCES || id==FORMAT) {
+        if (!s->formats || s->failed || s->checked!=s->count || s->failures) {
+            s->failed=true;
+            return UINT32_MAX;
+        }
+        if (id==SOURCES) return format_count(s->formats);
+        if (args[0]!=s->formatted || s->formatted>=format_count(s->formats)) {
+            s->failed=true;
+            return UINT32_MAX;
+        }
+        int status=format_index(s->formats,s->formatted);
+        if (status==2) s->failed=true;
+        else {
+            ++s->formatted;
+            if (status) ++s->changes;
+        }
+        return (uint32_t)status;
     }
     if (id==EXISTS) return emitted(s);
     unsigned i = (unsigned)args[0];
@@ -599,15 +622,33 @@ int project_tests(Context *ctx, char *root, const char *locks, int stage, char *
     return suite(ctx,stage,false,root,locks,task,script);
 }
 
+/* A complete formatting verdict requires the same root inventory and
+ * lock files that authorized the source walk, even for hard-link aliases. */
+static bool format_complete(Suite *s) {
+    if (!s->formatted || s->formatted!=format_count(s->formats) || !formats_current(s->formats))
+        return false;
+    for (unsigned i=0; i<s->count; ++i) {
+        Case *c=&s->cases[i];
+        if (!project_file_current(c->path,&s->roots[i]) ||
+            (c->lock && !project_file_current(c->lock,&s->lock_files[i]))) return false;
+    }
+    return project_inventory_current(s->root,dirfd(s->directory),s->count);
+}
+
 /* Read-only checks and lock planning share the installed C100 inventory.
  * Neither mode exposes a compiler or executable subprocess. */
 static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
-    bool checking=mode==CHECK_PROJECT, verify=mode==VERIFY_SET;
+    bool formatting=mode==FORMAT_PROJECT;
+    bool checking=mode==CHECK_PROJECT || formatting, verify=mode==VERIFY_SET;
     Suite s = {.ctx=ctx,.project=true,.root=root,.active=ACCEPT_ALL,
                .batch_mode=mode,.locks=checking ? dest : NULL};
     int status=2;
     if (inventory(&s)) {
         s.cases=arena_alloc(ctx,sizeof(Case)*s.count);
+        if (formatting) {
+            s.formats=format_plan(ctx);
+            if (s.locks) s.lock_files=arena_alloc(ctx,sizeof *s.lock_files*s.count);
+        }
         if (checking) s.roots=arena_alloc(ctx,sizeof *s.roots*s.count);
         else s.pins=lock_plan(ctx,root,dest,verify,dirfd(s.directory),s.count);
         if (checking || s.pins) {
@@ -615,7 +656,8 @@ static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
             status=run_tool(ctx,"../tools/accept.c100",api,&io);
             if (s.failed || s.registered!=s.count) status=2;
             if (checking) {
-                if (s.checked!=s.count || status!=(s.failures ? 1 : 0)) status=2;
+                if (s.checked!=s.count || status!=((s.failures || s.changes) ? 1 : 0)) status=2;
+                if (formatting && !s.failures && !format_complete(&s)) status=2;
             } else status=finish_locks(s.pins,status);
         }
     }
@@ -624,8 +666,13 @@ static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
         if (checking && error) status=2;
     }
     if (checking) {
-        if (status==2) fputs("c100 check: incomplete project check (invalid inventory or tool failure)\n",stderr);
-        else printf("Checked %u project root%s, %u failure%s\n",s.count,s.count==1 ? "" : "s",
+        if (status==2) fprintf(stderr,"c100 %s: incomplete project check (invalid inventory or tool failure)\n",
+                               command_name(&s));
+        else if (formatting) {
+            if (s.failures) fputs("c100 fmt: project rejected before formatting\n",stderr);
+            else printf("Checked %u project file%s, %u formatting failure%s\n",
+                        s.formatted,s.formatted==1 ? "" : "s",s.changes,s.changes==1 ? "" : "s");
+        } else printf("Checked %u project root%s, %u failure%s\n",s.count,s.count==1 ? "" : "s",
                     s.failures,s.failures==1 ? "" : "s");
         if (fflush(stdout) || ferror(stdout) || ferror(stderr)) return 2;
         return status;
@@ -635,6 +682,10 @@ static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
     if (!status) printf("%s %u project lock%s in %s\n",verify ? "Verified" : "Published",
                         s.count,s.count==1 ? "" : "s",dest);
     return status;
+}
+
+int project_format(Context *ctx, char *root, char *locks) {
+    return project_batch(ctx,root,locks,FORMAT_PROJECT);
 }
 
 int project_checks(Context *ctx, char *root, char *locks) {

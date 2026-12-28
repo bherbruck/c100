@@ -36,6 +36,18 @@ bool check_lock(Context *, const char *path, const char *target);
 int write_lock(Context *, const char *path, const char *target);
 bool write_lock_fd(Context *, int fd, const char *target);
 struct stat;
+typedef struct FormatPlan FormatPlan;
+int project_format(Context *, char *root, char *locks);
+int check_file_format(Context *, const char *path);
+FormatPlan *format_plan(Context *);
+bool collect_formats(FormatPlan *, Module *);
+unsigned format_count(FormatPlan *);
+int format_index(FormatPlan *, unsigned);
+bool formats_current(FormatPlan *);
+Source *read_regular_source(Context *, int dir, const char *name, const char *path,
+                            const struct stat *inventory);
+bool project_inventory_current(const char *root, int tests, unsigned count);
+bool project_file_current(const char *, const struct stat *);
 typedef struct LockPlan LockPlan;
 int project_checks(Context *, char *root, char *locks);
 int check_project_root(Context *, Options *, int tests, const struct stat *inventory);

@@ -302,7 +302,9 @@ static int usage(FILE *stream) {
           "       c100 test [FILE | --lint | --stage 0|1|2|3|all]\n"
           "       c100 test --project DIR [--async NAME [--input-hex HEX]] [--locked LOCKDIR] [--stage 0|1|2|3|all]\n"
           "       c100 mcp [ROOT]\n"
-          "       c100 fmt|doc|status|lsp ...\n", stream);
+          "       c100 fmt FILE [--check]\n"
+          "       c100 fmt --project DIR --check [--locked LOCKDIR]\n"
+          "       c100 doc|status|lsp ...\n", stream);
     return 2;
 }
 
@@ -328,6 +330,19 @@ static int driver(Context *c, int argc, char **argv) {
         return project_locks(c,argv[3],argv[5],EQS(argv[4],"--verify"));
     }
     if (EQS(cmd,"fmt")) {
+        if (argc>=3 && EQS(argv[2],"--project")) {
+            if (argc<5 || !*argv[3]) return usage(stderr);
+            bool check=false;
+            char *locks=NULL;
+            for (int i=4; i<argc; ++i) {
+                if (EQS(argv[i],"--check") && !check) check=true;
+                else if (EQS(argv[i],"--locked") && !locks && i+1<argc && *argv[i+1])
+                    locks=argv[++i];
+                else return usage(stderr);
+            }
+            return check ? project_format(c,argv[3],locks) : usage(stderr);
+        }
+        if (argc==4 && EQS(argv[3],"--check") && *argv[2]) return check_file_format(c,argv[2]);
         if (argc==3) return format_source(c,argv[2]);
         if (argc==4 && EQS(argv[2],"--json")) return format_source(c,argv[3]);
         if (argc==4 && (EQS(argv[2],"--") || EQS(argv[3],"--json"))) return format_source(c,argv[2]);

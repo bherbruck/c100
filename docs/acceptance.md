@@ -64,6 +64,63 @@ and no completed summary. For a single root's JSON diagnostics use
 Run `python3 tools/test_project_check.py build/c100` to exercise the
 offline install, exact diagnostics, lock handling and discovery guards.
 
+## Checking project formatting
+
+Use `fmt --project DIR --check` to compare every reachable project source
+with the [installed C100 formatter](../tools/format.c100). This command
+reads the sources without modifying them, running project code, invoking
+a backend or writing a cache. Stage zero and the installed tools work
+with an empty PATH.
+
+```sh
+PATH='' build/c100 fmt --project examples/project --check
+PATH='' build/c100 fmt --project examples/async_project --check
+```
+
+The first example checks three files, the test root and both modules
+in `support/`. Its standalone `main.c100` lies outside the test graph.
+
+```text
+Checked 3 project files, 0 formatting failures
+```
+
+The [coordinator](../tools/accept.c100) first runs the same inventory,
+import, semantic and optional lock checks as
+[`check --project DIR`](#checking-a-project-without-executing-tests).
+It requires every root to pass before formatting. It visits roots in byte
+order and each root's imports in depth-first order. The first path to
+each physical file determines its report, including when several roots
+import a shared dependency or an imported file is itself a root. Installed
+`std.*` dependencies participate in checking and locking. Their formatting
+is outside the project check.
+
+```sh
+build/c100 lock --project examples/project -o build/format-pins
+PATH='' build/c100 fmt --project examples/project --check --locked build/format-pins
+```
+
+The command exits 0 when all sources match. Each mismatch prints
+`c100 fmt: would reformat PATH` on stderr. The summary on stdout counts
+distinct project files. Formatting differences, rejected roots and stale
+locks exit 1. Rejected roots and stale locks suppress the formatting
+pass and its summary. Missing locks, unsafe entries, incomplete checks,
+tool errors and changes detected during the final inventory check exit 2.
+Keep the tree stable throughout the operation. The adapter retains up to
+16,384 distinct files and 128 MiB of local source bytes. It rechecks
+those bytes, root entries and required lock metadata before reporting
+completion. There is no filesystem transaction across files.
+
+For a single regular file, `fmt FILE --check` compares the same bytes as
+`fmt FILE` and leaves stdout empty. This token-based check also works on
+unfinished edits. It requires a regular file with a non-symlink final
+component. Use ordinary `fmt FILE` to inspect the proposed output.
+Refreshing a reviewed import lock can be necessary after whitespace
+changes to a dependency because the lock includes exact source bytes.
+
+Run `python3 tools/test_project_format.py build/c100` to check a minimal
+offline install, graph traversal, stale locks, concurrent changes and
+incomplete coordinator runs.
+
 ## Testing a local project offline
 
 Use `c100 test --project DIR` to run the project's own tests. The installed

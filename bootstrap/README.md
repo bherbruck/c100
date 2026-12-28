@@ -39,6 +39,8 @@ The `live`, `watch` and `serve` commands accept [`--require-cert FUNCTION ARTIFA
 | `live FILE [--native [--llvm-lib ABS_PATH]]` | Start a versioned line-oriented session |
 | `test [FILE \| --lint \| --stage 0\|1\|2\|3\|all]` | Run the [C100 acceptance suite](../docs/acceptance.md), lint its manifest or execute one file |
 | `fmt FILE` | Run the [C100 formatter](../tools/format.c100) with tokenized braces. Writes to stdout |
+| `fmt FILE --check` | Compare a regular file with the formatter output without rewriting it |
+| `fmt --project DIR --check [--locked LOCKDIR]` | [Check reachable project files](../docs/acceptance.md#checking-project-formatting) once per physical source |
 | `doc FILE` | Run the [C100 Markdown generator](../tools/doc.c100) on checked declarations |
 | `status [FILE]` | Report target and ABI information or the current source index |
 | `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
