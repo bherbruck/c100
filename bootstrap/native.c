@@ -105,9 +105,23 @@ static bool byte_slice(Node *arg, unsigned flags) {
 
 /* Only root declarations can select a freestanding entry. The two slice
  * entries share a first parameter, and only transform_main accepts output. */
-bool core_profile(Context *c, Program *p) {
+bool core_profile(Context *c, Program *p, const char *target) {
+    if (!target) target=C100_TARGET;
     if (p->tasks) {
-        diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
+        for (Module *m=c->modules; m; m=m->next) {
+            for (Node *n=m->imports; n; n=n->next) {
+                bool stream=!strcmp(n->name,"std.stream");
+                if (stream || !strcmp(n->name,"std.async")) {
+                    diagnose(c,n->span,"E0600",
+                             "%s unavailable on freestanding %s. Async functions require the hosted task runtime. %s",
+                             n->name,target,stream ? "Use std.text.parse_message on input bytes"
+                                                   : "Use a synchronous entry or run on hosted " C100_TARGET);
+                    return false;
+                }
+            }
+        }
+        diagnose(c,(Span){c->modules->source,0,0},"E0600",
+                 "Async functions require the hosted task runtime. Use a synchronous entry on freestanding %s",target);
         return false;
     }
     for (Node *d=c->modules->templates; d; d=d->next) {
@@ -136,7 +150,7 @@ bool core_profile(Context *c, Program *p) {
     }
     Ins *x = unsupported_core_instruction(p);
     if (x) {
-        diagnose(c,x->span,"E0600","Freestanding code cannot use allocation, free or arenas");
+        diagnose(c,x->span,"E0600","Freestanding code cannot use allocation, free or arenas on %s. Supply caller-owned storage",target);
         return false;
     }
     return true;
@@ -258,7 +272,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         print_diagnostics(c,false);
         return 1;
     }
-    if ((o->host && !host_signatures(c,p,o->host)) || (o->core && !core_profile(c,p))) {
+    if ((o->host && !host_signatures(c,p,o->host)) || (o->core && !core_profile(c,p,o->target))) {
         print_diagnostics(c,false);
         return c->failed ? 2 : 1;
     }

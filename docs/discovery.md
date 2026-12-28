@@ -209,3 +209,18 @@ AArch64 CLI, LSP and MCP comparisons.
 
 Run `python3 tools/test_service.py build/c100` to compare all three
 interfaces, test unavailable queries and compile the published examples.
+
+## Capability errors in imports
+
+For example, a program importing `std.net` has no built-in network
+transport. An unavailable standard module reports E0200 at the import,
+with the requested triple and hosted or freestanding profile. The
+diagnostic distinguishes host facilities from portable alternatives.
+`std.http` and `std.ws` can parse buffers provided by the embedder.
+Neither opens sockets. Only a hosted async run can use `--input-file`.
+
+An installed module requiring the task runtime, such as `std.stream`,
+reports E0600 on freestanding targets. A synchronous `bytes_main` can
+instead call `std.text.parse_message` on bytes supplied by the host.
+The [target regression](../tools/test_target.py) compares check, lock and
+build diagnostics on indirect imports to both supported targets.

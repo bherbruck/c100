@@ -30,7 +30,7 @@ void index_module(Context *);
 Program *compile(Context *, Options *, FILE *report);
 Program *compile_update(Context *, Options *, bool *same_interface);
 bool core_ops(Program *p);
-bool core_profile(Context *, Program *);
+bool core_profile(Context *, Program *, const char *target);
 bool project_entry_current(Context *, const Options *);
 int native(Context *, Program *, Options *);
 int live(Options *);

@@ -84,6 +84,31 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
     for flags in (["--target", ARM[-1]], ARM + ARM[1:], ["--freestanding", "--target", "unknown"]):
         run("check", unit, *flags, status=2)
     src = work/"bad.c100"
+    # A target-specific diagnostic must survive transitive resolution and
+    # refer to the failing module's import, including with Clang unavailable.
+    dep = work/"feature.c100"
+    src.write_text("module invalid;import feature;i32 main(){return 0;}")
+    for name, hint in (("net","std.http"), ("fs","bytes_main"), ("process","host"),
+                       ("time","elapsed ticks"), ("sync","std.channels"),
+                       ("missing","capabilities"), ("stream","std.text"), ("async","synchronous")):
+        dep.write_text(f"module feature; import std.{name};")
+        expected = "E0600" if name in ("stream", "async") else "E0200"
+        for flags in (ARM, HOST):
+            report = json.loads(run("check",src,"--json",*flags,status=1).stdout)
+            row, = report["diagnostics"]
+            assert row["code"]==expected and Path(row["file"])==dep, row
+            assert f"std.{name}" in dep.read_text()[row["start"]:row["end"]], row
+            assert all(t in row["message"] for t in (flags[-1],hint,"freestanding",f"std.{name}")), row
+            for cmd in ("lock","build"):
+                message = run(cmd,src,*flags,"-o",arm,status=1).stderr.decode()
+                assert row["message"] in message and arm.read_bytes()==arm_bytes, message
+        if expected=="E0600":
+            check(src)
+        else:
+            message = run("check",src,status=1).stderr.decode()
+            assert HOST[-1] in message and "hosted" in message, message
+            if name=="fs":
+                assert "--input-file" in message
     for code, body in (
         ("E0301", "i32 unused(){return 1;}"),
         ("E0600", "i32 main(){return 0;} void unused(){auto x=alloc(1);free(x);}"),

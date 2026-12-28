@@ -150,9 +150,9 @@ static void record_ref(void *data, Node *fn) {
         c->examples[c->samples].unavailable = true;
 }
 
-static bool entry_point(Context *unit, Program *program, Sample *s, bool core) {
-    if (core) {
-        if (!core_profile(unit,program)) return false;
+static bool entry_point(Context *unit, Program *program, Sample *s, const char *core_target) {
+    if (core_target) {
+        if (!core_profile(unit,program,core_target)) return false;
         Node *arg = program->entry->decl->params;
         s->entry = !arg ? "main" : arg->next ? "transform_main" : "bytes_main";
         return true;
@@ -185,7 +185,7 @@ static bool collect(Catalogue *c, const char *name, bool library) {
     } else {
         Sample *s = c->examples+c->samples;
         *s = (Sample){0};
-        if (!entry_point(&unit,program,s,c->core)) {
+        if (!entry_point(&unit,program,s,c->core ? c->target : NULL)) {
             context_free(&unit);
             return true;
         }
@@ -273,7 +273,7 @@ static int test_sample(Catalogue *c, Sample *s) {
     Program *p=compile(&unit,&o,NULL);
     int status=2;
     Sample verified={0};
-    if (!p || !entry_point(&unit,p,&verified,false) || verified.async!=s->async ||
+    if (!p || !entry_point(&unit,p,&verified,NULL) || verified.async!=s->async ||
         unit.revision!=s->revision || strcmp(unit.modules->source->data,s->source)) {
         print_diagnostics(&unit,false);
         fprintf(stderr,"c100 test: invalid or changed example %s\n",s->path);

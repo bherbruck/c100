@@ -39,9 +39,28 @@ bool same_file(const char *a, const char *b) {
     return realpath(a,first) && realpath(b,second) && !strcmp(first,second);
 }
 
+/* Missing facilities have different remedies from unknown module names.
+ * A portable codec never provides its own transport or filesystem. */
+static const char *missing_facility(const char *name, bool core) {
+    if (EQS(name,"std.fs"))
+        return core ? "Filesystem access requires a host. Pass bytes to bytes_main and parse with std.io"
+                    : "Filesystem API unavailable. Use --input-file with an async reader for file input";
+    if (EQS(name,"std.net"))
+        return "Network transport unavailable. Supply bytes from the host to std.http or std.ws";
+    if (EQS(name,"std.process"))
+        return "Process creation unavailable. Launch child processes in the embedding host";
+    if (EQS(name,"std.time"))
+        return core ? "Clock unavailable. Pass elapsed ticks from the host"
+                    : "Wall clock unavailable. Use sleep_ticks for virtual delays";
+    if (EQS(name,"std.sync"))
+        return "Thread synchronization unavailable. Use std.channels for a single coordinator";
+    return "Use c100 capabilities --target with this target to list installed modules";
+}
+
 /* std.* has one toolchain root. A matching project path is a conflict,
    except when compiling examples in the distribution itself. */
-static char *library(Context *c, Span where, const char *name, const char *project) {
+static char *library(Context *c, Span where, const char *name, const char *project,
+                     const Options *o) {
     char *base = sibling(c,"../std");
     if (!base) { c->failed = true; return NULL; }
     char *file = module_path(c,base,name+4);
@@ -51,14 +70,16 @@ static char *library(Context *c, Span where, const char *name, const char *proje
         return NULL;
     }
     if (!inside(base,file) || access(file,R_OK)) {
-        diagnose(c,where,"E0200","%s unavailable on %s. This toolchain provides portable core modules only",name,C100_TARGET);
+        diagnose(c,where,"E0200","%s unavailable on %s (%s). %s",name,
+                 o->target ? o->target : C100_TARGET,o->core ? "freestanding" : "hosted",
+                 missing_facility(name,o->core));
         return NULL;
     }
     return file;
 }
 
 static void imports(Context *c, Module *m, const char *root, unsigned depth,
-                    const struct stat *overlay) {
+                    const struct stat *overlay, const Options *o) {
     if (depth > 128) {
         diagnose(c, (Span){m->source,0,0}, "E0303", "Import depth exceeded");
         return;
@@ -72,7 +93,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth,
             char *path = module_path(c,root,n->name);
             watch_file(c->watch,path);
             if (!strncmp(n->name,"std.",4)) {
-                path = library(c,n->span,n->name,path);
+                path = library(c,n->span,n->name,path,o);
                 if (!path) return;
             } else if (!inside(root,path) || access(path,R_OK)) {
                 diagnose(c, n->span, "E0301", "Cannot find module %s", n->name);
@@ -93,7 +114,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth,
                 diagnose(c, n->span, "E0303", "Expected module %s, found %s", n->name, (*tail)->name);
                 return;
             }
-            imports(c, *tail, root, depth+1, overlay);
+            imports(c, *tail, root, depth+1, overlay,o);
         }
         n->imported = *tail;
     }
@@ -136,7 +157,7 @@ bool sources_match(Context *c, const Options *o, const Source *disk_entry) {
         Source *s=m->source;
         if (!strncmp(m->name,"std.",4)) {
             const char *project=m==c->modules ? s->path : module_path(c,root,m->name);
-            char *path=library(c,(Span){s,0,0},m->name,project);
+            char *path=library(c,(Span){s,0,0},m->name,project,o);
             if (!path || !same_file(path,s->path)) return false;
         } else if (m!=c->modules && !inside(root,s->path)) return false;
         /* A project benchmark edits only its private overlay. Compare the
@@ -161,9 +182,9 @@ static bool elaborate(Context *c, Options *o) {
     if (!root) return false;
     c->modules = root;
     if (!strncmp(root->name,"std.",4) &&
-        !library(c,(Span){root->source,0,0},root->name,root->source->path)) return false;
+        !library(c,(Span){root->source,0,0},root->name,root->source->path,o)) return false;
     struct stat disk;
-    imports(c, root, project_root(c,o), 0, o->overlay && !stat(o->file,&disk) ? &disk : NULL);
+    imports(c, root, project_root(c,o), 0, o->overlay && !stat(o->file,&disk) ? &disk : NULL,o);
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
     return check_program(c, root, o->executable);
 }
@@ -707,7 +728,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
                 print_diagnostics(c,o.json);
                 return 2;
             }
-            if (o.core && !build && !core_profile(c,p)) {
+            if (o.core && !build && !core_profile(c,p,o.target)) {
                 print_diagnostics(c,o.json);
                 return c->failed ? 2 : 1;
             }
