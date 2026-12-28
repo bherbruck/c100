@@ -1,4 +1,4 @@
-"""Differential tests for whole-program compact byte staging and the fallback."""
+"""Differential tests for reachable compact byte staging and the fallback."""
 import ctypes as ct
 import os
 from pathlib import Path
@@ -61,7 +61,7 @@ i32 transform_main(slice<u8> input, slice_mut<u8> output) {
     return cast<i32>(output[1]);
 }
 """
-# One incompatible body suffices even when unreachable from the entry.
+# Each incompatible body must be excluded only when it is unreachable.
 FALLBACK = [
     "u8 unused(){ u8[2] a=[4,5]; return a[1]; }",
     "u8 unused(){ u8[1] a=[5]; auto s=view(a,0,1); return s[0]; }",
@@ -147,8 +147,18 @@ def main(tmp):
         for n in range(cells):
             execute(fn, src, initial, 7, None, None, n)
         execute(fn, src, initial, 0, -7, b"7!\xfed", cells)
-    for i, body in enumerate(FALLBACK):
-        fn = build(tmp, f"fallback{i}", "module fallback;\n"+body+ENTRY, "2", False)
+    calls = ["unused()", "unused()", "unused(view(a,0,1))", "unused(view_mut(a,0,1))",
+             "unused(input)", "unused()", "unused()", "unused(input[0])", "unused()", "unused(input[0])"]
+    assert len(calls) == len(FALLBACK)
+    for i, (body, call) in enumerate(zip(FALLBACK, calls)):
+        prefix = "module fallback;\n"+body
+        fn = build(tmp, f"dead{i}", prefix+ENTRY, "2", True)
+        execute(fn, b"\x11\xfe", b"\xaa\xbc", 0, 188, b"\xfe\xbc")
+        # All branches count even when they are skipped by the test input.
+        local = {2:"i8[1] a=[1];", 3:"u16[1] a=[1];"}.get(i,"")
+        probe = f"if(input[0]==0){{{local}return cast<i32>({call});}}"
+        entry = ENTRY.replace("output[0] =", probe+"output[0] =")
+        fn = build(tmp, f"fallback{i}", prefix+entry, "2", False)
         execute(fn, b"\x11\xfe", b"\xaa\xbc", 0, 188, b"\xfe\xbc")
     # Size alone no longer forces fallback. Keep the original large body.
     wide = "u8 unused(u8 x){" + "x=x+1;"*250 + "return x;}"

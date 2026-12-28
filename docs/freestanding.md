@@ -245,7 +245,7 @@ compare loop results, exact scratch thresholds and depth failures.
 
 A second path handles loops that miss whole-frame promotion in an
 optimized freestanding [byte transform](../bench/combined.md). It
-requires the packed byte checks on the entire program. The checked
+requires the packed byte checks on every reachable function. The checked
 profile excludes escaping frame addresses, indirect calls, captures,
 untyped storage and non-scalar results. A direct call can take slice
 descriptors referring to staged bytes. It cannot take a pointer to a
@@ -275,7 +275,7 @@ recognized reduction can use the existing guarded fast path, with the
 checked loop on guard failure. The emitter sizes its analysis
 storage from the largest checked slot and instruction counts. Both are
 bounded by the existing IR limit of 1,048,576. It checks the layout of
-every function, allocates the workspace before writing the module, and
+every reachable function, allocates workspace before writing LLVM and
 falls back to ordinary staging for the entire module if an optional
 allocation fails. The compiler's workspace grows linearly with these
 counts. The generated private array remains bounded by 128 cells.
@@ -335,14 +335,37 @@ four caller ranges, copies input and initial output, and publishes only on
 success. Slice descriptors remain pairs of cells. Views and indexes use
 one-byte stride for this mode. Indexed loads zero-extend a single byte.
 
-[Selection](../bootstrap/packed.h) checks the entire program, including
-unreachable functions. Only scalar values, byte slices, their views and
-direct calls operating on those representations are eligible. An IR check
-tracks both cells of each descriptor, the type of each address and each
-callee signature. Arrays, other pointer origins, escaped index addresses,
-unsupported constructs and unavailable workspace keep ordinary staging.
-[Tests](../tools/test_packed.py) compare both paths at scratch boundaries
-and on traps and verify which layout each compilation used.
+[Selection](../bootstrap/packed.h) starts with the sole freestanding
+entry, `transform_main`. All source definitions still pass through the
+frontend, proof gates, checked IR and freestanding restrictions. The
+layout check covers the complete set of functions reachable through
+direct calls. It includes calls on both sides of a branch, even a branch
+that never executes in the test inputs.
+
+The compiler verifies the correspondence between the emitted slot order
+and the IR function table. It checks each reachable body's signature,
+typed syntax and instructions. Only scalar values, byte slices, their
+views and direct calls operating on those representations are eligible.
+Every call needs a constant target slot and a zero environment defined
+in the same basic block. The IR check tracks both cells of each
+descriptor, every address origin and the callee signature. A work queue
+visits each target once, including recursive calls. The walk uses space
+linear in the number of functions plus the largest reachable body.
+
+If any reachable function fails these checks or the compiler cannot
+allocate the workspace, the entire transform keeps ordinary staging.
+The compiler makes this decision before writing LLVM. When selecting
+compact staging it omits definitions outside the call graph, leaving a
+null slot for each so that all surviving IDs stay unchanged. An unused
+function working on a local array can therefore coexist with a compact
+transform. A reachable call to that function requires ordinary staging.
+Hosted compilation, live patches, other freestanding entry types and
+`--opt 0` do not use this selection.
+
+[Layout tests](../tools/test_packed.py) compare both paths at scratch
+boundaries and on traps. [IR tests](../tools/test_compact.py) exercise
+missing targets, table mismatches, workspace failure and the emitted
+slot order.
 
 ## Guarded reductions
 

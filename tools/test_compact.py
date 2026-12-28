@@ -100,10 +100,22 @@ int main(int argc, char **argv) {
 #ifdef BASELINE
     assert(packed_program(&p)==(slots<=1024 && ops<=4096));
 #else
-    assert(packed_program(&p));
+    bool *reachable=packed_program(&p);
+    assert(reachable && reachable[1] && reachable[2]==(call!=0));
+    /* A different table, alias slot or changed order cannot justify a
+       single-layout entry even when its helper appears unused. */
+    table[2]=&f;
+    assert(!packed_program(&p));
+    table[2]=&h;
+    h.table=NULL;
+    assert(!packed_program(&p));
+    h.table=table;
+    h.id=1;
+    assert(!packed_program(&p));
+    h.id=2;
 #endif
 #ifndef BASELINE
-    if (slots==129) {
+    if (slots==129 || (ops==64 && call)) {
         /* Every optional allocation must fail back to a consistent
            ordinary module before the driver chooses the runtime ABI. */
         FILE *sink=tmpfile();
@@ -122,11 +134,12 @@ int main(int argc, char **argv) {
     if (slots==256) {
         Leaf leaf;
         Promotion w={0};
-        assert(prepare_promotion(&w,&p));
+        assert(prepare_promotion(&w,&p,reachable));
         assert(compact_frame(&leaf,&f,&w)==128);
         assert(w.map[160]==128 && !w.map[161]);
         release_promotion(&w);
     }
+    free(reachable);
 #endif
     module(&p,stdout,false,false,true,NULL,"x86_64-pc-linux-gnu",true);
     return 0;
@@ -202,8 +215,14 @@ def boundary(tmp, cc, tree, baseline):
             assert "; scratch-clear=16" in text, text.split("; scratch-clear=")[-1][:50]
         assert f"@{reserve}(ptr %m, i32 {cells}," in text
         if not baseline:
-            assert "@c100_reserve(ptr %m, i32 3," in text
-            assert "; scratch-clear=1\n" in text
+            if call:
+                assert "@c100_reserve(ptr %m, i32 3," in text
+                assert "; scratch-clear=1\n" in text
+                assert "[ptr null, ptr @f1, ptr @f2]" in text
+            else:
+                assert "define internal void @f2" not in text
+                assert "[ptr null, ptr @f1, ptr null]" in text
+                assert "; f2 omitted: unreachable from transform_main" in text
         run(CLANG, "-O2", "-S", ll, "-o", asm)
         flags = ["-DC100_CORE_PACKED"] if packed else []
         run(CLANG, "-O2", *flags, "-DC100_CORE_TRANSFORM",

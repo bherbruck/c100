@@ -459,7 +459,7 @@ static bool private_leaf(Leaf *leaf, const Function *f) {
     return private_frame(leaf,f,false);
 }
 
-/* Only after packed_program has checked every function. A local address is
+/* Only for reachable, checked packed functions. A local address is
  * a single-block token for K_LOAD/K_STORE. Byte addresses point into the
  * staged slices. Neither can escape into a call, a copy or a return.
  *
@@ -692,9 +692,10 @@ static void release_promotion(Promotion *w) {
     free(w->ranges);
 }
 
-static bool prepare_promotion(Promotion *w, const Program *p) {
+static bool prepare_promotion(Promotion *w, const Program *p, const bool *reachable) {
     unsigned slots=0, ops=0;
     for (const Function *f=p->first; f; f=f->next) {
+        if (!reachable[f->id]) continue;
         if (f->slots>slots) slots=f->slots;
         if (f->count>ops) ops=f->count;
     }
@@ -730,7 +731,8 @@ static void promotion_blocks(Promotion *w, const Function *f) {
 
 static bool module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target, bool optimize) {
     Promotion work={0};
-    bool packed = optimize && packed_program(p) && prepare_promotion(&work,p);
+    bool *reachable = core && optimize && !selected ? packed_program(p) : NULL;
+    bool packed = reachable && prepare_promotion(&work,p,reachable);
     Emitter state = {.out=out,.core=core,.patch=selected!=NULL,.packed=packed,.work=&work}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
@@ -763,11 +765,20 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         line("@c100_live_slots = protected global ptr null\n");
     } else {
         line("@slots = private constant [%u x ptr] [ptr null", p->count+1);
-        for (Function *f = p->first; f; f = f->next) line(", ptr @f%u", f->id);
+        /* Retain the checked IDs, including holes. No code outside the
+         * closed graph is emitted with the packed runtime. */
+        for (Function *f = p->first; f; f = f->next) {
+            if (packed && !reachable[f->id]) line(", ptr null");
+            else line(", ptr @f%u", f->id);
+        }
         line("]\n");
     }
     for (Function *f = p->first; f; f = f->next) {
         if (selected && !selected[f->id]) continue;
+        if (packed && !reachable[f->id]) {
+            line("; f%u omitted: unreachable from transform_main\n",f->id);
+            continue;
+        }
         e->id = 0;
         if (packed) promotion_blocks(&work,f);
         /* Clang's -ffreestanding applies to C, not prebuilt IR. Prevent
@@ -856,6 +867,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         line("}\n");
     }
     release_promotion(&work);
+    free(reachable);
     if (selected) return false;
     /* Project tests report every result bit separately from traps and tool
      * failures. Preserve unsigned output for u32 task entries. */

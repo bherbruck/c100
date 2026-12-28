@@ -14,7 +14,7 @@ static bool packed_scalar(const Type *t) {
 
 /* In the checked AST, only byte slice parameters, copies and subviews
  * can introduce slices. No user pointers, array storage, captures or
- * indirect callees, even inside a clause or an unused function. */
+ * indirect callees, even inside a clause or a conditional branch. */
 static bool packed_tree(const Node *n) {
     for (; n; n=n->next) {
         if (n->type && !packed_scalar(n->type) && !byte_slice_type(n->type)) return false;
@@ -80,13 +80,28 @@ static bool packed_signature(const Function *f, PackedKind *cells, unsigned coun
     return at==count;
 }
 
+/* A freestanding transform has one entry and a fixed private slot table.
+ * Enqueue a callee only after checking its immutable slot ID, environment
+ * and signature. Mark on enqueue, so recursion requires no special case. */
+typedef struct {
+    bool *seen;
+    unsigned *queue;
+    unsigned count;
+} PackedCalls;
+
+static void packed_visit(PackedCalls *calls, unsigned id) {
+    if (calls->seen[id]) return;
+    calls->seen[id]=true;
+    calls->queue[calls->count++]=id;
+}
+
 /* The builder allocates fresh expression slots in source order. Track
  * complete slice descriptors and prohibit any conversion between values
  * and addresses. Index addresses are unique temporaries consumed only by
  * single-cell loads/stores in the same block. K_ADDR continues to address
  * ordinary frame cells, never the contents of a packed slice. */
 static bool packed_body(const Program *p, const Function *f, PackedKind *cells,
-                        unsigned *definition, bool *leader) {
+                        unsigned *definition, bool *leader, PackedCalls *calls) {
     if (!packed_signature(f,cells,f->input,true)) return false;
     for (unsigned pc=0; pc<f->count; ++pc) {
         Ins x=f->code[pc];
@@ -138,6 +153,7 @@ static bool packed_body(const Program *p, const Function *f, PackedKind *cells,
             uint64_t id=f->code[definition[x.a]].imm;
             if (!id || id>p->count || !packed_signature(f->table[id],cells+x.b,x.imm,false))
                 return false;
+            packed_visit(calls,(unsigned)id);
             break;
         }
         case K_OP:
@@ -173,28 +189,56 @@ static bool packed_body(const Program *p, const Function *f, PackedKind *cells,
 
 /* Use the checked IR bounds, independent of the native stack budget.
  * Complete the layout decision before emitting any part of the module. */
-static bool packed_ir(const Program *p, const Function *f) {
+static bool packed_ir(const Program *p, const Function *f, PackedCalls *calls) {
     if (!f->slots || f->slots>FRAME_LIMIT || !f->count || !f->code ||
         f->count>FRAME_LIMIT || f->input>f->slots) return false;
     PackedKind *cells=calloc(f->slots,sizeof *cells);
     unsigned *definition=calloc(f->slots,sizeof *definition);
     bool *leader=calloc(f->count,sizeof *leader);
-    bool ok=cells && definition && leader && packed_body(p,f,cells,definition,leader);
+    bool ok=cells && definition && leader && packed_body(p,f,cells,definition,leader,calls);
     free(leader);
     free(definition);
     free(cells);
     return ok;
 }
 
-static bool packed_program(const Program *p) {
+/* Return the complete set of callable slots or NULL for ordinary staging.
+ * No reachability assumption feeds back into checking or IR validation.
+ * Walk every instruction, including both sides of all conditionals. */
+static bool *packed_program(const Program *p) {
     if (!p->entry || !p->entry->name || strcmp(p->entry->name,"transform_main") ||
-        !p->entry->decl || !p->first || p->tasks) return false;
+        !p->entry->decl || !p->first || p->tasks || !p->count) return NULL;
     const Node *param=p->entry->decl->params;
     if (!param || !param->next || param->next->next ||
-        !byte_slice_type(param->type) || !byte_slice_type(param->next->type)) return false;
-    for (Function *f=p->first; f; f=f->next)
-        if (!packed_ir(p,f) || !packed_tree(f->decl->clauses) || !packed_tree(f->decl->body))
-            return false;
-    return true;
+        !byte_slice_type(param->type) || !byte_slice_type(param->next->type)) return NULL;
+
+    /* The emitted slot table follows list order. Require exact identity
+     * with the table used to validate direct call targets. */
+    Function **table=p->entry->table;
+    if (!table || !p->entry->id || p->entry->id>p->count || table[p->entry->id]!=p->entry)
+        return NULL;
+    unsigned found=0;
+    for (const Function *f=p->first; f; f=f->next) {
+        if (found>=p->count || f->id!=found+1 || f->table!=table || table[f->id]!=f)
+            return NULL;
+        found++;
+    }
+    if (found!=p->count) return NULL;
+    PackedCalls calls={0};
+    calls.seen=calloc((size_t)p->count+1,sizeof *calls.seen);
+    calls.queue=calloc(p->count,sizeof *calls.queue);
+    if (!calls.seen || !calls.queue) goto fallback;
+    packed_visit(&calls,p->entry->id);
+    for (unsigned i=0; i<calls.count; ++i) {
+        const Function *f=table[calls.queue[i]];
+        if (!packed_ir(p,f,&calls) || !packed_tree(f->decl->clauses) ||
+            !packed_tree(f->decl->body)) goto fallback;
+    }
+    free(calls.queue);
+    return calls.seen;
+fallback:
+    free(calls.queue);
+    free(calls.seen);
+    return NULL;
 }
 #endif
