@@ -1,7 +1,8 @@
 module editor;
 
 // Compile this tool with --compiler. --stdio pins a checker selected by
-// the launcher. The protocol cannot open documents from disk or run them.
+// the launcher. LSP never opens documents from disk. --mcp adds one
+// read-only root for C100 sources. Neither protocol runs user programs.
 i32 io_mode() { return 0; }
 i32 io_lock(i32 action, i32 a, i32 b) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
@@ -386,7 +387,20 @@ const i32 FINISH=13;
 const i32 LINE=14;
 const i32 CHARACTER=15;
 
+const i32 TOOL_NAME=16;
+const i32 ARGUMENTS=17;
+const i32 FILE_KEY=18;
+const i32 FUNCTION_KEY=19;
+const i32 QUERY_KEY=20;
+const i32 OK_KEY=21;
+
 i32 fieldName(i32 t) {
+    if (/* name */ same(t,4,213610734,0,0)) { return TOOL_NAME; }
+    if (/* arguments */ same(t,9,8352412793914915169,0,0)) { return ARGUMENTS; }
+    if (/* file */ same(t,4,213595366,0,0)) { return FILE_KEY; }
+    if (/* function */ same(t,8,62416317159553766,0,0)) { return FUNCTION_KEY; }
+    if (/* query */ same(t,5,32721435377,0,0)) { return QUERY_KEY; }
+    if (/* ok */ same(t,2,13807,0,0)) { return OK_KEY; }
     if (/* jsonrpc */ same(t,7,439285729458666,0,0)) { return RPC; }
     if (/* id */ same(t,2,12905,0,0)) { return ID; }
     if (/* method */ same(t,6,3465990189805,0,0)) { return METHOD; }
@@ -465,7 +479,10 @@ void failure(i32 id, i32 code) {
     if (code==32700) { /* Parse error */ lit(8279187344578097360); lit(14703); }
     if (code==32600) { /* Invalid request */ lit(8233023560453306185); lit(4016813471973); }
     if (code==32601) { /* Method not found */ lit(8060461636564890317); lit(443615863738484); }
-    if (code==32602) { /* Invalid document, position or parameters */ lit(7224217243922315081); lit(2331126787473240559); lit(2368259326385911792); lit(7339609096549054831); lit(243053300); }
+    if (code==32602) {
+        if (io_mode()==70) { /* Invalid tool or arguments */ lit(8377138748529162057); lit(8269316550169409519); lit(509790819941095); }
+        else { /* Invalid document, position or parameters */ lit(7224217243922315081); lit(2331126787473240559); lit(2368259326385911792); lit(7339609096549054831); lit(243053300); }
+    }
     if (code==32603) { /* Compiler unavailable */ lit(2370467245875492803); lit(7116728984281839477); lit(13036); }
     /* "}} */ lit(2064034);
 }
@@ -640,7 +657,9 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
 struct Diagnostic { i32 code; i32 low; i32 high; };
 
 Diagnostic check(i32 base, i32 size) {
-    i32 rc=io_lock(22,base,size);
+    return diagnostic(io_lock(22,base,size),size);
+}
+Diagnostic diagnostic(i32 rc, i32 size) {
     if (rc==0) { return Diagnostic{code:0,low:0,high:0}; }
     auto bad=Diagnostic{code:-1,low:0,high:0};
     if (rc!=1 || io_read(0)!=69) { return bad; }
@@ -806,6 +825,7 @@ i32 request(i32 size) {
         failure(0,32600);
         return -1;
     }
+    if (io_mode()==70) { mcpRequest(id,method,params); return -1; }
     bool exitMessage=/* exit */ same(method,4,245005413,0,0);
     i32 kind=0;
     if (/* textDocument/didOpen */ same(method,20,7920582133718856436,8115367017935877989,14181)) { kind=OPEN; }
@@ -843,7 +863,370 @@ i32 request(i32 size) {
     return -1;
 }
 
+// MCP shares only the JSON parser, byte store and compiler diagnostics
+// with LSP. In --mcp mode the host adds one read under its pinned root.
+// These offsets also constrain the host's path and proof-name buffers.
+const i32 PATH_BYTES=30000000;
+const i32 PROOF_NAME=30004096;
+const i32 SOURCE=30010000;
+const i32 REPORT=33000000;
+const i32 MAX_REPORT=400000;
+
+const i32 CHECK_TOOL=1;
+const i32 PROVE_TOOL=2;
+const i32 INDEX_TOOL=3;
+const i32 SEARCH_TOOL=4;
+const i32 DESCRIBE_TOOL=5;
+const i32 EXAMPLES_TOOL=6;
+const i32 CAPS_TOOL=7;
+
+i32 toolNumber(i32 t) {
+    if (!string(t)) { return 0; }
+    if (/* c100_check */ same(t,10,7191020579104495843,107,0)) { return CHECK_TOOL; }
+    if (/* c100_prove */ same(t,10,8565788792501049571,101,0)) { return PROVE_TOOL; }
+    if (/* c100_index */ same(t,10,7334599411664427235,120,0)) { return INDEX_TOOL; }
+    if (/* c100_search */ same(t,11,8269620045476010211,13411,0)) { return SEARCH_TOOL; }
+    if (/* c100_describe */ same(t,13,7198888718672599267,213431538,0)) { return DESCRIBE_TOOL; }
+    if (/* c100_examples */ same(t,13,7909415157133744355,242841200,0)) { return EXAMPLES_TOOL; }
+    if (/* c100_capabilities */ same(t,17,7053067054190696675,65187086474097890,0)) { return CAPS_TOOL; }
+    return 0;
+}
+
+void toolName(i32 tool) {
+    if (tool==CHECK_TOOL) { /* c100_check */ lit(7191020579104495843); lit(107); }
+    if (tool==PROVE_TOOL) { /* c100_prove */ lit(8565788792501049571); lit(101); }
+    if (tool==INDEX_TOOL) { /* c100_index */ lit(7334599411664427235); lit(120); }
+    if (tool==SEARCH_TOOL) { /* c100_search */ lit(8269620045476010211); lit(13411); }
+    if (tool==DESCRIBE_TOOL) { /* c100_describe */ lit(7198888718672599267); lit(213431538); }
+    if (tool==EXAMPLES_TOOL) { /* c100_examples */ lit(7909415157133744355); lit(242841200); }
+    if (tool==CAPS_TOOL) { /* c100_capabilities */ lit(7053067054190696675); lit(65187086474097890); }
+}
+
+void describe(i32 tool) {
+    if (tool==CHECK_TOOL) { /* Check one root-relative C100 file without imports */ lit(7340230804313306179); lit(7839581056255392032); lit(3486644857527237217); lit(7633182655474405424); lit(8132275002951857268); lit(243087727); }
+    if (tool==PROVE_TOOL) { /* Issue and replay an ordered-quotient-v1 certificate for one function */ lit(7268111636051589577); lit(7008136545938536736); lit(7263122223808630894); lit(8421053245119363245); lit(7631854442858183469); lit(8055958072624477414); lit(7992650216322617458); lit(29762419299); }
+    if (tool==INDEX_TOOL) { /* List checked function declarations and byte spans in one C100 file */ lit(7191020562336773324); lit(8414900786443137771); lit(7050824120499156969); lit(7008110605126938866); lit(8305085933985215086); lit(8016894738441154800); lit(7368101759172489966); lit(1668713); }
+    if (tool==SEARCH_TOOL) { /* Search tool names and descriptions in this server */ lit(8063839470523806419); lit(2371030228035712623); lit(8270807038307153761); lit(7584571357430364265); lit(7342700959738171502); lit(240745330); }
+    if (tool==DESCRIBE_TOOL) { /* Describe a tool by its c100_ name */ lit(2363135601651020484); lit(8774282452395692129); lit(3486005026310927520); lit(3499798270047); }
+    if (tool==EXAMPLES_TOOL) { /* Show sample arguments for a tool by its c100_ name */ lit(8132242647893668947); lit(7339696684054098668); lit(7008106238871140974); lit(2374392090873035296); lit(6872705847871208041); lit(27342173984); }
+    if (tool==CAPS_TOOL) { /* List this server's tools and limits */ lit(8346194450872857804); lit(8309083242097113504); lit(7981086207737854496); lit(65253055292706916); }
+}
+
+void example(i32 tool) {
+    if (tool==CHECK_TOOL || tool==INDEX_TOOL) { /* {"file":"examples/midpoint.c100"} */ lit(2482762327715844475); lit(3451894108270394469); lit(3380438943263175917); lit(4304195557603); }
+    if (tool==PROVE_TOOL) { /* {"file":"examples/midpoint.c100","function":"midpoint"} */ lit(2482762327715844475); lit(3451894108270394469); lit(3380438943263175917); lit(8488310452324669667); lit(2482762637759033838); lit(2515747814808040685); lit(125); }
+    if (tool==SEARCH_TOOL) { /* {"query":"certificate"} */ lit(4199016860613366139); lit(7193263794760020386); lit(33627404897); }
+    if (tool==DESCRIBE_TOOL || tool==EXAMPLES_TOOL) { /* {"id":"c100_prove"} */ lit(3586705689031627131); lit(2507338956842457136); lit(125); }
+    if (tool==CAPS_TOOL) { /* {} */ lit(16123); }
+}
+
+i32 requiredKey(i32 tool) {
+    if (tool<=INDEX_TOOL) { return FILE_KEY; }
+    if (tool==SEARCH_TOOL) { return QUERY_KEY; }
+    if (tool==CAPS_TOOL) { return 0; }
+    return ID;
+}
+
+void keyName(i32 key) {
+    if (key==FILE_KEY) { /* "file" */ lit(1195571311394); }
+    if (key==QUERY_KEY) { /* "query" */ lit(153721925105826); }
+    if (key==ID) { /* "id" */ lit(72955042); }
+}
+
+void schema(i32 tool) {
+    /* {"name":" */ lit(2482762327967633787); toolName(tool); /* ","description":" */ lit(7630663053969233442); lit(19396583107492464); describe(tool);
+    /* ","inputSchema":{"type":"object","properties":{ */ lit(6046600949226051106); lit(2519457322757616739); lit(7124283196333374708); lit(8277767169888547562); lit(2515145283782408303); lit(15802);
+    i32 key=requiredKey(tool);
+    if (key>0) { keyName(key); /* :{"type":"string"} */ lit(4198928836328996282); lit(9026796359945894306); }
+    if (tool==PROVE_TOOL) { /* ,"function":{"type":"string"} */ lit(8058016288103567660); lit(7341403551357112686); lit(7484322424057011490); lit(16034); }
+    /* },"required":[ */ lit(8274193946876876413); lit(24549831269); keyName(key);
+    if (tool==PROVE_TOOL) { /* ,"function" */ lit(8058016288103567660); lit(4462); }
+    /* ],"additionalProperties":false},"annotations":{"readOnlyHint":true}} */ lit(7631814826484340317); lit(7341359514489747311); lit(7047263802940357234); lit(7988687629866072556); lit(2515185069410777711); lit(7971251555389717946); lit(8391485554758401260); lit(33818245874);
+}
+
+void listTools() {
+    /* {"tools":[ */ lit(4198990268847690107); lit(91);
+    i32 i=1;
+    while (i<=CAPS_TOOL) {
+        if (i!=1) { emit(44); }
+        schema(i);
+        i=i+1;
+    }
+    /* ]} */ lit(16093);
+}
+
+// All report fragments are compact JSON produced here or by the pinned
+// compiler. No untrusted file contents or argument text enter as raw JSON.
+void report(i32 id,bool ok) {
+    i32 n=get(OUT);
+    copy(REPORT,OUTPUT,n);
+    set(OUT,0);
+    begin(id);
+    /* ,"result":{"content":[{"type":"text","text":" */ lit(2515739432082772268); lit(7983707272438660538); lit(8139078851447656820); lit(2515791659012100453); lit(2482762846324986156);
+    i32 i=0;
+    while (i<n) {
+        i32 ch=byte(REPORT+i);
+        if (ch==34 || ch==92) { emit(92); }
+        emit(ch);
+        i=i+1;
+    }
+    /* "}],"structuredContent": */ lit(8495428931113418402); lit(7989120921444907619); lit(2002236715764);
+    i=0;
+    while (i<n) { emit(byte(REPORT+i)); i=i+1; }
+    /* ,"isError": */ lit(8277558478230933804); lit(7458);
+    if (ok) { /* false */ lit(27354935526); } else { /* true */ lit(213743988); }
+    /* }} */ lit(16125);
+}
+
+bool includes(i32 query,i32 beginPos,i32 endPos) {
+    i32 size=io_get(SIZE,query);
+    i32 base=io_get(BASE,query);
+    while (beginPos+size<=endPos) {
+        i32 i=0;
+        while (i<size && lower(byte(OUTPUT+beginPos+i))==lower(byte(base+i))) { i=i+1; }
+        if (i==size) { return true; }
+        beginPos=beginPos+1;
+    }
+    return false;
+}
+
+void discover(i32 id,i32 tool,i32 value) {
+    if (tool==CAPS_TOOL) {
+        /* {"schema":1,"ok":true,"scope":"server","target":"x86_64-pc-linux-gnu", */ lit(2505047228301496699); lit(8391485245639825594); lit(8133377344272956146); lit(7344749970912612709); lit(7336305584440545650); lit(3944829774564594036); lit(8493128515338376884); lit(194713916921592);
+        /* "imports":false,"source_bytes":2000000,"certificate":"ordered-quotient-v1","tools":[ */ lit(2515211562371478690); lit(8305960628256273210); lit(8427232152818334447); lit(3485998880628718053); lit(7631854442862286896); lit(2482762329846510822); lit(8168284179989608815); lit(8528642824680060917); lit(8347913937635447089); lit(1498402);
+        i32 i=1;
+        while (i<=CAPS_TOOL) {
+            if (i!=1) { emit(44); }
+            emit(34); toolName(i); emit(34);
+            i=i+1;
+        }
+        /* ]} */ lit(16093);
+    } else {
+        if (tool==SEARCH_TOOL) {
+            /* {"schema":1,"ok":true,"scope":"server","matches":[ */ lit(2505047228301496699); lit(8391485245639825594); lit(8133377344272956146); lit(7344749970912612709); lit(7550235360954618226); lit(24549833189);
+            i32 i=1;
+            bool any=false;
+            while (i<=CAPS_TOOL) {
+                i32 pos=get(OUT);
+                toolName(i); emit(32); describe(i);
+                bool found=includes(value,pos,get(OUT));
+                set(OUT,pos);
+                if (found) {
+                    if (any) { emit(44); }
+                    any=true;
+                    emit(34); toolName(i); emit(34);
+                }
+                i=i+1;
+            }
+            /* ]} */ lit(16093);
+        } else {
+            i32 selected=toolNumber(value);
+            if (selected==0) {
+                /* {"schema":1,"ok":false,"scope":"server","error":"Unknown tool id"} */ lit(2505047228301496699); lit(7382678929108834490); lit(8054631939203462753); lit(8567420554482070256); lit(8063074089755523429); lit(8060791826523525490); lit(7584540605486217079); lit(2052452);
+                report(id,false); return;
+            }
+            /* {"schema":1,"ok":true,"scope":"server", */ lit(2505047228301496699); lit(8391485245639825594); lit(8133377344272956146); lit(7344749970912612709); lit(725362);
+            if (tool==DESCRIBE_TOOL) { /* "tool": */ lit(256284154395170); schema(selected); }
+            else { /* "examples":[{"name":" */ lit(8343960126436029090); lit(7339608942222695714); lit(564514); toolName(selected); /* ","arguments": */ lit(7339696684054124066); lit(15642458734); example(selected); /* }] */ lit(12029); }
+            emit(125);
+        }
+    }
+    report(id,true);
+}
+
+bool proofName(i32 value) {
+    i32 size=io_get(SIZE,value);
+    i32 pos=io_get(BASE,value);
+    if (size<1 || size>127) { return false; }
+    i32 i=0;
+    while (i<size) {
+        i32 c=lower(byte(pos+i));
+        if (c!=95 && !(c>=97 && c<=122) && !(i>0 && digit(c))) { return false; }
+        i=i+1;
+    }
+    copy(PROOF_NAME,pos,size);
+    put(PROOF_NAME+size,0);
+    return true;
+}
+
+i32 readSource(i32 value) {
+    i32 n=io_get(SIZE,value);
+    i32 base=io_get(BASE,value);
+    if (n<6 || n>4095 || packed(base+n-5,base+n)!=12986380718) { return -1; }
+    i32 part=0;
+    i32 i=0;
+    while (i<n) {
+        i32 ch=byte(base+i);
+        if (ch==92) { return -1; }
+        if (ch==47) {
+            if (part==i || (i-part==1 && byte(base+part)==46) ||
+                (i-part==2 && byte(base+part)==46 && byte(base+part+1)==46)) { return -1; }
+            part=i+1;
+        }
+        i=i+1;
+    }
+    if (n-part<=5) { return -1; }
+    copy(PATH_BYTES,base,n);
+    put(PATH_BYTES+n,0);
+    return io_lock(23,0,0);
+}
+
+void checked(i32 id,Diagnostic diag) {
+    if (diag.code<0) { failure(id,32603); return; }
+    if (diag.code==0) { /* {"schema":1,"ok":true,"diagnostics":[]} */ lit(2505047228301496699); lit(8391485245639825594); lit(7477003571466697458); lit(4198989958009911278); lit(2059995); }
+    else {
+        /* {"schema":1,"ok":false,"diagnostics":[{"code":"E */ lit(2505047228301496699); lit(7382678929108834490); lit(7049137351695332961); lit(2515136487691646823); lit(2507259787815611834); lit(1134906);
+        emit(48+diag.code/1000);
+        emit(48+diag.code/100%10);
+        emit(48+diag.code/10%10);
+        emit(48+diag.code%10);
+        /* ","start": */ lit(2515765133463557666); lit(58); number(diag.low); /* ,"end": */ lit(256282004640044); number(diag.high);
+        /* }]} */ lit(2060029);
+    }
+    report(id,diag.code==0);
+}
+
+// Validate the compiler report as one compact JSON object before
+// embedding it twice. Preserve the ID before recycling the token table.
+void childReport(i32 id, i32 rc, i32 size) {
+    if (rc!=0) { checked(id,diagnostic(rc,size)); return; }
+    i32 n=0;
+    while (n<MAX_REPORT && io_read(n)>=32) {
+        put(OUTPUT+n,io_read(n));
+        n=n+1;
+    }
+    if (n==0 || n>=MAX_REPORT || io_read(n)!=10 || io_read(n+1)!=-1) {
+        failure(id,32603); return;
+    }
+    i32 raw=io_get(RAW,id);
+    i32 tag=io_get(TAG,id);
+    i32 length=io_get(SIZE,id);
+    set(CURSOR,OUTPUT);
+    set(END,OUTPUT+n);
+    set(COUNT,0);
+    set(FREE,POOL);
+    bool valid=parse(0) && cur()==-1 && io_get(TAG,1)==OBJECT;
+    i32 ok=0;
+    if (valid) { ok=field(1,OK_KEY); }
+    valid=valid && ok>0 && io_get(TAG,ok)==ATOM && byte(io_get(BASE,ok))==116;
+    save(RAW,id,raw); save(TAG,id,tag); save(SIZE,id,length);
+    if (!valid) { failure(id,32603); return; }
+    set(OUT,n);
+    report(id,true);
+}
+
+void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
+    if (tool==PROVE_TOOL && !proofName(target)) { failure(id,32602); return; }
+    i32 n=readSource(value);
+    if (n<0) { failure(id,32602); return; }
+    if (tool==CHECK_TOOL) { checked(id,check(SOURCE,n)); return; }
+    if (tool==INDEX_TOOL) {
+        childReport(id,io_lock(24,SOURCE,n),n);
+        return;
+    }
+    // Issue for the named function, then replay against the identical
+    // source snapshot. Never infer a proof from successful type checking.
+    i32 issued=io_lock(25,SOURCE,n);
+    if (issued!=0) { checked(id,diagnostic(issued,n)); return; }
+    i32 i=0;
+    if (n==LIMIT) { failure(id,32603); return; }
+    put(SOURCE+n,0);
+    while (io_read(i)>=0 && i<8192 && n+1+i<LIMIT) {
+        put(SOURCE+n+1+i,io_read(i));
+        i=i+1;
+    }
+    if (i==0 || io_read(i)!=-1) { failure(id,32603); return; }
+    childReport(id,io_lock(26,SOURCE,n+1+i),n);
+}
+
+bool argument(i32 value) {
+    if (!string(value)) { return false; }
+    i32 size=io_get(SIZE,value);
+    if (size<1 || size>4096) { return false; }
+    i32 base=io_get(BASE,value);
+    i32 i=0;
+    bool visible=false;
+    while (i<size) {
+        i32 c=byte(base+i);
+        if (c<32 || c==127) { return false; }
+        if (c>32) { visible=true; }
+        i=i+1;
+    }
+    return visible;
+}
+
+void callTool(i32 id,i32 params) {
+    i32 tool=toolNumber(field(params,TOOL_NAME));
+    i32 args=field(params,ARGUMENTS);
+    if (tool==0 || args<0 || (args>0 && io_get(TAG,args)!=OBJECT)) { failure(id,32602); return; }
+    i32 required=requiredKey(tool);
+    i32 value=0;
+    i32 target=0;
+    if (args>0) {
+        i32 k=args+1;
+        while (k<io_get(NEXT,args)) {
+            i32 key=fieldName(k);
+            if (!argument(k+1)) { failure(id,32602); return; }
+            if (required!=0 && key==required && value==0) { value=k+1; }
+            else {
+                if (tool==PROVE_TOOL && key==FUNCTION_KEY && target==0) { target=k+1; }
+                else { failure(id,32602); return; }
+            }
+            k=io_get(NEXT,k+1);
+        }
+    }
+    if ((required!=0 && value==0) || (tool==PROVE_TOOL && target==0)) { failure(id,32602); return; }
+    if (tool<=INDEX_TOOL) { projectQuery(id,tool,value,target); }
+    else { discover(id,tool,value); }
+}
+
+void mcpRequest(i32 id,i32 method,i32 params) {
+    if (id==0) { return; }
+    if (!string(id)) {
+        i32 pos=io_get(BASE,id);
+        i32 end=pos+io_get(SIZE,id);
+        if (byte(pos)==45) { pos=pos+1; }
+        while (pos<end) {
+            if (!digit(byte(pos))) { failure(0,32600); return; }
+            pos=pos+1;
+        }
+    }
+    if (/* initialize */ same(method,10,8850614568084993897,101,0)) {
+        begin(id);
+        /* ,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}, */ lit(2515739432082772268); lit(7196703272747974074); lit(7989288566070294127); lit(3484332089166830882); lit(7045469721722640054); lit(7337440553320624368); lit(7845199779204075891); lit(197842827121011);
+        /* "serverInfo":{"name":"c100-direct","version":"1"}}} */ lit(7967935570323798434); lit(7909368882103105510); lit(3269826145978061157); lit(2474881541339919588); lit(4198968380092101366); lit(4328784435362);
+        return;
+    }
+    if (/* ping */ same(method,4,217822448,0,0)) { begin(id); /* ,"result":{}} */ lit(2515739432082772268); lit(264207802); return; }
+    if (/* tools/list */ same(method,10,8346209694500255732,116,0)) { begin(id); /* ,"result": */ lit(2515739432082772268); lit(58); listTools(); emit(125); return; }
+    if (/* tools/call */ same(method,10,7837263354188789748,108,0)) { callTool(id,params); return; }
+    failure(id,32601);
+}
+
+i32 mcp() {
+    while (true) {
+        i32 n=0;
+        i32 c=io_lock(10,0,0);
+        if (c<0) { return 0; }
+        while (c>=0 && c!=10) {
+            if (n<=65536) { put(FRAME+n,c); n=n+1; }
+            c=io_lock(10,0,0);
+        }
+        if (n>65536) { failure(0,32600); }
+        else { i32 ignored=request(n); }
+        if (get(OUT)>0) {
+            emit(10);
+            send(0,get(OUT));
+            i32 sent=io_lock(18,0,0);
+            set(OUT,0);
+        }
+        if (c<0) { return 0; }
+    }
+    return 2;
+}
+
 i32 main() {
+    if (io_mode()==70) { return mcp(); }
     if (io_mode()!=57) { return 2; }
     while (true) {
         i32 size=frame();
