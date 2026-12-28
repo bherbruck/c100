@@ -1,10 +1,9 @@
 """Compare staged project coverage to checked modules under an empty PATH."""
 from collections import Counter
-import ctypes
+import fcntl
 import json
 import os
 from pathlib import Path
-import select
 import shutil
 import signal
 import subprocess
@@ -59,34 +58,32 @@ def image():
 
 
 def change_during_scan(target):
-    # IN_OPEN on the last root follows every earlier module scan. Hold the
-    # process while changing an earlier input. No compiler hooks are used.
-    libc = ctypes.CDLL(None)
-    fd = libc.inotify_init1(os.O_CLOEXEC)
-    assert fd >= 0
-    try:
-        assert libc.inotify_add_watch(fd, os.fsencode(late), 0x20) >= 0
-        with subprocess.Popen([driver, *locked], env=offline, cwd=work,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-            try:
-                assert select.select([fd], [], [], 45)[0]
-                proc.send_signal(signal.SIGSTOP)
-                assert os.WIFSTOPPED(os.waitpid(proc.pid, os.WUNTRACED)[1])
-                before = target.read_bytes() if target.exists() else None
-                target.write_bytes(b"module changed;\n")
-                proc.send_signal(signal.SIGCONT)
-                out, err = proc.communicate(timeout=45)
-                assert proc.returncode == 2 and not out and b"incomplete" in err, (
-                    proc.returncode, out[:100], err[:300])
-                if before is None:
-                    target.unlink()
-                else:
-                    target.write_bytes(before)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-    finally:
-        os.close(fd)
+    # A Linux write lease blocks the driver's first read of the last root,
+    # after earlier sections are staged. Wait for the kernel's lease break
+    # signal so this test never races the compiler's execution speed.
+    with late.open("r+b") as gate:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+        try:
+            fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            with subprocess.Popen([driver, *locked], env=offline, cwd=work,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    assert signal.sigtimedwait({signal.SIGIO}, 30) is not None
+                    before = target.read_bytes() if target.exists() else None
+                    target.write_bytes(b"module changed;\n")
+                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                    out, err = proc.communicate(timeout=45)
+                    assert proc.returncode == 2 and not out and b"incomplete" in err, (
+                        proc.returncode, out[:100], err[:300])
+                    if before is None:
+                        target.unlink()
+                    else:
+                        target.write_bytes(before)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 with tempfile.TemporaryDirectory(prefix="project proof ") as tmp:
@@ -195,7 +192,7 @@ i32 main(){#check(false);return dep.identity::<i32>(shared.one());}
     assert b"E0301" in incomplete(*args, status=1)
     late.write_text("module bad;void f(){#prove(false);}")
     assert b"E0701" in incomplete(*args, status=1)
-    late.write_text("module bad; // " + "a" * 256000 + "\n")
+    late.write_text("module late;\n")
     run("lock", late, "--root", root, "-o", pins / (late.name + ".lock"))
     for target in (pin, leaf, tests / "new.c100"):
         change_during_scan(target)
