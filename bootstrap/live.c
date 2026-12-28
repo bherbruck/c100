@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
+#include <sys/eventfd.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -37,6 +38,15 @@ typedef struct Site {
     struct Site *next;
 } Site;
 
+/* A subscription belongs to the server, not to any candidate. Keep one
+ * bounded rejection reply until the next attempt. */
+typedef struct {
+    Watch *files;
+    char *reply;
+    unsigned attempt;
+    bool dirty, rejected;
+} Automatic;
+
 /* The active generation owns its code, table, layout and visible slots.
    A host handle contains only a slot number, never an image address. */
 typedef struct {
@@ -50,6 +60,7 @@ typedef struct {
     const RequiredProofs *checked; /* immutable session policy, replayed for this generation */
     unsigned rev, ticket;
     struct ProofJob *job;
+    Automatic *automatic;
     /* A root pins this generation, including every frame and poll entry.
        Do not unload the image or replace the program until it drains. */
     AsyncRun *run;
@@ -300,7 +311,7 @@ enum { VERIFIED=64, INVALID, UNAVAILABLE=INVALID+REQUIRED_LIMIT };
 /* live and serve are single-threaded and have at most one proof worker.
  * Collect its status even when the next client might be hours away.
  * Never reap a compiler or linker child belonging to another operation. */
-static volatile sig_atomic_t watched, completion;
+static volatile sig_atomic_t watched, completion, wake_fd=-1;
 
 static void collect_worker(int signal_number) {
     (void)signal_number;
@@ -312,6 +323,12 @@ static void collect_worker(int signal_number) {
         if (done==pid) {
             watched=0;
             completion=WIFEXITED(status) ? WEXITSTATUS(status) : 2;
+            /* Wake a watched session even if no client sends a request.
+             * A full nonblocking counter already has a pending wakeup. */
+            if (wake_fd>=0) {
+                uint64_t one=1;
+                while (write(wake_fd,&one,sizeof one)<0 && errno==EINTR) {}
+            }
         }
     }
     errno=saved;
@@ -375,6 +392,12 @@ static void reply(Snapshot *s, const char *err, Context *candidate, const char *
     if (candidate) write_diagnostics(candidate,s->out); else fputs("[]",s->out);
     if (err) { fputs(",\"error\":",s->out); json_string(s->out,err); }
     if (s->run) progress(s,true);
+    if (s->automatic) {
+        Automatic *a=s->automatic;
+        const char *state=a->dirty ? "queued" : s->job ? "checking" :
+                          a->rejected ? "rejected" : "active";
+        fprintf(s->out,",\"watch\":{\"attempt\":%u,\"state\":\"%s\"}",a->attempt,state);
+    }
     if (failed) {
         fputs(",\"failedCertificate\":",s->out);
         json_string(s->out,failed);
@@ -428,6 +451,17 @@ static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *resu
     Snapshot next = {.rev=current->rev+1, .config=config, .ctx={.pool=current->ctx.pool}};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
+    next.automatic=current->automatic;
+    if (current->automatic && o.required) {
+        const char *checker=sibling(&next.ctx,"../tools/cert.c100");
+        if (checker) watch_file(files,checker);
+        for (unsigned i=0; i<o.required->count; ++i) {
+            if (o.required->artifact[i]) continue;
+            const char *maker=sibling(&next.ctx,"../tools/derive.c100");
+            if (maker) watch_file(files,maker);
+            break;
+        }
+    }
     next.ctx.watch = files;
     next.ctx.baseline = current->ctx.modules;
     next.p = compile(&next.ctx,&o,NULL);
@@ -451,6 +485,11 @@ static const char *proof_error(int rc) {
     return rc==1 ? "certificate rejected" : "certificate tool failure";
 }
 
+static bool fresh(Snapshot *next, Options *o, const ProofInputs *inputs) {
+    if (inputs && !proofs_current(inputs,o->required)) return false;
+    return (!inputs && !next->automatic) || sources_current(&next->ctx,o);
+}
+
 /* Both paths pass the proof gate before invoking any native tool. During
  * delayed commits, check inputs again after a potentially slow link. */
 static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *inputs) {
@@ -458,13 +497,13 @@ static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *
     next.checked=o.required;
     next.out=current->out;
     next.ticket=current->ticket;
-    if (inputs && (!proofs_current(inputs,o.required) || !sources_current(&next.ctx,&o)))
+    if (!fresh(&next,&o,inputs))
         err="stale inputs";
     if (!err && o.shared) {
         o.previous=current->p ? &current->ctx : NULL;
         next.image=patch_prepare(&next.ctx,next.p,o,current->image);
         if (!next.image) err="native build failed";
-        else if (inputs && (!proofs_current(inputs,o.required) || !sources_current(&next.ctx,&o)))
+        else if (!fresh(&next,&o,inputs))
             err="stale inputs";
     }
     if (err) {
@@ -482,6 +521,7 @@ static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *
     Snapshot retired = *current;
     patch_activate(next.image);
     *current = next;
+    if (current->automatic) current->automatic->rejected=false;
     discard(&retired);
     respond(current,NULL,NULL);
     return 0;
@@ -498,7 +538,7 @@ static int publish(Snapshot *current,Options o,Watch *files) {
         /* Even foreground construction uses a closed, immutable tool set.
          * Plain replay keeps the original synchronous file contract. */
         for (unsigned i=0;i<o.required->count;i++) {
-            if (o.required->artifact[i]) continue;
+            if (!current->automatic && o.required->artifact[i]) continue;
             rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
             break;
         }
@@ -538,7 +578,7 @@ static void prepare(Snapshot *s,Options *o) {
     if (s->ticket==UINT_MAX) { respond(s,"ticket limit, restart required",NULL); return; }
     ProofJob *job=calloc(1,sizeof *job);
     if (!job) { respond(s,"proof worker unavailable",NULL); return; }
-    if (!candidate(s,*o,NULL,&job->next)) { free(job); return; }
+    if (!candidate(s,*o,s->automatic ? s->automatic->files : NULL,&job->next)) { free(job); return; }
     unsigned failed;
     int rc=freeze_proofs(&job->inputs,o->required,&job->frozen,&failed);
     if (!rc) {
@@ -661,6 +701,10 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
         return;
     }
     if (!strcmp(cmd,"status")) { respond(s,NULL,NULL); return; }
+    if (s->automatic && (stage || commit || cancel || !strcmp(cmd,"reload"))) {
+        respond(s,"automatic publication enabled",NULL);
+        return;
+    }
     if (commit || cancel) { finish_job(s,o,arg,cancel); return; }
     if (stage || !strcmp(cmd,"reload")) {
         char rev[32];
@@ -785,20 +829,99 @@ static bool remote_request(void *data, char *line, FILE *out) {
     Snapshot *s = &session->active;
     s->out = out;
     bool stop = !strcmp(line,"stop");
-    if (stop) respond(s,NULL,NULL);
+    if (s->automatic && !strcmp(line,"update")) {
+        Automatic *a=s->automatic;
+        if (a->rejected && !a->dirty && !s->job) fputs(a->reply,out);
+        else respond(s,NULL,NULL);
+    }
+    else if (stop) respond(s,NULL,NULL);
     else request(s,session->options,line,&session->state);
     s->out = NULL;
     return !stop;
 }
 
-int serve(Options *o, const char *name) {
+/* A file change supersedes staged work, even if the job just finished.
+ * While an async root pins the table, defer reading the latest source until
+ * it drains. Watch registration precedes reads, so a racing save queues
+ * another attempt. Both source and proof bytes are checked again at commit. */
+static bool advance(void *data, bool files, bool done) {
+    Session *session=data;
+    Snapshot *s=&session->active;
+    Automatic *a=s->automatic;
+    Options *o=session->options;
+    if (done) {
+        uint64_t count;
+        ssize_t n;
+        do n=read(wake_fd,&count,sizeof count); while (n<0 && errno==EINTR);
+        if (n!=sizeof count) return false;
+    }
+    if (files) {
+        int changed=watch_receive(a->files);
+        if (changed<0) return false;
+        if (changed) {
+            drop_job(s);
+            a->dirty=true;
+        }
+    }
+    if (s->run) return true;
+    refresh(s->job);
+    if (!a->dirty && (!s->job || s->job->worker)) return true;
+    FILE *out=fmemopen(a->reply,SESSION_REPLY+1,"w");
+    if (!out) return false;
+    s->out=out;
+    bool ok=true;
+    if (a->dirty) {
+        a->dirty=false;
+        a->rejected=true;
+        if (a->attempt==UINT_MAX) ok=false;
+        else {
+            ++a->attempt;
+            if (o->required) prepare(s,o);
+            else publish(s,*o,a->files);
+            if (watch_arm(a->files)<0) ok=false;
+        }
+    } else {
+        char ticket[32];
+        snprintf(ticket,sizeof ticket,"%u",s->ticket);
+        finish_job(s,o,ticket,false);
+    }
+    s->out=NULL;
+    long size=fflush(out) || ferror(out) ? -1 : ftell(out);
+    if (fclose(out) || size<=0 || size>SESSION_REPLY || a->reply[size-1]!='\n') {
+        /* A large diagnostic must not kill the session or hide rejection. */
+        snprintf(a->reply,SESSION_REPLY+1,
+                 "{\"schema\":1,\"revision\":%u,\"ok\":false,\"error\":\"update reply unavailable\","
+                 "\"watch\":{\"attempt\":%u,\"state\":\"rejected\"}}\n",s->rev,a->attempt);
+    }
+    return ok;
+}
+
+int serve(Options *o, const char *name, bool automatic) {
     int fd = session_listen(name);
     if (fd<0) return 2;
     ArenaPool pool = {0};
     Session session = {.active={.out=stdout, .ctx={.pool=&pool}},.options=o};
-    int rc=publish(&session.active,*o,NULL);
-    if (!rc) rc=fflush(stdout) ? 2 : session_loop(fd,remote_request,&session);
+    Automatic a={.attempt=1};
+    SessionEvents events={.advance=advance,.completion=-1};
+    int rc=2;
+    if (automatic) {
+        a.files=watch_open();
+        a.reply=malloc(SESSION_REPLY+1);
+        events.completion=eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC);
+        if (!a.files || !a.reply || events.completion<0) goto done;
+        session.active.automatic=&a;
+        wake_fd=events.completion;
+    }
+    rc=publish(&session.active,*o,a.files);
+    if (!rc && automatic && (events.files=watch_arm(a.files))<0) rc=2;
+    if (!rc) rc=fflush(stdout) ? 2 :
+        session_loop(fd,remote_request,&session,automatic ? &events : NULL);
+done:
+    wake_fd=-1;
     close(fd);
     close_session(&session.active);
+    if (events.completion>=0) close(events.completion);
+    if (a.files) watch_close(a.files);
+    free(a.reply);
     return rc;
 }

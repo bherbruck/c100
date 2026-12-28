@@ -278,7 +278,7 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT | --derive-cert FUNCTION]... [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 serve FILE --session NAME [--watch] [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT | --derive-cert FUNCTION]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
           "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
@@ -364,7 +364,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
     if (EQS(cmd,"client")) return argc<4 ? usage(stderr) : session_client(argv[2],argc-3,argv+3);
-    bool watching = EQS(cmd,"watch"), serving = EQS(cmd,"serve");
+    bool watching = EQS(cmd,"watch"), serving = EQS(cmd,"serve"), automatic = false;
     bool interactive = watching || serving || EQS(cmd,"live");
     const char *session = NULL;
     const char *action = NULL;
@@ -450,6 +450,7 @@ static int driver(Context *c, int argc, char **argv) {
         else if (profile && EQS(arg,"--freestanding")) o.core = true;
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
+        else if (serving && EQS(arg,"--watch") && !automatic) automatic=true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
         else if (((interactive || build || run || EQS(cmd,"check")) && EQS(arg,"--require-cert")) ||
                  ((serving || EQS(cmd,"live")) && EQS(arg,"--derive-cert"))) {
@@ -529,7 +530,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
     o.executable = !async && (run || (build && !o.shared && !o.core));
     if (o.llvm_lib && !o.shared) return usage(stderr);
-    if (serving) return session ? serve(&o,session) : usage(stderr);
+    if (serving) return session ? serve(&o,session,automatic) : usage(stderr);
     if (watching) return watch(&o,action);
     if (EQS(cmd,"live")) return live(&o);
     if (EQS(cmd,"tokens")) dump_tokens(c, load_source(c,o.file), stdout);

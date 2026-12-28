@@ -13,7 +13,7 @@
 /* One atomic command packet per connection, one JSON reply in one or
  * more packets. Linux abstract sockets disappear when the process exits.
  * Both ends verify credentials before exchanging any program data. */
-enum { LIMIT = 16384, PEERS = 32, REPLY = 1024 * 1024, IO_MS = 2000,
+enum { LIMIT = 16384, PEERS = 32, REPLY = SESSION_REPLY, IO_MS = 2000,
        CLIENT_MS = 120000 };
 
 static int64_t now_ms(void) {
@@ -104,8 +104,8 @@ static bool pending(int fd, Peer *peer) {
     return false;
 }
 
-int session_loop(int fd, SessionRequest request, void *data) {
-    struct pollfd sockets[PEERS+1];
+int session_loop(int fd, SessionRequest request, void *data, const SessionEvents *watch) {
+    struct pollfd sockets[PEERS+3];
     Peer peers[PEERS+1];
     size_t count=1;  /* slot zero is the listener */
     bool running=true;
@@ -120,7 +120,12 @@ int session_loop(int fd, SessionRequest request, void *data) {
             if (left<=0) { timeout=0; break; }
             if (timeout<0 || left<timeout) timeout=(int)left;
         }
-        if (poll(sockets,count,timeout)<0) {
+        size_t total=count;
+        if (running && watch) {
+            sockets[total++]=(struct pollfd){watch->files,POLLIN,0};
+            sockets[total++]=(struct pollfd){watch->completion,POLLIN,0};
+        }
+        if (poll(sockets,total,timeout)<0) {
             if (errno==EINTR) continue;
             break;
         }
@@ -146,6 +151,17 @@ int session_loop(int fd, SessionRequest request, void *data) {
             } else {
                 sockets[next]=(struct pollfd){client,peer->reply ? POLLOUT : POLLIN,0};
                 peers[next++]=*peer;
+            }
+        }
+        /* Dispatch ready clients first. Advancing after a drain also
+         * releases a queued edit when there is no more file activity. */
+        if (running && watch) {
+            short files=sockets[count].revents, done=sockets[count+1].revents;
+            if (((files|done)&(POLLERR|POLLHUP|POLLNVAL)) ||
+                !watch->advance(data,files&POLLIN,done&POLLIN)) {
+                count=next;
+                errno=EIO;
+                break;
             }
         }
         count=next;

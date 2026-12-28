@@ -183,12 +183,13 @@ def incomplete_responses():
                         proc.kill()
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    for native in (False, True):
-        exercise(Path(tmp) / "shared file.c100", native)
-    slow_peers(Path(tmp) / "queue.c100")
-    incomplete_responses()
-    for bad in ("", "bad/name", "a" * 65):
-        assert subprocess.run([CC, "client", bad, "status"], capture_output=True,
-                              timeout=5).returncode == 2
-print("Shared sessions passed slow peers, packet and reply limits, atomic updates, rollback and shutdown")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for native in (False, True):
+            exercise(Path(tmp) / "shared file.c100", native)
+        slow_peers(Path(tmp) / "queue.c100")
+        incomplete_responses()
+        for bad in ("", "bad/name", "a" * 65):
+            assert subprocess.run([CC, "client", bad, "status"], capture_output=True,
+                                  timeout=5).returncode == 2
+    print("Shared sessions passed slow peers, packet and reply limits, atomic updates, rollback and shutdown")

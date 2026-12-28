@@ -41,7 +41,7 @@ ones after the first failure. A successful retry replays the full set.
 3. For an eligible candidate with file requirements the compiler reconstructs each selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
 4. Every [imported range proof](call-certificate.md) must replay against the candidate imports. Only successful replay allows native patch compilation and publication to proceed. The compiler switches the active table only after all required work succeeds. A failure leaves the previous revision, callable handles, code and step state intact.
 
-Ordinary `reload`, startup and watch updates remain synchronous.
+Ordinary `reload`, startup and foreground `c100 watch` updates remain synchronous.
 File events during a watch attempt can schedule a later attempt.
 Changing or removing the on-disk artifact does not revoke an already
 active revision.
@@ -77,13 +77,35 @@ evidence. The driver compares those bytes and the program's inputs again
 before publication, including after native compilation. Changing the
 constructor during background work makes that ticket stale. Each tool
 is compiled at most once per attempt. Interpreter state, evidence and
-fuel are separate for each claim. Construction does not run automatically
-in watch mode or change the meaning of ordinary builds.
+fuel are separate for each claim. The standalone `c100 watch` command takes supplied evidence only. Ordinary builds retain their existing policy.
 
 Run `python3 bench/proof_jobs.py --derive` to compare synchronous reload,
 calling the old handle during construction and the complete staged edit
 under 16 simultaneous proof requirements. The [regression suite](../tools/test_derive_jobs.py)
 checks false evidence, failed tools, mixed policies and stale completions.
+
+## Schedule proof work on save
+
+```sh
+build/c100 serve examples/midpoint.c100 --session numbers --watch --derive-cert midpoint
+```
+
+From another terminal, inspect `build/c100 client numbers update`.
+Change the divisor to 3 and save. The [shared session](live.md#watch-a-shared-session)
+checks the candidate, then starts construction and replay in a child.
+Completion wakes the server even with no clients connected. Publication
+requires every claim to pass and every captured input to remain current.
+Call `build/c100 client numbers call midpoint 40 46` after revision 2.
+It returns 42. A body of `return a;` falls outside the rule. Saving it
+retains revision 2 and reports the failed claim through `update`.
+
+A newer observed save supersedes staged work. Replacing a required
+artifact or an installed checker or constructor can also trigger a retry.
+The server compares program, lock and proof inputs before and after a
+native build. It serializes native work and the final switch with client
+requests. Changes during native compilation can waste work. This mode
+uses one pending job and keeps no persistent history or disk cache.
+Stop the session and restore the example when done.
 
 ## Background replay
 
@@ -136,7 +158,7 @@ locations, lock when supplied, checker and all artifacts. A change gives
 compilation, before any slot switch. As with a regular build, checks on
 multiple files are sequential. They do not lock out external writers.
 A commit always installs the exact checked snapshot. To apply later disk
-edits, prepare a new candidate. Publication always requires an explicit command in these sessions. Native compilation and the final switch are
+edits, prepare a new candidate. Manual sessions require an explicit publication command. Native compilation and the final switch are
 serialized. The [tests](../tools/test_proof_jobs.py) cover input
 replacement during native compilation, malformed evidence, pinned tasks,
 concurrent commit attempts, cancellation and stale tickets.

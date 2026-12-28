@@ -60,7 +60,49 @@ build/c100 client lexer stop
 
 Each invocation connects to the same live compiler and returns one JSON line. Use the `revision` from `status` as the base for `reload`. Concurrent edits are serialized. If two clients request the same base, at most one can publish. The command exits 2 for a transport error. For a completed exchange, inspect `ok` and any `error`, diagnostics or trap in the response. A caller that loses its connection after dispatch should check status before retrying a mutation.
 
-Sessions share the active code, handles, scalar state and pending task. Use distinct names for independent projects and tests. The startup file, import root and engine belong to the server. Clients cannot select another file or compile arbitrary command lines. This is a local, same-user trust boundary. Both ends verify the peer user ID on an abstract Unix socket. Anyone running as that user can call or stop the session. Stopping the process discards the in-memory cache and socket. No TCP port, background autostart, disk cache or automatic reload is involved.
+Sessions share the active code, handles, scalar state and pending task. Use distinct names for independent projects and tests. The startup file, import root and engine belong to the server. Clients cannot select another file or compile arbitrary command lines. This is a local, same-user trust boundary. Both ends verify the peer user ID on an abstract Unix socket. Anyone running as that user can call or stop the session. Stopping the process discards the in-memory cache and socket. There is no TCP port, background autostart or disk cache. By default, publication requires a client command.
+
+### Watch a shared session
+
+Start with a valid file. Use this mode when multiple clients need the same
+checked generation and the editor saves by writing or replacing files.
+
+```sh
+build/c100 serve compiler/seed.c100 --session lexer --watch
+```
+
+From another terminal, call `build/c100 client lexer update` to inspect
+the latest attempt or `build/c100 client lexer status` to inspect the
+active code. The server watches the source graph and lock, if supplied.
+When [evidence is required](live-certificates.md#schedule-proof-work-on-save),
+it also watches the evidence and installed proof tools. Unlike a plain
+`watch` command, this server only prints its startup result. It never
+invokes a program on save.
+
+| `watch.state` | What a client can observe |
+| --- | --- |
+| `active` | The latest attempt published. Use its revision and the usual calls. |
+| `queued` | An async root pins the active revision. Poll or drain it to release the pending save. |
+| `checking` | A proof job is running or waiting for publication. Calls still use the prior revision. |
+| `rejected` | `update` returns the last failure and any diagnostics. `status` reports the retained generation. Save a repair to retry. |
+
+`watch.attempt` starts at 1. It counts attempted builds, including
+rejections. A revision advances only on publication. A burst of saves
+can coalesce. An `update` immediately after a save can still describe
+the previous attempt. Wait for a later attempt and verify the result
+before relying on it. Notifications are local Linux inotify events,
+with the same file replacement limits as the foreground watcher.
+The server owns publication in this mode and rejects client `reload`,
+`prepare`, `commit` and `discard` commands. Use `stop` to close the session.
+
+Run `python3 bench/auto_session.py` to time a save through an observed
+diagnostic or a call on a previously saved handle. Each probe starts a
+fresh CLI client. The timed interval includes the atomic save, server
+work, command startup and any repeated queries. Each run alternates
+two valid edits with rejected changes to the compiler and to the
+midpoint example. It checks that the rollback preserves the old value
+and that a repair rechecks one function. Add `--llvm-lib ABS_PATH` to
+include native patching and verify one emitted function per repair.
 
 ### Shared session limits
 

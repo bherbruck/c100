@@ -68,9 +68,9 @@ def peak(proc):
 
 
 @contextmanager
-def server(cc, src, native, rejected=False):
+def server(cc, src, native, rejected=False, flags=()):
     name = "lsp-" + secrets.token_hex(10)
-    cmd = [cc, "serve", src.name, "--session", name]
+    cmd = [cc, "serve", src.name, "--session", name, *flags]
     if native:
         cmd.append("--native")
 

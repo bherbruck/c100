@@ -96,8 +96,8 @@ static bool changed(Watch *w, const struct inotify_event *event) {
     return false;
 }
 
-bool watch_wait(Watch *w) {
-    if (!w->files || w->failed || fflush(stdout)) return false;
+int watch_arm(Watch *w) {
+    if (!w->files || w->failed) return -1;
     /* Keep the queue open across builds. Retire subscriptions absent from
      * this candidate only after all of its inputs have been registered. */
     for (Directory **slot=&w->dirs; *slot;) {
@@ -111,21 +111,32 @@ bool watch_wait(Watch *w) {
             free(d);
         }
     }
+    return w->fd;
+}
+
+/* Read at most one buffer so unrelated writes cannot starve clients. */
+int watch_receive(Watch *w) {
     union { struct inotify_event event; char bytes[16384]; } buffer;
-    for (;;) {
-        ssize_t n = read(w->fd,buffer.bytes,sizeof buffer.bytes);
-        if (n<0 && errno==EINTR) continue;
-        if (n<=0) { perror("c100: watch read"); return false; }
-        for (size_t pos=0; pos<(size_t)n;) {
-            struct inotify_event *ev = (void *)(buffer.bytes+pos);
-            if (changed(w,ev)) {
-                context_free(&w->pool);
-                w->files = NULL;
-                return true;
-            }
-            pos += sizeof *ev + ev->len;
+    ssize_t n;
+    do n=read(w->fd,buffer.bytes,sizeof buffer.bytes); while (n<0 && errno==EINTR);
+    if (n<=0) { perror("c100: watch read"); return -1; }
+    for (size_t pos=0; pos<(size_t)n;) {
+        struct inotify_event *ev = (void *)(buffer.bytes+pos);
+        if (changed(w,ev)) {
+            context_free(&w->pool);
+            w->files = NULL;
+            return 1;
         }
+        pos += sizeof *ev + ev->len;
     }
+    return 0;
+}
+
+bool watch_wait(Watch *w) {
+    if (fflush(stdout) || watch_arm(w)<0) return false;
+    int change;
+    do change=watch_receive(w); while (!change);
+    return change>0;
 }
 
 void watch_close(Watch *w) {
