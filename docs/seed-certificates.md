@@ -1,7 +1,8 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, one byte predicate rule and four numerical rules using only its own executable. It accepts the same `C100-CERT 1`
+rules, two byte rules and four numerical rules using only its own
+executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
 ```sh
@@ -119,6 +120,23 @@ it with an independent specification. The standalone gate takes a
 function name and artifact. The stage-zero driver also supports pinning
 an explicit expected mask.
 
+## Checking a classifier’s return range
+
+The [`byte-partition-v1` rule](byte-certificate.md) requires one byte
+input and a `#pure #terminates` classifier with an inclusive result bound.
+The result type can be `u8`, `u16`, `u32`, `u64` or `usize`. Each of one
+through seven branches compares the input with a literal using `<` or
+`<=` and returns a literal. A final literal return covers the remaining
+inputs. Each bound and return must fit the result type and a signed
+32-bit integer.
+
+The issuer supplies a half-open interval for each exit. Replay requires
+nonempty intervals that cover all 256 inputs exactly once. For each
+byte it checks the first matching branch and the claimed result bound.
+The [width classifier](../std/position.c100) illustrates this distinction.
+Its result is always between one and four. A caller still needs to
+validate the UTF-8 input separately.
+
 ## Strict floating-point evidence
 
 | Rule | Claim | Rows |
@@ -182,7 +200,7 @@ c100 check "$src" --locked build/product.lock --require-cert blend build/blend.c
 ```
 
 The entry directory is the default import root. Override it with
-`--root DIR`. All eleven rules support an entry that imports modules.
+`--root DIR`. All twelve rules support an entry that imports modules.
 The selected function must belong to the entry. Its dependency uses
 the fully qualified name of the resolved declaration, even when two
 modules export the same function name. A valid lock binds the module
