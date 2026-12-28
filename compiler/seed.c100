@@ -209,6 +209,10 @@ void fail(i32 code, i32 begin, i32 end) {
 }
 
 void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+    diagnoseWithAccuracy(code,begin,end,id,limit,requested,noAccuracy());
+}
+
+void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
     if ((code==301 || code==400) && reg(RETRY_SYNTAX)!=0) {
@@ -260,9 +264,9 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
         end = end-base;
     }
     if (code<0 && evaluating() && jobGet(TRACE_LIMIT)>0) { traceFinish(false,-code,begin,end); }
-    if (io_mode()==CHECK_JSON && code>0) { checkJson(code,begin,end,id,limit,requested); }
+    if (io_mode()==CHECK_JSON && code>0) { checkJson(code,begin,end,id,limit,requested,note); }
     if (!editorProject() && (inventoryMode() || certificateCoverage())) {
-        coverageFailure(code,begin,end,id,limit,requested);
+        coverageFailure(code,begin,end,id,limit,requested,note);
     }
     if (code==200) {
         save(SPILLS,0);
@@ -5935,11 +5939,14 @@ struct GridPoint { u64 coefficient; i32 exponent; };
 
 struct InputBox { u64 x; u64 y; u64 z; };
 
+#pure bool largeTie(u64 x,u64 y) { return x>=768 && y>=769; }
+#pure u64 halfGapWord(ProductGrid g,i32 p) { return cast<u64>(g.bias-p)*g.unit; }
+
 // A failed enclosure alone is inconclusive. Reconstruct one concrete
 // tie, or two ties, checking all input bounds and rounded outputs. The
 // sign of the half-gap addend is negative only in the two-large-tie case.
 #pure bool sumViolation(ProductGrid g, InputBox box, bool fused, u64 n, u64 d) {
-    if (box.x >= 768 && box.y >= 769) {
+    if (largeTie(box.x,box.y)) {
         // 768 and its second successor multiply to the exact midpoint
         // between g.rounded-1 and g.rounded. Verify the even upper end.
         if (g.witness > gridWord(g,box.x) || g.witness+2 > gridWord(g,box.y) ||
@@ -5954,7 +5961,7 @@ struct InputBox { u64 x; u64 y; u64 z; };
         // Separate: z = -2^-p. The rounded product plus z is the same
         // midpoint, so the final word is again the even upper neighbor.
         // The exact unrounded sum equals the lower neighbor.
-        u64 magnitudeBits = cast<u64>(g.bias-p)*g.unit;
+        u64 magnitudeBits = halfGapWord(g,p);
         auto half = gridPoint(g,magnitudeBits);
         if (half.coefficient != g.unit || half.exponent+g.fraction != -p ||
             magnitudeBits > gridWord(g,box.z)) { return false; }
@@ -5966,7 +5973,7 @@ struct InputBox { u64 x; u64 y; u64 z; };
     u64 one = gridWord(g,1);
     auto next = gridPoint(g,one+1);
     i32 p = g.fraction+1;
-    u64 z = cast<u64>(g.bias-p)*g.unit;
+    u64 z = halfGapWord(g,p);
     auto half = gridPoint(g,z);
     if (one == 0 || one%2 != 0 || next.coefficient != g.unit+1 ||
         next.exponent != -g.fraction || half.coefficient != g.unit ||
@@ -6231,11 +6238,22 @@ void checkAccuracy(i32 q, i32 s, i32 ty, i32 returned, bool tripleInput) {
     i32 verdict = -1;
     if (tripleInput) { verdict = sumReplay(ty,InputBox{x:a,y:b,z:c},fused,n,d); }
     else { verdict = productReplay(ty,n,d); }
-    if (verdict < 0) { reject(700,q); }
+    if (verdict < 0) {
+        diagnoseWithAccuracy(700,start(q),finish(q),0,0,0,
+            AccuracyNotice{clause:q,rule:0,a:a,b:b,c:c});
+        return;
+    }
     if (verdict == 0) {
         i32 begin = io_get(ARITY,s+1);
         if (kind(begin-1) == PUB) { begin = begin-1; }
-        fail(701,start(begin),finish(io_get(VALUE,s+1)));
+        i32 rule=CERT_PRODUCT;
+        if (tripleInput) {
+            rule=CERT_LINKED;
+            if (fused) { rule=CERT_FUSED; }
+            else { if (kind(io_get(LEFT,returned))==42) { rule=CERT_SEPARATE; } }
+        }
+        diagnoseWithAccuracy(701,start(begin),finish(io_get(VALUE,s+1)),0,0,0,
+            AccuracyNotice{clause:q,rule:rule,a:a,b:b,c:c});
     }
 }
 
@@ -19157,6 +19175,100 @@ i32 jsonPath(i32 begin) {
     return io_get(VM_FRAME,3*item);
 }
 
+// A nonzero clause is supplied only after the mandatory numerical
+// replay has checked the declaration, operation and complete input box.
+// Carry it on the failure path so no other E0701 can inherit a witness.
+struct AccuracyNotice {
+    i32 clause;
+    i32 rule;
+    u64 a;
+    u64 b;
+    u64 c;
+};
+
+AccuracyNotice noAccuracy() {
+    return AccuracyNotice{clause:0,rule:0,a:0,b:0,c:0};
+}
+
+void accuracyAction(i32 rule) {
+    if (rule==CERT_PRODUCT) { /* replay_product */ irText2(8278038113320448754,31348060783); }
+    else { /* replay_multiply_add */ irText3(8492522045573968626,7260787550449203820,100); }
+}
+
+// Exact argument order of tools/rounding.c100. Use the same validated
+// encoding grid and tie selection as refuteProduct and sumViolation.
+// A fused operation has no stored intermediate. The separate operation
+// at the large tie adds a negative half-gap to the rounded product.
+void accuracyWords(AccuracyNotice note,bool message) {
+    i32 q=note.clause;
+    i32 s=io_get(TYPE_BINDING,q);
+    i32 ty=io_get(SYMBOL,s);
+    auto g=productGrid(ty);
+    u64 width=32;
+    if (ty==F64) { width=64; }
+    u64 n=magnitude(io_get(LEFT,q),0);
+    u64 d=magnitude(valueType(q),0);
+    u64 zero=0;
+    auto args=[width,zero,note.a,note.b,note.c,n,d,zero,zero,zero,zero,zero];
+    usize count=12;
+    usize first=7;
+    if (note.rule==CERT_PRODUCT) {
+        first=3; count=6;
+        args[1]=n; args[2]=d;
+        args[3]=g.witness; args[4]=g.witness+2; args[5]=g.rounded;
+    } else {
+        bool fused=note.rule==CERT_FUSED;
+        args[1]=2;
+        if (fused) { args[1]=1; }
+        if (largeTie(note.a,note.b)) {
+            args[7]=g.witness;
+            args[8]=g.witness+2;
+            args[11]=g.rounded;
+            if (!fused) {
+                u64 sign=cast<u64>(2*g.bias+2)*g.unit;
+                args[9]=sign+halfGapWord(g,g.fraction-18);
+            }
+        } else {
+            u64 one=gridWord(g,1);
+            args[7]=one; args[8]=one;
+            args[9]=halfGapWord(g,g.fraction+1);
+            args[11]=one;
+        }
+        if (!fused) { args[10]=args[11]; }
+    }
+    if (message) {
+        /* Refuted by  */ irText2(7080101920596669138,4217); accuracyAction(note.rule);
+        /*  on binary */ irText2(8269659285070002080,121); irMagnitude(width); /*  words  */ irText(144715942722464);
+    } else { first=0; }
+    usize i=first;
+    while (i<count) {
+        if (i>first) { irByte(44); if (message) { irByte(32); } }
+        if (!message) { irByte(34); }
+        irMagnitude(args[i]);
+        if (!message) { irByte(34); }
+        i=i+1;
+    }
+}
+
+void accuracyFields(AccuracyNotice note) {
+    if (note.clause==0) { return; }
+    if (note.rule==0) {
+        /* ,"certificate":"unknown","checked":[] */ irText5(7623934080659804460,7992352024509100259,7153036820228077419,6590045151643103976,93);
+        return;
+    }
+    /* ,"certificate":"refuted","scope":"typed-ast","profile":"strict-ieee-v1","rule":" */ irText6(7623934080659804460,7342144828307484899,8305958322112903910,8784422608972822499,3190188586984616688,2507294766995912738); irText3(3308332971527557434,3189894007106401001,19396580685478178);
+    if (note.rule==CERT_PRODUCT) { /* ieee-product-v1 */ irText2(7268752086508597993,1715398849013); }
+    if (note.rule==CERT_FUSED) { /* ieee-fma-v1 */ irText2(3297680781244723945,6390); }
+    if (note.rule==CERT_SEPARATE) { /* ieee-mul-add-v1 */ irText2(3303908655622615785,1715398586977); }
+    if (note.rule==CERT_LINKED) { /* ieee-product-add-v1 */ irText3(7268752086508597993,8528572111138927093,49); }
+    /* ","function":" */ irText2(7631788786376545826,9249011567); certReportName(io_get(TYPE_BINDING,note.clause));
+    /* ","whole_program":false,"native_code":false,"checked":[],"witness":{"file":"tools/rounding.c100","function":" */ irText6(6902808210020275746,4198963503399958896,7051662189320155366,7334603603664811252,2475176178503752994,4198924056532710499); irText6(7340255305890737883,7841779703320459763,8347913937635676517,7484321941415524655,7369209585548947886,4198968380093953909); irText(34);
+    accuracyAction(note.rule);
+    /* ","args":[ */ irText2(4198990097823602210,91);
+    accuracyWords(note,false);
+    irByte(93); irByte(125);
+}
+
 void jsonMessage(i32 code) {
     if (code==1) { /* Invalid source bytes or token */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(111117114); irChars(99101032); irChars(98121116); irChars(101115032); irChars(111114032); irChars(116111107); irChars(101110000); return; }
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
@@ -19177,7 +19289,7 @@ void jsonMessage(i32 code) {
     /* Source check failed */ irChars(83111117); irChars(114099101); irChars(32099104); irChars(101099107); irChars(32102097); irChars(105108101); irChars(100000000);
 }
 
-void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     if (proofDiagnostic()) {
         if (code==0) { return; }
         irNum(code); irByte(32); irNum(begin); irByte(32); irNum(end); irByte(10);
@@ -19195,12 +19307,21 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     /* ","start": */ irChars(34044034); irChars(115116097); irChars(114116034); irChars(58000000); irNum(begin-base);
     /* ,"end": */ irChars(44034101); irChars(110100034); irChars(58000000); irNum(end-base);
     if (id!=0) { capacityFields(id,limit,requested); }
-    else { /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034); jsonMessage(code); irByte(34); }
-    /* }]}\n */ irText(23031549);
+    else { /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034);
+        if (note.clause==0) { jsonMessage(code); }
+        else {
+            if (note.rule==0) { /* Multiply-add enclosure insufficient and no checked counterexample */ irText6(3311187541815409357,8059630746536063585,8495965148773399283,2371632487655437158,7549866406349191009,8493662480440685029); irText2(8132242838203759214,13036); }
+            else { accuracyWords(note,true); }
+        }
+        irByte(34);
+    }
+    irByte(125); irByte(93);
+    accuracyFields(note);
+    irByte(125); irByte(10);
     i32 sent=io_finish();
 }
 
-void coverageFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+void coverageFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     /* {"schema":1,"ok":false,"diagnostics":[{"severity":"error","code":"E */ irText6(2505047228301496699,7382678929108834490,7049137351695332961,2515136487691646823,8271946136384630202,8279187401585097321); irText2(7334603587169335663,145268002);
     i32 n=code%10000;
     if (n<1000) { irByte(48); }
@@ -19212,7 +19333,9 @@ void coverageFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) 
     /* ,"end": */ irText(256282004640044);
     irNum(end);
     capacityFields(id,limit,requested);
-    /* }]}\n */ irText(23031549);
+    irByte(125); irByte(93);
+    accuracyFields(note);
+    irByte(125); irByte(10);
     i32 sent=io_finish();
 }
 
@@ -40268,7 +40391,7 @@ i32 main() {
     if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
     if (io_mode() == 2) { dump(); } else { compile(); }
     if (editorChanged()) { return 2; }
-    if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0); }
+    if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0,noAccuracy()); }
     i32 status=io_finish();
     if (io_mode()==PROVE_ENTRY || io_mode()==SCAN_GRAPH) { return status; }
     if (status==0 && certificateCoverage()) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }

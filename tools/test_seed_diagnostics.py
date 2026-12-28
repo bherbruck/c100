@@ -204,6 +204,110 @@ def proof_errors(cli, zero):
     print("Matched file proof errors, foreign import refusals, imported spans and pin precedence")
 
 
+def numerical_witnesses(cli, zero):
+    """Refutations must survive exact replay with no host floating operations."""
+    from fractions import Fraction
+    from test_numerical_profile import Binary
+
+    with tempfile.TemporaryDirectory(prefix="numerical proof ") as tmp:
+        folder = Path(tmp)
+        src = folder/'claim "λ".c100'
+        helper = folder/"accuracy.c100"
+        install = cli.parent.parent
+        if not (install/"tools/rounding.c100").is_file():
+            # Also allow development compilers in a source checkout.
+            # The user search root cannot shadow the installed std/.
+            install = folder/"kernel"
+            (install/"tools").mkdir(parents=True)
+            for name in ("ieee.c100","rounding.c100"):
+                shutil.copyfile(ROOT/"tools"/name,install/"tools"/name)
+
+        def compare_failure(text):
+            src.write_text(text)
+            direct = run(cli,"check",src,"--json",status=1)
+            assert direct == run(zero,"check",src,"--json",status=1)
+            assert direct == run(cli,"prove",src,"--json",status=1)
+            data = json.loads(direct)
+            scan = subprocess.run([cli,"prove",src,"--certificate-coverage","--json"],
+                                  cwd=ROOT,capture_output=True,timeout=30)
+            assert scan.returncode == 1
+            coverage = json.loads(scan.stdout)
+            for field in ("certificate","witness","rule","function","checked"):
+                assert coverage.get(field) == data.get(field)
+            return data
+
+        def refuted(text,rule):
+            data = compare_failure(text)
+            assert data["certificate"] == "refuted" and data["rule"] == rule
+            assert data["checked"] == [] and not data["native_code"] and not data["whole_program"]
+            assert data["diagnostics"][0]["code"] == "E0701"
+            witness = data["witness"]
+            assert witness["file"] == "tools/rounding.c100"
+            args = list(map(int,witness["args"]))
+            assert witness["args"] == list(map(str,args))
+            replay = ("eval",install/witness["file"],"--root",install,witness["function"])
+            assert run(cli,*replay,*witness["args"]) == b"1\n"
+            for field in ((-1,) if len(args)==6 else (-2,-1)):
+                forged = args.copy()
+                forged[field] ^= 1
+                assert int(run(cli,*replay,*map(str,forged))) < 0
+            return args
+
+        product = (ROOT/"examples/numerical/accuracy.c100").read_text()
+        for width,bits in ((32,23),(64,52)):
+            fmt = Binary(width,bits)
+            ty = f"f{width}"
+            den = 2**64-1
+            n = den // (1 << (bits-18))
+            template = product.replace("f64",ty)
+            false_product = template.replace("1, 1000000000",f"{n}, {den}")
+            args = refuted(false_product,"ieee-product-v1")
+            assert args[:3] == [width,n,den]
+            x,y,out = args[3:]
+            assert fmt.mul(x,y) == out
+            assert abs(fmt.real(out)-fmt.real(x)*fmt.real(y)) > Fraction(n,den)
+            helper.write_text(template.replace("1, 1000000000","1, 1"))
+            for operation,rule in (("fma(x,y,z)","ieee-fma-v1"),
+                                   ("x*y+z","ieee-mul-add-v1"),
+                                   ("accuracy.product(x,y)+z","ieee-product-add-v1")):
+                imported = operation.startswith("accuracy.")
+                rounds = 1 if operation.startswith("fma") else 2
+                declaration = "import accuracy;" if imported else ""
+                for a,b,c in ((768,769,1),(769,768,1000)):
+                    text = f"""module calc;{declaration}
+pub #pure {ty} blend({ty} x,{ty} y,{ty} z)
+    #requires(finite(x)&&finite(y)&&finite(z))
+    #requires(abs(x)<={a}.0&&abs(y)<={b}.0&&abs(z)<={c}.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result)-(real(x)*real(y)+real(z)))<=rational(0,{den}))
+{{return {operation};}}"""
+                    args = refuted(text,rule)
+                    assert args[:7] == [width,rounds,a,b,c,0,den]
+                    x,y,z,mid,out = args[7:]
+                    assert (mid,out) == ((0,fmt.fma(x,y,z)) if rounds==1 else
+                                         (fmt.mul(x,y),fmt.add(fmt.mul(x,y),z)))
+                    actual = abs(fmt.real(out)-(fmt.real(x)*fmt.real(y)+fmt.real(z)))
+                    assert actual > 0
+                    if b==768:
+                        # This point ties the proposed bound. An insufficient
+                        # enclosure without a strict violation proves nothing.
+                        ratio = f"{actual.numerator},{actual.denominator}"
+                        unknown = compare_failure(text.replace(f"0,{den}",ratio))
+                        assert unknown["certificate"]=="unknown" and "witness" not in unknown
+                        assert unknown["diagnostics"][0]["code"]=="E0700"
+            # A refuted dependency is reported before its caller. Keep
+            # the defining declaration's own name and local byte offsets.
+            helper.write_text(false_product)
+            failure = compare_failure(text)
+            assert failure["function"] == "product" and failure["rule"]=="ieee-product-v1"
+            assert failure["diagnostics"][0]["file"] == str(helper)
+        src.write_text("module m;void bad(){#prove(false);}")
+        ordinary = json.loads(run(cli,"check",src,"--json",status=1))
+        assert ordinary["diagnostics"][0]["code"]=="E0701"
+        assert "witness" not in ordinary and "certificate" not in ordinary
+    print("Standalone numerical witnesses matched both formats, replay and exact arithmetic")
+
+
 def compare(cli, zero):
     def check(*args, status=0):
         standalone, reference = [json.loads(run(exe, "check", *args, "--json", status=status))
@@ -313,4 +417,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     resources(args.cli.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
+    numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())
