@@ -1536,12 +1536,19 @@ It rejects symlinks and nonregular files at the watched names.
 Place both options before an optional `--call NAME [ARG ...]` or
 `--step NAME`. Without an action the watcher only checks the graph.
 File and project watches share the action, rollback and polling rules
-[below](#watch-a-project-in-the-interpreter). Each detected edit triggers
-a full graph check, including edits to a single file without imports.
-For a single module the checker indexes top-level names while reading
-declarations. It walks local bindings first and compares exact names on
-hash collisions. The index belongs to one check and cannot satisfy a
-later lock, proof or body check.
+[below](#watch-a-project-in-the-interpreter). Each detected edit resolves
+the graph again and verifies the current lock. For a single module the
+checker indexes top-level names while reading declarations. It walks
+local bindings first and compares exact names on hash collisions.
+
+An interpreted watch of a single module can reuse unchanged integer and
+Boolean bodies from the last successful revision. It requires matching
+declaration positions, token counts and exact bytes outside bodies.
+The live checker rechecks changed and complex bodies, reconstructs call
+edges and validates effects before committing. Imports, termination
+and proof dependencies disable this optimization. A failed edit keeps
+the last accepted snapshot. The response reports semantic_checked and
+semantic_reused counts for the published revision.
 The foreground command does not accept `--native`, `--extend` or
 `--require-cert`.
 
