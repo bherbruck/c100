@@ -1,0 +1,219 @@
+"""Run standalone direct transform objects against ABI 2 on both targets."""
+import argparse
+import ctypes as ct
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import test_aarch64 as cross
+import test_reduction as reduction
+import test_transform as abi
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bench"))
+from direct import kernel_cases, combined_cases, split_program
+
+
+GUARDS = """module guards;
+i32 worker(u8 n) #requires(n!=4) {
+    if(n==1){return 2147483647+1;}
+    if(n==2){return 1/0;}
+    usize i=0;
+    while(i<1) #invariant(i==0) {i=i+1;}
+    return 0;
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst){
+    dst[0]=99;
+    return worker(src[0]);
+}
+"""
+
+
+CHECK_GUARDS = """
+int test_runner(void) {
+    for(uint8_t tag=1; tag<=8; tag*=2){
+        int32_t result=137;
+        uint8_t src=tag, dst=13;
+        CHECK(checked_run(scratch,CELLS,&src,1,&dst,1,&result)==tag);
+        CHECK(src==tag && dst==13 && result==137);
+    }
+    return 0;
+}
+"""
+
+
+RECURSION = """module recursive;
+i32 deep(i32 n) #requires(n>=0) #ensures(result>0) {
+    if(n==0){return 1;}
+    return deep(n-1)+deep(0);
+}
+i32 transform_main(slice<u8> input, slice_mut<u8> output){
+    output[0]=11;
+    if(input[0]==0){return deep(510);}
+    if(input[0]==1){return deep(511);}
+    return deep(-1);
+}
+"""
+
+
+def budget(frames):
+    cells = 2 + frames["transform_main"] + 511 * frames["deep"]
+    return """
+int test_runner(void) {
+    for (uint8_t tag=0; tag<=2; ++tag) {
+        for (unsigned step=0; step<3; ++step) {
+            size_t limit = step==2 ? CELLS-1 : EXACT-1+step;
+            uint8_t out[3]={97,98,99};
+            int32_t result=777;
+            scratch[limit]=123456;
+            int trap=checked_run(scratch,limit,&tag,1,out+1,1,&result);
+            CHECK(trap==(tag==2 ? 4 : !step ? 7 : tag==1 ? 11 : 0));
+            CHECK(result==(trap ? 777 : 511));
+            CHECK(out[0]==97 && out[1]==(trap ? 98 : 11) && out[2]==99);
+            CHECK(scratch[limit]==123456);
+        }
+    }
+    return 0;
+}
+""".replace("EXACT", str(cells))
+
+
+def workloads(cases):
+    # The C caller and its expected bytes are test fixtures. They are
+    # compiled independently of the C100 object, with no target libc.
+    lines = ["int test_runner(void) {", "    int32_t result;"]
+    for source, initial, answer, output in cases:
+        lines.append("    {")
+        for name, raw in (("a", source), ("b", initial), ("x", source), ("y", output)):
+            data = b"\x91" + raw + b"\xe7"
+            text = "".join(f"\\x{b:02x}" for b in data)
+            lines.append(f'        static uint8_t {name}[{len(data)}]="{text}";')
+        lines += [
+            "        result=-99;",
+            "        CHECK(!checked_run(scratch,CELLS,a+1,sizeof(a)-2,b+1,sizeof(b)-2,&result));",
+            f"        CHECK(result=={answer});",
+            "        for(unsigned j=0;j<sizeof(a);++j) CHECK(a[j]==x[j]);",
+            "        for(unsigned j=0;j<sizeof(b);++j) CHECK(b[j]==y[j]);",
+            "    }",
+        ]
+    return "\n".join(lines+["    return 0;", "}", ""])
+
+
+def run(*cmd, data=None, status=0, env=None):
+    p = subprocess.run(cmd, input=data, timeout=90, capture_output=True, env=env)
+    assert p.returncode == status, (cmd, p.returncode, p.stderr[:600])
+    return p.stdout
+
+
+def caller(tmp, body, arm):
+    entry = tmp / "entry.S"
+    entry.write_text(cross.arm_entry("c100_transform") if arm else cross.X86_ENTRY)
+    source = tmp / "caller.c"
+    source.write_text(abi.PREAMBLE.replace("65536", "150000") + body)
+    target = ["--target=aarch64-linux-gnu"] if arm else []
+    for src in (entry, source):
+        run(cross.CLANG, *target, "-c", "-ffreestanding", "-fno-builtin",
+            "-fno-stack-protector", "-Wall", "-Werror", "-O2", "-I", ROOT,
+            src, "-o", src.with_suffix(".o"))
+
+
+def wrapped_endpoints(fn):
+    # Even aligned pointers can overflow before a comparison. Neither
+    # scratch nor result may be touched in any of these cases.
+    scratch = (ct.c_uint64 * 1024)()
+    result = ct.c_int32(42)
+    high = 1 << 64
+    for s, n, r in ((high-8, 1024, ct.byref(result)),
+                    (scratch, 1024, high-4),
+                    (scratch, 1 << 60, ct.byref(result))):
+        assert fn(s, n, None, 0, None, 0, r) == 7
+        assert not any(scratch) and result.value == 42
+    # Empty ranges need no valid address, even at the address limit.
+    assert fn(scratch, 1024, high-1, 0, high-1, 0, ct.byref(result)) == 0
+    assert result.value == -1
+
+
+def probe(tmp, args, name, source, tests):
+    src = tmp / (name + ".c100")
+    src.write_text(source)
+    # Only a test oracle. The stream compiler runs isolated from the
+    # driver, C compiler and linker, and gets the unmodified source.
+    checked = run(args.zero, "ir", src)
+    frames = {k: int(n)+1 for k, n in re.findall(
+        r"^fn \d+ (\S+) slots=(\d+)", checked.decode(), re.M)}
+    if callable(tests):
+        tests = tests(frames)
+    for arm in (False, True):
+        caller(tmp, tests, arm)
+        mode = "--transform-aarch64" if arm else "--transform"
+        ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
+        actual = re.findall(rb"^%needed = add i64 0, (\d+)", ir, re.M)
+        assert list(map(int, actual)) == list(frames.values()), (name, actual, frames)
+        assert b"@guard(" not in ir and b"asm " not in ir
+        for level in ("0", "2", "opt"):
+            module = ir
+            if level == "opt":
+                module = run(args.opt, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+            obj, exe = tmp / "program.o", tmp / "runner"
+            run(args.llc, "-relocation-model=pic", "-filetype=obj",
+                "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
+            cross.elf(obj, arm, 1)
+            assert not run("nm", "-u", obj).strip()
+            assert run("nm", "-g", "--defined-only", obj).split()[1:] == [b"T", b"c100_transform"]
+            run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", obj, "-o", exe)
+            run(*([cross.QEMU, exe] if arm else [exe]))
+            if not arm and name == "transform":
+                so = tmp / f"transform-{level}.so"
+                run(args.ld, "-shared", "-z", "defs", obj, "-o", so)
+                fn = ct.CDLL(str(so)).c100_transform
+                fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
+                               ct.c_void_p, ct.c_size_t, ct.c_void_p]
+                abi.invalid_buffers(fn)
+                wrapped_endpoints(fn)
+    print(name, "passed on x86-64 and AArch64 at O0, O2 and opt + O2", flush=True)
+
+
+def reject(stream):
+    entry = "i32 transform_main(slice<u8> x,slice_mut<u8> y){return 0;}"
+    for text in (entry+"i32 main(){return 0;}", entry+"i32 bytes_main(slice<u8> b){return 0;}",
+                 entry.replace("slice_mut", "slice"), entry.replace("<u8>", "<i8>"),
+                 entry.replace("i32", "u32"), entry.replace(",slice_mut<u8> y", ""),
+                 entry.replace("_main(", "_main<T>("), entry+"i32 f(){return true;}",
+                 "async "+entry, entry+"async i32 worker(){return 0;}",
+                 entry+"i32 f(){auto p=alloc(1);free(p);return 0;}",
+                 entry+"f32 f(f32 x){return x;}", entry+"i32 f(){auto a=[1,2];return a[0];}"):
+        for mode in ("--transform", "--transform-aarch64"):
+            p = subprocess.run([stream, mode], input=("module bad;"+text).encode(),
+                               capture_output=True, timeout=10)
+            assert p.returncode == 1 and not p.stdout, (mode, text, p)
+            assert re.fullmatch(rb"E0[0-9]{3} at \[[0-9]+,[0-9]+\)\n", p.stderr), p.stderr
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zero", type=Path, default=ROOT/"build/c100")
+    parser.add_argument("--stream", type=Path, required=True)
+    parser.add_argument("--llc", default=os.environ.get("C100_LLC", "llc"))
+    parser.add_argument("--opt", default=os.environ.get("C100_OPT", "opt"))
+    parser.add_argument("--ld", default=os.environ.get("C100_LLD", "ld.lld"))
+    args = parser.parse_args()
+    args.stream = args.stream.resolve(strict=True)
+    reject(args.stream)
+    combined = (ROOT/"bench/combined.c100").read_text()
+    with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
+        tmp = Path(folder)
+        probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
+        probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
+        probe(tmp, args, "recursive", RECURSION, budget)
+        probe(tmp, args, "reductions", reduction.SOURCE, reduction.CHECK_REDUCTION)
+        probe(tmp, args, "kernels", (ROOT/"bench/kernels.c100").read_text(), workloads(kernel_cases()))
+        tests = workloads(combined_cases())
+        probe(tmp, args, "combined", combined, tests)
+        probe(tmp, args, "split", split_program(combined), tests)
+
+
+if __name__ == "__main__":
+    main()

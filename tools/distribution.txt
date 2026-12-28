@@ -725,6 +725,7 @@
 - tools/test_seed_task_native.py
 - tools/test_seed_termination.py
 - tools/test_seed_transform.py
+- tools/test_seed_transform_native.py
 - tools/test_seed_types.py
 - tools/test_seed_unicode.py
 - tools/test_seed_url.py

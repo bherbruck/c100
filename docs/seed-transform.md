@@ -19,7 +19,9 @@ build/c100 build examples/gunzip.c100 --freestanding --opt 2 -o build/gunzip.o
 Stages 1–3 accept this file in library check mode. Their executable
 builds still require a hosted `i32 main()`. Stage zero builds the
 [freestanding object](freestanding.md#returning-bytes-to-the-host)
-that exports `c100_transform`.
+that exports `c100_transform`. The [direct stream transform](freestanding.md#direct-stream-transforms)
+accepts single-file scalar and byte-slice programs. The imported decoder
+and its aggregate values still require the wider stage-zero profile.
 
 ## Why the count fits
 
