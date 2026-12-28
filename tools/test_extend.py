@@ -119,6 +119,63 @@ def exercise(tmp,native,library=None):
         assert 'restart' in q('reload 1')['error']
 
 
+def generic_growth(tmp,native,library=None):
+    src=tmp/'generic.c100'
+    (tmp/'maths.c100').write_text('module maths; pub T id<T>(T x){return x;}')
+    original="""module root;
+import maths;
+T bump<T>(T x){return x+1;}
+i32 leaf(){return bump::<i32>(41);}
+i32 entry(){return maths.id::<i32>(leaf());}
+u8 tiny(u8 n){return bump::<u8>(n);}
+"""
+    src.write_text(original)
+    helper='i32 extra(){return bump::<i32>(20);}\n'
+    with start(src,native,library=library) as q:
+        entry=q('handle entry')['handle']
+        tiny=q('handle tiny')['handle']
+
+        def publish(rev,text,ids):
+            src.write_text(text)
+            result=q(f'reload {rev}')
+            assert result['ok'] and result['revision']==rev+1,result
+            assert q('handle entry')['handle']==entry and q('handle tiny')['handle']==tiny
+            if native:
+                assert result['native_emitted']==len(ids),result
+                if not library and ids:
+                    assert json.loads((tmp/'calls').read_text().splitlines()[-1])==ids
+            for slot in [4,5,6]:
+                assert not q(f'call @{slot} 1')['ok']
+
+        added=original.replace('i32 leaf',helper+'i32 leaf')
+        publish(1,added,[7])
+        extra=q('handle extra')['handle']
+        assert extra=='@7' and q('call '+extra)['value']==21
+        assert q('call '+entry)['value']==42
+        # The helper calls an already discovered instance of the same
+        # template. A second insertion changes an existing caller as well.
+        changed=added.replace(helper,'i32 earlier(){return 3;}\n'+helper)
+        changed=changed.replace('bump::<i32>(41)','earlier()+extra()')
+        publish(2,changed,[1,8])
+        assert q('call '+entry)['value']==24 and q('call '+tiny+' 2')['value']==3
+        for bad in (changed+'T newer<T>(T n){return n;}',
+                    changed+'u32 more(){return bump::<u32>(2);}',
+                    changed.replace('i32 earlier','u8 reorder(){return bump::<u8>(0);} i32 earlier'),
+                    changed.replace('bump::<u8>(n)','n'),
+                    changed.replace('bump<T>(T x)','bump<T>(T x) #requires(x>0)')):
+            src.write_text(bad)
+            rejected=q('reload 3')
+            assert not rejected['ok'] and 'restart' in rejected['error'],rejected
+            assert q('call '+entry)['value']==24 and q('call '+extra)['value']==21
+        updated=changed.replace('x+1','x+2')
+        publish(3,updated,[4,5])
+        assert q('call '+entry)['value']==25 and q('call '+extra)['value']==22
+        shifted='// shifted λ\n'+updated
+        publish(4,shifted,[])
+        trap=q('call '+tiny+' 254')
+        assert trap['trap']=='T0001' and trap['start']==shifted.encode().index(b'x+2'),trap
+
+
 def task_growth(tmp,native,library=None):
     src=tmp/'tasks.c100'
     old="""module tasks;
@@ -215,10 +272,12 @@ def main():
         for native in (False,True):
             exercise(tmp,native)
             task_growth(tmp,native)
+            generic_growth(tmp,native)
         certified(tmp)
         if len(sys.argv)>2:
             exercise(tmp,True,sys.argv[2])
             task_growth(tmp,True,sys.argv[2])
+            generic_growth(tmp,True,sys.argv[2])
     print('Private helper growth, stable callbacks, imports, native selection and rollback passed')
 
 

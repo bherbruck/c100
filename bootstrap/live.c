@@ -133,17 +133,20 @@ bool compatible(Context *a, Context *b) {
 
 /* Only new private root functions may be interleaved with the old
  * declarations. Existing interfaces, including their order, must match.
- * Generic instances and anonymous entries need richer identity rules. */
+ * Template headers and the generated tail must also match. No generated
+ * name can qualify as a newly inserted source-level helper. */
 bool structural_edit(Context *prior, Context *next, EditKind kind) {
     Module *x=prior->modules, *y=next->modules;
     bool changed=false;
     for (; x && y; x=x->next, y=y->next) {
         if (strcmp(x->name,y->name) || strcmp(x->source->path,y->source->path) ||
-            x->templates || y->templates || x->instances || y->instances ||
+            (kind!=EDIT_HELPERS && (x->templates || y->templates || x->instances || y->instances)) ||
+            !shape(x->templates,y->templates,true) ||
             !shape(x->imports,y->imports,true)) return false;
         Node *a=x->decls;
         for (Node *b=y->decls; b; b=b->next) {
-            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !(b->flags & F_PUB) &&
+            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !b->generic_origin &&
+                !(b->flags & F_PUB) &&
                 strcmp(b->name,"main") && !semantic_global(x,b->name)) {
                 changed=true;
                 continue;

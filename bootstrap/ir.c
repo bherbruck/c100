@@ -616,19 +616,29 @@ static bool valid(Function *f, Ins x) {
 static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module *prior) {
     if (p->tasks != previous->tasks) return false;
     for (Function *f=previous->first; f; f=f->next)
-        if (f->decl->kind!=N_FUNC || f->decl->generic_origin) return false;
+        if (f->decl->kind!=N_FUNC) return false;
     Function **order=arena_alloc(ctx,((size_t)p->count+1)*sizeof *order);
     unsigned next=previous->count;
     for (Module *m=ctx->modules; m; m=m->next, prior=prior->next) {
         if (!prior || strcmp(prior->name,m->name)) return false;
+        const Node *instance=prior->instances;
         for (Node *d=m->decls; d; d=d->next) if (d->kind==N_FUNC) {
-            if (d->generic_origin) return false;
-            const Node *was=semantic_global(prior,d->name);
+            const Node *was;
+            if (d->generic_origin) {
+                /* The interface comparison matched every concrete type
+                 * argument and template header in order. Generated entries
+                 * reside in the module tail, outside the symbol table. */
+                if (!instance || !instance->generic_origin || strcmp(instance->name,d->name) ||
+                    strcmp(instance->generic_origin->name,d->generic_origin->name)) return false;
+                was=instance;
+                instance=instance->next;
+            } else was=semantic_global(prior,d->name);
             if (was && (was->kind!=N_FUNC || !was->codegen)) return false;
             unsigned id=was ? ((Function *)was->codegen)->id : ++next;
             if (!id || id>p->count || order[id]) return false;
             order[id]=d->codegen;
         }
+        if (instance) return false;
     }
     if (prior) return false;
     for (unsigned i=1; i<=p->count; ++i) if (!order[i]) return false;

@@ -174,12 +174,15 @@ body to call a new helper can publish both changes together. The usual
 proof, effect and native publication checks apply to the whole candidate.
 
 This mode cannot add a new `main`, public entry, dependency, type, template
-or global constant. Removing a function still requires a restart. Programs
-with generic templates, lambdas or generated adapters cannot grow the
-table. Adding the first async function requires a restart to switch
+or global constant. Removing a function still requires a restart. An inserted
+helper may call an existing generic specialization if the template
+headers, concrete types and discovery order still match. New or reordered
+specializations require a restart. Generated entries retain their slots
+but stay private. Lambdas and generated adapters still prevent growth. Adding the first async function requires a restart to switch
 runtimes. Omit the flag to keep the original fixed interface.
 [Regression tests](../tools/test_extend.py) exercise retained callbacks,
-suspended roots, calls across new and retained task constructors, rollback, certificate failures and rebased traps. The [real compiler
+suspended roots, generic calls across imports, rollback, certificate
+failures and rebased traps. The [real compiler
 benchmark](../bench/extensions.py) calls a saved lexer handle on each edit.
 
 ## Publication and reuse

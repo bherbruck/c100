@@ -83,6 +83,16 @@ async i32 entry(){return await child();}
     stats=run(src,"--replace","async i32 child","async i32 extra(){return 0;} async i32 child",
               "--samples","6","--warmup","0","--call","entry")["totals"]
     assert stats["semantic_checked"]==3 and stats["semantic_reused"]==stats["ir_reused"]==12,stats
+    # An editor can undo a helper even before the first previously
+    # specialized use. Keep the old caller and recheck the instance body
+    # because the ordinary header set changed.
+    src.write_text("""module generic;
+T id<T>(T x){return x;}
+i32 answer(){return id::<i32>(42);}
+""")
+    stats=run(src,"--replace","i32 answer","i32 extra(){return id::<i32>(7);} i32 answer",
+              "--samples","6","--warmup","0","--call","answer")["totals"]
+    assert stats["semantic_checked"]==9 and stats["semantic_reused"]==stats["ir_reused"]==6,stats
     # A constant operand can change through an unchanged initializer.
     # A dependency appearing only in a contract must also refresh its guard.
     src.write_text("""module demo;
