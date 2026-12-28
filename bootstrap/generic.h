@@ -79,14 +79,18 @@ static Type *instantiate(Checker *c, Node *use) {
         param = param->next;
     }
     if (param) BAD(use,"Missing type argument for '%s'",source->name);
-    Node **slot = &source->module->instances;
-    while (*slot) {
-        Node *prev = *slot;
+    /* Keep discovery order for lowering, but compare arguments only
+     * with instances in this template's bucket. Each generation owns
+     * its index, used read-only during subsequent edits. */
+    Symbols *table=source->module->symbols;
+    if (!table->by_template) table->by_template=arena_alloc(c->ctx,sizeof(Symbols));
+    Symbol **index=slot(table->by_template,source->name);
+    for (Symbol *s=*index; s; s=s->next) {
+        Node *prev = s->decl;
         if (prev->generic_origin == source && same_arguments(prev->type_args,use->type_args)) {
             callee->binding = prev;
             return callee->type = prev->type;
         }
-        slot = &prev->next;
     }
     unsigned depth = 0;
     for (Node *p=c->instance; p; p=p->generic_parent)
@@ -108,7 +112,10 @@ static Type *instantiate(Checker *c, Node *use) {
     Type *signature = resolve(c,fn);
     c->locals = scope;
     c->instance = fn->generic_parent;
-    *slot = fn;
+    push(c,index,fn);
+    if (table->last_instance) table->last_instance->next=fn;
+    else source->module->instances=fn;
+    table->last_instance=fn;
     Symbol *item = arena_alloc(c->ctx,sizeof *item);
     item->decl = fn;
     if (c->queue_tail) c->queue_tail->next = item;
@@ -118,10 +125,34 @@ static Type *instantiate(Checker *c, Node *use) {
     return callee->type = signature;
 }
 
-static void check_instances(Checker *c) {
+/* Discovery order can change, so neither the generated name nor the
+ * queue index identifies a prior instance. On the ordered-header path
+ * the complete template signature and every value declaration match.
+ * Only interned primitive arguments have cross-arena pointer identity. */
+static const Node *prior_instance(const Module *prior, const Node *fn) {
+    if (!prior) return NULL;
+    for (const Node *a=fn->type_args; a; a=a->next)
+        if (a->type->kind!=TY_INT && a->type->kind!=TY_BOOL) return NULL;
+    for (; prior; prior=prior->next) {
+        if (!IS(prior->name,fn->module->name)) continue;
+        const Symbols *table=prior->symbols;
+        if (!table->by_template) return NULL;
+        for (const Symbol *s=*slot(table->by_template,fn->generic_origin->name); s; s=s->next) {
+            const Node *old=s->decl;
+            if (!IS(old->generic_origin->name,fn->generic_origin->name)) continue;
+            const Node *a=fn->type_args,*b=old->type_args;
+            while (a && b && a->type==b->type) { a=a->next; b=b->next; }
+            if (!a && !b) return old;
+        }
+        break;
+    }
+    return NULL;
+}
+
+static void check_instances(Checker *c, const Module *prior) {
     for (Symbol *s=c->queue; s; s=s->next) {
         c->instance = s->decl;
-        function(c,s->decl);
+        checked_body(c,s->decl,prior_instance(prior,s->decl),NULL);
     }
     c->instance = NULL;
     for (Module *m=c->ctx->modules; m; m=m->next) {

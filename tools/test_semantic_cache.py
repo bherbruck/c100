@@ -178,22 +178,121 @@ i32 stable(){return 17;}
 
 def generic_edits(src, generic, native):
     with session(src, generic, 4, native) as (query, reload):
-        counts(reload(1, generic), 2, 2)
+        counts(reload(1, generic), 4, 0)
         changed = generic.replace("return x;", "return x+1;")
-        counts(reload(2, changed), 2, 2)
+        counts(reload(2, changed), 3, 1)
         assert query("call keep")["value"] == 44
         bad = changed.replace("return x+1;", "return missing;")
         assert not reload(3, bad)["ok"]
         assert query("call keep")["value"] == 44
-        counts(reload(3, generic), 2, 2)
+        counts(reload(3, generic), 3, 1)
         assert query("call keep")["value"] == 43
         # Recover from a rejected specialization with a freshly checked
-        # call site, a new instance and unchanged scalar callers.
+        # call site, a reused instance body and unchanged scalar callers.
         bad = generic.replace("return x;", "return true;")
         assert not reload(4, bad)["ok"]
-        counts(reload(4, generic.replace("(42)", "(10)")), 2, 2)
+        counts(reload(4, generic.replace("(42)", "(10)")), 3, 1)
         assert query("call keep")["value"] == 11
         assert query("call answer")["value"] == 10
+
+
+def generic_collisions(src, native):
+    # Aa and BB collide in the symbol hash. Both calls use identical
+    # argument types. A recursive instance must find itself in the queue.
+    base="""module user;
+T Aa<T>(T x) {return x+1;}
+T BB<T>(T x) {return x+2;}
+T down<T>(T x, i32 depth){
+    if(depth==0){return x;}
+    return down::<T>(x-1,depth-1);
+}
+i32 entry(){return Aa::<i32>(10)*10+BB::<i32>(10)+down::<i32>(5,3);}
+"""
+    with session(src,base,4,native) as (query,reload):
+        counts(reload(1,base),4,0)
+        assert query("call entry")["value"]==124
+        changed=base.replace("x+2","x+3")
+        counts(reload(2,changed),3,1)
+        assert query("call entry")["value"]==125
+        # Reversing instance order cannot redirect published slots.
+        reordered=changed.replace("Aa::<i32>(10)*10+BB::<i32>(10)",
+                                  "BB::<i32>(10)*10+Aa::<i32>(10)")
+        assert "restart" in reload(3,reordered)["error"]
+        assert query("call entry")["value"]==125
+        counts(reload(3,base),3,1)
+        assert query("call entry")["value"]==124
+
+
+def generic_limit(src):
+    # Replayed call sites and newly checked sites share the same budget.
+    source=("module boundary;\n"
+            +"".join(f"T id{i}<T>(T n){{return n;}}\n" for i in range(1025))
+            +"".join(f"i32 f{i}(){{return id{i}::<i32>({i});}}\n" for i in range(1024))
+            +"i32 entry(){return id0::<i32>(42);}\n")
+    with session(src,source,2049) as (query,reload):
+        counts(reload(1,source),2049,0)
+        too_many=source.replace("id0::<i32>(42)","id1024::<i32>(42)")
+        bad=reload(2,too_many)
+        assert not bad["ok"] and "Specialization limit" in str(bad["diagnostics"]),bad
+        assert query("call entry")["value"]==42
+        counts(reload(2,source.replace("id0::<i32>(42)","id0::<i32>(43)")),2048,1)
+        assert query("call entry")["value"]==43
+
+
+def generic_instances(src, native):
+    dependency=src.with_name("maths.c100")
+    lib="""module maths;
+pub T leaf<T>(T x) {return x+1;}
+pub T relay<T>(T x){return leaf::<T>(x);}
+"""
+    dependency.write_text(lib)
+    root="""module demo;
+import maths;
+#pure i32 answer(){return maths.relay::<i32>(40)+1;}
+u8 tiny(u8 n){return maths.relay::<u8>(n);}
+i32 other(){return 0;}
+"""
+    with session(src,root,7,native) as (query,reload):
+        answer=query("handle answer")["handle"]
+        tiny=query("handle tiny")["handle"]
+        counts(reload(1,root),7,0)
+        changed=root.replace("(40)","(39)")
+        counts(reload(2,changed),6,1)
+        assert query("call "+answer)["value"]==41
+        updated=lib.replace("x+1","x+2")
+        dependency.write_text(updated)
+        counts(reload(3,changed),5,2)
+        assert query("call "+answer)["value"]==42
+        assert query("call "+tiny+" 253")["value"]==255
+        assert query("call "+tiny+" 254")["trap"]=="T0001"
+        moved="// moved 🚦\n"+updated
+        dependency.write_text(moved)
+        counts(reload(4,changed),7,0)
+        trap=query("call "+tiny+" 254")
+        assert trap["trap"]=="T0001" and trap["start"]==moved.encode().index(b"x+2"),trap
+        for bad in (updated.replace("x+2","x+256"),updated.replace("x+2","missing"),
+                    updated.replace("return x+2","auto p=alloc(x);free(p);return x"),
+                    updated.replace("leaf<T>(T x)", "leaf<T>(T x,T y)"),
+                    updated+"pub i32 x(){return 1;}"):
+            dependency.write_text(bad)
+            failed=reload(5,changed)
+            assert not failed["ok"] and failed["diagnostics"],(failed,bad)
+            assert query("call "+answer)["value"]==42
+        dependency.write_text(moved)
+        # Check the new specialization even if the previous instance in
+        # the same discovery position happened to be well typed.
+        for typed in ('bool','u16'):
+            fresh=changed.replace('maths.relay::<i32>(39)+1',
+                                  f'cast<i32>(maths.relay::<{typed}>('+
+                                  ('true' if typed=='bool' else '39')+'))')
+            reply=reload(5,fresh)
+            assert not reply["ok"],reply
+            if typed=='u16':
+                assert 'restart' in reply["error"],reply
+            else:
+                assert reply["diagnostics"],reply
+        counts(reload(5,changed),7,0)
+        assert query("call "+answer)["value"]==42
 
 
 def enum_edits(src, native):
@@ -704,6 +803,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="semantic-cache-") as tmp:
         src = Path(tmp) / "edit.c100"
         for native in (False, True):
+            generic_collisions(src, native)
+            generic_instances(src, native)
             tasks(src, native)
             task_callbacks(src, native)
             local_callbacks(src, native)
@@ -712,6 +813,7 @@ def main():
             tags_and_loans(src, native)
             proof_dependencies(src, native)
             imported_proofs(src, native)
+        generic_limit(src)
         scalar_edits(src, False)
         scalar_edits(src, True)
         imported(src)

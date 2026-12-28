@@ -249,7 +249,12 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
                 if (!simple(n->args,changes,false)) return false;
                 continue;
             }
-            if (n->type_args || (n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
+            /* Template headers are fixed by semantic_baseline. Replay
+             * resolves primitive arguments and enqueues the instance
+             * anew, with its current body and use location. */
+            for (const Node *arg=n->type_args; arg; arg=arg->next)
+                if (!primitive(arg->type)) return false;
+            if ((n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
                 !simple_signature(n->left->binding) ||
                 changed(changes,n->left->binding) || !simple(n->args,changes,true))
                 return false;

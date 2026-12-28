@@ -39,8 +39,10 @@ typedef struct Symbol {
     struct Symbol *next;
 } Symbol;
 
-typedef struct {
+typedef struct Symbols {
     Symbol *buckets[1021];
+    struct Symbols *by_template;
+    Node *last_instance;
 } Symbols;
 
 typedef struct Edge {
@@ -74,6 +76,7 @@ typedef struct {
 static Type *resolve(Checker *c, Node *n);
 static Type *expr(Checker *c, Node *n, Type *expected);
 static void function(Checker *c, Node *n);
+static void checked_body(Checker *c, Node *d, const Node *old, const SemanticChanges *changes);
 static uint64_t constant(Checker *c, Node *n);
 static bool block(Checker *c, Node *n);
 static void contract(Checker *c, Node *fn);
@@ -1408,7 +1411,9 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
             continue;
         }
         if (n->kind == N_CALL) {
-            Type *callee = expr(c,n->left,NULL);
+            /* Even a reused call site discovers the current specialization.
+             * Reallocation and expansion limits apply to every snapshot. */
+            Type *callee = n->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
             if (rebind) n->type = callee->elem;
             if (n->args) replay_body(c,n->args,prior->args);
             execution(c,n->left);
@@ -1427,6 +1432,23 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
     c->locals = saved;
 }
 
+static void checked_body(Checker *c, Node *d, const Node *old, const SemanticChanges *changes) {
+    if (reusable_body(d,old,changes)) {
+        c->fn = d;
+        d->body->state = BODY_REUSED;
+        /* Always rebuild task consumption and suspension facts. */
+        if (d->flags & F_ASYNC) d->body->state |= BODY_LOANS;
+        EACH(p,d->params) {
+            if (p->type->kind==TY_SLICE) d->body->state |= BODY_LOANS;
+            replay_bind(c,p);
+        }
+        replay_body(c,d->body,old->body);
+        c->ctx->semantic_reused++;
+        c->fn = NULL;
+        c->locals = NULL;
+    } else function(c,d);
+}
+
 static void bodies(Checker *c) {
     SemanticChanges *changes;
     bool ordered;
@@ -1439,24 +1461,13 @@ static void bodies(Checker *c) {
             if (cursor) cursor=cursor->next;
             if (d->kind == N_FUNC) {
                 if (baseline && !ordered) old=semantic_global(baseline,d->name);
-                if (reusable_body(d,old,changes)) {
-                    c->fn = d;
-                    d->body->state = BODY_REUSED;
-                    /* Always rebuild task consumption and suspension facts. */
-                    if (d->flags & F_ASYNC) d->body->state |= BODY_LOANS;
-                    EACH(p,d->params) {
-                        if (p->type->kind==TY_SLICE) d->body->state |= BODY_LOANS;
-                        replay_bind(c,p);
-                    }
-                    replay_body(c,d->body,old->body);
-                    c->ctx->semantic_reused++;
-                    c->fn = NULL;
-                    c->locals = NULL;
-                } else function(c,d);
+                checked_body(c,d,old,changes);
             }
         }
         if (baseline) baseline = baseline->next;
     }
+    c->added = NULL;
+    check_instances(c,ordered ? c->ctx->baseline : NULL);
 }
 
 static void check(Checker *c, Module *root, bool require_main) {
@@ -1483,7 +1494,6 @@ static void check(Checker *c, Module *root, bool require_main) {
         EACH(d,m->decls) if (d->kind == N_CONST) constant(c,d);
     for (Symbol *s=c->contracts; s; s=s->next) contract(c,s->decl);
     bodies(c);
-    check_instances(c);
     effects(c);
     /* Rebuild every loan graph, including those in replayed bodies. */
     for (Symbol *s=c->functions; s; s=s->next)
