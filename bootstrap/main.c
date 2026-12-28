@@ -185,7 +185,9 @@ static bool require_certificates(Context *c, Options *o) {
     return false;
 }
 
-static Program *compile_candidate(Context *c, Options *o, FILE *report, bool standalone) {
+static Program *compile_candidate(Context *c, Options *o, FILE *report, bool standalone,
+                                  bool *same_interface) {
+    if (same_interface) *same_interface=false;
     if (!elaborate(c,o)) return NULL;
     bool reuse = o->previous && compatible(o->previous, c);
     verify(c, reuse ? o->previous : NULL, o->strict, o->timeout, report, o->json);
@@ -203,11 +205,19 @@ static Program *compile_candidate(Context *c, Options *o, FILE *report, bool sta
     }
     Program *prior = reuse || edit!=EDIT_BODY ? o->cache : NULL;
     bool pin = prior && (edit!=EDIT_BODY || prior->pinned);
-    return lower(c,prior,pin ? o->previous->modules : NULL,edit);
+    Program *p=lower(c,prior,pin ? o->previous->modules : NULL,edit);
+    /* Verification and lowering annotate the checked tree without changing
+     * its interface. Reuse this decision only for this exact comparison. */
+    if (same_interface && p) *same_interface=reuse;
+    return p;
 }
 
 Program *compile(Context *c, Options *o, FILE *report) {
-    return compile_candidate(c,o,report,false);
+    return compile_candidate(c,o,report,false,NULL);
+}
+
+Program *compile_update(Context *c, Options *o, bool *same_interface) {
+    return compile_candidate(c,o,NULL,false,same_interface);
 }
 
 Node *find_function(Context *c, const char *name) {
@@ -548,7 +558,7 @@ static int driver(Context *c, int argc, char **argv) {
          * mandatory obligations still gate lowering of the whole program. */
         bool strict = o.strict;
         if (finite) o.strict = false;
-        Program *p = compile_candidate(c, &o, proof && !finite ? stdout : NULL,true);
+        Program *p = compile_candidate(c, &o, proof && !finite ? stdout : NULL,true,NULL);
         if (p) {
             if (o.core && !build && !core_profile(c,p)) {
                 print_diagnostics(c,o.json);

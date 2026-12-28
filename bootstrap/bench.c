@@ -87,7 +87,8 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         o.cache=b->active.program;
         c->baseline=o.previous->modules;
     }
-    if (o.overlay) next->program=compile(c,&o,NULL);
+    bool same_interface=false;
+    if (o.overlay) next->program=compile_update(c,&o,&same_interface);
     c->baseline=NULL;
     if (!next->program) {
         fprintf(stderr,"c100 bench: %s input failed\n",side?"edited":"original");
@@ -115,7 +116,7 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         /* Native code uses the live ABI. Only editor benchmarks can
          * alternate helper insertion/removal and constant changes. */
         if (!same_imports(c->modules,prior->modules) ||
-            !(compatible(prior,c) || (!o.shared &&
+            !((mode ? same_interface : compatible(prior,c)) || (!o.shared &&
               (structural_edit(prior,c,EDIT_HELPERS) || structural_edit(c,prior,EDIT_HELPERS) ||
                structural_edit(prior,c,EDIT_CONSTANTS)))))
             return fail(b,"interface or imports changed");

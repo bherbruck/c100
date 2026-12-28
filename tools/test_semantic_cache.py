@@ -486,6 +486,26 @@ i32 checked(){auto k=numbers.leaf();#prove(k==42);return k;}
         assert query("call top")["value"] == 42
 
 
+def ordered_headers(src, native):
+    # Reordering two declarations of the same type invalidates stable slots
+    # even if their bodies match. A subsequent edit must use the old order.
+    first = "async i32 first(){return 21;}"
+    second = "async i32 second(){return 21;}"
+    source = "module order;"+first+second+"async i32 root(){return await first()+await second();}"
+    with session(src, source, 3, native) as (query, reload):
+        handle = query("handle first")["handle"]
+        counts(reload(1, source), 3, 0)
+        for bad in [source.replace(first+second, second+first),
+                    source.replace("return 21;", "await yield_now();return 21;", 1)]:
+            reply=reload(2, bad)
+            assert "incompatible interface" in reply["error"], reply
+            assert query("start "+handle)["pending"]
+            assert query("drain")["value"] == 21
+        counts(reload(2, source.replace("return 21;", "return 42;", 1)), 2, 1)
+        assert query("start "+handle)["pending"]
+        assert query("drain")["value"] == 42
+
+
 def cancel_tasks(src, native):
     source = """module cancel;
 async i32 worker() {
@@ -594,6 +614,7 @@ def main():
         for native in (False, True):
             tasks(src, native)
             cancel_tasks(src, native)
+            ordered_headers(src, native)
             tags_and_loans(src, native)
             proof_dependencies(src, native)
             imported_proofs(src, native)

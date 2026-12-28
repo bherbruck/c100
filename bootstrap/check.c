@@ -1421,12 +1421,16 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
 
 static void bodies(Checker *c) {
     SemanticChanges *changes;
-    const Module *baseline = semantic_baseline(c->ctx,&changes);
+    bool ordered;
+    const Module *baseline = semantic_baseline(c->ctx,&changes,&ordered);
     for (Module *m=c->ctx->modules; m; m=m->next) {
-        c->added = baseline ? additions(c,m,baseline) : NULL;
+        c->added = baseline && !ordered ? additions(c,m,baseline) : NULL;
+        const Node *cursor = ordered ? baseline->decls : NULL;
         EACH(d,m->decls) {
+            const Node *old=cursor;
+            if (cursor) cursor=cursor->next;
             if (d->kind == N_FUNC) {
-                const Node *old = baseline ? semantic_global(baseline,d->name) : NULL;
+                if (baseline && !ordered) old=semantic_global(baseline,d->name);
                 if (reusable_body(d,old,changes)) {
                     c->fn = d;
                     d->body->state = BODY_REUSED;

@@ -6,7 +6,7 @@
  * pointers during candidate checking, after both symbol tables are complete. */
 const Node *semantic_global(const Module *, const char *name);
 typedef struct SemanticChanges SemanticChanges;
-const Module *semantic_baseline(Context *, SemanticChanges **);
+const Module *semantic_baseline(Context *, SemanticChanges **, bool *ordered);
 bool reusable_body(const Node *current, const Node *prior, const SemanticChanges *changes);
 
 /* Only the root N_BLOCK of a replayed body carries this checker state. */

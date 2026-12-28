@@ -214,6 +214,13 @@ See the [compiler edit comparison](bench.md#declaration-ranges).
 
 [Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, ordered type declarations and template headers.
 
+The checker first compares declarations in source order, excluding
+generated specializations. If names, kinds, headers and constant values
+match throughout, it can walk both lists together. A difference selects
+the full dependency comparison. Publication uses the interface comparison
+from verification of this candidate against the same active snapshot.
+It still checks slot pinning and captured environments separately.
+
 The checker pairs ordinary functions and scalar constants by module and name. Inserting, removing or moving a helper can preserve the type checks of unrelated bodies. New global names can conflict with existing parameter or local names, so replay checks that each name is still free at its binding site. Removing or changing a function header invalidates its direct callers and users that pass it as a callback, including qualified references from another module. The checker reevaluates constants and rechecks consumers when a declaration or its value changes, including changes through another constant.
 
 Editor snapshots can reuse IR when adding helpers and when undoing the

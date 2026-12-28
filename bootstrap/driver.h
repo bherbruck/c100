@@ -24,6 +24,7 @@ int drive_entry(Context *, Program *, bool trace, uint64_t seed, unsigned budget
 int trace_entry(Context *, Program *, FILE *, uint64_t, unsigned, Outcome *, unsigned *);
 void index_module(Context *);
 Program *compile(Context *, Options *, FILE *report);
+Program *compile_update(Context *, Options *, bool *same_interface);
 bool core_ops(Program *p);
 bool core_profile(Context *, Program *);
 int native(Context *, Program *, Options *);

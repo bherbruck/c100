@@ -63,6 +63,17 @@ i32 entry(){match(value()){Some(x)=>{return x;} None=>{return -1;}}}
     stats = run(src, "--replace", "i32 entry", "Option<i32> Some(i32 n){return None;} i32 entry",
                 "--samples", "6", "--warmup", "0", "--call", "entry")["totals"]
     assert stats["semantic_checked"] == 9 and stats["semantic_reused"] == stats["ir_reused"] == 6
+    # A helper can change the meaning of an intrinsic even with an
+    # unchanged published signature. Alternate both legal resolutions.
+    src.write_text("""module tasks;
+#effects(external) async i32 entry(){if(cancelled()){return 11;}return 22;}
+async i32 other(){await yield_now();return 1;}
+""")
+    stats=run(src,"--replace","#effects","bool cancelled(){return true;} #effects",
+              "--samples","6","--warmup","0","--call","entry")["totals"]
+    assert stats["semantic_checked"]==9 and stats["semantic_reused"]==6,stats
+    # Structural task edits conservatively rebuild all IR.
+    assert stats["ir_reused"]==0,stats
     # A constant operand can change through an unchanged initializer.
     # A dependency appearing only in a contract must also refresh its guard.
     src.write_text("""module demo;

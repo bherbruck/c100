@@ -99,19 +99,35 @@ static void value_changes(Context *ctx, SemanticChanges **changes,
     }
 }
 
-const Module *semantic_baseline(Context *ctx, SemanticChanges **changes) {
+/* The usual edit changes one body without disturbing declaration order.
+ * Prove this directly in one pass, excluding the prior generated tail. A
+ * miss takes the full dependency path, including all negative lookups. */
+static bool ordered_headers(const Module *current, const Module *prior) {
+    const Node *a=current->decls, *b=prior->decls;
+    for (; a && b && b!=prior->instances; a=a->next,b=b->next)
+        if (!same_input(a,b) || strcmp(a->name,b->name)) return false;
+    return !a && b==prior->instances;
+}
+
+const Module *semantic_baseline(Context *ctx, SemanticChanges **changes, bool *ordered) {
+    *ordered = false;
     *changes = NULL;
     if (!ctx->baseline || ctx->host) return NULL;
+    bool all_ordered=true;
     const Module *a = ctx->modules, *b = ctx->baseline;
     for (; a && b; a=a->next,b=b->next) {
         if (strcmp(a->name,b->name) || strcmp(a->source->path,b->source->path) ||
             !fixed_headers(a->imports,b->imports,NULL) ||
-            !fixed_headers(a->templates,b->templates,NULL) ||
-            !fixed_headers(a->decls,b->decls,b->instances))
+            !fixed_headers(a->templates,b->templates,NULL))
             return NULL;
+        if (ordered_headers(a,b)) continue;
+        all_ordered=false;
+        if (!fixed_headers(a->decls,b->decls,b->instances)) return NULL;
         value_changes(ctx,changes,a,b);
     }
-    return a || b ? NULL : ctx->baseline;
+    if (a || b) return NULL;
+    *ordered=all_ordered;
+    return ctx->baseline;
 }
 
 /* Only integer, bool and void types are interned. Nominal types come from

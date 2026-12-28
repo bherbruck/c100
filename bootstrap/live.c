@@ -91,6 +91,14 @@ static bool interface(Type *a, Type *b) {
    on narrower inferred effects checks them separately in proof.c. */
 static bool field_type(Type *a, Type *b);
 
+static bool shape(Node *a, Node *b, bool top);
+
+/* Most child lists are empty. Avoid entering the recursive comparator
+ * in this case, still rejecting absence on only one side. */
+static inline bool child_shape(Node *a, Node *b) {
+    return a && b ? shape(a,b,false) : a==b;
+}
+
 static bool shape(Node *a, Node *b, bool top) {
     for (; a && b; a=a->next, b=b->next) {
         if (a->kind != b->kind || a->flags != b->flags ||
@@ -103,14 +111,14 @@ static bool shape(Node *a, Node *b, bool top) {
             for (; x && y; x=x->next, y=y->next)
                 if (!field_type(x->type,y->type)) return false;
             if (x || y) return false;
-        } else if (!shape(a->type_args,b->type_args,false)) return false;
-        if (!shape(a->type_params,b->type_params,false) ||
-            !shape(a->effect_names,b->effect_names,false) ||
-            !shape(a->params,b->params,false) || !shape(a->type_ref,b->type_ref,false) ||
-            !shape(a->clauses,b->clauses,false) || !shape(a->left,b->left,false) ||
-            !shape(a->right,b->right,false) || !shape(a->args,b->args,false) ||
-            !shape(a->captures,b->captures,false)) return false;
-        if (!top && (!shape(a->body,b->body,false) || !shape(a->other,b->other,false))) return false;
+        } else if (!child_shape(a->type_args,b->type_args)) return false;
+        if (!child_shape(a->type_params,b->type_params) ||
+            !child_shape(a->effect_names,b->effect_names) ||
+            !child_shape(a->params,b->params) || !child_shape(a->type_ref,b->type_ref) ||
+            !child_shape(a->clauses,b->clauses) || !child_shape(a->left,b->left) ||
+            !child_shape(a->right,b->right) || !child_shape(a->args,b->args) ||
+            !child_shape(a->captures,b->captures)) return false;
+        if (!top && (!child_shape(a->body,b->body) || !child_shape(a->other,b->other))) return false;
     }
     return a == b;
 }
@@ -284,11 +292,11 @@ static bool environments(Snapshot *a, Snapshot *b) {
     return x == y;
 }
 
-static bool publishable(Snapshot *active, Snapshot *next, bool extend) {
+static bool publishable(Snapshot *active, Snapshot *next, bool extend, bool same_interface) {
     /* Once a helper has been interleaved, falling back to declaration
      * order could silently redirect existing numeric handles. */
     if (active->p->pinned && !next->p->pinned) return false;
-    if (compatible(&active->ctx,&next->ctx)) return environments(active,next);
+    if (same_interface) return environments(active,next);
     if (!extend || !next->p->pinned || next->p->count<=active->p->count ||
         next->p->tasks || active->p->tasks || !structural_edit(&active->ctx,&next->ctx,EDIT_HELPERS)) return false;
     /* Anonymous slots (including borrowed callback adapters) are assigned
@@ -464,13 +472,14 @@ static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *resu
     }
     next.ctx.watch = files;
     next.ctx.baseline = current->ctx.modules;
-    next.p = compile(&next.ctx,&o,NULL);
+    bool same_interface;
+    next.p = compile_update(&next.ctx,&o,&same_interface);
     next.ctx.baseline = NULL;
     next.ctx.watch = NULL;
     if (next.p) init_slots(&next);
     const char *err = NULL;
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
-    else if (current->p && !publishable(current,&next,o.extend))
+    else if (current->p && !publishable(current,&next,o.extend,same_interface))
         err = "incompatible interface, restart required";
     if (err) {
         respond(current,err,&next.ctx);
