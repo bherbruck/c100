@@ -83,7 +83,7 @@ reporting policy.
   components within it.
 * One owner runs one operation at a time. `net_cancel` is sticky until
   `net_reset`. A cancelled read leaves queued bytes untouched. This C100
-  interface can cancel before a synchronous operation. The separate
+  interface can cancel before a synchronous operation or use a [socket deadline](network-deadlines.md) during a blocked wait. The separate
   [C API](network.md) supports waking a blocked wait from a host thread.
   Do not retain borrowed buffers or invoke the program concurrently.
 
@@ -141,6 +141,8 @@ plaintext fallback. An adapter without TLS closes the supplied socket on
 a TLS request and reports `ENOTSUP`. See [provider limits](network.md#optional-tls-with-system-openssl-3).
 
 ## Offline validation
+
+Exercise socket deadlines and cancellation with `python3 tools/test_network_deadlines.py --tls build/c100 build/stage1 build/stage2 build/stage3`.
 
 ```sh
 python3 tools/test_network_programs.py --tls build/c100 build/stage1 build/stage2 build/stage3

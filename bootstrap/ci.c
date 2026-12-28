@@ -43,7 +43,7 @@ int ci_tool(Context *ctx, bool list) {
         {"rebuild",NEED(0),false,{BIN,"rebuild"}},
         {"incremental",NEED(1),false,{BIN,"rebuild"}},
         {"instrument",NEED(2),false,{BIN,"rebuild","--sanitize"}},
-        {"sanitize",NEED(3),true,{BIN "-sanitize","test"}},
+        {"sanitize",NEED(3),false,{BIN "-sanitize","test"}},
         {"bootstrap",NEED(2),false,{BIN,"bootstrap","--verify"}},
         ROUND("c100"), ROUND("stage1"), ROUND("stage2"), ROUND("stage3"),
         {"acceptance",NEED(5),false,{BIN,"test","--stage","all"}},

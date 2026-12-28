@@ -34,6 +34,9 @@ and [rule matrix](certificate-coverage.md).
 
 ## Full self-hosting and C100 tools
 
+- [x] Run [the source validation plan](ci.md) through C100 in an isolated Linux environment without Make or Python.
+- [x] Check [fused, separate and imported multiply-add contracts](seed-float.md) at every stage.
+
 - [ ] Compare the development compiler and self-hosted stages on the
   same full positive and negative corpus, including diagnostics and spans,
   ownership, effects, tasks, numerical semantics, generics, callable layouts,
@@ -93,7 +96,7 @@ and [rule matrix](certificate-coverage.md).
   tiny calls. Report compile cost, text size, undefined symbols and
   remaining gaps against 2×. Preserve traps, spans, rollback, scratch,
   depth, aliasing and ABI. See [measurements](../bench/combined-results.md)
-  and [short-call costs](../bench/buffer-validation.md).
+  and [short-call costs](../bench/buffer-validation.md). See also [recursive and tiny calls](../bench/entry-cost.md).
 - [ ] For each supported target, publish reproducible build instructions,
   negative and differential results, sanitizer coverage, extracted-package
   tests and limitations. Resolve outstanding production blockers and

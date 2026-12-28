@@ -4,6 +4,7 @@
 
 | Task | Current implementation |
 | --- | --- |
+| Validate a checkout | [C100 validation plan](ci.md), bounded command adapter and isolated source job |
 | Build the development compiler | [C99 source bootstrap](../bootstrap/stage0.sh) via POSIX shell and host C compiler, then a [C100 incremental scheduler](rebuild.md). The [per-file Make build](../bench/bootstrap.md) remains available |
 | Edit a C100 function | [Live, watch and shared sessions](live.md), including [automatic updates](live.md#watch-a-shared-session) in the development compiler. [Measured compiler edit](../bench/seed-results.md) and [language server repairs](../bench/tool-sessions.md) |
 | Check, interpret, verify and emit LLVM | C99 development compiler with Clang for native builds. Native sessions can use the [optional LLVM library](llvm-live.md) and system linker |

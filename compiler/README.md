@@ -50,7 +50,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
 - Dotted module names, offline project and standard library imports. Executables use a root `i32 main()` or an explicitly selected [async entry](../docs/seed-async.md). Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
-- [Hosted binary32 and binary64](../docs/seed-float.md), including direct decimal rounding, bit conversions, explicit fused operations, checked casts and exact product contracts.
+- [Hosted binary32 and binary64](../docs/seed-float.md), including direct decimal rounding, bit conversions, explicit fused operations, checked casts and exact product and multiply-add contracts.
 - [C exports and callbacks](../docs/seed-exports.md) for the hosted Linux x86-64 ABI.
 - [C imports](../docs/seed-imports.md) with checked declarations, generated C11 headers and explicitly selected adapters.
 - [Checked parallel batches](../docs/seed-parallel-map.md) with ordered results and synchronous joins.

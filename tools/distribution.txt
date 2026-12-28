@@ -27,6 +27,11 @@
 - bench/editor.py
 - bench/editor_compare.py
 - bench/edits.py
+- bench/entry-cost.json
+- bench/entry-cost.md
+- bench/entry-repeat.json
+- bench/entry-sweep.json
+- bench/entry_cost.py
 - bench/extensions.md
 - bench/extensions.py
 - bench/frame-comparison.md
@@ -209,6 +214,7 @@
 - docs/0.45.md
 - docs/0.46.md
 - docs/0.47.md
+- docs/0.48.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -229,6 +235,7 @@
 - docs/certificate-coverage.md
 - docs/certificates.md
 - docs/channels.md
+- docs/ci.md
 - docs/compare-certificate.md
 - docs/compiler.md
 - docs/compress.md
