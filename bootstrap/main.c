@@ -134,7 +134,17 @@ static Program *compile_candidate(Context *c, Options *o, FILE *report, bool sta
     /* Standalone checks gate lowering itself, including every native cache
      * lookup. Live sessions replay separately after interface compatibility. */
     if (standalone && o->required_function && !require_certificate(c,o)) return NULL;
-    return lower(c, reuse ? o->cache : NULL);
+    /* Proof reuse still requires full compatibility. Only an editor can
+     * undo a helper insertion, since it publishes no callable handles. */
+    EditKind edit=EDIT_BODY;
+    if (!reuse && o->previous && o->cache && (o->extend || o->overlay)) {
+        if (structural_edit(o->previous,c,EDIT_HELPERS) ||
+            (o->overlay && structural_edit(c,o->previous,EDIT_HELPERS))) edit=EDIT_HELPERS;
+        else if (o->overlay && structural_edit(o->previous,c,EDIT_CONSTANTS)) edit=EDIT_CONSTANTS;
+    }
+    Program *prior = reuse || edit!=EDIT_BODY ? o->cache : NULL;
+    bool pin = prior && (edit!=EDIT_BODY || prior->pinned);
+    return lower(c,prior,pin ? o->previous->modules : NULL,edit);
 }
 
 Program *compile(Context *c, Options *o, FILE *report) {
@@ -209,11 +219,11 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--root DIR] [--require-cert FUNCTION ARTIFACT] [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
-          "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--call FUNCTION ARGS... | --step FUNCTION]\n"
-          "       c100 live FILE [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]\n"
+          "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--call FUNCTION ARGS... | --step FUNCTION]\n"
+          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]\n"
           "       c100 run FILE [--locked PATH] [--require-cert FUNCTION ARTIFACT]\n"
           "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
@@ -368,6 +378,7 @@ static int driver(Context *c, int argc, char **argv) {
             o.required_function=name;
             o.required_artifact=path;
         }
+        else if (interactive && EQS(arg,"--extend") && !o.extend) o.extend = true;
         else if (interactive && EQS(arg,"--native")) o.shared = true;
         else if (interactive && EQS(arg,"--llvm-lib") &&
                  i+1<argc && !o.llvm_lib && argv[i+1][0]=='/') o.llvm_lib = argv[++i];

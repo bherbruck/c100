@@ -17,8 +17,11 @@ clean compilations and calls, edited then original. It alternates the two
 snapshots, checking the return value against the corresponding clean call.
 Every run uses the [compiler adapter](../bootstrap/bench.c) to re-read
 imports, check the candidate with the previous baseline, lower it and
-execute the selected function. A changed interface, import contents, trap,
-invalid program or mismatched result stops the run without a timing report.
+execute the selected function. The benchmark also accepts reversible
+private helper additions and constant initializer edits under the
+[editor rules](live.md#publication-and-reuse). Both directions must agree
+with their own clean result. Other interface changes, new import contents, a trap,
+an invalid program or a mismatched result stop the run without a timing report.
 
 `cold_us` lists original then edited latency. `times_us` contains the
 measured cycles in order. The timer starts before loading the root bytes

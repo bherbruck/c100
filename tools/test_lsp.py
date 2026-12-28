@@ -336,7 +336,7 @@ def reuse(client, folder):
                       contentChanges=[{"range": span(before, old), "text": new}])
         assert not client.diagnostics(uri, version)
         assert client.stats["semantic_reused"] == n and client.stats["semantic_checked"] == checked
-        assert not client.stats["reused"]
+        assert client.stats["reused"] == n
     client.notify("textDocument/didClose", textDocument=doc)
     assert not client.diagnostics(uri, None)
     # Reopen the same URI, then change the dependency on disk between queries.
@@ -437,6 +437,7 @@ i32 value(){auto local=bias;return local;}
     # The dependent constant has identical syntax and a new evaluated value.
     changed = reordered.replace("offset=40", "offset=41")
     update(changed, 5, 1)
+    assert client.stats["reused"] == 5, client.stats
     update(changed.replace("const i32 bias=offset+1;", "const bool bias=true;"), code="E0400")
     proof = changed.replace("return local;", "#prove(bias==42);return local;")
     update(proof, 5, 1)

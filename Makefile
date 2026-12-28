@@ -90,6 +90,7 @@ test: all
 	python3 tools/test_bench.py $(TEST_CC)
 	python3 tools/test_semantic_cache.py $(TEST_CC)
 	python3 tools/test_patch.py $(TEST_CC)
+	python3 tools/test_extend.py $(TEST_CC)
 	python3 tools/test_build_cache.py $(TEST_CC)
 	python3 tools/test_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)

@@ -36,7 +36,7 @@ reload 1
 quit
 ```
 
-The handle names a stable slot. The first call returns 42. The second traps at the entry guard. Edit the file on disk before the reload to publish new code. A reload carries the last accepted revision. A stale base, source error, failed mandatory proof or failed native build leaves every slot at its prior revision. Incompatible signatures, published effects, contracts, module structure, constants, data layouts and closure environments require a restart. Interface comparison is conservative and includes declaration order and parameter spelling.
+The handle names a stable slot. The first call returns 42. The second traps at the entry guard. Edit the file on disk before the reload to publish new code. A reload carries the last accepted revision. A stale base, source error, failed mandatory proof or failed native build leaves every slot at its prior revision. Incompatible signatures, published effects, contracts, module structure, constants, data layouts and closure environments require a restart. Interface comparison is conservative and includes declaration order and parameter spelling. The optional helper mode below permits a limited addition.
 
 A session also owns one signed 32-bit state value, initially zero. For a function `i32 tick(i32 x) { return x + 1; }`, each `step tick` passes the current value and saves a successful result. A trapping call leaves this value unchanged. There is no migration, pointer retention, rollback of foreign effects or persistent heap. A normal `call` accepts up to 256 scalar arguments. Its result can be an integer, a boolean or a thin function.
 
@@ -113,6 +113,30 @@ The checker specializes each generic declaration again for the current graph. Re
 
 A lambda can retain its identity through a unique local initializer or direct return within the same enclosing function and slot. Multiple return lambdas, repeated binding names in sibling scopes and anonymous uses without such a binding can be ambiguous. Edits to the enclosing declaration then require a restart. A byte-identical enclosing declaration can be carried across edits elsewhere. Native and interpreter sessions check the same capture names, order, copy or reference modes, resolved types, byte offsets, field sizes, alignments and complete environment layout. Swapping equal-sized fields fails the check. A rejected update leaves the generation, existing handles and state unchanged.
 
+### Adding private helpers to a running session
+
+```sh
+build/c100 live compiler/seed.c100 --extend --native
+build/c100 serve compiler/seed.c100 --session lexer --extend
+build/c100 watch compiler/seed.c100 --extend --call digit 48
+```
+
+With `--extend`, a synchronous program may insert ordinary private
+functions anywhere among existing root declarations. The old declarations
+must retain their order and compatible interfaces. Existing handles and
+references to imports keep their numeric slots. The compiler assigns new
+helpers fresh slots at the end before lowering bodies. Changing an old
+body to call a new helper can publish both changes together. The usual
+proof, effect and native publication checks apply to the whole candidate.
+
+This mode cannot add a new `main`, public entry, dependency, type, template
+or global constant. Removing a function still requires a restart. Programs
+with generic templates, lambdas, generated adapters or tasks cannot grow
+the table. Omit the flag to keep the original fixed interface.
+[Regression tests](../tools/test_extend.py) exercise retained callbacks,
+rollback, certificate failures and rebased traps. The [real compiler
+benchmark](../bench/extensions.py) calls a saved lexer handle on each edit.
+
 ## Publication and reuse
 
 The default engine uses checked IR. Both engines limit each live call to ten million instructions and serialize calls and publication. Handles resolve through the current generation's table every time.
@@ -123,7 +147,13 @@ The lexer reuses token ranges of byte-identical declarations in unchanged prefix
 
 The checker pairs ordinary functions and scalar constants by module and name. Inserting, removing or moving a helper can preserve the type checks of unrelated bodies. New global names can conflict with existing parameter or local names, so replay checks that each name is still free at its binding site. Removing or changing a function header invalidates its direct callers and users that pass it as a callback, including qualified references from another module. The checker reevaluates constants and rechecks consumers when a declaration or its value changes, including changes through another constant.
 
-Semantic replay does not relax live interface checks. An editor can check a newly inserted helper and reuse the surrounding functions. The same edit in a live session still requires a restart. IR and proof reuse retain their own compatibility requirements.
+Editor snapshots can reuse IR when adding helpers and when undoing the
+addition leaves a contiguous prefix of slots. A hole forces fresh lowering.
+On a constant edit, only unchanged, semantically replayed bodies without
+function clauses can reuse IR. This covers transitive constant dependencies
+and ensures an affected precondition or postcondition is lowered again.
+These structural changes run fresh proof checks. Live publication keeps
+its separate compatibility requirements.
 
 Eligible unchanged synchronous bodies reuse their type checks. Supported values include integers, booleans, enums, scalar arrays and records with scalar fields. Replay resolves nominal types and field names in the new snapshot. It accepts calls through a synchronous thin callback parameter with a supported signature. A call that passes a named function to such a parameter repeats argument checking to rebuild effect constraints, even when both headers match. The checker rebinds names to the new snapshot, reconstructs direct and indirect call effects and recomputes the effect fixed point. It checks generic calls and instances afresh, so independent scalar functions can still reuse analysis in a project that uses generics. Complex bodies and host builds use the full checker. Unchanged IR can be copied with rebased spans. Lambda-bearing generations conservatively rebuild IR. Unchanged call-free functions can reuse mandatory proofs.
 

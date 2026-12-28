@@ -34,6 +34,7 @@ typedef struct {
     Function *first, *last, *entry;
     unsigned count, reused;
     bool tasks, use_stdin, file_input;
+    bool pinned; /* named slots preserved across a declaration edit */
     const char *input_path; /* Interpreter only. Native programs get a launch argument. */
     const uint8_t *script;
     size_t script_length;
@@ -47,7 +48,8 @@ unsigned capture_size(Node *);
 unsigned capture_alignment(Node *);
 unsigned closure_size(Type *);
 unsigned closure_alignment(Type *);
-Program *lower(Context *ctx, Program *previous);
+typedef enum { EDIT_BODY, EDIT_HELPERS, EDIT_CONSTANTS } EditKind;
+Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind edit);
 void dump_ir(Program *p, FILE *out);
 /* True if runtime/core.c must use compact byte buffers. */
 bool emit_core_optimized(Program *p, FILE *out, const char *target);

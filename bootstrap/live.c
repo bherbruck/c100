@@ -3,6 +3,7 @@
 #include "watch.h"
 #include "session.h"
 #include "patch.h"
+#include "semantic_cache.h"
 #include <inttypes.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -92,6 +93,40 @@ bool compatible(Context *a, Context *b) {
         if (strcmp(x->name,y->name) || !shape(x->imports,y->imports,true) ||
             !shape(x->templates,y->templates,true) || !shape(x->decls,y->decls,true)) return false;
     return x == y;
+}
+
+/* Only new private root functions may be interleaved with the old
+ * declarations. Existing interfaces, including their order, must match.
+ * Generic instances and anonymous entries need richer identity rules. */
+bool structural_edit(Context *prior, Context *next, EditKind kind) {
+    Module *x=prior->modules, *y=next->modules;
+    bool changed=false;
+    for (; x && y; x=x->next, y=y->next) {
+        if (strcmp(x->name,y->name) || strcmp(x->source->path,y->source->path) ||
+            x->templates || y->templates || x->instances || y->instances ||
+            !shape(x->imports,y->imports,true)) return false;
+        Node *a=x->decls;
+        for (Node *b=y->decls; b; b=b->next) {
+            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !(b->flags & (F_PUB|F_ASYNC)) &&
+                strcmp(b->name,"main") && !semantic_global(x,b->name)) {
+                changed=true;
+                continue;
+            }
+            if (!a) return false;
+            Node old=*a, now=*b;
+            old.next=now.next=NULL;
+            /* Constant initializers participate in semantic invalidation.
+             * The editor can reuse unaffected, clause-free IR bodies. */
+            if (kind==EDIT_CONSTANTS && old.kind==N_CONST && now.kind==N_CONST) {
+                old.left=now.left=NULL;
+                changed=true;
+            }
+            if (!shape(&old,&now,true)) return false;
+            a=a->next;
+        }
+        if (a) return false;
+    }
+    return !x && !y && changed;
 }
 
 /* Types in different snapshots cannot be compared by pointer. All module
@@ -221,6 +256,20 @@ static bool environments(Snapshot *a, Snapshot *b) {
     return x == y;
 }
 
+static bool publishable(Snapshot *active, Snapshot *next, bool extend) {
+    /* Once a helper has been interleaved, falling back to declaration
+     * order could silently redirect existing numeric handles. */
+    if (active->p->pinned && !next->p->pinned) return false;
+    if (compatible(&active->ctx,&next->ctx)) return environments(active,next);
+    if (!extend || !next->p->pinned || next->p->count<=active->p->count ||
+        next->p->tasks || active->p->tasks || !structural_edit(&active->ctx,&next->ctx,EDIT_HELPERS)) return false;
+    /* Anonymous slots (including borrowed callback adapters) are assigned
+     * during lowering. Reject them even if their source text looks stable. */
+    for (Function *f=next->p->first; f; f=f->next)
+        if (f->decl->kind!=N_FUNC) return false;
+    return true;
+}
+
 static void discard(Snapshot *s) {
     if (s->run) async_close(s->run);
     patch_discard(s->image);
@@ -274,7 +323,7 @@ static int publish(Snapshot *current, Options o, Watch *files) {
     if (next.p) init_slots(&next);
     const char *err = NULL;
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
-    else if (current->p && (!compatible(&current->ctx,&next.ctx) || !environments(current,&next)))
+    else if (current->p && !publishable(current,&next,o.extend))
         err = "incompatible interface, restart required";
     /* Reconstruct the claim from this checked candidate on every attempt,
      * even for fully reused code. A failed replay cannot install a slot or
@@ -297,7 +346,7 @@ static int publish(Snapshot *current, Options o, Watch *files) {
         return failure;
     }
     if (current->p) {
-        for (unsigned i=1; i<=next.p->count; ++i)
+        for (unsigned i=1; i<=current->p->count; ++i)
             next.visible[i] |= current->visible[i];
     }
     /* The new table and image become reachable before retiring old code.

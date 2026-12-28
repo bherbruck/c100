@@ -92,10 +92,10 @@ NativePatch *patch_prepare(Context *ctx, Program *p, Options opts, NativePatch *
     /* A coroutine has a separate constructor and poll body. Keep its whole
      * image together, with ordinary byte spans, until the run drains. */
     if (p->tasks || (old && old->program->tasks)) old = NULL;
-    if (old && p->count != old->program->count) return NULL;
+    if (old && p->count < old->program->count) return NULL;
     for (Function *f=p->first; f; f=f->next) {
         unsigned id = f->id;
-        if (!old || !same_code(f,old->program->first->table[id])) {
+        if (!old || id>old->program->count || !same_code(f,old->program->first->table[id])) {
             selected[id] = true;
             ++patch->emitted;
         } else if (!needed[old->owner[id]]) {

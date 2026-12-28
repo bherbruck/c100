@@ -13,6 +13,7 @@
 - bench/editor.py
 - bench/editor_compare.py
 - bench/edits.py
+- bench/extensions.py
 - bench/kernel-pre-inline.json
 - bench/kernel-results.json
 - bench/kernel-results.md
@@ -319,6 +320,7 @@
 - tools/test_doc.py
 - tools/test_driver.py
 - tools/test_explore.py
+- tools/test_extend.py
 - tools/test_extension_flow.py
 - tools/test_extension_sema.py
 - tools/test_extension_syntax.py

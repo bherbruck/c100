@@ -15,7 +15,7 @@ BASE = "module m; i32 tick(i32 x){return x+1;} i32 answer(){return tick(39);}"
 def exercise(src, native):
     name = f"test-{os.getpid()}"
     src.write_text(BASE)
-    server = [CC, "serve", src, "--session", name] + (["--native"] if native else [])
+    server = [CC, "serve", src, "--session", name, "--extend"] + (["--native"] if native else [])
 
     def client(*args, status=0):
         p = subprocess.run([CC, "client", name, *args], capture_output=True, timeout=20)
@@ -59,6 +59,15 @@ def exercise(src, native):
             rejected = client("reload", "2")
             assert rejected["revision"] == 2 and not rejected["ok"] and rejected["diagnostics"]
             assert client("call", handle)["value"] == 42
+            # Publication races on a new slot must preserve the old handle
+            # and state, even across a previously rejected edit.
+            src.write_text(BASE.replace("i32 tick", "i32 inc(i32 n){return n+4;} i32 tick")
+                           .replace("return x+1;", "return inc(x);"))
+            with ThreadPoolExecutor(4) as threads:
+                replies = list(threads.map(lambda _: client("reload", "2"), range(4)))
+            assert sum(x["ok"] for x in replies)==1 and all(x["revision"]==3 for x in replies)
+            assert client("handle","inc")["handle"]=="@3"
+            assert client("call",handle)["value"]==43 and client("step","tick")["value"]==8
             assert client("stop")["ok"]
             assert proc.wait(timeout=5) == 0
         finally:

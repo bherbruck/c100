@@ -1,4 +1,5 @@
 #include "ir.h"
+#include "semantic_cache.h"
 #include <string.h>
 #include <stdlib.h>
 #include <inttypes.h>
@@ -608,7 +609,41 @@ static bool valid(Function *f, Ins x) {
     return false;
 }
 
-Program *lower(Context *ctx, Program *previous) {
+/* Bind existing named functions to their actual slots before lowering
+ * any body. Then a copied K_CONST for a callee or thin callback is still
+ * correct. New helpers occupy only the unassigned suffix. An editor may
+ * also remove a suffix, but a hole forces a fresh program. No old arena
+ * pointer survives this operation, including on a failed attempt. */
+static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module *prior) {
+    if (p->tasks || previous->tasks) return false;
+    for (Function *f=previous->first; f; f=f->next)
+        if (f->decl->kind!=N_FUNC || f->decl->generic_origin) return false;
+    Function **order=arena_alloc(ctx,((size_t)p->count+1)*sizeof *order);
+    unsigned next=previous->count;
+    for (Module *m=ctx->modules; m; m=m->next, prior=prior->next) {
+        if (!prior || strcmp(prior->name,m->name)) return false;
+        for (Node *d=m->decls; d; d=d->next) if (d->kind==N_FUNC) {
+            if (d->generic_origin) return false;
+            const Node *was=semantic_global(prior,d->name);
+            if (was && (was->kind!=N_FUNC || !was->codegen)) return false;
+            unsigned id=was ? ((Function *)was->codegen)->id : ++next;
+            if (!id || id>p->count || order[id]) return false;
+            order[id]=d->codegen;
+        }
+    }
+    if (prior) return false;
+    for (unsigned i=1; i<=p->count; ++i) if (!order[i]) return false;
+    for (unsigned i=1; i<=p->count; ++i) {
+        order[i]->id=i;
+        order[i]->next=i==p->count ? NULL : order[i+1];
+    }
+    p->first=p->count ? order[1] : NULL;
+    p->last=order[p->count];
+    p->pinned=true;
+    return true;
+}
+
+Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind edit) {
     Program *p = arena_alloc(ctx, sizeof(*p));
     Builder b = {.ctx=ctx, .program=p};
     if (setjmp(b.stop)) return NULL;
@@ -619,9 +654,15 @@ Program *lower(Context *ctx, Program *previous) {
                 if (m == ctx->modules && !strcmp(d->name, "main")) p->entry = f;
             }
     /* Nested lambda IDs depend on body order. Rebuild those generations. */
-    Function *old = previous && previous->count == p->count ? previous->first : NULL;
+    if (prior && !pin_slots(ctx,p,previous,prior)) previous=NULL;
+    Function *old = previous && (p->pinned || previous->count==p->count) ? previous->first : NULL;
     for (Function *f = p->first; f; f = f->next) {
-        if (old && reuse(ctx, f, old)) p->reused++;
+        Node *d=f->decl;
+        /* The semantic dependency walk covers the body. A constant used
+         * only in a pre/postcondition can change its emitted guard too. */
+        bool checked = edit==EDIT_BODY || (d->kind==N_FUNC && d->body &&
+            d->body->state==BODY_REUSED && (edit!=EDIT_CONSTANTS || !d->clauses));
+        if (old && checked && reuse(ctx, f, old)) p->reused++;
         else function(&b, f);
         if (old) old = old->next;
     }

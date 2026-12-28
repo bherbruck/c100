@@ -33,6 +33,31 @@ with tempfile.TemporaryDirectory(prefix="compiler bench ") as tmp:
     src = Path(tmp)/"input.c100"
     text = "module demo; i32 f(i32 x){return x+5;} bool flag(){return true;}"
     src.write_text(text)
+    # Insert a helper before a function referenced through a thin callback.
+    # Every cached call must hit the same declaration as its cold equivalent.
+    linked = """module demo;
+type Fn=fn(i32)->i32;
+i32 target(i32 n){return n+1;}
+i32 apply(Fn cb){return cb(41);}
+i32 answer(){return apply(target);}
+"""
+    src.write_text(linked)
+    totals=run(src,"--replace","i32 target","i32 extra(){return 3;} i32 target",
+               "--samples","6","--warmup","0","--call","answer")["totals"]
+    assert totals["ir_reused"]==18 and totals["semantic_checked"]==3, totals
+    # A constant operand can change through an unchanged initializer.
+    # A dependency appearing only in a contract must also refresh its guard.
+    src.write_text("""module demo;
+const i32 bias=40;
+const i32 offset=bias+1;
+i32 identity(i32 n) #requires(n==offset) #ensures(result==offset) { return n; }
+i32 current(){return offset;}
+i32 answer(){return identity(current());}
+""")
+    totals=run(src,"--replace","bias=40","bias=20","--samples","6","--warmup","0",
+               "--call","answer")["totals"]
+    assert totals["ir_reused"]==6 and totals["semantic_reused"]==12, totals
+    src.write_text(text)
     cmd = [src,"--replace","x+5","x+4"]
     for n in (1,2,5,256):
         d=run(*cmd,"--samples",str(n),"--warmup","0","--call","f","-3")

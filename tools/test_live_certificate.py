@@ -200,14 +200,15 @@ def startup(source, artifact, flags):
     run("ir", source, *flags, status=2)
 
 
-with tempfile.TemporaryDirectory(prefix="live certificate ") as tmp:
-    src = Path(tmp) / "program.c100"
-    proof = Path(tmp) / "active proof"
-    options = ["--require-cert", "midpoint", proof]
-    startup(src, proof, options)
-    for enabled in (False, True):
-        explicit(src, proof, options, enabled)
-    watch(src, proof, options)
-    shared(src, proof, options)
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="live certificate ") as tmp:
+        src = Path(tmp) / "program.c100"
+        proof = Path(tmp) / "active proof"
+        options = ["--require-cert", "midpoint", proof]
+        startup(src, proof, options)
+        for enabled in (False, True):
+            explicit(src, proof, options, enabled)
+        watch(src, proof, options)
+        shared(src, proof, options)
 
-print("Required replay passed startup, rollback, native ordering, watch recovery and shared sessions")
+    print("Required replay passed startup, rollback, native ordering, watch recovery and shared sessions")

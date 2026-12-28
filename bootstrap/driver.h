@@ -6,7 +6,7 @@
 typedef struct {
     const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked, *target;
     const char *required_function, *required_artifact;
-    bool json, strict, shared, executable, core;
+    bool json, strict, shared, executable, core, extend;
     long timeout;
     Source *overlay; /* optional unsaved editor root */
     Context *previous;
@@ -24,6 +24,7 @@ int native(Context *, Program *, Options *);
 int live(Options *);
 int watch(Options *, const char *action);
 bool compatible(Context *a, Context *b);
+bool structural_edit(Context *prior, Context *next, EditKind kind);
 bool scalar(Type *, const char *, uint64_t *);
 Node *find_function(Context *, const char *);
 int invoke(Context *, Node *, int argc, char **argv, bool run);

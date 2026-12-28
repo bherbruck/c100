@@ -85,8 +85,15 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     int64_t elapsed=(end.tv_sec-begin.tv_sec)*INT64_C(1000000000)+end.tv_nsec-begin.tv_nsec;
     if (elapsed<0 || elapsed/1000>INT_MAX) return fail(b,"duration out of range");
     unsigned us=(unsigned)(elapsed/1000);
-    if (b->active.program && (!same_imports(c->modules,b->active.ctx.modules) ||
-        !compatible(&b->active.ctx,c))) return fail(b,"interface or imports changed");
+    if (b->active.program) {
+        Context *prior=&b->active.ctx;
+        /* Match the editor's reversible edits. Each direction must still
+         * evaluate to the independently measured cold answer. */
+        if (!same_imports(c->modules,prior->modules) ||
+            !(compatible(prior,c) || structural_edit(prior,c,EDIT_HELPERS) ||
+              structural_edit(c,prior,EDIT_HELPERS) || structural_edit(prior,c,EDIT_CONSTANTS)))
+            return fail(b,"interface or imports changed");
+    }
     if (!mode) {
         b->expected[side]=out.value;
         b->cold[side]=us;
