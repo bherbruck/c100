@@ -214,8 +214,9 @@ The compiler checks every root and its imports before emitting Markdown.
 It prints original signatures, adjacent line comments, generic parameters,
 error alternatives and inferred effects. Async functions list creation
 and poll effects separately. Generic declarations appear once even with
-several specializations. The direct checker still requires a concrete use
-of each template in each checked graph.
+several specializations. Unused synchronous templates receive syntax
+checks. The compiler checks each concrete use when it instantiates
+the template.
 
 The planner orders the direct `tests/*.c100` entries by byte, including
 hidden entries, under the same filename rules as `check --project`.
@@ -989,7 +990,30 @@ untrusted native code. The static compiler starts no LLVM tool or C frontend.
 
 ### Poll a task in a live interpreter
 
-Open `bin/c100 live examples/async.c100` and send these lines.
+Save the following as `jobs.c100` in a writable directory. It is the
+source checkout's `examples/async.c100`.
+
+```c100
+module async;
+
+async u32 identity(u32 x) {
+    await yield_now();
+    await sleep_ticks(x - 19);
+    return x;
+}
+
+async u32 answer() {
+    scope {
+        auto left = spawn identity(20);
+        auto right = spawn identity(22);
+        u32 a = await left;
+        u32 b = await right;
+        return a + b;
+    }
+}
+```
+
+Open `bin/c100 live jobs.c100` and send these lines.
 
 ```text
 handle answer
@@ -1135,7 +1159,7 @@ Select a zero-argument async function returning `i32` or `u32` in the
 entry module. For example, both commands below print `42`.
 
 ```sh
-bin/c100-ir --eval answer <examples/async.c100
+bin/c100-ir --eval answer <jobs.c100
 bin/c100-ir --eval race --input-hex 2a <examples/cancel.c100
 ```
 
@@ -1961,10 +1985,10 @@ not roll back an executed command. Check status before retrying.
 
 ### Resume a task from another client
 
-Use a manual interpreted session for this example.
+Use [the same jobs.c100](#poll-a-task-in-a-live-interpreter) in a manual interpreted session.
 
 ```sh
-bin/c100 serve examples/async.c100 --session jobs
+bin/c100 serve jobs.c100 --session jobs
 ```
 
 In another terminal run each command separately, or share the name
@@ -2004,10 +2028,10 @@ no clients are connected. No task survives a server restart.
 
 ### Save an edit while a task runs
 
-Start a watched interpreter.
+Start a watched interpreter with [jobs.c100](#poll-a-task-in-a-live-interpreter).
 
 ```sh
-bin/c100 serve examples/async.c100 --session jobs --watch
+bin/c100 serve jobs.c100 --session jobs --watch
 ```
 
 In another terminal, start the task and suspend it after one poll.
