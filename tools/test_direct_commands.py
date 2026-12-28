@@ -865,6 +865,23 @@ def certificate_cache(folder):
     assert not changed["cacheHit"] and changed["lemmaHits"] == 0
     assert b"/66\n" in target.read_bytes()
     assert run("replay-proof",source,"range",target)["certificate"] == "checked"
+    # A checked arithmetic key binds every initializer and comparison.
+    # A stale record must not authorize an overflow in an unused local.
+    graph = folder / "affine"
+    shift = ("module shift;u32 next(u32 x)#requires(x<4294967295)"
+             "#ensures(result==x){auto y=x+1;return x+0;}")
+    source.write_text(shift)
+    assert bundle("next")["lemmaHits"] == 0
+    assert bundle("next")["cacheHit"]
+    source.write_text(shift.replace("auto y","auto renamed"))
+    assert bundle("next")["cacheHit"]
+    source.write_text(shift.replace("x<4294967295","x<4294967294"))
+    assert not bundle("next")["cacheHit"]
+    last = target.read_bytes()
+    source.write_text(shift.replace("x<4294967295","x<=4294967295"))
+    run("prove",source,"--certify","next","--proof-cache",graph,"-o",target,"--json",status=1)
+    assert target.read_bytes() == last
+
     # A comparator can be retrieved as an independent entry. Its own
     # branch key must match even when first issued inside an equality.
     source.write_bytes((BUILD.parent/"std/mem.c100").read_bytes().replace(b"module std.mem;",b"module local;"))
