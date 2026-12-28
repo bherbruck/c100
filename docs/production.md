@@ -40,6 +40,7 @@ The C99 source bootstrap and independent oracles keep separate jobs.
 
 - [x] [Build midpoint](seed-native.md) and arithmetic and contract failures using the installed C100 compiler, LLVM and a linker. Audit subprocesses and inputs offline with no C frontend, headers, stage zero, Make or Python. Reject unsupported features without fallback.
 - [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest.
+- [x] [Upgrade a source checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler) with the previous standalone release. Compare the resulting archive with the independent bootstrap.
 - [ ] Rebuild the full hosted runtime, library and tools from C100 on that path. Compare stages 2 and 3 and repeat the entire parity corpus.
 - [ ] Move runtime policy and compiler services to C100. Use narrow OS interfaces, keep foreign code opt-in and inventory every component and tool dependency.
 - [ ] Make the self-hosted toolchain the installed default after parity, publish the evidence and remove the old development engine from the distribution.

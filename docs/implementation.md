@@ -43,9 +43,13 @@ bootstrap compiler and `C100_CLANG` the legacy application driver.
 The optional [direct package](direct-dist.md) carries four static
 executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
+For discovery the planner receives checked catalogue records from the
+compiler, matches resolved references to examples and filters by target.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.
 It pins the installed compiler and requests a check on changed documents.
-With a project grant, the checker receives the project and standard library directories. The [MCP mode](seed-mcp.md) of the same editor
+Project mode pins directory handles for local modules, the standard
+library and optional locks. The checker reads the unsaved entry and
+revalidates the graph before navigation. The [MCP mode](seed-mcp.md) of the same editor
 binary adds a pinned root directory and fixed query arguments for
 checking, declaration spans and certificate issue and replay. The
 formatter comes from `tools/format.c100` and consumes a brace map from
@@ -61,7 +65,11 @@ The adapter runs both compiler modes on one private copy, then uses
 LLVM PIC lowering and GNU ld to create the library. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
 services. The [installed self-rebuild](direct-dist.md#rebuild-an-installed-compiler-and-tools)
-compiles `tools/pack-ir.c100` to verify the emitter templates. It compares
+compiles `tools/pack-ir.c100` to check the emitter templates and
+the compiled C100 worker policy. Team size, growth, dispatch, failure
+selection and shutdown decisions come from this module. The templates
+still implement atomic claims, worker entry, data transfer and Linux
+system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
 the standard library sources and examples. The adapter generates a temporary C100 module importing each
 standard module in inventory order to verify declarations. Only the pin
@@ -69,7 +77,10 @@ for `examples/modules.c100` is shipped alongside that example. The
 `tools/package-ir.sh` adapter invokes the installed
 compiler, generated applications and writer, LLVM, GNU ld and the
 file utilities listed in the package guide. The [isolated repack check](../.github/installed-package-ir.sh)
-uses an extracted archive and audits those executions independently.
+audits those executions for an extracted archive and a source checkout.
+The source upgrade takes only the compiler and planner from the trusted
+installation. It rebuilds and compares the new compiler and tools in a
+private directory before publishing the tar file.
 
 ## How the other paths differ
 
