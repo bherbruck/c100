@@ -146,6 +146,16 @@ borrowed local. In the single-counter analysis a write, nested loop
 header or exit discards that counter. An immediately preceding write
 may still supply a value on the corresponding invariant edge.
 
+For a synchronous integer parameter assigned in straight-line code,
+the standalone inventory evaluates each right-hand side with the current
+bindings before replacing the target. A copied value keeps its original
+snapshot. Function postconditions still refer to parameters on entry.
+For example, after `x=0;` a call to a helper requiring `x>0` has a
+refuted precondition even if the caller originally required `x>0`.
+Ordinary mode retains the guard. This rule skips exclusive loans,
+branches, loops, short-circuit expressions and propagation. An unsupported
+assignment discards the old value, so it cannot justify a later call.
+
 For structured loops the standalone pass can follow up to eight
 mutable integer locals. A write replaces the current value. The pass
 saves incoming values before an `if` or two-arm `match`, checks each arm

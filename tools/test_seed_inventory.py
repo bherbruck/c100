@@ -850,6 +850,63 @@ def nested_calls(path, compare):
         assert data["obligations"][-1]["enforcement"] == "blocked"
 
 
+def mutation_calls(path, compare, cli, zero):
+    # The body uses the last assignment. Both entry guards still execute.
+    prefix = ("module app; i32 f(i32 x)#requires(x>0){return x;} "
+              "i32 h(i32 x)#requires(x>0){return f(x);} ")
+    def source(body, params="i32 x", pre="x>0", post=""):
+        return prefix + f"i32 g({params})#requires({pre}){post}{{{body}}}"
+
+    for program, verdicts in (
+        (source("x=0;return h(x);"), ["refuted"]*2),
+        (source("auto old=x;x=0;auto a=h(old);return h(x);"), ["proved"]*2 + ["refuted"]*2),
+        (source("x=3;x=0;return h(x);"), ["refuted"]*2),
+        (source("x=0;x=3;return h(x);"), ["proved"]*2),
+        (source("x=1;x=x-1;return h(x);"), ["proved"] + ["refuted"]*2),
+        (source("x=y;return h(x);", "i32 x,i32 y", "y>0"), ["proved"]*2),
+        (source("x=y;return h(x);", "i32 x,i32 y"), ["unknown", "proved"]),
+        (source("x=0;return x;", post="#ensures(x>0)"), ["proved"]),
+        (source("auto old=x;x=0;return old;", post="#ensures(result==x)"), ["proved"]),
+    ):
+        path.write_text(program)
+        for flags in ((), ("--strict",)):
+            blocked = bool(flags) and any(v!="proved" for v in verdicts)
+            direct, hosted = compare(path, *flags, status=int(blocked))
+            assert direct["obligations"] == hosted["obligations"], program
+            rows = [g for g in direct["obligations"] if g["function"] == "g"]
+            assert [g["status"] for g in rows] == verdicts
+        if "refuted" in verdicts:
+            # Optional guards allow ordinary checking. The failing guard
+            # traps at the callee clause, distinct from the caller site.
+            guard = "#requires(x>0)"
+            start = prefix.index(guard, prefix.index("i32 h"))
+            for cc in (cli, zero):
+                check = subprocess.run([cc, "check", path, "--json"], capture_output=True,
+                                       timeout=30, check=True)
+                assert json.loads(check.stdout) == dict(schema=1, revision=direct["revision"],
+                                                        ok=True, diagnostics=[])
+                p = subprocess.run([cc, "eval", path, "g", "42"], capture_output=True, timeout=30)
+                assert p.returncode == 101 and p.stderr.strip() == f"T0004 at [{start},{start+len(guard)})".encode()
+
+    for body in (
+        "if(x==2){x=0;}return h(x);",
+        "if(x==2){x=0;return h(x);}return 1;",
+        "while(x>1){x=0;}return h(x);",
+        "x=1;auto p=&mut x;*p=0;return h(x);",
+        "x=0;auto p=&mut x;*p=1;return h(x);",
+        "x=0;auto b=y && h(x)>0;return x;",
+    ):
+        path.write_text(source(body,"i32 x,bool y"))
+        direct, _ = compare(path, "--strict", status=1)
+        rows = [g for g in direct["obligations"] if g["function"] == "g"]
+        assert rows and all(g["status"] == "unknown" for g in rows), body
+
+    # The new variable value must never replace the entry snapshot.
+    path.write_text(source("x=0;return x;", post="#ensures(result==x)"))
+    for d in compare(path, "--strict", status=1):
+        assert d["obligations"][-1]["enforcement"] == "blocked"
+
+
 def library_inventory(folder, cli, zero):
     # Include all installed declarations. Every import must resolve
     # from the corresponding installation, never a project shadow.
@@ -889,6 +946,7 @@ def exercise(folder, cli, zero):
 
     guarded_calls(folder/"guarded.c100", compare)
     nested_calls(folder/"nested.c100", compare)
+    mutation_calls(folder/"mutate.c100", compare, cli, zero)
     checks.CC=cli
     checks.field_dispatch(folder/"table.c100")
     sample = ROOT/"examples/midpoint.c100"

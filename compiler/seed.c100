@@ -21956,6 +21956,7 @@ const i32 IV_OMITTED=21;
 const i32 IV_LOOP=22;
 const i32 IV_PLACE=23;
 const i32 IV_INLINE_DEPTH=39;
+const i32 IV_AT_EXIT=40;
 i32 iv(i32 i) { return io_get(VM_FRAME,i); }
 void ivSet(i32 i,i32 n) { set(VM_FRAME,i,n); }
 i32 ivInc(i32 i,i32 maximum) {
@@ -23718,7 +23719,9 @@ void ivExit(i32 t,i32 end,i32 value,i32 how,i32 depth) {
         if (kind(q)==ENSURES) {
             i32 root=io_get(LEFT,q);
             i32 firstGoal=iv(IV_GOALS)+1;
+            ivSet(IV_AT_EXIT,1);
             i32 pred=ivExpr(root,depth+1);
+            ivSet(IV_AT_EXIT,0);
             if (kind(root)==ID && valueType(root)==BOOL && io_get(VM_LOW,io_get(LEFT,root))<0) {
                 pred= -io_get(VM_LOW,io_get(LEFT,root));
             }
@@ -23809,6 +23812,14 @@ i32 ivClock(i32 t) {
     return current;
 }
 
+// A declaration postcondition reads the parameter on entry. The
+// argument snapshot of a specialized call belongs to its caller.
+i32 ivReadValue(i32 a,i32 ty) {
+    if (iv(IV_AT_EXIT)!=0 && iv(IV_OWNER)==iv(IV_CONTEXT) && integerWidth(ty)!=0 &&
+        io_get(ARITY,a)>0 && io_get(VM_LOW,a)<0) { return -io_get(VM_LOW,a); }
+    return io_get(VM_MID,a);
+}
+
 i32 ivExpr(i32 t,i32 depth) {
     if (t==0) { return 0; }
     if (depth>128) { reject(200,t); }
@@ -23842,7 +23853,7 @@ i32 ivExpr(i32 t,i32 depth) {
         if (io_get(SYMBOL,a)==CONST && io_get(OPERAND,a)<0 && integerWidth(ty)>0 &&
             kind(io_get(OPERAND,a+1))==CONST && io_get(SYMBOL,io_get(OPERAND,a+1))==a &&
             kind(-io_get(OPERAND,a))==INT) { return ivExpr(-io_get(OPERAND,a),depth+1); }
-        i32 ref=io_get(VM_MID,a);
+        i32 ref=ivReadValue(a,ty);
         if (ref==0 && iv(IV_OWNER)==iv(IV_CONTEXT) && ivTracks(a)) {
             ref=ivNew(IV_VAR,-7,t,ty,t);
             set(VM_MID,a,ref);
@@ -24257,6 +24268,56 @@ void ivJoin(i32 op,i32 t,i32 end) {
     if (op== -2) { ivSet(IV_LEVEL,level); }
 }
 
+// Only straight-line scalar stores have one current value at every
+// statement. Exclude control-flow joins and implicit exits rather than
+// guessing a reaching definition. Exclusive loans are marked separately.
+bool ivLinearParameters(i32 f,i32 s) {
+    if (kind(s)!=ID || asyncDecl(s)) { return false; }
+    bool assigned=false;
+    i32 i=ivFn(f,2);
+    while (i<=ivFn(f,3)) {
+        ivTick();
+        i32 op=ivEvent(i,0);
+        if (op==IF || op==WHILE || op==IV_MATCH) { return false; }
+        if (op== -7) {
+            i32 name=ivEvent(i,1);
+            if (io_get(ARITY,name)>0 && io_get(VM_LOW,name)==1 &&
+                integerWidth(bindingType(name))!=0) { assigned=true; }
+        }
+        i=i+1;
+    }
+    if (!assigned) { return false; }
+    i=s+1;
+    while (i<io_get(VALUE,s+1)) {
+        ivTick();
+        if (kind(i)==63 || kind(i)==AND || kind(i)==OR) { return false; }
+        i=i+1;
+    }
+    return true;
+}
+
+void ivBindInputs(i32 s,bool straight) {
+    i32 p=firstType(s);
+    i32 n=0;
+    while (n<io_get(ARITY,s)) {
+        i32 binding=typeEnd(p)+1;
+        i32 ty=bindingType(binding);
+        if (floatType(ty)) { ivSet(IV_FLOAT,1); }
+        if (integerWidth(ty)!=0 || ty==BOOL || enumType(ty) || tagged(ty) ||
+            (sliceType(ty) && (integerWidth(element(ty))!=0 || recordType(element(ty))))) {
+            bool assigned=straight && io_get(VM_LOW,binding)==1 && integerWidth(ty)!=0;
+            if (assigned || io_get(VM_LOW,binding)==0 || (ty==BOOL && io_get(VM_LOW,binding)==2)) {
+                i32 entry=ivNew(IV_VAR,n,p,ty,binding);
+                set(VM_MID,binding,entry);
+                if (assigned) { set(VM_LOW,binding,-entry); }
+            }
+            else { set(VM_MID,binding,0); }
+        }
+        p=nextType(p);
+        n=n+1;
+    }
+}
+
 void ivAnalyze(i32 f) {
     ivForgetRead();
     ivSet(IV_CONTEXT,f);
@@ -24268,22 +24329,8 @@ void ivAnalyze(i32 f) {
     ivSet(IV_PRUNE,0);
     ivSet(IV_THEOREM,ivFn(f,8));
     i32 s=ivFn(f,0);
-    i32 p=firstType(s);
-    i32 n=0;
-    while (n<io_get(ARITY,s)) {
-        i32 binding=typeEnd(p)+1;
-        i32 ty=bindingType(binding);
-        if (floatType(ty)) { ivSet(IV_FLOAT,1); }
-        if (integerWidth(ty)!=0 || ty==BOOL || enumType(ty) || tagged(ty) ||
-            (sliceType(ty) && (integerWidth(element(ty))!=0 || recordType(element(ty))))) {
-            if (io_get(VM_LOW,binding)==0 || (ty==BOOL && io_get(VM_LOW,binding)==2)) {
-                set(VM_MID,binding,ivNew(IV_VAR,n,p,ty,binding));
-            }
-            else { set(VM_MID,binding,0); }
-        }
-        p=nextType(p);
-        n=n+1;
-    }
+    bool straight=ivLinearParameters(f,s);
+    ivBindInputs(s,straight);
     i32 q=io_get(ARITY,s-1);
     while (q!=0) {
         if (kind(q)==REQUIRES) {
@@ -24299,9 +24346,9 @@ void ivAnalyze(i32 f) {
     }
     if (terminating(s)) {
         // Preserve the immutable entry term only for postconditions.
-        // The current value is opaque after the parameter is assigned.
-        p=firstType(s);
-        n=0;
+        // The current boolean is opaque after the parameter is assigned.
+        i32 p=firstType(s);
+        i32 n=0;
         while (n<io_get(ARITY,s)) {
             i32 name=typeEnd(p)+1;
             if (bindingType(name)==BOOL && io_get(VM_LOW,name)==2) {
@@ -24444,7 +24491,13 @@ void ivAnalyze(i32 f) {
         if (op==RETURN) { ivExit(t,end,value,5,0); }
         if (op==125) { ivExit(t,end,0,7,0); }
         if (op== -7 || op== -4) { ivSet(IV_RECENT,value); }
-        if (op== -7) { set(VM_MID,t,0); }
+        if (op== -7) {
+            // The RHS was evaluated before this write. An unsupported
+            // value is zero, so it also invalidates the previous facts.
+            if (straight && io_get(VM_LOW,t)<0 && integerWidth(bindingType(t))!=0) {
+                set(VM_MID,t,value);
+            } else { set(VM_MID,t,0); }
+        }
         if ((op== -4 || op== -7) && ivTracks(t)) { set(VM_MID,t,value); }
         // A local initialized by one scalar read keeps that immutable
         // snapshot until the first write. Drop it at every nested loop
