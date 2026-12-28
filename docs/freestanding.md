@@ -255,6 +255,11 @@ escaping frame addresses, loops, captures, effects and other calls.
 [Regression tests](../tools/test_recursion.py) check selection, arithmetic
 traps, exact capacities, depth and output rollback.
 
+For recursive bodies up to 48 instructions and three self-call sites,
+the optimizer also inlines one level. Each copy tests the same remaining
+budget and carries the same trap locations. Its own recursive calls
+target the original body, bounding the expansion.
+
 ## Compact byte staging
 
 An optimized transform can keep the two staged byte buffers contiguous

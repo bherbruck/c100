@@ -447,17 +447,13 @@ static void recursive_wrapper(Emitter *e, const Function *f) {
          "  %%arg = load i64, ptr %%p\n"
          "  %%answer = call fastcc i64 @rec%u(ptr %%m, i64 %%arg, i64 %%budget)\n"
          "  store i64 %%answer, ptr %%out\n"
-         "  call void @rt_leave(ptr %%m)\n  ret void\n}\n"
-         "define internal fastcc i64 @rec%u(ptr %%m, i64 %%arg, i64 %%budget) \"no-builtins\" {\n"
-         "  %%left = trunc i64 %%budget to i32\n"
-         "  %%empty = icmp eq i32 %%left, 0\n"
-         "  %%next = sub i64 %%budget, 1\n",f->slots,f->id,f->id);
+         "  call void @rt_leave(ptr %%m)\n  ret void\n}\n",f->slots,f->id);
 }
 
-static void recursive_call(Emitter *e, const Function *f, Ins x, unsigned pc) {
+static void recursive_call(Emitter *e, const Function *f, Ins x, unsigned pc, const char *target) {
     line("  br i1 %%empty, label %%exhausted, label %%call%u\ncall%u:\n",pc,pc);
     unsigned arg = load(e,x.b+1), result = ++e->id;
-    line("  %%v%u = call fastcc i64 @rec%u(ptr %%m, i64 %%v%u, i64 %%next)\n",result,f->id,arg);
+    line("  %%v%u = call fastcc i64 @%s%u(ptr %%m, i64 %%v%u, i64 %%next)\n",result,target,f->id,arg);
     store(e,x.dst,result);
     line("  br label %%i%u\n",pc+1);
 }
@@ -475,6 +471,38 @@ static void local_instruction(Emitter *e, const Leaf *leaf, Ins x, unsigned pc) 
         x.op = K_COPY;
     }
     instruction(e,x,pc);
+}
+
+static void zero_local(Emitter *e, const Function *f) {
+    line("  %%frame = alloca [%u x i64], align 8\n",f->slots);
+    line("  call void @llvm.memset.inline.p0.i64(ptr %%frame, i8 0, i64 %u, i1 false)\n",f->slots*8);
+}
+
+/* Peel a single level of small scalar calls. The clone contains the
+ * identical guard and budget decrement. Its calls return to the original
+ * function, bounding code growth even for nonterminating recursion. */
+static void recursive_body(Emitter *e, const Function *f, const Leaf *leaf, bool child, bool peel) {
+    e->id=0;
+    line("define internal fastcc i64 @%s%u(ptr %%m, i64 %%arg, i64 %%budget) %s\"no-builtins\" {\n"
+         "  %%left = trunc i64 %%budget to i32\n"
+         "  %%empty = icmp eq i32 %%left, 0\n"
+         "  %%next = sub i64 %%budget, 1\n",child?"child":"rec",f->id,child?"alwaysinline ":"");
+    zero_local(e,f);
+    unsigned arg=ptr(e,1);
+    line("  store i64 %%arg, ptr %%v%u\n  br label %%i0\n",arg);
+    for (unsigned i=0; i<f->count; ++i) {
+        line("i%u:\n",i);
+        Ins x=f->code[i];
+        if (x.op==K_CALL) recursive_call(e,f,x,i,peel && !child ? "child" : "rec");
+        else if (x.op==K_RET && x.imm) {
+            unsigned result=load(e,x.a);
+            line("  ret i64 %%v%u\n",result);
+        } else local_instruction(e,leaf,x,i);
+    }
+    line("exhausted:\n  %%reason = lshr i64 %%budget, 32\n"
+         "  %%trap = trunc i64 %%reason to i32\n"
+         "  call void @rt_fail(ptr %%m, i32 %%trap, i64 %zu, i64 %zu)\n  unreachable\n}\n",
+         f->origin.start,f->origin.end);
 }
 
 #include "reduction.h"
@@ -572,16 +600,17 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         else {
             line("  %s = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
                  local ? "%reserved" : "%frame", f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
-            if (local && leaf.recursive) recursive_wrapper(e,f);
-            if (local) {
-                line("  %%frame = alloca [%u x i64], align 8\n",f->slots);
-                line("  call void @llvm.memset.inline.p0.i64(ptr %%frame, i8 0, i64 %u, i1 false)\n",
-                     f->slots*8);
-            }
             if (local && leaf.recursive) {
-                unsigned arg = ptr(e,1);
-                line("  store i64 %%arg, ptr %%v%u\n",arg);
-            } else move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
+                unsigned calls=0;
+                for (unsigned i=0; i<f->count; ++i) calls+=f->code[i].op==K_CALL;
+                bool peel=f->count<=48 && calls<=3;
+                recursive_wrapper(e,f);
+                recursive_body(e,f,&leaf,false,peel);
+                if (peel) recursive_body(e,f,&leaf,true,peel);
+                continue;
+            }
+            if (local) zero_local(e,f);
+            move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
         unsigned backedge=LEAF_OPS;
@@ -595,7 +624,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      x.span.start, x.span.end);
-            if (local && packed && !leaf.recursive) {
+            if (local && packed) {
                 if (i==backedge) {
                     line("  br label %%slow%" PRIu64 "\n",x.imm);
                     backedge=LEAF_OPS;
@@ -603,18 +632,9 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                 }
                 if (backedge==LEAF_OPS) backedge=version_reduction(e,&leaf,f,i);
             }
-            if (local && leaf.recursive && x.op==K_CALL) recursive_call(e,f,x,i);
-            else if (local && leaf.recursive && x.op==K_RET && x.imm) {
-                unsigned result = load(e,x.a);
-                line("  ret i64 %%v%u\n",result);
-            } else if (local) local_instruction(e,&leaf,x,i);
+            if (local) local_instruction(e,&leaf,x,i);
             else instruction(e, x, i);
         }
-        if (local && leaf.recursive)
-            line("exhausted:\n  %%reason = lshr i64 %%budget, 32\n"
-                 "  %%trap = trunc i64 %%reason to i32\n"
-                 "  call void @rt_fail(ptr %%m, i32 %%trap, i64 %zu, i64 %zu)\n  unreachable\n",
-                 f->origin.start,f->origin.end);
         line("}\n");
     }
     if (selected) return false;

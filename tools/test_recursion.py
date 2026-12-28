@@ -114,6 +114,10 @@ def build(tmp, path, opt, names):
         body = ir.split("define internal fastcc i64 @rec" + i + "(", 1)[1].split("\n}")[0]
         span = re.search(r"@rt_enter\(.*?(i64 \d+, i64 \d+)\)", wrapper)[1]
         assert f"@rt_fail(ptr %m, i32 %trap, {span})" in body
+        assert f"call fastcc i64 @child{i}(" in body
+        child = ir.split("define internal fastcc i64 @child" + i + "(", 1)[1].split("\n}")[0]
+        assert f"@rt_fail(ptr %m, i32 %trap, {span})" in child
+        assert f"call fastcc i64 @rec{i}(" in child and "alwaysinline" in child
     run(CLANG, "-shared", obj, "-o", lib)
     invoke = ct.CDLL(str(lib)).c100_run
     invoke.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t, ct.c_void_p]
