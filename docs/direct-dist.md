@@ -664,6 +664,43 @@ loaded. The pin is compared incrementally outside that bound. Diagnostics
 index the root followed by first visits in depth-first order with these
 separators. A runtime trap indexes the module that contains the trap.
 
+## Rebuild an installed compiler and tools
+
+From a trusted extracted package, use a writable directory on a
+filesystem that allows execution. The commands can also run from
+another working directory using the path to the installed `bin/c100`.
+
+```sh
+bin/c100 self-rebuild --verify
+bin/c100 self-rebuild -o ../c100-next
+../c100-next/bin/c100 self-rebuild --verify
+```
+
+The C100 command planner requests three compiler generations from the
+shipped `compiler/seed.c100`. Stage 1 may differ after an emitter change.
+The LLVM IR, object files and static executables from stages 2 and 3
+must match. Both compilers independently build every packaged
+C100 tool, including the archive writer. The adapter compares those
+artifacts byte for byte, runs both writers on the same manifest, checks
+the command planner and standard library, and runs the examples with
+the same lock checks used for packaging.
+
+`--verify` also compares the rebuilt executables against the installed
+ones. It stages work under `TMPDIR` or the current directory and leaves
+the installation untouched. Use the same LLVM and linker versions for
+this check. To try a compiler or tool source change, use `-o NEW_DIR`
+instead. It publishes a fresh, user-private installation only after
+all the build checks pass. Its parent must already exist. Symlinked
+destination components and existing outputs are rejected. Both modes
+return status 2 on failure and discard private intermediate files.
+
+The build uses the package utilities listed below, Linux `/proc`,
+`llc -O=2` and `ld`. Set `C100_LLC` and `C100_LD` to absolute tool paths
+or names on a trusted PATH. No `opt` pass runs. The adapter copies
+the installed shell scripts as source. Keep inputs stable throughout
+the build. Rebuilding assumes a trusted starting compiler, planner,
+adapters and backend. It cannot establish source or binary provenance.
+
 ## Build or reproduce this distribution
 
 From a trusted full installation containing `build/stage3`, or from this

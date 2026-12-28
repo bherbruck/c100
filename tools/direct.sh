@@ -14,6 +14,7 @@ usage() {
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
+        'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
@@ -69,6 +70,7 @@ case $actions in
         entries=${actions#* 0 }
         actions=${actions%% 0 *}
         [ -n "$entries" ] || fail 'empty test plan' ;;
+    '80 '*) source= ;;
     *) source=$2; resolve_source "$@" ;;
 esac
 # The C100 planner validates the task and provider flags and chooses which argument
@@ -132,7 +134,10 @@ if [ "$outarg" != 0 ]; then
     case $out in */|*.c100) fail 'invalid output path' ;; esac
     [ ! -L "$out" ] || fail 'symlink output'
     if [ -e "$out" ]; then
-        case $actions in '15 '*) fail 'C API requires a new directory' ;; esac
+        case $actions in
+            '15 '*) fail 'C API requires a new directory' ;;
+            '80 '*) fail 'self-rebuild requires a new directory' ;;
+        esac
         [ -f "$out" ] || fail 'expected a regular output'
         for input in "$source" "$pin" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"; do
             if [ -n "$input" ] && [ "$out" -ef "$input" ]; then fail 'output aliases an input'; fi
@@ -210,7 +215,7 @@ lower() {
 }
 # Hold a directory descriptor while walking one component at a time.
 # Reject indirect parents, including links higher in the supplied path.
-api_parent() {
+open_parent() {
     rest=$1/
     case $1 in /*) exec 6< / ;; *) exec 6< . ;; esac
     while [ -n "$rest" ]; do
@@ -218,27 +223,41 @@ api_parent() {
         rest=${rest#*/}
         case $part in ''|.) continue ;; esac
         dir=/proc/self/fd/6/$part
-        [ -d "$dir" ] && [ ! -L "$dir" ] || fail 'invalid API directory component'
+        [ -d "$dir" ] && [ ! -L "$dir" ] || fail 'invalid directory component'
         exec 8< "$dir"
-        [ ! -L "$dir" ] && [ "$dir" -ef /proc/self/fd/8 ] || fail 'API directory changed'
+        [ ! -L "$dir" ] && [ "$dir" -ef /proc/self/fd/8 ] || fail 'directory changed'
         exec 6<&8 8<&-
     done
 }
-api_snapshot() {
+reserve_directory() {
     requested_parent=$parent
-    api_parent "$parent"
+    open_parent "$parent"
     exec 7<&6
     parent=/proc/self/fd/7
-    out=$parent/${out##*/}
-    [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'C API requires a new directory'
+    if [ -n "$out" ]; then
+        out=$parent/${out##*/}
+        [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'requires a new directory'
+    fi
     scratch
     staging=$work
-    [ -d "$staging" ] && [ ! -L "$staging" ] || fail 'invalid API staging path'
+    [ -d "$staging" ] && [ ! -L "$staging" ] || fail 'invalid staging path'
     exec 9< "$staging"
     work=/proc/self/fd/9
     trap 'if [ ! -L "$staging" ] && [ "$staging" -ef "$work" ]; then rm -rf "$staging"; fi' EXIT
-    [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] || fail 'API staging path changed'
-    api_parent "$root"
+    [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] || fail 'staging path changed'
+}
+publish_directory() {
+    open_parent "$requested_parent"
+    [ /proc/self/fd/6 -ef "$parent" ] || fail 'parent replaced during build'
+    [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] || fail 'staging path changed'
+    [ -d "$1" ] && [ ! -L "$1" ] || fail 'missing staged directory'
+    # GNU mv -n leaves the source in place if another creator wins.
+    mv -nT -- "$1" "$out" || fail 'cannot publish directory'
+    [ ! -e "$1" ] || fail 'destination already exists'
+}
+api_snapshot() {
+    reserve_directory
+    open_parent "$root"
     src=/proc/self/fd/6/${source##*/}
     [ -f "$src" ] && [ ! -L "$src" ] || fail 'invalid API input'
     bytes=$(wc -c < "$src") || fail 'cannot inspect API input'
@@ -322,13 +341,7 @@ perform() {
                     --build-id=none --version-script "$work/map" -o "$work/api/libc100.so" \
                     "$work/module.o" || fail 'library link failed' ;;
             21) api_inspect ;;
-            22)
-                api_parent "$requested_parent"
-                [ /proc/self/fd/6 -ef "$parent" ] || fail 'API parent replaced during build'
-                [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] || fail 'API staging path changed'
-                # GNU mv -n leaves the source in place if another creator wins.
-                mv -nT -- "$work/api" "$out" || fail 'cannot publish API directory'
-                [ ! -e "$work/api" ] || fail 'API destination already exists' ;;
+            22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
                 else compile --interpret-project
@@ -367,6 +380,28 @@ perform() {
         esac
     done
 }
+# The installed package adapter runs from its own root and inherits only
+# the private staging location for output. Never run a project script.
+case $actions in
+    '80 '*)
+        reserve_directory
+        case $bin in /*) installation=$bin/.. ;; *) installation=./$bin/.. ;; esac
+        script=$installation/tools/package-ir.sh
+        [ ! -L "$bin" ] && [ ! -L "$installation/tools" ] &&
+            [ ! -L "$script" ] && [ -f "$script" ] || fail 'invalid package adapter'
+        for tool in "${C100_LLC:-llc}" "${C100_LD:-ld}"; do
+            case $tool in /*) ;; */*) fail 'use absolute backend and linker paths for self-rebuild' ;; esac
+        done
+        (unset CDPATH; cd -P "$installation" && exec /bin/sh tools/package-ir.sh --self "$actions") ||
+            fail 'self-rebuild failed'
+        if [ -n "$out" ]; then
+            publish_directory "$work/installation"
+            printf '%s\n' 'Verified stages 2 and 3 and tools. Published new installation.'
+        else
+            printf '%s\n' 'Verified stages 2 and 3, tools and installed executables.'
+        fi
+        exit 0 ;;
+esac
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
 case $actions in

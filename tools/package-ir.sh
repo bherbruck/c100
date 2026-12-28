@@ -10,7 +10,12 @@ fail() {
 }
 
 check=0
-if [ "$#" -eq 1 ] && [ "$1" = --check ]; then
+self=
+if [ "$#" -eq 2 ] && [ "$1" = --self ]; then
+    # Internal entry for bin/c100. Only numeric C100 plan actions.
+    self=$2
+    case $self in ''|*[!0-9\ ]*) fail 'invalid rebuild plan' ;; esac
+elif [ "$#" -eq 1 ] && [ "$1" = --check ]; then
     check=1
 elif [ "$#" -ne 0 ]; then
     fail 'usage: sh tools/package-ir.sh [--check]'
@@ -19,13 +24,20 @@ llc=${C100_LLC:-llc}
 ld=${C100_LD:-ld}
 name=c100-ir-linux-x86_64
 out=build/$name.tar
-[ ! -L build ] || fail "expected a regular build directory"
-mkdir -p build
-[ ! -L "$out" ] && { [ ! -e "$out" ] || [ -f "$out" ]; } || fail "invalid output"
-if [ "$check" = 1 ] && [ ! -f "$out" ]; then fail "missing $out"; fi
-work=$(mktemp -d build/.ir-dist.XXXXXXXX)
-trap 'rm -rf "$work"' EXIT
-trap 'exit 2' HUP INT TERM
+if [ -n "$self" ]; then
+    # Direct adapter owns the private directory and cleanup, even if
+    # the current installation is read-only.
+    work=/proc/self/fd/9/rebuild
+    mkdir "$work"
+else
+    [ ! -L build ] || fail "expected a regular build directory"
+    mkdir -p build
+    [ ! -L "$out" ] && { [ ! -e "$out" ] || [ -f "$out" ]; } || fail "invalid output"
+    if [ "$check" = 1 ] && [ ! -f "$out" ]; then fail "missing $out"; fi
+    work=$(mktemp -d build/.ir-dist.XXXXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    trap 'exit 2' HUP INT TERM
+fi
 mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/examples/network" "$work/std" "$work/tools"
 
 # Never collect paths from the environment or include an unknown source.
@@ -73,33 +85,87 @@ done
 
 # Use stdin and a fixed target to avoid including a random temporary
 # source name in the ELF. Keep the complete IR for comparison.
-link_module() {
+assemble() {
+    [ -s "$1.ll" ] || fail "missing LLVM IR $1"
     "$llc" -filetype=obj -O=2 -o "$1.o" - < "$1.ll"
+    [ -f "$1.o" ] && [ ! -L "$1.o" ] && [ -s "$1.o" ] || fail "missing object $1"
     "$ld" -static -e _start --build-id=none --fatal-warnings -o "$1" "$1.o"
-    [ -f "$1" ] && [ -x "$1" ] || fail "missing executable $1"
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] && [ -s "$1" ] || fail "missing executable $1"
+}
+compare_module() {
+    for ext in .ll .o ''; do
+        cmp "$1$ext" "$2$ext" >&2 || fail "self-rebuild mismatch ${2##*/}$ext"
+    done
+}
+link_module() {
+    assemble "$1"
+    [ -n "$self" ] || return 0
+    # Produce a second, independent artifact from the same source
+    # snapshot using stage 2. Keep each compiler's outputs separate.
+    case $1 in
+        "$work/bin/c100-plan") tool=direct ;;
+        "$work/bin/c100-lsp") tool=editor ;;
+        "$work/bin/c100-fmt") tool=format ;;
+        "$work/package") tool=package ;;
+        "$work/mid"|"$work/modules") return 0 ;;
+        *) fail "unverified tool $1" ;;
+    esac
+    other=$work/compare-${1##*/}
+    "$stage2" --compiler < "$work/tools/$tool.c100" > "$other.ll"
+    assemble "$other"
+    compare_module "$other" "$1"
 }
 
 src=$work/compiler/seed.c100
 compiler=$work/bin/c100-ir
 [ ! -L bin ] && [ ! -L bin/c100-ir ] || fail "invalid compiler path"
-if [ -e bin/c100-ir ]; then
+if [ -e bin/c100-ir ] || [ -n "$self" ]; then
     [ -f bin/c100-ir ] && [ ! -L "$pin" ] && [ -f "$pin" ] || fail "missing direct compiler or pin"
     adapter=bin/c100
-    bin/c100-ir --compiler < "$src" > "$work/first.ll"
 else
     [ ! -L build/stage3 ] && [ -f build/stage3 ] || fail "invalid stage 3"
     adapter=tools/direct.sh
-    build/stage3 emit-llvm "$src" --compiler > "$work/first.ll"
 fi
 [ ! -L "$adapter" ] && [ -f "$adapter" ] || fail "invalid command adapter"
 cp -P "$adapter" "$work/bin/c100"
 [ ! -L "$work/bin/c100" ] && [ -s "$work/bin/c100" ] || fail "invalid command adapter"
-link_module "$work/first"
-"$work/first" --compiler < "$src" > "$compiler.ll"
-link_module "$compiler"
-for ext in .ll .o ''; do
-    cmp "$work/first$ext" "$compiler$ext" || fail "self-rebuild mismatch $ext"
-done
+if [ -n "$self" ]; then
+    current=bin/c100-ir
+    count=0
+    state=start
+    for action in $self; do
+        case $state/$action in
+            start/80) state=compile ;;
+            compile/81)
+                count=$((count+1))
+                [ "$count" -le 3 ] || fail 'too many rebuild stages'
+                previous=$current
+                current=$work/stage$count
+                "$previous" --compiler < "$src" > "$current.ll"
+                assemble "$current" ;;
+            compile/82)
+                [ "$count" = 3 ] || fail 'incomplete rebuild'
+                compare_module "$previous" "$current"
+                stage2=$previous
+                cp -P "$current" "$compiler"
+                state=compare ;;
+            compare/83) state=tools ;;
+            tools/84|tools/85) finish=$action; state=ready ;;
+            *) fail 'invalid rebuild action' ;;
+        esac
+    done
+    [ "$state" = ready ] || fail 'incomplete rebuild plan'
+else
+    if [ -e bin/c100-ir ]; then
+        bin/c100-ir --compiler < "$src" > "$work/first.ll"
+    else
+        build/stage3 emit-llvm "$src" --compiler > "$work/first.ll"
+    fi
+    link_module "$work/first"
+    "$work/first" --compiler < "$src" > "$compiler.ll"
+    link_module "$compiler"
+    compare_module "$work/first" "$compiler"
+fi
 
 # Build the installed command planner from its source, then check a
 # representative invocation before creating the distribution.
@@ -108,6 +174,13 @@ link_module "$work/bin/c100-plan"
 printf '%s\000' run main.c100 --locked pin --print-result --opt 2 '' |
     "$work/bin/c100-plan" > "$work/plan"
 printf '7 0 4 0 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
+
+if [ -n "$self" ]; then
+    if [ "$finish" = 84 ]; then set -- --verify; header='2 0 0 0'
+    else set -- -o NEW_DIR; header='3 0 0 3'; fi
+    printf '%s\000' self-rebuild "$@" '' | "$work/bin/c100-plan" > "$work/plan"
+    printf '%s %s ' "$header" "$self" | cmp - "$work/plan" >&2 || fail 'incompatible self-rebuild plan'
+fi
 
 # Compile the static stdio language server with the same checked frontend.
 "$compiler" --compiler < "$work/tools/editor.c100" > "$work/bin/c100-lsp.ll"
@@ -131,7 +204,7 @@ done
 app=$work/examples/modules.c100
 "$compiler" --lock-project < "$app" 3< "$work/examples" 4< "$work" > "$work/$pin"
 [ -s "$work/$pin" ] || fail "missing module lock"
-if [ -e bin/c100-ir ]; then
+if [ "$adapter" = bin/c100 ]; then
     cmp "$pin" "$work/$pin" || fail "stale installed module lock"
 fi
 "$compiler" --project-locked-print-result < "$app" 3< "$work/examples" 4< "$work" \
@@ -164,6 +237,29 @@ link_module "$work/package"
 } > "$work/input"
 "$work/package" --archive < "$work/input" > "$work/output"
 [ -s "$work/output" ] || fail "empty archive"
+if [ -n "$self" ]; then
+    "$work/compare-package" --archive < "$work/input" > "$work/other.tar"
+    cmp "$work/output" "$work/other.tar" >&2 || fail 'archive writer mismatch'
+    if [ "$finish" = 84 ]; then
+        for file in $programs; do
+            [ -f "$file" ] && [ ! -L "$file" ] && [ -x "$file" ] &&
+                cmp "$file" "$work/$file" >&2 || fail "installed executable mismatch $file"
+        done
+    else
+        # Publish only the distribution manifest. Keep auxiliary
+        # compilers, objects, IR, inputs and comparison tarballs private.
+        dest=/proc/self/fd/9/installation
+        mkdir "$dest"
+        mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/std" "$dest/tools"
+        for file in $programs $files; do
+            cp -P "$work/$file" "$dest/$file"
+            [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] &&
+                cmp "$work/$file" "$dest/$file" >&2 || fail "invalid staged file $file"
+        done
+        for file in $programs; do [ -x "$dest/$file" ] || fail "non-executable $file"; done
+    fi
+    exit 0
+fi
 if [ "$check" = 1 ]; then
     cmp "$out" "$work/output" >&2
 else

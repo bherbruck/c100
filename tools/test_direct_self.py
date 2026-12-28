@@ -1,0 +1,118 @@
+"""Run from the checkout against a trusted, freshly built direct tarball."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+BUILD = Path(__file__).resolve().parents[1] / "build"
+NAME = "c100-ir-linux-x86_64"
+
+
+def inventory(root):
+    return {p.relative_to(root): (p.read_bytes(), os.access(p, os.X_OK))
+            for p in root.rglob("*") if p.is_file()}
+
+
+def exercise(folder, archive):
+    # Only the independent test reads tar. The installed command runs
+    # without tar, make, Python, a C toolchain or the original checkout.
+    install = folder / "trusted $ install"
+    with tarfile.open(archive, "r:") as dist:
+        for entry in dist:
+            parts = Path(entry.name).parts
+            assert entry.isfile() and parts[0] == NAME and ".." not in parts
+            target = install.joinpath(*parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(dist.extractfile(entry).read())
+            target.chmod(entry.mode)
+    original = inventory(install)
+    tools = folder / "unix tools"
+    tools.mkdir()
+    for name in ("mkdir", "mktemp", "rm", "cp", "mv", "cmp", "cat", "wc"):
+        (tools / name).symlink_to(shutil.which(name))
+    ld = shutil.which(os.environ.get("C100_LD", "ld"))
+    llc = shutil.which(os.environ.get("C100_LLC", "llc"))
+    env = dict(os.environ, PATH=str(tools), TMPDIR=str(folder),
+               C100_LLC=str(Path(llc).absolute()), C100_LD=str(Path(ld).absolute()),
+               C100_OPT="/missing", CDPATH="/missing")
+    # The adapter must run its own script even from an unrelated project.
+    (folder / "tools").mkdir()
+    (folder / "tools/package-ir.sh").write_text("exit 17\n")
+
+    def rebuild(*args, source=install, status=2, **override):
+        p = subprocess.run([source / "bin/c100", "self-rebuild", *args],
+                           env={**env, **override}, cwd=folder, capture_output=True, timeout=300)
+        assert p.returncode == status, (args, p)
+        if status:
+            assert not p.stdout and p.stderr, (args, p)
+        else:
+            assert b"stages 2 and 3" in p.stdout and not p.stderr, (args, p)
+        assert not list(folder.rglob(".c100.*"))
+        return p.stderr
+
+    dest = folder / "new ; $ install"
+    for args in ([], ["--verify", "-o", dest], ["--verify", ""], ["-o"],
+                 ["-o", ""], ["-o", dest, "--opt", "0"], ["--check"]):
+        assert b"self-rebuild --verify" in rebuild(*args)
+    rebuild("-o", install)
+    indirect = folder / "indirect"
+    indirect.symlink_to(folder, target_is_directory=True)
+    rebuild("-o", indirect / dest.name)
+    rebuild("-o", dest, C100_LLC="./llvm")
+    rebuild("-o", dest, C100_LLC="/missing")
+    for path in ("compiler/seed.c100", "tools/direct.c100", "examples/modules.lock"):
+        file = install / path
+        backup = folder / "backup"
+        file.rename(backup)
+        file.symlink_to(backup)
+        rebuild("-o", dest)
+        file.unlink()
+        backup.rename(file)
+    compiler = install / "bin/c100-ir"
+    compiler.rename(backup)
+    assert b"missing direct compiler" in rebuild("-o", dest)
+    backup.rename(compiler)
+    assert not dest.exists() and inventory(install) == original
+
+    # Introduce linker differences without changing source or exit status.
+    # A different first generation is legitimate. Stages 2 and 3 and every
+    # pair of tool builds must agree byte for byte.
+    shim = folder / "test linker"
+    shim.write_text("""#!/bin/sh
+set -eu
+"$REAL" "$@"
+while [ "$1" != -o ]; do shift; done
+printf '%s\\n' "${2##*/}" >> "$LOG"
+if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
+""")
+    shim.chmod(0o700)
+    log = folder / "linked"
+    linker = dict(C100_LD=str(shim), REAL=env["C100_LD"], LOG=str(log))
+    for mismatch in ("stage3", "compare-c100-plan"):
+        reason = rebuild("-o", dest, ALTER=mismatch, **linker)
+        assert b"self-rebuild mismatch" in reason, reason
+        assert not dest.exists() and inventory(install) == original
+    stale = install / "bin/c100-lsp"
+    stale.write_bytes(stale.read_bytes() + b"stale")
+    assert b"installed executable mismatch bin/c100-lsp" in rebuild("--verify")
+    log.write_text("")
+    rebuild("-o", dest.name, status=0, ALTER="stage1", **linker)
+    assert stale.read_bytes().endswith(b"stale")
+    linked = log.read_text().splitlines()
+    assert linked[:3] == ["stage1", "stage2", "stage3"], linked
+    for tool in ["package", "c100-plan", "c100-lsp", "c100-fmt"]:
+        if tool == "package" or (dest / "bin" / tool).exists():
+            assert linked.count(tool) == linked.count("compare-" + tool) == 1, linked
+    assert inventory(dest) == original
+    rebuild("--verify", source=dest, status=0)
+    assert inventory(dest) == original
+    print("Direct stage identity, tools, isolated publication, rollback and self-verification passed")
+
+
+if __name__ == "__main__":
+    archive = Path(sys.argv[1]) if len(sys.argv) == 2 else BUILD / (NAME + ".tar")
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(Path(tmp), archive)
