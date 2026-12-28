@@ -1830,7 +1830,10 @@ def schedule_commands(folder):
     run("run", "--save", saved, status=2)
     assert saved.read_bytes() == original
     assert run(*selected, "--replay", saved) == {"reproduced": True, "trace": trace}
-    for before, after in ((b'"choice":0', b'"choice":1'), (b'"read":1', b'"read":0'),
+    saved.write_text(json.dumps(trace, indent=2, sort_keys=True))
+    assert run(*selected, "--replay", saved) == {"reproduced": True, "trace": trace}
+    for before, after in ((b'"abi":4', b'"abi":3'), (b'"target":"x86_64-pc-linux-gnu"', b'"target":"other"'),
+                          (b'"choice":0', b'"choice":1'), (b'"read":1', b'"read":0'),
                           (b'"start":', b'"start":1'), (b'"function":"run"', b'"function":"other"')):
         assert before in original
         saved.write_bytes(original.replace(before, after, 1))

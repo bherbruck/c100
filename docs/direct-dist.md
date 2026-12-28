@@ -1059,7 +1059,9 @@ exclusive publication in the destination directory. A failure or
 limit still produces a witness and exits 1.
 
 Replay uses GNU `dd` to snapshot at most 2,000,001 bytes. The planner
-rejects files larger than 2,000,000 bytes and extracts only validated
+rejects files larger than 2,000,000 bytes, duplicate or unknown fields
+and incomplete records. It normalizes JSON whitespace and object field
+order before comparing traces. It extracts only validated
 numbers and hexadecimal input. The interpreter regenerates the trace
 from the requested entry. Replay compares the complete record, including
 revision, outcome and every dispatch, using `cmp`. A match exits 0 and

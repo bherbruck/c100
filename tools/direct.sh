@@ -1742,12 +1742,14 @@ EOF
             # Validate the exact bytes used for comparison. Only fixed
             # options, decimal numbers and lowercase hex may cross here.
             { printf 'C100-SCHEDULE-1\n'; cat "$work/input"; } > "$work/frame"
+            "$bin/c100-plan" --navigation < "$work/frame" > "$work/canonical" || fail 'invalid schedule'
+            { printf 'C100-SCHEDULE-1\n'; cat "$work/canonical"; } > "$work/frame"
             words=$(case_words "$work/frame") || fail 'invalid schedule'
             case $words in '--seed '*) ;; *) fail 'invalid schedule parameters' ;; esac
             compile "$mode" "$target" --trace $words > "$work/actual" || exit "$?"
             [ -s "$work/actual" ] || fail 'missing schedule'
             status=0
-            cmp -s -- "$work/input" "$work/actual" || status=$?
+            cmp -s -- "$work/canonical" "$work/actual" || status=$?
             case $status in
                 0) match=true ;;
                 1) match=false ;;
