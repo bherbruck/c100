@@ -60,7 +60,7 @@ for file in $stdlib; do
 done
 [ "$#" -eq 0 ] || fail "unexpected standard source"
 sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
-tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/package-ir.sh tools/package.c100'
+tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
@@ -100,6 +100,12 @@ link_module "$compiler"
 for ext in .ll .o ''; do
     cmp "$work/first$ext" "$compiler$ext" || fail "self-rebuild mismatch $ext"
 done
+
+# Check readable emitter templates against the generated values. Compile
+# this verifier from the included source, without a prebuilt generator.
+"$compiler" --compiler < "$work/tools/pack-ir.c100" > "$work/pack.ll"
+link_module "$work/pack"
+"$work/pack" --check < "$src" || fail "stale LLVM templates"
 
 # Build the installed command planner from its source, then check a
 # representative invocation before creating the distribution.

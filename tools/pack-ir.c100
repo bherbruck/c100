@@ -1,0 +1,157 @@
+module pack_ir;
+
+// Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
+// The dictionary is frozen. Pairs can use only earlier codes, and expand
+// in little-endian order. Never interpret user-supplied IR as instructions.
+i32 io_read(i32 offset) { return -1; }
+i32 io_mode() { return 0; }
+i32 io_get(i32 bank,i32 index) { return 0; }
+i32 io_set(i32 bank,i32 index,i32 value) { return 0; }
+i32 io_write(i32 byte) { return -1; }
+i32 io_finish() { return 0; }
+
+type PackedPairs = i32[128];
+
+#pure PackedPairs irPairs() {
+    return [
+        9504,26912,8236,13366,15648,29300,33665,32800,
+        34160,8324,25970,27745,12851,27749,35969,24940,
+        16416,34946,34348,8224,12673,29811,28265,25231,
+        36247,32920,25697,39298,25972,28524,32916,8338,
+        28261,2618,27787,32910,41571,28781,32913,29295,
+        2601,25445,33156,25705,42339,8364,32812,32902,
+        29285,30313,25701,28271,44458,29282,26920,28257,
+        29801,46483,11389,29793,29307,29797,37009,25964,
+        42121,29281,8334,25956,26033,32914,25441,40633,
+        29296,34848,29029,12447,29865,35439,30821,28005,
+        29834,39581,29856,14465,29340,29537,26723,2608,
+        27765,28532,28534,24516,34856,53395,33718,28277,
+        52629,26995,53641,55840,41772,12336,48487,48314,
+        44003,51892,23328,40033,36326,53228,53997,35054,
+        29577,57491,28783,27503,2661,28372,35829,2609,
+        63086,25376,38502,61321,32988,52171,35702,37096
+    ];
+}
+
+void put(i32 c) {
+    if (io_mode()==1) {
+        i32 p=io_get(1,0);
+        i32 ignored=io_set(1,0,p+1);
+        if (io_read(p)!=c) { ignored=io_set(1,1,1); }
+    } else {
+        i32 ignored=io_write(c);
+    }
+}
+
+void number(u64 n) {
+    if (n>=10) { number(n/10); }
+    put(48+cast<i32>(n%10));
+}
+
+bool indent(i32 p) {
+    return io_read(p)==32 && io_read(p+1)==32 && io_read(p+2)==32 && io_read(p+3)==32;
+}
+
+bool literal(i32 p) {
+    return indent(p) && io_read(p+4)==47 && io_read(p+5)==47 && io_read(p+6)==124;
+}
+
+bool generated(i32 p) {
+    return indent(p) && io_read(p+4)==105 && io_read(p+5)==114 && io_read(p+6)==66 &&
+           io_read(p+7)==108 && io_read(p+8)==111 && io_read(p+9)==98 && io_read(p+10)==40;
+}
+
+// At each pass, replace every leftmost non-overlapping occurrence
+// of one pair. The write cursor never overtakes the read cursor.
+i32 encode(i32 size) {
+    auto dict=irPairs();
+    i32 code=128;
+    while (code<256) {
+        i32 pair=dict[cast<usize>(code-128)];
+        i32 i=0;
+        i32 n=0;
+        while (i<size) {
+            i32 value=io_get(0,i);
+            if (value==pair%256 && i+1<size && io_get(0,i+1)==pair/256) {
+                i=i+1;
+                value=code;
+            }
+            i32 ignored=io_set(0,n,value);
+            i=i+1;
+            n=n+1;
+        }
+        size=n;
+        code=code+1;
+    }
+    return size;
+}
+
+void emit(i32 size) {
+    i32 cursor=0;
+    while (cursor<size) {
+        put(32);put(32);put(32);put(32);
+        put(105);put(114);put(66);put(108);put(111);put(98);put(40);
+        i32 i=0;
+        while (i<12) {
+            if (i>0) { put(44); }
+            u64 packed=0;
+            i32 j=8;
+            while (j>0) {
+                j=j-1;
+                if (cursor+j<size) {
+                    packed=packed*256+cast<u64>(io_get(0,cursor+j));
+                }
+            }
+            number(packed);
+            cursor=cursor+8;
+            i=i+1;
+        }
+        put(41);put(59);put(10);
+    }
+}
+
+i32 main() {
+    if (io_mode()!=8 && io_mode()!=1) { return 2; }
+    i32 p=0;
+    i32 blocks=0;
+    while (io_read(p)>=0) {
+        if (!literal(p)) {
+            if (generated(p)) { return 2; }
+            while (io_read(p)>=0) {
+                i32 c=io_read(p);
+                put(c);
+                p=p+1;
+                if (c==10) { break; }
+            }
+            continue;
+        }
+        i32 n=0;
+        while (literal(p)) {
+            i32 start=p+7;
+            while (p<start) { put(io_read(p)); p=p+1; }
+            while (true) {
+                i32 byte=io_read(p);
+                if ((byte!=10 && (byte<32 || byte>126)) || n>=262144) { return 2; }
+                put(byte);
+                i32 ignored=io_set(0,n,byte);
+                n=n+1;
+                p=p+1;
+                if (byte==10) { break; }
+            }
+        }
+        emit(encode(n));
+        blocks=blocks+1;
+        while (generated(p)) {
+            p=p+11;
+            while (io_read(p)==44 || (io_read(p)>=48 && io_read(p)<=57)) { p=p+1; }
+            if (io_read(p)!=41 || io_read(p+1)!=59 || io_read(p+2)!=10) { return 2; }
+            p=p+3;
+        }
+    }
+    if (blocks==0) { return 2; }
+    if (io_mode()==1) {
+        if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
+        return 0;
+    }
+    return io_finish();
+}

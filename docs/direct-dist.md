@@ -31,6 +31,35 @@ Use [`bin/c100 fmt FILE`](seed-format.md) to print the formatted source.
 Add `--check` for a read-only formatting check with no source output.
 Both commands run the installed lexer and C100 formatter.
 
+## Edit LLVM templates
+
+The compiler keeps runs of literal LLVM lines in comments beginning with
+four spaces and `//|`. Everything after the marker, including the newline,
+is literal printable ASCII. To edit a run, change those lines, then
+regenerate the adjacent calls with the C100 tool. From the package root
+with a private build directory, run
+
+```sh
+set -eu
+mkdir -p build
+bin/c100-ir --compiler < tools/pack-ir.c100 > build/pack.ll
+llc -filetype=obj -O=2 -o build/pack.o - < build/pack.ll
+ld -static -e _start --build-id=none -o build/pack build/pack.o
+build/pack < compiler/seed.c100 > build/refreshed.c100
+build/pack --check < build/refreshed.c100
+```
+
+Review the refreshed file before replacing the source. Each run supports
+at most 262,144 bytes. Remove the generated calls along with a deleted
+run. The packer rejects orphan calls and malformed blocks. Repackaging
+checks for stale encodings and never rewrites sources.
+
+The fixed dictionary uses codes 128 through 255 for pairs of smaller
+codes. A word stores eight little-endian codes. Only the final word
+can need zero padding, followed by zero words to fill the call. The
+compiler expands these constants into the same bytes as the literal
+text. This convention applies only to the emitter source.
+
 ## Use a project directory
 
 Choose an application root explicitly. The C100 planner selects

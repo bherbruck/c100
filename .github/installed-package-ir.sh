@@ -52,13 +52,14 @@ cat >> "$root/expected" <<EOF
 $name/tools/direct.c100
 $name/tools/editor.c100
 $name/tools/format.c100
+$name/tools/pack-ir.c100
 $name/tools/package-ir.sh
 $name/tools/package.c100
 EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/format.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"
@@ -104,6 +105,26 @@ cp -R "$install" "$root/changed"
 )
 readelf -lW "$install/bin/c100-ir" > "$root/compiler.elf"
 if grep -E 'INTERP|DYNAMIC' "$root/compiler.elf"; then exit 1; fi
+
+# A stale template, substituted value or truncated block must not pass.
+"$install/bin/c100-ir" --compiler < "$install/tools/pack-ir.c100" > "$root/pack.ll"
+"${C100_LLC:-llc}" -filetype=obj -O=0 -o "$root/pack.o" - < "$root/pack.ll"
+"${C100_LD:-ld}" -static -e _start --build-id=none --fatal-warnings -o "$root/pack" "$root/pack.o"
+"$root/pack" < "$install/compiler/seed.c100" > "$root/packed"
+cmp "$install/compiler/seed.c100" "$root/packed"
+printf '    //|  %%test = add i32 1, 2\n    //|  ret i32 %%test\n' > "$root/plain"
+"$root/pack" < "$root/plain" > "$root/example"
+"$root/pack" --check < "$root/example"
+sed 's/add i32/sub i32/' "$root/example" > "$root/edited"
+sed 's/irBlob([0-9]*/irBlob(0/' "$root/example" > "$root/substituted"
+for invalid in plain edited substituted; do
+    status=0
+    "$root/pack" --check < "$root/$invalid" > "$root/rejected" || status=$?
+    [ "$status" = 1 ] && [ ! -s "$root/rejected" ] || exit 1
+done
+status=0
+printf '    //|unfinished' | "$root/pack" > "$root/rejected" || status=$?
+[ "$status" = 2 ] && [ ! -s "$root/rejected" ] || exit 1
 
 # Exercise stream framing on the test host. An error after one complete
 # member must still leave stdout empty. Include a valid binary member.
@@ -188,7 +209,7 @@ awk -F'"' -v catalog="$root/standard" '
         if (!count) exit 1
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
-    FNR==1 { linker=compiler=first=formatter=0 }
+    FNR==1 { linker=compiler=first=formatter=verifier=0 }
     /^execve/ {
         print
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
@@ -197,7 +218,7 @@ awk -F'"' -v catalog="$root/standard" '
             links++
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
-                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)$/ ||
+                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|pack|package)$/ ||
                 $20!=$18 ".o") reject()
             input=$20
             output=$18
@@ -206,14 +227,19 @@ awk -F'"' -v catalog="$root/standard" '
         if ($2=="/bin/llc") {
             backends++
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)[.]o$/ ||
+                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|pack|package)[.]o$/ ||
                 $14!="-") reject()
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
         if ($2=="bin/c100-ir") { seed++; next }
-        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-plan|mid|modules|package)$/) {
+        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-plan|mid|modules|pack|package)$/) {
             generated++
+            if ($2 ~ /\/pack$/) {
+                if (NF!=7 || $4!=$2 || $6!="--check") reject()
+                verifier=1
+                verified++
+            }
             if ($2 ~ /\/bin\/c100-fmt$/) {
                 if (NF!=7 || $4!=$2 || $6!="--check") reject()
                 formatter=1
@@ -232,7 +258,7 @@ awk -F'"' -v catalog="$root/standard" '
         }
         reject()
     }
-    formatter && /^(open|creat)/ { reject() }
+    (formatter || verifier) && /^(open|creat)/ { reject() }
     compiler && /^(open|creat)/ && / = [0-9]+$/ {
         if ($1!="openat2(4, " || !($2 in known) || !/O_RDONLY/ ||
             !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
@@ -252,8 +278,8 @@ awk -F'"' -v catalog="$root/standard" '
             if (written[path] != readlock[path]) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
-        if (bad || seed!=1 || links!=8 || reads!=8 || backends!=8 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+15) exit 1
+        if (bad || seed!=1 || links!=9 || reads!=9 || backends!=9 || verified!=1 || maps!=1 || fmtchecks!=1 ||
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+17) exit 1
     }
 ' "$root"/work/trace.*
 echo 'The extracted direct compiler reproduced the archive offline.'

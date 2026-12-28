@@ -559,6 +559,7 @@
 - tools/lsp.c100
 - tools/manifest.c100
 - tools/mcp.c100
+- tools/pack-ir.c100
 - tools/package-ir.sh
 - tools/package.c100
 - tools/package.py
