@@ -13,6 +13,51 @@ build/c100 test --stage 3
 
 Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
 
+## Building and running a project entry
+
+Use `run --project DIR` to interpret `DIR/main.c100` or
+`build --project DIR -o OUT` to publish a native executable. Stage zero
+runs the installed [C100 planner](../tools/accept.c100) to select one
+entry. It resolves local imports relative to `DIR` and `std.*` from the
+installed library. Only the entry and its imports need to compile.
+A project can have no tests, unrelated modules or a broken test suite.
+No directory search for hooks, manifest, build script or fallback entry
+takes place.
+
+```sh
+PATH='' build/c100 run --project examples/project --print-result
+PATH='' build/c100 lock --project examples/project --entry -o build/demo-pins
+PATH='' build/c100 lock --project examples/project --entry --verify build/demo-pins
+PATH='' build/c100 run --project examples/project --locked build/demo-pins
+build/c100 build --project examples/project -o build/demo --opt 2 --locked build/demo-pins
+build/demo
+```
+
+The first command prints `0`. The entry must be a regular file with a
+synchronous executable `main` accepted by the ordinary driver. Project and
+lock directories and the entry and lock files reject final symlinks.
+Both commands accept an optional [entry lock directory](lock.md#locking-a-project-entry).
+All mandatory frontend and proof checks apply before execution or lowering.
+Use the single-file commands for other options such as named async entries,
+explicit certificate requirements or freestanding targets. The test, check,
+format, documentation and coverage inventories still start at `DIR/tests/`.
+
+The interpreter needs no other program. Like `run FILE`, it exits with
+the low byte of the program result. `--print-result` prints the full result
+and returns zero on normal completion. A trap reports its code and byte
+span and exits 101. Source errors and dependency mismatches exit 1.
+Usage, unsafe paths, changed inputs and tool failures exit 2.
+
+Native builds require Clang and the installed runtime. Use `--opt 0`
+(the default) or `--opt 2`. The driver stages the executable in the
+output parent, then rechecks the entry, reachable source bytes, optional
+lock and destination before renaming. Choose an absent output or a
+replaceable regular file outside the supplied lock directory. Symlinks,
+aliases of source and lock inputs, and paths that would shadow an imported
+standard module are rejected. Keep the toolchain and directories trusted
+and stable. The final checks detect observed changes and cannot exclude a
+write between the last check and the rename.
+
 ## Checking a project without executing tests
 
 Use `c100 check --project DIR` to check every direct `DIR/tests/*.c100`

@@ -37,7 +37,7 @@ struct LockPlan {
     int tests, dir, base, error;
     unsigned count, registered, next, phase;
     size_t bytes;
-    bool verify;
+    bool verify, entry;
 };
 
 static bool same(const struct stat *a, const struct stat *b) {
@@ -55,13 +55,14 @@ static bool bound(LockPlan *p) {
     return false;
 }
 
-LockPlan *lock_plan(Context *ctx, char *root, char *dest, bool verify, int tests, unsigned count) {
+LockPlan *lock_plan(Context *ctx, char *root, char *dest, bool verify, int tests, unsigned count, bool entry) {
     LockPlan *p=arena_alloc(ctx,sizeof *p);
     p->project=root;
     p->count=count;
     p->tests=tests;
     p->dir=-1;
     p->verify=verify;
+    p->entry=entry;
     char *path=arena_str(ctx,dest);
     size_t n=strlen(path);
     while (n>1 && path[n-1]=='/') path[--n]=0;
@@ -82,7 +83,7 @@ LockPlan *lock_plan(Context *ctx, char *root, char *dest, bool verify, int tests
             fputs("c100 lock: output must be a new directory\n",stderr);
             goto bad;
         }
-        if (fstat(tests,&a) || fstat(p->base,&b) || same(&a,&b)) {
+        if (!entry && (fstat(tests,&a) || fstat(p->base,&b) || same(&a,&b))) {
             fputs("c100 lock: choose a destination outside tests/\n",stderr);
             goto bad;
         }
@@ -190,7 +191,7 @@ int check_project_root(Context *ctx, Options *opts, int tests, const struct stat
 
 static int freeze(LockPlan *p, Item *item) {
     Context check={0};
-    Options opts={.file=item->path,.root=p->project,.timeout=-1};
+    Options opts={.file=item->path,.root=p->project,.timeout=-1,.executable=p->entry};
     int result=check_project_root(&check,&opts,p->tests,&item->root);
     if (!result && !retain(p,item,check.modules)) result=2;
     context_free(&check);
@@ -294,20 +295,19 @@ bool project_file_current(const char *path, const struct stat *before) {
 
 /* Installing a directory named math.c100 in a project's std/ would
  * invalidate its std.math imports immediately after the last check. */
-static bool shadows(LockPlan *p, Context *graph) {
-    if (p->verify) return false;
+bool project_shadow(Context *graph, const char *project, const char *parent, const char *leaf) {
     for (Module *m=graph->modules->next; m; m=m->next) {
         if (strncmp(m->name,"std.",4)) continue;
         const char *dot=strrchr(m->name,'.');
         size_t base=strlen(dot+1);
-        if (strncmp(p->leaf,dot+1,base) || strcmp(p->leaf+base,".c100")) continue;
-        size_t root=strlen(p->project);
+        if (strncmp(leaf,dot+1,base) || strcmp(leaf+base,".c100")) continue;
+        size_t root=strlen(project);
         char *dir=arena_alloc(graph,root+2+(size_t)(dot-m->name));
-        strcpy(dir,p->project);
+        strcpy(dir,project);
         dir[root++]='/';
         for (const char *s=m->name; s<dot; ++s) dir[root++]=*s=='.' ? '/' : *s;
-        if (same_file(dir,p->parent)) {
-            fprintf(stderr,"c100 lock: destination would shadow %s\n",m->name);
+        if (same_file(dir,parent)) {
+            fprintf(stderr,"c100: destination would shadow %s\n",m->name);
             return true;
         }
     }
@@ -321,7 +321,8 @@ static bool current(LockPlan *p) {
         Item *item=&p->items[i];
         Context graph={.modules=item->graph};
         Options opts={.root=p->project,.file=item->path};
-        bool ok=sources_current(&graph,&opts) && !shadows(p,&graph);
+        bool ok=sources_current(&graph,&opts) &&
+                (p->verify || !project_shadow(&graph,p->project,p->parent,p->leaf));
         context_free(&graph);
         if (!ok) return false;
     }
@@ -335,8 +336,10 @@ static bool current(LockPlan *p) {
             fstatat(p->dir,item->file,&a,AT_SYMLINK_NOFOLLOW) || !unchanged(&item->lock,&a))
             return false;
     }
-    return project_inventory_current(p->project,p->tests,p->count) &&
-           exact_count(p->dir,false,p->count);
+    if (p->entry) {
+        if (stat(p->project,&a) || fstat(p->tests,&b) || !same(&a,&b)) return false;
+    } else if (!project_inventory_current(p->project,p->tests,p->count)) return false;
+    return exact_count(p->dir,false,p->count);
 }
 
 int finish_locks(LockPlan *p, int status) {

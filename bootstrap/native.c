@@ -354,6 +354,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         goto done;
     }
     if (cache && !build_cache_prepare(cache,hit)) goto done;
+    if (o->entry && !project_entry_current(c,o)) goto done;
     if (rename(out, dest)) { perror("c100: publish"); goto done; }
     rc = 0;
 done:

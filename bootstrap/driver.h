@@ -19,6 +19,7 @@ typedef struct {
     Source *overlay; /* optional unsaved editor root */
     Context *previous;
     Program *cache;
+    struct ProjectEntry *entry;
 } Options;
 bool same_file(const char *, const char *);
 bool set_script(Context *, Program *, const char *);
@@ -29,6 +30,7 @@ Program *compile(Context *, Options *, FILE *report);
 Program *compile_update(Context *, Options *, bool *same_interface);
 bool core_ops(Program *p);
 bool core_profile(Context *, Program *);
+bool project_entry_current(Context *, const Options *);
 int native(Context *, Program *, Options *);
 int live(Options *);
 int watch(Options *, const char *action);

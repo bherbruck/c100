@@ -26,7 +26,8 @@ static const ToolService api[] = {
 };
 enum { MAX_CASES=4096, MAX_ENTRIES=16384, LIMIT=1024*1024, TIMEOUT=15000 };
 /* Service constants shared with tools/accept.c100. */
-enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13, FORMAT_PROJECT=14, DOC_PROJECT=15, COVER_PROJECT=16 };
+enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13, FORMAT_PROJECT=14, DOC_PROJECT=15, COVER_PROJECT=16,
+       ENTRY_PLAN=17, LOCK_ENTRY=18, VERIFY_ENTRY=19 };
 enum { TOOL_FAILURE=8, NONZERO=11 };
 typedef struct {
     char *path, *lock;
@@ -52,7 +53,7 @@ typedef struct {
     CoverageTotals totals;
     int proof_status;
     unsigned batch_mode, checked, rendered, changes;
-    char *root, **entries, *task, *script;
+    char *root, **entries, *entry, *task, *script;
     unsigned rows;
     DIR *directory;
     Stage stages[ACCEPT_ALL];
@@ -196,6 +197,7 @@ static int by_name(const void *a, const void *b) {
 }
 
 static const char *command_name(Suite *s) {
+    if (s->batch_mode==ENTRY_PLAN) return "project";
     if (s->batch_mode==FORMAT_PROJECT) return "fmt";
     if (s->batch_mode==DOC_PROJECT) return "doc";
     if (s->batch_mode==COVER_PROJECT) return "prove";
@@ -233,6 +235,13 @@ static bool inventory(Suite *s) {
                 close(root);
                 return false;
             }
+        }
+        if (s->entry) {
+            s->directory=fdopendir(root);
+            if (!s->directory) { close(root); return false; }
+            s->entries=&s->entry;
+            s->rows=s->count=1;
+            return true;
         }
         fd = openat(root,"tests",flags);
         if (fd<0) fprintf(stderr,"c100 %s: cannot open %s/tests\n",command,s->root);
@@ -274,12 +283,13 @@ static bool project_case(Suite *s, unsigned row) {
     if (!suffix(name)) return false;
     struct stat st;
     if (fstatat(dirfd(s->directory),name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) {
-        fprintf(stderr,"c100 %s: missing or unsafe test tests/%s\n",command_name(s),name);
+        if (s->entry) fprintf(stderr,"c100 %s: missing or unsafe entry %s/%s\n",command_name(s),s->root,name);
+        else fprintf(stderr,"c100 %s: missing or unsafe test tests/%s\n",command_name(s),name);
         return false;
     }
     size_t size = strlen(s->root)+strlen(name)+sizeof "/tests/";
     char *path = arena_alloc(s->ctx,size);
-    snprintf(path,size,"%s/tests/%s",s->root,name);
+    snprintf(path,size,"%s/%s%s",s->root,s->entry ? "" : "tests/",name);
     if (s->registered && strcmp(s->cases[s->registered-1].path,path)>=0) return false;
     if (s->roots) s->roots[s->registered]=st;
     if (s->pins && !register_lock(s->pins,s->registered,path,&st)) return false;
@@ -712,9 +722,10 @@ static bool report_complete(Suite *s) {
 static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
     bool formatting=mode==FORMAT_PROJECT, docs=mode==DOC_PROJECT, scan=mode==COVER_PROJECT;
     bool report=formatting || docs || scan;
-    bool checking=mode==CHECK_PROJECT || report, verify=mode==VERIFY_SET;
+    bool checking=mode==CHECK_PROJECT || report, verify=mode==VERIFY_SET || mode==VERIFY_ENTRY;
+    bool entry=mode==LOCK_ENTRY || mode==VERIFY_ENTRY;
     Suite s = {.ctx=ctx,.project=true,.root=root,.active=ACCEPT_ALL,
-               .batch_mode=mode,.locks=checking ? dest : NULL};
+               .entry=entry ? "main.c100" : NULL,.batch_mode=mode,.locks=checking ? dest : NULL};
     int status=2;
     if (inventory(&s)) {
         s.cases=arena_alloc(ctx,sizeof(Case)*s.count);
@@ -723,7 +734,7 @@ static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
             if (s.locks) s.lock_files=arena_alloc(ctx,sizeof *s.lock_files*s.count);
         }
         if (checking) s.roots=arena_alloc(ctx,sizeof *s.roots*s.count);
-        else s.pins=lock_plan(ctx,root,dest,verify,dirfd(s.directory),s.count);
+        else s.pins=lock_plan(ctx,root,dest,verify,dirfd(s.directory),s.count,entry);
         if (checking || s.pins) {
             ToolIO io = {.data=&s,.invoke=service};
             status=run_tool(ctx,"../tools/accept.c100",api,&io);
@@ -776,6 +787,108 @@ int project_checks(Context *ctx, char *root, char *locks) {
     return project_batch(ctx,root,locks,CHECK_PROJECT);
 }
 
-int project_locks(Context *ctx, char *root, char *dest, bool verify) {
+int project_locks(Context *ctx, char *root, char *dest, bool verify, bool entry) {
+    if (entry) return project_batch(ctx,root,dest,verify ? VERIFY_ENTRY : LOCK_ENTRY);
     return project_batch(ctx,root,dest,verify ? VERIFY_SET : LOCK_SET);
+}
+
+struct ProjectEntry {
+    struct stat root, lock, project, locks, parent, prior;
+    const char *lock_dir, *output_dir, *leaf;
+    bool replace;
+};
+
+static bool same_inode(const struct stat *a, const struct stat *b) {
+    return a->st_ino==b->st_ino && a->st_dev==b->st_dev;
+}
+
+/* The planner has its own compiler context. Only the validated entry
+ * snapshot and optional canonical lock go to the ordinary driver. */
+int project_entry(Context *ctx, Options *o, char *root, const char *locks) {
+    struct ProjectEntry *e=arena_alloc(ctx,sizeof *e);
+    Case file={0};
+    Suite s={.ctx=ctx,.root=root,.locks=locks,.project=true,.entry="main.c100",
+             .active=ACCEPT_ALL,.batch_mode=ENTRY_PLAN,.cases=&file,.roots=&e->root,.lock_files=&e->lock};
+    if (!inventory(&s)) return 2;
+    ToolIO io={.data=&s,.invoke=service};
+    Context planner={0};
+    int status=run_tool(&planner,"../tools/accept.c100",api,&io);
+    context_free(&planner);
+    int fd=dirfd(s.directory);
+    if (!status && !s.failed && s.planned && s.registered==1 && !fstat(fd,&e->project) &&
+        (!locks || !stat(locks,&e->locks)))
+        o->overlay=read_regular_source(ctx,fd,s.entry,file.path,&e->root);
+    int error=closedir(s.directory);
+    if (ctx->errors) {
+        print_diagnostics(ctx,false);
+        return error || ctx->failed ? 2 : 1;
+    }
+    if (error || !o->overlay) {
+        fputs("c100: cannot load project entry main.c100\n",stderr);
+        return 2;
+    }
+    o->entry=e;
+    o->file=file.path;
+    o->root=root;
+    o->locked=file.lock;
+    e->lock_dir=locks;
+    if (o->output) {
+        const char *slash=strrchr(o->output,'/');
+        char *parent=arena_str(ctx,slash ? o->output : ".");
+        if (slash) parent[slash-o->output+1]=0;
+        e->output_dir=parent;
+        e->leaf=slash ? slash+1 : o->output;
+        e->replace=!lstat(o->output,&e->prior);
+        if ((!e->replace && errno!=ENOENT) || !*e->leaf || stat(parent,&e->parent) ||
+            !S_ISDIR(e->parent.st_mode) || (e->replace && !S_ISREG(e->prior.st_mode)) ||
+            (locks && same_inode(&e->parent,&e->locks))) {
+            fprintf(stderr,"c100 build: unsafe project output %s\n",o->output);
+            return 2;
+        }
+    }
+    return 0;
+}
+
+static bool current_directory(Context *ctx, const char *path, const struct stat *before) {
+    int fd=open_directory(ctx,path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return false;
+    struct stat now;
+    bool ok=!fstat(fd,&now) && same_inode(&now,before);
+    return !close(fd) && ok;
+}
+
+static bool safe_destination(Context *ctx, const Options *o) {
+    struct ProjectEntry *e=o->entry;
+    struct stat st;
+    if (stat(e->output_dir,&st) || !same_inode(&st,&e->parent) ||
+        project_shadow(ctx,o->root,e->output_dir,e->leaf)) return false;
+    if (!e->replace) return lstat(o->output,&st) && errno==ENOENT;
+    if (!project_file_current(o->output,&e->prior) ||
+        (o->locked && same_inode(&e->lock,&e->prior))) return false;
+    for (Module *m=ctx->modules; m; m=m->next)
+        if (stat(m->source->path,&st) || same_inode(&st,&e->prior)) return false;
+    if (stat("/proc/self/exe",&st) || same_inode(&st,&e->prior)) return false;
+    const char *tools[]={"../tools/accept.c100","../tools/lock.c100","runtime.o","task.o",NULL};
+    for (unsigned i=0; tools[i]; ++i) {
+        char *path=sibling(ctx,tools[i]);
+        if (!path || (!stat(path,&st) ? same_inode(&st,&e->prior) : errno!=ENOENT)) return false;
+    }
+    return true;
+}
+
+/* Check before running or launching Clang, then again before publication.
+ * The lock and all imported bytes must still authorize this snapshot. */
+bool project_entry_current(Context *ctx, const Options *o) {
+    struct ProjectEntry *e=o->entry;
+    if (!current_directory(ctx,o->root,&e->project) || !project_file_current(o->file,&e->root) ||
+        (o->locked && (!current_directory(ctx,e->lock_dir,&e->locks) ||
+                       !project_file_current(o->locked,&e->lock))) || !sources_current(ctx,o)) {
+        fputs("c100: project entry, imports or lock changed\n",stderr);
+        return false;
+    }
+    if (o->output && !safe_destination(ctx,o)) {
+        fprintf(stderr,"c100 build: changed or unsafe project output %s\n",o->output);
+        return false;
+    }
+    return true;
 }

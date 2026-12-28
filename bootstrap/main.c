@@ -285,7 +285,9 @@ static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check --project DIR [--locked LOCKDIR]\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
-          "       c100 lock --project DIR (-o NEW_LOCKDIR | --verify LOCKDIR)\n"
+          "       c100 lock --project DIR [--entry] (-o NEW_LOCKDIR | --verify LOCKDIR)\n"
+          "       c100 build --project DIR -o PATH [--opt 0|2] [--locked LOCKDIR]\n"
+          "       c100 run --project DIR [--print-result] [--locked LOCKDIR]\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap\n"
           "       c100 dist [--check]\n"
@@ -350,9 +352,11 @@ static int driver(Context *c, int argc, char **argv) {
         return project_checks(c,argv[3],locks);
     }
     if (EQS(cmd,"lock") && argc>=3 && EQS(argv[2],"--project")) {
-        if (argc!=6 || !*argv[3] || !*argv[5] ||
-            (!EQS(argv[4],"-o") && !EQS(argv[4],"--verify"))) return usage(stderr);
-        return project_locks(c,argv[3],argv[5],EQS(argv[4],"--verify"));
+        bool entry=argc==7 && (EQS(argv[4],"--entry") || EQS(argv[6],"--entry"));
+        int at=entry && EQS(argv[4],"--entry") ? 5 : 4;
+        if ((!entry && argc!=6) || !*argv[3] || !*argv[at+1] ||
+            (!EQS(argv[at],"-o") && !EQS(argv[at],"--verify"))) return usage(stderr);
+        return project_locks(c,argv[3],argv[at+1],EQS(argv[at],"--verify"),entry);
     }
     if (EQS(cmd,"fmt")) {
         if (argc>=3 && EQS(argv[2],"--project")) {
@@ -469,7 +473,27 @@ static int driver(Context *c, int argc, char **argv) {
             for (int i=4; i+1<argc; ++i)
                 if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
     }
-    for (int i=replay ? 5 : 3; !eval && !fuzz && i<argc; i++) {
+    bool project=(run || build) && EQS(argv[2],"--project");
+    if (project) {
+        if (argc<4 || !*argv[3]) return usage(stderr);
+        const char *locks=NULL;
+        bool optimized=false;
+        for (int i=4; i<argc; ++i) {
+            if (run && EQS(argv[i],"--print-result") && !print_result) print_result=true;
+            else if (i+1>=argc || !*argv[i+1]) return usage(stderr);
+            else if (EQS(argv[i],"--locked") && !locks) locks=argv[++i];
+            else if (build && EQS(argv[i],"-o") && !o.output) o.output=argv[++i];
+            else if (build && EQS(argv[i],"--opt") && !optimized) {
+                optimized=true;
+                o.opt=argv[++i];
+                if (!EQS(o.opt,"0") && !EQS(o.opt,"2")) return usage(stderr);
+            } else return usage(stderr);
+        }
+        if (build && !o.output) return usage(stderr);
+        int status=project_entry(c,&o,argv[3],locks);
+        if (status) return status;
+    }
+    for (int i=replay ? 5 : 3; !project && !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
         if ((proof || replay || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
         else if ((run || build) && EQS(arg,"--print-result") && !print_result) print_result = true;
@@ -616,6 +640,7 @@ static int driver(Context *c, int argc, char **argv) {
         if (finite) o.strict = false;
         Program *p = compile_candidate(c, &o, proof && !finite ? stdout : NULL,true,NULL);
         if (p) {
+            if (project && !project_entry_current(c,&o)) return 2;
             if (o.core && !build && !core_profile(c,p)) {
                 print_diagnostics(c,o.json);
                 return c->failed ? 2 : 1;

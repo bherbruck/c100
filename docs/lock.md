@@ -79,6 +79,29 @@ Run `python3 tools/test_lock.py build/c100` to exercise relocation,
 conflicting and malformed inputs, concurrent refreshes, cached builds,
 watch recovery and both interpreted and native live sessions.
 
+## Locking a project entry
+
+Use `--entry` to select the [application entry](acceptance.md#building-and-running-a-project-entry)
+independently of the test suite. The planner checks `DIR/main.c100`
+with `DIR` as its import root and requires a valid synchronous `main`.
+It never runs the program. The project does not need `tests/`.
+
+```sh
+PATH='' build/c100 lock --project examples/project --entry -o build/app-pins
+PATH='' build/c100 lock --project examples/project --entry --verify build/app-pins
+PATH='' build/c100 run --project examples/project --locked build/app-pins
+build/c100 build --project examples/project --locked build/app-pins -o build/app
+```
+
+Choose a **new directory** with an existing parent. The published set
+contains only `main.c100.lock`, byte-identical to an ordinary single-file
+lock for that entry. Entry bodies may change under the lock. Transitive
+dependencies and import edges must still match. Verification requires
+exactly this one regular file. The atomic publication, offline verification,
+size limits and error codes below also apply here. Give the application
+and test suite separate directories, even if a test is named `main.c100`.
+Omitting `--entry` retains the test-only inventory.
+
 ## A lock directory for project tests
 
 Stage zero can prepare all the per-file locks for a project in one offline

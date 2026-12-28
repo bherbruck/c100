@@ -29,6 +29,9 @@ const i32 CHECK_PROJECT = 13;
 const i32 FORMAT_PROJECT = 14;
 const i32 DOC_PROJECT = 15;
 const i32 COVER_PROJECT = 16;
+const i32 ENTRY = 17;
+const i32 LOCK_ENTRY = 18;
+const i32 VERIFY_ENTRY = 19;
 const i32 SNAPSHOT = 0;
 const i32 WRITE_LOCKS = 1;
 const i32 CHECK_LOCKS = 2;
@@ -628,11 +631,20 @@ i32 formatProject(i32 count) {
     return outcome;
 }
 
-// First resolve and check every test, without executing any entry. No
+// The entry inventory contains only the fixed basename main.c100.
+// Validate before registering a root. No test suite or directory scan
+// is required, and an alternate spelling must never run instead.
+bool planEntry() {
+    if (io_plan(0) != 0 || io_count() != 1 || io_entry(0) != 9) { return false; }
+    if (chunk(PATH, 0, 9) != 109097105 || chunk(PATH, 3, 9) != 110046099 ||
+    chunk(PATH, 6, 9) != 49048048 || io_entry(1) >= 0) { return false; }
+    return io_case(0, 9, 0) == 0;
+}
+
+// First resolve and check each root, without executing any entry. No
 // writer runs until all graphs are frozen. Recheck the entire staged set
 // before authorizing publication. Verification skips writing altogether.
 i32 lockProject(i32 count, bool create) {
-    if (io_plan(0) != 0 || !discoverProject()) { return 2; }
     i32 step = SNAPSHOT;
     while (step <= CHECK_LOCKS) {
         i32 id = 0;
@@ -662,7 +674,13 @@ i32 main() {
     }
     if (mode == FORMAT_PROJECT) { return formatProject(count); }
     if (mode == CHECK_PROJECT) { return checkProject(count); }
+    if (mode == ENTRY || mode == LOCK_ENTRY || mode == VERIFY_ENTRY) {
+        if (!planEntry()) { return 2; }
+        if (mode == ENTRY) { return 0; }
+        return lockProject(count, mode == LOCK_ENTRY);
+    }
     if (mode == LOCK_SET || mode == VERIFY_SET) {
+        if (io_plan(0) != 0 || !discoverProject()) { return 2; }
         return lockProject(count, mode == LOCK_SET);
     }
     if (mode == PROJECT || native) {
