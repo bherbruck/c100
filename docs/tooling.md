@@ -32,7 +32,9 @@ and subsequent diagnostics. The hosted suites retain their own checks
 on the expected errors and the extension programs' execution results.
 
 The [independent literal comparison](../tools/test_seed_parity.py)
-measures acceptance and first errors. The optional execution checks run
+measures acceptance and primary errors. For generic instantiations it
+compares the ordered JSON caller frames separately, including spans and
+messages. The stream reports only the failing call or body. The optional execution checks run
 synchronous and async entries through both interpreters and an
 optimized standalone build.
 Its totals change as the validation suite grows. A matching count alone

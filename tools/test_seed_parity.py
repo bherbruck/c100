@@ -226,7 +226,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     return report
 
 
-def check(argv, data=None, *, files=None):
+def check(argv, data=None, *, files=None, specializations=None):
     p = subprocess.run(argv, input=data if data is not None else b"", capture_output=True,
                        env={"PATH": "", "LC_ALL": "C"}, timeout=15)
     assert p.returncode in (0, 1), (argv, p.returncode, p.stderr[:160])
@@ -237,7 +237,20 @@ def check(argv, data=None, *, files=None):
         if j["ok"]:
             assert not j["diagnostics"]
             return j["revision"], None
-        first = j["diagnostics"][0]
+        diagnostics = j["diagnostics"]
+        first = diagnostics[0]
+        if specializations is not None:
+            # The JSON clients sort by source location. A caller can
+            # precede the failing application, even with error severity.
+            # Check every context frame against stage zero in order, and
+            # compare the single-error stream against the actual failure.
+            for i, d in enumerate(diagnostics):
+                if d["code"] == "E0400" and d["message"].startswith("While specializing '"):
+                    assert d["severity"] == "error" and d["file"] == str(argv[2]), d
+                    specializations.append((i, d["start"], d["end"], d["message"]))
+            if specializations:
+                frames = {f[0] for f in specializations}
+                first = next(d for i, d in enumerate(diagnostics) if i not in frames)
         assert first["severity"] == "error", first
         if files is not None:
             # Check offsets against the owning file, even in a dependency.
@@ -510,10 +523,14 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         digest = hashlib.sha256(data).digest()
         corpus.update(digest)
         source.write_bytes(data)
-        revision, expected = check([zero, "check", source, "--json"])
+        contexts = []
+        revision, expected = check([zero, "check", source, "--json"], specializations=contexts)
         got = check([stream, "--check"], data)
         if cli:
-            actual_revision, diagnostic = check([cli, "check", source, "--json"])
+            actual_contexts = []
+            actual_revision, diagnostic = check([cli, "check", source, "--json"],
+                                                specializations=actual_contexts)
+            assert actual_contexts == contexts, (origin, actual_contexts, contexts)
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
         if cli and got is None and expected is None:
