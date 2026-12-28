@@ -13,9 +13,15 @@
  * a directory is missing, watch the nearest ancestor for its creation. */
 typedef struct Interest {
     int directory;
-    const char *name;
+    const char *name, *dir;
     struct Interest *next;
 } Interest;
+typedef struct Anchor {
+    const char *dir;
+    dev_t device;
+    ino_t inode;
+    struct Anchor *next;
+} Anchor;
 typedef struct Directory {
     int wd;
     bool used;
@@ -26,6 +32,7 @@ struct Watch {
     int fd;
     Context pool;
     Interest *files;
+    Anchor *anchors;
     bool failed;
 };
 
@@ -41,7 +48,9 @@ Watch *watch_open(void) {
     return w;
 }
 
-static void directory(Watch *w, const char *path) {
+/* True only when the immediate parent is subscribed. */
+static bool directory(Watch *w, const char *path) {
+    bool direct=true;
     char *file = arena_str(&w->pool,path);
     for (;;) {
         char *slash = strrchr(file,'/');
@@ -55,23 +64,26 @@ static void directory(Watch *w, const char *path) {
             while (d && d->wd!=wd) d = d->next;
             if (!d) {
                 d = malloc(sizeof *d);
-                if (!d) { w->failed=true; return; }
+                if (!d) { w->failed=true; return false; }
                 *d = (Directory){wd,true,w->dirs};
                 w->dirs = d;
             }
             d->used = true;
+            size_t n=strlen(dir);
+            while (n>1 && dir[n-1]=='/') file[--n]=0;
             for (Interest *it=w->files; it; it=it->next)
-                if (wd==it->directory && !strcmp(name,it->name)) return;
+                if (wd==it->directory && !strcmp(name,it->name) && !strcmp(dir,it->dir)) return direct;
             Interest *it = arena_alloc(&w->pool,sizeof *it);
-            *it = (Interest){wd,name,w->files};
+            *it = (Interest){wd,name,dir,w->files};
             w->files = it;
-            return;
+            return direct;
         }
         if ((errno!=ENOENT && errno!=ENOTDIR) || !slash || !*file) {
             perror("c100: watch");
             w->failed=true;
-            return;
+            return false;
         }
+        direct=false;
     }
 }
 
@@ -84,9 +96,16 @@ void watch_child(Watch *w, const char *dir, const char *name) {
     char *path=arena_alloc(&w->pool,n+strlen(name)+2);
     strcpy(path,dir);
     while (n>1 && path[n-1]=='/') path[--n]=0;
-    directory(w,path);
+    bool direct=directory(w,path);
     struct stat st;
     if (lstat(path,&st) || !S_ISDIR(st.st_mode)) return;
+    const char *leaf=strrchr(path,'/');
+    leaf=leaf ? leaf+1 : path;
+    if (direct && *leaf && strcmp(leaf,".") && strcmp(leaf,"..")) {
+        Anchor *a=arena_alloc(&w->pool,sizeof *a);
+        *a=(Anchor){arena_str(&w->pool,path),st.st_dev,st.st_ino,w->anchors};
+        w->anchors=a;
+    }
     if (n && path[n-1]!='/') path[n++]='/';
     strcpy(path+n,name);
     directory(w,path);
@@ -99,8 +118,27 @@ void watch_file(Watch *w, const char *path) {
     if (realpath(path,real) && strcmp(real,path)) directory(w,real);
 }
 
+/* A rename can deliver MOVED_TO to the parent, let the client rearm,
+ * then deliver MOVE_SELF to the newly selected directory. Ignore that
+ * trailing event only if every spelling is independently watched in
+ * its parent and still names the inode observed before the read. */
+static bool anchored(Watch *w, int wd) {
+    bool found=false;
+    for (Interest *it=w->files; it; it=it->next) {
+        if (wd!=it->directory) continue;
+        Anchor *a=w->anchors;
+        while (a && strcmp(a->dir,it->dir)) a=a->next;
+        struct stat st;
+        if (!a || lstat(a->dir,&st) || !S_ISDIR(st.st_mode) ||
+            st.st_dev!=a->device || st.st_ino!=a->inode) return false;
+        found=true;
+    }
+    return found;
+}
+
 static bool changed(Watch *w, const struct inotify_event *event) {
     if (event->mask & IN_Q_OVERFLOW) return true;
+    if (event->mask==IN_MOVE_SELF && anchored(w,event->wd)) return false;
     if (event->mask & (IN_MOVE_SELF | IN_DELETE_SELF | IN_IGNORED)) {
         for (Directory *d=w->dirs; d; d=d->next)
             if (d->wd==event->wd) return true;
@@ -143,6 +181,7 @@ int watch_receive(Watch *w) {
         if (changed(w,ev)) {
             context_free(&w->pool);
             w->files = NULL;
+            w->anchors = NULL;
             return 1;
         }
         pos += sizeof *ev + ev->len;

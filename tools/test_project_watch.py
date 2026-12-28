@@ -61,7 +61,10 @@ def watching(*args, env=OFFLINE):
             return item
 
         def quiet():
-            assert not select.select([p.stdout], [], [], .12)[0], "unexpected action or extra publication"
+            if select.select([p.stdout], [], [], .12)[0]:
+                errors.seek(0)
+                raise AssertionError(("unexpected action or extra publication",
+                                      os.read(p.stdout.fileno(), 4096), p.poll(), errors.read()[-1000:]))
 
         try:
             yield event, quiet
