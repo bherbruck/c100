@@ -77,7 +77,7 @@ def exercise(folder, seeds, stream, tools):
         (bundle + b"\0" + SHARED, b"E0303"),
         (bundle + b"\0", b"E0303"),
         (bundle.replace(SHARED, b"module shared; import left;"), b"E0303"),
-        (bundle.replace(SHARED, SHARED + b" f32 unsupported(){return 1.0;}"), b"E0700"),
+        (bundle.replace(SHARED, SHARED + b" f32 unsupported(){f32[1] a=[1];return a[0];}"), b"E0700"),
         (bundle.replace(b"pub i32 plus", b"i32 plus"), b"E0301"),
         (b"module main;import std.x;i32 main(){return 0;}\0module std.x;", b"E0301"),
     ):
@@ -87,7 +87,7 @@ def exercise(folder, seeds, stream, tools):
             assert command([stream, "--check-modules"], malformed) == b""
         else:
             assert command([stream, "--check-modules"], malformed, 1) == err
-    shared.write_bytes(SHARED + b" f32 unsupported(){return 1.0;}")
+    shared.write_bytes(SHARED + b" f32 unsupported(){f32[1] a=[1];return a[0];}")
     for cc in seeds:
         err = command([cc, "emit-llvm", root], status=1)
         assert b"E0700" in err and b"shared.c100" in err, err
