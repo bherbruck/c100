@@ -30,6 +30,8 @@ usage() {
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] --json' \
+        'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove FILE --json [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
@@ -123,7 +125,7 @@ directory_names() {
 project=
 entries=
 case $actions in
-    '61 '*|'62 '*|66|67|68|69|91|107|143|144)
+    '61 '*|'62 '*|66|67|68|69|91|107|143|144|'157 '*|158)
         project=${actions%% *}
         actions=${actions#* }
         directory "$3"
@@ -136,15 +138,23 @@ case $actions in
             pinarg=0
         fi
         case $project in
-            61|66|68|143|144) base=$root; names=main.c100 ;;
+            61|66|68|143|144|157) base=$root; names=main.c100 ;;
             *)
                 directory "$root/tests"
                 base=$path
                 names=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
                     fail 'empty or invalid test inventory' ;;
         esac
+        if [ "$project" = 157 ]; then
+            proof_options=$actions
+            actions=157
+        fi
         total=0
         while IFS= read -r name; do
+            if [ "$project" = 157 ] && { [ ! -f "$base/$name" ] || [ -L "$base/$name" ]; }; then
+                printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
+                fail 'missing or unsafe application entry'
+            fi
             [ -f "$base/$name" ] && [ ! -L "$base/$name" ] || fail 'expected a regular entry'
             if [ -n "$pins" ]; then
                 [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] || fail 'invalid project lock'
@@ -362,7 +372,7 @@ graph_pass() {
             locked=1
         fi
         compile "$1" "$locked" "tests/$name" || {
-            if [ "$?" = 1 ]; then printf '\003'; fi
+            if [ "$?" = 1 ] && [ "${2:-}" != repeat ]; then printf '\003'; fi
             exit 2
         }
     done <<EOF
@@ -371,7 +381,30 @@ EOF
     current=$(directory_names "$base" | "$bin/c100-plan" --interpret) || exit 2
     [ "$current" = "$names" ] || exit 2
 }
+# The private join compares the complete checked inputs and the
+# proof results from both passes. Only its JSON reaches the client.
+entry_proof_pass() {
+    [ -f "$source" ] && [ ! -L "$source" ] || exit 2
+    locked=0
+    if [ -n "$pins" ]; then
+        pin=$pins/main.c100.lock
+        [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
+        locked=1
+    fi
+    compile --prove-entry "$locked" "$proof_options" || {
+        if [ "$?" = 1 ]; then printf '\003'; fi
+        exit 2
+    }
+}
 case $actions in
+    157)
+        (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry J ||
+            { [ "$?" = 1 ] && exit 1; fail 'incomplete entry proof'; }
+        exit 0 ;;
+    158)
+        (graph_pass --scan-graph && graph_pass --scan-graph repeat && printf '\002') | "$bin/c100-ir" --scan-graph J ||
+            { [ "$?" = 1 ] && exit 1; fail 'incomplete certificate scan or tool failure'; }
+        exit 0 ;;
     90)
         if [ -n "$pin" ]; then compile --document 1; else compile --document 0; fi
         exit 0 ;;

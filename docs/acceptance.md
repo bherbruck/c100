@@ -217,13 +217,18 @@ source snapshot and lock before publishing a successful report.
 A stale snapshot fails with status 2. A mismatch against an existing lock
 is a rejected input and returns status 1.
 
+The [standalone compiler](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
+accepts the same JSON commands. It supports `--strict` and a zero
+timeout, separately or together. It uses the [standalone verifier](proof-inventory.md#standalone-inventory)
+and compares two passes in memory before publishing the report.
+
 The project entry report covers symbolic obligations. The command below
 scans the project test roots for independent certificate support.
 Use the single-file interface to issue an individual proof artifact.
 
 ## Project certificate coverage
 
-Use the stage-zero driver to inventory replayable claims for all named
+Use either driver to inventory replayable claims for all named
 functions reachable through the project's test roots. The command works
 with an empty PATH, runs no project code and writes no proof files or
 cache entries.
@@ -233,6 +238,11 @@ PATH='' build/c100 prove --project examples/project --certificate-coverage --jso
 PATH='' build/c100 lock --project examples/project -o build/coverage-pins
 PATH='' build/c100 prove --project examples/project --certificate-coverage --json --locked build/coverage-pins
 ```
+
+The [standalone scan](seed-certificates.md#scanning-a-project) follows
+the same source order and JSON layout using its own replay rules and
+[capacity limits](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite).
+The rest of this section describes the stage-zero implementation.
 
 The [C100 coordinator](../tools/accept.c100) applies the same
 [root inventory and optional locks](#checking-a-project-without-executing-tests)

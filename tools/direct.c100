@@ -898,12 +898,59 @@ i32 cachePlan() {
     return io_finish();
 }
 
+// Entry inventory checks main.c100 only. Certificate coverage starts
+// at the test suite and never accepts entry-specific verifier flags.
+const i32 ENTRY_PROOF=157;
+const i32 PROJECT_COVERAGE=158;
+i32 projectProofPlan(i32 cursor) {
+    i32 end=limit(cursor+1);
+    if (end<0) { return 2; }
+    i32 count=3;
+    i32 pin=0;
+    bool report=false;
+    bool scan=false;
+    bool strict=false;
+    bool expired=false;
+    bool entry=false;
+    while (io_read(end+1)>0) {
+        i32 flag=end+1;
+        end=limit(flag);
+        if (end<0) { return 2; }
+        i32 key=keyword(flag,end);
+        count=count+1;
+        if (count==4 && key==ENTRY_FLAG) { entry=true; continue; }
+        if (key==JSON && !report) { report=true; continue; }
+        if (!entry && key==COVERAGE && !scan) { scan=true; continue; }
+        if (entry && key==STRICT_PROOF && !strict) { strict=true; continue; }
+        i32 start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        count=count+1;
+        if (key==PIN && pin==0) { pin=count; continue; }
+        if (entry && key==PROOF_TIMEOUT && !expired && end==start+1 && io_read(start)==48) {
+            expired=true;
+            continue;
+        }
+        return 2;
+    }
+    if (!report || (!scan && !entry) || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    send(count); send(3); send(pin); send(0);
+    if (entry) {
+        i32 options=0;
+        if (strict) { options=1; }
+        if (expired) { options=options+2; }
+        send(ENTRY_PROOF); send(options);
+    } else { send(PROJECT_COVERAGE); }
+    return io_finish();
+}
+
 // Issuance snapshots the source, emits evidence and replays it before
 // publication. Neither the file name nor the target becomes a shell word.
 i32 certificatePlan(i32 command, i32 cursor) {
     bool issue = command == PROVE;
     i32 end = limit(cursor+1);
     if (end < 0) { return 2; }
+    if (issue && keyword(cursor+1,end)==PROJECT) { return projectProofPlan(end); }
     i32 count = 2;
     i32 name = 0;
     i32 output = 0;

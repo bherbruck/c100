@@ -434,6 +434,7 @@ jobs:
           python3 tools/test_seed_diagnostics.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100
           python3 tools/test_seed_inventory.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --examples
           python3 tools/test_seed_parity.py --stream "$direct" --zero build/c100
+          python3 tools/test_seed_project_proofs.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace
           python3 tools/test_seed_project_watch.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace
           python3 tools/test_seed_mcp.py --stream "$direct" --zero build/c100 --trace
           python3 tools/test_seed_tls.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --trace
