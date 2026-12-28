@@ -232,6 +232,7 @@
 - docs/0.55.md
 - docs/0.56.md
 - docs/0.57.md
+- docs/0.58.md
 - docs/0.6.md
 - docs/0.7.md
 - docs/0.8.md
