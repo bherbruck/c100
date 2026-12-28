@@ -2141,6 +2141,82 @@ def identity_commands(folder):
         assert bad.returncode == 2 and not bad.stdout and bad.stderr == helptext.stdout
 
 
+def binding_lambda_layouts(source, run, reference):
+    """Compare complete lambda environments independently of call traversal order."""
+    import json
+
+    def layouts(program):
+        source.write_text(program)
+        actual = json.loads(run("index", source, "--bindings").stdout)
+        hosted = json.loads(run("index", source, exe=reference).stdout)
+        fields = ("caller", "callerTypeArguments", "callee", "start", "end", "representation",
+                  "result", "size", "alignment", "captures")
+
+        def ordered(table):
+            rows = [{key: row[key] for key in fields} for row in table["calls"] if row["target"] is None]
+            return sorted(rows, key=lambda r: (r["start"], r["end"], r["callerTypeArguments"]))
+
+        expected = ordered(hosted)
+        rows = ordered(actual)
+        assert rows == expected, (rows, expected)
+        return rows
+
+    rows = layouts("""module layouts;
+        enum Pick { Red, Green };
+        struct Box { u8 left; u8 right; };
+        type Item=i32;
+        i32 test(bool enabled,u8 step,i16 bias,u32 value,u64 extra,f32 low,f64 number,Pick color,Box box) {
+            auto mixed=fn[enabled,step,bias,value,extra,low,number,color,box](i32 x)->Item{return x;};
+            auto narrow=fn[bias,step]()->u8{return step;};
+            auto both=fn[&box,&enabled](u8 n)->bool{return enabled;};
+            auto alias=mixed;
+            auto val=narrow();
+            if (both(val)){return mixed(7);}
+            return alias(9);
+        }
+        i32 values(slice<u8> bytes, u8[3] row, Option<Box> item) {
+            auto record=fn[bytes,row,item]()->Option /* text */ <Box> { return item; };
+            auto v=record();
+            return fn()->i32{return 5;}();
+        }
+    """)
+    named = {r["callee"]: r for r in rows}
+    mixed = named["mixed"]
+    assert mixed["result"] == "Item" and mixed["size"] == 56 and mixed["alignment"] == 8
+    assert [c["offset"] for c in mixed["captures"]] == [0, 1, 2, 4, 8, 16, 24, 32, 40]
+    assert mixed["captures"] == named["alias"]["captures"]
+    assert mixed["captures"][-1]["size"] == 16
+    assert [(c["mode"], c["size"]) for c in named["both"]["captures"]] == [("shared", 8)] * 2
+    # Two bytes followed by one require a byte of tail padding.
+    assert (named["narrow"]["alignment"], named["narrow"]["size"]) == (2, 4)
+    assert named["record"]["result"] == "Option /* text */ <Box>"
+    assert [c["size"] for c in named["record"]["captures"]] == [16, 24, 24]
+    thin, = [r for r in rows if r["representation"] == "thin"]
+    assert thin["size"] == thin["alignment"] == 8 and thin["captures"] == []
+
+    # The source result spelling is shared across two concrete instances,
+    # but each capture uses the width of the instantiated type.
+    rows = layouts("""module generic;
+        T pick<T>(T x){return fn[x]()->T{return x;}();}
+        i32 main(){auto a=pick::<u8>(7);return pick::<i32>(42);}
+    """)
+    assert len(rows) == 2 and all(r["result"] == "T" for r in rows)
+    assert {tuple(r["callerTypeArguments"]): r["size"] for r in rows} == {("u8",): 1, ("i32",): 4}
+
+    full = "module cap;u8 full(u8[256] a){return fn[a]()->u8{return a[255];}();}"
+    row, = layouts(full)
+    assert row["size"] == row["captures"][0]["size"] == 2048
+    # Never publish a prefix for an environment past the standalone
+    # capture budget or a mutation conflicting with a shared loan.
+    for program, code in [
+        (full.replace("] a)", "] a,u8 n)").replace("fn[a]", "fn[a,n]"), b"E0200"),
+        ("module cap;i32 value(){i32 a=1;auto f=fn[&a]()->i32{return a;};a=4;return f();}", b"E0500"),
+    ]:
+        source.write_text(program)
+        failed = run("index", source, "--bindings", status=1)
+        assert not failed.stdout and code in failed.stderr
+
+
 def discovery_commands(folder):
     """Compare offline checked profiles, including graph revisions and all row metadata."""
     import json
@@ -2228,6 +2304,7 @@ def discovery_commands(folder):
         source = Path(tmp) / "entry.c100"
         dep = root / "answer.c100"
         pin = Path(tmp) / "entry lock"
+        binding_lambda_layouts(source, run, reference)
         source.write_bytes(b"module kind;\r\npub async T one<T>(T x){return x;}\r\n"
                            b"async i32 answer(){return await one::<i32>(42);}"
                            b"T unused<T,U>(T x,U y) /* } */ {return x;}")
