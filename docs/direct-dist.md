@@ -476,6 +476,42 @@ The [inventory](seed-certificates.md#scanning-a-module) lists declarations
 that have no supported proof as well as the claims that passed replay.
 It accepts `--root DIR` and `--locked PIN` and needs no external tools.
 
+### Prove a project entry or scan a test suite
+
+From a checkout containing `examples/project`, use the standalone compiler
+to analyze the application without running it. The first command below
+checks `main.c100` and its imports. The second inventories replayable
+claims in the test suite and its project-local dependencies.
+
+```sh
+PATH='' bin/c100 prove --project examples/project --entry --json
+PATH='' bin/c100 prove --project examples/project --certificate-coverage --json
+```
+
+Place `--entry` immediately after the directory. The application needs
+a synchronous `i32 main()`. Add `--strict` to block every undecided or
+refuted obligation. Add `--timeout 0` to exercise an exhausted analysis
+budget. These options can be combined. Positive time budgets and text
+output are unavailable. The ordinary inventory keeps runtime guards
+on optional unknowns. It does not issue a certificate.
+
+For a locked entry use `--locked PINS` with the directory from
+`lock --project DIR --entry -o PINS`. The coverage command instead
+uses the suite pins from `lock --project DIR -o PINS`. Every test root
+needs its own lock, even if it shares a file with another root.
+See [project coverage](seed-certificates.md#scanning-a-project) for
+row selection and exit statuses.
+
+Both commands verify the graph twice and compare the exact source
+bytes and reports before publication. This includes installed imports.
+The coverage command also checks the root list and physical source
+identities. Both passes must fit together in the 8 MiB private pipe
+input, including repeated dependencies, framing and reports. Coverage
+allows up to 16,384 module occurrences per pass. Keep the source and
+pins stable throughout. A difference between passes or a capacity
+failure discards the report and exits 2. No compiler, solver, cache
+or temporary directory outside the installation is required.
+
 ### Require evidence before using a program
 
     bin/c100 check examples/midpoint.c100 --require-cert midpoint build/mid.cert

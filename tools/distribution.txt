@@ -280,6 +280,7 @@
 - docs/0.80.md
 - docs/0.81.md
 - docs/0.82.md
+- docs/0.83.md
 - docs/0.9.md
 - docs/acceptance.md
 - docs/addendum-001.md
@@ -778,6 +779,7 @@
 - tools/test_seed_parallel_native.py
 - tools/test_seed_parity.py
 - tools/test_seed_platform.py
+- tools/test_seed_project_proofs.py
 - tools/test_seed_project_watch.py
 - tools/test_seed_projected_loans.py
 - tools/test_seed_projected_proofs.py
