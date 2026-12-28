@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.60 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.61 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -28,6 +28,9 @@ read and close. It resolves beneath the supplied directories with
 RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS. The C100 resolver selects
 the directory, validates identities and compares locks. The caller invokes llc and ld.
 The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
+The [standalone CLI](direct-dist.md) can also execute checked scalar
+programs inside the static compiler. Only that interpreter uses the
+instruction and frame banks. The hosted engine still owns live sessions.
 
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.
