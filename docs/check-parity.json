@@ -11,5 +11,11 @@
     "explicitAdapter": 11,
     "verified": 259
   },
-  "schema": 1
+  "schema": 1,
+  "vm": {
+    "finiteLoopDirectFuelLimit": 1,
+    "infiniteLoopDirectOnly": 1,
+    "matchedResult": 207,
+    "matchedTrap": 50
+  }
 }

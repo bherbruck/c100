@@ -21,7 +21,8 @@ already rebuilds its own compiler and tools without a C compiler.
 The default switch requires the remaining language, diagnostics, proof,
 runtime, tooling and packaging checks in [issue 6](https://github.com/bherbruck/c100/issues/6).
 The [independent literal comparison](../tools/test_seed_parity.py)
-measures acceptance and first errors. It never executes the programs.
+measures acceptance and first errors. The optional interpreter check
+runs the accepted synchronous subset in both engines.
 Its totals change as the validation suite grows. A matching count alone
 cannot establish equivalent traps, resource bounds or code generation.
 
@@ -33,7 +34,7 @@ With a freshly built bootstrap, unpacked standalone compiler and LLVM
 ```sh
 direct=build/c100-ir-linux-x86_64/bin
 python3 tools/test_seed_parity.py --zero build/c100 --stream "$direct/c100-ir" \
-    --cli "$direct/c100" --require-parity --verify-llvm "$(command -v opt)" \
+    --cli "$direct/c100" --require-parity --compare-vm --verify-llvm "$(command -v opt)" \
     --baseline docs/check-parity.json --report build/check-parity.json
 ```
 
@@ -55,6 +56,21 @@ number of verified programs and fails on any new emission refusal outside
 that adapter boundary. This is a narrow sample of literal entry points.
 It omits aliases, asynchronous entries and other signatures. The separate
 execution suites compare results and trap spans.
+
+With `--compare-vm`, the job runs each verified main in the direct
+interpreter. It compares the full signed decimal result or the trap
+code and byte span with stage zero. Neither interpreter gets a foreign
+adapter, host input or executable search path. The job treats a timeout
+as a failure.
+
+Two inputs have explicit resource expectations tied to their exact
+source digests. An intentionally endless loop runs only in the direct
+VM, where it must hit the instruction limit at the loop condition.
+Ordinary stage-zero runs have no instruction limit. The million-iteration
+nested loop must return 1,000,001 in stage zero and exhaust direct VM
+fuel at the inner increment. The [native test](../tools/test_seed_native.py)
+also requires 1,000,001 at O0 and O2. The report lists both resource
+outcomes separately from matching results and traps.
 
 The installed command runs with an empty PATH. Its revision must match
 the reference and its first code and byte range must match the direct

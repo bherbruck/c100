@@ -1,8 +1,8 @@
 """Check isolated module literals embedded in the independent validation suite.
 
-These are static test inputs, including incomplete source fragments. Only run
-the checkers and, optionally, the LLVM emitters and verifier.
-No test module is imported or executed.
+These are static test inputs, including incomplete source fragments. Never
+import Python test modules. Only --compare-vm executes C100 programs,
+using the two interpreters with no adapters or host input.
 """
 import argparse
 import ast
@@ -91,7 +91,37 @@ def verify_emission(zero, stream, opt, source, data, origin):
     return "verified"
 
 
-def compare(zero, stream, source, cli=None, opt=None):
+def compare_vm(zero, stream, source, data, origin, digest):
+    """Run only verified, synchronous modules requiring no foreign adapter."""
+    def execute(argv, stdin):
+        result = subprocess.run(argv, input=stdin, env={"PATH": "", "LC_ALL": "C"},
+                                capture_output=True, timeout=30)
+        return result.returncode, result.stdout, result.stderr
+
+    direct = execute([stream, "--interpret"], data)
+    # These two independent resource tests have different execution
+    # contracts. Bind exceptions to exact bytes, never to a test filename
+    # or a timeout. Stage zero has no instruction budget on ordinary run.
+    if digest == "9ac7d6e301900026236d3a7802a99e8356ab3f8b0115c8ef32fcff323866631a":
+        assert direct == (101, b"", b"T0010 at [30,34)\n"), (origin, direct)
+        return "infiniteLoopDirectOnly"
+    reference = execute([zero, "run", source, "--print-result"], b"")
+    if digest == "2c7547b03120940ff602949b932b65c722a88d7f38bdf8983d0523f09d6b78af":
+        assert reference == (0, b"1000001\n", b""), (origin, reference)
+        assert direct == (101, b"", b"T0010 at [392,397)\n"), (origin, direct)
+        return "finiteLoopDirectFuelLimit"
+    assert reference == direct, (origin, reference, direct)
+    status, out, err = direct
+    if status == 0:
+        assert not err and re.fullmatch(rb"-?[0-9]+\n", out), (origin, direct)
+        return "matchedResult"
+    assert status == 101 and not out and re.fullmatch(
+        rb"T[0-9]{4} at \[[0-9]+,[0-9]+\)\n", err), (origin, direct)
+    return "matchedTrap"
+
+
+def compare(zero, stream, source, cli=None, opt=None, vm=False):
+    execution = Counter()
     emission = Counter()
     counts = Counter()
     gaps = []
@@ -107,7 +137,10 @@ def compare(zero, stream, source, cli=None, opt=None):
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
         if opt and got is None and expected is None and re.search(rb"\bi32\s+main\s*\(\s*\)", data):
-            emission[verify_emission(zero, stream, opt, source, data, origin)] += 1
+            kind = verify_emission(zero, stream, opt, source, data, origin)
+            emission[kind] += 1
+            if vm and kind == "verified":
+                execution[compare_vm(zero, stream, source, data, origin, digest.hex())] += 1
         if got == expected:
             counts["rejected" if got else "accepted"] += 1
             continue
@@ -128,6 +161,10 @@ def compare(zero, stream, source, cli=None, opt=None):
     if opt:
         print("LLVM emission for accepted i32 main() literals", json.dumps(emission, sort_keys=True))
         report["llvm"] = emission
+    if vm:
+        assert sum(execution.values()) == emission["verified"]
+        report["vm"] = execution
+        print("Interpreter outcomes", json.dumps(execution, sort_keys=True))
     return report
 
 
@@ -141,12 +178,16 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path, help="write the current corpus and all differences")
     parser.add_argument("--baseline", type=Path, help="fail on new or changed differences")
     parser.add_argument("--require-parity", action="store_true", help="fail on any difference")
+    parser.add_argument("--compare-vm", action="store_true",
+                        help="run verified, adapter-free main functions in both interpreters")
     args = parser.parse_args()
+    if args.compare_vm and (not args.verify_llvm or not __debug__):
+        parser.error("--compare-vm requires --verify-llvm and enabled assertions")
     previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
     with tempfile.TemporaryDirectory() as directory:
         report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
                          Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True),
-                         args.verify_llvm and args.verify_llvm.resolve(strict=True))
+                         args.verify_llvm and args.verify_llvm.resolve(strict=True), args.compare_vm)
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     counts = report["counts"]
@@ -160,6 +201,10 @@ if __name__ == "__main__":
         if "llvm" in previous:
             if not args.verify_llvm or report["llvm"]["verified"] < previous["llvm"]["verified"]:
                 raise SystemExit("Missing or reduced direct LLVM coverage")
+        if "vm" in previous:
+            if not args.compare_vm or any(report["vm"][key] < previous["vm"][key]
+                                          for key in ("matchedResult", "matchedTrap")):
+                raise SystemExit("Missing or reduced interpreter comparison coverage")
         # Identify cases by exact input bytes, independent of line numbers.
         # A resolved gap is welcome. Replacing it with a new one is not.
         def identity(row):
