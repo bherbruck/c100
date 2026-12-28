@@ -42,5 +42,12 @@ uint64_t rt_mark(Machine *);
 void rt_release(Machine *, uint64_t);
 uint64_t rt_number(Machine *, unsigned op, unsigned type, uint64_t a, uint64_t b,
                    uint64_t start, uint64_t end);
+void rt_float_env(Machine *, uint64_t start, uint64_t end);
+uint64_t rt_float_cast(Machine *, unsigned from, unsigned to, uint64_t a,
+                       uint64_t start, uint64_t end);
+#ifdef C100_INTERPRETER
+uint64_t rt_float(Machine *, unsigned op, unsigned width, uint64_t a, uint64_t b,
+                  uint64_t c, uint64_t start, uint64_t end);
+#endif
 uint64_t rt_cast(Machine *, unsigned from, unsigned to, uint64_t a, uint64_t start, uint64_t end);
 #endif
