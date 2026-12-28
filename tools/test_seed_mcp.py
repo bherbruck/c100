@@ -174,6 +174,11 @@ async i32 invoke(Worker f){
     assert closure["dispatch"] == "direct" and closure["target"] is None
     slot, = [c for c in table["calls"] if c["callee"] == "values[0]"]
     assert slot["effectSummary"]["inferred"] == slot["effects"] == "unknown"
+    captured = [r for r in table["symbols"] if r["kind"] == "capture"]
+    assert len(captured) == 2 and all(r["name"] == "i" for r in captured)
+    named = [r for r in table["symbols"] if r["name"] == "a" and r["declaration"]]
+    assert len(named) == 2 and sum("callable" in r for r in named) == 1
+    assert next(r["callable"]["captures"] for r in named if "callable" in r) == closure["captures"]
     events = {e["operation"]: e for e in table["taskEvents"]}
     assert events["await"]["pollEffects"] == "unknown"
     assert events["spawn"]["pollEffects"] == ["suspend", "clock"]
@@ -184,6 +189,38 @@ async i32 invoke(Worker f){
             call("index", i, file=f) for i, f in enumerate(files)])
         for current, hosted in zip(tables, reference, strict=True):
             check_sites(current, report(hosted))
+
+
+def specialized_bindings(args, root, zero):
+    # Instance tokens follow imported sources in memory. Their original
+    # source ranges must still refer to the root file.
+    (root / "support.c100").write_text("module support; pub T take<T>(T value){return value;}")
+    source = """module nested; import support;
+        T forward<T>(T arg){auto here=support.take::<T>(arg);return here;}
+        T wrap<T>(T x){return forward::<T>(x);}
+        i32 main(){u8 y=wrap::<u8>(1);return wrap::<i32>(42);}
+    """
+    path = "nested.c100"
+    (root / path).write_text(source)
+    actual, = query(args, [call("index", 1, file=path, scope="bindings")])
+    records = report(actual)["symbols"]
+    locals_ = [r for r in records if r["name"] == "here"]
+    assert sorted(r["type"] for r in locals_) == ["i32", "i32", "u8", "u8"]
+    assert all(r["file"] == path for r in locals_)
+    imported = [r for r in records if r["name"] == "take"]
+    assert all(r["file"] == "support.c100" and not r["declaration"] for r in imported)
+    assert sorted(r["typeArguments"] for r in imported) == [["i32"], ["u8"]]
+    if zero:
+        hosted, = query([zero.resolve(), "mcp", root], [call("index", 1, file=path)])
+        compare_symbols(records, report(hosted)["symbols"], root)
+
+
+def compare_symbols(records, hosted, root):
+    expected = [dict(r, file=str(Path(r["file"]).relative_to(root))) for r in hosted]
+    actual = [r for r in records if r["kind"] != "template"]
+    def canonical(rows):
+        return sorted(json.dumps(r, sort_keys=True) for r in rows)
+    assert canonical(actual) == canonical(expected), (actual, expected)
 
 
 def bindings(args, root, zero):
@@ -220,14 +257,8 @@ def bindings(args, root, zero):
             for field in ("revision", "executor", "target", "runtimeABI", "templates"):
                 assert tables[i][field] == hosted[field], (paths[i], field)
             check_sites(tables[i], hosted)
-            rows = hosted["symbols"]
-            for row in rows:
-                row["file"] = str(Path(row["file"]).relative_to(root))
-            if i < 2:
-                assert tables[i]["symbols"] == rows
-            else:
-                # Stage zero also walks the bodies of synthetic instances.
-                assert all(r in rows for r in calls)
+            compare_symbols(tables[i]["symbols"], hosted["symbols"], root)
+    specialized_bindings(args, root, zero)
 
     signature = 'pub T take<T>(T x) /* 🌙 } ,"file":null, \\ */\r\n'
     library = "module imports;\r\n" + signature + "{return x;}"

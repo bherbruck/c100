@@ -24159,8 +24159,15 @@ void navSignature(i32 s) {
     if (s<io_get(VM_FRAME,0)) { set(VM_MID,s,io_get(VM_SITE,at())); }
 }
 
+// The binary navigation stream can name a source position only once.
+// JSON can describe the same spelling at each checked specialization.
+i32 navLimit() {
+    if (bindingIndex()) { return reg(LEX_NEXT); }
+    return io_get(VM_FRAME,0);
+}
+
 void navDeclaration(i32 t,i32 tag,i32 first,i32 last) {
-    if (t>=io_get(VM_FRAME,0)) { return; }
+    if (t>=navLimit()) { return; }
     if (kind(first-1)==PUB) { first=first-1; }
     set(VM_OP,t,t);
     set(VM_ARG,t,tag);
@@ -24182,15 +24189,16 @@ void navBinding(i32 t,i32 k,i32 first,i32 last) {
 // instance's synthetic locals have no unique spelling in the document.
 // VM_MID stores a signature end only for function declarations.
 const i32 NAV_INFERRED=27;
+const i32 NAV_CAPTURE=28;
 void navInferred(i32 s,i32 k) {
-    if (s>=io_get(VM_FRAME,0)) { return; }
+    if (s>=navLimit()) { return; }
     set(VM_ARG,s,NAV_INFERRED);
     set(VM_MID,s,k);
     set(VM_MID,0,1);
 }
 
 void navUse(i32 t,i32 s) {
-    i32 limit=io_get(VM_FRAME,0);
+    i32 limit=navLimit();
     if (t>0 && s>0 && t<limit && s<limit && t!=s && io_get(VM_ARG,t)==0) {
         set(VM_OP,t,s);
     }
@@ -24201,7 +24209,7 @@ void navUse(i32 t,i32 s) {
 // VM_FRAME holds the original limit, count and up to 1024 descriptors.
 // VM_SIZE[0] remains available for the bounded type printer.
 void navApplication(i32 name,i32 s,i32 item) {
-    if (name>=io_get(VM_FRAME,0) || io_get(VM_ARG,s)!=12) { return; }
+    if (name>=navLimit() || io_get(VM_ARG,s)!=12) { return; }
     i32 tupleIndex=io_get(VM_SIZE,item);
     if (tupleIndex==0) {
         tupleIndex=io_get(VM_FRAME,1)+1;
@@ -24305,6 +24313,7 @@ void bindingKind(i32 t,i32 s,i32 tag) {
         else { /* function */ irText(62416317159553766); }
         return;
     }
+    if (tag==NAV_CAPTURE) { /* capture */ irText(448151359860963); return; }
     if (tag==14) { /* constant */ irText(65789343989217251); return; }
     if (tag==23) { /* struct */ irText(4012552010355); return; }
     if (tag==10) { /* enum */ irText(230520677); return; }
@@ -24315,12 +24324,17 @@ void bindingKind(i32 t,i32 s,i32 tag) {
     /* local */ irText(29196089324);
 }
 
-bool bindingTypeText(i32 s,i32 tag) {
-    if (tag==12) { /* function */ irText(62416317159553766); return false; }
-    if (tag==13 && io_get(SYMBOL,s)==ARENA) { /* arena */ irText(26270595425); return false; }
+i32 bindingDisplayType(i32 s,i32 tag) {
     i32 ty=io_get(VALUE,s);
     if (tag==23 || tag==10 || tag==26) { ty=io_get(TYPE_BINDING,s); }
     if (tag==22 || tag==NAV_INFERRED || (tag==13 && io_get(VM_MID,s)!=0)) { ty=io_get(VM_MID,s); }
+    return ty;
+}
+
+bool bindingTypeText(i32 s,i32 tag) {
+    if (tag==12) { /* function */ irText(62416317159553766); return false; }
+    if (tag==13 && io_get(SYMBOL,s)==ARENA) { /* arena */ irText(26270595425); return false; }
+    i32 ty=bindingDisplayType(s,tag);
     set(VM_SIZE,0,4096);
     docType(ty);
     return handle(ty);
@@ -24359,7 +24373,11 @@ void bindingFunction(i32 t,i32 s) {
 }
 
 void bindingRecord(i32 t,i32 s,i32 tag) {
+    bool declaration=t==s || io_get(VM_OP,t)<0;
     i32 m=certOwner(s);
+    // Only root instances are visited. Their private parameters and
+    // locals follow every imported module in the token arena.
+    if (s>=io_get(VM_FRAME,0)) { m=1; }
     i32 base=io_get(VALUE,m);
     i32 first=io_get(VM_LOW,s);
     i32 last=io_get(VM_HIGH,s);
@@ -24370,7 +24388,7 @@ void bindingRecord(i32 t,i32 s,i32 tag) {
     /* ","start": */ irText2(2515765133463557666,58);
     // The hosted index spans the module qualifier of an imported
     // function, constant or type. Keep fields at their own name.
-    if (t==s) { irNum(first); }
+    if (declaration) { irNum(first); }
     else {
         i32 begin=t;
         if (m!=1 && (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) &&
@@ -24378,8 +24396,8 @@ void bindingRecord(i32 t,i32 s,i32 tag) {
         irNum(io_get(VM_SITE,begin));
     }
     /* ,"end": */ irText(256282004640044);
-    if (t==s) { irNum(last); } else { irNum(io_get(VM_END,t)); }
-    /* ,"declaration": */ irText2(7054193264520925484,2002224149748); ivBool(t==s);
+    if (declaration) { irNum(last); } else { irNum(io_get(VM_END,t)); }
+    /* ,"declaration": */ irText2(7054193264520925484,2002224149748); ivBool(declaration);
     /* ,"definition": */ irText2(8418278073991500076,15642376169); irNum(first-base);
     /* ,"definitionEnd": */ irText2(8418278073991500076,32804096528070633); irNum(last-base);
     /* ,"file": */ irText(32804130426294572);
@@ -24389,6 +24407,12 @@ void bindingRecord(i32 t,i32 s,i32 tag) {
     if (linear) { /* ,"linear":true */ irText2(2514564602574606636,27359230522); }
     if (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) {
         /* ,"id":" */ irText(151535784448300); docQualified(s); irByte(34);
+    }
+    if (declaration && (tag==8 || tag==13 || tag==26 || tag==NAV_INFERRED || tag==NAV_CAPTURE)) {
+        i32 ty=bindingDisplayType(s,tag);
+        if (ty<0 && io_get(SYMBOL,s)!=ARENA) {
+            /* ,"callable":{ */ irText2(55599445994688812,33139765996); bindingApiCallable(-ty,1); irByte(125);
+        }
     }
     if (tag==12) { bindingFunction(t,s); }
     else { /* ,"effects":0 */ irText2(8352364413492744492,793890); }
@@ -24605,7 +24629,7 @@ void bindingApiCallable(i32 s,i32 use) {
     bool polling=asyncDecl(s);
     i32 declared=declaredBound(s);
     i32 inferredMask=inferredBound(s);
-    if (apiSlot || use==1) { inferredMask=UNKNOWN; }
+    if (apiSlot || (use==1 && !closure(-s))) { inferredMask=UNKNOWN; }
     i32 published=declared;
     if (published==UNKNOWN) { published=inferredMask; }
     i32 effective=published;
@@ -24913,6 +24937,35 @@ void bindingCalls() {
     irByte(93);
 }
 
+// Instances retain the template signature and source range, with
+// concrete parameter types, effects and the tuple for this instance.
+// Walk only the copied source range, excluding synthetic descriptors.
+void bindingInstanceSymbols(bool first) {
+    i32 item=reg(INSTANCE_HEAD);
+    while (item!=0) {
+        i32 name=io_get(SYMBOL,item);
+        if (io_get(VALUE,name)==1) {
+            i32 target=io_get(VALUE,item);
+            i32 t=io_get(PUBLIC,item);
+            i32 last=io_get(VALUE,target+1);
+            while (t<=last) {
+                i32 s=io_get(VM_OP,t);
+                if (t==target) {
+                    s=name;
+                    set(VM_ADDR,t,io_get(VM_SIZE,item));
+                }
+                if (s>0 && io_get(VM_ARG,s)>0) {
+                    if (!first) { irByte(44); }
+                    first=false;
+                    bindingRecord(t,s,io_get(VM_ARG,s));
+                }
+                t=t+1;
+            }
+        }
+        item=io_get(OPERAND,item);
+    }
+}
+
 void bindingReport() {
     /* {"schema":1,"ok":true,"scope":"bindings","module":" */ irText6(2505047228301496699,8391485245639825594,8133377344272956146,7622829788592247141,7268727415807734766,1183873332853);
     docName(1,46);
@@ -24928,6 +24981,7 @@ void bindingReport() {
         }
         t=t+1;
     }
+    bindingInstanceSymbols(first);
     irByte(93);
     // Compute the graph digest once, even for a large template library.
     u64 revision=revisionValue();
@@ -25923,6 +25977,10 @@ void callbackSignature(i32 s, bool check) {
                 set(SYMBOL, param, ID);
                 set(ARITY, param, index);
                 set(VALUE, param, namedType(t));
+                if (bindingIndex()) {
+                    navDeclaration(param,13,t,param);
+                    set(VM_MID,param,io_get(VALUE,param));
+                }
                 save(SCOPE, param);
             }
             t = nextType(t);
@@ -26777,7 +26835,14 @@ void lambdaHeader(i32 s, i32 pass) {
     save(CURSOR, firstType(s));
     i32 cap = firstCapture(s);
     while (cap != 0) {
-        if (pass == 1) { declare(cap, CONST, cap, cap); }
+        if (pass == 1) {
+            declare(cap, CONST, cap, cap);
+            if (bindingIndex()) {
+                i32 first=cap;
+                if (kind(cap-1)==38) { first=cap-1; }
+                navDeclaration(cap,NAV_CAPTURE,first,cap);
+            }
+        }
         i32 ty = valueType(cap);
         i32 buffer = captureLayout(cap);
         if (buffer != 0) {
