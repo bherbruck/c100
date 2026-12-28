@@ -1101,7 +1101,7 @@ def loopback_commands(folder):
         run("run", "--root", base, "--opt", "2")
     for name in ("wire.c100", "partial.c100"):
         for mode in (["interpret"], ["run", "--opt", "0"], ["run", "--opt", "2"]):
-            result = subprocess.run([cli, mode[0], base/name, *mode[1:]], cwd=folder,
+            result = subprocess.run([cli, mode[0], folder/"examples"/name, *mode[1:]], cwd=folder,
                                     env=env, capture_output=True, timeout=20, check=True)
             assert result.stdout == (b"0\n" if mode[0]=="interpret" else b""), result
     print("Standalone loopback passed IPv4/IPv6, library pins, file grants, refusal and rollback")

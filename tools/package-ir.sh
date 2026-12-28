@@ -145,6 +145,7 @@ examples/midpoint.c100
 examples/modules.c100'
 more_samples='examples/packet.c100
 examples/packets.c100
+examples/partial.c100
 examples/positions.c100
 examples/quarter.c100
 examples/ratios.c100
@@ -153,6 +154,7 @@ examples/seed_library.c100
 examples/seed_tags.c100
 examples/unicode.c100
 examples/url.c100
+examples/wire.c100
 examples/ws.c100'
 tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock

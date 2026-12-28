@@ -28,7 +28,7 @@ def project(stream, mode, source, status=0):
 
 # Independent wire fixtures. Reject every truncated prefix and mutations
 # to echoed fields, compression pointers, type, class and answer length.
-DNS_CHECKS = (NETWORK / "wire.c100").read_bytes()
+DNS_CHECKS = (NETWORK.parent / "wire.c100").read_bytes()
 
 
 def declarations(source):
@@ -165,7 +165,7 @@ i32 main() {
 
 # Deterministic short writes, partial failure and oversized counts exercise
 # the same C100 policy independently of the host's TCP buffering choices.
-SCRIPTED = (NETWORK / "partial.c100").read_bytes()
+SCRIPTED = (NETWORK.parent / "partial.c100").read_bytes()
 
 
 READ = b"""module app;
@@ -288,8 +288,10 @@ def main():
     args = parser.parse_args()
     tools = tool_env()
     if args.zero:
-        for name in ("loopback.c100", "datagrams.c100", "resolver.c100", "wire.c100", "partial.c100"):
+        for name in ("loopback.c100", "datagrams.c100", "resolver.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
+        for name in ("wire.c100", "partial.c100"):
+            command([args.zero, "check", NETWORK.parent / name, "--json"])
     refusals(args.stream)
     # The bundled format lacks an installation grant. Reject attempts
     # to supply the standard transport there even with matching bytes.

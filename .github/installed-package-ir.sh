@@ -64,6 +64,7 @@ $name/examples/network/resolver.c100
 $name/examples/network/secure.c100
 $name/examples/packet.c100
 $name/examples/packets.c100
+$name/examples/partial.c100
 $name/examples/positions.c100
 $name/examples/quarter.c100
 $name/examples/ratios.c100
@@ -72,6 +73,7 @@ $name/examples/seed_library.c100
 $name/examples/seed_tags.c100
 $name/examples/unicode.c100
 $name/examples/url.c100
+$name/examples/wire.c100
 $name/examples/ws.c100
 EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"

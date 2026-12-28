@@ -88,7 +88,11 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
     # refer to the failing module's import, including with Clang unavailable.
     dep = work/"feature.c100"
     src.write_text("module invalid;import feature;i32 main(){return 0;}")
-    for name, hint in (("net","std.http"), ("fs","bytes_main"), ("process","host"),
+    # Checked transport callbacks and DNS codecs need no socket grant.
+    dep.write_text("module feature; import std.net; import std.dns;")
+    for flags in (ARM, HOST, []):
+        check(src, *flags)
+    for name, hint in (("fs","bytes_main"), ("process","host"),
                        ("time","elapsed ticks"), ("sync","std.channels"),
                        ("missing","capabilities"), ("stream","std.text"), ("async","synchronous")):
         dep.write_text(f"module feature; import std.{name};")
@@ -107,8 +111,6 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
         else:
             message = run("check",src,status=1).stderr.decode()
             assert HOST[-1] in message and "hosted" in message, message
-            if name=="net":
-                assert "--input-tcp" in message
             if name=="fs":
                 assert "--input-file" in message
     for code, body in (

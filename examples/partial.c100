@@ -32,10 +32,10 @@ i32 main() {
     auto tcp=net.Tcp{clock:clock,wait:wait,connected:connected,accept:accept};
     #check(net.accept_connected(tcp,4,8,budget)==4);
     #check(net.accept_connected(tcp,4,7,budget)==-111);
-    #check(net.accept_connected(tcp,4,7,net.deadline(driver,13,9))==-125);
+    #check(net.accept_connected(tcp,4,7,net.deadline_with(clock,13,9))==-125);
     #check(net.accept_connected(tcp,4,7,net.deadline(driver,13,10))==-5);
     #check(net.accept_connected(tcp,0,8,budget)==-5);
-    #check(net.ready(driver,1,net.Budget{until:7,timer:0},0)==-110);
+    #check(net.ready_with(clock,wait,1,net.Budget{until:7,timer:0},0)==-110);
     #check(net.ready(driver,1,net.deadline(driver,0,0),0)==-22);
     u8[4] bytes=[4,3,2,1];
     auto packets=net.Datagrams{clock:clock,wait:wait,send:send,receive:receive};

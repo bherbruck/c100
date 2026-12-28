@@ -143,8 +143,8 @@ Unexpected positive waits, oversized counts and incomplete datagram sends
 produce `-5`. No library can undo writes made by an incorrect callback.
 The Linux adapter stages receive data and commits only a valid prefix.
 
-Run [scripted transfers](../examples/network/partial.c100) and
-[wire checks](../examples/network/wire.c100) directly from a checkout
+Run [scripted transfers](../examples/partial.c100) and
+[wire checks](../examples/wire.c100) directly from a checkout
 with `bin/c100 interpret FILE` or `bin/c100 run FILE --opt 2`. Neither
 program requires networking.
 

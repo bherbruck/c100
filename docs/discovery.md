@@ -218,8 +218,11 @@ interfaces, test unavailable queries and compile the published examples.
 
 ## Capability errors in imports
 
-For example, `std.net` is unavailable. The hosted async profile
-accepts [one connected TCP input](tcp.md) through `--input-tcp`.
+[Portable transport callbacks](../examples/partial.c100) in `std.net`
+and [DNS wire operations](../examples/wire.c100) in `std.dns` work
+without a socket capability. The hosted async profile accepts
+[one connected TCP input](tcp.md) through `--input-tcp`.
+The standalone compiler also supports an explicit [loopback grant](seed-platform.md).
 An unavailable standard module reports E0200 at the import, with
 the requested triple and hosted or freestanding profile. The
 diagnostic distinguishes host facilities from portable alternatives.

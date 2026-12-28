@@ -107,7 +107,7 @@ def discovery(folder):
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
     hits, entry, examples, caps, wasm, missing = cli
     assert caps["runtimeABI"] == 4 and caps["capabilities"] == ["alloc", "async", "core", "io"]
-    assert {"std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
+    assert {"std.net", "std.dns", "std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
             "std.utf8", "std.csv", "std.json", "std.stream", "std.compress", "std.http", "std.ws", "std.url", "std.base64", "std.position"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
@@ -156,7 +156,8 @@ def discovery(folder):
     assert {"examples/modules.c100", "examples/message.c100", "examples/memory.c100",
             "examples/binary.c100", "examples/unicode.c100", "examples/json_tokens.c100",
             "examples/csv_fields.c100", "examples/packets.c100", "examples/http.c100", "examples/chunked.c100",
-            "examples/ws.c100", "examples/channels.c100"} <= published
+            "examples/ws.c100", "examples/channels.c100", "examples/wire.c100",
+            "examples/partial.c100"} <= published
     parser = json.loads(run("describe", "std.text.parse_message", "--json"))
     assert parser["family"] == "Result" and parser["successType"] == "usize"
     assert parser["errorType"] == "std.text.MessageError"

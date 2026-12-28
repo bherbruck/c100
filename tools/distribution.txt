@@ -452,14 +452,12 @@
 - examples/network/frames.c100
 - examples/network/loopback.c
 - examples/network/loopback.c100
-- examples/network/partial.c100
 - examples/network/program.c100
 - examples/network/reply.c100
 - examples/network/resolver.c100
 - examples/network/script.c
 - examples/network/scripted.c100
 - examples/network/secure.c100
-- examples/network/wire.c100
 - examples/numerical/accuracy.c100
 - examples/numerical/increment_delta.c100
 - examples/numerical/multiply_add.c100
@@ -469,6 +467,7 @@
 - examples/packets.c100
 - examples/parallel/batch.c100
 - examples/parallel/try_map.c100
+- examples/partial.c100
 - examples/positions.c100
 - examples/project/main.c100
 - examples/project/support/limits.c100
@@ -491,6 +490,7 @@
 - examples/stream.c100
 - examples/unicode.c100
 - examples/url.c100
+- examples/wire.c100
 - examples/ws.c100
 - runtime/README.md
 - runtime/callback.c

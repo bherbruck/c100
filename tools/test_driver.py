@@ -90,6 +90,8 @@ def modules(folder):
     assert b"shadows" in run(CC,"check",source,status=1).stderr
     assert b"shadows" in run(CC,"check",folder/"std/math.c100",status=1).stderr
     source.write_text("module demo; import std.net;")
+    run(CC,"check",source)
+    source.write_text("module demo; import std.fs;")
     unavailable = run(CC,"check",source,status=1)
     assert b"unavailable" in unavailable.stderr and b"x86_64" in unavailable.stderr
     source.write_text(intro + "lib.hidden();}")
