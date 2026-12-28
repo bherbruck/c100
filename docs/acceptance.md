@@ -344,6 +344,12 @@ to compare the standalone commands with stage zero.
 
 ## Checking project formatting
 
+Both the stage-zero driver and the
+[standalone toolchain](seed-format.md#check-a-project) support these
+commands. The standalone planner and compiler check two complete graph
+snapshots before releasing any diagnostics for formatting differences.
+The coordinator sequence and capacities below describe stage zero.
+
 Use `fmt --project DIR --check` to compare every reachable project source
 with the [installed C100 formatter](../tools/format.c100). This command
 reads the sources without modifying them, running project code, invoking

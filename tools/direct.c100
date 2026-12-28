@@ -301,6 +301,7 @@ const i32 RENDER = 70;
 const i32 VERIFY_FORMAT = 71;
 const i32 DOCUMENT_FILE = 90;
 const i32 DOCUMENT_PROJECT = 91;
+const i32 CHECK_FORMAT_PROJECT = 107;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -1075,6 +1076,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 opt= -1;
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool print=false;
+    bool checkFormat=false;
     i32 guards=0;
     while (io_read(end+1)!=0) {
         start=end+1;
@@ -1082,6 +1084,10 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==CLEAN && command==FORMAT && !checkFormat) {
+            checkFormat=true;
+            continue;
+        }
         if (key==ENTRY_FLAG && !entry && (command==CHECK || command==LOCK)) {
             entry=true;
             continue;
@@ -1120,7 +1126,9 @@ i32 projectPlan(i32 command,i32 start) {
     if (io_read(end+2)!= -1 || (!entry && guards!=0) ||
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
+    if (command==FORMAT && !checkFormat) { return 2; }
     send(index); send(3); send(pin); send(output);
+    if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
         if (entry) {
@@ -1423,7 +1431,7 @@ i32 main() {
     }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT || command==LIVE) {
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT || command==FORMAT || command==LIVE) {
         i32 next=limit(end+1);
         if (command==TEST && next>0 && keyword(end+1,next)==MANIFEST) { return manifestPlan(next+1); }
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
