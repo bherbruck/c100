@@ -35,7 +35,9 @@ static int drive(Context *c, Program *p, FILE *stream, uint64_t seed, unsigned b
     if (!run) return -1;
     Machine *m = async_machine(run);
     if (p->use_stdin) rt_stdin(m);
-    else if (p->file_input) {
+    else if (p->tcp_input) {
+        if (rt_input_tcp(m,p->input_path)) { async_close(run); return -1; }
+    } else if (p->file_input) {
         if (rt_input_file(m,p->input_path)) { async_close(run); return -1; }
     } else rt_script(m,p->script,p->script_length);
     m->rng = seed;

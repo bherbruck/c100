@@ -338,6 +338,7 @@ static unsigned expr(Builder *b, Node *n) {
         emit(b,n,K_CANCEL,r,a,0,0);
         break;
     case N_CANCELLED: emit(b,n,K_CANCELLED,r,0,0,0); break;
+    case N_NOW_TICKS: emit(b,n,K_NOW_TICKS,r,0,0,0); break;
     case N_READ_BYTE: emit(b,n,K_READ_BYTE,r,0,0,0); break;
     case N_PAUSE:
         a = n->left ? expr(b,n->left) : constant(b,n,0);
@@ -618,7 +619,7 @@ static bool valid(Function *f, Ins x) {
     case K_CALL: return range(f,x.b,x.imm);
     case K_AWAIT: return (f->decl->flags & F_ASYNC) && range(f,x.dst,x.imm);
     case K_READ_BYTE: return (f->decl->flags & F_ASYNC) && range(f,x.dst,2);
-    case K_CANCEL: case K_CANCELLED:
+    case K_CANCEL: case K_CANCELLED: case K_NOW_TICKS:
     case K_COLD: case K_PAUSE: case K_SPAWN: return (f->decl->flags & F_ASYNC) != 0;
     case K_PACK: return x.imm && x.b+x.imm <= 8*(f->slots-x.dst);
     case K_UNPACK: return x.imm && x.b+x.imm <= closure_size(f->decl->type)
@@ -730,7 +731,7 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
 void dump_ir(Program *p, FILE *out) {
     static const char *const ops[] = {"const","copy","addr","load","store","offset",
         "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release","pack","unpack",
-        "cold","await","spawn","pause","cancel","cancelled","read_byte"};
+        "cold","await","spawn","pause","cancel","cancelled","read_byte","now_ticks"};
     for (Function *f = p->first; f; f = f->next) {
         fprintf(out, "fn %u %s slots=%u input=%u result=%u callable_bytes=%u\n",
                 f->id, f->name ? f->name : "<lambda>", f->slots, f->input,

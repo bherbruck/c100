@@ -10,7 +10,7 @@ typedef enum {
     K_CONST, K_COPY, K_ADDR, K_LOAD, K_STORE, K_OFFSET, K_INDEX, K_VIEW,
     K_OP, K_CAST, K_GUARD, K_BRANCH, K_JUMP, K_CALL, K_RET,
     K_ALLOC, K_FREE, K_MARK, K_RELEASE, K_PACK, K_UNPACK,
-    K_COLD, K_AWAIT, K_SPAWN, K_PAUSE, K_CANCEL, K_CANCELLED, K_READ_BYTE
+    K_COLD, K_AWAIT, K_SPAWN, K_PAUSE, K_CANCEL, K_CANCELLED, K_READ_BYTE, K_NOW_TICKS
 } Op;
 
 typedef struct {
@@ -33,7 +33,7 @@ typedef struct Function {
 typedef struct {
     Function *first, *last, *entry;
     unsigned count, reused;
-    bool tasks, use_stdin, file_input, print_result;
+    bool tasks, use_stdin, file_input, tcp_input, print_result;
     bool pinned; /* named slots preserved across a declaration edit */
     const char *input_path; /* Interpreter only. Native programs get a launch argument. */
     const uint8_t *script;

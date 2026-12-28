@@ -33,6 +33,7 @@ static Type primitives[] = {
 #define U32 (&primitives[3])
 #define USIZE (&primitives[4])
 #define U8 (&primitives[9])
+#define U64 (&primitives[11])
 
 typedef struct Symbol {
     Node *decl;
@@ -685,9 +686,16 @@ static Type *call(Checker *c, Node *n, Type *expected) {
     if (!n->type_args && n->left->kind == N_ID) {
         const char *name = n->left->name;
         if (intrinsic(name)) return builtin(c,n,expected);
-        if ((IS(name,"cancelled") || IS(name,"request_cancel")) &&
+        if ((IS(name,"cancelled") || IS(name,"request_cancel") || IS(name,"now_ticks")) &&
             !lookup(c,n->module,name)) {
             require_async(c,n);
+            if (IS(name,"now_ticks")) {
+                if (n->args) BAD(n,"now_ticks takes no arguments");
+                n->effects = EFFECT_CLOCK;
+                effect(c,n->effects);
+                n->kind = N_NOW_TICKS;
+                return U64;
+            }
             n->effects = EFFECT_EXTERNAL;
             effect(c,n->effects);
             if (IS(name,"cancelled")) {
@@ -1305,7 +1313,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
          * must refer to its own cold call and restore the execution edge.
          * Intrinsic pauses are parsed as ordinary awaits before replay. */
         if (n->kind==N_AWAIT || n->kind==N_SPAWN ||
-            prior->kind==N_CANCEL || prior->kind==N_CANCELLED ||
+            prior->kind==N_CANCEL || prior->kind==N_CANCELLED || prior->kind==N_NOW_TICKS ||
             (n->kind==N_CALL && prior->type && task_handle(prior->type))) {
             expr(c,n,NULL);
             continue;

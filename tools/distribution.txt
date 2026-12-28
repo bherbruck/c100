@@ -102,6 +102,8 @@
 - bootstrap/generic.h
 - bootstrap/host.c
 - bootstrap/index.c
+- bootstrap/interop.c
+- bootstrap/interop.h
 - bootstrap/interp.c
 - bootstrap/ir.c
 - bootstrap/ir.h
@@ -192,6 +194,7 @@
 - docs/0.41.md
 - docs/0.42.md
 - docs/0.43.md
+- docs/0.44.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -206,6 +209,7 @@
 - docs/build-cache.md
 - docs/build-certificates.md
 - docs/byte-certificate.md
+- docs/c-api.md
 - docs/call-certificate.md
 - docs/certificate-coverage.md
 - docs/certificates.md
@@ -237,6 +241,7 @@
 - docs/map-certificate.md
 - docs/mcp.md
 - docs/order-certificate.md
+- docs/parallel.md
 - docs/position.md
 - docs/predicate-certificate.md
 - docs/prefix-certificate.md
@@ -263,6 +268,7 @@
 - docs/semantics.md
 - docs/stream.md
 - docs/tasks.md
+- docs/tcp.md
 - docs/tooling.md
 - docs/url.md
 - docs/verification.md
@@ -274,11 +280,14 @@
 - examples/base64.c100
 - examples/binary.c100
 - examples/borrowed.c100
+- examples/c-api/caller.c
+- examples/c-api/numbers.c100
 - examples/callables.c100
 - examples/callback.c100
 - examples/cancel.c100
 - examples/channels.c100
 - examples/chunked.c100
+- examples/clock.c100
 - examples/compress.c100
 - examples/count.c100
 - examples/csv_fields.c100
@@ -329,9 +338,12 @@
 - runtime/core.c
 - runtime/core.h
 - runtime/host.h
+- runtime/parallel.c
+- runtime/parallel.h
 - runtime/runtime.h
 - runtime/task.c
 - runtime/task.h
+- runtime/tcp.h
 - runtime/trap.c
 - spec/C100-Addendum-001.md
 - spec/C100-Addendum-002.md
@@ -441,6 +453,7 @@
 - tools/test_certificate_set.py
 - tools/test_channels.py
 - tools/test_chunked.py
+- tools/test_clock.py
 - tools/test_combined.py
 - tools/test_compact.py
 - tools/test_compare_certificate.py
@@ -471,6 +484,7 @@
 - tools/test_http.py
 - tools/test_ieee.py
 - tools/test_input_file.py
+- tools/test_interop.py
 - tools/test_interval.py
 - tools/test_intervals.py
 - tools/test_inventory.py
@@ -498,6 +512,8 @@
 - tools/test_package.py
 - tools/test_package_gzip.py
 - tools/test_packed.py
+- tools/test_parallel.c
+- tools/test_parallel.py
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_predicate_certificate.py
@@ -589,6 +605,7 @@
 - tools/test_syntax.py
 - tools/test_target.py
 - tools/test_task_fifo.py
+- tools/test_tcp.py
 - tools/test_transform.py
 - tools/test_url.py
 - tools/test_utf8.py

@@ -2,7 +2,7 @@
 
 The compiler ships these ordinary C100 sources with the toolchain. The twenty portable modules use no foreign calls, heap allocation or executor. The `std.async` and `std.stream` modules use the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
-[std.async](async.c100) yields ready-queue turns with cooperative cancellation. [std.math.backoff](math.c100) computes bounded retry delays without advancing the clock. See the [retry example](../docs/tasks.md#yielding-and-planning-retries).
+[std.async](async.c100) yields ready-queue turns and supports [checked virtual delays](../docs/tasks.md#observing-virtual-time) with cooperative cancellation. [std.math.backoff](math.c100) computes bounded retry delays without advancing the clock. See the [retry example](../docs/tasks.md#yielding-and-planning-retries).
 
 [std.channels](../docs/channels.md) provides a bounded byte queue for a single coordinator. Its operations run in the portable core. The [task example](../examples/channels.c100) joins producers and drains the buffer after close.
 

@@ -212,9 +212,10 @@ interfaces, test unavailable queries and compile the published examples.
 
 ## Capability errors in imports
 
-For example, a program importing `std.net` has no built-in network
-transport. An unavailable standard module reports E0200 at the import,
-with the requested triple and hosted or freestanding profile. The
+For example, `std.net` is unavailable. The hosted async profile
+accepts [one connected TCP input](tcp.md) through `--input-tcp`.
+An unavailable standard module reports E0200 at the import, with
+the requested triple and hosted or freestanding profile. The
 diagnostic distinguishes host facilities from portable alternatives.
 `std.http` and `std.ws` can parse buffers provided by the embedder.
 Neither opens sockets. Only a hosted async run can use `--input-file`.

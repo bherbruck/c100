@@ -24,8 +24,8 @@ strict progress even for neighboring Fibonacci numbers.
 
 The [experimental rounding evaluator](rounding.md) compares proposed
 error bounds using both this function and an independent wide-integer
-calculation. These are ordinary integer operations. The proposed
-language profile remains under review.
+calculation. These are ordinary integer operations. See the [accepted
+profile](../spec/C100-Addendum-003.md#2-numerical-profile).
 
 ## Comparing test results
 

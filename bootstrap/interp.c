@@ -94,6 +94,7 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
         case K_COLD: rt_cold(m,pc); return;
         case K_CANCEL: rt_cancel(m,*a); break;
         case K_CANCELLED: *d = rt_cancelled(m); break;
+        case K_NOW_TICKS: *d = rt_now_ticks(m); break;
         case K_READ_BYTE: rt_read_byte(m,pc,d,s,e); return;
         case K_PAUSE: rt_pause(m,pc,*a); return;
         case K_SPAWN: *d = rt_spawn(m,*a); break;

@@ -382,6 +382,7 @@ static void task_event(Node *n, Node *caller, bool *first) {
     case N_PAUSE: operation = n->left ? "sleep_ticks" : "yield_now"; break;
     case N_READ_BYTE: operation = "read_byte"; break;
     case N_CANCELLED: operation = "cancelled"; break;
+    case N_NOW_TICKS: operation = "now_ticks"; break;
     case N_CANCEL: operation = "request_cancel"; handle = n->args; break;
     case N_SPAWN: operation = "spawn"; handle = n->left; break;
     case N_AWAIT:
@@ -483,7 +484,7 @@ void index_references(Module *module, IndexRef add, void *data) {
 const char executor_json[] =
     "{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
     "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
-    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\",\"file\"]}";
+    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\",\"file\",\"tcp\"]}";
 
 void index_module(Context *ctx) {
     bool first = true;

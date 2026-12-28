@@ -17,7 +17,7 @@ The [function body cache](live.md#publication-and-reuse) can replay eligible typ
 
 ## Extension gates
 
-Stage zero 0.43 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.44 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
@@ -29,7 +29,7 @@ self-hosting corpus is unchanged. These additional tests run under `make test`.
 | D | Twenty [portable modules](../std/README.md), [bounded gzip decoding](compress.md), [UTF-16 positions](position.md), [Base64](base64.md), [URL components](url.md), [HTTP](http.md), [WebSocket](ws.md), [JSON](json.md), [CSV](csv.md), byte operations, UTF-8 validation, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Gzip](../tools/test_compress.py), [embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
 | E | Cold constructors, explicit suspension, checked frames, live state and join consumption. | [Async semantics](../tools/test_async_sema.py) |
 | F | FIFO execution, scoped children, explicit joins and pinned live generations. | [Differential and live tests](../tools/test_async.py) |
-| G | [Async messages](stream.md) over scripts, standard input or files, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Hosted input](../tools/test_stdin.py), [schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |
+| G | [Async messages](stream.md) over scripts, standard input, files or [TCP input](tcp.md), cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Hosted input](../tools/test_stdin.py), [schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |
 | H | Native LLVM coroutines and interpreter parity on Linux x86-64. Freestanding and hosted linkage checks. | [Pending-task measurements](../bench/pending-results.md), [layout probes](../tools/test_abi.py) |
 
 Stages 1–3 now implement a [cooperative subset](seed-async.md). The [self-hosting suite](../tools/test_seed_async.py) checks all six async examples and rejected escapes.

@@ -1,8 +1,10 @@
 # Production readiness
 
 C100 is in development. Passing a bootstrap or an individual milestone
-does not establish production readiness. The open design decisions are
-tracked in [issue #5](https://github.com/bherbruck/c100/issues/5).
+does not establish production readiness. The [maintainer decisions](https://github.com/bherbruck/c100/issues/5#issuecomment-8148362300)
+define the first production target as Linux x86-64. Retain the freestanding
+AArch64 checks. Track hosted AArch64, macOS and Windows separately.
+Licensing remains undecided.
 The [draft language](../spec/language.md) and the three addenda remain
 the source of detailed requirements.
 
@@ -15,8 +17,10 @@ and [rule matrix](certificate-coverage.md).
   outcomes and omissions. Keep existing guard and verifier outcomes intact.
 - [x] P1. Independently replay integer midpoint arithmetic and range claims.
   Reject changes to the premise, conclusion, coefficients or dependencies.
-- [ ] P2. Record acceptance of [the numerical profile](../spec/C100-Addendum-003.md#2-numerical-profile)
-  before enabling native floating point. Check binary32 and binary64,
+- [x] P2 entry gate. The maintainer approved [§2](../spec/C100-Addendum-003.md#2-numerical-profile)
+  as written. Round decimal literals directly to the selected format,
+  use binary64 by default and require explicit conversions between formats.
+- [ ] P2 implementation. Check binary32 and binary64,
   decimal conversions, explicit fused operations, subnormal results,
   signed zeros, infinities and NaNs against the independent evaluator,
   interpreter and native code at both optimization levels.
@@ -49,26 +53,32 @@ and [rule matrix](certificate-coverage.md).
 
 ## C interoperability
 
+- [x] Export pure scalar functions to [C99 callers](c-api.md) with a generated header and recoverable trap status.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.
   The [bootstrap adapters](ffi.md) cover specific trusted services.
 - [ ] Bound callback lifetimes, model effects and ownership transfer,
   and handle stale callbacks, traps and errors without unwinding through C.
+  Default to synchronous borrowing. Retained callbacks need rules for
+  in-flight invocations at unregister and live replacement.
   Keep ordinary builds free of implicit host calls.
 
 ## Parallel execution and production networking
 
+- [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
+- [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Execute work simultaneously under a checked transfer and sharing
-  model. Test bounded workers, synchronization, joins, cancellation,
+  model. Test explicit bounded scopes, ordered results, mandatory joins, cancellation,
   failure cleanup, deterministic replay and live-generation lifetime.
   The [cooperative executor](tasks.md) is single-threaded.
-- [ ] Require explicit network capabilities. Test nonblocking connections,
+- [ ] Require explicit network capabilities for Linux TCP clients and
+  servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly
   and abrupt disconnects and resource exhaustion. Cover both loopback
   and deterministic scripted execution. Keep ordinary tests offline.
 - [ ] Record supported protocols, targets and provider versions, including
-  any TLS dependency and certificate validation policy. The current
+  optional system OpenSSL 3 with default hostname and certificate checks. The current
   [protocol codecs](../std/README.md) operate on supplied bytes.
 
 ## Release evidence
@@ -83,4 +93,4 @@ and [rule matrix](certificate-coverage.md).
 - [ ] For each supported target, publish reproducible build instructions,
   negative and differential results, sanitizer coverage, extracted-package
   tests and limitations. Resolve outstanding production blockers and
-  document the release licensing decision.
+  retain the current licensing decision until explicitly changed.

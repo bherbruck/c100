@@ -281,8 +281,9 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         a = load(e,x.a);
         line("  call void @rt_cancel(ptr %%m, i64 %%v%u)\n",a);
         break;
-    case K_CANCELLED:
-        line("  %%v%u = call i64 @rt_cancelled(ptr %%m)\n",z);
+    case K_CANCELLED: case K_NOW_TICKS:
+        line("  %%v%u = call i64 @%s(ptr %%m)\n",z,
+             x.op == K_CANCELLED ? "rt_cancelled" : "rt_now_ticks");
         store(e,x.dst,z);
         break;
     case K_READ_BYTE:
@@ -748,12 +749,13 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                    "declare i64 @c100_recursive_budget(ptr, i32)\n");
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
-             "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
+             "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\ndeclare i64 @rt_now_ticks(ptr)\n"
              "declare void @rt_script(ptr,ptr,i64)\ndeclare void @rt_stdin(ptr)\ndeclare void @rt_read_byte(ptr,i32,ptr,i64,i64)\n"
              "declare i32 @rt_pc(ptr)\ndeclare void @rt_cold(ptr,i32)\n"
              "declare void @rt_pause(ptr,i32,i64)\ndeclare i64 @rt_spawn(ptr,i64)\n"
              "declare i32 @rt_await(ptr,i64,i32,ptr)\ndeclare void @rt_drive(ptr,i64,ptr)\n");
-    if (p->file_input) line("declare i32 @rt_input_file(ptr,ptr)\n");
+    if (p->file_input || p->tcp_input)
+        line("declare i32 @rt_input_%s(ptr,ptr)\n",p->tcp_input ? "tcp" : "file");
     if (shared) line("declare void @rt_tick(ptr,i64,i64)\n");
     const char *ops[] = {"sadd","ssub","smul","uadd","usub","umul"};
     for (unsigned i = 0; i < 6; ++i)
@@ -886,12 +888,12 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         }
         line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n");
         if (p->use_stdin) line("  call void @rt_stdin(ptr %%m)\n");
-        else if (p->file_input) {
+        else if (p->file_input || p->tcp_input) {
             line("  %%path = load ptr, ptr %%unused\n"
-                 "  %%status = call i32 @rt_input_file(ptr %%m, ptr %%path)\n"
+                 "  %%status = call i32 @rt_input_%s(ptr %%m, ptr %%path)\n"
                  "  %%ok = icmp eq i32 %%status, 0\n"
                  "  br i1 %%ok, label %%start, label %%failed\n"
-                 "failed:\n  store i64 2, ptr %%out\n  ret void\nstart:\n");
+                 "failed:\n  store i64 2, ptr %%out\n  ret void\nstart:\n",p->tcp_input ? "tcp" : "file");
         }
         else if (p->script_length)
             line("  call void @rt_script(ptr %%m, ptr @script, i64 %zu)\n",p->script_length);

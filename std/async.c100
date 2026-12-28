@@ -16,3 +16,16 @@ pub async Result<u32, WaitError> yield_turns(u32 turns) {
     if (cancelled()) { return Err(WaitError.Cancelled); }
     return Ok(done);
 }
+
+pub enum DelayError { Cancelled, Overflow };
+
+// Sleep for virtual ticks and report the wake time. Reject an overflowing
+// deadline before yielding. A cancellation request has priority.
+pub async Result<u64, DelayError> delay(u32 ticks) {
+    if (cancelled()) { return Err(DelayError.Cancelled); }
+    u64 now = now_ticks();
+    if (now > 18446744073709551615 - cast<u64>(ticks)) { return Err(DelayError.Overflow); }
+    await sleep_ticks(ticks);
+    if (cancelled()) { return Err(DelayError.Cancelled); }
+    return Ok(now_ticks());
+}

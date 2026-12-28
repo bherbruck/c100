@@ -1,5 +1,7 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "task.h"
+#include "tcp.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -145,15 +147,17 @@ void rt_cancel(Machine *m, uint64_t handle) {
 }
 
 uint64_t rt_cancelled(Machine *m) { return m->current->cancelled; }
+uint64_t rt_now_ticks(Machine *m) { return m->now; }
 
 void rt_script(Machine *m, const uint8_t *bytes, uint64_t length) {
+    require(m,!m->root && !m->input);
     m->script = bytes;
     m->length = length;
     m->cursor = 0;
 }
 
 void rt_stdin(Machine *m) {
-    require(m,!m->root && !m->script);
+    require(m,!m->root && !m->script && !m->input);
     m->input = 1;
 }
 
@@ -179,7 +183,19 @@ int rt_input_file(Machine *m, const char *path) {
     return 0;
 }
 
+int rt_input_tcp(Machine *m, const char *source) {
+    require(m,!m->root && !m->script && !m->input);
+    int fd=tcp_input_fd(source);
+    if (fd<0) {
+        fputs("c100: expected a connected TCP stream descriptor >= 3 with receive low-water mark 1\n",stderr);
+        return 2;
+    }
+    m->input=fd;
+    return 0;
+}
+
 static int input_fd(Machine *m) {
+    if (m->input>=3) return m->input;
     return m->input<0 ? -1-m->input : STDIN_FILENO;
 }
 
@@ -223,7 +239,9 @@ static int complete_read(Machine *m, Task *t) {
     if (t==m->notified) m->notified = NULL;
     if (!t->cancelled && m->input && !m->eof) {
         ssize_t n;
-        do { n = read(input_fd(m),&byte,1); } while (n<0 && errno==EINTR);
+        do {
+            n = m->input>=3 ? tcp_input_byte(m->input,&byte) : read(input_fd(m),&byte,1);
+        } while (n<0 && errno==EINTR);
         if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
             /* A nonblocking descriptor can lose readiness before dispatch.
              * Retry at the front of the wait queue, without resuming twice. */

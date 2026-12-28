@@ -83,10 +83,11 @@ static inline uint64_t *c100_slot(uint64_t *cells, size_t words, size_t off, siz
 #define SPAWN(handle) rt_spawn(c100_env, handle)
 #define CANCEL(handle) rt_cancel(c100_env, handle)
 #define CANCELLED() rt_cancelled(c100_env)
+#define NOW_TICKS() rt_now_ticks(c100_env)
 #define READ(resume,off,s,e) rt_read_byte(c100_env, resume, C100_SLOT(off,2), s, e)
 #define WAIT(handle,resume,off,n) rt_await(c100_env, handle, resume, C100_SLOT(off,n))
 
-/* Only a compiled file reader consumes argv[1]. The runtime owns argv
+/* Only an explicit file or TCP reader consumes argv[1]. The runtime owns argv
  * validation, unwinding, frame reclamation and the program exit code. */
 #define INPUT(kind,...) \
     static const unsigned char c100_script[] = { __VA_ARGS__ }; \
@@ -103,7 +104,9 @@ static inline void c100_task_result(uint64_t *value, int is_signed) {
 #define ASYNC_ENTRY(fn,is_signed) \
     void c100_entry(Machine *m, uint64_t *value, uint64_t *arg) { \
         c100_machine = m; \
-        if (c100_input == -2) { \
+        if (c100_input == -3) { \
+            if (rt_input_tcp(m, (const char *)(uintptr_t)*arg)) { *value = 2; return; } \
+        } else if (c100_input == -2) { \
             if (rt_input_file(m, (const char *)(uintptr_t)*arg)) { *value = 2; return; } \
         } else if (c100_input == -1) rt_stdin(m); \
         else rt_script(m, c100_script, sizeof c100_script - 1); \

@@ -91,6 +91,9 @@ void c100_host_init(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--input-file") && !byte_source) {
             byte_source = 1;
             script_length = -2;
+        } else if (!strcmp(argv[i], "--input-tcp") && !byte_source) {
+            byte_source = 1;
+            script_length = -3;
         } else if (!strcmp(argv[i], "--locked") && !lock && mode != TOKENS && mode != WRITE_LOCK &&
                  i + 1 < argc && *argv[i+1]) lock = argv[++i];
         else if (!strcmp(argv[i], "-o") && (mode == BUILD || mode == WRITE_LOCK) &&

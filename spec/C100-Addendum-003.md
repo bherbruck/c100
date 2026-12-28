@@ -1,6 +1,9 @@
 # C100 Addendum 003 · Proof certificates and numerical correctness
 
-**Proposal.** No new syntax, verifier guarantees or build requirements take effect on merge. The [language reference](language.md) still excludes floats. The [current verifier](../docs/verification.md) reports symbolic results. This proposal adds a separate way to check the evidence behind a result. It follows [Addendum 002](C100-Addendum-002.md) for build integration.
+**Numerical profile accepted.** The [maintainer decision](https://github.com/bherbruck/c100/issues/5#issuecomment-8148362300)
+approves §2 as written. This opens P2. Implementation and conformance
+are tracked in the [production checklist](../docs/production.md).
+No new syntax, verifier guarantees or build requirements took effect on merge. The [language reference](language.md) still excludes floats. The [current verifier](../docs/verification.md) reports symbolic results. This proposal adds a separate way to check the evidence behind a result. It follows [Addendum 002](C100-Addendum-002.md) for build integration.
 
 ## Start with a theorem that fails on a computer
 

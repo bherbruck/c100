@@ -1,6 +1,6 @@
 # Cooperative tasks
 
-Stage zero 0.43 runs a single-threaded executor on Linux x86-64. The
+Stage zero 0.44 runs a single-threaded executor on Linux x86-64. The
 interpreter, LLVM backend and [self-hosted C99 backend](seed-async.md) use the same [scheduler](../runtime/task.c).
 Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
@@ -217,3 +217,29 @@ Progress is unknown. A non-yielding loop can starve siblings. Use bounded
 exploration or [live polling](live.md) to inspect potentially nonterminating
 programs. The [pending edit benchmark](../bench/pending-results.md) times
 the busy response, drain and retried publication.
+
+## Observing virtual time
+
+Inside an async body, `now_ticks()` reads the executor's current `u64`
+tick without yielding. It has the `clock` effect. It is independent of
+the host clock. Recording a schedule and replaying it produces the same
+tick observations. A local function of this name takes precedence.
+
+```sh
+build/c100 run examples/clock.c100 --async example --trace
+build/c100 prove std/async.c100 --strict
+```
+
+The example sleeps across the 32-bit tick boundary and finishes at
+4,294,967,337. [std.async.delay](../std/async.c100) accepts a relative
+`u32` delay and reports the wake time. Zero ticks yields. A cancellation
+request observed before or after the wait returns `Err(DelayError.Cancelled)`.
+An unrepresentable deadline returns `Err(DelayError.Overflow)` before
+suspending. Raw `sleep_ticks` retains its checked deadline trap.
+
+The verifier can use the current tick to check timer arithmetic in the
+same poll. It invalidates the observation whenever execution might have
+suspended, including one arm of a branch or the right side of a
+short-circuit condition. A saved integer still denotes its original
+value. The [clock regression](../tools/test_clock.py) checks these
+cases and the runtime, self-hosted stages and schedule replay.

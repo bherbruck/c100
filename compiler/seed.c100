@@ -192,6 +192,7 @@ const i32 CANCEL = 341;
 const i32 CANCELLED = 342;
 const i32 ASYNC_SIG = 343;
 const i32 FOLDED = 344;
+const i32 NOW_TICKS = 345;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve one 262144-token range on each side of the packed callback
@@ -2492,6 +2493,15 @@ i32 primary() {
     }
     i32 s = lookup(t);
     if (peek() == 123) { return construct(t, s); }
+    if (s == 0 && peek() == 40 && longWord(t, /* now_ticks */ 110111119, 95116105, 99107115) == 1) {
+        skipGroup();
+        set(END, t, finish(at() - 1));
+        if (reg(POLLING) == 0 || reg(CLAUSE) != 0 || at() != t + 3) { reject(400, t); }
+        set(KIND, t, NOW_TICKS);
+        set(VALUE, t, U64);
+        includeEffects(reg(CURRENT), 64);
+        return t;
+    }
     if (s == 0 && peek() == 40 && (longWord(t, /* cancelled */ 99097110, 99101108, 108101100) == 1 || cancelName(t))) {
         return cancellation(t);
     }
@@ -3404,6 +3414,11 @@ i32 taskValue(i32 t) {
         /* CANCEL( */ chars(67065078); chars(67069076); chars(40000000); variable(a); put(41); line();
         return 0;
     }
+    if (k == NOW_TICKS) {
+        i32 v = newTemp(U64);
+        /* NOW_TICKS() */ chars(78079087); chars(95084073); chars(67075083); chars(40041000); line();
+        return v;
+    }
     if (k == CANCELLED) {
         i32 v = newTemp(BOOL);
         /* CANCELLED() */ chars(67065078); chars(67069076); chars(76069068); chars(40041000); line();
@@ -3461,7 +3476,7 @@ i32 atom(i32 t) {
     if (k == 63) { return tryValue(t); }
     if (k == 40) { return call(t); }
     if (k == ERASE) { return borrowValue(t); }
-    if (k >= WAIT && k <= CANCELLED) { return taskValue(t); }
+    if ((k >= WAIT && k <= CANCELLED) || k == NOW_TICKS) { return taskValue(t); }
     if (k == ADDRESS || k == DEREF || k == ALLOC || k == FREE || k == SCOPED || k == MOVE) {
         return pointerValue(t);
     }
