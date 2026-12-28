@@ -2359,6 +2359,16 @@ missing imports and local probes for standard library shadows. Every
 metadata including change and modification times. Reading a file does
 not trigger another update. Changes during a short burst can coalesce.
 Use a stable tree and publish individual files by atomic replacement.
+
+Before publishing a checked candidate, the worker compares its watched
+files again, including the lock and any required certificate. This check
+runs after native linking. A detected change returns `stale inputs` and
+keeps the previous revision, executable and step state. The normal poll
+still sees the change and retries. This also applies to watched servers.
+The comparison uses metadata and leaves a short interval between the
+last probe and publication. It cannot provide an atomic snapshot of
+several files.
+
 The process reserves a 9 MiB shared mapping for up to 2,052 probes.
 Each attempt resolves the graph and checks the current pin. The watcher
 also probes the supplied certificate path, even if it was missing during
