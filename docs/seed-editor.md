@@ -88,30 +88,38 @@ new checker after replacing the executable.
 
 ## Read-only project mode
 
-For independent buffers, the raw server accepts a source directory and an
-optional trusted installation directory containing `std/`. For example,
-with the installation extracted in `$C100_HOME`, launch it using
+Use `bin/c100 lsp ROOT` to edit multiple independent buffers and follow
+definitions into project imports and the standard library. This works on
+modules without a `main` function. No saved entry is required. To start
+the raw server with equivalent grants, use physical absolute paths for
+the source directory and installation containing `std/`.
 
 ```sh
-build/c100-lsp --stdio "$C100_IR" "$PWD" "$C100_HOME"
+build/c100-lsp --stdio "$C100_IR" "$(pwd -P)" "$C100_HOME" --graph
 ```
 
-Omitting both directories keeps the disk-free document mode. Supplying
-only the source directory allows local imports. A client-supplied URI,
-`rootUri` or workspace setting cannot grant a directory. Open documents
-provide unsaved **entry** text. Each document gets checked as an
-independent root. Its dependencies come from disk, even if another open
-document has unsaved edits to that dependency. Save dependencies and
-request `textDocument/diagnostic` to refresh their effects on an entry.
+A client-supplied URI, `rootUri` or workspace setting cannot grant a
+directory. The compiler checks each document as an independent root.
+All local import names resolve under the specified `ROOT`. Dependencies
+come from disk, even if another open buffer has unsaved edits to a
+dependency. Save dependencies and request `textDocument/diagnostic` to
+refresh their effects on an entry.
 
 Project mode always checks opens, accepted edits and diagnostic pulls
 against the current files. It skips the single-document undo cache
 because dependencies can change without any change to the entry text.
-In `lsp ROOT`, a diagnostic from an imported file points at the direct
-import through which the compiler first reached the failing file.
-Its message begins with `Imported module`. Use `lsp --project DIR` for
-locations in imported files. Entry diagnostics retain their exact ranges.
-There is no filesystem watcher or cross-document publication.
+Like the locked entry profile, `lsp ROOT` includes the affected dependency
+URI and UTF-16 span in `relatedInformation`. It checks file metadata,
+failed probes and directory identities again before returning a result.
+A detected concurrent edit or directory replacement returns `-32801`
+on queries. Retry when the inputs stabilize. There is no background
+filesystem watcher or cross-document publication.
+
+The raw server still accepts one or both directories without `--graph`.
+In this profile navigation stays within each buffer, and imported errors
+point at its direct import clause. With only the source directory, it
+can resolve local imports. Omit both directories and `--graph` to keep
+the disk-free document mode.
 
 Project checks use the [same pinned roots and import limits](seed-mcp.md#authority-and-limits)
 as MCP. The checker child receives a private entry snapshot on stdin,
@@ -160,29 +168,32 @@ UTF-16 coordinates relative to each file.
 | `textDocument/documentSymbol` | Flat outline of root functions, constants, structs, enums and type aliases, with declaration and name ranges |
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
-| `textDocument/hover` | Plain-text declaration prefix through the selected name, with a range on the occurrence under the cursor |
+| `textDocument/hover` | Plain-text function signature and documentation or a declaration prefix for other names, with a range on the selected occurrence |
 
 Navigation also covers parameters, locals, fields and enum members.
-Hover preserves the written type, including `auto`. It does not expand
-inferred types or include documentation comments. If the document
-fails checking or the position is unbound, hover returns `null` and
+Function hovers include the written signature, contracts and immediately
+preceding `//` comment lines. A blank line separates unrelated comments.
+The parser supplies the body delimiter so braces in comments and contract
+expressions do not shorten the signature. Hover preserves written type
+names, including `auto`. It does not expand inferred types. If the
+document fails checking or the position is unbound, hover returns `null` and
 the other requests return empty lists. Synthetic declarations and
 references in uninstantiated generic bodies may have no recorded binding.
 
-With `lsp --project DIR`, select the member name in a qualified use such
-as `lib.answer`. Definition opens the imported declaration, and hover
-shows its prefix. References include bound uses in the entry followed
-by uses in the checked dependencies, in first-visit order. The outline
-still lists only entry declarations. Both local and installed `std.*`
-modules use their physical directory paths. The editor only accepts
-queries about the unsaved entry. The independent-buffer mode `lsp ROOT`
-still returns locations within the queried buffer only.
+With `lsp ROOT` or `lsp --project DIR`, select the member name in a
+qualified use such as `lib.answer`. Definition opens the imported
+declaration, and hover shows its documented signature. References include
+bound uses in the entry followed by uses in the checked dependencies,
+in first-visit order. The outline still lists only entry declarations.
+Both local and installed `std.*` modules use their physical directory
+paths. In `--project` mode only the unsaved entry accepts queries. In
+`lsp ROOT`, each open buffer can be queried as its own root.
 
 The server keeps one checked navigation result for a single-document
 version until another compiler request, close or version change. Project
 queries always recheck dependencies. The compiler emits a private binary
 table of declaration ranges and uses linked to declaring name offsets.
-For entry queries the checker includes the original dependency bytes
+For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. Diagnostics include
 only the affected dependency. The editor validates file boundaries,
 identifier paths and record bounds before using them. It never opens a
@@ -206,7 +217,9 @@ A batch may contain up to 1,024 changes with at most 64 MiB of cumulative
 pre-edit snapshots. A malformed JSON payload consumes one known-length
 frame. Invalid framing stops the server with status 2. Navigation accepts
 a compiler table up to 4 MiB and declaration names up to 4,096 bytes.
-Entry responses including the dependency snapshot are capped at 8 MiB.
+Function hovers accept up to 65,536 source bytes for the signature and
+adjacent documentation. Excess returns a request error with no partial
+hover. Responses including the dependency snapshot are capped at 8 MiB.
 Outlines and reference lists stop with an error if another item is
 needed after the response has passed 900,000 bytes.
 
@@ -217,7 +230,8 @@ files. The child redirects standard streams, marks other descriptors
 close-on-exec with `close_range` and executes the pinned file descriptor
 with `execveat` and an empty environment. Single-document requests use
 `--check` and `--navigation`. The project equivalents are `--editor-check`
-and `--project-navigation`. No client text enters the argument vector.
+and `--project-navigation`. Independent graph queries add the fixed
+`--graph` switch. No client text enters the argument vector.
 The parent waits for that child and closes both temporary files.
 Use a Linux kernel supporting `CLOSE_RANGE_CLOEXEC`. The checker is
 trusted and synchronous. The single-document mode has no child timeout.
@@ -231,9 +245,9 @@ python3 tools/test_seed_editor.py --stream "$C100_IR" --zero build/c100 --trace 
 
 The suite builds at LLC levels 0 and 2. The optional `--zero` compares
 diagnostics and shared navigation cases with the stage-zero server.
-Entry tests exercise relative launches, transitive diagnostics, local
-and installed navigation, lock changes, concurrent edits using Linux
-file leases and recovery from unavailable inputs.
+Graph and entry tests exercise relative launches, transitive diagnostics,
+documented local and installed signatures, lock changes, concurrent edits
+using Linux file leases and recovery from unavailable inputs.
 The optional
 `--trace` uses strace to verify the pinned executable, fixed arguments,
 process count, project reads and reuse across an edit and repair.

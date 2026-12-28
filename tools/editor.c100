@@ -515,9 +515,9 @@ const i32 GRAPH_COUNT=15;
 const i32 NAV_START=16;
 const i32 GRAPH_BYTES=34000000;
 const i32 GRAPH_FILES=9;
-bool entryMode() { return get(ENTRY_SIZE)>0; }
+bool graphMode() { return get(ENTRY_SIZE)>0; }
 void stale(i32 id) {
-    if (entryMode()) { failure(id,32801); } else { invalid(id); }
+    if (graphMode()) { failure(id,32801); } else { invalid(id); }
 }
 
 i32 hexDigit(i32 n) {
@@ -547,7 +547,7 @@ i32 prefix(i32 first) {
 bool entryStart() {
     i32 n=prefix(0);
     if (n<0) { return false; }
-    /* main.c100 */ lit(3486005030058356973);
+    if (io_lock(28,0,0)!=3) { /* main.c100 */ lit(3486005030058356973); }
     if (get(OUT)>4096) { return false; }
     set(ENTRY_SIZE,get(OUT));
     copy(ENTRY_URI,OUTPUT,get(OUT));
@@ -555,6 +555,8 @@ bool entryStart() {
     set(LIBRARY_SIZE,get(OUT));
     copy(LIBRARY_URI,OUTPUT,get(OUT));
     set(OUT,0);
+    // Independent roots use unsaved buffers and require no disk entry.
+    if (io_lock(28,0,0)==3) { return io_lock(28,2,0)==0; }
     // A saved source can contain syntax errors. The entry grant still
     // requires a regular, bounded UTF-8 file with valid line endings.
     i32 size=io_lock(28,3,0);
@@ -583,7 +585,7 @@ bool fileUri(i32 uri) {
     if (!string(uri)) { return false; }
     i32 size=io_get(SIZE,uri);
     i32 base=io_get(BASE,uri);
-    if (entryMode()) { return size==get(ENTRY_SIZE) && equal(base,ENTRY_URI,size); }
+    if (graphMode() && io_lock(28,0,0)!=3) { return size==get(ENTRY_SIZE) && equal(base,ENTRY_URI,size); }
     if (size<=8 || size>4096 || packed(base,base+8)!=26666986687378662 || byte(base+size-1)==47) { return false; }
     i32 i=8;
     while (i<size) {
@@ -742,7 +744,7 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
 }
 
 // GRF1 is a private snapshot from the same checked process as the
-// following Edddd or NAV1. The path is a series of ASCII identifiers.
+// following Edddd or NAV2. The path is a series of ASCII identifiers.
 // Retain the path indices only until this response has been published.
 i32 graphFirst(i32 i) { return coord(io_get(GRAPH_FILES,i)); }
 i32 graphLast(i32 i) { return coord(io_get(GRAPH_FILES,i)+3); }
@@ -797,7 +799,8 @@ i32 graphRead(i32 size,bool complete) {
 void graphUri(i32 item) {
     i32 at=io_get(GRAPH_FILES,item)+6;
     i32 base=ENTRY_URI;
-    i32 n=get(ENTRY_SIZE)-9;
+    i32 n=get(ENTRY_SIZE);
+    if (io_lock(28,0,0)!=3) { n=n-9; }
     if (io_read(at)==4) { base=LIBRARY_URI; n=get(LIBRARY_SIZE); }
     emit(34);
     i32 i=0;
@@ -815,9 +818,9 @@ struct Diagnostic { i32 code; i32 low; i32 high; };
 
 i32 checker(i32 action,i32 base,i32 size) {
     // Never serve a result for a directory replaced under the same name.
-    if ((entryMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
+    if ((graphMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
     i32 status=io_lock(action,base,size);
-    if ((entryMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
+    if ((graphMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
     return status;
 }
 
@@ -868,7 +871,7 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
     if (rc==0) { return Diagnostic{code:0,low:0,high:0}; }
     auto bad=Diagnostic{code:-1,low:0,high:0};
     i32 start=0;
-    if (rc==1 && entryMode() && io_read(0)==71) {
+    if (rc==1 && graphMode() && io_read(0)==71) {
         start=graphRead(size,false);
         if (start<0) { return bad; }
         size=graphLast(1);
@@ -902,7 +905,7 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
     }
     if (high<low || io_read(i)!=41 || io_read(i+1)!=10) { return bad; }
     if (io_read(i+2)!=-1 && (code!=200 || !resourceNote(i+2,note))) { return bad; }
-    if (entryMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
+    if (graphMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
     return Diagnostic{code:code,low:low,high:high};
 }
 
@@ -932,13 +935,13 @@ void diagnosticMessage(i32 code,bool related,i32 low,i32 high) {
 
 void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
     if (code==0) { return; }
-    bool related=entryMode() && code>=5000;
+    bool related=graphMode() && code>=5000;
     i32 low=first;
     i32 high=last;
     if (related) { first=0; last=0; }
     /* {"range":{"start": */ lit(4198928524100014459); lit(4198994869305004411); writePoint(base,size,first); /* ,"end": */ lit(256282004640044); writePoint(base,size,last);
     /* },"severity":1,"source":"c100", */ lit(7630671953172928125); lit(8063283241538862324); lit(3586705689033636213); lit(92837936);
-    if (code<0 && entryMode()) { /* "message":"Project inputs unavailable or changed"} */ lit(2507272505383286434); lit(8414860828654965050); lit(8449262693669123232); lit(7837819601285918958); lit(7981402296936026213); lit(33627386599); return; }
+    if (code<0 && graphMode()) { /* "message":"Project inputs unavailable or changed"} */ lit(2507272505383286434); lit(8414860828654965050); lit(8449262693669123232); lit(7837819601285918958); lit(7981402296936026213); lit(33627386599); return; }
     if (code<0) { /* "message":"Compiler unavailable"} */ lit(2507272505383286434); lit(7339081265467937082); lit(7841760592437006450); lit(4304307695969); return; }
     bool dependency=code>=5000;
     if (dependency) { code=code-5000; }
@@ -978,7 +981,7 @@ void publish(i32 uri,i32 slot,i32 base,i32 id,bool reused) {
         original(uri);
         if (meta(slot,NAME)>0) {
             /* ,"version": */ lit(7989288566070808876); lit(7458); number(meta(slot,REV));
-            if (!entryMode() || code==0) {
+            if (!graphMode() || code==0) {
                 /* ,"c100":{"diagnostic_reused": */ lit(8895886359801680172); lit(8423912143631053346); lit(7263127171879137769); lit(7458);
                 if (reused) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
                 emit(125);
@@ -1027,7 +1030,7 @@ void document(i32 params, i32 kind, i32 id) {
         // A pull must observe changed imports even with the same version.
         if (io_mode()==80) {
             auto fresh=check(base,old,slot);
-            if (entryMode() && fresh.code<0) { stale(id); return; }
+            if (graphMode() && fresh.code<0) { stale(id); return; }
             update(slot,ERROR,fresh.code);
             update(slot,LOW,fresh.low);
             update(slot,HIGH,fresh.high);
@@ -1078,7 +1081,7 @@ void document(i32 params, i32 kind, i32 id) {
     publish(uri,slot,base,0,reused);
 }
 
-// Private checked navigation stream. NAV1 records are sorted by source
+// Private checked navigation stream. NAV2 records are sorted by source
 // name and refer to declarations by byte offset, never by spelling.
 const i32 SYMBOLS=5;
 const i32 HOVER=6;
@@ -1120,6 +1123,11 @@ void positionIndex(i32 base,i32 size) {
     }
 }
 
+i32 navNext(i32 record) {
+    if (io_read(record)==12) { return record+16; }
+    return record+13;
+}
+
 i32 navigation(i32 slot,i32 base,i32 size) {
     // io_read holds the most recent child response. All other compiler
     // operations invalidate this slot before replacing that response.
@@ -1131,22 +1139,25 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     if (rc==1 && diagnostic(rc,size,0).code>0) { return 0; }
     if (rc!=0) { return -1; }
     i32 header=0;
-    if (entryMode()) {
+    if (graphMode()) {
         header=graphRead(size,true);
         if (header<0) { return -1; }
         copy(GRAPH_BYTES,base,size);
         base=GRAPH_BYTES;
     }
-    if (io_read(header)!=78 || io_read(header+1)!=65 || io_read(header+2)!=86 || io_read(header+3)!=1) { return -1; }
+    if (io_read(header)!=78 || io_read(header+1)!=65 || io_read(header+2)!=86 || io_read(header+3)!=2) { return -1; }
     i32 end=header+4;
     set(NAV_START,end);
     i32 previous=0;
+    i32 count=0;
     i32 item=0;
     i32 first=0;
     i32 limit=size;
     if (get(GRAPH_COUNT)>0) { limit=graphLast(get(GRAPH_COUNT)); }
     while (io_read(end)>=0) {
-        if (end>=header+4+13*287998 || io_read(end+12)<0) { return -1; }
+        count=count+1;
+        i32 next=navNext(end);
+        if (count>287998 || next-header>4194304 || io_read(next-1)<0) { return -1; }
         i32 start=coord(end+1);
         i32 last=coord(end+4);
         i32 low=coord(end+7);
@@ -1162,8 +1173,12 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         } else {
             if (low<first || low>start || last>high || high>size) { return -1; }
         }
+        if (io_read(end)==12) {
+            i32 signature=coord(end+13);
+            if (signature<last || signature>high) { return -1; }
+        }
         previous=last;
-        end=end+13;
+        end=next;
     }
     positionIndex(base,limit);
     set(NAV_SLOT,slot+1);
@@ -1206,6 +1221,60 @@ void sourceText(i32 start,i32 end) {
     emit(34);
 }
 
+// Display checked source as plaintext. Preserve signature whitespace,
+// including CRLF, while escaping every JSON control byte and delimiter.
+void hoverBytes(i32 start,i32 stop) {
+    while (start<stop) {
+        i32 c=byte(start);
+        if (c<32) {
+            emit(92); emit(117); emit(48); emit(48); emit(hexDigit(c/16)); emit(hexDigit(c%16));
+        } else {
+            if (c==34 || c==92) { emit(92); }
+            emit(c);
+        }
+        start=start+1;
+    }
+}
+
+bool horizontal(i32 c) { return c==32 || c==9; }
+bool padding(i32 c) { return horizontal(c) || c==13 || c==10; }
+
+// Only immediately adjacent // comments belong to the declaration.
+// Never cross a file separator or the beginning of the open buffer.
+bool functionHover(i32 base,i32 first,i32 end) {
+    if (end-first>65536) { return false; }
+    while (end>first && padding(byte(end-1))) { end=end-1; }
+    i32 stop=first;
+    while (stop>base && horizontal(byte(stop-1))) { stop=stop-1; }
+    i32 start=stop;
+    while (start>base && byte(start-1)==10) {
+        i32 left=start-1;
+        while (left>base && byte(left-1)!=0 && byte(left-1)!=10) { left=left-1; }
+        i32 i=left;
+        while (i<start && horizontal(byte(i))) { i=i+1; }
+        if (i+1>=start || byte(i)!=47 || byte(i+1)!=47) { break; }
+        if (end-left>65536) { return false; }
+        start=left;
+    }
+    emit(34);
+    hoverBytes(first,end);
+    if (start<stop) { emit(92); emit(110); emit(92); emit(110); }
+    while (start<stop) {
+        i32 next=start;
+        while (next<stop && byte(next)!=10) { next=next+1; }
+        while (start<next && horizontal(byte(start))) { start=start+1; }
+        start=start+2;
+        while (start<next && horizontal(byte(start))) { start=start+1; }
+        i32 tail=next;
+        while (tail>start && padding(byte(tail-1))) { tail=tail-1; }
+        hoverBytes(start,tail);
+        start=next+1;
+        if (start<stop) { emit(92); emit(110); }
+    }
+    emit(34);
+    return true;
+}
+
 bool outline(i32 base,i32 size,i32 end) {
     emit(91);
     bool any=false;
@@ -1224,7 +1293,7 @@ bool outline(i32 base,i32 size,i32 end) {
             /* ,"selectionRange": */ lit(7631788474722210092); lit(4198928524099499887); sourceRange(base,size,name,last);
             emit(125);
         }
-        i=i+13;
+        i=navNext(i);
     }
     emit(93);
     return true;
@@ -1234,7 +1303,7 @@ i32 symbolAt(i32 pos,i32 end) {
     i32 i=get(NAV_START);
     while (i<end && coord(i+1)<=pos) {
         if (pos<coord(i+4)) { return i; }
-        i=i+13;
+        i=navNext(i);
     }
     return 0;
 }
@@ -1255,10 +1324,14 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
     i32 last=coord(decl+10);
     if (kind==HOVER) {
         i32 nameEnd=coord(decl+4);
-        if (nameEnd-first>4096) { first=coord(decl+1); }
-        if (nameEnd-first>4096) { return false; }
+        if (io_read(decl)!=12) {
+            if (nameEnd-first>4096) { first=coord(decl+1); }
+            if (nameEnd-first>4096) { return false; }
+        }
         /* {"contents":{"kind":"plaintext","value": */ lit(8421053621465567611); lit(7268149379430519155); lit(8421070560280747298); lit(7837346451181878373); lit(122204917);
-        sourceText(base+first,base+nameEnd);
+        if (io_read(decl)==12) {
+            if (!functionHover(base,base+first,base+coord(decl+13))) { return false; }
+        } else { sourceText(base+first,base+nameEnd); }
         /* },"range": */ lit(2507272947224843901); lit(58); sourceRange(base,size,coord(item+1),coord(item+4)); emit(125);
         return true;
     }
@@ -1277,7 +1350,7 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
                 if (use) { location(uri,base,size,coord(i+1),coord(i+4)); }
                 else { location(uri,base,size,first,last); }
             }
-            i=i+13;
+            i=navNext(i);
         }
     }
     emit(93);
@@ -1309,12 +1382,12 @@ void navigate(i32 id,i32 kind,i32 params) {
         include=ch==116;
     }
     i32 end=navigation(slot,base,size);
-    if (end<0 && entryMode()) { stale(id); return; }
+    if (end<0 && graphMode()) { stale(id); return; }
     if (end<0) { failure(id,32603); return; }
     set(NAV_POINTS,1);
     begin(id);
     /* ,"result": */ lit(2515739432082772268); lit(58);
-    if (entryMode()) { base=GRAPH_BYTES; }
+    if (graphMode()) { base=GRAPH_BYTES; }
     bool ok=navigationReply(kind,uri,base,size,end,pos,include);
     set(NAV_POINTS,0);
     if (!ok) { set(OUT,0); failure(id,32603); return; }
