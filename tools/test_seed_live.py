@@ -103,6 +103,135 @@ i32 main(){return read();}
         bad = subprocess.run([cli,"live",file], capture_output=True, env=env, timeout=10)
         assert bad.returncode == 1 and json.loads(bad.stdout)["diagnostics"]
     print(f"Standalone live session passed {edits} replacements, rollback, handles, traps and recovery")
+    live_async(folder)
+
+
+def live_async(folder):
+    """A pending root pins a checked image and one running scheduler."""
+    cli = folder / "bin/c100"
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    offline = dict(PATH="", C100_LLC="/missing", C100_LD="/missing")
+    base = (examples / "async.c100").read_text() + """
+i32 tick(i32 n){return n+1;}
+i32 fail(i32 n){return n/0;}
+i32 sync(){return 7;}
+"""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root / "main.c100"
+        src.write_text(base)
+        with subprocess.Popen([cli, "live", src], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=offline, text=True) as proc:
+            def query(cmd=None, ok=True):
+                if cmd is not None:
+                    print(cmd, file=proc.stdin, flush=True)
+                data = proc.stdout.readline()
+                assert data, (cmd, proc.poll())
+                result = json.loads(data)
+                assert result["ok"] == ok, (cmd, result)
+                return result
+
+            try:
+                assert query()["revision"] == 1
+                handle = query("handle answer")["handle"]
+                assert handle == "@2"
+                for bad in ("start identity", "start sync", "start @0", "start", "start answer 1",
+                            "start answer --input-hex", "start answer --input-hex 4",
+                            "start answer --input-hex 41zz", "start answer --input-hex 00 00",
+                            "step identity", "call "+handle, "poll", "drain"):
+                    assert query(bad, False)["revision"] == 1
+                assert query("step tick")["value"] == 1
+                assert query("start "+handle)["task"] == 0
+                trace = [query("poll")]
+                edited = base.replace("return a + b;", "return a + b + 1;")
+                src.write_text(edited)
+                for cmd in ("reload 1", "start answer", "start @1"):
+                    busy = query(cmd, False)
+                    assert busy["error"] == "busy" and busy["pending"], busy
+                    assert busy["revision"] == busy["generation"] == busy["task"] == 1
+                for cmd in ("call answer", "poll extra", "drain extra", "quit extra"):
+                    assert query(cmd, False)["pending"]
+                assert query("step tick")["value"] == 2
+                assert query("step fail", False)["trap"] == "T0002"
+                assert query("call sync")["value"] == 7
+                assert query("status")["task"] == 1
+                while trace[-1]["pending"]:
+                    assert len(trace) < 10
+                    trace.append(query("poll"))
+                # Same dispatch sequence as the hosted tools/test_async.py.
+                assert [(e["task"], e["slot"], e["clock"]) for e in trace] == [
+                    (1, 2, 0), (2, 1, 0), (3, 1, 0), (2, 1, 0), (3, 1, 0),
+                    (2, 1, 1), (1, 2, 1), (3, 1, 3), (1, 2, 3)]
+                assert trace[-1]["value"] == 42
+                assert query("drain", False)["error"] == "no async run"
+                assert query("reload 1")["revision"] == 2
+                for broken in (edited.replace("i32 sync()", "async i32 sync()"),
+                               edited.replace("return a + b + 1;", "return false;"),
+                               edited.replace("return a + b + 1;", "#prove(false);return a;"),
+                               edited.replace("u32 a = await left;", "u32 a = 0;")):
+                    src.write_text(broken)
+                    assert query("reload 2", False)["revision"] == 2
+                    assert query("start "+handle)["generation"] == 2
+                    assert query("drain")["value"] == 43
+                trap = edited.replace("a + b + 1", "a / 0")
+                src.write_text(trap)
+                assert query("reload 2")["revision"] == 3
+                assert query("start answer")["pending"]
+                assert query("poll")["pending"]
+                assert query("step tick")["value"] == 3
+                err = query("drain", False)
+                at = trap.index("a / 0")
+                assert (err["pending"], err["trap"], err["start"], err["end"]) == (
+                    False, "T0002", at, at+5), err
+                assert query("step tick")["value"] == 4
+                assert query("start answer")["pending"]
+                assert query("poll")["pending"]
+                print("quit", file=proc.stdin, flush=True)
+                assert proc.wait(timeout=10) == 0 and not proc.stdout.read() and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.stdin.close()
+                    proc.kill()
+
+        def batch(args, commands):
+            out = subprocess.run([cli, "live", *args], text=True, input=commands,
+                                 capture_output=True, env=offline, timeout=20)
+            assert out.returncode == 0 and not out.stderr, out
+            return [json.loads(line) for line in out.stdout.splitlines()]
+
+        # Exercise both sides of the buffered input handoff. Cancellation
+        # must leave byte zero, byte 255 and EOF distinguishable. A large
+        # function table must never initialize scheduler or tracing fields.
+        src.write_text((examples / "cancel.c100").read_text() +
+                       "".join(f"i32 f{i}(){{return {i};}}\n" for i in range(1100)))
+        rows = batch([src], "start race --input-hex 00\npoll\n"+"x"*9000+"\n"
+                     "call f1099\ndrain\nstart race --input-hex FF"+"00"*5000+
+                     "\ndrain\nstart race\ndrain\ncall f1099\nstart race\npoll\n")
+        assert len(rows) == 13, rows
+        assert rows[2]["pending"] and rows[3]["pending"] and not rows[3]["ok"]
+        assert [r["value"] for r in rows if "value" in r] == [1099, 0, 255, -1, 1099], rows
+        assert rows[-1]["pending"]
+
+        # A full job table must trap on the next constructor. The worker
+        # and all suspended frames disappear before the next command.
+        src.write_text("module recurse;async i32 recursion(){return await recursion();}"
+                       "async i32 ok(){return 42;}")
+        rows = batch([src], "start recursion\ndrain\nstart ok\ndrain\nquit\n")
+        assert rows[2]["trap"] == "T0007" and rows[2]["task"] == 4096 and not rows[2]["pending"]
+        assert rows[4]["task"] == 1 and rows[4]["value"] == 42
+
+        # Project calls use root handles and report dependency-local spans.
+        src.write_text("module app;import lib;async i32 root(){return await lib.run();}")
+        lib = "module lib;pub async i32 run(){await yield_now();return 2/0;}"
+        (root / "lib.c100").write_text(lib)
+        rows = batch(["--project", root], "start run\nstart root\npoll\ndrain\nquit\n")
+        assert not rows[1]["ok"] and rows[2]["pending"] and rows[3]["pending"]
+        err = rows[4]
+        at = lib.index("2/0")
+        assert (err["pending"], err["origin"], err["trap"], err["start"], err["end"]) == (
+            False, "lib", "T0002", at, at+3), err
+    print("Standalone async live passed FIFO, scripted cancellation, isolation and publication checks")
 
 
 def project_live(folder, native=False):
@@ -254,7 +383,7 @@ i32 main(){return tick(40);}
                     (dep, base.replace("n+2", "n+4")+"i32 extra(){return 0;}", "incompatible interface"),
                     (dep, base.replace("{return", "#requires(n>=0){return"), "incompatible interface"),
                     (entry, app.replace("import helper;", ""), None),
-                    (dep, base+"async i32 task(){return 0;}", None),
+                    (dep, base+"async i32 task(){return 0;}", None if native else "incompatible interface"),
                     (tail, settings.replace("100", "200"), "incompatible interface"),
                     (helper, util.replace("next", "renamed"), None),
                     (dep, base+" "*4194304, None)):
@@ -766,6 +895,31 @@ def guarded_live(folder):
                 finally:
                     if proc.poll() is None:
                         proc.kill()
+        # The pinned worker sees only the last verified image. A denied
+        # reload after completion must not reuse stale certificate bytes.
+        src.write_bytes(data+b"\nasync u32 run(){await yield_now();return midpoint(40,44);}")
+        subprocess.run(issue, check=True, timeout=10)
+        denied = subprocess.run([cli, "live", src, *backend], env=tools, capture_output=True, timeout=20)
+        assert denied.returncode == 1 and json.loads(denied.stdout)["diagnostics"][0]["code"] == "E0700"
+        with subprocess.Popen(live, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={"PATH": ""}) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["revision"] == 1
+                proc.stdin.write(b"start run\npoll\n")
+                proc.stdin.flush()
+                assert json.loads(proc.stdout.readline())["pending"]
+                assert json.loads(proc.stdout.readline())["pending"]
+                proof.write_bytes(proof.read_bytes()[:-1])
+                out, err = proc.communicate(
+                    b"reload 1\ndrain\nreload 1\nstart run\ndrain\nquit\n", timeout=20)
+                busy, done, refused, started, again = map(json.loads, out.splitlines())
+                assert busy["error"] == "busy" and done["value"] == again["value"] == 42
+                assert not refused["ok"] and refused["revision"] == started["generation"] == 1
+                assert proc.returncode == 0 and not err
+            finally:
+                if proc.poll() is None:
+                    proc.stdin.close()
+                    proc.kill()
     print("Guarded live reload passed stale, truncated, missing and redirected evidence checks")
 
 
