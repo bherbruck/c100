@@ -52,6 +52,25 @@ or add the extracted bin directory to PATH. Only the direct package
 installs this command adapter. The full distribution retains its own
 development driver.
 
+## Optional LLVM optimization
+
+By default `--opt 2` uses `llc -O=2` directly. To run LLVM's standard
+O2 optimization passes on checked IR first, set `C100_OPT` to the
+trusted `opt` executable matching your LLVM installation. For example,
+with Debian LLVM 19 installed, use
+
+```sh
+C100_OPT=/usr/lib/llvm-19/bin/opt bin/c100 run examples/modules.c100 --opt 2 --print-result
+```
+
+This applies only to `bin/c100 build`, `run` and `test` with `--opt 2`.
+The adapter invokes `opt '-passes=default<O2>' -S -o - -` on standard
+input. Only a successful nonempty translation reaches llc. An optimizer
+failure returns 2 and preserves any previous executable. Setting the
+variable to an empty value or leaving it unset disables the extra
+step even when `opt` is on PATH. The unoptimized path, raw IR emitter,
+rebuild and packaging commands require no optimizer.
+
 ## Test selected programs
 
 Supply one to 256 source files in the order to run them. For example,

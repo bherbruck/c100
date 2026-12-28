@@ -79,7 +79,16 @@ compile() {
     fi
 }
 lower() {
-    "${C100_LLC:-llc}" -filetype=obj "$1" -o "$work/module.o" - < "$work/module.ll" ||
+    ir=$work/module.ll
+    # Optional optimizer. A separate file preserves each tool's exit status
+    # and prevents a partial translation from reaching the next stage.
+    if [ "$1" = -O=2 ] && [ -n "${C100_OPT:-}" ]; then
+        "$C100_OPT" '-passes=default<O2>' -S -o - - < "$ir" > "$work/optimized.ll" ||
+            fail 'LLVM optimization failed'
+        ir=$work/optimized.ll
+        [ -s "$ir" ] || fail 'missing optimized IR'
+    fi
+    "${C100_LLC:-llc}" -filetype=obj "$1" -o "$work/module.o" - < "$ir" ||
         fail 'LLVM code generation failed'
     [ -s "$work/module.o" ] || fail 'missing object'
 }

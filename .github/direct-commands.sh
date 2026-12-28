@@ -19,7 +19,7 @@ printf 'module demo; import answer; i32 main(){return answer.get();}\n' > "$src"
 printf '42\n' | cmp - answer
 cp "$out" saved
 cp "$pin" saved.lock
-"$cli" run "$src" --root 'local $src' --opt 0 --print-result --locked "$pin" > answer
+C100_OPT=false "$cli" run "$src" --root 'local $src' --opt 0 --print-result --locked "$pin" > answer
 printf '42\n' | cmp - answer
 "$cli" run "$1/examples/modules.c100" --locked "$1/examples/modules.lock" --print-result > answer
 printf '0\n' | cmp - answer
@@ -46,6 +46,10 @@ expect 2 lock "$src" -o "$pin" --locked "$pin"
 expect 2 build "$src" --root 'local $src'
 expect 2 run "$src" --root ''
 expect 2 run "$src" --other
+# A failing optimizer and a successful one with no output both preserve
+# the existing executable. Shell builtins require no extra tool mounts.
+C100_OPT=false expect 2 build "$src" --root 'local $src' --opt 2 -o "$out"
+C100_OPT=true expect 2 build "$src" --root 'local $src' --opt 2 -o "$out"
 C100_LLC=false expect 2 build "$src" --root 'local $src' -o "$out"
 C100_LD=false expect 2 build "$src" --root 'local $src' -o "$out"
 printf '\n' >> "$helper"
@@ -56,7 +60,7 @@ expect 1 build "$src" -o "$out"
 case $(cat stderr) in 'E0400 at '*) ;; *) exit 1 ;; esac
 expect 1 lock "$src" -o "$pin"
 printf 'module demo; i32 main(){#check(false);return 0;}\n' > "$src"
-expect 101 run "$src" --print-result
+expect 101 run "$src" --opt 2 --print-result
 case $(cat stderr) in 'T0003 at '*) ;; *) exit 1 ;; esac
 for file in .c100.*; do [ ! -e "$file" ] || exit 1; done
 echo 'Direct CLI passed locked projects, optimized and unoptimized execution, status, traps and rollback.'

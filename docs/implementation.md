@@ -37,7 +37,9 @@ executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
 The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
-the file utilities listed in the package guide. The package includes
+the file utilities listed in the package guide. With an explicit
+`C100_OPT` and `--opt 2`, the command adapter runs LLVM `opt` on the
+checked IR before llc. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
 services. The package also includes the standard library sources and both
 examples. The adapter generates a temporary C100 module importing each

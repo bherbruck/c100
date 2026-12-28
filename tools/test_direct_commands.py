@@ -135,6 +135,59 @@ def exercise_programs(folder):
     print("Standalone tests passed case ordering, imports, full results, traps and cleanup")
 
 
+def exercise_optimizer(folder):
+    cli = folder / "bin/c100"
+    source = folder / "opt.c100"
+    source.write_text("module demo; i32 main(){return 42;}")
+    output = folder / "saved"
+    tools = folder / "tools with spaces"
+    tools.mkdir()
+    marker = folder / "optimizer.argv"
+    lower = folder / "lowered"
+    opt = tools / "opt"
+    # Even valid IR on stdout is unpublished if the optimizer fails.
+    opt.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > optimizer.argv\ncat\nexit 1\n')
+    opt.chmod(0o700)
+    llc = tools / "observe"
+    llc.write_text('#!/bin/sh\n: > lowered\nexit 1\n')
+    llc.chmod(0o700)
+    env = dict(os.environ, TMPDIR=str(folder), PATH=str(tools) + os.pathsep + os.environ["PATH"])
+    requested = env.pop("C100_OPT", None)
+
+    def command(*args, status=0, **overrides):
+        p = subprocess.run([cli, *args], cwd=folder, capture_output=True, timeout=20,
+                           env={**env, **overrides})
+        assert p.returncode == status and not list(folder.glob(".c100.*")), (args, p)
+        return p
+
+    build = ["build", source, "-o", output, "--opt", "2", "--print-result"]
+    command(*build)
+    command(*build, C100_OPT="")
+    command("run", source, "--opt", "0", "--print-result", C100_OPT=str(opt))
+    assert not marker.exists(), "unexpected optimizer discovery"
+    inode, original = output.stat().st_ino, output.read_bytes()
+    for value in (str(opt), str(tools / "missing"), "true"):
+        command(*build, status=2, C100_OPT=value, C100_LLC=str(llc))
+        assert not lower.exists() and output.stat().st_ino == inode
+        assert output.read_bytes() == original
+    assert marker.read_text().splitlines() == ["-passes=default<O2>", "-S", "-o", "-", "-"]
+    assert subprocess.check_output([output], timeout=5) == b"42\n"
+
+    if requested:
+        for program, trap in (
+            ("i32 add(i32 n){return n+1;} i32 main(){return add(2147483647);}", b"T0001"),
+            ("i32 pos(i32 n) #requires(n>0){return n;} i32 main(){return pos(0);}", b"T0004"),
+        ):
+            source.write_text("module demo; " + program)
+            run = ["run", source, "--opt", "2", "--print-result"]
+            direct = command(*run, status=101)
+            optimized = command(*run, status=101, C100_OPT=requested)
+            assert not direct.stdout and not optimized.stdout
+            assert direct.stderr.startswith(trap + b" at [") and direct.stderr == optimized.stderr
+        print("Explicit LLVM O2 retained overflow and precondition trap intervals")
+    print("Optimizer selection and atomic failure checks passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -148,3 +201,4 @@ if __name__ == "__main__":
                 path.chmod(0o700)
         verify(folder / "bin/c100-plan")
         exercise_programs(folder)
+        exercise_optimizer(folder)
