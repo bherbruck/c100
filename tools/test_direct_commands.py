@@ -76,6 +76,65 @@ def verify(planner):
     print(f"Direct command planner passed {runs} valid orders and invalid framing checks")
 
 
+def schedule_parser(planner):
+    """Only a complete framed trace can yield schedule option words."""
+    import json
+
+    frame = b"C100-SCHEDULE-1\n"
+    maximum = 2**64-1
+    event = dict(task=1,slot=2,clock=0,choice=0,nextReady=1,read=0,cancel=0,event="yield")
+    base = dict(schema=1,executor=1,revision="r0123456789abcdef",target="x86_64-pc-linux-gnu",
+                abi=4,function="race",seed=maximum,budget=10000,fuel=10000000,input="2a",
+                schedule=[event],status="complete",steps=1,clock=0)
+
+    def encode(**changes):
+        return json.dumps(dict(base,**changes),separators=(",",":")).encode()+b"\n"
+
+    def check(request,expected=None):
+        result = subprocess.run([planner,"--editor-symbols"],input=request,capture_output=True,
+                                env={"PATH":""},timeout=15)
+        assert result.returncode==(2 if expected is None else 0), (request[:512],result.returncode)
+        assert not result.stderr and result.stdout==(expected or b""), (request[:512],result.stdout[:100])
+
+    words = f"--seed {maximum} --steps 10000 --input-hex 2a\n".encode()
+    trace = encode(value=42)
+    check(frame+trace,words)
+    check(frame+encode(seed=0,budget=1,input="",value=-2**31),b"--seed 0 --steps 1\n")
+    check(frame+encode(value=2**32-1),words)
+    check(frame+encode(status="limit"),words)
+    for status,number in (("limit",10),("trap",1),("property",3)):
+        check(frame+encode(status=status,trap=f"T{number:04}",start=4,end=9),words)
+    for label in ("read","yield","await","sleep","complete","trap"):
+        check(frame+encode(schedule=[dict(event,event=label,clock=maximum)],value=0),words)
+    # Shape and bounds are checked here. The caller must still compare
+    # the full regenerated trace to authenticate each event in order.
+    check(frame+encode(schedule=[event]*10000,steps=10000,status="limit"),words)
+    large = b"ab"*32768
+    check(frame+encode(input=large.decode(),value=1),words[:-3]+large+b"\n")
+    for request in (trace,frame,frame.replace(b"-1",b"-2")+trace,frame+trace[:-1],
+                    frame+trace+b"\0",frame+trace+trace,frame+trace+b" "*2000000,
+                    frame+trace.replace(b'"seed":',b'"seed":0,"seed":'),
+                    frame+trace.replace(b'"budget":10000',b'"budget":01'),
+                    frame+trace.replace(b'"input"',b'"\\u0069nput"'),
+                    frame+trace.replace(b"2a",b"\xff\xff"),
+                    frame+trace.replace(b'"clock":0',b'"extra":0')):
+        check(request)
+    mutations = {
+        "seed": [-1,True,maximum+1,"0","$(id)"],"budget": [0,10001,1.5,"2"],
+        "input": ["2A","f","00 --steps 9","00;id","*","$()","00\0","\n",large.decode()+"00",1],
+        "function": ["","-option","bad/path","a;id","x $(id)"],
+        "revision": ["r123","r0123456789abcdeG"],"abi": [True],"steps": [10001],
+        "clock": [maximum+1],"status": ["unknown"],"value": [2**32,-2**31-1,None],
+        "schedule": [[event]*10001,[{}],[dict(event,event="other")],
+                     [dict(event,choice=False)],[dict(event,cancel="0")],[dict(event,extra=0)]],
+    }
+    for key, values in mutations.items():
+        for value in values:
+            check(frame+encode(**{"value":42,key:value}))
+    check(b'["direct-vm-1","failure",100,0,1,0,1]\n',b"failure 100 0 1 0 1")
+    print("Schedule witness parser passed canonical, boundary, isolation and injection checks")
+
+
 def task_plans(planner):
     # Require exact positions even when paths and data resemble shell
     # syntax. A file or descriptor is a launch argument only for run.
@@ -2366,6 +2425,7 @@ if __name__ == "__main__":
         certificates(folder)
         rule_pins(folder)
         exact_pins(folder)
+        schedule_parser(folder / "bin/c100-plan")
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)

@@ -2135,6 +2135,169 @@ i32 watchPlan(i32 cursor) {
     return io_finish();
 }
 
+// C100-SCHEDULE-1 LF + the compact, ordered JSON emitted by run --trace.
+// Read through the final LF before returning any words. Only the seed,
+// budget and lowercase script enter argv. The adapter must compare the
+// entire witness against the regenerated trace for replay equality.
+i32 scheduleText(i32 p,u64 word) {
+    if (p<0) { return -1; }
+    while (word!=0) {
+        if (io_read(p)!=cast<i32>(word%128)) { return -1; }
+        p=p+1;
+        word=word/128;
+    }
+    return p;
+}
+
+i32 scheduleNumber(i32 p,u64 maximum) {
+    if (p<0 || !caseDigit(io_read(p))) { return -1; }
+    if (io_read(p)==48) { return p+1; }
+    u64 n=0;
+    while (caseDigit(io_read(p))) {
+        u64 d=cast<u64>(io_read(p)-48);
+        if (n>(maximum-d)/10) { return -1; }
+        n=10*n+d;
+        p=p+1;
+    }
+    return p;
+}
+
+i32 scheduleWord(i32 p) {
+    return scheduleNumber(p,18446744073709551615);
+}
+
+i32 scheduleEvent(i32 p) {
+    /* {"task": */ p=scheduleText(p,32804338447225211);
+    p=scheduleWord(p);
+    /* ,"slot": */ p=scheduleText(p,32804646634180908);
+    p=scheduleNumber(p,4294967295);
+    /* ,"clock": */ p=scheduleText(p,4198954775231385900);
+    p=scheduleWord(p);
+    /* ,"choice": */ p=scheduleText(p,2507255186978296108); p=scheduleText(p,58);
+    p=scheduleWord(p);
+    /* ,"nextReady": */ p=scheduleText(p,7046809224943997228); p=scheduleText(p,122207460);
+    p=scheduleWord(p);
+    /* ,"read": */ p=scheduleText(p,32804093105574188);
+    p=scheduleWord(p);
+    /* ,"cancel": */ p=scheduleText(p,2511204426303721772); p=scheduleText(p,58);
+    p=scheduleWord(p);
+    /* ,"event":" */ p=scheduleText(p,4198994732943757612); p=scheduleText(p,34);
+    if (p<0) { return -1; }
+    i32 q=/* complete */ scheduleText(p,57371618252126179);
+    if (q<0) { q=/* await */ scheduleText(p,31360318433); }
+    if (q<0) { q=/* read */ scheduleText(p,211317490); }
+    if (q<0) { q=/* sleep */ scheduleText(p,30278252147); }
+    if (q<0) { q=/* yield */ scheduleText(p,27071706361); }
+    if (q<0) { q=/* trap */ scheduleText(p,236484980); }
+    p=q;
+    /* "} */ p=scheduleText(p,16034);
+    return p;
+}
+
+bool scheduleTrailer(i32 p) {
+    /* ],"status":" */ p=scheduleText(p,8353001996582164061); p=scheduleText(p,564514);
+    if (p<0) { return false; }
+    i32 q=/* complete */ scheduleText(p,57371618252126179);
+    bool done=q>=0;
+    if (q<0) { q=/* limit */ scheduleText(p,31360513260); }
+    bool bounded=!done && q>=0;
+    if (q<0) { q=/* property */ scheduleText(p,68631062118136176); }
+    if (q<0) { q=/* trap */ scheduleText(p,236484980); }
+    p=q;
+    /* ","steps": */ p=scheduleText(p,2515193524856067618); p=scheduleText(p,58);
+    p=scheduleNumber(p,10000);
+    /* ,"clock": */ p=scheduleText(p,4198954775231385900);
+    p=scheduleWord(p);
+    if (p<0) { return false; }
+    if (done) {
+        /* ,"value": */ p=scheduleText(p,4198929004599546156);
+        if (p<0) { return false; }
+        if (io_read(p)==45) {
+            if (io_read(p+1)==48) { return false; }
+            p=scheduleNumber(p+1,2147483648);
+        } else {
+            p=scheduleNumber(p,4294967295);
+        }
+    } else {
+        if (!bounded || io_read(p)!=125) {
+            /* ,"trap":"T */ p=scheduleText(p,2482762702739280172); p=scheduleText(p,84);
+            if (p<0) { return false; }
+            i32 i=0;
+            while (i<4) {
+                if (!caseDigit(io_read(p))) { return false; }
+                p=p+1;
+                i=i+1;
+            }
+            /* ","start": */ p=scheduleText(p,2515765133463557666); p=scheduleText(p,58);
+            p=scheduleWord(p);
+            /* ,"end": */ p=scheduleText(p,256282004640044);
+            p=scheduleWord(p);
+        }
+    }
+    /* }\n */ p=scheduleText(p,1405);
+    return p>=0 && io_read(p)== -1;
+}
+
+void scheduleCopy(i32 p,i32 end) {
+    while (p<end) { put(io_read(p)); p=p+1; }
+}
+
+i32 scheduleWords() {
+    i32 p=0;
+    /* C100-SCHEDULE-1\n */ p=scheduleText(p,5012803918418942147); p=scheduleText(p,45676317846212);
+    if (p<0 || io_read(p+2000000)!= -1) { return 2; }
+    /* {"schema":1,"executor":1,"revision":"r */ p=scheduleText(p,2505047228301496699); p=scheduleText(p,8486918900876515514); p=scheduleText(p,8233901232056219636); p=scheduleText(p,4198968380091956069); p=scheduleText(p,14626);
+    if (p<0 || !policyHex(p,p+16,16,false)) { return 2; }
+    p=p+16;
+    /* ","target":"x86_64-pc-linux-gnu","abi":4,"function":" */ p=scheduleText(p,8415995795778082338); p=scheduleText(p,3777813872586038562); p=scheduleText(p,8713263851077433389); p=scheduleText(p,7116401415982658477); p=scheduleText(p,7992650269618770281); p=scheduleText(p,19396583107492451);
+    if (p<0) { return 2; }
+    i32 name=p;
+    while (io_read(p)>0 && io_read(p)!=34) { p=p+1; }
+    if (!taskName(name,p)) { return 2; }
+    /* ","seed": */ p=scheduleText(p,4198924054954546722);
+    i32 seed=p;
+    i32 seedEnd=scheduleWord(p);
+    p=seedEnd;
+    /* ,"budget": */ p=scheduleText(p,2515708160727617836); p=scheduleText(p,58);
+    if (p<0 || io_read(p)==48) { return 2; }
+    i32 budget=p;
+    i32 budgetEnd=scheduleNumber(p,10000);
+    p=budgetEnd;
+    /* ,"fuel":10000000,"input":" */ p=scheduleText(p,3563626476949049644); p=scheduleText(p,2474940763726420016); p=scheduleText(p,19396584730802025);
+    if (p<0) { return 2; }
+    i32 scriptStart=p;
+    while (io_read(p)>0 && io_read(p)!=34) {
+        if (p-scriptStart>=65536) { return 2; }
+        p=p+1;
+    }
+    i32 size=p-scriptStart;
+    if (size%2!=0 || !policyHex(scriptStart,p,size,false)) { return 2; }
+    /* ","schedule":[ */ p=scheduleText(p,8487481300706956834); p=scheduleText(p,24549831404);
+    if (p<0) { return 2; }
+    if (io_read(p)!=93) {
+        i32 count=0;
+        while (true) {
+            if (count>=10000) { return 2; }
+            p=scheduleEvent(p);
+            if (p<0) { return 2; }
+            count=count+1;
+            if (io_read(p)!=44) { break; }
+            p=p+1;
+        }
+    }
+    if (!scheduleTrailer(p)) { return 2; }
+    /* --seed  */ lit(144200787875501);
+    scheduleCopy(seed,seedEnd);
+    /*  --steps  */ lit(2371078336780392096);
+    scheduleCopy(budget,budgetEnd);
+    if (size!=0) {
+        /*  --input-hex  */ lit(3308412375784969888); lit(69087976);
+        scheduleCopy(scriptStart,scriptStart+size);
+    }
+    put(10);
+    return io_finish();
+}
+
 // A persistent case is a canonical JSON array. Only a validated
 // identifier and decimal words may cross back to the argument adapter.
 // The VM checks the revision, signature, widths, trap and graph span.
@@ -3255,7 +3418,10 @@ i32 commandPlan() {
 i32 main() {
     if (io_mode()==89) { return discover(true); }
     if (io_mode()==81) { return llvmVersion(); }
-    if (io_mode()==82) { return witnessWords(); }
+    if (io_mode()==82) {
+        if (io_read(0)==67) { return scheduleWords(); }
+        return witnessWords();
+    }
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
         if (io_read(0)==33 && (io_read(1)==88 || io_read(1)==120)) {
