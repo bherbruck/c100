@@ -9770,7 +9770,7 @@ void captureSequences(i32 s) {
     }
 }
 
-// Single-source integer certificate service. The argv buffer names
+// Single-source certificate service. The argv buffer names
 // exactly one root function. In replay mode the first EOF separates
 // source from evidence. No certificate bytes enter the syntax tree.
 const i32 ISSUE_CERT = 60;
@@ -10064,6 +10064,98 @@ void certName(i32 token) {
     }
 }
 
+// Strict IEEE rules use the same tags as the bootstrap certificate
+// matrix. Goal fields 3..5 are the source radii. Field 6 is the exact
+// postcondition token, whose numerator and denominator keep all 64 bits.
+const i32 CERT_PRODUCT = 26;
+const i32 CERT_FUSED = 27;
+const i32 CERT_SEPARATE = 28;
+
+bool certNumerical(i32 rule) {
+    return rule==CERT_PRODUCT || rule==CERT_FUSED || rule==CERT_SEPARATE;
+}
+
+i32 certAccuracy(i32 s) {
+    i32 q = reg(ACCURACY_HEAD);
+    while (q!=0 && io_get(TYPE_BINDING,q)!=s) { q=io_get(NEXT,q); }
+    if (q==0 || kind(q)!=ACCURACY) { return 0; }
+    return q;
+}
+
+// Only goals that passed replayAccuracy enter this path. Resolve the
+// selected declaration by identity. Inspect the actual rounded operation
+// and stored endpoints, never approximations parsed from decimal text.
+i32 certNumericalGoal(i32 s) {
+    i32 q = certAccuracy(s);
+    if (q==0) { return 0; }
+    i32 ty = io_get(SYMBOL,s);
+    i32 root = io_get(OPERAND,q);
+    i32 count = io_get(ARITY,s);
+    i32 rule = CERT_PRODUCT;
+    i32 p = firstType(s);
+    i32 x = typeEnd(p)+1;
+    p=nextType(p);
+    i32 y = typeEnd(p)+1;
+    i32 box = io_get(LEFT,io_get(RIGHT,io_get(ARITY,s-1)));
+    i32 c = 0;
+    if (count==3) {
+        i32 z = typeEnd(nextType(p))+1;
+        c=cast<i32>(guardLimit(io_get(RIGHT,box),z,ty));
+        if (c==0) { return 0; }
+        box=io_get(LEFT,box);
+        if (kind(root)==FUSED) { rule=CERT_FUSED; }
+        else {
+            // A helper product needs an independently bound child proof.
+            if (kind(root)!=43 || kind(io_get(LEFT,root))!=42) { return 0; }
+            rule=CERT_SEPARATE;
+        }
+    } else {
+        if (count!=2 || kind(root)!=42) { return 0; }
+    }
+    i32 a = cast<i32>(guardLimit(io_get(LEFT,box),x,ty));
+    i32 b = cast<i32>(guardLimit(io_get(RIGHT,box),y,ty));
+    if (a==0 || b==0) { return 0; }
+    certSet(3,a); certSet(4,b); certSet(5,c); certSet(6,q);
+    return rule;
+}
+
+u64 certNumerator() { return magnitude(io_get(LEFT,certGoal(6)),0); }
+u64 certDenominator() { return magnitude(valueType(certGoal(6)),0); }
+
+void certUnsigned(u64 n) {
+    if (n>=10) { certUnsigned(n/10); }
+    certByte(48+cast<i32>(n%10));
+}
+
+void certNumericHeader(i32 rule, i32 width) {
+    if (rule==CERT_PRODUCT) { /* \nforall x y f */ certText(8665404409214923530); certText(214449312); }
+    else { /* \nforall x y z f */ certText(8665404409214923530); certText(3513539640480); }
+    certNumber(width); /*  result f */ certText(7368402906274953504); certNumber(width);
+    if (rule==CERT_PRODUCT) {
+        /* \nrequires finite(x)&&finite(y)\n */ certText(8343986276377655562); certText(8669877499533620000); certText(7343584795282740009); certText(21658792);
+        /* requires abs(x)<=1000&&abs(y)<=1000\n */ certText(2371030401997894386); certText(3565427378855145825); certText(2947477357894309936); certText(747810306925729017);
+        /* return mul-rne(x,y)\nensures finite(result)\n */ certText(8492244595268989682); certText(8744267843855226604); certText(8343986688151340329); certText(8237531935306052384); certText(45420581321189);
+        /* ensures abs(real(result)-real(x)*real(y))<=rational( */ certText(7008110296719751013); certText(8237562067730184674); certText(7342192644729960933); certText(7046947398644020833); certText(7054033269884343404); certText(179658982946036);
+    } else {
+        /* \nrequires finite(x)&&finite(y)&&finite(z)\n */ certText(8343986276377655562); certText(8669877499533620000); certText(7343584795282740009); certText(7628437178716683432); certText(354859758324);
+        /* requires abs(x)<= */ certText(2371030401997894386); certText(34605270996676961); certNumber(certGoal(3));
+        /* &&abs(y)<= */ certText(4347070159460520742); certText(61); certNumber(certGoal(4));
+        /* &&abs(z)<= */ certText(4347074557507031846); certText(61); certNumber(certGoal(5));
+        if (rule==CERT_FUSED) { /* \nreturn fma-rne(x,y,z)\n */ certText(7368376724156414218); certText(3238267554041131245); certText(2772342393); }
+        else { /* \nreturn add-rne(mul-rne(x,y),z)\n */ certText(7008088753966774538); certText(8492279469322236516); certText(8744267843855226604); certText(2772342313); }
+        /* ensures finite(result)\n */ certText(7368398266909390693); certText(8343984038706050921); certText(2772252277);
+        /* ensures abs(real(result)-(real(x)*real(y)+real(z)))<=rational( */ certText(7008110296719751013); certText(8237562067730184674); certText(8237283070669847013); certText(7342179451521413349); certText(7046947433005856353); certText(8249170970116265068); certText(22996349817092705);
+    }
+    certUnsigned(certNumerator()); certByte(44); certUnsigned(certDenominator());
+    /* )\ngoals finite-inputs exact-product-range  */ certText(7368398502851364137); certText(8132838395553150825); certText(8414843714649520757); certText(3308333380075829293); certText(1126841430258);
+    if (rule==CERT_FUSED) { /* exact-sum-range single-rounding  */ certText(7920650247569177701); certText(7630930854328957229); certText(7992692601188463598); certText(8807757028); }
+    if (rule==CERT_SEPARATE) { /* rounded-product-range sum-range two-roundings  */ certText(8096226582212737010); certText(7053964841013819378); certText(8240381906325697518); certText(3305606538604443489); certText(8345094579529021426); certText(32); }
+    /* finite-result absolute-error\ndependencies nearest-even-gradual-v1  */ certText(7342194706307855590); certText(8063566533141150451); certText(8063074092829194988); certText(7334599278900872562); certText(7046929482686034414); certText(7983715741614273266); certText(3303820984326075309); certText(530678);
+    if (rule==CERT_PRODUCT) { /* dyadic-grid-v1\n */ certText(8272750907630320868); certText(356998935145); }
+    if (rule==CERT_FUSED) { /* dyadic-fused-grid-v1\n */ certText(8488360739790683364); certText(3299352466687603443); certText(170230); }
+    if (rule==CERT_SEPARATE) { /* dyadic-two-grids-v1\n */ certText(8640357227214437604); certText(8528638084128560879); certText(1329); }
+}
+
 void certOrderName(i32 n, bool threeNames) {
     if (n==0) { certByte(120); return; }
     if (!threeNames) { certByte(121); return; }
@@ -10131,7 +10223,9 @@ void certHeader(i32 s, i32 width, i32 divisor) {
     if (rule==CERT_QUOTIENT) { /* checked-unsigned-v1 */ certText(8456514554258093155); certText(8528572149109783022); certText(49); }
     else {
         if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
-        else { /* checked-order-v1 */ certText(8024168990030525539); certText(219571048510066); }
+        else { if (certNumerical(rule)) { /* strict-ieee-v1 */ certText(7337128667559803507); certText(13401551589); }
+            else { /* checked-order-v1 */ certText(8024168990030525539); certText(219571048510066); }
+        }
     }
     /*  x86_64-pc-linux-gnu\nrule  */ certText(8096013859611884576); certText(7447796749231134435); certText(18462343705049838);
     if (rule==CERT_QUOTIENT) { /* ordered-quotient-v1 */ certText(8168284179989608815); certText(8528642824680060917); certText(49); }
@@ -10139,10 +10233,14 @@ void certHeader(i32 s, i32 width, i32 divisor) {
     if (rule==CERT_CLAMP) { /* branch-selection-v1 */ certText(7342757754787363170); certText(8528616471857263340); certText(49); }
     if (rule==CERT_MIN) { /* integer-minimum-v1 */ certText(7880115373536524137); certText(3597451891303937897); }
     if (rule==CERT_MAX) { /* integer-maximum-v1 */ certText(7880115373536524137); certText(3597451891303939169); }
+    if (rule==CERT_PRODUCT) { /* ieee-product-v1 */ certText(7268752086508597993); certText(1715398849013); }
+    if (rule==CERT_FUSED) { /* ieee-fma-v1 */ certText(3297680781244723945); certText(6390); }
+    if (rule==CERT_SEPARATE) { /* ieee-mul-add-v1 */ certText(3303908655622615785); certText(1715398586977); }
     /* \nmodule  */ certText(18462343677343370);
     i32 t = 2;
     while (kind(t)!=59) { certName(t); t=t+1; }
     /* \nfunction  */ certText(7989288596422882058); certText(32); certName(s);
+    if (certNumerical(rule)) { certNumericHeader(rule,width); return; }
     if (rule!=CERT_QUOTIENT) {
         certOrderHeader(rule,integerWidth(io_get(SYMBOL,s))<0,width);
         return;
@@ -10239,9 +10337,12 @@ void certRows() {
     i32 count = 3;
     if (rule==CERT_CLAMP) { count=8; }
     if (rule==CERT_QUOTIENT) { count=5; }
-    if (rule==CERT_SELECT) { count=2; }
+    if (rule==CERT_SELECT || rule==CERT_PRODUCT) { count=2; }
     i32 row = 0;
     while (row < count) {
+        if (rule==CERT_PRODUCT) { /* prd  */ certText(68761968); }
+        if (rule==CERT_FUSED) { /* fma  */ certText(68712166); }
+        if (rule==CERT_SEPARATE) { /* mad  */ certText(68759789); }
         if (rule==CERT_QUOTIENT) { /* lin  */ certText(68924652); }
         if (rule==CERT_CLAMP) { /* ord  */ certText(68761967); }
         if (rule==CERT_MIN || rule==CERT_MAX) { /* ext  */ certText(69024869); }
@@ -10468,12 +10569,131 @@ bool certCheckChoice() {
     return true;
 }
 
+// The constructor computes a binade by repeated division. Replay
+// checks its two boundaries and verifies the whole grid, including
+// the transition from subnormal to normal numbers.
+void certNumericDerive(i32 rule, i32 width) {
+    i32 a = certGoal(3);
+    i32 b = certGoal(4);
+    i32 c = certGoal(5);
+    i32 product = a*b;
+    i32 top = binade(cast<u64>(product));
+    i32 precision = 24;
+    if (width==64) { precision=53; }
+    if (rule==CERT_PRODUCT) {
+        certOffer(0,a,b,product,top);
+        i32 bias = 127;
+        if (width==64) { bias=1023; }
+        certOffer(1,precision-1,bias,precision-1-top,precision-top);
+        return;
+    }
+    i32 sum = product+c;
+    i32 last = binade(cast<u64>(sum));
+    i32 p = precision-top;
+    i32 z = precision-last;
+    certOffer(1,product,sum,top,last);
+    if (rule==CERT_FUSED) {
+        certOffer(0,a,b,c,1);
+        certOffer(2,p,z,1,z);
+    } else {
+        certOffer(0,a,b,c,2);
+        certOffer(2,p,z,1+cast<i32>(powerTwo(p-z)),p);
+    }
+}
+
+// Reject a proposed exponent before using it in a power or shift.
+// The largest supported sum is 1,001,000, strictly below 2^20.
+bool certBinade(i32 radius, i32 exponent) {
+    if (exponent<0 || exponent>19) { return false; }
+    u64 lower = powerTwo(exponent);
+    u64 r = cast<u64>(radius);
+    return lower<=r && r<2*lower;
+}
+
+bool certProductCheck(i32 ty, ProductGrid g, u64 n, u64 d) {
+    if (certGoal(3)!=1000 || certGoal(4)!=1000 || certField(0,0)!=1000 ||
+        certField(0,1)!=1000 || certField(0,2)!=1000000 ||
+        !certBinade(1000000,certField(0,3))) { return false; }
+    i32 spacing = g.fraction-certField(0,3);
+    if (certField(1,0)!=g.fraction || certField(1,1)!=g.bias ||
+        certField(1,2)!=spacing || certField(1,3)!=spacing+1) { return false; }
+    return compareError(n,d,1,spacing+1)==1 && productReplay(ty,n,d)==1;
+}
+
+bool certNumericCheck(i32 rule, i32 width) {
+    i32 ty = io_get(SYMBOL,io_get(CERT_STATE,CERT_FUNCTION));
+    if (!floatType(ty) || (ty==F32 && width!=32) || (ty==F64 && width!=64)) { return false; }
+    auto g = productGrid(ty);
+    u64 n = certNumerator();
+    u64 d = certDenominator();
+    if (rule==CERT_PRODUCT) { return certProductCheck(ty,g,n,d); }
+    i32 i = 0;
+    while (i<3) {
+        i32 radius = certField(0,i);
+        if (radius!=certGoal(3+i) || radius<1 || radius>1000) { return false; }
+        i=i+1;
+    }
+    i32 a = certField(0,0);
+    i32 b = certField(0,1);
+    i32 c = certField(0,2);
+    i32 product = a*b;
+    i32 sum = product+c;
+    if (certField(1,0)!=product || certField(1,1)!=sum ||
+        !certBinade(product,certField(1,2)) || !certBinade(sum,certField(1,3))) { return false; }
+    i32 p = g.fraction+1-certField(1,2);
+    i32 z = g.fraction+1-certField(1,3);
+    if (certField(2,0)!=p || certField(2,1)!=z || p<z || p-z>10) { return false; }
+    // A fused expression rounds at the sum alone. For two roundings,
+    // align both half-gaps at the product exponent before adding them.
+    bool fused = rule==CERT_FUSED;
+    i32 exponent = z;
+    u64 units = 1;
+    if (fused) {
+        if (certField(0,3)!=1) { return false; }
+    } else {
+        if (rule!=CERT_SEPARATE || certField(0,3)!=2) { return false; }
+        exponent=p;
+        units=powerTwo(p-z)+1;
+    }
+    if (cast<u64>(certField(2,2))!=units || certField(2,3)!=exponent ||
+        compareError(n,d,units,exponent)!=1) { return false; }
+    InputBox box = InputBox{x:cast<u64>(a),y:cast<u64>(b),z:cast<u64>(c)};
+    return sumReplay(ty,box,fused,n,d)==1;
+}
+
 bool certReplay(i32 rule, i32 width, i32 divisor) {
+    if (certNumerical(rule)) { return certNumericCheck(rule,width); }
     if (rule==CERT_QUOTIENT) { return certCheck(width,divisor); }
     if (rule==CERT_CLAMP) { return certCheckOrders(); }
     if (rule==CERT_MIN || rule==CERT_MAX) { return certCheckExtremum(rule==CERT_MIN); }
     if (rule==CERT_SELECT) { return certCheckChoice(); }
     return false;
+}
+
+void certNumericReport(i32 rule) {
+    /* ,"absoluteError":{"numerator":" */ irText4(8425024886981284140,8895888644592411365,8064125687671125794,72257906); irMagnitude(certNumerator());
+    /* ","denominator":" */ irText2(7627900908961568290,19396584181412078); irMagnitude(certDenominator()); /* "} */ irText(16034);
+    if (rule==CERT_PRODUCT) {
+        /* ,"halfGap":"1/ */ irText2(8125372472921559340,12719791394); irMagnitude(powerTwo(certField(1,3)));
+        /* ","checked":["finite-inputs","exact-product-range","finite-result","absolute-error"], */ irText6(7338491547910444578,7628437177754358116,8352443958439932660,3308332698227480098,8240412074855627120,7623619323981592417); irText4(8495925879082136814,8063566533525813868,8063074092829194988,93802866);
+    } else {
+        /* ,"inputRadii":[ */ irText2(7036262741641417004,3142378484964); irNum(certField(0,0)); irByte(44);
+        irNum(certField(0,1)); irByte(44); irNum(certField(0,2));
+        /* ],"roundings": */ irText2(7622830204566148701,15642457070); irNum(certField(0,3));
+        /* ,"productRadius": */ irText2(8414930991241236780,32804613878526162); irNum(certField(1,0));
+        /* ,"sumRadius": */ irText2(7622771826841407788,122206709); irNum(certField(1,1));
+        /* ,"errorEnclosure":" */ irText3(7965684113033744684,4198928903973893731,34); irNum(certField(2,2)); irByte(47); irMagnitude(powerTwo(certField(2,3)));
+        /* ","checked":["finite-inputs","exact-product-range", */ irText6(7338491547910444578,7628437177754358116,8352443958439932660,3308332698227480098,8240412074855627120,1521168807777);
+        if (rule==CERT_FUSED) { /* "exact-sum-range","single-rounding", */ irText4(8495679671684182690,3190122207569024749,8240346409658382754,3190131242844273391); }
+        else { /* "rounded-product-range","sum-range","two-roundings", */ irText6(3299334395495446818,8240412074855627120,8495628801831204705,3190122207569024749,7992692601209616930,194713365492964); }
+        /* "finite-result","absolute-error"], */ irText4(8240346685073158946,7008921633739864549,7303597965797226978,196718869870962);
+    }
+    /* "trusted":["frontend","goal reconstruction","C100 stream checker", */ irText6(2506701412176280098,7343606822290894266,7837318033013518958,8280377499846277408,2474881338411135477,7342507425977342147); irText2(7338491547910420193,725362);
+    /* "nearest-even-gradual-v1", */ irText3(3308403202792716066,7260870477941930853,24921046930632949);
+    if (rule==CERT_PRODUCT) { /* "dyadic-grid-v1"], */ irText2(7447703975236629026,3223039732316976370); }
+    if (rule==CERT_FUSED) { /* "dyadic-fused-grid-v1"], */ irText3(7375646381198701090,7265374077548329461,1536865106733); }
+    if (rule==CERT_SEPARATE) { /* "dyadic-two-grids-v1"], */ irText3(8384452697729692194,3307774419592247287,12006758646); }
+    /* "whole_program":false,"native_code":false}\n */ irText5(8278037429084634018,7047263801321501679,7631779967882852844,4198928421293126390,48302787342566);
 }
 
 void certReport(i32 s, i32 width, i32 divisor) {
@@ -10484,12 +10704,16 @@ void certReport(i32 s, i32 width, i32 divisor) {
     if (rule==CERT_MIN) { /* "profile":"checked-order-v1","rule":"integer-minimum-v1", */ irText6(2507294766995912738,7263091369010843962,3597452058788935597,4198928697812096546,3307215795504526498,8528612281020036333); irText(725297); }
     if (rule==CERT_MAX) { /* "profile":"checked-order-v1","rule":"integer-maximum-v1", */ irText6(2507294766995912738,7263091369010843962,3597452058788935597,4198928697812096546,3307215795504526498,8528612281020199149); irText(725297); }
     if (rule==CERT_SELECT) { /* "profile":"checked-boolean-v1","rule":"boolean-selection-v1", */ irText6(2507294766995912738,7263091369010843962,3304946336653898029,7339134090471839990,7046923399931141410,7631788474722211566); irText(194695679145839); }
+    if (rule==CERT_PRODUCT) { /* "profile":"strict-ieee-v1","rule":"ieee-product-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8487525628113416933,194695679146595); }
+    if (rule==CERT_FUSED) { /* "profile":"strict-ieee-v1","rule":"ieee-fma-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8528559227578970853,725297); }
+    if (rule==CERT_SEPARATE) { /* "profile":"strict-ieee-v1","rule":"ieee-mul-add-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,7015398408051061477,194695679144548); }
     /* "function":" */ irText2(7989288596422882082,564514);
     i32 i = start(s);
     while (i < finish(s)) { irByte(io_read(i)); i = i+1; }
     /* ","start": */ irText2(2515765133463557666,58); irNum(start(io_get(ARITY,s+1)));
     /* ,"end": */ irText(256282004640044); irNum(finish(io_get(VALUE,s+1)));
     /* ,"width": */ irText(4198942162248651052); irNum(width);
+    if (certNumerical(rule)) { certNumericReport(rule); return; }
     if (rule==CERT_QUOTIENT) {
         /* ,"divisor": */ irText2(8277562580172083500,7458); irNum(divisor);
         /* ,"checked":["sub-safe","divisor-nonzero","add-safe","range"], */ irText6(7263091369010843948,8312391121856027938,8562346826351080289,8853442942558009833,7262482189761902949,8233900728345196973); irText(196718842476385);
@@ -10517,9 +10741,15 @@ void certFinish() {
     if (s == 0) { fail(700,0,0); }
     i32 divisor = io_get(CERT_STATE,CERT_DIVISOR);
     i32 rule = certGoal(2);
+    if (floatType(io_get(SYMBOL,s))) {
+        rule=certNumericalGoal(s);
+        certSet(2,rule);
+    }
     if (rule==0) { fail(700,start(io_get(ARITY,s+1)),finish(io_get(VALUE,s+1))); }
     i32 width = cast<i32>(integerWidth(io_get(SYMBOL,s)));
     if (width<0) { width= -width; }
+    if (io_get(SYMBOL,s)==F32) { width=32; }
+    if (io_get(SYMBOL,s)==F64) { width=64; }
     certSet(0,width);
     bool replay = io_mode() == REPLAY_CERT;
     if (replay) {
@@ -10529,8 +10759,11 @@ void certFinish() {
         set(CERT_STATE,CERT_CURSOR,first);
     } else {
         set(CERT_STATE,CERT_CURSOR,0);
-        if (rule==CERT_QUOTIENT) { certDerive(divisor); }
-        else { certOrderDerive(rule); }
+        if (certNumerical(rule)) { certNumericDerive(rule,width); }
+        else {
+            if (rule==CERT_QUOTIENT) { certDerive(divisor); }
+            else { certOrderDerive(rule); }
+        }
     }
     certHeader(s,width,divisor);
     certRows();
