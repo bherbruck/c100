@@ -16,10 +16,10 @@ usage() {
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
-        'c100 prove FILE --certify NAME -o CERT [--json]' \
-        'c100 replay-proof FILE NAME CERT [--json]' \
+        'c100 prove FILE --certify NAME -o CERT [--root DIR] [--locked PIN] [--json]' \
+        'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 live FILE [--require-cert NAME CERT]' \
-        'ordinary check, build and run accept up to 32 --require-cert NAME CERT pairs' \
+        'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
         'c100 c-header FILE' \
@@ -96,8 +96,16 @@ EOF
 esac
 proof_target=
 case $actions in
-    '39 '*) proof_target=$4 ;;
-    40) proof_target=$3 ;;
+    '39 '*)
+        read -r prefix namearg actions <<EOF
+$actions
+EOF
+        pick "$namearg" "$@"; proof_target=$selected
+        actions="39 $actions" ;;
+    40)
+        proof_target=$3
+        certificate=$4
+        [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file' ;;
 esac
 pin=
 if [ "$pinarg" != 0 ]; then
@@ -147,6 +155,29 @@ compile() {
         "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
     else
         "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.."
+    fi
+}
+# Multi-pass proof requests use one root snapshot and one private lock.
+# An import can change between passes. Require the exact same bytes in
+# every proof and in the final check, translation or VM campaign.
+proof_snapshot() {
+    scratch
+    cp -P -- "$source" "$work/checked.c100" || fail 'cannot snapshot proof input'
+    source=$work/checked.c100
+    [ -f "$source" ] && [ ! -L "$source" ] || fail 'invalid proof input'
+    if [ -n "$pin" ]; then
+        cp -P -- "$pin" "$work/proof.lock" || fail 'cannot snapshot proof lock'
+        [ -f "$work/proof.lock" ] && [ ! -L "$work/proof.lock" ] || fail 'invalid proof lock'
+    else
+        compile --lock-project > "$work/proof.lock"
+    fi
+    pin=$work/proof.lock
+}
+replay() {
+    if [ -n "$pin" ]; then
+        compile --replay-proof-project-locked "$1" 6< "$2"
+    else
+        compile --replay-proof-project "$1" 6< "$2"
     fi
 }
 optimize() {
@@ -304,15 +335,10 @@ perform() {
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
             38) exec "$bin/c100-ir" --live "$source" ;;
             39)
-                scratch
-                cat < "$source" > "$work/source"
-                "$bin/c100-ir" --certify "$proof_target" < "$work/source" > "$work/product"
-                { cat "$work/source"; printf '\000'; cat "$work/product"; } > "$work/request"
-                "$bin/c100-ir" --replay-proof "$proof_target" < "$work/request" > "$work/report" ;;
-            40)
-                scratch
-                { cat < "$source"; printf '\000'; cat < "$pin"; } > "$work/request"
-                "$bin/c100-ir" --replay-proof "$proof_target" < "$work/request" ;;
+                proof_snapshot
+                compile --certify-project-locked "$proof_target" > "$work/product"
+                replay "$proof_target" "$work/product" > "$work/report" ;;
+            40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
             42) scratch; compile --linux-loopback-tls-project > "$work/module.ll" ;;
             43) scratch; compile --linux-loopback-tls-project-locked > "$work/module.ll" ;;
@@ -330,10 +356,7 @@ perform() {
 # The root still refers to the original project, never the scratch directory.
 case $actions in
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
-    '47 '*)
-        scratch
-        cat < "$source" > "$work/checked.c100"
-        source=$work/checked.c100 ;;
+    '47 '*) proof_snapshot ;;
 esac
 while [ "$actions" != "${actions#47 }" ]; do
     read -r prefix namearg certarg actions <<EOF
@@ -343,8 +366,7 @@ EOF
     pick "$certarg" "$@"; certificate=$selected
     [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
     if [ -n "$out" ] && [ "$out" -ef "$certificate" ]; then fail 'output aliases evidence'; fi
-    { cat "$source"; printf '\000'; cat < "$certificate"; } > "$work/request"
-    "$bin/c100-ir" --replay-proof "$fn" < "$work/request" > "$work/guard-report"
+    replay "$fn" "$certificate" > "$work/guard-report"
 done
 case $actions in
     '49 '*|'50 '*)

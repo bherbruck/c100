@@ -239,8 +239,10 @@ No foreign adapter or C compiler is needed. For TLS, use the separate
 
 Issuance snapshots the input, produces a candidate and checks it
 independently before publishing it. Failed checks preserve an existing
-file. Both commands can report the checked obligations and the
-trust boundary in JSON. The [proof guide](seed-certificates.md)
+file. Both commands accept `--root DIR` and `--locked PIN` for projects.
+The selected function belongs to the entry module. The checked graph
+may include local and installed imports. Both commands can report the
+checked obligations and the trust boundary in JSON. The [proof guide](seed-certificates.md)
 describes the exact proposition and the raw stream format.
 
 ### Require evidence before using a program
@@ -250,14 +252,16 @@ describes the exact proposition and the raw stream format.
     bin/c100 run examples/midpoint.c100 --require-cert midpoint build/mid.cert
     bin/c100 live examples/midpoint.c100 --require-cert midpoint build/mid.cert
 
-Ordinary check, build and run commands accept up to 32 requirements.
-All must replay against one source snapshot before checking the project
-or producing native code. You can also supply a project lock. The
-certificate profile still excludes imports. A proof covers the named
-proposition, not the executable. Runtime checks stay enabled.
+Ordinary check, build, run, fuzz and exhaustive commands accept up to
+32 requirements. For issuance and guarded commands the adapter uses
+`cp -P` to snapshot the entry and any supplied lock in private storage.
+Without `--locked`, it generates a temporary project lock. Every replay
+and the consuming check, translation or VM campaign must match that
+same import graph byte for byte. A proof covers only the named
+proposition. Runtime checks stay enabled.
 
-Live accepts one requirement. It opens both paths at startup and on
-each accepted reload request, then checks the candidate with fresh
+A single-file live session accepts one requirement. It opens both paths
+at startup and on each accepted reload request. It checks the candidate with fresh
 evidence even when the program bytes have not changed. Missing, stale,
 redirected or malformed evidence prevents publication. The previous
 revision and handles stay available. Changes to files between reloads

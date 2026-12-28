@@ -517,6 +517,80 @@ def certificates(folder):
     source.write_bytes(data.replace(b"/ 2",b"/ 3"))
     execute("check",source,*gate,status=1)
     source.write_bytes(data)
+    # Keep the import root distinct from both the entry and the private
+    # proof snapshot. A library member chosen by its own name isn't a
+    # valid substitute for a root declaration.
+    root = folder / "proof $ root"
+    root.mkdir()
+    helper = root / "accuracy.c100"
+    caller = folder / "product add.c100"
+    pin = folder / "proof pin"
+    artifact = folder / "blend.cert"
+    product = (BUILD.parent/"examples/numerical/accuracy.c100").read_bytes()
+    helper.write_bytes(product)
+    caller.write_bytes((BUILD.parent/"examples/numerical/product_add.c100").read_bytes())
+    project = ("--root", root)
+    execute("lock", caller, *project, "-o", pin)
+    locked = (*project, "--locked", pin)
+    export = ("prove", caller, "-o", artifact, "--json", "--certify", "blend")
+    check = ("replay-proof", caller, "blend", artifact)
+    report = json.loads(execute(*export, *locked))
+    assert report["dependencies"][0]["module"] == "accuracy"
+    assert report == json.loads(execute(*check, *project))
+    assert report == json.loads(execute(*check, "--json", *locked))
+    original = artifact.read_bytes()
+    for invalid in ((*check, *project, *project), (*export, *locked, "--locked", pin),
+                    (*export, "--certify", "blend"), (*check, "--locked"),
+                    ("prove", caller, *locked, "--certify", "blend", "-o", pin)):
+        execute(*invalid, status=2)
+    helper.write_bytes(product.replace(b"1000000000)", b"999999999)"))
+    execute(*check, *project, status=1)
+    execute(*export, *locked, status=1)
+    helper.write_bytes(product.replace(b"return x * y;", b"return y * x;"))
+    execute(*export, *project, status=1)
+    assert artifact.read_bytes() == original
+    helper.write_bytes(product)
+    assert json.loads(execute(*export, *project)) == report
+
+    # Every consuming command must see the same imports as every proof.
+    # Force an edit after successful replay, before returning to the adapter.
+    source.write_bytes(data.replace(b"module demo;", b"module demo; import lib;") +
+                       b"#pure bool test(bool b){return lib.flip(b);}")
+    lib = root / "lib.c100"
+    before = b"module lib;pub #pure bool flip(bool x){return !x;}"
+    lib.write_bytes(before)
+    execute("lock", source, *project, "-o", pin)
+    execute(*issue, *locked)
+    for campaign in ("exhaustive", "fuzz"):
+        assert json.loads(execute(campaign, source, "test", *gate, *locked))["ok"]
+    app = out.read_bytes()
+    stream = folder / "bin/c100-ir"
+    actual = folder / "bin/actual-ir"
+    stream.rename(actual)
+    try:
+        stream.write_text('#!/bin/sh\nset -e\n"${0%/*}/actual-ir" "$@"\n'
+                          'if [ "$1" = "$EDIT_AFTER" ]; then\n'
+                          '  printf "\\n" >> "$EDIT_DURING_PROOF"\nfi\n')
+        stream.chmod(0o700)
+        env["EDIT_DURING_PROOF"] = str(lib)
+        env["EDIT_AFTER"] = "--replay-proof-project-locked"
+        for request in (("check",source,*gate), ("build",source,*gate,"-o",out),
+                        ("run",source,*gate,"--print-result"), ("exhaustive",source,"test",*gate),
+                        ("fuzz",source,"test",*gate), ("check",source,*gate,*other)):
+            for options in (project, locked):
+                lib.write_bytes(before)
+                execute(*request, *options, status=1)
+                assert lib.read_bytes() == before+b"\n"
+                assert out.read_bytes() == app
+        env["EDIT_AFTER"] = "--certify-project-locked"
+        proof.write_bytes(b"previous evidence")
+        for options in (project, locked):
+            lib.write_bytes(before)
+            execute(*issue, *options, status=1)
+            assert lib.read_bytes() == before+b"\n"
+            assert proof.read_bytes() == b"previous evidence"
+    finally:
+        actual.replace(stream)
     print("Direct certificate publication, replay, mutation and refusal passed")
 
 

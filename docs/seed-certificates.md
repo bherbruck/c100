@@ -19,8 +19,9 @@ The first command reads a single source file and writes a certificate to
 standard output. The second reads source bytes, one NUL separator and
 the exact artifact through EOF, including its final newline. Extra bytes
 invalidate the artifact. Use a file or pipe that preserves the final newline.
-Both commands take exactly one function name. The total input limit is
-2 MiB, including the separator and evidence. The artifact limit is 8 KiB.
+Both single-file commands take exactly one function name. Their total
+input limit is 2 MiB, including the separator and evidence. The artifact
+limit is 8 KiB.
 
 A successful replay writes JSON naming the checked function, its
 half-open source byte span, operand width, trust assumptions and checked
@@ -69,7 +70,7 @@ bin/c100-ir --certify least <tests/replay/scalars.c100 >build/least.cert
 | [`ieee-product-v1`](float-proofs.md) | A product of finite operands with magnitudes at most 1,000 is finite and within the claimed absolute error. | 2 |
 | [`ieee-fma-v1`](multiply-add-proofs.md) | A fused multiply-add has one rounding at the sum. | 3 |
 | [`ieee-mul-add-v1`](multiply-add-proofs.md) | A separate multiplication and addition have two roundings. | 3 |
-| [`ieee-product-add-v1`](numerical-dependencies.md) | The caller satisfies a local product helper’s preconditions and both roundings meet the claimed bound. | 2 helper + 4 caller |
+| [`ieee-product-add-v1`](numerical-dependencies.md) | The caller satisfies a product helper’s preconditions and both roundings meet the claimed bound. | 2 helper + 4 caller |
 
 Use the exact clauses from the [product](../examples/numerical/accuracy.c100)
 or [multiply-add](../examples/numerical/multiply_add.c100) examples.
@@ -100,17 +101,55 @@ change to either field requires matching evidence even if the ratio
 is mathematically unchanged. A helper call requires separate dependency
 evidence and cannot use a direct two-rounding certificate.
 
-For the dependency rule, use `return product(x, y) + z;` and put the
-[product declaration](../examples/numerical/accuracy.c100) in the same
-module as the [caller](../examples/numerical/product_add.c100). Remove
-the import and qualifier. The helper can follow the caller in the file.
+For the dependency rule, the [caller](../examples/numerical/product_add.c100)
+can invoke an imported [product](../examples/numerical/accuracy.c100)
+or use `return product(x, y) + z;` with a local helper. A local helper
+can follow the caller in the file.
 The certificate binds both function names, signatures, modifiers,
 declared and inferred effects, and exact error fractions. Replay checks
 the two product rows before the caller’s three numerical rows and one
 argument-binding row. It uses the verified operation on the caller’s
 possibly narrower input range. A change to the call target or the
-helper’s claim invalidates the old evidence. Imported helpers still
-require the stage-zero driver.
+helper’s claim invalidates the old evidence.
+
+## Projects and locked dependencies
+
+With a standalone installation on PATH, run this from the checkout.
+
+```sh
+src=examples/numerical/product_add.c100
+mkdir -p build
+c100 lock "$src" -o build/product.lock
+c100 prove "$src" --locked build/product.lock --certify blend -o build/blend.cert
+c100 replay-proof "$src" blend build/blend.cert --locked build/product.lock
+c100 check "$src" --locked build/product.lock --require-cert blend build/blend.cert
+```
+
+The entry directory is the default import root. Override it with
+`--root DIR`. All nine rules support an entry that imports modules.
+The selected function must belong to the entry. Its dependency uses
+the fully qualified name of the resolved declaration, even when two
+modules export the same function name. A valid lock binds the module
+graph and exact imported bytes. Without a supplied lock a changed
+comment may leave a proposition valid. With a supplied lock the same
+edit fails with `E0304`. See [command snapshots](direct-dist.md#require-evidence-before-using-a-program)
+for how issuance and guarded execution share a graph.
+
+The low-level project modes use regular files and Linux directory
+descriptors. Here `stream` names the installed `bin/c100-ir` and `dist`
+names its installation root, containing `std/`.
+
+```sh
+"$stream" --certify-project-locked blend < "$src" \
+    3< examples/numerical 4< "$dist" 5< build/product.lock > build/other.cert
+"$stream" --replay-proof-project-locked blend < "$src" \
+    3< examples/numerical 4< "$dist" 5< build/product.lock 6< build/other.cert
+```
+
+For unlocked requests use `--certify-project` or `--replay-proof-project`
+and omit descriptor 5. These modes use the ordinary project limits and
+resolver. Evidence is read separately from the source graph. Missing,
+truncated, oversized or nonregular evidence fails replay.
 
 ## Reading a refusal
 
@@ -140,8 +179,9 @@ from the checked declaration. A renamed parameter can preserve a proof.
 Changing the module, function, width, divisor, comparison or exit
 requires matching evidence. The rules exclude generic instances,
 asynchronous functions, additional statements and additional contracts.
-Inputs cannot import other modules or claim the reserved standard
-library namespace.
+The single-file and live modes exclude imports. The installed standard
+library can supply imports under the reserved `std` namespace. A copied
+entry cannot claim that namespace.
 
 Generation and replay use a shared verifier. Replay reads the candidate
 rows from the supplied artifact and skips generation. The embedded

@@ -332,6 +332,75 @@ def guarded_ieee(stream):
             assert p.returncode == expected and json.loads(p.stdout)["ok"] == (expected == 0)
 
 
+def project_proofs(folder, stream, zero):
+    """Independent exchange over actual project and evidence descriptors."""
+    graph = folder / "lib $ modules"
+    nested = graph / "numbers"
+    nested.mkdir(parents=True)
+    src = folder / "entry.c100"
+    helper = nested / "accuracy.c100"
+    extra = graph / "extra.c100"
+    pin = folder / "project pin"
+    proof = folder / "evidence"
+    main = (ROOT / "examples/numerical/product_add.c100").read_bytes()
+    product = (ROOT / "examples/numerical/accuracy.c100").read_bytes()
+    # Resolve the helper through a shared import. A same-named declaration
+    # in another file must not supply the module name or signature.
+    main = main.replace(b"import accuracy;", b"import extra; import numbers.accuracy;")
+    product = product.replace(b"module accuracy;", b"module numbers . /* join */ accuracy;")
+    src.write_bytes(main)
+    helper.write_bytes(product)
+    extra.write_bytes(b"module extra; import numbers.accuracy; pub i32 product(){return 42;}")
+    pin.touch()
+    proof.touch()
+
+    def command(mode, name="blend", status=0):
+        script = 'exec "$1" "$2" "$3" < "$4" 3< "$5" 4< "$6" 5< "$7" 6< "$8"'
+        if mode == "--lock-project":
+            script = 'exec "$1" "$2" < "$4" 3< "$5" 4< "$6"'
+        return run(folder, "/bin/sh", "-c", script, "proof", stream, mode, name,
+                   src, graph, ROOT, pin, proof, status=status)
+
+    pin.write_bytes(command("--lock-project"))
+    run(folder, zero, "prove", src, "--root", graph, "--certify", "blend", "-o", proof, "--json")
+    good = proof.read_bytes()
+    assert b"call p numbers.accuracy product x y" in good
+    expected = json.loads(run(folder, zero, "replay-proof", src, "blend", proof, "--root", graph, "--json"))
+    expected.pop("trusted")
+    for suffix in ("", "-locked"):
+        issue = "--certify-project"+suffix
+        replay = "--replay-proof-project"+suffix
+        assert command(issue) == good
+        report = json.loads(command(replay))
+        report.pop("trusted")
+        assert report == expected
+        assert report["dependencies"][0]["module"] == "numbers.accuracy"
+        assert command(issue, "product", 1) == b"E0700 at [0,0)\n"
+        for invalid in (good[:-1], good+b"\0", b"", b"x"*8193,
+                        good.replace(b"numbers.accuracy", b"extra"),
+                        good.replace(b"prd 52", b"prd 23")):
+            assert invalid != good
+            proof.write_bytes(invalid)
+            assert command(replay, status=1).startswith(b"E0700 ")
+        proof.write_bytes(good)
+    # No import authority is granted by the original single-file modes.
+    assert run(folder, stream, "--certify", "blend", data=main, status=1).startswith(b"E0301 ")
+    helper.write_bytes(product+b"\n")
+    assert command("--certify-project") == good
+    assert command("--replay-proof-project-locked", status=1).startswith(b"E0304 ")
+    helper.write_bytes(product.replace(b"1000000000)", b"999999999)"))
+    assert command("--replay-proof-project", status=1).startswith(b"E0700 ")
+    assert command("--certify-project-locked", status=1).startswith(b"E0304 ")
+    helper.write_bytes(product.replace(b"return x * y;", b"return y * x;"))
+    assert command("--certify-project", status=1) == command("--replay-proof-project", status=1)
+    helper.write_bytes(product)
+    extra.write_bytes(extra.read_bytes()+b"void invalid(){#prove(false);}")
+    assert command("--certify-project", status=1) == command("--replay-proof-project", status=1)
+    extra.unlink()
+    extra.symlink_to(helper)
+    assert command("--certify-project", status=1).startswith(b"E0301 ")
+
+
 def exercise(folder, stream, zero):
     isolated = folder / "empty"
     isolated.mkdir()
@@ -437,6 +506,7 @@ def exercise(folder, stream, zero):
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
     check_orders(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
+    project_proofs(folder, stream, zero)
     assert not list(isolated.iterdir())
 
 
