@@ -1,9 +1,11 @@
 """Read-only standalone MCP parity and authority tests."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -13,6 +15,7 @@ SOURCE = ROOT / "tools/editor.c100"
 MIDPOINT = ROOT / "examples/midpoint.c100"
 FILE = 'src/café 🌕 "thing".c100'
 NAMES = ["check", "prove", "index", "search", "describe", "examples", "capabilities"]
+DIRECT_NAMES = [*NAMES, "certificate_coverage"]
 ENV = {"PATH": "", "C100_CLANG": "/missing/clang"}
 
 
@@ -47,12 +50,11 @@ def report(item):
 
 
 def parity(args, direct):
-    proof = {"function": "midpoint"} if direct else {}
     messages = [
         request("initialize", 0), {"jsonrpc": "2.0", "method": "notifications/initialized"},
         request("ping", 1234567890123456789012345), request("tools/list", "🌒"),
         call("check", 3, file=FILE), call("index", 4, file=FILE),
-        call("prove", -1, file=FILE, **proof), call("check", 5, file="bad.c100"),
+        call("prove", -1, file=FILE), call("check", 5, file="bad.c100"),
         b'{"id":"escape","jsonrpc":"2.0","metho\\u0064":"p\\u0069ng"}',
     ]
     items = query(args, messages)
@@ -60,24 +62,34 @@ def parity(args, direct):
     assert items[0]["result"]["protocolVersion"] == "2025-06-18"
     assert items[1]["result"] == items[-1]["result"] == {}
     tools = items[2]["result"]["tools"]
-    assert [t["name"] for t in tools] == ["c100_" + n for n in NAMES]
+    assert [t["name"] for t in tools] == ["c100_" + n for n in (DIRECT_NAMES if direct else NAMES)]
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     if direct:
-        for tool, key in zip(tools, (["file"], ["file", "function"], ["file"], ["query"], ["id"], ["id"], [])):
+        for tool, key in zip(tools, (["file"], ["file"], ["file"], ["query"], ["id"], ["id"], [], ["file"])):
             schema = tool["inputSchema"]
             assert schema["required"] == key and not schema["additionalProperties"]
-            assert schema["properties"] == {k: {"type": "string"} for k in key}
+            props = {k: {"type": "string"} for k in key}
+            if tool["name"] == "c100_prove":
+                props["function"] = {"type": "string"}
+            assert schema["properties"] == props
     check, index, proved, invalid = map(report, items[3:7])
     assert check["ok"] and index["module"] == "demo" and proved["ok"]
     assert invalid["diagnostics"][0]["code"] == "E0301"
     declarations = [(sym["name"], sym["start"], sym["end"]) for sym in index["symbols"]
                     if sym["kind"] == "function" and sym.get("declaration", True)]
     assert declarations == [("midpoint", 14, 141), ("main", 143, 207)], declarations
+    goals = [(g["kind"], g["status"], g["function"]) for g in proved["obligations"]]
+    assert len(goals) == proved["proved"] == 9 and proved["refuted"] == proved["unknown"] == 0
+    assert proved["inventory"]["replay"]["checked"] == 0
     if direct:
+        proved, summary = map(report, query(args, [call("prove", "proof", file=FILE, function="midpoint"),
+                                                   call("certificate_coverage", -2, file=FILE)]))
+        assert summary["summary"]["checked"] == 1 and summary["summary"]["unsupported"] == 1
+        assert not summary["whole_program"] and not summary["native_code"]
         assert proved["certificate"] == "checked" and proved["function"] == "midpoint"
         assert proved["rule"] == "ordered-quotient-v1" and not proved["whole_program"]
         assert not proved["native_code"] and proved["scope"] == "typed-ast"
-    return declarations
+    return declarations, goals
 
 
 def reports(args):
@@ -100,11 +112,11 @@ def reports(args):
     assert data[0]["diagnostics"][0]["code"] == "E0301" and "symbols" not in data[0]
     assert all(r["diagnostics"][0]["code"] == "E0700" for r in data[1:3])
     assert data[3]["symbols"] == [] and data[3]["module"] == "empty"
-    assert data[4]["matches"] == ["c100_prove"]
+    assert data[4]["matches"] == ["c100_prove", "c100_certificate_coverage"]
     assert data[5]["tool"]["name"] == "c100_check"
     assert data[6]["examples"][0]["arguments"]["function"] == "midpoint"
     assert not data[7]["ok"]
-    assert data[8]["tools"] == ["c100_" + n for n in NAMES]
+    assert data[8]["tools"] == ["c100_" + n for n in DIRECT_NAMES]
     assert not data[9]["ok"]
     assert data[10]["module"] == "seed" and len(data[10]["symbols"]) > 500
     assert data[11]["ok"] and data[12]["ok"]
@@ -114,14 +126,18 @@ def denied(args, outside):
     names = ("../outside.c100", str(outside), "out.c100", "link/outside.c100",
              "local.c100\0suffix", "fifo.c100", "missing.c100", "folder.c100",
              "big.c100", "local.txt", "src/../bad.c100", "./bad.c100", " ", 1)
-    messages = [call("check", i, file=name) for i, name in enumerate(names)]
+    messages = [call(tool, i, file=name) for i, name in enumerate(names)
+                for tool in ("check", "prove", "certificate_coverage")]
     messages.extend([
         call("build", 101, file=FILE), call("check", 102, file=FILE, root="/"),
-        call("prove", 103, file=FILE), call("prove", 104, file=FILE, function="--check"),
+        call("prove", 103, function="midpoint"), call("prove", 104, file=FILE, function="--check"),
         call("prove", 105, file=FILE, function="bad\0suffix"),
         call("prove", 106, file=FILE, function="a" * 128),
         call("search", 107, query="x" * 4097), call("search", 108, query=" "),
         call("describe", 109, query="name"), call("capabilities", 110, target="x"),
+        call("certificate_coverage", 114, file=FILE, function="main"),
+        call("prove", 115, file=FILE, locked="bad"), call("prove", 116, file=FILE, function=0),
+        call("certificate_coverage", 117, file=FILE, target="--check"),
         call("index", 111), request("tools/call", 112, name="c100_search", arguments=[]),
         b'{"jsonrpc":"2.0","id":113,"method":"tools/call","params":{"name":"c100_check",'
         b'"arguments":{"file":"bad.c100","f\\u0069le":"bad.c100"}}}',
@@ -205,14 +221,20 @@ def projects(exe, stream, folder, trace):
         log = folder / "imports.log"
         cmd = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log, "-e",
                "trace=execve,execveat,openat2,dup2", *cmd]
-    checked, symbols, proof = map(report, query(cmd, [check, index, prove]))
+    inventory = call("prove", 4, file=entry.name)
+    coverage = call("certificate_coverage", 5, file=entry.name)
+    checked, symbols, proof, goals, counts = map(report, query(cmd, [check, index, prove, inventory, coverage]))
+    assert goals["ok"] and {g["module"] for g in goals["obligations"]} >= {"app", "extra", "std.math"}
+    assert counts["summary"]["total"] == counts["summary"]["checked"] == 1
     assert checked["ok"] and symbols["ok"] and proof["ok"]
     assert [s["name"] for s in symbols["symbols"]] == ["range"]
     assert [d["module"] for d in proof["dependencies"]] == ["std.math", "extra"]
     assert proof["rule"] == "ordered-calls-v1" and proof["certificate"] == "checked"
     if trace:
         actions = log.read_text()
-        assert actions.count("execveat(") == 4
+        assert actions.count("execveat(") == 6
+        for option in ("--editor-inventory", "--editor-coverage"):
+            assert f'["c100-ir", "--mcp-file", "{option}"]' in actions
         assert 'openat2(3, "extra.c100"' in actions and 'openat2(4, "std/math.c100"' in actions
         for line in actions.splitlines():
             if "openat2(" in line:
@@ -224,7 +246,7 @@ def projects(exe, stream, folder, trace):
     nested.write_text("module nested; i32 f(){return missing;}")
     start = text.encode().index(b"import extra;")
     expected = {"code": "E0301", "start": start, "end": start + len("import extra;"), "dependency": True}
-    for item in query(project, [check, index, prove]):
+    for item in query(project, [check, index, prove, inventory, coverage]):
         assert report(item)["diagnostics"] == [expected], item
 
     entry.write_text("module app; import extra;")
@@ -237,7 +259,7 @@ def projects(exe, stream, folder, trace):
     (folder / "outside.c100").write_text("module extra;")
     extra.unlink()
     extra.symlink_to(folder / "outside.c100")
-    assert not report(query(plain, [check])[0])["ok"]
+    assert all(not report(reply)["ok"] for reply in query(plain, [check, inventory, coverage]))
     extra.unlink()
     os.mkfifo(extra)
     assert not report(query(plain, [check])[0])["ok"]
@@ -246,6 +268,143 @@ def projects(exe, stream, folder, trace):
     (root / "std/math.c100").write_text("module std.math;")
     assert not report(query(plain, [check])[0])["ok"]
     assert report(query(project, [check])[0])["diagnostics"][0]["code"] == "E0302"
+
+
+def entries(exe, stream, folder, level, tools, trace):
+    """Check the actual launcher and verify pinned entry requests stay read-only."""
+    package = folder / "install"
+    binary = package / "bin"
+    binary.mkdir(parents=True)
+    (package / "std").mkdir()
+    shutil.copy2(ROOT / "std/math.c100", package / "std")
+    driver = Path(shutil.copy2(ROOT / "tools/direct.sh", binary / "c100"))
+    driver.chmod(0o700)
+    shutil.copy2(exe, binary / "c100-lsp")
+    shutil.copy2(stream, binary / "c100-ir")
+    plan = command([stream, "--compiler"], (ROOT / "tools/direct.c100").read_bytes())
+    compile_module(binary, "c100-plan", plan, level, tools)
+    project = folder / "project $ 🌙"
+    project.mkdir()
+    dep = project / "local.c100"
+    src = project / "main.c100"
+    # A successful check or analysis cannot have invoked this main.
+    body = MIDPOINT.read_text().replace("module demo;", "module demo; import local;").replace(
+        "return 0;", "#check(false); return local.answer();")
+    local = "module local; pub i32 answer(){return 42;}"
+    dep.write_text(local)
+    src.write_text(body)
+    pins = folder / "entry locks"
+    pins.mkdir()
+    pin = pins / "main.c100.lock"
+    expected = command(["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                        "lock", stream, project, package])
+    pin.write_bytes(expected)
+    base = [driver, "mcp", "--project", project]
+    locked = [*base, "--locked", pins]
+    for args in ([driver, "mcp", "--project"], [*base, "--locked", pin], [*locked, "--locked", pins]):
+        command(args, status=2)
+    calls = [call("check", 1, file=src.name), call("prove", 2, file=src.name),
+             call("index", 3, file=src.name), call("prove", 4, file=src.name, function="midpoint"),
+             call("certificate_coverage", 5, file=src.name)]
+    ordinary = list(map(report, query(base, calls)))
+    assert all(r["ok"] for r in ordinary)
+    assert ordinary[1]["refuted"] == 1 and ordinary[1]["inventory"]["enforcement"]["guarded"] >= 1
+    assert ordinary[3]["certificate"] == "checked"
+    assert ordinary[4]["summary"]["unsupported"] == 1
+    commands = [exe, "--mcp", stream, project, package, "--entry", pins]
+    if trace:
+        log = folder / "entry.log"
+        commands = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log, "-e",
+                    "trace=execve,execveat,openat2,dup2,alarm", *commands]
+    assert list(map(report, query(commands, calls))) == ordinary
+    if trace:
+        events = log.read_text()
+        assert events.count("execve(") == 1 and events.count("execveat(") == 6
+        assert events.count("alarm(20)") == 6 and events.count('"--mcp-locked"') == 6
+        for op in ("check", "inventory", "symbols", "coverage"):
+            assert f'["c100-ir", "--mcp-locked", "--editor-{op}"]' in events
+        assert 'openat2(5, "main.c100.lock"' in events
+        for line in events.splitlines():
+            if "openat2(" in line:
+                assert all(x in line for x in ("RESOLVE_BENEATH", "RESOLVE_NO_XDEV", "RESOLVE_NO_SYMLINKS"))
+
+    # Every project tool validates its lock. An override or alternate
+    # spelling cannot read an unrelated file under the same grant.
+    for target in (pin, dep):
+        content = target.read_bytes()
+        target.write_bytes(content + b" ")
+        for reply in query(locked, calls):
+            assert report(reply)["diagnostics"][0]["code"] == "E0304", reply
+        target.write_bytes(content)
+    bad = [call("check", 7, file="main.c100", locked=""), call("prove", 8, file="./main.c100"),
+           call("index", 9, file=dep.name), call("certificate_coverage", 10, file=dep.name)]
+    assert all(r["error"]["code"] == -32602 for r in query(locked, bad))
+    caps, examples, listing = query(locked, [call("capabilities", 11), call("examples", 12, id="c100_prove"),
+                                              request("tools/list", 13)])
+    assert report(caps)["entry"] == "main.c100" and report(caps)["locked"] is True
+    assert report(examples)["examples"][0]["arguments"] == {"file": src.name}
+    for tool in listing["result"]["tools"]:
+        props = tool["inputSchema"]["properties"]
+        if "file" in props:
+            assert props["file"]["const"] == src.name
+
+    with subprocess.Popen(locked, env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        def send(msg):
+            proc.stdin.write(encode(msg) + b"\n")
+            proc.stdin.flush()
+
+        def receive():
+            return json.loads(proc.stdout.readline())
+
+        try:
+            send(calls[0])
+            assert report(receive())["ok"]
+            pin.unlink()
+            send(calls[1])
+            assert receive()["error"]["code"] == -32603
+            pin.write_bytes(expected)
+            # Refuse a repointed project rather than routing to a new grant.
+            moved = project.with_name("other")
+            project.rename(moved)
+            shutil.copytree(moved, project)
+            send(calls[2])
+            assert receive()["error"]["code"] == -32603
+            shutil.rmtree(project)
+            moved.rename(project)
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+            try:
+                with dep.open("r+b") as gate:
+                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                    send(calls[-1])
+                    assert signal.sigtimedwait({signal.SIGIO}, 10)
+                    src.write_text(body+" ")
+                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                    assert receive()["error"]["code"] == -32603
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                src.write_text(body)
+            send(calls[1])
+            assert report(receive()) == ordinary[1]
+            proc.stdin.close()
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert src.read_text() == body and pin.read_bytes() == expected and dep.read_text() == local
+    src.write_text("module demo;")
+    assert all(not report(r)["ok"] for r in query(base, calls))
+    src.write_text("module demo; i32 main(){#prove(false); return 0;}")
+    assert all(report(r)["diagnostics"][0]["code"] == "E0701" for r in query(base, calls))
+    src.write_text("module demo; import saved; i32 main(){return 0;}")
+    (project / "saved.c100").hardlink_to(src)
+    assert all(report(r)["diagnostics"][0]["code"] == "E0303" for r in query(base, calls))
+    for item in (pin, src):
+        saved = item.with_name("unsafe")
+        item.rename(saved)
+        item.symlink_to(saved)
+        command(locked, status=2)
+        item.unlink()
+        saved.rename(item)
 
 
 def main():
@@ -294,7 +453,8 @@ def main():
             sub.mkdir()
             pinning(exe, stream, sub, args.trace)
             projects(exe, stream, sub, args.trace)
-    print("Standalone MCP passed seven tools, proof replay, checked index and confinement at O0 and O2")
+            entries(exe, stream, sub, level, tools, args.trace)
+    print("Standalone MCP passed eight tools, proof replay, project locks, checked index and confinement at O0 and O2")
 
 
 if __name__ == "__main__":

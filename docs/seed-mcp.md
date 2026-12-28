@@ -1,8 +1,9 @@
 # Standalone read-only MCP in C100
 
 The [editor executable](../tools/editor.c100) has a separate MCP mode
-for checking a source file, listing its functions, replaying a named
-proof and discovering the server's own tools. It shares the LSP JSON
+for checking sources, listing their functions, reporting symbolic
+obligations and certificate coverage, replaying a named proof and
+discovering the server's own tools. It shares the LSP JSON
 parser. A pinned [direct compiler](direct-dist.md) handles each compiler
 query. No stage-zero compiler, build tool or script interpreter is needed
 to serve requests.
@@ -11,7 +12,9 @@ to serve requests.
 
 Start `bin/c100 mcp ROOT` from an extracted direct package. Omitting
 ROOT selects the current directory. For one checked function index
-use `bin/c100 index examples/midpoint.c100`.
+use `bin/c100 index examples/midpoint.c100`. Use
+[`bin/c100 mcp --project DIR`](#checking-a-project-entry) to restrict
+compiler queries to one project entry and optionally verify a lock.
 
 ## Build and launch from source
 
@@ -38,7 +41,42 @@ JSON report in `structuredContent` and its equivalent text in `content`.
 A compiler rejection sets `isError`. JSON-RPC errors distinguish invalid
 arguments, including inaccessible files, from checker failures.
 
-## Projects
+## Checking a project entry
+
+Generate the project's [entry lock](lock.md#locking-a-project-entry)
+once before starting a locked server. For an unlocked session omit the
+first command and the `--locked` option and its argument.
+
+```sh
+bin/c100 lock --project examples/project --entry -o reviewed-pins
+bin/c100 mcp --project examples/project --locked reviewed-pins <<'REQUESTS'
+{"jsonrpc":"2.0","id":1,"method":"initialize"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"c100_check","arguments":{"file":"main.c100"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"main.c100"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_certificate_coverage","arguments":{"file":"main.c100"}}}
+REQUESTS
+```
+
+The launcher chooses the project, installation and optional lock
+directories. Every compiler query takes exactly `main.c100` as its file
+argument. This restriction appears in the tool schemas. The
+`c100_capabilities` report includes `entry` and `locked`. The server
+requires regular entry and optional lock files at startup. Each worker
+reopens them, checks the entry signature, imports and mandatory proofs,
+and compares `main.c100.lock` against the current graph when locked.
+A changed dependency or lock can produce `E0304`. The lock binds the
+import selection and dependencies, allowing edits to the entry body.
+
+A worker rechecks file metadata and failed probes before publishing a
+result. The server also checks its directory identities before and
+after the worker. A detected concurrent edit, unavailable entry or
+lock, or replacement directory returns a checker failure (`-32603`).
+Retry once the inputs stabilize. These checks cannot exclude a change
+after the last probe. A named proof request issues and replays in
+separate workers. Replay reconstructs the goal from freshly read files.
+The server never writes a lock, runs the entry or scans the test suite.
+
+## Import resolution
 
 Import names resolve relative to the directory chosen at startup,
 independent of the entry file's subdirectory. For example, `import pkg.util;`
@@ -62,7 +100,8 @@ a source without imports.
 | --- | --- | --- |
 | `c100_check` | `file` | Check the import graph and report the first diagnostic code with byte span |
 | `c100_index` | `file` | Checked entry module name and ordinary root function declarations, with half-open UTF-8 byte spans |
-| `c100_prove` | `file`, `function` | Issue and replay a supported certificate for one named root function |
+| `c100_prove` | `file` | Symbolic proof inventory including imported concrete functions. Supplying an optional `function` requests certificate issue and replay for that root function instead |
+| `c100_certificate_coverage` | `file` | Root function coverage with checked, unsupported, rejected and failed counts |
 | `c100_search` | `query` | ASCII case-insensitive substring search of server tool names and descriptions |
 | `c100_describe` | `id` | Input schema and description of a tool such as `c100_prove` |
 | `c100_examples` | `id` | Sample arguments for the named tool |
@@ -71,15 +110,22 @@ a source without imports.
 The index appears only after all checks succeed. It omits declarations
 from dependencies, references, types, generic
 templates and private specializations. A rejected source produces no
-partial index. Proof requests require an ASCII identifier of at most 127
-bytes. A successful report covers one typed function, lists certificate
+partial index.
+
+A file-only `c100_prove` returns the [symbolic inventory](proof-inventory.md)
+in ordinary mode. Inspect each status and enforcement decision. Optional
+unknown or refuted obligations can retain runtime guards even when the
+compiler accepts the file. This analysis supplies no certificate. Coverage
+counts unsupported cases separately from checked cases.
+
+Named proof requests require an ASCII identifier of at most 127
+bytes. A successful replay covers one typed function, lists certificate
 dependencies for supported call graphs and explicitly
 excludes whole-program and native-code verification.
 
 The [stage-zero server](mcp.md) also supports a richer
-symbol index, general proof queries and installed library discovery.
-This profile accepts no target override. Discovery describes only this
-server. This profile has no lockfile mode.
+symbol index and installed library discovery. This profile accepts no
+target override. Discovery describes only this server.
 
 ## Authority and limits
 
@@ -104,12 +150,15 @@ malicious hard links. Isolate untrusted projects separately.
 
 The child uses anonymous files, an empty environment, a 20-second alarm
 and a fixed action selected from `--editor-check`, `--editor-symbols`,
-`--editor-certify` and `--editor-replay`. Only the last two receive a
-validated function name. Descriptor 3 supplies the project directory,
-4 the optional installation and 6 the replay certificate. Issue and
+`--editor-inventory`, `--editor-coverage`, `--editor-certify` and
+`--editor-replay`. Only the last two receive a validated function name.
+The fixed `--mcp-file`, `--mcp-main` and `--mcp-locked` prefixes distinguish
+the new file reports and project entry workers. Descriptor 3 supplies
+the project directory, 4 the optional installation, 5 the optional
+lock directory and 6 the replay certificate. In file mode issue and
 replay read the same entry snapshot and independently check the current
-dependencies. Keep the tree stable during a query.
-The server never runs project programs or writes project files.
+dependencies. Keep the tree stable during a query. The server never runs
+project programs or writes project files.
 
 Each request is limited to 65,536 bytes before LF, 64 JSON nesting
 levels and 4,096 decoded bytes per ID or tool argument. The final line
@@ -124,7 +173,8 @@ python3 tools/test_seed_mcp.py --stream "$C100_IR" --zero build/c100 --trace
 ```
 
 The suite builds the service at LLVM levels 0 and 2 and exercises all
-seven tools, project proofs, malformed and oversized lines, denied paths, root and
-checker replacement after startup and indexing the actual compiler.
+eight tools, imported proofs, entry lock changes, stale inputs, malformed
+and oversized lines, denied paths, root and checker replacement after
+startup and indexing the actual compiler.
 Optional `--zero` compares the shared subset with stage zero. Optional
 `--trace` checks the process and file syscall boundary with strace.

@@ -20,7 +20,7 @@ usage() {
         'c100 doc --project DIR [--locked DIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \
         'c100 fmt FILE [--check]' \
-        'c100 mcp [ROOT]' \
+        'c100 mcp [ROOT] | mcp --project DIR [--locked PINS]' \
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 index FILE' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
@@ -352,8 +352,13 @@ EOF
         fi
         exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
-    57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
-    51) case $argc in
+    51|57)
+        service=--stdio
+        if [ "$actions" = 57 ]; then
+            service=--mcp
+            if [ "$argc" -le 2 ]; then exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.."; fi
+        fi
+        case $argc in
             1) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
             2) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.." ;;
         esac
@@ -365,9 +370,9 @@ EOF
         if [ "$argc" = 5 ]; then
             directory "$5"
             pins=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid lock directory'
-            exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "${install%.}" --entry "${pins%.}"
+            exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --entry "${pins%.}"
         fi
-        exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "${install%.}" --entry ;;
+        exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --entry ;;
     '13 '*)
         actions=${actions#13 }
         entries=${actions#* 0 }
