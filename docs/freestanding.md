@@ -231,9 +231,10 @@ fixed-size rows. The [ledger](../examples/ledger.c100) updates a field
 through a mutable view, then sums the records through a shared view.
 Only byte slices cross the embedding boundary.
 
-`Option` and `Result` accept scalars, records, fixed arrays and other
-tagged values as success or error payloads. This includes arrays of
-nested records and arrays of thin functions. The [lookup example](../examples/seed_tags.c100)
+`Option` and `Result` accept scalars, records, fixed arrays, synchronous
+thin functions and other tagged values as success or error payloads.
+This includes arrays of nested records and arrays of thin functions.
+The [lookup example](../examples/seed_tags.c100)
 distinguishes a missing value from a failed search with a nested
 `Result<Option<usize>, LookupError>`. The [WebSocket parser](../std/ws.c100)
 returns a record with an optional mask offset. Both branches of each
@@ -371,8 +372,24 @@ callee cannot store or return it. A concrete lambda uses its own entry
 and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
-The direct profile excludes functions stored directly as tag payloads,
-allocation, floating point, workers and tasks.
+A [tagged callback](seed-callable-fields.md#tagged-payloads) retains its
+checked signature when copied, matched or propagated with `?`. Both
+`Some(f)` and `Err(f)` can carry a synchronous thin function. The
+following example uses a default value if the caller passes `None`.
+
+```c100
+type Op = fn(i32) -> i32;
+
+i32 apply(Option<Op> choice, i32 value) {
+    match (choice) {
+        Some(f) => { return f(value); }
+        None => { return value; }
+    }
+}
+```
+
+The direct profile excludes allocation, floating point, workers and tasks.
+A tag cannot store a borrowed callback or a capturing lambda.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 

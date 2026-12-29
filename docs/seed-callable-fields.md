@@ -82,8 +82,9 @@ capturing closures also apply.
 Live sessions accept named and inline thin signatures inside tags.
 An interactive VM task can retain a tagged async callback across a
 suspension. [Native live execution](seed-live-native.md#thin-functions)
-requires synchronous callbacks. C interfaces and freestanding transforms
-exclude direct callback payloads.
+and [freestanding transforms](freestanding.md) require synchronous
+callbacks. Freestanding functions can pass tagged callbacks internally.
+The embedding boundary and C interfaces exclude callback payloads.
 
 ## Seed limits
 
