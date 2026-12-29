@@ -126,13 +126,13 @@ def resources(cli, zero):
 
         def arrays_refused(body, token, cells):
             d = check(body)
-            capacity(d, "cells-per-array", 32768, cells)
+            capacity(d, "cells-per-array", 65536, cells)
             raw = src.read_bytes()
             lo = raw.rindex(token)
             hi = lo+len(token)
             assert d == dict(code="E0200", severity="error", file=str(src), start=lo, end=hi,
-                             resource="cells-per-array", limit=32768, requested=cells,
-                             message=f"Exceeded cells per array (limit 32768, requested {cells})")
+                             resource="cells-per-array", limit=65536, requested=cells,
+                             message=f"Exceeded cells per array (limit 65536, requested {cells})")
             proof = json.loads(run(cli, "prove", src, "--json", status=1))
             assert proof["diagnostics"] == [d] and "inventory" not in proof
             graph = json.loads(run(cli, "check", entry, "--root", src.parent, "--json", status=1))
@@ -141,21 +141,21 @@ def resources(cli, zero):
             for mode in ("--check", "--print-result", "--interpret"):
                 p = subprocess.run([stream, mode], input=raw, capture_output=True, timeout=10)
                 assert (p.returncode, p.stdout, p.stderr) == (1, b"", expected), (mode, p)
-            # Known capacity gap beyond 32768 cells. Keep the independent
+            # Known capacity gap beyond 65536 cells. Keep the independent
             # C99 acceptance visible even when the standalone limit fires.
-            if cells <= 65536:
+            if cells <= 131072:
                 assert json.loads(run(zero, "check", src, "--json"))["ok"]
 
         arrays_ok("void f(u8[257] a){}")
         arrays_ok("struct Pair{u8 a;u8 b;}; void f(Pair[129] a){}")
-        for count in (256, 511, 512, 513, 768, 769, 1023, 1024, 1025, 1280, 1536, 1793, 2048, 2049, 2304, 3072, 3841, 4095, 4096, 4097, 4608, 6144, 7937, 8191, 8192, 8193, 9216, 12288, 16129, 16383, 16384, 16385, 18432, 24576, 32513, 32767, 32768):
+        for count in (256, 511, 512, 513, 768, 769, 1023, 1024, 1025, 1280, 1536, 1793, 2048, 2049, 2304, 3072, 3841, 4095, 4096, 4097, 4608, 6144, 7937, 8191, 8192, 8193, 9216, 12288, 16129, 16383, 16384, 16385, 18432, 24576, 32513, 32767, 32768, 32769, 49152, 65281, 65535, 65536):
             arrays_ok(f"void f(u8[{count}] a){{}}")
         arrays_ok("struct Pair{u8 a;u8 b;}; void f(Pair[256] a){}")
-        for count in (32769, 49152, 65536, 2**60 - 1):
+        for count in (65537, 98304, 131072, 2**60 - 1):
             arrays_refused(f"void f(u8[{count}] a){{}}", b"u8", count)
-        for count in (257, 512, 513, 768, 1024, 1025, 1536, 2048, 2049, 3072, 4096, 4097, 6144, 8191, 8192, 8193, 12288, 16383, 16384):
+        for count in (257, 512, 513, 768, 1024, 1025, 1536, 2048, 2049, 3072, 4096, 4097, 6144, 8191, 8192, 8193, 12288, 16383, 16384, 16385, 24576, 32768):
             arrays_ok(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}")
-        for count in (16385, 24576):
+        for count in (32769, 49152):
             arrays_refused(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}", b"Pair", count*2)
         # Count the complete inactive row of an Option. Byte packing
         # never reduces the logical width under a discriminant.
@@ -170,37 +170,49 @@ def resources(cli, zero):
         arrays_ok("type Op=fn(i32)->i32;void f(Option<Op>[8193] rows){}")
         arrays_ok("type Op=fn(i32)->i32;void f(Option<Op[2]>[5462] rows){}")
         arrays_ok("void f(Option<u8[1023]>[32] a){}")
-        arrays_refused("void f(Option<u8[1024]>[32] a){}", b"Option", 32800)
-        arrays_refused("void f(Option<u8[32768]>[1] a){}", b"Option", 32769)
-        arrays_ok("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[4681] a){}")
-        arrays_refused("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[4682] a){}", b"R", 32774)
+        arrays_ok("void f(Option<u8[1023]>[64] a){}")
+        arrays_refused("void f(Option<u8[1024]>[64] a){}", b"Option", 65600)
+        arrays_refused("void f(Option<u8[65536]>[1] a){}", b"Option", 65537)
+        arrays_ok("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[9362] a){}")
+        arrays_refused("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[9363] a){}", b"R", 65541)
         # Forward references inside tagged rows must be costed after
         # their record layouts resolve, even for unused callback aliases.
-        arrays_ok("struct B{Option<R>[16384] slots;};struct R{i32 data;};")
-        arrays_refused("struct B{Option<R>[16385] slots;};struct R{i32 data;};", b"slots", 32770)
-        arrays_refused("struct B{Option<R[2]>[10923] slots;};struct R{i32 data;};", b"slots", 32769)
-        arrays_ok("type Read=fn(Option<R>[16384])->i32;struct R{i32 data;};")
-        arrays_refused("type Read=fn(Option<R>[16385])->i32;struct R{i32 data;};", b"Read", 32770)
+        arrays_ok("struct B{Option<R>[32768] slots;};struct R{i32 data;};")
+        arrays_refused("struct B{Option<R>[32769] slots;};struct R{i32 data;};", b"slots", 65538)
+        arrays_refused("struct B{Option<R[2]>[21846] slots;};struct R{i32 data;};", b"slots", 65538)
+        arrays_ok("type Read=fn(Option<R>[32768])->i32;struct R{i32 data;};")
+        arrays_refused("type Read=fn(Option<R>[32769])->i32;struct R{i32 data;};", b"Read", 65538)
         aliases = "type X0=Option<R>;" + "".join(
             f"type X{i}=Result<X{i-1},X{i-1}>;" for i in range(1, 12))
         arrays_ok(aliases + "type Both=X11[1261];struct R{i32 data;};")
-        arrays_ok(aliases + "type Both=X11[2520];struct R{i32 data;};")
-        arrays_refused(aliases + "type Both=X11[2521];struct R{i32 data;};", b"X11", 32773)
-        arrays_ok("struct B{Option<Option<R>[2]>[6553] slots;};struct R{i32 data;};")
-        arrays_refused("struct B{Option<Option<R>[2]>[6554] slots;};struct R{i32 data;};",
-                       b"slots", 32770)
-        arrays_ok("type T=Option<i32>[2];type Both=Result<T,T>[6553];")
-        arrays_refused("type T=Option<i32>[2];void f(Result<T,T>[6554] rows){}", b"Result", 32770)
-        arrays_ok("type Op=fn(i32)->i32;void f(Option<Op>[16384] rows){}")
-        arrays_refused("type Op=fn(i32)->i32;void f(Option<Op>[16385] rows){}", b"Option", 32770)
-        arrays_refused("type Op=fn(i32)->i32;void f(Option<Op[2]>[10923] rows){}", b"Option", 32769)
+        arrays_ok(aliases + "type Both=X11[5041];struct R{i32 data;};")
+        arrays_refused(aliases + "type Both=X11[5042];struct R{i32 data;};", b"X11", 65546)
+        arrays_ok("struct B{Option<Option<R>[2]>[13107] slots;};struct R{i32 data;};")
+        arrays_refused("struct B{Option<Option<R>[2]>[13108] slots;};struct R{i32 data;};",
+                       b"slots", 65540)
+        arrays_ok("type T=Option<i32>[2];type Both=Result<T,T>[13107];")
+        arrays_refused("type T=Option<i32>[2];void f(Result<T,T>[13108] rows){}", b"Result", 65540)
+        arrays_ok("type Op=fn(i32)->i32;void f(Option<Op>[32768] rows){}")
+        arrays_refused("type Op=fn(i32)->i32;void f(Option<Op>[32769] rows){}", b"Option", 65538)
+        arrays_refused("type Op=fn(i32)->i32;void f(Option<Op[2]>[21846] rows){}", b"Option", 65538)
+        # A forward tag has provisional stride one. Its resolved width
+        # can exceed UINT32_MAX even with only 65536 elements. Report
+        # the inner overflow first when it also exceeds INT32_MAX.
+        for example, token, count in (
+                ("struct B{Result<R,u8[65536]>[65536] slots;};", b"slots", 65536),
+                ("type Read=fn(Result<R,u8[65536]>[65536])->i32;", b"Read", 65536),
+                ("type T=Result<R,u8[65536]>;type Row=T[32768];struct B{Row[2] slots;};",
+                 b"slots", 32768)):
+            example += "struct R{i32 data;};"
+            arrays_refused(example, token, count * 65537)
+            assert json.loads(run(zero, "check", src, "--json"))["ok"]
         # A nested tagged declaration can exceed the storage budget
         # without materializing a value. Keep extents at target width.
-        prefix = "type Large=u8[32769];type Pair=Option<Large>[2];"
+        prefix = "type Large=u8[65537];type Pair=Option<Large>[2];"
         arrays_ok(prefix + "type Grid=Result<Pair,Pair>[3];struct B{Grid archive;};")
         arrays_ok("type Fn=fn(i32)->i32;type Row=Result<Fn[16385],u8>[2];")
-        arrays_refused(prefix + "void f(Pair rows){}", b"Pair", 65540)
-        arrays_refused(prefix + "type Grid=Result<Pair,Pair>[3];void f(Grid rows){}", b"Grid", 196623)
+        arrays_refused(prefix + "void f(Pair rows){}", b"Pair", 131076)
+        arrays_refused(prefix + "type Grid=Result<Pair,Pair>[3];void f(Grid rows){}", b"Grid", 393231)
         largest = 2**60 - 1
         full = f"Option<u8[{largest-1}]>"
         arrays_ok(f"type Max={full}[1];")
@@ -222,23 +234,23 @@ def resources(cli, zero):
         arrays_ok("type Rows=Option<Entry>[1];" + entry_record)
         arrays_ok("type Table=Option<Entry>[8];struct Entry{u64[1023] head;u64[1024] tail;};")
         arrays_ok("struct Box{Option<Entry[2]>[3] rows;};" + entry_record)
-        for decl in ("type Table=Entry[33];", "type Table=Option<Entry>[32];",
+        for decl in ("type Table=Entry[65];", "type Table=Option<Entry>[64];",
                      "type Table=Option<Entry>[2];type Use=fn(Table)->i32;"):
             assert check(entry_record + decl)["code"] == "E0200"
         # An oversized branch excludes runtime storage before a
         # forward record has resolved. Either branch can be larger.
-        mixed = "type Big=u8[32769];type Row=Result<Big,Header>[2];"
-        larger = "struct Header{u8[65537] bytes;};"
+        mixed = "type Big=u8[65537];type Row=Result<Big,Header>[2];"
+        larger = "struct Header{u8[131073] bytes;};"
         smaller = "struct Header{i32 item;};"
         arrays_ok(mixed + larger + "struct Archive{Row[2] rows;};")
-        arrays_refused(mixed + larger + "void f(Row entries){}", b"Row", 131076)
-        arrays_refused(mixed + smaller + "void f(Row entries){}", b"Row", 65540)
+        arrays_refused(mixed + larger + "void f(Row entries){}", b"Row", 262148)
+        arrays_refused(mixed + smaller + "void f(Row entries){}", b"Row", 131076)
         dag = mixed + "type X0=Row;" + "".join(
             f"type X{i}=Result<X{i-1},X{i-1}>[1];" for i in range(1, 11))
         arrays_ok(dag + larger)
-        arrays_refused(dag + larger + "void f(X10 rows){}", b"X10", 131086)
+        arrays_refused(dag + larger + "void f(X10 rows){}", b"X10", 262158)
         limit = f"struct Header{{u8[{largest-1}] bytes;}};"
-        exact = "Result<Header,u8[32769]>"
+        exact = "Result<Header,u8[65537]>"
         arrays_ok(f"type T={exact}[1];" + limit)
         for body in (f"type T={exact}[2];" + limit, f"struct Box{{{exact}[2] row;}};" + limit,
                      f"type T={exact}[1];type More=T[2];" + limit,
@@ -252,7 +264,7 @@ def resources(cli, zero):
         for items in (131071, 131072):
             array = "[" + ",".join(["x"] * items) + "]"
             issue = check("void f(u8[16384] x){auto a=" + array + ";}")
-            capacity(issue, "cells-per-array", 32768, items * 16384)
+            capacity(issue, "cells-per-array", 65536, items * 16384)
             assert src.read_bytes()[issue["start"]:issue["end"]] == array.encode()
 
         # Parameters require no temporary. Synchronous byte arrays
@@ -265,7 +277,7 @@ def resources(cli, zero):
         capacity(check("type A=u16[1024]; A f(){return [" + values + ",42];}"))
         arrays_ok("type A=u8[2048]; A f(){return [" + values + ",42," + values + ",42];}")
         arrays_ok("type A=u8[2048];type B=Option<A>;type C=Result<u16,B>;void use(C x){}")
-        for cells in (2049, 4095, 4096, 4097, 4608, 6144, 7937, 8191, 8192, 8193, 9216, 12288, 16129, 16383, 16384, 16385, 18432, 24576, 32513, 32767, 32768):
+        for cells in (2049, 4095, 4096, 4097, 4608, 6144, 7937, 8191, 8192, 8193, 9216, 12288, 16129, 16383, 16384, 16385, 18432, 24576, 32513, 32767, 32768, 32769, 49152, 65281, 65535, 65536):
             arrays_ok(f"type A=u8[{cells}];type B=Option<A>;type C=Result<u16,B>;void use(C x){{}}")
         # Wide lengths preserve element identity and the original
         # transfer, reborrow and conflict rules. A callback row uses a
@@ -287,7 +299,7 @@ def resources(cli, zero):
         arrays_ok("void f(u8[8184] x){auto a=x;}")
         for cells in (8185, 8192):
             capacity(check(f"void f(u8[{cells}] x){{auto a=x;}}"), slots, 1024, 1025)
-        for cells in (8193, 16383, 16384, 16385, 32767, 32768):
+        for cells in (8193, 16383, 16384, 16385, 32767, 32768, 32769, 49152, 65281, 65535, 65536):
             capacity(check(f"void f(u8[{cells}] x){{auto a=x;}}"), slots, 1024, 1 + (cells + 7) // 8)
         arrays_ok("void f(u8[4088] x){auto a=x;auto b=x;}")
         capacity(check("void f(u8[4089] x){auto a=x;auto b=x;}"), slots, 1024, 1026)
@@ -403,18 +415,18 @@ def resources(cli, zero):
             d = check("type A85=A84[1];" + chain + tail + "void use(A85 x){}")
             expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
             assert d == expected and d["message"] == "Recursive or excessively nested type"
-        # Keep all seven high length bits separate from cached row rank.
+        # Keep all eight high length bits separate from cached row rank.
         for rank in (127, 254):
-            for length in (2048, 2049, 4096, 4097, 8192, 8193, 16129, 16384, 16385, 32513, 32768):
+            for length in (2048, 2049, 4096, 4097, 8192, 8193, 16129, 16384, 16385, 32513, 32768, 32769, 49152, 65281, 65535, 65536):
                 arrays_ok(grid + f"void use(A{rank}[{length}] x){{}}")
-            capacity(check(grid + f"void use(A{rank}[32769] x){{}}"), "cells-per-array", 32768, 32769)
+            capacity(check(grid + f"void use(A{rank}[65537] x){{}}"), "cells-per-array", 65536, 65537)
         rows = "type Row=u8[129];type Grid=Row[2];"
         check(rows, status=0)
         arrays_ok(rows + "void use(Grid x){}")
         arrays_ok(rows.replace("129", "256") + "void use(Grid x){}")
-        for count in (257, 512, 513, 768, 1024, 1025, 1536, 2048, 2049, 3072, 4096, 4097, 6144, 8191, 8192, 8193, 12288, 16383, 16384):
+        for count in (257, 512, 513, 768, 1024, 1025, 1536, 2048, 2049, 3072, 4096, 4097, 6144, 8191, 8192, 8193, 12288, 16383, 16384, 16385, 24576, 32768):
             arrays_ok(rows.replace("129", str(count)) + "void use(Grid x){}")
-        for count in (16385, 24576):
+        for count in (32769, 49152):
             wider = rows.replace("129", str(count))
             check(wider, status=0)  # Declaring an alias does not materialize it.
             arrays_refused(wider + "void use(Grid x){}", b"Grid", count*2)
@@ -425,14 +437,14 @@ def resources(cli, zero):
                    for item in symbols)
         arrays_ok(aliases + "struct Box{Big v;};")
         for use in ("void take(Alias v){}", "type Take=fn(Big)->void;"):
-            capacity(check(aliases + use), "cells-per-array", 32768, 2**60 - 1)
+            capacity(check(aliases + use), "cells-per-array", 65536, 2**60 - 1)
         # Enclosing layouts must retain the full width and rank. In
         # particular, no truncated payload may reach either runtime.
         declarations = (
             "pub type L=u8[1048576];pub type T=Option<L>;type P=T*;",
             "type T=Result<i32,u8[1152921504606846974]>;struct Box{T v;};",
             "struct Box{u8[1152921504606846975] v;};",
-            grid + "struct Box{A129[32769] v;};type T=Option<Box>;",
+            grid + "struct Box{A129[65537] v;};type T=Option<Box>;",
         )
         for prefix in declarations:
             arrays_ok(prefix + "i32 main(){return 42;}")
@@ -460,9 +472,9 @@ def resources(cli, zero):
         for edit, resource, limit, requested, token in (
                 (at_limit.replace("void f", "i32 main") + "return 0;}", slots, 1024, 1025, None),
                 (levels + "type Table=X33[1];i32 main(){return 0;}", "tagged-type-depth", 32, 33, b"X33"),
-                ("type Pair=Option<u8[32769]>[2];void f(Pair rows){}i32 main(){return 0;}",
-                 "cells-per-array", 32768, 65540, b"Pair"),
-                ("void f(u8[32769] a){} i32 main(){return 0;}", "cells-per-array", 32768, 32769, b"u8")):
+                ("type Pair=Option<u8[65537]>[2];void f(Pair rows){}i32 main(){return 0;}",
+                 "cells-per-array", 65536, 131076, b"Pair"),
+                ("void f(u8[65537] a){} i32 main(){return 0;}", "cells-per-array", 65536, 65537, b"u8")):
             check("i32 main(){return 42;}", status=0)
             with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env={"PATH": ""}) as child:
@@ -1277,18 +1289,18 @@ def inline_fields(cli, zero):
                     assert report["ok"]
         # A one-word thin field still charges the full callback input.
         # Keep the old 4,096-cell boundary as positive coverage as well.
-        for size in (1365, 1366, 2730, 2731, 5461, 5462, 10922, 10923):
+        for size in (1365, 1366, 2730, 2731, 5461, 5462, 10922, 10923, 21845, 21846):
             signature = f"struct R{{fn(S[{size}])->i32 f;}};"
             row = "struct S{u8 a;u8 b;bool c;};"
             cells = size * 3
             for order in (signature + row, row + signature):
                 src.write_text("module slots;" + order)
                 assert json.loads(run(zero, "check", src, "--json"))["ok"]
-                report = json.loads(run(cli, "check", src, "--json", status=int(cells > 32768)))
-                if cells > 32768:
+                report = json.loads(run(cli, "check", src, "--json", status=int(cells > 65536)))
+                if cells > 65536:
                     d, = report["diagnostics"]
                     assert d["code"] == "E0200" and d["resource"] == "cells-per-array", d
-                    assert (d["requested"], d["limit"]) == (cells, 32768), d
+                    assert (d["requested"], d["limit"]) == (cells, 65536), d
                 else:
                     assert report["ok"]
 

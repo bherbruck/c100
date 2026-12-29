@@ -77,7 +77,7 @@ checks storage in declaration order and adds the discriminant.
 A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. Each stored record or fixed array can
-use up to 32,768 logical cells. A record also needs to fit in 1,023
+use up to 65,536 logical cells. A record also needs to fit in 1,023
 storage words. An unused record or tag declaration can contain larger
 scalar, supported tagged and thin callback arrays up to the target
 address limit. For example, `type Pair=Option<u8[16385]>[2];` has
@@ -85,7 +85,7 @@ address limit. For example, `type Pair=Option<u8[16385]>[2];` has
 a record, fixed array or tag. The compiler checks each extent and
 discriminant without allocating LLVM storage. Using this row as a
 value, pointer target or view element exceeds the storage budget.
-Arrays of records retain the 32,768-cell limit, including nested and
+Arrays of records retain the 65,536-cell limit, including nested and
 tagged record elements. If a record fits that logical bound but
 exceeds 1,023 storage words, its enclosing rows also remain
 declaration-only. For example, given `struct Entry {u64[1024] data;};`,

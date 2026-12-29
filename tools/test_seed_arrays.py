@@ -257,6 +257,12 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         ("type A=i32[16384];", "A"),
         ("type A=i32[16385];", "A"),
         ("type A=i32[32768];", "A"),
+        ("type A=i32[32769];", "A"),
+        ("type A=i32[65536];", "A"),
+        ("type Row=u8[32768];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[65536];", "Callbacks"),
+        ("type T=Result<u8[65536],u8>;type U=Option<T>;", "U"),
+        ("struct Pair{i32 x;i32 y;};type A=Pair[32768];", "A"),
         ("type Row=u8[16384];type Table=Row[2];", "Table"),
         ("type Fn=fn(i32)->i32;type Callbacks=Fn[32768];", "Callbacks"),
         ("type T=Result<u8[32768],u8>;type U=Option<T>;", "U"),
@@ -291,21 +297,21 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
     # An unused alias has no storage requirement. Request storage
     # and confirm failure leaves the old binary in place.
     wide = [
-        ("type A=i32[32769];", "A"),
-        ("type Row=u8[16385];type Table=Row[2];", "Table"),
-        ("type Fn=fn(i32)->i32;type Callbacks=Fn[32769];", "Callbacks"),
+        ("type A=i32[65537];", "A"),
+        ("type Row=u8[32769];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[65537];", "Callbacks"),
         ("type Fn=fn()->void;type Table=Fn[1152921504606846975];type Alias=Table;", "Alias"),
     ]
     # Wide array metadata must survive enclosing records, both alternatives
     # of a tag, and another tag or alias. None of these declarations allocates.
     wide += [
         ("type Fn=fn(i32)->i32;type A=Fn[1025];type T=Option<A>;struct R{T x;};", "R"),
-        ("type A=u8[32769];struct R{A x;};", "R"),
-        ("struct R{u8[32769] x;};type T=Option<R>;", "T"),
-        ("type A=u8[32769];type T=Option<A>;type P=T*;", "T"),
-        ("type T=Result<i32,u8[32769]>;type U=Result<T,T>;", "U"),
-        ("type Row=u8[16385];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
-        ("type Fn=fn(i32)->i32;type A=Fn[32769];type T=Option<A>;struct R{T x;};", "R"),
+        ("type A=u8[65537];struct R{A x;};", "R"),
+        ("struct R{u8[65537] x;};type T=Option<R>;", "T"),
+        ("type A=u8[65537];type T=Option<A>;type P=T*;", "T"),
+        ("type T=Result<i32,u8[65537]>;type U=Result<T,T>;", "U"),
+        ("type Row=u8[32769];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
+        ("type Fn=fn(i32)->i32;type A=Fn[65537];type T=Option<A>;struct R{T x;};", "R"),
     ]
     for decl, name in former + wide:
         path.write_text("module demo; " + decl + " i32 main(){u8[1] a=[42];return cast<i32>(a[0]);}")
@@ -323,9 +329,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         "type T=Option<u8[1025]>;void f(){T x=None;}",
         "type T=Result<i32,u8[1025]>;void f(){T x=Ok(1);}",
         "type T=Option<u8[1025]>;type H=fn(T)->i32;void f(H h){auto x=h(None);}",
-        "type T=Option<u8[32769]>;type P=T*;void f(P a){}",
-        "struct Pair{i32 x;i32 y;};type A=Pair[16385];",
-        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[2049];struct Pair{i32 x;i32 y;};",
+        "type T=Option<u8[65537]>;type P=T*;void f(P a){}",
+        "struct Pair{i32 x;i32 y;};type A=Pair[32769];",
+        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[4097];struct Pair{i32 x;i32 y;};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         # The cold IR also rejects the maximal layout as a parameter.

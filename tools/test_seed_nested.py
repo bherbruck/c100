@@ -263,12 +263,12 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     for n, width in ((129, 65), (256, 128), (257, 129), (512, 256), (513, 257),
                      (1024, 512), (1025, 513), (2048, 1024), (2049, 1025),
                      (4096, 2048), (4097, 2049), (8192, 4096), (8193, 4097),
-                     (16384, 8192), (16385, 8193)):
+                     (16384, 8192), (16385, 8193), (32768, 16384), (32769, 16385)):
         forward = (f"struct Outer{{Rows values;}};type Rows=Row[{n}];"
                    "struct Row{i32 a;i32 b;};")
         nested = f"struct Row{{u8[{width}] data;}};type Rows=Row[4];"
         for decl, cells in ((forward, 2 * n), (nested, 4 * width)):
-            if cells > 32768:
+            if cells > 65536:
                 oversized.append((decl, "E0200"))
             else:
                 path.write_text("module demo;" + decl + "i32 main(){return 0;}")
@@ -291,7 +291,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
         (unused + "void take(S x){}", "E0200"),
         (unused + aliases + "void take(X31 x){}", "E0200"),
         (copies.replace("256", "2041"), "E0200"),
-        (rows.replace("[1]", "[16385]") + "void take(S x){}", "E0200"),
+        (rows.replace("[1]", "[65537]") + "void take(S x){}", "E0200"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
     ]:
         path.write_text("module demo;" + decl + "i32 main(){return 0;}")
