@@ -4782,7 +4782,7 @@ i32 replayPair(i32 p,i32 mode,i32 status) {
 // Two stages can return the same wrong answer. Validate the compared
 // interpreter streams with the same manifest semantics as an installed
 // test. No result, source length or descriptor number comes from argv.
-// NUL V basename NUL status LF, with regular files on fds 3 through 6.
+// NUL Z basename NUL status LF, with regular files on fds 3 through 6.
 i32 rebuildValue() {
     i32 stop=limit(2);
     if (stop<8 || stop>257 || !installedCase(2,stop-5) ||
@@ -4897,7 +4897,7 @@ i32 rebuildReplay() {
         p=replayPair(p,73,interpreted);
         if (!plan) {
             // Reject missing and swapped receipts.
-            if (p<0 || io_read(p)!=86 || p+end-name+2>size || !sameRange(name,end+1,p+1)) { return 2; }
+            if (p<0 || io_read(p)!=90 || p+end-name+2>size || !sameRange(name,end+1,p+1)) { return 2; }
             p=p+end-name+2;
         }
         p=replayPair(p,76,checked);
@@ -9962,7 +9962,7 @@ i32 main() {
         i32 op=io_read(1);
         if (op==75 || op==82 || op==87) { return nativeRecord(op); }
         if (op==73) { return nativeInputs(); }
-        if (op==86) { return rebuildValue(); }
+        if (op==90) { return rebuildValue(); }
         if (op==70 || op==71) { return cacheIdentity(); }
         if (op==74) {
             if (!nativeConfirmation(2)) { return 2; }

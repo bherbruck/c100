@@ -305,7 +305,7 @@ compare_replay() {
         done
     done
     if [ "$1" = I ]; then
-        printf '\000V%s\000%s\n' "${fixture#tests/cases/}" "$status" > "$work/value"
+        printf '\000Z%s\000%s\n' "${fixture#tests/cases/}" "$status" > "$work/value"
         "$work/bin/c100-plan" --lock-project < "$work/value" 3< "$work/tests/manifest.json" \
             4< "$work/$fixture" 5< "$work/stage3.out" 6< "$work/stage3.err" \
             >> "$work/replay" || fail "self-rebuild mismatch $fixture interpreter result"

@@ -8014,7 +8014,7 @@ def rebuild_transcript(planner):
                      observation(b"C", int(bad), b"-+" if bad else b"--") +
                      observation(b"D", int(bad), b"-+" if bad else b"+-") +
                      observation(b"I", 101 if trap else int(bad), b"-+" if bad or trap else b"+-") +
-                     b"V" + Path(row["file"]).name.encode() + b"\0" +
+                     b"Z" + Path(row["file"]).name.encode() + b"\0" +
                      observation(b"L", int(bad), b"-+" if bad else b"+-"))
 
     with tempfile.TemporaryDirectory() as temp:
@@ -8029,7 +8029,7 @@ def rebuild_transcript(planner):
         # Both stages can agree on a plausible but incorrect result.
         # Check the value, the code and the span against the actual input.
         def value(name, status, out, err, valid=False, source=b"x"*47, data=manifest):
-            key = b"V"+name.encode()+b".c100\0"
+            key = b"Z"+name.encode()+b".c100\0"
             raw = b"\0"+key+str(status).encode()+b"\n"
             attached_plan(planner, Path(temp), raw, data, source, out, err,
                           expected=key if valid else b"")
@@ -8088,7 +8088,7 @@ def rebuild_transcript(planner):
             (b"T0+-0+-", b"T0--0--"), (b"T1-+1-+", b"T0+-0+-"),
             (b"C0--0--", b"C0+-0+-"), (b"C1-+1-+", b"C1-+0--"),
             (b"D0+-0+-", b"D0--0--"), (b"D1-+1-+", b""),
-            (b"Vzero.c100\0", b"Vgroup.c100\0"), (b"Vlex.c100\0", b""),
+            (b"Zzero.c100\0", b"Zgroup.c100\0"), (b"Zlex.c100\0", b""),
             (b"I101-+101-+", b"I0+-0+-"), (b"I0+-0+-", b"I101-+101-+"),
             (b"I1-+1-+", b"I1-+1+-"), (b"L0+-0+-", b"L0--0--"),
             (b"L1-+1-+", b"L0+-0+-"), (b"L0+-0+-", b"L00+-0+-"),
