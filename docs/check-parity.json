@@ -10,36 +10,36 @@
   },
   "bindings": {
     "accuracyNames": 2,
-    "api": 1881,
+    "api": 1912,
     "arenaNames": 39,
-    "calls": 1331,
-    "modules": 758,
-    "symbols": 14481,
+    "calls": 1348,
+    "modules": 764,
+    "symbols": 14641,
     "taskEvents": 264,
     "templateNames": 97,
     "templates": 97
   },
-  "corpusSHA256": "c0559b6edce0fba4795d1d555580c49bda24c9ae048b63efd353fd5b46268d3e",
+  "corpusSHA256": "20cb7287263baee2c6328b0335df18e1c24932a4f8eb272beafada649817f98c",
   "counts": {
-    "accepted": 758,
+    "accepted": 764,
     "rejected": 142
   },
   "gaps": [],
-  "inputs": 900,
+  "inputs": 906,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 12,
-    "verified": 310
+    "verified": 315
   },
   "nativeO2": {
-    "matchedResult": 256,
+    "matchedResult": 261,
     "matchedTrap": 53,
     "unboundedLoopExcluded": 1
   },
   "schema": 1,
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 255,
+    "matchedResult": 260,
     "matchedResultWithExplicitFuel": 1,
     "matchedTrap": 53
   }
