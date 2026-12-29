@@ -563,6 +563,15 @@ child PID and output descriptor. Its three callbacks wait, read and
 publish. It retries interrupted waits, requires the requested PID and
 rejects responses that fill the selected buffer. A snapshot uses
 separate scratch storage and preserves the previous evidence length.
+The compiler-only `//+efds` block takes eight scalars for the service,
+checker, action, evidence length, entry kind and three directory grants.
+Five callbacks set an alarm, duplicate the executable above descriptor
+6, remap a descriptor, create a private file and stage proof bytes.
+A project child arms a 20-second alarm before remapping the root,
+optional installation and lock directories onto descriptors 3, 4 and 5.
+Replay accepts 1 through 8,192 bytes and duplicates the staged file
+onto descriptor 6 only after a complete write. Any failure stops the
+child before exec. Plain stdio checks keep the original checker.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
