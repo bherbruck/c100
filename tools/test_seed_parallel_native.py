@@ -1408,7 +1408,35 @@ isize fileEnd(isize fd,usize bytes,usize count){#check(fd==0 && bytes==20 && cou
 isize transferTwo(isize fd,usize bytes,usize count){#check(fd==4 && bytes==20);return 2;}
 isize streamInterrupted(isize fd,usize bytes,usize count){return -4;}
 isize streamBusy(isize fd,usize bytes,usize count){return -11;}
+isize dialName(isize fd,usize address){#check(fd==3 && address==10);return 0;}
+isize peerName(isize fd,usize address){#check(fd==4 && address==10);return 0;}
+usize emptyPort(usize address){return 2;}
+usize badFamily(usize address){return 65537;}
+isize noDial(usize address,usize width){#check(false);return -5;}
+isize dialFour(usize address,usize width){#check(address==10 && width==16);return 7;}
+isize dialSix(usize address,usize width){#check(address==10 && width==28);return -24;}
+isize noError(isize fd){#check(fd==4);return 0;}
+isize optionError(isize fd){return -4;}
+isize refusedError(isize fd){return 111;}
+isize invalidError(isize fd){return 4096;}
 void streamPolicy(){
+    #check(dialStream(1,0,noLookup,noName,forbidden,noDial)==-22);
+    #check(dialStream(2,10,streamKey,noName,forbidden,noDial)==-9);
+    #check(dialStream(1,10,streamKey,missingName,forbidden,noDial)==-4);
+    #check(dialStream(1,10,streamKey,dialName,emptyPort,noDial)==-13);
+    #check(dialStream(1,10,streamKey,dialName,badFamily,noDial)==-13);
+    #check(dialStream(1,10,streamKey,dialName,local4,dialFour)==7);
+    #check(dialStream(1,10,streamKey,dialName,local6,dialSix)==-24);
+    #check(confirmStream(2,0,noLookup,forbiddenInput,noName,forbidden)==-22);
+    #check(confirmStream(1,10,streamKey,forbiddenInput,noName,forbidden)==-9);
+    #check(confirmStream(2,10,streamKey,optionError,noName,forbidden)==-4);
+    #check(confirmStream(2,10,streamKey,refusedError,noName,forbidden)==-111);
+    #check(confirmStream(2,10,streamKey,invalidError,noName,forbidden)==-5);
+    #check(confirmStream(2,10,streamKey,noError,missingName,forbidden)==-4);
+    #check(confirmStream(2,10,streamKey,noError,peerName,emptyPort)==-13);
+    #check(confirmStream(2,10,streamKey,noError,peerName,badFamily)==-13);
+    #check(confirmStream(2,10,streamKey,noError,peerName,local4)==0);
+    #check(confirmStream(2,10,streamKey,noError,peerName,local6)==0);
     #check(acceptStream(1,0,noLookup,noName,never,forbiddenInput,forbiddenInput)==-22);
     #check(acceptStream(2,20,streamKey,noName,never,forbiddenInput,forbiddenInput)==-9);
     #check(acceptStream(1,20,streamKey,busyPeer,never,forbiddenInput,forbiddenInput)==-11);
@@ -1753,7 +1781,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 64
+    assert len(definitions) >= 66
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -1766,8 +1794,8 @@ def checked_policy(folder, stream, tools):
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
-    modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows"}))
-    modules.append((command([stream, "--linux-loopback-tls"], net), {"ports", "slots", "waits", "times", "views", "steps", "peers"}))
+    modules.append((command([stream, "--linux-loopback"], net), {"dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows"}))
+    modules.append((command([stream, "--linux-loopback-tls"], net), {"dials", "ports", "slots", "waits", "times", "views", "steps", "peers"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -1790,7 +1818,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1815,7 +1843,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1845,11 +1873,12 @@ def checked_policy(folder, stream, tools):
                        (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536"),
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
-                       (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440")):
+                       (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
+                       (64, b"65536"), (65, b"4095")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1932,7 +1961,7 @@ def checked_policy(folder, stream, tools):
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
-                     (61, b"root"), (62, b"root"), (63, b"bank")):
+                     (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

@@ -83,7 +83,7 @@ descriptors on process exit.
 
 ### Ownership and waiting
 
-Both plaintext and TLS programs include eight checked resource functions from
+Both plaintext and TLS programs include ten checked resource functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
@@ -100,9 +100,27 @@ for validating requests and committing provider results.
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `startTimer` | `@times48` | Validate the delay, arm a one-shot timer and transfer ownership or close on error. |
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
+| `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
+| `confirmStream` | `@dials65` | Check the pending error and the connected peer before reporting success. |
 
-The adapter builds a loopback address or resolves a live listener before
-requesting a socket. The C100 policy rejects a missing address, an unknown
+For a bind the adapter constructs a loopback address. For a connection
+`dialStream` borrows a live listener and calls `getsockname` through
+the adapter. The decoder checks the address length, family and loopback
+address. It returns zero on rejection or a word containing the family and
+port. C100 checks the family and a nonzero port before requesting a
+16-byte IPv4 or 28-byte IPv6 connection. A missing or invalid address
+returns `-13` without creating a socket.
+
+After write readiness, `confirmStream` borrows the stream. It propagates
+a failed `getsockopt`, returns the negative of a pending `SO_ERROR` in
+the range 1 through 4,095 and returns `-5` for a malformed reply. Reading
+the pending error clears it, so a zero requires a fresh `getpeername`
+and a valid loopback peer with a nonzero port. A failed syscall keeps its
+error and a malformed address returns `-13`. Neither probe closes its
+borrowed descriptor.
+
+The adapter passes a private address slot to each operation.
+The C100 policy rejects a missing address, an unknown
 kind or a mismatched UDP address length before creation. It calls listen
 only after a successful TCP bind. Only a nonblocking connect can treat
 `-EINPROGRESS` as a pending success. Other setup errors release the private
@@ -338,4 +356,7 @@ Add `--trace` for a syscall audit with strace and `--zero build/c100`
 to cross-check the source with stage zero. It tests both LLC optimization
 levels 0 and 2, invalid signatures and grants, borrow and bounds checks,
 a low descriptor limit, scripted short writes, partial failures, empty
-datagrams, truncation and unexpected senders.
+datagrams, truncation and unexpected senders. The connection tests suppress
+the first replies from `getsockname`, `getsockopt` and `getpeername`
+for IPv4 and IPv6. They verify the error, syscall order, subsequent reuse
+of both handles and exactly one close per descriptor.

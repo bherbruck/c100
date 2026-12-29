@@ -447,7 +447,10 @@ The `//+time` block controls [cancellation timer setup](seed-platform.md#ownersh
 with a signed delay and four callbacks.
 Both network profiles include `//+peer` for
 [TCP acceptance](seed-platform.md#ownership-and-waiting), with two
-scalar inputs and five callbacks. Plaintext programs also include
+scalar inputs and five callbacks. The shared `//+dial` block controls
+[TCP connection setup and completion](seed-platform.md#ownership-and-waiting).
+Both functions take two scalar inputs and four callbacks.
+Plaintext programs also include
 `//+data` for [stream and file transfers](seed-platform.md#operation-results),
 with four scalar inputs and three callbacks.
 The plaintext loopback profile adds `//+pack` for
@@ -482,7 +485,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all sixty-four runtime
+The two-input verification additionally checks all sixty-six runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

@@ -180,6 +180,25 @@ i32 main(){
 """ % (b",".join([b"42"] * 512),)
 
 
+# Suppress the first response to each socket query. A failed lookup must
+# leave the listener usable and a failed probe must leave the stream live.
+DIAL_ROLLBACK = b"module dialing;\n" + declarations(APP) + b"""
+i32 main(){
+    i64 listener=linux_listen();
+    #check(listener>0 && linux_connect(listener)==-13);
+    i64 client=linux_connect(listener);
+    #check(client>0 && linux_wait(listener,0,0,2000)==0);
+    i64 peer=linux_accept(listener);
+    #check(peer>0 && linux_wait(client,0,1,2000)==0);
+    #check(linux_connected(client)==-5);
+    #check(linux_connected(client)==-13);
+    #check(linux_connected(client)==0 && linux_connected(peer)==0);
+    #check(linux_close(peer)==0 && linux_close(client)==0 && linux_close(listener)==0);
+    return 0;
+}
+"""
+
+
 # An untrusted accepted address is rejected before publication. A full
 # table must close the new descriptor without consuming the listener.
 STREAM_ROLLBACK = b"module accepted;\n" + declarations(APP) + b"""
@@ -463,6 +482,25 @@ def trace_rollback(folder, app):
         assert len(opened) == count and opened[::-1] == closed, (call, opened, closed)
 
 
+def trace_dial_rollback(folder, app):
+    log = folder / "dial-rollback"
+    run(shutil.which("strace"), "-qq", "-o", log,
+        "-e", "inject=getsockname:retval=0:when=1",
+        "-e", "inject=getsockopt:retval=0:when=1",
+        "-e", "inject=getpeername:retval=0:when=1", app)
+    calls = log.read_text()
+    assert calls.count("INJECTED") == 3, calls
+    # Missing address cannot create a socket. Missing SO_ERROR must
+    # suppress the peer query. Successful probes borrow both streams.
+    assert re.findall(r"^(socket|getsockname|connect|getsockopt|getpeername|close)\(", calls, re.M) == [
+        "socket", "getsockname", "getsockname", "socket", "connect",
+        "getsockopt", "getsockopt", "getpeername", "getsockopt", "getpeername",
+        "getsockopt", "getpeername", "close", "close", "close"], calls
+    opened = re.findall(r"^(?:socket|accept4)\(.*\) += (\d+)$", calls, re.M)
+    closed = re.findall(r"^close\((\d+)\) += 0$", calls, re.M)
+    assert len(opened) == 3 and opened[::-1] == closed, calls
+
+
 def trace_stream_rollback(folder, app):
     # First accept returns no sockaddr and an unused descriptor number.
     # The attempted close fails, preserving the original denial. Then
@@ -581,6 +619,8 @@ def main():
             for program in (udp6, dns6, messages6, resources6):
                 run(program)
             if args.trace:
+                for source in (DIAL_ROLLBACK, ipv6(DIAL_ROLLBACK)):
+                    trace_dial_rollback(folder, build("dial", command([args.stream, MODE], source)))
                 for source in (STREAM_ROLLBACK, ipv6(STREAM_ROLLBACK)):
                     trace_stream_rollback(folder, build("stream", command([args.stream, MODE], source)))
                 for source in (MISSING_ADDRESS, ipv6(MISSING_ADDRESS)):
