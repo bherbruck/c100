@@ -43,6 +43,16 @@ or accept a temporary array. A mutable slice is still invalid as the
 shared input. A const binding cannot serve as the destination.
 The same array cannot be borrowed for both roles.
 
+When both arguments name the same fixed array, `check --json` includes
+a `conflict` object on the output's E0500 live-loan diagnostic. Its
+`kind` is `parallel-map` for either operation. The `input` and `output`
+ranges are half-open byte offsets in the diagnostic's file.
+`elements` gives the half-open index range of the array. Each range
+has `start` and `end` fields. The `suggestion` recommends a separate
+destination of equal length. The primary span and text stay the same.
+Explicit views and uncertain aliases retain ordinary loan diagnostics.
+An absent range never authorizes shared writes.
+
 ## Worker and batch limits
 
 For `parallel_map` the third argument names a synchronous `#pure #terminates` function

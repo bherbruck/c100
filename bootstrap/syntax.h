@@ -104,6 +104,8 @@ typedef struct Diagnostic {
     Span span;
     const char *code, *message;
     struct Diagnostic *next;
+    Span map_input;
+    uint64_t map_length;
 } Diagnostic;
 
 /* A long-running client may retain a bounded number of retired, cleared
@@ -142,7 +144,7 @@ char *arena_str(Context *ctx, const char *s);
 void context_free(Context *ctx);
 void arena_adopt(Context *owner, Context *child);
 void arena_pool_trim(ArenaPool *pool, size_t limit);
-void diagnose(Context *ctx, Span span, const char *code, const char *format, ...);
+Diagnostic *diagnose(Context *ctx, Span span, const char *code, const char *format, ...);
 bool fixture_text(const unsigned char *, size_t);
 void json_string(FILE *out, const char *str);
 void write_diagnostics(Context *ctx, FILE *out);
