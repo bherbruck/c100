@@ -306,7 +306,82 @@ int32_t c100_import_transfer(const uint8_t *a, size_t na, uint8_t *b, size_t nb)
             assert result == (b"", b"T0007 at [16,68)\n" if failed else b""), (a, b, fault, result)
 
 
+def guard_counts(folder, stream, zero):
+    # Instrument test IR only. No probe on an empty pass. Exactly one in
+    # each nonempty activation despite backedges, joins and arithmetic.
+    source = b"""module probes;
+f64 chain(i32 n) {
+    f64 x=1.0;
+    i32 i=0;
+    while(i<n) {
+        if(i==5) { x=x+1.0; }
+        x=(x*1.0+1.0)-1.0;
+        i=i+1;
+    }
+    return x;
+}
+i32 main(){
+    f64 a=chain(0);
+    f64 b=chain(15);
+    f64 c=chain(4);
+    #check(f64_bits(a)==f64_bits(c) && f64_bits(b)==4611686018427387904);
+    return 0;
+}"""
+    root = folder/"probes.c100"
+    root.write_bytes(source)
+    counter = b"""
+@probe_count = internal global i32 0
+define internal void @record_probe() {
+  %old = load volatile i32, ptr @probe_count
+  %new = add i32 %old, 1
+  store volatile i32 %new, ptr @probe_count
+  ret void
+}
+declare void @llvm.trap()
+define internal void @expect_two() {
+  %n = load volatile i32, ptr @probe_count
+  %ok = icmp eq i32 %n, 2
+  br i1 %ok, label %done, label %bad
+bad:
+  call void @llvm.trap()
+  unreachable
+done:
+  ret void
+}
+"""
+    for standalone in (True, False):
+        if standalone:
+            ir = clean(stream, data=source, isolated=True)
+            marker = b"define internal i1 @fpEnv() {\n"
+            assert ir.count(marker)==1 and ir.count(b"call i1 @fpEnv()")==2
+            ir = ir.replace(marker, marker+b"call void @record_probe()\n")
+            end = b"call void @exit(i32 %result)"
+        else:
+            ir = clean(zero, "llvm", root)
+            marker = b"call void @rt_float_env("
+            assert ir.count(marker)==2
+            ir = ir.replace(marker, b"call void @record_probe()\n  "+marker)
+            end = b"  ret void\n}"
+            assert b"define void @c100_entry(" in ir and ir.endswith(end+b"\n")
+        front, back = ir.rsplit(end, 1)
+        ir = front+b"call void @expect_two()\n"+end+back+counter
+        exe, obj = folder/"checked", folder/"checked.o"
+        for level in ("0", "2"):
+            module = ir
+            if level=="2" and OPT:
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level,
+                  "-o", obj, "-", data=module)
+            if standalone:
+                clean(os.environ.get("C100_LD") or "ld", "-static", "-e", "_start", obj, "-o", exe)
+            else:
+                clean(CC, obj, zero.parent/"runtime.o", zero.parent/"task.o",
+                      "-lm", "-pthread", "-o", exe)
+            assert clean(exe, isolated=True)==b""
+
+
 def floating_environment(folder, stream, zero):
+    guard_counts(folder, stream, zero)
     # A trusted C call changes just one control after an earlier valid
     # calculation. Check the second iteration at the same source site.
     source = """module controls;
@@ -335,6 +410,18 @@ void c100_import_change(int32_t step) {
     for op, value in (("ldmxcsr", 0x3f80), ("fldcw", 0x77f)):
         control = adapter.replace("CONTROL", op).replace("VALUE", str(value))
         assert exercise(folder, stream, zero, source, control, status=101) == (b"", fault)
+    # Check once before a loop. The callback is only reached on its
+    # second trip. It must invalidate readiness on that path.
+    indirect = source.replace("i32 main(){", """
+type SetMode = fn(i32) -> void #effects(alloc,external,block,io,clock,random,foreign);
+i32 main(){
+    SetMode callback=change;
+    f64 prior=1.0+1.0;
+""").replace("change(i);", "if(i==1){callback(i);}").replace("x=x+1.0", "x=x+prior")
+    where = indirect.index("x+prior")
+    invalid = adapter.replace("CONTROL", "ldmxcsr").replace("VALUE", "0x9f80")
+    assert exercise(folder, stream, zero, indirect, invalid, status=101) == (
+        b"", f"T0014 at [{where},{where+7})\n".encode())
     # Sticky exception flags are not modes. No unsupported control is set.
     flags = adapter.replace("CONTROL", "ldmxcsr").replace("VALUE", "0x1fbf")
     assert exercise(folder, stream, zero, source, flags, status=3) == (b"", b"")
@@ -692,6 +779,17 @@ static void edge_cases(void) {
 
 static void *worker(void *context) {
     for(int i=0;i<16;i++){
+        /* Interleave opposite controls in two threads, then retry
+           the same function after restoring the calling thread. */
+        unsigned old;
+        __asm__ __volatile__("stmxcsr %0" : "=m"(old));
+        unsigned mode = old | (context ? 0x8000u : 0u);
+        __asm__ __volatile__("ldmxcsr %0" : : "m"(mode) : "memory");
+        double slot=9.0, result=3.0;
+        assert(c100_data_guarded(&slot,1,1,&result)==(context ? 14 : 0));
+        assert(slot==(context ? 9.0 : 1.0) && result==(context ? 3.0 : 2.0));
+        __asm__ __volatile__("ldmxcsr %0" : : "m"(old) : "memory");
+        assert(!c100_data_guarded(&slot,1,1,&result) && slot==1.0 && result==2.0);
         uint8_t v[]={8,9};
         int32_t out=11;
         assert(c100_data_touch(v,2,3,&out)==3 && v[0]==8 && v[1]==9 && out==11);
@@ -739,7 +837,8 @@ int main(int argc,char **argv) {
     edge_cases();
     if(argc==2) pressure();
     pthread_t peer;
-    assert(!pthread_create(&peer,NULL,worker,NULL));
+    int peer_mode=1;
+    assert(!pthread_create(&peer,NULL,worker,&peer_mode));
     worker(NULL);
     assert(!pthread_join(peer,NULL));
     return 0;
