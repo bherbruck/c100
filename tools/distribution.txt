@@ -2,9 +2,11 @@
 - README.md
 - bench/README.md
 - bench/admission-base.json
+- bench/admission-inline.json
 - bench/admission-new.json
 - bench/admission-short.json
 - bench/admission.md
+- bench/admission.py
 - bench/async-patches.json
 - bench/async-patches.md
 - bench/auto_session.py
@@ -14,6 +16,8 @@
 - bench/cache.py
 - bench/certificate-results.md
 - bench/certificate.py
+- bench/check-frames.json
+- bench/check-frames.md
 - bench/combined-results.json
 - bench/combined-results.md
 - bench/combined-scale.json
@@ -65,6 +69,7 @@
 - bench/geometry_oracle.py
 - bench/guarded-reuse.json
 - bench/guarded-reuse.md
+- bench/inline.md
 - bench/installed-edit-0.98.json
 - bench/installed-edit-0.99.json
 - bench/installed-speed-0.99.json
@@ -95,6 +100,10 @@
 - bench/live-service.json
 - bench/live-service.md
 - bench/live-service.py
+- bench/live-words-after.json
+- bench/live-words-before.json
+- bench/live-words.json
+- bench/live-words.md
 - bench/llvm_edits.py
 - bench/mesh-edit.json
 - bench/mesh-results.json
@@ -125,6 +134,7 @@
 - bench/pipeline-0.124.md
 - bench/pipeline-0.94.json
 - bench/pipeline-0.96.json
+- bench/pipeline-inline.json
 - bench/pipeline-results.json
 - bench/pipeline-results.md
 - bench/pipeline.cpp
@@ -294,6 +304,7 @@
 - docs/0.124.md
 - docs/0.125.md
 - docs/0.126.md
+- docs/0.127.md
 - docs/0.13.md
 - docs/0.14.md
 - docs/0.15.md

@@ -2,7 +2,7 @@
 
 The standalone 0.126 engine rejected the 2,400-slot byte-sum fixture
 with E0200. Each synchronous check retained temporary storage after
-consuming its Boolean. The compiler at `c567791` releases that storage
+consuming its Boolean. The compiler at `eac28cb` releases that storage
 after each assertion. The same source now passes through all six
 sizes. Async spill charges and the limit of 1,024 temporary slots
 within a function still apply.
@@ -48,7 +48,7 @@ the same checked IR and repeats the full workload suite.
 
 Use the benchmark harness from `e644359`. For this comparison the cold
 reference used 0.126 at `723a259`. A private copy of its standalone
-installation used `c100-ir` built from `c567791` with LLVM 19.1.7 at O0
+installation used `c100-ir` built from `eac28cb` with LLVM 19.1.7 at O0
 for the compiler itself. Applications used the full O2 pipeline.
 
 ```sh
