@@ -3658,6 +3658,11 @@ last probe and publication. It cannot provide an atomic snapshot of
 several files.
 
 The process reserves a 9 MiB shared mapping for up to 2,052 probes.
+The checked C100 `watchControl` policy bounds row and metadata queries.
+An interrupted wait starts the next probe immediately. Other wait
+errors stop the foreground watch. Each successful open is closed even
+if reading the file metadata fails. A changed open or stat status is
+itself a reason to recheck the graph.
 Each attempt resolves the graph and checks the current pin. The watcher
 also probes the supplied certificate path, even if it was missing during
 the last attempt. Replacing only that file triggers another check. A

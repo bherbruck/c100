@@ -525,6 +525,12 @@ policy takes five scalars for the stack, argument count and three mode
 flags. Its eleven callbacks include both policies, word and byte reads,
 option matching, two tool pins, the proof, action and storage callbacks
 and final publication of the selected names.
+The compiler-only `//+prob` block controls watch table queries.
+Five scalars identify the table, row, field, source directory and
+editor mode. Ten callbacks read and clear the count, wait, read
+the saved status, open, inspect and close a descriptor, read saved
+and current fields and abort on invalid queries. Tests inject
+interrupted and failed waits, failed opens and failed stat calls.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
