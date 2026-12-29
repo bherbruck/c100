@@ -21,7 +21,7 @@ help_text() {
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
         'c100 test --project DIR [--locked DIR] [--opt 0|2 | --all-backends] [--async NAME [--input-hex HEX]]' \
-        'c100 run|build --project DIR [--locked DIR] [--async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
+        'c100 run|build --project DIR [--locked DIR] [--threads | --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked LOCKDIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \
@@ -100,11 +100,11 @@ help_text() {
         'c100 build FILE --c-api [--c-declarations HEADER] [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'each --c-api command accepts repeated --export NAME selectors' \
         'C library builds accept up to 16 --require-cert NAME[@RULE] CERT pairs with distinct names' \
-        'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
-        'synchronous file and project builds also accept --cache DIR' \
+        'c100 build FILE [--root DIR] [--locked PIN] [--threads] [--opt 0|2] [--print-result] -o FILE' \
+        'synchronous file and project builds without --threads also accept --cache DIR' \
         'c100 run FILE --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--root DIR] [--locked PIN]' \
         'c100 run --project DIR --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--locked PINS]' \
-        'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
+        'c100 run FILE [--root DIR] [--locked PIN] [--threads] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
         'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.'
 }
@@ -2211,6 +2211,10 @@ perform() {
                     exit "$status"
                 }
                 [ ! -s "$work/lock.err" ] || fail 'unexpected lock diagnostics' ;;
+            294) scratch; compile --threads-project > "$work/module.ll" ;;
+            295) scratch; compile --threads-project-locked > "$work/module.ll" ;;
+            296) scratch; compile --threads-project-result > "$work/module.ll" ;;
+            297) scratch; compile --threads-project-locked-result > "$work/module.ll" ;;
             4) scratch; compile --project > "$work/module.ll" ;;
             5) scratch; compile --project-locked > "$work/module.ll" ;;
             6) scratch; compile --project-print-result > "$work/module.ll" ;;
@@ -2729,7 +2733,7 @@ case $actions in
             293) lock_writer=--c-imports-lock; review_launch=1 ;;
         esac
         proof_snapshot ;;
-    '47 '*|'5 '*|'7 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
+    '47 '*|'5 '*|'7 '*|'295 '*|'297 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
 esac
 guard_actions=$actions
 while [ "$actions" != "${actions#47 }" ]; do

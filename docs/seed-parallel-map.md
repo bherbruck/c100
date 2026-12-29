@@ -191,7 +191,9 @@ A batch that was already acknowledged and committed stays committed.
 
 ### Joined shared-memory threads
 
-For a single standalone Linux x86-64 module, use `c100-ir --threads`
+For installed [file and project builds](direct-dist.md#run-a-scalar-map-on-shared-memory-threads)
+use `c100 run` or `c100 build` with `--threads`. For a single standalone
+Linux x86-64 module, use `c100-ir --threads`
 for an ordinary program exit status or `--threads-result` to print the
 return value. Both select the same backend for every `parallel_map` and
 `parallel_try_map` in the program. For example,
