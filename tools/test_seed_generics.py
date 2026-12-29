@@ -113,6 +113,29 @@ i32 main(){
 """
 
 
+# The result slot belongs to each concrete specialization. Exercise
+# record, callable and scalar substitutions in the same declaration.
+INLINE_RESULTS = """module results;
+struct Box{i32 n;};
+type Op=fn(i32)->i32;
+fn(T)->T pass<T>(fn(T)->T f){return f;}
+fn(i32)->i32 step(){return fn(i32 n)->i32{return n+1;};}
+Op keep(Op f){return f;}
+Box next(Box b){b.n=b.n+1;return b;}
+i32 main(){
+    #check(pass::<Box>(next)(Box{n:41}).n==42);
+    #check(pass::<Op>(keep)(step())(41)==42);
+    return pass::<i32>(step())(41);
+}
+"""
+
+INLINE_GUARDS = """module guards;
+fn(T a)->T #requires(a>limit) pass<T>(fn(T b)->T #requires(b>limit) f){return f;}
+i32 step(i32 n) #requires(n>limit){return n+1;}
+i32 main(){return pass::<i32>(step)(41);}
+const i32 limit=0;
+"""
+
 CALLABLES = """module ops;
 type Op=fn(i32)->i32;
 type Pure=fn(i32)->i32 #pure;
@@ -195,7 +218,7 @@ def exercise(tmp):
     check(path, "E0301")
     path.write_text("module demo;import library;bool f(){return library.increase::<bool>(true);}")
     check(path, "E0400")
-    for text in (AGGREGATES, RECURSION):
+    for text in (AGGREGATES, RECURSION, INLINE_RESULTS, INLINE_GUARDS):
         path.write_text(text)
         compare(path, out)
 
