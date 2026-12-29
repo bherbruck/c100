@@ -47,6 +47,7 @@ def check(folder, first, source, level, tools):
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
     services(folder, exe)
+    declaration_walk(exe)
     high_tokens(folder, exe, level, tools)
     tasks(folder, exe, level, tools)
     specializations(folder, exe, level, tools)
@@ -589,6 +590,29 @@ def services(folder, compiler):
         expected = f"{code} at [{error['start']},{error['end']})\n".encode()
         assert command(standalone, data, 1) == expected
     print("Standalone checking, token spans and rejection diagnostics passed")
+
+
+def declaration_walk(compiler):
+    # Alternate ordinary signatures and bodies with every kind of type
+    # declaration, a generic and an inline callback signature.
+    source = b"""module sequence;
+i32 head(i32[2] a,i32 x) #requires(x>0) #ensures(result>=0) {return a[0];}
+enum State{Off,On};
+struct R{State tag; i32 x;};
+type Table=R[2];
+type F=fn(i32)->i32;
+i32 call(fn(i32)->i32 f,i32 x){return f(x);}
+T same<T>(T v){return v;}
+i32 id(i32 x){return x;}
+i32 main(){R r=R{tag:State.On,x:42};Table a=[r,r]; F f=id; return call(f,same::<i32>(a[0].x));}
+"""
+    assert command([compiler, "--interpret"], source) == b"42\n"
+    for prefix in (b"#requires(", b"enum State{", b"struct R{", b"type Table=",
+                   b"fn(i32", b"T same<T>", b"i32 main(){"):
+        end = source.index(prefix) + len(prefix)
+        expected = f"E0100 at [{end},{end})\n".encode()
+        for args in (["--check"], ["--interpret"], ["--print-result"]):
+            assert command([compiler, *args], source[:end], 1) == expected
 
 
 def high_tokens(folder, compiler, level, tools):
