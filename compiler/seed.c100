@@ -26332,11 +26332,19 @@ bool coreJson() {
 }
 
 // Entry proof options @..C (JSON) and P..S (text) require a named
-// task. Keep the low two bits for strict and expired on both routes.
+// task. Timed projects use () for main and ,- for a task in JSON, and
+// hi and lm in text. Preserve the low two bits for strict and expired.
+bool timedProject(bool task) {
+    if (io_mode()!=PROVE_ENTRY) { return false; }
+    i32 option=io_async(-2,2);
+    if (task) { return option==44 || option==45 || option==108 || option==109; }
+    return option==40 || option==41 || option==104 || option==105;
+}
+
 bool taskInventory() {
     if (io_mode()!=PROVE_ENTRY) { return false; }
     i32 option=io_async(-2,2);
-    return (option>=64 && option<=67) || (option>=80 && option<=83);
+    return (option>=64 && option<=67) || (option>=80 && option<=83) || timedProject(true);
 }
 
 // X/Y select an async root in an unlocked/locked project. The task
@@ -26361,9 +26369,13 @@ bool jsonArgs() {
 bool jsonFieldArgs(i32 i,i32 size) {
     i32 fields=0;
     bool task=namedTask();
+    // Keep the selected task last so every selector uses the same
+    // identifier validation and root-name comparison.
+    i32 taskField=3;
+    if (timedProject(true)) { taskField=4; }
     while (i<size) {
         i32 c=io_async(-2,i);
-        if (task && fields==3 && c!=0 && letter(c)==0 &&
+        if (task && fields==taskField && c!=0 && letter(c)==0 &&
             (io_async(-2,i-1)==0 || digit(c)==0)) { return false; }
         if (c==0) {
             if (io_async(-2,i-1)==0) { return false; }
@@ -26385,7 +26397,8 @@ bool jsonFieldArgs(i32 i,i32 size) {
         }
         i=i+1;
     }
-    if (task || timedInventory() || certificateDiagnostic() || guardDiagnostic()) { return fields==4; }
+    if (task) { return fields==taskField+1; }
+    if (timedInventory() || certificateDiagnostic() || guardDiagnostic()) { return fields==4; }
     return fields==3;
 }
 
@@ -28117,12 +28130,16 @@ bool timedInventory() {
     if (io_mode()!=PROVE_ENTRY) { return false; }
     i32 option=io_async(-2,2);
     return option==56 || option==57 || option==60 || option==61 ||
-        option==84 || option==85 || option==88 || option==89;
+        option==84 || option==85 || option==88 || option==89 || timedProject(false) || timedProject(true);
 }
 
 i32 ivBudgetArg() {
     i32 end=io_async(-2,-2)-1;
     if (end<5 || io_async(-2,end)!=0) { return 0; }
+    if (timedProject(true)) {
+        end=end-1;
+        while (end>4 && io_async(-2,end)!=0) { end=end-1; }
+    }
     i32 i=end;
     while (i>4 && io_async(-2,i-1)!=0) { i=i-1; }
     bool replay=io_async(-2,i)==82;
@@ -33921,8 +33938,8 @@ bool docRequest() {
         if (n<4 || io_async(-2,3)!=0) { return false; }
         i32 option=io_async(-2,2);
         if (option>=48 && option<=54) { return n==4 || jsonArgs(); }
-        if (taskInventory()) { return n>4 && jsonArgs(); }
         if (timedInventory()) { return n>4 && jsonArgs() && ivBudgetArg()!=0; }
+        if (taskInventory()) { return n>4 && jsonArgs(); }
         // Require validated display paths for new file and library reports.
         return (option==55 || option==63 || (option>=68 && option<=79)) && n>4 && jsonArgs();
     }
@@ -36981,7 +36998,7 @@ void syntaxDeclarations(bool bound) {
 bool requiresProofMain() {
     if (io_mode()!=PROVE_ENTRY) { return false; }
     i32 option=io_async(-2,2);
-    return (option>=48 && option<=51) || (option>=68 && option<=71);
+    return (option>=48 && option<=51) || (option>=68 && option<=71) || timedProject(false);
 }
 
 // A hosted project requires a root main after declaration resolution
