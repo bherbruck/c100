@@ -7520,22 +7520,40 @@ bool issuedBytes(i32 p) {
     return io_read(end)==43 && io_read(end+1)== -1;
 }
 
-// NUL Z B (project) or C (certificate file) returns a checked stamp.
+// The locked graph checker validates every byte of the generated pin.
+// Bind the check to one nonempty single-link file, even when a large
+// dependency graph would not fit in a planner frame.
+i32 fileLockReceipt(i32 p) {
+    i32 check=entryFields(p,false,true,false);
+    if (check<0) { return -1; }
+    i32 after=checkSuccessEnd(checkRevision(check));
+    if (after<0 || !sameRange(p,check,after)) { return -1; }
+    return after+(check-p);
+}
+
+// NUL Z B (project) or C (file) returns a checked stamp.
 // F (project build), E (project certificate) and D (file certificate)
 // take saved NUL current. Issuers append the replay and product bytes.
+// L (file lock) takes saved NUL candidate-stamp check candidate-stamp
+// current. Reject changes before deciding how to publish the lock.
 // N requires a no-clobber move. R replaces an unchanged regular file.
 i32 entryPublication() {
     i32 op=io_read(2);
-    i32 stop=entrySnapshot(3,op==67 || op==68);
+    i32 stop=entrySnapshot(3,op==67 || op==68 || op==76);
     if (stop<0) { return 2; }
     if ((op==66 || op==67) && io_read(stop)== -1) {
         copyRange(3,stop);
         return io_finish();
     }
     i32 current=stop+1;
-    if (io_read(stop)!=0 || !sameRange(3,stop,current)) { return 2; }
+    if (io_read(stop)!=0) { return 2; }
+    if (op==76) {
+        if (io_read(3)!=48) { return 2; }
+        current=fileLockReceipt(current);
+    }
+    if (current<0 || !sameRange(3,stop,current)) { return 2; }
     i32 end=current+(stop-3);
-    if (op==70) {
+    if (op==70 || op==76) {
         if (io_read(end)!= -1) { return 2; }
     } else {
         if ((op!=68 && op!=69) || !issuedBytes(end)) { return 2; }

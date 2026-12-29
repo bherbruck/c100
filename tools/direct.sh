@@ -878,16 +878,31 @@ entry_publication() {
         printf +
     fi
 }
+# The candidate lock contains dependency bytes. Let the compiler read
+# it through fd 5 and verify it against the current imports. Use fixed
+# display names so no path need pass through a JSON argument.
+file_lock_receipt() {
+    pin=$work/product
+    [ -f "$pin" ] && [ ! -L "$pin" ] &&
+        LC_ALL=C stat --format '%d %i %f %h %s %.9Y %.9Z' -- "$pin" &&
+        compile --check-json 1 entry . . 2>&1 &&
+        LC_ALL=C stat --format '%d %i %f %h %s %.9Y %.9Z' -- "$pin"
+}
 publication_decision() {
-    disposition=$({ printf '\000Z%s%s\000' "$entry_end" "$entry_before" && entry_publication "$entry_end"; } |
+    disposition=$({
+        printf '\000Z%s%s\000' "$entry_end" "$entry_before" || exit 2
+        if [ "$entry_end" = L ]; then file_lock_receipt || exit 2; fi
+        entry_publication "$entry_end"
+    } |
         "$bin/c100-plan" --interpret) || fail 'project destination or compiler changed'
     case $disposition in N|R) ;; *) fail 'invalid publication decision' ;; esac
 }
 # A benchmark can end with argv index 11, the same number as the
-# publish action. Only builds and certificate issuers publish products.
+# publish action. Match the command as well as its action suffix.
 entry_begin=
 entry_pin=$pins
 case "$project/$1/$actions" in
+    '/lock/3 11') entry_begin=C; entry_end=L; entry_source=$source; entry_pin= ;;
     '61/build/'*' 11') entry_begin=B; entry_end=F ;;
     '61/prove/39 11'|'61/prove/39 11 41') entry_begin=B; entry_end=E ;;
     '/prove/39 11'|'/prove/39 11 41')
@@ -2273,7 +2288,14 @@ perform() {
                 fi ;;
             1) compile --check-project ;;
             2) compile --check-project-locked ;;
-            3) scratch; compile --lock-project > "$work/product" ;;
+            3)
+                scratch
+                compile --lock-project > "$work/product" 2> "$work/lock.err" || {
+                    status=$?
+                    cat "$work/lock.err" >&2
+                    exit "$status"
+                }
+                [ ! -s "$work/lock.err" ] || fail 'unexpected lock diagnostics' ;;
             4) scratch; compile --project > "$work/module.ll" ;;
             5) scratch; compile --project-locked > "$work/module.ll" ;;
             6) scratch; compile --project-print-result > "$work/module.ll" ;;

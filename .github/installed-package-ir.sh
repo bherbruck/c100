@@ -637,6 +637,15 @@ exercise_cli() {
         if (!issueParent) issueParent=prefix
         return issueParent==prefix
     }
+    function pinFile(path) {
+        if (path !~ /^\/proc\/self\/fd\/5\/[.]c100[.][A-Za-z0-9]+\/product$/) return 0
+        if (!pinProduct) pinProduct=path
+        return pinProduct==path
+    }
+    /^renameat2/ && $4=="/proc/self/fd/5/my lock" {
+        if (!pinFile($2) || $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
+        pinCommitted++
+    }
     /^renameat2/ && $4=="/proc/self/fd/5/mid.cert" {
         if (!issueFile($2,"product") || $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
         issueCommitted++
@@ -681,15 +690,20 @@ exercise_cli() {
             next
         }
         if ($2=="/bin/stat" && $4=="stat" && $10=="--" && $8=="%d %i %f") {
-            if (NF==15 && $6=="-Lc" && $12=="./." && $14=="/proc/self/fd/5") issueParents++
+            if (NF==15 && $6=="-Lc" && $12=="./." && $14=="/proc/self/fd/5") publicationParents++
             else if (NF==13 && $6=="-c" && $12=="/install/examples") issueRoots++
+            else if (NF==13 && $6=="-c" && $12=="local $src") pinRoots++
+            else if (NF==13 && $6=="-c" && $12==".") rejectedPinRoots++
             else reject()
             next
         }
         if ($2=="/bin/stat" && $4=="stat" && $10=="--" && $8=="%d %i %f %h %s %.9Y %.9Z") {
             if (NF==17 && $6=="-Lc" && $12=="/install/bin/c100" &&
-                $14=="/install/bin/c100-plan" && $16=="/install/bin/c100-ir") issueTools++
+                $14=="/install/bin/c100-plan" && $16=="/install/bin/c100-ir") publicationTools++
+            else if (NF==13 && $6=="--format" && pinFile($12)) pinCandidates++
             else if (NF!=13 || $6!="-c") reject()
+            else if ($12=="entry\\nwith space $name.c100") pinSources++
+            else if ($12=="/proc/self/fd/5/my lock") pinDestinations++
             else if ($12=="/install/examples/midpoint.c100") issueSources++
             else if (issueFile($12,"issued")) issueChecks++
             else if (issueFile($12,"product")) issueCandidates++
@@ -705,6 +719,11 @@ exercise_cli() {
             else if (issueFile(substr($6,4),"issued")) issueReplayReads++
             else if (issueFile(substr($6,4),"product")) issueOutputReads++
             else reject()
+            next
+        }
+        if ($2=="/bin/mv" && $12=="/proc/self/fd/5/my lock") {
+            if (NF!=13 || $4!="mv" || $6!="-Tn" || $8!="--" || !pinFile($10)) reject()
+            pinMoves++
             next
         }
         if ($2=="/bin/mv" && $12=="/proc/self/fd/5/mid.cert") {
@@ -814,6 +833,11 @@ exercise_cli() {
                 if (NF!=7 || $4!=$2) reject()
                 if ($6=="--test-interpret") boundedVM++
                 else boundedNative++
+            }
+            if ($6=="--check-json" && $10=="entry") {
+                if ($4!=$2 || NF!=15 || $8!="1" || $12!="." || $14!=".") reject()
+                pinChecks++
+                next
             }
             if ($6=="--replay-proof-project") {
                 if ($4!=$2 || NF!=9 || $8!="midpoint") reject()
@@ -989,13 +1013,18 @@ exercise_cli() {
         # selections. Each consults llc before resolving an optimizer.
         # Proof issuance and the plain guarded check each verify one
         # receipt. Both pinned JSON checks verify the entry and summary.
-        baseProjectPlans=36+1+1+2*2
+        # File lock takes two plans for successful publication and one
+        # initial snapshot before the rejected source. Issuance adds two
+        # more snapshots of the tools and the same output parent.
+        baseProjectPlans=36+1+1+2*2+3
         print projectPlans, "project plans,", cachePlans, "cache plans"
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||
-            issueParents!=2 || issueRoots!=2 || issueTools!=2 || issueSources!=2 ||
+            publicationParents!=5 || publicationTools!=5 || issueRoots!=2 || issueSources!=2 ||
+            pinRoots!=2 || rejectedPinRoots!=1 || pinSources!=3 || pinDestinations!=1 ||
+            pinCandidates!=2 || pinChecks!=1 || pinMoves!=1 || pinCommitted!=1 ||
             issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||

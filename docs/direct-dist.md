@@ -737,12 +737,26 @@ stable during the operation. `run` uses a private temporary directory
 under `TMPDIR` or the current directory. Choose a writable filesystem
 that permits execution.
 
+For `lock FILE [--root DIR] -o PIN`, the command holds the output
+directory open. Before publication, the compiler checks the staged pin
+against the source and its current imports. The C100 planner validates
+that check and compares file metadata across the two passes. A change
+to the selected source, import root, tools or destination, or a change
+to the pin during validation, stops publication. An existing destination
+must have a single link. A new pin uses a no-replace rename, so another
+writer that creates the destination first keeps it. Hold inputs stable
+through the final rename. These checks cannot detect edits after the
+last read, and a dependency pin still excludes the entry source bytes.
+The check also applies to the default x86-64 `--freestanding` file lock.
+Other target and provider lock modes use their own writers.
+
 The C100 planner reads NUL-separated arguments. Its result contains
 argument indices and a sequence of fixed operation numbers. The
 installed shell adapter keeps paths in the original argument vector
 and passes them directly to programs or file operations. It never
 evaluates the plan as shell code. It uses `cat` to report nonzero test results. It runs `mktemp`, `rm` and GNU `mv`
-for temporary storage and publication. `C100_LLC` and `C100_LD` each
+for temporary storage and publication, and GNU `stat` for file lock
+snapshots. `C100_LLC` and `C100_LD` each
 select one executable. Invoke the adapter through its installed path
 or add the extracted bin directory to PATH. Only the direct package
 installs this command adapter. The full distribution retains its own
