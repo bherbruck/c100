@@ -1593,7 +1593,7 @@ def grouped_constructors(cli, zero):
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory) / "grouped.c100"
 
-        def compare(body, code=None, token=None):
+        def compare(body, code=None, token=None, *, editor_note=None):
             src.write_text("module demo; /* λ */\r\n" + body)
             expected, actual = [json.loads(run(cc, "check", src, "--json", status=int(bool(code))))
                                 for cc in (zero, cli)]
@@ -1603,6 +1603,13 @@ def grouped_constructors(cli, zero):
                     assert d["code"] == code, (body, d)
                     assert src.read_bytes()[d["start"]:d["end"]] == token.encode(), (body, d)
             assert actual == expected, (body, actual, expected)
+            if editor_note is not None:
+                d, = expected["diagnostics"]
+                header = f'{code} at [{d["start"]},{d["end"]})\n'.encode()
+                for mode, note in (("--check", b""), ("--editor-buffer", editor_note)):
+                    p = subprocess.run([cli.with_name("c100-ir"), mode], input=src.read_bytes(),
+                                       capture_output=True, timeout=10)
+                    assert p.returncode == 1 and not p.stdout and p.stderr == header + note, (body, p)
 
         # Header commas must not obscure outer arity. Resolve no names
         # until the builtin or constructor has the right argument count.
@@ -1635,6 +1642,36 @@ def grouped_constructors(cli, zero):
             literal = "fn(i32 x)->i32{return " + bound + ";}"
             compare("const i32 known=4;Option<i32> f(){return Some(" + literal + ");}", "E0400", literal)
         compare("Option<i32> f(){return Some(fn()->i32{return absent;});return +;}", "E0100", "+")
+
+        # A pending literal is checked after its consumer. Recover the
+        # earlier return error even when a captured function or a nested
+        # tagged payload would otherwise be blamed for the conversion.
+        for term, code, token in (("bad+1", "E0301", "bad"),
+                                  ("Some", "E0301", "Some"),
+                                  ("(None)", "E0400", "None"),
+                                  ("result", "E0400", "result"),
+                                  ("true", "E0400", "true")):
+            for literal in ("fn(i32 x)->i32{return " + term + ";}",
+                            "fn[x]()->i32{return " + term + ";}",
+                            "fn()->Result<i32,u32>{return Ok(" + term + ");}"):
+                prefix = "i32 x=1;" if "[x]" in literal else ""
+                # A new primary error must clear both types of the stale
+                # enclosing conversion in the editor's private transport.
+                note = {"true": b"Ti32 bool\n", "bad+1": b""}.get(term)
+                compare("Option<i32> f(){" + prefix + "return Some(" + literal + ");}", code, token,
+                        editor_note=note)
+        compare("Option<i32> f(){return Some(fn()->i32{return absent;return 4;});}", "E0301", "absent")
+        compare("i32 Ok(i32 x){return x;} Option<i32> f(){return Some("
+                "fn()->Result<i32,u32>{return Ok(absent);});}", "E0301", "absent")
+        compare("Option<i32> f(){return Some(fn()->Result<i32,u32>{return Some(absent);});}",
+                "E0400", "Some")
+        compare("Option<i32> f(){return Some(fn()->i32{return Ok(absent);});}",
+                "E0400", "Ok(absent)")
+        for name in ("Some", "None", "x"):
+            literal = "fn[" + name + "]()->i32{return " + name + ";}"
+            compare("i32 f(){i32 " + name + "=1;return " + literal + ";}",
+                    "E0400", literal)
+        compare("Option<i32> f(){return Some(fn()->i32{return true;});return +;}", "E0100", "+")
 
         for body in (
                 "Option<i32> f(){return (((Some)))(42);}",

@@ -70,6 +70,17 @@ A named local declaration requires a complete prefix such as `Count x =`,
 alone as a statement. The same rule applies inside a concrete generic
 function or a lambda. Syntax errors have no specialization frames.
 
+The standalone checker queues lambda bodies for later checking. When
+the enclosing expression fails first, an earlier error in the literal's
+first `return` can take precedence. For example, in
+`Option<i32> f(){return Some(fn()->i32{return absent+1;});}` the primary
+diagnostic is `E0301` at `absent`. The recovery walk recognizes missing
+leading names, misplaced `result`, constructor alternatives and boolean
+literals returned to numeric slots. It uses the lambda's parameters,
+captures and module bindings. It does not execute the body or mutate
+the caller's loans. Other forms, including an error after a prior local
+statement, can still report the enclosing conversion first.
+
 After rejecting a plain JSON check during declaration processing,
 the checker can also report syntax failures in other declarations
 of the same file. It reads the original tokens, synchronizes at a
