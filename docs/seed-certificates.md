@@ -506,6 +506,46 @@ helper’s claim invalidates the old evidence.
 
 ## Projects and locked dependencies
 
+### Certificates for a project entry
+
+Use the installed compiler from the source checkout. This example
+selects the async task `job` as the application entry and checks a
+numerical claim about `blend` and its imported helper.
+
+```sh
+mkdir checked-app
+cp examples/numerical/accuracy.c100 checked-app/
+cp examples/numerical/product_add.c100 checked-app/main.c100
+printf '\nasync i32 job(){await yield_now(); return 0;}\n' >>checked-app/main.c100
+c100 lock --project checked-app --entry --async job -o app-pins
+c100 prove --project checked-app --entry --async job --locked app-pins \
+    --certify blend -o blend.cert --strict --proof-cache app-cache --json
+c100 replay-proof --project checked-app --entry --async job --locked app-pins \
+    blend@ieee-product-add-v1 blend.cert
+c100 check --project checked-app --entry --async job --locked app-pins \
+    --require-cert blend@ieee-product-add-v1 blend.cert --json
+```
+
+Place `--entry` immediately after the project directory. Omit
+`--async NAME` to require a synchronous `i32 main()`. The entry check
+runs on each request, including cache hits. It never starts the task.
+The certificate covers the selected function in `main.c100` and the
+claims it uses. It makes no claim about the task, the entire program or
+native code. Its bytes match file-based issuance for the same proposition.
+
+Issuance and replay use private copies of the entry and dependency
+lock. Without `--locked PINS` the driver captures a temporary lock.
+Strict issuance checks all obligations before cache lookup. The driver
+replays even cached evidence, then rechecks source and dependency inputs
+before publishing. A rejected candidate preserves the previous artifact.
+The output cannot be a source, a symlink, a multiply linked file or a
+file in the selected lock directory. Replay rechecks the evidence bytes
+before reporting success. Keep the project and output directories stable
+during the command. Both operations use temporary files and the installed
+driver’s filesystem utilities.
+
+### Certificates for a file
+
 With a standalone installation on PATH, run this from the checkout.
 
 ```sh

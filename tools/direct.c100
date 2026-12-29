@@ -1822,12 +1822,16 @@ i32 cachePlan() {
 const i32 ENTRY_PROOF=157;
 const i32 TEXT_INVENTORY=231;
 const i32 PROJECT_COVERAGE=158;
-i32 projectProofPlan(i32 cursor) {
+i32 projectProofPlan(i32 cursor,bool issue) {
     i32 end=editorDirectory(cursor+1);
     if (end<0) { return 2; }
     i32 count=3;
     i32 pin=0;
     i32 task=0;
+    i32 target=0;
+    i32 output=0;
+    i32 cache=0;
+    i32 evidence=0;
     bool report=false;
     bool scan=false;
     bool strict=false;
@@ -1841,8 +1845,8 @@ i32 projectProofPlan(i32 cursor) {
         count=count+1;
         if (count==4 && key==ENTRY_FLAG) { entry=true; continue; }
         if (key==JSON && !report) { report=true; continue; }
-        if (!entry && key==COVERAGE && !scan) { scan=true; continue; }
-        if (entry && key==STRICT_PROOF && !strict) { strict=true; continue; }
+        if (issue && !entry && key==COVERAGE && !scan) { scan=true; continue; }
+        if (issue && entry && key==STRICT_PROOF && !strict) { strict=true; continue; }
         i32 start=end+1;
         end=limit(start);
         if (end<0) { return 2; }
@@ -1852,13 +1856,32 @@ i32 projectProofPlan(i32 cursor) {
             task=count;
             continue;
         }
-        if (entry && key==PROOF_TIMEOUT && !expired && end==start+1 && io_read(start)==48) {
+        if (!entry) { return 2; }
+        if (!issue) {
+            if (target!=0 || requirementName(flag,start-1)<0 || campaignEnd(start,true)<0) { return 2; }
+            target=count-1;
+            evidence=count;
+            continue;
+        }
+        if (key==CERTIFY && target==0 && taskName(start,end)) { target=count; continue; }
+        if (key==OUTPUT && output==0 && campaignEnd(start,true)>=0) { output=count; continue; }
+        if (key==PROOF_CACHE && cache==0 && editorDirectory(start)>=0) { cache=count; continue; }
+        if (key==PROOF_TIMEOUT && !expired && end==start+1 && io_read(start)==48) {
             expired=true;
             continue;
         }
         return 2;
     }
     if ((!entry && (!scan || !report)) || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    if (!issue || target!=0 || output!=0 || cache!=0) {
+        if (target==0 || (issue && output==0) || expired) { return 2; }
+        send(count); send(3); send(pin); send(output);
+        send(APP);
+        taskArguments(task,0,0);
+        if (issue) { certificateActions(strict,cache,target,report); }
+        else { send(VERIFY_CERT); send(target); send(evidence); }
+        return io_finish();
+    }
     send(count); send(3); send(pin); send(0);
     if (entry) {
         i32 options=0;
@@ -1874,13 +1897,22 @@ i32 projectProofPlan(i32 cursor) {
     return io_finish();
 }
 
+// File and project requests use the same independent replay and
+// publication sequence. Strict verification precedes cache lookup.
+void certificateActions(bool strict,i32 cache,i32 name,bool report) {
+    if (strict) { send(STRICT_CERTIFICATE); }
+    if (cache!=0) { send(USE_CACHE); send(cache); }
+    send(ISSUE_CERT); send(name); send(PUBLISH);
+    if (report) { send(PRINT_CERT); }
+}
+
 // Issuance snapshots the source, emits evidence and replays it before
 // publication. Neither the file name nor the target becomes a shell word.
 i32 certificatePlan(i32 command, i32 cursor) {
     bool issue = command == PROVE;
     i32 end = limit(cursor+1);
     if (end < 0) { return 2; }
-    if (issue && keyword(cursor+1,end)==PROJECT) { return projectProofPlan(end); }
+    if (keyword(cursor+1,end)==PROJECT) { return projectProofPlan(end,issue); }
     i32 count = 2;
     i32 name = 0;
     i32 output = 0;
@@ -1964,12 +1996,8 @@ i32 certificatePlan(i32 command, i32 cursor) {
     }
     if (issue && (name == 0 || output == 0)) { return 2; }
     send(count); send(root); send(pin); send(output);
-    if (issue) {
-        if (inventory==STRICT_INVENTORY) { send(STRICT_CERTIFICATE); }
-        if (cache != 0) { send(USE_CACHE); send(cache); }
-        send(ISSUE_CERT); send(name); send(PUBLISH);
-        if (report) { send(PRINT_CERT); }
-    } else { send(VERIFY_CERT); }
+    if (issue) { certificateActions(inventory==STRICT_INVENTORY,cache,name,report); }
+    else { send(VERIFY_CERT); }
     return io_finish();
 }
 
@@ -5827,7 +5855,8 @@ i32 entryFailure() {
     i32 action=natural(first+1,last);
     if (project<0 || action<0) { return 2; }
     if ((command==CHECK && project==APP && action==REPORT_CHECK) ||
-        (command==PROVE && project==ENTRY_PROOF && action<4)) {
+        (command==PROVE && project==ENTRY_PROOF && action<4) ||
+        (command==PROVE && project==APP && action==PRINT_CERT)) {
         /* {"schema":1,"revision":"r */ lit(2505047228301496699); lit(8346255529966508218); lit(502561175746537);
         /* 0000000000000000 */ lit(3485998880071096368); lit(212768486332464);
         /* ","ok":false,"diagnostics":[]} */ lit(7047263800812672546); lit(7477003571466697196); lit(4198989958009911278); lit(2059995);

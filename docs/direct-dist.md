@@ -1095,6 +1095,15 @@ may include local and installed imports. Both commands can report the
 checked obligations and the trust boundary in JSON. The [proof guide](seed-certificates.md)
 describes the exact proposition and the raw stream format.
 
+For the application entry, use
+`prove --project DIR --entry --certify FUNCTION -o CERT` and
+`replay-proof --project DIR --entry FUNCTION[@RULE] CERT`. Both
+accept `--async NAME` and `--locked PINS`. These commands check the
+entry and its dependency graph before accepting evidence for the
+specified function. Issuance accepts `--strict`, `--proof-cache DIR`
+and `--json`. See the [async entry example](seed-certificates.md#certificates-for-a-project-entry)
+for the distinction between the entry and the proof target.
+
 To audit a complete module, run
 `bin/c100 prove examples/midpoint.c100 --certificate-coverage --json`.
 The [inventory](seed-certificates.md#scanning-a-module) lists declarations

@@ -52,6 +52,8 @@ help_text() {
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
         'c100 eval FILE FUNCTION [--root DIR] [--locked PIN] [ARG ...] [--fuel N]' \
         'c100 prove --project DIR --entry [--async NAME] [--locked PINS] [--strict] [--timeout 0] [--json]' \
+        'c100 prove --project DIR --entry [--async NAME] [--locked PINS] --certify NAME -o CERT [--strict] [--proof-cache DIR] [--json]' \
+        'c100 replay-proof --project DIR --entry [--async NAME] [--locked PINS] NAME[@RULE] CERT [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
         'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
@@ -759,9 +761,18 @@ $actions
 EOF
         pick "$namearg" "$@"; proof_target=$selected
         actions="39 $actions" ;;
-    40)
-        proof_target=$3
-        certificate=$4
+    40|'40 '*)
+        if [ "$project" = 61 ]; then
+            read -r prefix namearg certarg <<EOF
+$actions
+EOF
+            pick "$namearg" "$@"; proof_target=$selected
+            pick "$certarg" "$@"; certificate=$selected
+            actions=40
+        else
+            proof_target=$3
+            certificate=$4
+        fi
         [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file' ;;
 esac
 pin=
@@ -801,12 +812,12 @@ if [ "$outarg" != 0 ]; then
     fi
 fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
-# Executable builds can reach imports known only to the checker. Deny
+# Project products can reach imports known only to the checker. Deny
 # multiply linked destinations, including aliases with a different suffix.
 # Check the installed planner, checker and destination again before rename.
 entry_publication() {
     if [ -n "$pins" ] && [ "$parent" -ef "$pins" ]; then
-        fail 'cannot publish an executable in the lock directory'
+        fail 'cannot publish a project product in the lock directory'
     fi
     [ ! -L "$out" ] || fail 'symlink output'
     set -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"
@@ -819,12 +830,13 @@ entry_publication() {
     LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" || fail 'cannot identify project publication inputs'
 }
 # A benchmark can end with argv index 11, the same number as the
-# publish action. Only a build may inspect an executable destination.
-if [ "$project" = 61 ] && [ "$1" = build ] && [ "${actions##* }" = 11 ]; then
-    entry_new=0
-    if [ ! -e "$out" ]; then entry_new=1; fi
-    entry_before=$(entry_publication) || exit 2
-fi
+# publish action. Only builds and certificate issuers publish products.
+case "$project/$1/$actions" in
+    '61/build/'*' 11'|'61/prove/39 11'|'61/prove/39 11 41')
+        entry_new=0
+        if [ ! -e "$out" ]; then entry_new=1; fi
+        entry_before=$(entry_publication) || exit 2 ;;
+esac
 # Keep original argv for guarded library builds until publication.
 # Separate the planner's positional requirements between the lock and
 # header actions. No caller-supplied word is parsed as shell text.
@@ -1301,6 +1313,10 @@ cache_read() {
 # descriptor for every compiler invocation, including cached replay.
 # Keep the copy to compare bytes and check identity before publication.
 certificate_current() {
+    if [ "$project" = 61 ] && [ "${1:-}" = publish ]; then
+        project_current
+        return 0
+    fi
     if [ -z "$strict_certificate" ] && [ -z "$issue_library" ]; then return 0; fi
     if [ "${1:-}" = publish ]; then
         compile --check-project-locked || fail 'certificate dependencies changed'
@@ -1328,6 +1344,7 @@ certificate_input() {
             fail 'cannot identify installed module'
     fi
     proof_snapshot "$issue_json" "$issue_library"
+    if [ "$project" = 61 ]; then check_proof_entry "$issue_json"; fi
     certificate_current
     [ -n "$strict_certificate" ] || return 0
     # Strict verification covers all obligations, including declarations
@@ -1427,6 +1444,7 @@ cache_issue() {
         derive=$((now-from))
         issue_step "$work/report" replay "$proof_target" "$work/product"
         checked=$((checked+$(date +%s%N)-now))
+        [ -s "$work/report" ] || fail 'missing proof report'
         certificate_current publish
         cache_save
     fi
@@ -1843,9 +1861,7 @@ EOF
 # Only the compiler can accept a certificate. Start with the usual
 # source check (including the project entry requirement) on the private
 # lock. Delay publication until all checked evidence is revalidated.
-guarded_check_json() {
-    proof_source=$source
-    proof_snapshot diagnostics
+check_proof_entry() {
     check_kind=1
     if [ "$project" = 61 ]; then check_kind=3; fi
     status=0
@@ -1854,12 +1870,20 @@ guarded_check_json() {
     else
         compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" || status=$?
     fi
-    if [ "$status" != 0 ]; then cat "$work/check"; exit "$status"; fi
+    if [ "$status" != 0 ]; then
+        if [ -n "$1" ]; then cat "$work/check"; else cat "$work/check" >&2; fi
+        exit "$status"
+    fi
     IFS= read -r body < "$work/check" || fail 'missing check report'
     case $body in
         '{"schema":1,"revision":"r'*'","ok":true,"diagnostics":[]}') ;;
         *) fail 'invalid check report' ;;
     esac
+}
+guarded_check_json() {
+    proof_source=$source
+    proof_snapshot diagnostics
+    check_proof_entry diagnostics
     guard_actions=$actions
     verdict=checked
     rows=
@@ -2187,8 +2211,22 @@ perform() {
                     issue_step "$work/product" compile --certify-project-locked "$proof_target"
                     issue_step "$work/report" replay "$proof_target" "$work/product"
                 fi
+                [ -s "$work/report" ] || fail 'missing proof report'
                 certificate_current publish ;;
-            40) replay "$proof_target" "$certificate" ;;
+            40)
+                if [ "$project" = 61 ]; then
+                    issue_json=
+                    certificate_input
+                    guard_copy "$certificate" "$work/evidence"
+                    replay "$proof_target" "$work/evidence" > "$work/report"
+                    certificate_current publish
+                    guard_copy "$certificate" "$work/current"
+                    cmp -s -- "$work/evidence" "$work/current" || fail 'certificate changed'
+                    [ -s "$work/report" ] || fail 'missing proof report'
+                    cat "$work/report"
+                else
+                    replay "$proof_target" "$certificate"
+                fi ;;
             41) cat "$work/report" ;;
             100|101|102)
                 # A private copy loses the installed std.* identity. Check
@@ -2502,7 +2540,7 @@ EOF
     '47 '*) proof_snapshot ;;
     '49 '*|'2 49 '*|'64 50 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
-    '15 '*) : ;;
+    '15 '*|'39 '*) : ;;
     '35 '*|'43 '*) if [ -n "$project_loopback" ]; then proof_snapshot; fi ;;
     *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
 esac
