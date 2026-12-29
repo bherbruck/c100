@@ -3235,7 +3235,9 @@ def owner_callback_reload(exe, source, tools):
         source.write_text(OWNER_GUARD)
         with loan_session(args) as ask:
             assert ask("call main")["value"] == 42
+            cycle = "type P=own F*;"
             for text, code in (
+                    (OWNER_GUARD.replace("type Owned", cycle + "type F=fn()->P;type Owned"), "E0400"),
                     (OWNER_GUARD.replace("free(p);", ""), "E0500"),
                     (OWNER_GUARD.replace("free(p);", "free(p);free(p);"), "E0500"),
                     (OWNER_GUARD.replace("x>0", "x>1"), "E0400")):
@@ -3243,6 +3245,9 @@ def owner_callback_reload(exe, source, tools):
                 error = ask("reload 1")
                 assert not error["ok"] and error["revision"] == 1, error
                 assert error["diagnostics"][0]["code"] == code, error
+                if cycle in text:
+                    d = error["diagnostics"][0]
+                    assert text[d["start"]:d["end"]] == cycle, error
                 assert ask("call main")["value"] == 42
             source.write_text(OWNER_TRAP)
             assert ask("reload 1")["revision"] == 2

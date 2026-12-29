@@ -33268,6 +33268,66 @@ void recordName() {
     set(OPERAND, s, at() - 1);
 }
 
+// Layout uses the canonical type. On a known cycle only, retrace
+// already resolved, unqualified type names to keep aliases in source
+// order. Imports cannot lead back to this module. The type and struct
+// keywords have no binding, so use their cells for active/done marks.
+// This walk never creates a type or returns to normal checking.
+i32 cycleReferences(i32 first,i32 end,i32 depth) {
+    i32 t=first;
+    while (t<end) {
+        if (kind(t)==ID && kind(t-1)!=46 && kind(t+1)!=46 && kind(t+1)!=60 &&
+            io_get(TYPE_BINDING,t)!=0) {
+            i32 s=lookup(t);
+            if (s>0 && (alias(s) || kind(s-1)==STRUCT)) {
+                i32 hit=cycleDeclaration(s,depth+1);
+                if (hit!=0) { return hit; }
+            }
+        }
+        t=t+1;
+    }
+    return 0;
+}
+
+i32 cycleDeclaration(i32 s,i32 depth) {
+    i32 mark=io_get(TYPE_BINDING,s-1);
+    if (mark== -1) { return s; }
+    if (mark!=0) { return 0; }
+    if (depth>=128) { return -1; }
+    set(TYPE_BINDING,s-1,-1);
+    i32 end=io_get(OPERAND,s);
+    if (alias(s) && callbackToken(s+2)) {
+        // Resolve results before parameters, even if both are cyclic.
+        i32 arrow=recoverGroup(firstType(s)-1,40,41);
+        if (arrow>=end || kind(arrow)!=45062) { return -1; }
+        i32 returned=cycleReferences(arrow+1,end,depth);
+        if (returned!=0) { return returned; }
+        end=arrow;
+    }
+    i32 hit=cycleReferences(s+2,end,depth);
+    set(TYPE_BINDING,s-1,1);
+    return hit;
+}
+
+void layoutCycle(i32 s) {
+    i32 m=reg(MODULE_ID);
+    i32 t=io_get(ARITY,m);
+    i32 limit=io_get(OPERAND,m)-1;
+    while (t<limit) {
+        if ((kind(t)==TYPE || kind(t)==STRUCT) && kind(t+1)==ID &&
+            io_get(OPERAND,t+1)>t && io_get(OPERAND,t+1)<limit) {
+            i32 hit=cycleDeclaration(t+1,0);
+            if (hit>0) { s=hit; break; }
+            if (hit<0) { break; }
+            t=io_get(OPERAND,t+1);
+        }
+        t=t+1;
+    }
+    i32 first=s-1;
+    if (first>1 && kind(first-1)==PUB) { first=first-1; }
+    typeFailure(NEED_TYPE_CYCLE,start(first),finish(io_get(OPERAND,s)));
+}
+
 void recordLayout() {
     i32 first = at();
     expect(STRUCT);
@@ -33291,7 +33351,7 @@ void recordLayout() {
         if (lookupIn(name, io_get(ARITY, s)) != 0) {
             duplicateDeclaration(begin,name,at()-1);
         }
-        if (ty == STRUCT_BASE + s) { typeFailure(NEED_TYPE_CYCLE, start(first), finish(io_get(OPERAND, s))); }
+        if (ty == STRUCT_BASE + s) { layoutCycle(s); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { ownershipFailure(RES_STORAGE, start(begin), finish(at() - 1)); }
         if (count >= 64 && exportMode()) { reject(400,begin); }
@@ -33321,7 +33381,7 @@ void recordLayout() {
 // on the fn token and reject recursive signatures before emitting C.
 i32 defineCallback(i32 s, i32 depth) {
     i32 height = io_get(VALUE, s + 2)%64;
-    if (height < 0) { typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s))); }
+    if (height < 0) { layoutCycle(s); }
     if (depth >= 32 || depth + height > 32) { reject(200, s); }
     if (height > 0) { return height; }
     set(VALUE, s + 2, -1);
@@ -33423,7 +33483,7 @@ i32 recordWords(i32 s,u64 total,bool opaque) {
 // cache hit so the limit is independent of declaration order.
 i32 defineRecord(i32 s, i32 depth) {
     i32 height = io_get(VALUE, s - 1)%64;
-    if (height < 0) { typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s))); }
+    if (height < 0) { layoutCycle(s); }
     if (depth >= 32 || depth + height > 32) { reject(200, s); }
     if (height > 0) { return height; }
     set(VALUE, s - 1, -1);
