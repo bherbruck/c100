@@ -5127,6 +5127,7 @@ def project_bindings(folder):
                    b"E0400 at [0,1)\nT%00 cold task",
                    b"E0400 at [0,1)\nT%0 join handle!",
                    b"E0400 at [0,1)\nTi32 %0",
+                   b"E0400 at [0,1)\nTvoid %00", b"E0400 at [0,1)\nTvoid %1!",
                    b"E0400 at [0,1)\nT"+b"a"*127):
         result = diagnostic(reason)
         assert result.returncode == 2 and not result.stdout, result
@@ -5134,7 +5135,7 @@ def project_bindings(folder):
                        ("0400", "Ti32 join handle"), ("0400", "Tbool cold task"), ("0400", "Tvoid cold task"),
                        ("0400", "TOption join handle"), ("0400", "TResult cold task"), ("0400", "Tarray cold task"),
                        ("0400", "T!cold task i32"), ("0400", "T!join handle cold task"),
-                       ("0400", "T%100 join handle"), ("0400", "T!cold task %100"),
+                       ("0400", "T%100 join handle"), ("0400", "T!cold task %100"), ("0400", "Tvoid %100"),
                        ("0400", "Tbool i32"), ("0400", "R2"), ("0400", "R67"), ("0400", "R68"),
                        ("0400", "R69"), ("0400", "R70"), ("0400", "R71"), ("0400", "R72"),
                        ("0400", "R73"), ("0400", "R74"), ("0400", "R75"), ("0400", "R76"),

@@ -2425,7 +2425,7 @@ bool conversionLabel(i32 ty) {
 }
 
 bool spellConversion(i32 expected,i32 actual) {
-    if (handle(expected) && recordType(actual)) { return declarationLabel(actual-STRUCT_BASE); }
+    if ((expected==VOID || handle(expected)) && recordType(actual)) { return declarationLabel(actual-STRUCT_BASE); }
     if (handle(actual)) {
         if (tagged(expected) || arrayType(expected)) { return true; }
         if (recordType(expected)) { return declarationLabel(expected-STRUCT_BASE); }
@@ -11286,17 +11286,7 @@ i32 statement() {
         if (ty == VOID) {
             // A void function cannot return even a void call. Resolve
             // the operand first for its range and any earlier errors.
-            if (peek() != 59) {
-                i32 root=tree(1,0,0,0);
-                expect(59);
-                i32 actual=valueType(root);
-                if (actual==VOID) { sourceTypeError(root,NEED_VALUE_RESULT); }
-                if (actual==PENDING_TAG) { untypedConstructor(root); }
-                if (arrayType(actual)) { rejectVoidArray(root); }
-                if (pointer(actual)) { sourceTypeError(root,VOID_POINTER); }
-                if (sliceType(actual)) { sourceTypeError(root,VOID_SLICE); }
-                rejectConversion(root,VOID,actual);
-            }
+            if (peek()!=59) { rejectVoidValue(); }
         } else {
             if (peek() == 59) { typeFailure(NEED_RETURN_VALUE,start(t),finish(at())); }
             i32 root = tree(1,ty,0,0);
@@ -11445,17 +11435,55 @@ i32 statement() {
     return valueStatement(t,k);
 }
 
+// An entirely untyped integer expression defaults to i32. Check the
+// leaves of this bounded arithmetic tree before rejecting its result.
+// Never impose that default on a literal with a typed or floating peer.
+void checkVoidIntegers(i32 t) {
+    if (kind(t)==INT) { u64 checked=checkedMagnitude(I32,t,0); return; }
+    i32 right=io_get(RIGHT,t);
+    if (kind(t)==45 && right==0 && kind(t+1)==INT) {
+        u64 checked=checkedMagnitude(I32,t+1,1);
+        return;
+    }
+    if (precedence(kind(t))>=5 && right!=0) {
+        i32 left=io_get(LEFT,t);
+        if (left!=0) { checkVoidIntegers(left); }
+        checkVoidIntegers(right);
+    }
+}
+
+// A void return or local has no value slot. Resolve its expression to
+// report the actual type and any earlier error without emitting a store.
+void rejectVoidValue() {
+    i32 root=tree(1,0,0,0);
+    expect(59);
+    i32 actual=valueType(root);
+    if (actual==INT) { checkVoidIntegers(root); }
+    if (actual==VOID) { sourceTypeError(root,NEED_VALUE_RESULT); }
+    if (actual==PENDING_TAG) { untypedConstructor(root); }
+    if (arrayType(actual)) { rejectVoidArray(root); }
+    if (pointer(actual)) { sourceTypeError(root,VOID_POINTER); }
+    if (sliceType(actual)) { sourceTypeError(root,VOID_SLICE); }
+    rejectConversion(root,VOID,actual);
+}
+
 i32 valueStatement(i32 t, i32 k) {
     i32 tag = ID;
     if (k == CONST) {
         tag = CONST;
         advance();
         k = peek();
-        if (!scalar(k) && k != OWN && k != MUT && k != AUTO && k != ID && k != INLINE_REF && !sliceKeyword(k)) { reject(400, at()); }
+        if (!scalar(k) && k != VOID && k != OWN && k != MUT && k != AUTO && k != ID && k != INLINE_REF && !sliceKeyword(k)) { reject(400, at()); }
     }
     bool sliceDecl = sliceKeyword(k) && !(k == SLICE && kind(t + 1) == 46);
-    if (tag == CONST || k == INLINE_REF || scalar(k) || k == OWN || k == MUT || sliceDecl || k == AUTO || (k == ID && localName(t))) {
+    if (tag == CONST || k == INLINE_REF || scalar(k) || k == VOID || k == OWN || k == MUT || sliceDecl || k == AUTO || (k == ID && localName(t))) {
         k = readType();
+        if (k==VOID) {
+            identifierSpelling();
+            expect(61);
+            statementConstructor(k);
+            rejectVoidValue();
+        }
         if (k != AUTO && !slotType(k)) { reject(400, t); }
         ensureSlot(k);
         i32 s = at();
@@ -16369,7 +16397,9 @@ void nativeGeneration() {
     while (i<end) {
         i32 k = kind(i);
         if (k==TYPE && io_get(SYMBOL,i+1)!=TYPE_ARG && !tagSpelling(i+3) &&
-            !callbackRef(io_get(TYPE_BINDING,i+1))) { nativeValue(layoutElement(io_get(TYPE_BINDING,i+1)),i+1); }
+            io_get(TYPE_BINDING,i+1)!=VOID && !callbackRef(io_get(TYPE_BINDING,i+1))) {
+            nativeValue(layoutElement(io_get(TYPE_BINDING,i+1)),i+1);
+        }
         if (k == STRUCT) { nativeRecord(i+1); }
         if (k==ASYNC_SIG) { reject(700,i); }
         if (k==ALLOC || k==FREE) { heap=true; }
@@ -36113,7 +36143,9 @@ void resolveAliases(bool predicates) {
             else {
                 if (predicates) { skipType(); continue; }
                 i32 resolved = namedType(at() + 1);
-                if (interpreting() && !largeArray(resolved)) { vmType(resolved,at()+1); }
+                // An alias to void can describe a result. It has no
+                // storage to validate. Every value use is checked separately.
+                if (interpreting() && resolved!=VOID && !largeArray(resolved)) { vmType(resolved,at()+1); }
                 skipType();
             }
         } else {
@@ -37452,6 +37484,10 @@ void irProfile(i32 first) {
             if (kind(last+1)==62 && kind(last+2)==59) { i=i+1; continue; }
         }
         if (sliceKeyword(k) || viewKeyword(k)) { i = i + 1; continue; }
+        if (k==TYPE && kind(i+1)==ID && kind(i+2)==61 && kind(i+3)==VOID && kind(i+4)==59) {
+            i=i+1;
+            continue;
+        }
         bool fixedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           (kind(i+3) == BOOL || numberType(kind(i+3))) &&
                           (kind(i+4) == 59 || (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));

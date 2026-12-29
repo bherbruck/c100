@@ -1036,7 +1036,8 @@ i32 recover(Result<Work,i32> r) {
         Err(code)=>{return code;}
     }
 }
-void reset(mut Option<Work>* p) { *p=None; }
+type Done=void;
+Done reset(mut Option<Work>* p) { *p=None; }
 i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
     dst[0]=17;
     auto state=Pending{before:1,task:None,after:2};

@@ -260,6 +260,13 @@ def fixtures():
     # The alias repeats this contract. Only the callee owns the trap.
     yield "higher_guard", HIGHER_ORDER.replace("inc,41", "inc,0"), ("T0004", ("i32 inc(i32 n)", "#requires(n>0)"))
     yield "inline_functions", INLINE_FUNCS, 42
+    yield "void_result_alias", """module completion;
+        type Done=void;
+        type End=Done;
+        type Flush=fn()->End;
+        Done flush(){}
+        i32 main(){Flush f=flush;f();return 42;}
+    """, 42
     yield "inline_lambdas", INLINE_LAMBDAS, 42
     yield "inline_lambda_guard", INLINE_LAMBDAS.replace("bounded,41", "bounded,0"), (
         "T0004", "#requires(n>0)")

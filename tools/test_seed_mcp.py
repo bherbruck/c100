@@ -661,6 +661,7 @@ i32 main(){
                               b"1E0400 at [0,1)\nT%00 cold task\n",
                               b"1E0400 at [0,1)\nT%0 join handle!\n",
                               b"1E0400 at [0,1)\nTi32 %0\n",
+                              b"1E0400 at [0,1)\nTvoid %00\n", b"1E0400 at [0,1)\nTvoid %0!\n",
                               b"1E0400 at [0,1)\nTvoid void\n", b"1E0400 at [0,1)\nTi32 void!\n",
                               b"1E0400 at [0,1)\nTi32 function!\n", b'1E0400 at [0,1)\nT" i32\n',
                               b"1E0400 at [0,1)\nTi32 @00\n", b"1E0400 at [0,1)\nV1\n",

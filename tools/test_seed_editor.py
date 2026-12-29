@@ -465,6 +465,8 @@ def specialized_types(exe, stream, folder, level, tools):
     record = b"struct Box{i32 n;};"
     record_item = offset(100) + offset(100+len(record)) + b"\3leaf\0" + record
     task = b"GRF\3" + offset(1) + record_item + b"E0400 at [0,1)\nT%100 cold task\n"
+    void_record = task.replace(b"T%100 cold task", b"Tvoid %100")
+    invalid += [void_record.replace(b"%100", word) for word in (b"%101", b"%0100", b"%", b"%100!")]
     invalid += [task.replace(b"%100", word) for word in
                 (b"%101", b"%0100", b"%117", b"@100", b"%0", b"%99", b"%", b"%99999999999")]
     invalid += [task.replace(record, text) for text in
@@ -477,7 +479,7 @@ def specialized_types(exe, stream, folder, level, tools):
             c = Client(proc)
             c.request("initialize")
             c.open(uri, "ok")
-            for version, data in enumerate([typed, task, *invalid, valid], 2):
+            for version, data in enumerate([typed, task, void_record, *invalid, valid], 2):
                 c.change(uri, version, "_" + data.decode("ascii"))
                 row, = c.diagnostics(uri, version)
                 if data == typed:
@@ -485,6 +487,8 @@ def specialized_types(exe, stream, folder, level, tools):
                     assert "relatedInformation" not in row
                 elif data == task:
                     assert row["code"] == "E0400" and row["message"] == "Expected Box, got cold task", row
+                elif data == void_record:
+                    assert row["code"] == "E0400" and row["message"] == "Expected void, got Box", row
                 elif data == valid:
                     related, = row["relatedInformation"]
                     assert row["message"] == related["message"] == "Generic function 'name' requires explicit type arguments"
@@ -1383,6 +1387,10 @@ def diagnostic_details(launch, folder, reference=False):
         ("void f(){i32 a=1;auto p=&a;*p=2;}", "E0400", "*p", "Expected a writable place"),
         ("void f(){missing;}", "E0400", "missing;", "Expression statement must be a void call or void await"),
         ("void f(){return (1+2);}", "E0400", "1+2", "Expected void, got i32"),
+        ("void f(){void x=(1+2);}", "E0400", "1+2", "Expected void, got i32"),
+        ("void f(){void x=-2147483649;}", "E0401", "-2147483649", "Literal is outside i32 range"),
+        ("struct Row{i32 n;};void f(){void x=Row{n:1};}", "E0400", "Row{n:1}", "Expected void, got Row"),
+        ("type V=void;void f (){const V x=f();}", "E0400", "f()", "Expected a value"),
         ("void f(){return [1,2];}", "E0400", "[1,2]", "Expected void, got array"),
         ("void f(){i32 a=1;return &a;}", "E0400", "&a", "Expected void, got pointer"),
         ("void f(){i32[2] a=[1,2];return view(a,0,1);}", "E0400", "view(a,0,1)", "Expected void, got slice"),
@@ -1650,6 +1658,8 @@ def dependency_details(launch, folder, reference=False):
          "E0400", "spawn run()", "Expected Box, got join handle"),
         ("pub i32 get(){return 1;} async bool run(){return run()==false;}",
          "E0400", "false", "Expected cold task, got bool"),
+        ("struct Row{i32 n;};pub i32 get(){void x=Row{n:1};return 42;}",
+         "E0400", "Row{n:1}", "Expected void, got Row"),
         ("pub i32 get(){return true;}", "E0400", "true", "Expected i32, got bool"),
         ("pub i32 get(){return;}", "E0400", "return;", "Return value required"),
         ("pub i32 get(){return Some(missing);}", "E0400", "Some(missing)",

@@ -9070,7 +9070,8 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
     }
     if (tag==84) {
         i32 split=bindingLabel(p+1,true);
-        if (scheduleText(p+1,/* void */ 211449846)>0) { split=p+5; }
+        bool expectedVoid=scheduleText(p+1,/* void */ 211449846)>0;
+        if (expectedVoid) { split=p+5; }
         bool task=io_read(p+1)==33;
         if (task) { split=bindingTask(p+2); }
         bool aggregate=split<0;
@@ -9084,7 +9085,7 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
         }
         if (split<=0 || io_read(split)!=32) { return false; }
         if (bindingTask(split+1)==end) { return true; }
-        if (task && io_read(split+1)==37) { return natural(split+2,end)>=0; }
+        if ((task || expectedVoid) && io_read(split+1)==37) { return natural(split+2,end)>=0; }
         if (task && scheduleText(split+1,/* void */ 211449846)==end) { return true; }
         return !aggregate && bindingLabel(split+1,true)==end;
     }
