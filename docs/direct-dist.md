@@ -1569,6 +1569,14 @@ shift would require rescanning more than 128 tokens. Projects and
 guarded inputs still use the full scanner. Declaration, effect and
 body checks remain independent of the lexer.
 
+On a single-file edit the VM can also reuse its previous token
+validation outside the rescanned range. Both versions must qualify
+for the same scalar or mixed reuse rules. Both rules exclude explicit
+captures, the only construct this validation reads as a group. The
+range includes neighboring tokens so a new capture list still forces
+full validation. The VM always checks new directives and reports
+unsupported syntax before name lookup.
+
 ### Running the raw file session
 
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with
