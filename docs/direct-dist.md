@@ -1749,7 +1749,13 @@ differ. The compiler restores token columns at their new indices and
 adjusts byte offsets through EOF. It resumes scanning if the boundaries
 differ, the token limit would be exceeded or a right shift exceeds
 128 tokens. Projects and guarded inputs still use the full scanner.
-Declaration, effect and body checks remain independent of the lexer.
+For unguarded single files in the scalar or mixed reuse profiles, the
+declaration pass can skip a balanced function block if both braces and
+every token between them came from one restored interval. An unchanged
+suffix moves by the difference in EOF token numbers. Matching braces
+alone never justify a skip. A block crossing the edit is scanned again.
+Only the closing position is cached this way. Declaration, effect and
+body checks remain independent of the lexer.
 
 The Linux x86-64 range adapter can restore three columns directly from
 the immutable previous image into the candidate. Operations 44 (raw
