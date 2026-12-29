@@ -1086,8 +1086,9 @@ def short_ownership(cli, zero):
             check(pair + entry + f"while({expr}){{return n;}}return 0;}}",
                   "return n;" if arg == "n" else expr)
         # A qualified module member lacks the named callee's local read.
-        expr = "false||items.take(move p)"
-        check("import items;" + entry + f"while({expr}){{return 3;}}return 0;}}", expr)
+        for expr in ("false||items.take(move p)", "false||(items).take(move p)",
+                     "false||((items).take)(move p)"):
+            check("import items;" + entry + f"while({expr}){{return 3;}}return 0;}}", expr)
         expr = "false||await t"
         check("async bool yes(){return true;}async i32 go(){auto t=yes();" +
               f"while({expr}){{return 3;}}return 0;}}", expr)
