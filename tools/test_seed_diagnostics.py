@@ -1687,6 +1687,22 @@ def forbidden_expressions(cli, zero):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "packet.c100"
         for body, span, reason in (
+            # Initializer subscripts aren't array types. Diagnose the
+            # outer operation before looking up the operand or index.
+            ("const i32 K=x.bytes[1];", "x.bytes[1]", expression),
+            ("const i32 K=(x.bytes)[1]?;", "x.bytes)[1]?", propagation),
+            ("const i32 K=x.bytes[1].field;", "x.bytes[1]", expression),
+            ("const i32 K=missing[other];", "missing[other]", expression),
+            ("const i32 K=x.bytes?;", "x.bytes?", propagation),
+            ("const i32 K=x.bytes?[1];", "x.bytes?[1]", expression),
+            ("const i32 K=(missing)(1);", "missing)(1)", call),
+            ("void f() #requires((missing)(1)==2){}", "missing)(1)", call),
+            ("const i32 K=(x)();", "x)()", call),
+            ("type I=i32;const I K=missing.foo(1)[2];", "missing.foo(1)[2]", expression),
+            ("void f() #requires((missing.foo)(1)==2){}", "missing.foo)(1)", call),
+            ("void f() #requires((1+missing)?){}", "1+missing)?", propagation),
+            ("const i32 K=x[bad](0)?;", "x[bad](0)?", propagation),
+            ("const i32 K=x()();", "x()()", call),
             ("const i32 K=missing(1);", "missing(1)", call),
             ("const i32 K=missing(1)?;", "missing(1)?", propagation),
             ("const i32 K=missing(1)?[bad];", "missing(1)?[bad]", expression),
@@ -1694,6 +1710,8 @@ def forbidden_expressions(cli, zero):
             ("struct R{i32 n;};const i32 K=R{n:1}.n;", "R{n:1}", expression),
             ("struct R{i32 n;};void f() #requires(R{n:1}.n==1){}", "R{n:1}", expression),
             ("const bool K=finite(1.0);", "finite(1.0)", "Floating intrinsic in constant"),
+            ("const bool K=finite(x.foo);", "finite(x.foo)", "Floating intrinsic in constant"),
+            ("const f64 K=(fma)(x,x,x);", "fma)(x,x,x)", "Floating intrinsic in constant"),
             ("const i32 K=*p;", "*p", unary),
             ("void f(i32 n) #requires(&mut n==n){}", "&mut n", unary),
             ("void f(i32 n) #requires(cast<i32>(n)==2){}", "cast<i32>(n)", expression),
@@ -1702,10 +1720,13 @@ def forbidden_expressions(cli, zero):
             ("struct R{i32 n;};void f(R x) #requires(x.n>0){}", "x.n",
              "Only .len or enum members are permitted in specifications"),
             ("const i32 K=Some(1);", "Some(1)", "Expected an Option or Result type for 'Some'"),
+            ("const i32 K=((Some))(x);", "Some))(x)", "Expected an Option or Result type for 'Some'"),
+            ("const i32 K=(None)();", "None)()", call),
             ("const i32 K=None;", "None", "Expected an Option or Result type for 'None'"),
             ("const i32 K=Ok(1);", "Ok(1)", "Expected an Option or Result type for 'Ok'"),
             ("const i32 K=Err(1);", "Err(1)", "Expected an Option or Result type for 'Err'"),
             ("i32 Some(i32 x){return x;}const i32 K=Some(1);", "Some(1)", call),
+            ("i32 Some(i32 x){return x;}const i32 K=(Some)(1);", "Some)(1)", call),
             ("void f() #requires(Some(1)?){}", "Some(1)?", propagation),
             ("void f(i32[2] a) #requires(a[bad]?){}", "a[bad]?", propagation),
             ("void f(i32[2] a) #requires(a[bad]? [0]){}", "a[bad]? [0]", expression),
@@ -1720,6 +1741,28 @@ def forbidden_expressions(cli, zero):
             diag, = expected["diagnostics"]
             assert (diag["code"], source[diag["start"]:diag["end"]], diag["message"]) == (
                 "E0400", span, reason), (body, diag)
+
+        # A malformed operand or an earlier error still wins. Parentheses
+        # around a float intrinsic leave its contract semantics intact.
+        for body, code in (
+            ("const i32 K=(x+)(1);", "E0100"),
+            ("const i32 K=x[1+];", "E0100"),
+            ("const i32 K=x?[1+];", "E0100"),
+            ("const bool K=finite(x+);", "E0100"),
+            ("const i32 K=(x)(1,);", "E0100"),
+            ("void f() #requires((x)(1+)==2){}", "E0100"),
+            ("const i32 K=missing + b[2];", "E0301"),
+            ("const i32 K=missing + (b)(1);", "E0301"),
+            ("type I=i32; const I K=(2+3)*4; i32 main(){return K;}", None),
+            ("void f(f64 x) #requires(((finite))(x)){}", None),
+        ):
+            path.write_text("module packet; " + body)
+            args = ("check", path, "--json")
+            expected = json.loads(run(zero, *args, status=int(bool(code))))
+            actual = json.loads(run(cli, *args, status=int(bool(code))))
+            assert actual == expected, (body, actual, expected)
+            if code:
+                assert expected["diagnostics"][0]["code"] == code, expected
 
 
 def aggregate_clauses(cli, zero):
