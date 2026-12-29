@@ -27789,6 +27789,28 @@ void functionBody(i32 s, i32 k, i32 count) {
     put(125); put(10);
 }
 
+// Prefer the first hosted task import in module discovery order. Binding
+// has replaced SYMBOL, but the import boundaries and OPERAND links survive.
+void refuseCoreTasks() {
+    i32 m=1;
+    while (m<=reg(MODULE_HEAD)) {
+        i32 clause=m+1;
+        while (kind(clause)!=59 && clause<io_get(ARITY,m)) { clause=clause+1; }
+        clause=clause+1;
+        while (clause<io_get(ARITY,m)) {
+            i32 qualifier=io_get(OPERAND,clause);
+            if (qualifier==clause+3 && word(clause+1, /* std */ 115116100,0)==1 &&
+                (word(qualifier, /* stream */ 115116114,101097109)==1 ||
+                 word(qualifier, /* async */ 97115121,110099000)==1)) {
+                fail(600,start(clause),finish(qualifier+1));
+            }
+            clause=qualifier+2;
+        }
+        m=io_get(OPERAND,m);
+    }
+    fail(600,0,0);
+}
+
 // Constructors copy data and thin pointers. A poll has no borrowed parameters,
 // heap owners, borrowed result or dynamically typed entry point.
 void taskSignature(i32 s, i32 first, i32 k, i32 count) {
@@ -27799,7 +27821,7 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     }
     // Diagnose an invalid root main above before the profile refuses
     // all tasks. Never register a task runtime for a freestanding unit.
-    if (irTransform()) { fail(600,0,0); }
+    if (irTransform()) { refuseCoreTasks(); }
     if (pointer(k) || sliceType(k) || callbackRef(k)) { fail(500, start(first), finish(last)); }
     i32 arg = firstType(s);
     i32 i = 0;
@@ -30356,7 +30378,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             if (editorOverlay()) { editorDependency(offset,path); }
             child = lex(offset);
             if (bindingIndex() || (io_mode()==NAV_PROJECT && editorOverlay())) { navStart(child); }
-            if (irMode()) { irProfile(child); }
+            if (irMode() && !irTransform()) { irProfile(child); }
             if (interpreting()) { vmProfile(child,TOKEN_CELLS); }
             resolveModule(child, offset, path, depth + 1);
             save(CURSOR, resume);
@@ -33009,7 +33031,35 @@ void irBlob(u64 a,u64 b,u64 c,u64 d,u64 e,u64 f,u64 g,u64 h,u64 i,u64 j,u64 k,u6
     }
 }
 
+// Hosted operations have their own profile diagnostic. Prefer the full
+// declaration or instruction span over a token inside its type or operands.
+// The general profile check below remains responsible for unsupported syntax.
+void coreOperations(i32 first) {
+    i32 t=first;
+    while (kind(t)!=0) {
+        i32 k=kind(t);
+        if (k==C_IMPORT) {
+            save(CURSOR,t);
+            skipImport(false);
+            fail(600,start(t),finish(at()-1));
+        }
+        if (k==ARENA && kind(t+1)==ID && kind(t+2)==123) {
+            save(CURSOR,t+2);
+            skipBlock();
+            fail(600,start(t),finish(at()-1));
+        }
+        if ((k==FREE || k==ALLOC) && kind(t+1)==40) {
+            i32 end=recoverGroup(t+1,40,41);
+            if (kind(end-1)!=41) { reject(100,end); }
+            if (k==FREE && kind(end)==59) { end=end+1; }
+            fail(600,start(t),finish(end-1));
+        }
+        t=t+1;
+    }
+}
+
 void irProfile(i32 first) {
+    if (irTransform()) { coreOperations(first); }
     // Reject extensions before lowering. In particular never substitute
     // another code generator or omit a top-level declaration.
     i32 i = first;
@@ -60328,13 +60378,22 @@ void irPrelude() {
 }
 
 void compile(i32 profileFirst,i32 profileStop) {
-    if (irMode()) { irProfile(1); }
+    if (irMode() && !irTransform()) { irProfile(1); }
     if (interpreting()) { vmProfile(profileFirst,profileStop); }
     if (taskJson()) { save(SELECT_TASK,1); }
     else { save(SELECT_TASK,io_async(0,0)); }
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     projectLock();
+    // The graph determines the revision even on profile failure. Validate
+    // every discovered module before binding or emitting any core code.
+    if (irTransform()) {
+        i32 unit=1;
+        while (unit<reg(LEX_NEXT)) {
+            irProfile(unit);
+            unit=io_get(OPERAND,unit);
+        }
+    }
     bindImports();
     // A private editor probe returns only the resolved graph, never a
     // semantic success report. main still checks concurrent changes.
