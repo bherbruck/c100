@@ -45,6 +45,7 @@ def check(folder, first, source, level, tools):
     frame_limit(folder, exe, level, tools)
     cell_bounds(folder, first, level, tools)
     snapshot_reads(folder, first, level, tools)
+    output_writes(folder, first, level, tools)
     packet_exchange(folder, first, level, tools)
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
@@ -245,6 +246,57 @@ define void @c100_start(ptr %stack) noreturn {
         data = command([exe] + ["fault"] * i)
         expected = (events, 1, 21, 22, 13) if i == 0 else (events, 0, 11, 12, 13)
         assert struct.unpack("<5Q", data) == expected, (level, i, data)
+
+
+def output_writes(folder, module, level, tools):
+    """Interrupt a partial product and verify the resumed address and count."""
+    probe = adapter_probe(module, (b"exit", b"flush86", b"write", b"io_finish"))
+    probe += b"""
+@calls = internal global i64 0
+@product = internal constant [9 x i8] c"abcdefghi"
+@size = internal global i32 9
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 99)
+  unreachable
+}
+define internal i64 @output_write(i32 %d, i64 %fd, i64 %addr, i64 %n) {
+  %i = load i64, ptr @calls
+  %next = add i64 %i, 1
+  store i64 %next, ptr @calls
+  %first = icmp eq i64 %i, 0
+  %off = select i1 %first, i64 0, i64 4
+  %pos = getelementptr i8, ptr @product, i64 %off
+  %want = ptrtoint ptr %pos to i64
+  %left = sub i64 9, %off
+  %a = icmp eq i64 %addr, %want
+  %b = icmp eq i64 %n, %left
+  %c = and i1 %a, %b
+  %out = icmp eq i64 %fd, 1
+  %ok = and i1 %c, %out
+  br i1 %ok, label %reply, label %bad
+reply:
+  switch i64 %i, label %bad [i64 0, label %send i64 1, label %retry i64 2, label %send]
+retry:
+  ret i64 -4
+send:
+  %part = select i1 %first, i64 4, i64 %n
+  %done = call i64 @kernel(i64 1, i64 %fd, i64 %addr, i64 %part, i64 0, i64 0, i64 0)
+  ret i64 %done
+bad:
+  ret i64 -5
+}
+define void @c100_start(ptr %stack) noreturn {
+  %result = call i32 @io_finish(i32 0)
+  call void @exit(i32 %result)
+  unreachable
+}
+"""
+    _, exe = compile_module(folder, "output", probe, level, tools)
+    assert command([exe]) == b"abcdefghi"
+    for failure in (b"0", b"10", b"-5"):
+        broken = probe.replace(b"ret i64 -4", b"ret i64 " + failure)
+        _, exe = compile_module(folder, "output", broken, level, tools)
+        assert run(exe, status=2) == (b"abcd", b"")
 
 
 def snapshot_reads(folder, module, level, tools):
