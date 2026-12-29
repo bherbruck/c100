@@ -41,8 +41,10 @@ declaration tests run separately.
 
 The [independent source comparison](../tools/test_seed_parity.py)
 measures acceptance and primary errors. For generic instantiations it
-compares the ordered JSON caller frames separately, including spans and
-messages. The installed `check --json` reports up to eight caller frames
+compares the ordered JSON caller frames separately. Frame order, owning
+file, byte range and wording must agree. The `callerFrames` counts cover
+inputs with at least one caller and the total number of callers. The
+underlying error can sort before, after or between those frames. The installed `check --json` reports up to eight caller frames
 for a failing specialization in one file or an imported graph. These
 include calls inside lifted lambdas. The raw stream's `--check` reports
 only the underlying failure. The optional execution checks run synchronous
@@ -118,13 +120,18 @@ rejection coverage gate. The two suites together cover every C100
 source in those four directories. Tools run as ordinary programs with
 their source stubs. Separate installation tests exercise their platform
 interfaces. Some literals are deliberately
-unfinished or malformed. With the installed CLI, every isolated
-lexical or syntax rejection must also match the primary message.
+unfinished or malformed. With the installed CLI, both suites require the same
+primary message on lexical and syntax rejections.
 The report counts exact primary messages by code under `primaryMessages`.
 Each count has its own baseline. For matching codes and spans,
 `messageDifferences` lists all other primary message pairs with their
 input hashes. The gate rejects new pairs, including changed wording on
-previously recorded inputs. Generic expansion can hit the standalone
+previously recorded inputs. For imported graphs the hash includes each
+relative filename and its bytes. Qualified names come from bounded
+identifier tokens, excluding comments and spaces. The original byte
+range still covers the full expression or import clause.
+
+Generic expansion can hit the standalone
 tagged type limit of 32 before the independent specialization depth of
 48. The two compilers report the limit they actually reached. The [diagnostic suite](../tools/test_seed_diagnostics.py)
 covers incomplete headers, bodies and imported files. It compares
