@@ -35541,7 +35541,10 @@ void syntaxDeclarations(bool bound) {
                 continue;
             }
         }
-        if (peek()==CONST || peek()==C_IMPORT || peek()==TYPE) {
+        // Before resolution, parse the alias type itself. Skipping to
+        // the semicolon would blame EOF for a bad earlier operand.
+        if (peek()==TYPE) { recoverDeclaration(); continue; }
+        if (peek()==CONST || peek()==C_IMPORT) {
             while (peek()!=59 && peek()!=0) { advance(); }
             expect(59);
             continue;

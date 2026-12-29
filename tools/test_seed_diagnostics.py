@@ -3706,6 +3706,21 @@ def incomplete_files(cli, zero):
             row = compare(src, "--root", root)
             assert row["file"] == str(dep) and row["code"] == "E0100", row
             assert row["start"] == row["end"] == len(dep.read_bytes()), row
+        # The leaf has no semicolon, but an earlier invalid type token
+        # still wins over the EOF and the importer's missing type.
+        for prefix, token in (("", "false"), ("", "1"), ("i32[", "]"),
+                              ("i32[", "x"), ("slice<", ">"), ("X[", "?"), ("i32 ", "i32")):
+            tail = "/* λ */ pub type P=" + prefix + token
+            for where in (src, dep):
+                if where == src:
+                    src.write_text("module entry;" + tail)
+                else:
+                    src.write_text("module entry; import dep; type T=dep.Missing;")
+                    dep.write_text("module dep;" + tail)
+                row = compare(src, "--root", root)
+                assert row["file"] == str(where) and row["code"] == "E0100", row
+                assert where.read_bytes()[row["start"]:row["end"]] == token.encode(), row
+        src.write_text("module entry; import dep; type P=dep.P; type F=fn()->P;")
         dep.write_text("module dep; i32 invalid(){return 0;}")
         row = compare(src, "--root", root)
         assert row["file"] == str(src) and row["code"] == "E0301", row
