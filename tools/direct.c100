@@ -177,6 +177,9 @@ i32 keyword(i32 start, i32 end) {
     if (size == 6 && a == 114101112 && b == 108097121) { return REPLAY_CASE; }
     // fuzz
     if (size == 4 && a == 102117122 && b == 122000000) { return FUZZ; }
+    // --exhaustive
+    if (size==12 && a==45045101 && b==120104097 && c==117115116 &&
+        triple(start+9,end)==105118101) { return FINITE_FLAG; }
     // exhaustive
     if (size == 10 && a == 101120104 && b == 97117115 && c == 116105118 && triple(start+9,end) == 101000000) { return ENUMERATE; }
     // --seed
@@ -366,6 +369,8 @@ const i32 VERIFY_CERT = 40;
 const i32 PRINT_CERT = 41;
 const i32 COVERAGE_REPORT = 60;
 const i32 STRICT_CERTIFICATE = 236;
+const i32 FINITE_FLAG=242;
+const i32 FINITE_PROOF=241;
 const i32 INVENTORY = 100;
 const i32 STRICT_INVENTORY = 101;
 const i32 ZERO_INVENTORY = 102;
@@ -1730,6 +1735,9 @@ i32 certificatePlan(i32 command, i32 cursor) {
     bool report = false;
     bool scan = false;
     i32 inventory = INVENTORY;
+    i32 finite = 0;
+    i32 timeoutArg = 0;
+    bool expired = false;
     i32 cache = 0;
     if (!issue) {
         i32 target = end+1;
@@ -1754,8 +1762,13 @@ i32 certificatePlan(i32 command, i32 cursor) {
         count = count+1;
         if (key == ROOT && root == 0) { root = count; continue; }
         if (key == PIN && pin == 0) { pin = count; continue; }
-        if (issue && key == PROOF_TIMEOUT && inventory == INVENTORY && end == start+1 && io_read(start)==48) {
-            inventory=ZERO_INVENTORY;
+        if (issue && key == FINITE_FLAG && finite==0 && taskName(start,end)) {
+            finite=count;
+            continue;
+        }
+        if (issue && key == PROOF_TIMEOUT && timeoutArg==0 && scheduleNumber(start,9223372036854775807)==end) {
+            timeoutArg=count;
+            expired=io_read(start)==48;
             continue;
         }
         if (issue && key == PROOF_CACHE && cache == 0) { cache = count; continue; }
@@ -1767,6 +1780,19 @@ i32 certificatePlan(i32 command, i32 cursor) {
         return 2;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    if (finite!=0) {
+        if (scan || name!=0 || output!=0 || cache!=0) { return 2; }
+        i32 policy=0;
+        if (inventory==STRICT_INVENTORY) { policy=1; }
+        if (report) { policy=policy+2; }
+        send(count); send(root); send(pin); send(0);
+        send(FINITE_PROOF); send(finite); send(timeoutArg); send(policy);
+        return io_finish();
+    }
+    if (timeoutArg!=0) {
+        if (!expired || inventory!=INVENTORY) { return 2; }
+        inventory=ZERO_INVENTORY;
+    }
     if (issue && !scan && name==0 && output==0 && cache==0) {
         if (!report) { inventory=TEXT_INVENTORY+(inventory-INVENTORY); }
         send(count); send(root); send(pin); send(0); send(inventory);

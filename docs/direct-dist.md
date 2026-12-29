@@ -1037,6 +1037,48 @@ and one per function row. Keep the source and pins stable throughout. A differen
 failure discards the report and exits 2. No compiler, solver, cache
 or temporary directory outside the installation is required.
 
+### Prove one finite input domain
+
+```sh
+printf '%s\n' 'module demo; #pure u8 next(u8 x) #requires(x<255){return x+1;}' > build/next.c100
+bin/c100 prove build/next.c100 --exhaustive next --strict --timeout 5000 --json
+```
+
+This checks all 256 bit patterns. The entry requirement excludes 255,
+leaving 255 admitted inputs. The command takes a synchronous `#pure`
+function defined in the root module with integer or Boolean arguments
+totaling at most 16 bits, and a void, integer or Boolean result. A
+function with no arguments has one input. The entire graph must pass
+mandatory checking and fit the direct VM profile. File commands accept
+`--root` and `--locked`. JSON mode uses the file-proof snapshot utilities
+and scratch space. The text command works with an empty `PATH`.
+
+The first argument occupies the low bits. Only a failure of the target's
+own requirement at the outermost call filters a bit pattern. A failing
+nested requirement is a counterexample. Each call has 100,000 direct VM
+instructions and the usual VM storage and frame limits. The worker checks
+its process CPU time before each input. The default is 5,000 ms. Supply
+canonical nonnegative decimal milliseconds up to 9223372036854775807.
+Zero permits no inputs. A clock error or an elapsed time beyond the
+timer's 2,147,483,646 ms range also stops the enumeration as timed out.
+
+| Status | Meaning | Strict exit |
+| --- | --- | --- |
+| `proved` | Every admitted input completed and at least one was admitted | 0 |
+| `refuted` | A program trap occurred on an admitted input | 1, E0701 |
+| `infeasible` | Every input failed the target's entry requirements | 1, E0700 |
+| `unknown` | A deadline, resource limit or incomplete search prevented a decision | 1, E0700 |
+
+Without `--strict`, a successful report exits 0 for all four outcomes.
+Read `status` to decide whether the function was proved. Invalid targets
+and invocation errors exit 2. A witness uses `direct-vm-1` with the
+graph revision, function, fuel, arguments, trap and file-relative span.
+A resource witness can point to a different instruction than in stage
+zero. The direct VM does not report stage-zero path hashes or memory
+accounting. Reproduction uses `eval` on the same graph. No native
+execution or certificate issuance occurs. The separate `exhaustive`
+campaign command keeps its coverage, fuel and exit conventions.
+
 ### Require evidence before using a program
 
     bin/c100 check examples/midpoint.c100 --require-cert midpoint build/mid.cert

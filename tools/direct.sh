@@ -47,6 +47,7 @@ help_text() {
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
         'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
+        'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
         'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
@@ -2359,6 +2360,46 @@ EOF
     [ -s "$work/guard-report" ] || fail 'missing proof report'
 done
 case $actions in
+    '241 '*)
+        read -r op fnarg timearg policy <<EOF
+$actions
+EOF
+        pick "$fnarg" "$@"; target=$selected
+        timeout=5000
+        if [ "$timearg" != 0 ]; then pick "$timearg" "$@"; timeout=$selected; fi
+        proof_source=$source
+        mode=--eval-project
+        if [ "$policy" -ge 2 ]; then
+            # As for inventory reports, recheck only initial source errors
+            # on the same snapshot. Never retry or replace a VM verdict.
+            issue_json=diagnostics
+            certificate_input
+            compile --check-project-locked > "$work/inventory" 2> "$work/proof.err" ||
+                proof_failure "$?" 5
+        fi
+        if [ -n "$pin" ]; then mode=--eval-project-locked; fi
+        status=0
+        report=$(compile "$mode" "$target" --all 100000 "$policy" "$timeout" "$proof_source" "$root" "$bin/..") || status=$?
+        if [ "$status" -eq 2 ]; then
+            if [ -n "$report" ]; then printf '%s\n' "$report" >&2; fi
+            exit 2
+        fi
+        if [ "$policy" -ge 2 ]; then certificate_current publish; fi
+        if [ -z "$report" ]; then
+            [ "$status" != 0 ] || fail 'missing finite proof'
+            exit "$status"
+        fi
+        # The final line of a strict text refusal is its diagnostic.
+        # The stream escapes control bytes from source paths.
+        if [ "$policy" = 1 ] && [ "$status" = 1 ]; then
+            lf='
+'
+            case $report in *"$lf"*) ;; *) fail 'incomplete finite proof' ;; esac
+            printf '%s\n' "${report##*"$lf"}" >&2
+            report=${report%"$lf"*}
+        fi
+        printf '%s\n' "$report"
+        exit "$status" ;;
     '49 '*|'50 '*)
         read -r op runarg seedarg fuelarg priorarg <<EOF
 $actions
