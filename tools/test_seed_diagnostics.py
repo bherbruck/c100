@@ -415,27 +415,88 @@ def loop_ownership(cli, zero):
                     assert row["ok"] and row["revision"] == rev+1, row
                     assert ask("call main")["value"] == 2*rev + 2
 
-        # Both compilers reject a conditionally moved owner. The hosted
-        # worklist can visit the shorter skipping path's conflict first.
-        for action in ("p=alloc(0);", "p=alloc(0);continue;", "return 0;"):
-            expr = "false||take(move p)"
-            text = "module guard;" + take + entry + f"while({expr}){{{action}}}return 0;}}"
-            src.write_text(text)
-            for cc in (zero, cli):
-                doc = json.loads(run(cc, "check", src, "--json", status=1))
-                d = doc["diagnostics"][0]
-                assert d["code"] == "E0500" and not doc["ok"], doc
-                direct = (text.index(expr), text.index(expr) + len(expr))
-                skipped = (text.index(action), text.index(action) + action.index(";") + 1)
-                span = (d["start"], d["end"])
-                assert span == skipped or (cc == cli and span == direct), d
-
         # Task handles use the same linear state. The awaited handle
         # cannot be consumed a second time by a continue or fallthrough.
         start = "async bool yes(){return true;}async i32 go(){auto t=yes();while(await t){"
         for action in ("break;", "return 42;", "continue;", ""):
             check(start + action + "}return 42;}", reject=action in ("continue;", ""))
     print("Matched owner and task transfers in loop guards, nested exits and rejected backedges")
+
+
+def short_ownership(cli, zero):
+    """Compare the first skipped-path conflict with the taken edge's join."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory)/"guard.c100"
+        take = "bool take(own i32* p){bool yes=*p>0;free(p);return yes;}"
+        pair = "bool pair(i32 n,own i32* p){free(p);return n>0;}"
+        entry = "i32 main(){auto p=alloc(1);i32 n=3;"
+        src.with_name("items.c100").write_text("module items;pub " + take)
+
+        def check(text, site=None):
+            src.write_text("module guard;" + text)
+            results = []
+            for cc in (zero, cli):
+                doc = json.loads(run(cc, "check", src, "--json", status=int(site is not None)))
+                assert doc["ok"] == (site is None), (text, doc)
+                results.append(doc["revision"])
+                if site is not None:
+                    d = doc["diagnostics"][0]
+                    start = src.read_bytes().index(site.encode())
+                    assert (d["code"], d["file"], d["start"], d["end"]) == (
+                        "E0500", str(src), start, start + len(site.encode())), (text, site, d)
+            assert results[0] == results[1], (text, results)
+
+        for expr in ("false||take(move p)", "true && !take(move p)"):
+            for body, site in (
+                ("p=alloc(0);", "p=alloc(0);"),
+                ("p=alloc(0);continue;", "p=alloc(0);"),
+                ("return 4;", "return 4;"),
+                ("{i32 y=7;return 8;}", "return 8;"),
+                # A read costs an extra event. A tie goes to the join.
+                ("return n;", expr),
+                ("i32 y=n;return 4;", expr),
+                ("break;", expr),
+                ("if(n>0){return 4;}", expr),
+            ):
+                check(take + entry + f"while({expr}){{{body}}}return 0;}}", site)
+            check(take + entry + f"if(({expr})){{return 7;}}return 0;}}", "return 7;")
+            check(take + entry + f"bool b={expr};return n;}}", "return n;")
+            check(take + entry + f"bool b=false;b={expr};return n;}}", expr)
+            check(take + entry + f"#check({expr});return n;}}", "return n;")
+            # Only an already live destination fails its empty-slot check.
+            for prior, expected in (("", "q=alloc(2);"), ("free(q);", expr)):
+                check(take + entry + "auto q=alloc(1);" + prior +
+                      f"while({expr}){{q=alloc(2);}}return 0;}}", expected)
+
+        for arg in ("n", "1"):
+            expr = f"false||pair({arg},move p)"
+            check(pair + entry + f"while({expr}){{return n;}}return 0;}}",
+                  "return n;" if arg == "n" else expr)
+        # A qualified module member lacks the named callee's local read.
+        expr = "false||items.take(move p)"
+        check("import items;" + entry + f"while({expr}){{return 3;}}return 0;}}", expr)
+        expr = "false||await t"
+        check("async bool yes(){return true;}async i32 go(){auto t=yes();" +
+              f"while({expr}){{return 3;}}return 0;}}", expr)
+        check(take + "bool gate(own i32* p){return false||take(move p);}",
+              "return false||take(move p);")
+        # The same refusal applies before execution or publication.
+        store = "p=alloc(9);"
+        check(take + entry + "while(false||take(move p)){" + store + "}return n;}", store)
+        begin = src.read_bytes().index(store.encode())
+        expected = f"E0500 at [{begin},{begin+len(store)})\n".encode()
+        out = src.with_name("keep")
+        out.write_bytes(b"previous")
+        for args in ([cli, "interpret", src], [cli, "build", src, "-o", out]):
+            proc = subprocess.run(args, capture_output=True, timeout=10,
+                                  env={"PATH": "/usr/bin:/bin", "C100_LLC": "/missing"})
+            assert (proc.returncode, proc.stdout, proc.stderr) == (1, b"", expected), proc
+            assert out.read_bytes() == b"previous"
+
+        check(take + entry + "while(take(move p)||false){break;}return n;}")
+        check("bool read(i32* x){return *x>0;}" + entry +
+              "while(true&&read(p)){break;}free(p);return n;}")
+    print("Matched conditional-transfer diagnostics and skipped-path event ordering")
 
 
 def proof_errors(cli, zero):
@@ -1147,6 +1208,7 @@ if __name__ == "__main__":
     resources(args.cli.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())
+    short_ownership(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
     strict_certificates(args.cli.resolve(), args.zero.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())

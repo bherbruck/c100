@@ -77,9 +77,17 @@ the live set after the test, just like the false exit. Nested loops
 check their own targets. The same rule applies to task handles consumed
 by `await`. The conditional side of a short-circuit expression still
 cannot consume an owner from the surrounding scope. Both compilers
-report `E0500` for that transfer. The standalone checker points to the
-logical expression. The hosted checker may first visit the path that
-skips the move and point to the overwrite or return with a live owner.
+report `E0500` for that transfer.
+
+For a direct call such as `skip || take(move p)`, the hosted ownership
+walk can reach an overwrite or a leaking return on the skipping path
+before the argument transfer reaches the join. After rejecting the
+move, the standalone checker compares these event counts to choose the
+same earlier diagnostic. A tie points to the logical expression.
+This comparison covers simple arguments and a straight-line prefix of
+the continuation. Complex calls, additional branches and long prefixes
+can still produce different spans. The comparison never changes the
+live owners or permits a conditional transfer.
 
 ## Thin function slots
 

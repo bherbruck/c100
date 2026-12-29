@@ -4175,8 +4175,130 @@ void statementHeight(i32 height) {
     reject(100,at());
 }
 
+// Diagnostic replay only. A conditional transfer already failed its
+// join. The hosted breadth-first walk visits the taken edge first at
+// each depth. Reserve the skipped edge's join and disallow ties with
+// the event that transfers the final argument to the callee.
+i32 skippedBudget(i32 rhs) {
+    while (kind(rhs) == 33) { rhs = io_get(RIGHT, rhs); }
+    if (kind(rhs) != 40 || valueType(rhs) != BOOL) { return 0; }
+    i32 target = io_get(LEFT, rhs);
+    if (kind(target) != ID || !directName(target)) { return 0; }
+    // A qualified module member has no local function read.
+    i32 events = 1;
+    if (kind(target + 1) == 46) { events = 0; }
+    bool moved = false;
+    i32 arg = io_get(RIGHT, rhs);
+    while (arg != 0) {
+        i32 k = kind(arg);
+        if (k == MOVE) {
+            // Take the source, define the pending owner, transfer it.
+            events = events + 3;
+            moved = true;
+        } else {
+            if (k == ID && scalar(valueType(arg))) { events = events + 1; }
+            else { if (k != TRUE && k != FALSE && k != INT && k != DECIMAL) { return 0; } }
+        }
+        arg = io_get(NEXT, arg);
+    }
+    if (!moved) { return 0; }
+    return events - 2;
+}
+
+// A diagnostic probe must not publish a use in the navigation index.
+i32 skippedBinding(i32 t) {
+    i32 s = reg(SCOPE);
+    while (s != 0) {
+        i32 k = io_get(SYMBOL, s);
+        if ((k == ID || k == CONST) && equal(t, s) == 1) { return s; }
+        s = io_get(LINK, s);
+    }
+    return 0;
+}
+
+// Follow only a straight-line prefix on the skipping edge, stopping
+// at unknown effects or another split. Count reads, never assume that
+// a Boolean literal eliminates a path. The cursor, token tree and
+// live-owner mask remain untouched even when no earlier site is found.
+i32 skippedConflict(i32 first, i32 rhs, i32 incoming) {
+    i32 budget = skippedBudget(rhs);
+    if (budget <= 0 || incoming == 0) { return 0; }
+    i32 next = at();
+    while (first > 1 && kind(first - 1) == 40 && kind(next) == 41) {
+        first = first - 1;
+        next = next + 1;
+    }
+    if (first <= 1) { return 0; }
+    i32 outer = kind(first - 1);
+    if (outer == IF || outer == WHILE) {
+        if (kind(next) != 123 || kind(first) != 40) { return 0; }
+        budget = budget - 1;
+    } else {
+        if (kind(next) != 59) { return 0; }
+        if (outer == RETURN) { return first - 1; }
+        if (outer != CHECK) {
+            if (outer != 61 || first <= 3 || kind(first - 2) != ID) { return 0; }
+            // A scalar assignment releases its reserved address. A
+            // plain local initializer has no such event.
+            if (kind(first - 3) != AUTO && kind(first - 3) != BOOL) {
+                i32 dest = skippedBinding(first - 2);
+                if (dest == 0 || bindingType(dest) != BOOL) { return 0; }
+                budget = budget - 1;
+            }
+        }
+    }
+    next = next + 1;
+    while (budget > 0 && next - at() < 128) {
+        i32 k = kind(next);
+        if (k == 123) { next = next + 1; continue; }
+        if (k == ID && kind(next + 1) == 61) {
+            // An owner assignment requires an empty destination before
+            // evaluating its RHS. Consult the skipped edge's mask.
+            i32 dest = skippedBinding(next);
+            if (dest == 0 || !ownedPtr(bindingType(dest))) { return 0; }
+            i32 bit = io_get(OPERAND, dest);
+            if (bit > 0 && incoming / bit % 2 == 1) { return next; }
+            return 0;
+        }
+        i32 stmt = next;
+        if (k == RETURN) { next = next + 1; }
+        else {
+            if ((!scalar(k) && k != AUTO) || kind(next + 1) != ID || kind(next + 2) != 61) { return 0; }
+            next = next + 3;
+        }
+        while (kind(next) != 59) {
+            if (next - at() >= 128) { return 0; }
+            i32 part = kind(next);
+            if (part == ID) {
+                if (kind(next + 1) == 40 || budget <= 1) { return 0; }
+                i32 s = skippedBinding(next);
+                if (s == 0 || !scalar(bindingType(s))) { return 0; }
+                budget = budget - 1;
+            } else {
+                if (part != INT && part != DECIMAL && part != TRUE && part != FALSE &&
+                    part != 40 && part != 41 && part != 33 && precedence(part) < 3) { return 0; }
+            }
+            next = next + 1;
+        }
+        if (k == RETURN) { return stmt; }
+        next = next + 1;
+    }
+    return 0;
+}
+
+void rejectConditionalMove(i32 first, i32 left, i32 rhs, i32 incoming) {
+    i32 stmt = skippedConflict(first, rhs, incoming);
+    if (stmt != 0) {
+        i32 end = stmt;
+        while (kind(end) != 59 && kind(end) != 0 && kind(end) != 123 && kind(end) != 125) { end = end + 1; }
+        if (kind(end) == 59) { fail(500, start(stmt), finish(end)); return; }
+    }
+    fail(500, start(left), finish(at() - 1));
+}
+
 i32 tree(i32 min) {
     enter();
+    i32 first = at();
     i32 a = primary();
     i32 postfix = 0;
     while (peek() == 40 || peek() == 46 || peek() == 91 || peek() == 63) {
@@ -4271,7 +4393,7 @@ i32 tree(i32 min) {
         i32 z = tree(level + 1);
         height=height+1;
         if (height>TREE_LIMIT) { reject(100,at()); }
-        if (level <= 2 && reg(OWNED) != incoming) { fail(500,start(a),finish(at()-1)); }
+        if (level <= 2 && reg(OWNED) != incoming) { rejectConditionalMove(first, a, z, incoming); }
         set(LEFT, t, a);
         set(RIGHT, t, z);
         set(START, t, start(a));

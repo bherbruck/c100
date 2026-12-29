@@ -510,12 +510,11 @@ def main():
         src.write_text("module released;"+body("",
             "Option<i32> get(Option<i32> o){auto x=alloc(1);free(x);return Some(o?);}"))
         check(src)
-        # Stage zero finds the leaked owner on the skipping branch at
-        # the return. The seed diagnoses the state change at the operator.
+        # The skipped path reaches the leaking exit before the move
+        # finishes transferring its argument at the join.
         src.write_text("module short;"+body(OWNER+"bool b=true&&take(move p);",
                        "bool take(own i32* p){free(p);return true;}"))
-        check(src, "E0500", STAGES[:1])
-        check(src, "E0500", STAGES[1:])
+        check(src, "E0500")
         # At most 30 simultaneous declarations. Sequential blocks recycle slots.
         for n in (30,31):
             names = [f"v{i}" for i in range(n)]
