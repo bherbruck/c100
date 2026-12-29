@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import enforce_baseline, import_cases, isolated_examples
+from test_seed_parity import enforce_baseline, import_cases, isolated_files, TREES
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 LITERALS = json.loads((DOCS / "check-parity.json").read_bytes())
@@ -72,18 +72,35 @@ class ParityGate(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Missing async"):
             enforce_baseline(baseline, report)
 
-    def test_all_examples(self):
-        paths = {str(path.relative_to(DOCS.parent))
-                 for path in (DOCS.parent / "examples").rglob("*.c100")}
-        isolated = {name for name, data in isolated_examples()}
+    def test_source_trees(self):
+        paths = {str(path.relative_to(DOCS.parent)) for tree in ("examples", "tests", "bench", "tools")
+                 for path in (DOCS.parent / tree).rglob("*.c100")}
+        isolated = {name for name, data in isolated_files()}
         imported = set()
-        for group, origin, _ in import_cases():
+        for group, origin, files in import_cases():
             if group == "literal":
                 break
-            if group == "example":
+            if group != "std":
+                self.assertEqual(group, TREES[origin.partition("/")[0]])
                 imported.add(origin.split(" + ")[0])
+                if origin.startswith("tools/rounding.c100"):
+                    self.assertEqual(files["tools/ieee.c100"], (DOCS.parent / "tools/ieee.c100").read_bytes())
+                if origin.startswith("bench/mesh_run.c100"):
+                    self.assertEqual(files["mesh.c100"], (DOCS.parent / "bench/mesh.c100").read_bytes())
         self.assertFalse(isolated & imported)
         self.assertEqual(isolated | imported, paths)
+
+    def test_source_coverage(self):
+        for baseline, mode in ((LITERALS, "isolated"), (IMPORTS, "imported")):
+            for group in ("tool", "benchmark", "test"):
+                previous = deepcopy(baseline)
+                previous.setdefault("groups", {})[group] = {"accepted": 1}
+                previous["groups"].setdefault("literal", {"accepted": 1})
+                report = deepcopy(previous)
+                report["groups"][group]["accepted"] = 0
+                report["groups"]["literal"]["accepted"] += 1
+                with self.assertRaisesRegex(SystemExit, mode + " " + group):
+                    enforce_baseline(previous, report)
 
     def test_isolated_groups(self):
         baseline = deepcopy(LITERALS)

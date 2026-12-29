@@ -39,7 +39,7 @@ edits also run cold. The shorter state and rollback sequence runs with
 native compilation in both installations. The hosted closure and
 declaration tests run separately.
 
-The [independent literal comparison](../tools/test_seed_parity.py)
+The [independent source comparison](../tools/test_seed_parity.py)
 measures acceptance and primary errors. For generic instantiations it
 compares the ordered JSON caller frames separately, including spans and
 messages. The installed `check --json` reports up to eight caller frames
@@ -72,14 +72,17 @@ output. The `tokens` counts distinguish successful scans, rejected scans
 and total spans. Each imported variant counts its entry once.
 
 The second command checks imported graphs. Its baseline keeps separate
-counts for standard modules, examples and literal graphs. More accepted
+counts for standard modules, examples, tests, benchmarks, tools and
+literal graphs. More accepted
 examples cannot offset a lost rejection in the literal corpus. The gate
 also checks verified emissions, explicit adapters, interpreter and native
 results, traps and revision mismatches. The corpus hash records the
 specific inputs, so review changes to it even when counts are unchanged.
 
 The import runner probes every installed
-standard module, stages examples with local dependencies, then pairs
+standard module and stages repository programs with local dependencies.
+For instance, the mesh driver imports a sibling module and the rounding
+tool imports `tools.ieee` from the source root. The runner then pairs
 static module literals with each possible dependency from the same
 Python test file. Some combinations are intentionally invalid or
 incomplete. Each graph runs in a fresh directory. The test compares
@@ -101,11 +104,14 @@ adapter requirements and unbounded loops separately from matching runs.
 For the first command, the [recorded report](check-parity.json)
 lists the remaining differences and the SHA-256 of each differing input. The corpus digest covers the concatenated
 binary digests of the inputs in scan order. Compare digests before
-comparing totals across versions. The scan includes every
-example without imports, then unique import-free module literals from the
-Python validation sources. An identical literal cannot double-count an
-example. Each group has its own acceptance and rejection coverage gate.
-The two suites together cover every example file. Some literals are deliberately
+comparing totals across versions. The scan includes import-free files under
+`examples`, `tests`, `bench` and `tools`, then unique import-free module
+literals from the Python validation sources. An identical literal
+cannot double-count a file. Each group has its own acceptance and
+rejection coverage gate. The two suites together cover every C100
+source in those four directories. Tools run as ordinary programs with
+their source stubs. Separate installation tests exercise their platform
+interfaces. Some literals are deliberately
 unfinished or malformed. The initial checker comparison excludes generated cases, imports,
 runtime behavior, additional diagnostics and message wording.
 
