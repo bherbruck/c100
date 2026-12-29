@@ -334,26 +334,72 @@ def counts(folder, exe, expected, wanted, isolated=False):
 
 
 def imported_outcome(folder, stream, tools):
-    # This failing guard is beyond the end of main.c100. Its span must
-    # survive the audit unchanged, independently of framing and lock bytes.
+    # The failing guard is beyond the end of the entry. Preserve the
+    # public trap number on ordinary, serial and process worker paths.
     entry = ("module batch;import worker;\n" +
              BATCH[BATCH.index("i32 main"):].replace("add_five,", "worker.add_five,"))
     worker = ("module worker;" + " " * 500 +
               "pub #pure #terminates u32 add_five(u32 x) #requires(x<5){return x+5;}")
     src = folder / "main.c100"
-    src.write_text(entry)
     (folder / "worker.c100").write_text(worker)
-    expected = run(ZERO, "run", src, "--print-result", status=101)
     start = worker.index("#requires")
     end = worker.index("{", start)
-    assert start > len(entry) and expected == (b"", f"T0004 at [{start},{end})\n".encode())
-    bundle = entry.encode() + b"\0" + worker.encode()
+    assert start > len(entry)
+    direct = "module batch;import worker;i32 main(){return cast<i32>(worker.add_five(5));}"
+    for main in (direct, entry.replace(", 3);", ", 1);"), entry):
+        src.write_text(main)
+        expected = run(ZERO, "run", src, "--print-result", status=101)
+        assert expected == (b"", f"T0004 at [{start},{end})\n".encode())
+        bundle = main.encode() + b"\0" + worker.encode()
+        pin = command([stream, "--lock"], bundle)
+        ir = command([stream, "--modules-print-result"], bundle)
+        assert command([stream, "--locked-print-result"], bundle + b"\0\0" + pin) == ir
+        for level in (0, 2):
+            _, exe = compile_module(folder, "imported", ir, level, tools)
+            assert run(exe, status=101) == expected
+
+    # Depth 511 admits the worker but its call into a second imported
+    # file exhausts the budget. The span belongs to the helper alone.
+    entry = ("module depth;import worker;i32 descend(i32 n){if(n>0){return descend(n-1);}"
+             "auto src=[42,7];auto dst=[0,0];parallel_map(view(src,0,2),view_mut(dst,0,2),worker.keep,2);"
+             "return dst[0];}i32 main(){return descend(509);}")
+    worker = ("module worker;import helper;"
+              "pub #pure #terminates i32 keep(i32 x){return helper.keep(x);}")
+    helper = "module helper;" + " " * 500 + "pub #pure #terminates i32 keep(i32 x){return x;}"
+    src.write_text(entry)
+    (folder / "worker.c100").write_text(worker)
+    (folder / "helper.c100").write_text(helper)
+    start = helper.index("pub")
+    end = len(helper)
+    assert start > max(len(entry), len(worker))
+    expected = run(ZERO, "run", src, "--print-result", status=101)
+    assert expected == (b"", f"T0011 at [{start},{end})\n".encode())
+    bundle = b"\0".join(text.encode() for text in (entry, worker, helper))
     pin = command([stream, "--lock"], bundle)
     ir = command([stream, "--modules-print-result"], bundle)
     assert command([stream, "--locked-print-result"], bundle + b"\0\0" + pin) == ir
-    assert f"%limit = or i64 0, {len(worker)}\n".encode() in ir
-    _, exe = compile_module(folder, "imported", ir, 0, tools)
-    assert run(exe, status=101) == expected
+    assert command(["/bin/sh", "-c", 'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
+                    "nested", stream, src, folder, ROOT]) == ir
+    for level in (0, 2):
+        _, exe = compile_module(folder, "nested", ir, level, tools)
+        assert run(exe, status=101) == expected
+
+    # The old largest-file check would accept the same span with a
+    # shorter module or unknown offset. Also check the helper's exact
+    # upper bound, excluding framing and any following bytes.
+    base = len(entry) + 1
+    origin = base + len(worker) + 1
+
+    def guard(module, stop=end):
+        return f"@guard(i1 false, i32 {module * 256 + 11}, i32 {start}, i32 {stop})".encode()
+
+    assert ir.count(guard(origin)) == 1
+    first = entry.index("parallel_map")
+    last = entry.index(";", first)
+    for wrong in (guard(base), guard(origin + 1), guard(origin, end + 1)):
+        fault = ir.replace(guard(origin), wrong)
+        _, exe = compile_module(folder, "nested", watch_output(fault), 2, tools)
+        assert run(exe, status=101) == (b"", f"T0007 at [{first},{last})\n".encode())
 
 
 def malformed_outcomes(folder, stream, tools):
@@ -380,6 +426,9 @@ scan:
         (stopped, (65536, 4, 1, 9), empty),  # old success sentinel
         (stopped, (5, 4, 1, 9), empty),
         (stopped, (0, 15, 1, 9), empty),
+        (stopped, (0, 256, 1, 9), empty),  # zero trap with a nonzero origin
+        (stopped, (0, 260, 1, 9), empty),  # no such file
+        (stopped, (0, 2**32 - 252, 1, 9), empty),
         (stopped, (0, 2**31, 1, 9), empty),
         (stopped, (0, 4, 9, 1), empty),
         (stopped, (0, 4, 0, 0), empty),
@@ -1010,12 +1059,27 @@ usize takeLast(usize records,usize slot,usize target){
     #check(records==8 && slot==0 && target==24);
     return 4294967295;
 }
+usize noOrigin(usize base){#check(false);return 0;}
+usize exactOrigin(usize base){#check(base==23);return 10;}
+usize taggedReport(usize records,usize slot,usize field){
+    if(slot!=0){return 0;}
+    if(field==0){return 65535;}
+    if(field==1){return 23*256+4;}
+    if(field==2){return 1;}
+    return records;
+}
+usize takeTagged(usize records,usize slot,usize target){
+    #check(records==10 && slot==0 && target==24);
+    return 23*256+4;
+}
 void auditPolicy(){
-    #check(auditOutcomes(65536,2,65538,10,0,8,16,24,doneReport,onlyDone,pickDone,skipTake)==0);
-    #check(auditOutcomes(65536,2,2147549184,10,1,8,16,24,lastReport,lastRank,pickFirst,takeLast)==4294967295);
-    #check(auditOutcomes(65536,2,2147549184,10,1,9,16,24,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
-    #check(auditOutcomes(65536,2,2147549184,10,0,8,16,24,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
-    #check(auditOutcomes(65536,2,2147549183,10,1,8,16,24,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549184,0,10,16,24,exactOrigin,taggedReport,lastRank,pickFirst,takeTagged)==4);
+    #check(auditOutcomes(65536,2,2147549184,0,11,16,24,exactOrigin,taggedReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,65538,0,8,16,24,noOrigin,doneReport,onlyDone,pickDone,skipTake)==0);
+    #check(auditOutcomes(65536,2,2147549184,1,8,16,24,noOrigin,lastReport,lastRank,pickFirst,takeLast)==4294967295);
+    #check(auditOutcomes(65536,2,2147549184,1,9,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549184,0,8,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549183,1,8,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
 }
 void workers(){
     auditPolicy();
@@ -1520,6 +1584,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("audit-origin", POLICY_CASE.replace("exactOrigin,taggedReport", "noOrigin,taggedReport")),
         ("audit-rank", POLICY_CASE.replace("lastReport,lastRank", "lastReport,onlyDone")),
         ("audit-take", POLICY_CASE.replace("pickFirst,takeLast", "pickFirst,skipTake")),
         ("launch-discard", POLICY_CASE.replace("forkDenied,closeGood", "forkDenied,writerOnly")),
