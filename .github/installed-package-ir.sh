@@ -356,11 +356,15 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             next
         }
         if ((!self && allowed($2) && $2 !~ /\/c100-lsp$/) ||
-            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|gzip|package|compare-package|compare-gzip)$/)) {
-            if (self && $2 ~ /\/stage[12]$/) {
-                if ($6!="--compiler" || NF!=7 || $4!=$2) reject()
-                if ($2 ~ /1$/) one++
-                else two++
+            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|gzip|package|compare-package|compare-gzip)$/)) {
+            if (self && $2 ~ /\/stage[123]$/) {
+                if (NF!=7 || $4!=$2) reject()
+                stage=substr($2,length($2))
+                if (stage==1 && $6=="--compiler") one++
+                else if (stage==2 && $6=="--compiler") two++
+                else if (stage!=1 && ($6=="--test-interpret" || $6=="--test-print-result"))
+                    replay[stage,$6]++
+                else reject()
                 verifier=1
             }
             generated++
@@ -441,12 +445,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
+        if (self) for (stage=2;stage<=3;stage++)
+            if (replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26) bad=1
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+89) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31+4*26 : 19)+89) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }

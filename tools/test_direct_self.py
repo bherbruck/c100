@@ -428,13 +428,28 @@ set -eu
 while [ "$1" != -o ]; do shift; done
 printf '%s\\n' "${2##*/}" >> "$LOG"
 if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
+# Equal bytes need not imply equal behavior. Keep both stage launchers
+# identical but discard LLVM output when invoked as the third generation.
+case "$ALTER/${2##*/}" in
+    replay/stage[23])
+        mv "$2" "$2.real"
+        cat > "$2" <<'WRAPPER'
+#!/bin/sh
+case "${0##*/}/$1" in stage3/--test-print-result) exit 0 ;; esac
+exec "$0.real" "$@"
+WRAPPER
+        "$CHMOD" 700 "$2"
+        ;;
+esac
 """)
     shim.chmod(0o700)
     log = folder / "linked"
     linker = dict(C100_LD=str(shim), REAL=env["C100_LD"], LOG=str(log))
-    for mismatch in ("stage3", "compare-c100-plan"):
-        reason = rebuild("-o", dest, ALTER=mismatch, **linker)
+    for mismatch in ("stage3", "compare-c100-plan", "replay"):
+        reason = rebuild("-o", dest, ALTER=mismatch, CHMOD=shutil.which("chmod"), **linker)
         assert b"self-rebuild mismatch" in reason, reason
+        if mismatch == "replay":
+            assert b"add_overflow.c100 --test-print-result out" in reason, reason
         assert not dest.exists() and inventory(install) == original
     stale = install / "bin/c100-lsp"
     stale.write_bytes(stale.read_bytes() + b"stale")

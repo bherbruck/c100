@@ -225,6 +225,29 @@ compare_module() {
         cmp "$1$ext" "$2$ext" >&2 || fail "self-rebuild mismatch ${2##*/}$ext"
     done
 }
+# Use the same private input snapshots for both generations. Keep the
+# streams separate, including the diagnostics of expected rejections.
+# The installed test planner checks the expected observations below.
+compare_cases() {
+    for fixture in $corpus; do
+        for mode in --test-interpret --test-print-result; do
+            for generation in stage2 stage3; do
+                status=0
+                "$work/$generation" "$mode" < "$work/$fixture" \
+                    > "$work/$generation.out" 2> "$work/$generation.err" || status=$?
+                case "$mode/$status" in
+                    */0|*/1|--test-interpret/101) ;;
+                    *) fail "failed $generation $mode $fixture (status $status)" ;;
+                esac
+                printf '%s\n' "$status" > "$work/$generation.status"
+            done
+            for part in status out err; do
+                cmp "$work/stage2.$part" "$work/stage3.$part" >&2 ||
+                    fail "self-rebuild mismatch $fixture $mode $part"
+            done
+        done
+    done
+}
 link_module() {
     assemble "$1"
     [ -n "$self" ] || return 0
@@ -297,6 +320,7 @@ if [ -n "$self" ]; then
                     cmp "$previous.opt.ll" "$current.opt.ll" >&2 || fail 'self-rebuild mismatch optimized IR'
                 fi
                 compare_module "$previous" "$current"
+                compare_cases
                 stage2=$previous
                 cp -P "$current" "$compiler"
                 state=compare ;;
