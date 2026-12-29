@@ -800,6 +800,12 @@ these fields only after successful allocation. The host binds callbacks,
 applies the prefix stack offset, stores the fields and starts the chosen
 input path.
 
+Before executing the selected service, `//+caps` computes the scratch
+bank count once. VM, live graph, navigation, inventory and certain
+report services get 23 banks. Other interfaces, including unrecognized
+numbers, keep 13. The storage adapter still checks both the selected
+bank limit and the 524,288-cell limit on every read and write.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
