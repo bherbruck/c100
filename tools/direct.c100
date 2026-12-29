@@ -7900,14 +7900,90 @@ i32 strictDiagnostics() {
     return io_finish();
 }
 
-// NUL I diagnostic NUL. The project binding worker marks dependency
-// errors with a private +5000 offset and a span on the entry import.
-// Keep any preceding capacity note. Validate the last line before output.
+// Scalar IDs are private to the compiler. The editor protocol uses
+// labels (or a decimal byte offset after @ for an enum declaration).
+i32 bindingLabel(i32 p,bool extended) {
+    if (p<0) { return -1; }
+    if (extended && io_read(p)==64) {
+        i32 stop=endDigits(p+1);
+        if (natural(p+1,stop)>=0) { return stop; }
+        return -1;
+    }
+    if (extended && scheduleText(p,62416317159553766)>0) { return p+8; }
+    /* i8 */ if (scheduleText(p,7273)>0) { return p+2; }
+    /* u8 */ if (scheduleText(p,7285)>0) { return p+2; }
+    /* i16 */ if (scheduleText(p,891113)>0) { return p+3; }
+    /* u16 */ if (scheduleText(p,891125)>0) { return p+3; }
+    /* i32 */ if (scheduleText(p,825833)>0) { return p+3; }
+    /* u32 */ if (scheduleText(p,825845)>0) { return p+3; }
+    /* i64 */ if (scheduleText(p,858985)>0) { return p+3; }
+    /* u64 */ if (scheduleText(p,858997)>0) { return p+3; }
+    /* f32 */ if (scheduleText(p,825830)>0) { return p+3; }
+    /* f64 */ if (scheduleText(p,858982)>0) { return p+3; }
+    /* bool */ if (scheduleText(p,228325346)>0) { return p+4; }
+    /* isize */ if (scheduleText(p,27369568745)>0) { return p+5; }
+    /* usize */ if (scheduleText(p,27369568757)>0) { return p+5; }
+    return -1;
+}
+
+// Both MCP and the CLI use the project binding worker. MCP consumes a
+// private detail line after a source diagnostic. Only the canonical span
+// and (for E0200) human-readable capacity message belong on CLI stderr.
+bool bindingDetail(i32 code,i32 p,i32 end) {
+    // diagnostic_note is a 128-byte buffer including its final LF.
+    if (end-p<2 || end-p>=128) { return false; }
+    i32 i=p;
+    while (i<end) {
+        if (io_read(i)<32 || io_read(i)>126) { return false; }
+        i=i+1;
+    }
+    i32 tag=io_read(p);
+    if (tag==82) {
+        i32 rule=natural(p+1,end);
+        if (code==301) { return rule==1; }
+        return rule>0 && (code==400 || code==401 || code==500 || code==600 || code==700 || code==701);
+    }
+    if (tag==78 || tag==77) {
+        if (code!=301 && code!=302) { return false; }
+        if (tag==77) {
+            if (code!=301 || io_read(p+1)!=64) { return false; }
+            p=p+1;
+        }
+        i32 split=endDigits(p+1);
+        return natural(p+1,split)>=0 && io_read(split)==32 && natural(split+1,end)>0;
+    }
+    if (code==200) { /* Exceeded  */ return scheduleText(p,2362585670552714309)>0; }
+    if (code==401) {
+        /* Literal is outside <scalar> range */
+        i32 scalar=bindingLabel(scheduleText(scheduleText(scheduleText(p,7584540125225104588),7334577770812133491),32),false);
+        return scheduleText(scalar,3498214717728)==end;
+    }
+    if (code!=400) { return false; }
+    if (tag==86) { return natural(p+1,end)>0; }
+    if (tag==84) {
+        i32 split=bindingLabel(p+1,true);
+        return split>0 && io_read(split)==32 && bindingLabel(split+1,true)==end;
+    }
+    /* Parameter cannot be void */
+    if (scheduleText(scheduleText(scheduleText(p,8271937338812969168),7080172631312855456),3464394281061)==end) { return true; }
+    /* Expected <scalar>, got <scalar> */
+    i32 want=bindingLabel(scheduleText(p,2362586219771870277),false);
+    return bindingLabel(scheduleText(want,1130884616236),false)==end;
+}
+
+// NUL I diagnostic NUL. Dependency errors carry a private +5000 offset
+// and a span on the entry import. Validate both lines before any output.
 i32 bindingFailure() {
-    i32 end=limit(2);
-    if (end<0 || io_read(end+1)!= -1) { return 2; }
-    i32 at=end;
-    while (at>2 && io_read(at-1)!=10) { at=at-1; }
+    i32 stop=limit(2);
+    if (stop<0 || io_read(stop+1)!= -1) { return 2; }
+    i32 at=2;
+    i32 end=stop;
+    i32 line=2;
+    while (line<stop && io_read(line)!=10) { line=line+1; }
+    if (line<stop) {
+        if (caseCode(2)>REJECT_CODE) { end=line; }
+        else { at=line+1; }
+    }
     i32 code=caseCode(at)-REJECT_CODE;
     if (code<=0 || code==5000) { return 2; }
     /* " at [" */ i32 low=scheduleText(at+5,24496648352);
@@ -7917,6 +7993,11 @@ i32 bindingFailure() {
     i32 start=natural(low,comma);
     if (start<0 || natural(comma+1,high)<start || io_read(comma)!=44 ||
         io_read(high)!=41 || high+1!=end) { return 2; }
+    if (at!=2 && code%5000!=200) { return 2; }
+    if (end<stop) {
+        if (!bindingDetail(code,end+1,stop)) { return 2; }
+        if (code==200) { copyRange(end+1,stop); put(10); }
+    }
     copyRange(2,at+1);
     put(48+code%5000/1000);
     copyRange(at+2,end);
