@@ -54,11 +54,15 @@ Use tagged types inline or define a direct alias such as
 `match` and `?` all run in native code.
 
 The command packet accepts only integer and Boolean arguments. Results
-can also be void or a [named function handle](direct-dist.md#keep-a-checked-program-running).
+can also be void or a [function handle](direct-dist.md#keep-a-checked-program-running).
 For a thin function result the wrapper writes its declaration number
 as a 64-bit unsigned value in the private result packet. The worker
-checks the complete number against the current root declarations,
-signature, effects and termination before returning the existing slot.
+checks the complete number against root declarations and eligible
+captureless returns, including signature, effects and termination.
+A returned literal gets a slot keyed by its factory handle. The initial
+image routes those calls through a dispatcher replaced on every patch.
+The compiler checks visibility before running any wrapper. Each wrapper
+calls the current private implementation and charges the usual ticks.
 The client receives only the handle. For example, given this file, `call read 41` returns
 42 and `call read 0` returns -1. A direct
 `call find 41` fails argument validation because the result is tagged.
@@ -454,7 +458,7 @@ bin/c100 live --project hot --native /usr/bin/llc /usr/bin/ld
 Use `call main` to see 42. Change `x+2` to `x+3` in the helper, then
 send `reload 1` followed by `call main`. The new answer is 43. The
 session recompiles the helper and relinks the original caller. Only
-root declarations have handles and dispatcher entries. Traps report
+the root module can publish handles. Traps report
 their defining module in `origin` with a local byte range.
 
 To pin dependencies, create an entry lock set and pass its directory

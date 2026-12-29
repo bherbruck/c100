@@ -1326,9 +1326,19 @@ i32 main(){return choose()(41);}
 
 Both `call choose` and `handle inc` yield `"handle":"@1"`. Use
 `call @1 41` to get 42. The handle stays bound to `inc` even when
-a later edit makes `choose` return another function. Only targets
-with an existing command slot qualify. Imported targets, anonymous
-functions and borrowed environments stay inside the program.
+a later edit makes `choose` return another function.
+
+A root factory may also return one captureless literal directly.
+For example, change the body of `choose` to
+`{return fn(i32 n)->i32{return n+1;};}` before starting the session.
+Save the handle from `call choose` and use it with `call` in either engine.
+It becomes visible only after a successful interactive result. Edits
+may change its body or insert a helper before the factory. Removing
+the exposed literal, adding a second direct literal return, or changing
+its header or published effects rejects the edit and preserves the old
+handle. A literal needs scalar parameters and a scalar or void result.
+Local initializers, imported targets and borrowed environments stay
+inside the program.
 The [async handle rules](#resume-a-task-from-another-client) apply
 to interpreted tasks.
 
@@ -1625,8 +1635,9 @@ checks that a call requiring a 1,025th slot still fails with `E0200`.
 A [synchronous lambda](seed-lambdas.md) in an interpreted live session
 can copy local values or borrow them with `&name` in its capture list.
 The standalone limit is 64 captures totaling at most 256 value cells
-per literal. Only root functions have public handles. A lambda body and its
-environment stay private to the checked generation. An edit to a module
+per literal. A capturing lambda and its environment stay private to
+the checked generation. Only root functions and their directly returned
+captureless literals can have public handles. An edit to a module
 with captures rechecks all bodies and rebuilds their frame layouts.
 A failed check leaves the previous code and handles available.
 
@@ -1696,7 +1707,7 @@ bin/c100 live --project live-demo --locked live-pins
 
 Use `call main`, `status`, `reload 1` and `quit` on separate lines. The
 same handle, call, step, task and revision rules apply as in the file session.
-Only functions declared in `main.c100` have handles. A module can omit
+Only `main.c100` can publish handles. A module can omit
 the `main` function. Imported functions remain callable through checked
 C100 code. A project trap includes the
 defining module in `origin` and a byte range local to that module. Source
@@ -1743,7 +1754,7 @@ For each match the checker relocates instruction addresses and source
 spans, remaps calls and constant references to their current declarations
 and restores reverse call edges. Callers can therefore retain checked
 instructions when an imported implementation changes but its interface
-stays the same. Only the entry's functions have public handles.
+stays the same. Only the entry module can publish handles.
 A failed edit leaves the last published graph available for reuse.
 
 Static proofs, termination claims, templates, records, borrowing and
@@ -2926,7 +2937,7 @@ then checks any queued edits before publishing.
 The server holds the project, installation and optional lock directory
 grants for its lifetime. Native mode also pins both tools. Clients cannot
 change these settings. The [project reload rules](#reload-a-project-in-the-interpreter)
-apply to each candidate. Only root declarations have handles. A failed
+apply to each candidate. Only the root module can publish handles. A failed
 check, changed interface, stale lock or failed native build leaves the
 revision, code and step state intact. A watched server monitors the
 [paths probed by the last attempt](#watch-a-project-in-the-interpreter),

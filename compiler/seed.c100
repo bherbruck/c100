@@ -5303,6 +5303,11 @@ void requireProof(bool ok) {
 void obligation(i32 key, i32 root) {
     // Keep the checked expression and its exact following delimiter.
     // The window proof requires a whole if/return body with no gaps.
+    // A live factory must distinguish a direct lambda return (including
+    // parentheses) from a call, cast or other enclosing expression.
+    if (kind(key)==RETURN && root>0 && kind(root)==FN && liveMode()) {
+        set(LEFT,key,root);
+    }
     if ((kind(key)==IF || kind(key)==RETURN) && (certificateMode() || liveRequired())) {
         set(LEFT,key,root);
         set(RIGHT,key,at());
@@ -11489,6 +11494,7 @@ const i32 LIVE_IDS=262144;
 const i32 LIVE_RENUMBERED=66988;
 
 i32 liveHandle(i32 index) {
+    if (index>65536) { return index; }
     if (io_get(VM_FRAME,LIVE_RENUMBERED)==0) { return index; }
     return io_get(VM_FRAME,LIVE_IDS+index-1);
 }
@@ -11496,6 +11502,76 @@ i32 liveHandle(i32 index) {
 i32 liveRoots() {
     if (liveProject()) { return io_get(VM_FRAME,LIVE_CALLABLE); }
     return io_get(VM_FRAME,LIVE_COUNT);
+}
+
+// After checking, the body match table is free. Each stable root handle
+// can own one directly returned, captureless literal. Store its synthetic
+// declaration as a positive number until a successful call exposes it.
+// A negative entry pins the site across later revisions. No private
+// declaration or instruction index is part of the public handle.
+i32 liveReturned(i32 owner) {
+    if (!irThin(io_get(SYMBOL,owner))) { return 0; }
+    i32 t=io_get(ARITY,owner+1);
+    i32 end=io_get(VALUE,owner+1);
+    i32 found=0;
+    while (t<end) {
+        if (kind(t)==RETURN) {
+            i32 expr=io_get(LEFT,t);
+            if (expr>0 && kind(expr)==FN) {
+                i32 literal=io_get(LEFT,expr);
+                if (literal<=0 || kind(literal)!=FN || io_get(ARITY,literal+1)!=expr ||
+                    found!=0 || firstCapture(literal)!=0 || !liveScalarSignature(literal)) { return 0; }
+                found=literal;
+            }
+        }
+        if (kind(t)==FN) {
+            // A nested return belongs to a different function.
+            i32 s=io_get(LEFT,t);
+            if (s>0 && kind(s)==FN && io_get(ARITY,s+1)==t) {
+                i32 last=io_get(VALUE,s+1);
+                if (last<=t || last>=end) { return 0; }
+                t=last;
+            }
+        }
+        t=t+1;
+    }
+    return found;
+}
+
+bool liveReturnedMatch(i32 s,i32 prior) {
+    if (s==0 || !liveEffectsMatch(s,prior)) { return false; }
+    // The fn token itself covers the entire expression. Compare only
+    // its parameter and result tokens up to the opening brace.
+    i32 t=io_get(ARITY,s+1)+1;
+    i32 j=liveOld(ARITY,prior+1)+1;
+    i32 stop=io_get(PUBLIC,s+1);
+    if (stop-t!=liveOld(PUBLIC,prior+1)-j) { return false; }
+    while (t<stop) {
+        if (!liveSameToken(t,j)) { return false; }
+        t=t+1; j=j+1;
+    }
+    return true;
+}
+
+void liveReturnSlots(i32 rev) {
+    if (reg(LAMBDA_HEAD)==0 && (rev==0 || liveOld(0,LAMBDA_HEAD)==0)) { return; }
+    i32 i=0;
+    while (i<liveRoots()) {
+        i32 returnSlot=LIVE_SAME+liveHandle(i+1)-1;
+        i32 s=0;
+        if (reg(LAMBDA_HEAD)!=0) { s=liveReturned(io_get(VM_FRAME,LIVE_NAMES+i)); }
+        if (rev!=0 && liveOld(VM_FRAME,returnSlot)<0) {
+            if (!liveReturnedMatch(s,0-liveOld(VM_FRAME,returnSlot))) { liveReject(10001,0,0); }
+            s=0-s;
+        }
+        set(VM_FRAME,returnSlot,s);
+        i=i+1;
+    }
+}
+
+i32 liveCommandTarget(i32 index) {
+    if (index>65536) { return 0-io_get(VM_FRAME,LIVE_SAME+index-65537); }
+    return io_get(VM_FRAME,LIVE_NAMES+index-1);
 }
 
 // Consume exactly the candidate tokens before a body or helper,
@@ -11678,6 +11754,8 @@ i32 liveIndex() {
     if (liveProject()) { count=io_get(VM_FRAME,LIVE_CALLABLE); }
     if (vmByte(pos) == 64) {
         i32 slotNumber = liveNumber(pos+1);
+        if (slotNumber>65536 && slotNumber<=65536+count &&
+            io_get(VM_FRAME,LIVE_SAME+slotNumber-65537)<0) { return slotNumber; }
         if (slotNumber > 0 && slotNumber <= count) {
             if (io_get(VM_FRAME,LIVE_RENUMBERED)==0) { return slotNumber; }
             i32 idx=1;
@@ -11893,11 +11971,23 @@ const i32 LIVE_HANDLE_RESULT = -1;
 void liveFunctionResult(i32 ty,i32 s) {
     i32 n=0;
     while (n<liveRoots() && io_get(VM_FRAME,LIVE_NAMES+n)!=s) { n=n+1; }
-    if (n==liveRoots() || !irThin(ty) || kind(s)!=ID || firstCapture(s)!=0 ||
+    i32 index=n+1;
+    if (n==liveRoots()) {
+        n=0;
+        if (s<=0 || reg(LAMBDA_HEAD)==0) { fail(0,0,0); }
+        while (n<liveRoots()) {
+            i32 stored=io_get(VM_FRAME,LIVE_SAME+n);
+            if (stored==s || stored==0-s) { break; }
+            n=n+1;
+        }
+        if (n==liveRoots() || kind(s)!=FN) { fail(0,0,0); }
+        index=65537+n;
+    } else { if (kind(s)!=ID) { fail(0,0,0); } }
+    if (!irThin(ty) || firstCapture(s)!=0 ||
         !sameSignature(s,-ty) || (terminating(-ty) && !terminating(s)) ||
         !fitsBound(inferredBound(s),declaredBound(-ty))) { fail(0,0,0); }
     liveSend(0,LIVE_HANDLE_RESULT);
-    liveSend(1,n+1);
+    liveSend(1,index);
     liveEnd(0);
 }
 
@@ -13162,7 +13252,12 @@ void nativeEntry(i32 s,i32 id) {
     /* run */ irText(1817330); irNum(id); /* :\ncall void @arguments(i32  */ irText3(8064965510249891130,7920599836658250345,2334218426009859941); irNum(io_get(ARITY,s)); /* )\n */ irText(1321);
     // The VM wraps every call in two synthetic instructions.
     nativeTick(s);
-    /* call void @fn */ irText2(7265361395332100323,232366112); irNum(id); /* (i32 0, i32  */ irText2(7584256944501486760,530739); nativeSpan(s); /* )\n */ irText(1321);
+    if (kind(s)==FN) {
+        /* call void @local */ irText(7265361395332100323); irText(478348727492640); irNum(s);
+        /* (i32 0, i32 0, i32  */ irText(7584256944501486760); irText(3632053055828531507); irText(32); nativeSpan(s); /* )\n */ irText(1321);
+    } else {
+        /* call void @fn */ irText2(7265361395332100323,232366112); irNum(id); /* (i32 0, i32  */ irText2(7584256944501486760,530739); nativeSpan(s); /* )\n */ irText(1321);
+    }
     nativeTick(s);
     /* call void @clean(i32  */ irText3(7265361395332100323,7589052517470232608,530739); nativeSpan(s); /* )\n */ irText(1321);
     i32 v = 0;
@@ -13179,6 +13274,30 @@ void nativeEntry(i32 s,i32 id) {
     /* call void @result(i32  */ irText3(7265361395332100323,2948084996310343712,67934697); irNum(ty); /* , i64  */ irText(1113585242156); irRef(v);
     if (integerWidth(ty) < 0) { /* , i1 true */ irText(7344187514107351084); } else { /* , i1 false */ irText2(8347852033230524460,101); }
     /* )\nunreachable\n */ irText2(7550151937012614441,2897949025);
+}
+
+// The start routine is linked once. Its extra selector routes to a
+// replacement switch in the current revision, so no wrapper ever
+// retains an old local token. The parent checks visibility first.
+void nativeReturned() {
+    /* define void @returned(i32 %fn) noreturn comdat($revision) {\n */ irText(8064965270285431524); irText(8280944539339338345); irText(2684367060856287982); irText(8416044074524112742); irText(7046364844665846133); irText(7631252495310328948); irText(376682739567);
+    /* switch i32 %fn, label %bad [\n */ irText(3734191378764823539); irText(7050527495707775026); irText(2362567992322765538); irText(1371);
+    i32 i=0;
+    while (reg(LAMBDA_HEAD)!=0 && i<liveRoots()) {
+        if (io_get(VM_FRAME,LIVE_SAME+i)!=0) {
+            /* i32  */ irText(67934697); irNum(65537+i); /* , label %run */ irText(2684623863781462060); irText(1817330); irNum(65537+i); irByte(10);
+        }
+        i=i+1;
+    }
+    /* ]\nbad:\ncall void @badthin()\nunreachable\n */ irText(7045364667446232413); irText(4630143859404846700); irText(2977366774742855906); irText(7048572183686920842); irText(22640226);
+    i=0;
+    while (reg(LAMBDA_HEAD)!=0 && i<liveRoots()) {
+        i32 target=io_get(VM_FRAME,LIVE_SAME+i);
+        if (target<0) { target=0-target; }
+        if (target!=0) { nativeEntry(target,65537+i); }
+        i=i+1;
+    }
+    /* }\n */ irText(1405);
 }
 
 // The fresh checker may relocate declarations across a multi-file
@@ -13387,6 +13506,7 @@ void nativeGeneration() {
     }
     nativeBorrowDispatch();
     nativeThinDispatch();
+    nativeReturned();
     if (patch) {
         i = 0;
         while (i < count) {
@@ -13516,6 +13636,7 @@ i32 liveReload(i32 rev,bool grow) {
         }
         set(VM_FRAME,LIVE_ROOT,0);
         if (rev != 0 && !liveInterfaces(grow || io_lock(41,0,0)==1)) { liveReject(10001,0,0); }
+        liveReturnSlots(rev);
         if (native) { benchStamp(806); nativeGeneration(); benchStamp(807); }
         // Recheck watched inputs after the potentially slow compile/link
         // and before the parent can activate this mapping or run a step.
@@ -13559,7 +13680,7 @@ i32 liveReload(i32 rev,bool grow) {
 }
 
 i32 liveExecute(i32 index,i32 cmd,bool reference) {
-    liveSend(4,io_get(VM_FRAME,LIVE_NAMES+index-1));
+    liveSend(4,liveCommandTarget(index));
     liveSend(5,cmd);
     i32 launch=0;
     if (cmd==8 && namedLive()) { launch=2; }
@@ -13604,7 +13725,13 @@ void liveAnswer(i32 rev,i32 cmd,i32 status) {
     if (status != 1) { liveFailed(rev,status); return; }
     if (cmd==8 && liveRead(14)==2) { return; }
     if (cmd==1 && liveRead(0)==LIVE_HANDLE_RESULT) {
-        liveReplyHandle(rev,liveRead(1));
+        i32 index=liveRead(1);
+        if (index>65536) {
+            i32 returnSlot=LIVE_SAME+index-65537;
+            i32 s=io_get(VM_FRAME,returnSlot);
+            if (s>0) { set(VM_FRAME,returnSlot,0-s); }
+        }
+        liveReplyHandle(rev,index);
         return;
     }
     set(VM_HIGH,0,liveRead(1));
@@ -14121,7 +14248,7 @@ i32 liveSession() {
                 if (cmd!=8) { liveError(rev,12); }
                 else {
                     i32 index=liveIndex();
-                    if (index==0) { liveError(rev,2); }
+                    if (index==0 || index>65536) { liveError(rev,2); }
                     else {
                         liveSend(14,0); liveSend(15,rev); liveSend(16,liveHandle(index));
                         liveSend(17,jobGet(LIVE_NAMES+index-1));
@@ -46934,12 +47061,12 @@ void nativeRuntime2() {
     //|body:
     //|  ret i32 %base
     //|}
-    //|define internal void @arguments(i32 %count) {
+    //|define void @arguments(i32 %count) {
     //|entry:
     irBlob(7822017601323692167,9280192222567894198,18403391167920933488,8333512421460800099,8540806742268273522,17368804256125454050,16779579423407371951,10416375115843009802,7162906490216830112,7125928143989957092,11635478034705489961,752228400049057415);
     irBlob(11773102051260981895,15674508450145087086,7337879621777131888,8481671763493314990,3618134886459220927,7493889256406135857,3239073508011327861,12133511455180861890,752228399545164785,17482141365664555193,14008842948463658913,9393798012598104155);
     irBlob(7022148060703499611,7328311549819184502,748556044626142185,7237111545773384903,7022225033279019897,7885647257236759926,10139419830668806592,9775179420889604736,13147306331877261529,11859007416554127500,7396839116403532799,8416786282527420274);
-    irBlob(13400322606488656521,7237110925367286048,9076113768691114361,13979165003026711306,9262979142162150759,755232724941238115,2709095840,0,0,0,0,0);
+    irBlob(13400322606488656521,7237110925367286048,9076113768691114361,8459943727710520074,8026400302749176429,9628707527254963423,41337,0,0,0,0,0);
 }
 
 void nativeRuntime3() {
@@ -46985,7 +47112,7 @@ void nativeRuntime3() {
 void nativeRuntime4() {
     //|  ret void
     //|}
-    //|define internal void @result(i32 %type, i64 %v, i1 %signed) noreturn {
+    //|define void @result(i32 %type, i64 %v, i1 %signed) noreturn {
     //|  %sign = icmp slt i64 %v, 0
     //|  %negative = and i1 %signed, %sign
     //|  %inv = sub i64 0, %v
@@ -47002,10 +47129,10 @@ void nativeRuntime4() {
     //|  call void @reply(i32 %type, i32 %head, i32 %y, i32 %z)
     //|  unreachable
     //|}
-    irBlob(7348400191823341789,13147371202966190209,8558358200635916428,2317579670517816876,8872212703795793262,7814788164700178186,7308928604945428340,16257542444307233639,751652406813683303,2343668914777921159,7449355685411073584,13503873533478735344);
-    irBlob(9730720535357605316,7903656312503367581,16565899576893138785,8469494571216504791,3567527522980573540,12352678714291906021,8102105125957039497,15557093263376745136,7238843057572505735,3567607851800440753,9905816741746173413,7523097600885776261);
-    irBlob(9622355699758455072,10293294343983686623,12638190743961896714,7387885322369005469,12067546601022843244,7307239891098826915,7450482786870096026,8102091643943175355,10015905047738115250,8751761317732904048,8783314933621482864,7549874518192847588);
-    irBlob(11532167504481,0,0,0,0,0,0,0,0,0,0,0);
+    irBlob(7348400191823341789,9262979146558180095,11397615347150387572,14802804388672727009,9730725324109542772,12642849298139998177,13503873533093577334,7955575337184102852,10846649696850652850,12551567923031175286,10227788421905451638,14250721173664865996);
+    irBlob(8619193740869072534,7449355858872006025,9788545090680336770,12782470876615438453,16565701240502185391,8469489061165786597,9417150449144786314,7532226284204975409,12660010483494446953,16565701241727905909,16106430793128601061,15645619898844491619);
+    irBlob(7196617555057248910,9730747008094530991,8619238105343691130,7596559401650936096,8692975841903276144,17337281215148273026,14176037937424026765,16479357614609426148,7813898184070204024,7309475736502187641,8855336790067079396,7089062490400592808);
+    irBlob(175966911,0,0,0,0,0,0,0,0,0,0,0);
 }
 
 // A descriptor stores a checked stack index in the high half and
@@ -47246,9 +47373,12 @@ void nativeClosureRefs() {
     //|declare void @capture(i32,i32,i32,i32,i32,i32,i32)
     //|declare void @unpack(i32,i32,i32,i32,i32,i32)
     //|declare void @badthin() noreturn
+    //|declare void @arguments(i32)
+    //|declare void @clean(i32,i32)
+    //|declare void @result(i32,i64,i1) noreturn
     //|declare void @verifythin(i32,i32,i32,i32,i32,i32)
-    irBlob(8097863554181343588,10117667020734100852,7578586656304556332,12145197935166565516,14299175105535650148,7578586656304576107,3210056274463501452,18413687984158706793,2317428109721508450,7208695591435816302,7379623489563168681,7578586988793066617);
-    irBlob(3210056274463501452,185321013415017,0,0,0,0,0,0,0,0,0,0);
+    irBlob(8097863554181343588,10117667020734100852,7578586656304556332,12145197935166565516,14299175105535650148,7578586656304576107,3210056274463501452,18413687984158706793,2317428109721508450,7208695591435816302,7887324405322911657,10351915893565846482);
+    irBlob(3210141534714593162,18413687984158706793,7578586988229981066,14802804386508123267,10351915214453241204,8392851984699817866,3210056274468574824,10117667019436100713,2827774252,0,0,0);
 }
 
 // The initial object owns all guest storage, including for allocations
@@ -48401,7 +48531,7 @@ void nativeHeapRuntime() {
     //|@heap = internal global [32768 x i64] zeroinitializer
     //|@tree = global [65536 x i64] zeroinitializer
     //|@bounds = global [32768 x i64] zeroinitializer
-    //|define internal void @clean(i32 %a, i32 %b) {
+    //|define void @clean(i32 %a, i32 %b) {
     //|  %root = getelementptr i64, ptr @tree, i32 1
     //|  %state = load i64, ptr %root
     //|  %empty = icmp eq i64 %state, 0
@@ -48460,15 +48590,15 @@ void nativeHeapRuntime() {
     //|  ret void
     //|}
     irBlob(2375836203085031488,3906746140755926375,12716512083894083640,12716592545329092207,11342185255143817226,3905523804531231586,8048066813537712160,770250130009471126,7460621134798479936,4050485993236292253,8048066813537712160,770250130009471126);
-    irBlob(13791147926726507203,2982197010692355767,8390047168497089312,13991669629043246843,8261438875630929911,8405235910227292015,10653127391908456825,3582161335681023908,4017822717727565184,786121850259530212,7021392632534469245,9972265351812403577);
-    irBlob(8639158204806493043,7053993393649120427,7387885237661426404,11778277194788069746,3905327259254940826,8243495014587707698,11208161626209742177,10044044263235155823,14739701465366103969,8319145101383487902,10764877488298226660,11345663475239914992);
-    irBlob(753072600931558516,12710974230364136595,8247186672932916406,7053877766671295587,8606109408195797732,8498456940536509038,3761685680488628834,18340639451239905198,8402999626872239275,8473080175709753262,8406944673032433779,13022000489069773416);
-    irBlob(9399986136197330136,9730647343655695922,18347212671401834598,11858834026778570411,9237364854572279807,16442696949568878694,8701964414399734881,8325577476476663280,3761685680488612467,15615217595053410058,4002717624014644084,8460011507345406006);
-    irBlob(12354383680141419713,7125928143222877285,8026186972882569128,754567990429836511,11999527538912750727,9904787149998721672,7526829407574740602,13025655349515311392,12570918129404723061,7017601124486965612,14006887466770417264,8701964580021483404);
-    irBlob(8481515901210035978,7182793306004759487,17548005990979760225,8335815931102279561,8460011507360777840,13991825874248688833,2358101022597047351,8787194719600010137,14008842948463658913,6751580250635645019,7182806885662546818,11135637742319139314);
-    irBlob(750322646634636132,7547618439935648647,17475948681142231397,11345571082467063728,16461955657349510772,17324625878701287529,7822017695944985741,15674508455781135014,12750436914281876976,10595400427860550839,12022918280930131876,14874975776711602790);
-    irBlob(17834933624829020532,14875006842080289927,14342390813617008244,7177441072109695844,16779745240206178802,14123119084145638666,8406944523417446026,8872136770635031656,17469622150761580298,9719442503274833960,8325577476001132710,10837747196696117363);
-    irBlob(7099828491297652958,752228400049055189,13173443844450002067,16461628101199822988,7526829408664278370,7053874471788123180,11135555633236435684,12355535855109186404,13722707362744789108,755772307725250675,0,0);
+    irBlob(13166202471848475331,8872136770635006092,9726495842196686602,9797513010303305150,8029762720178039701,16823606136740973172,18421010929675900335,7313900454293894503,7053824223478379685,755772307735601892,15094202764058032835,8319145101376916662);
+    irBlob(8406944952509887460,7125928145804209256,7021787499206484009,7249286272453469549,3544955447258870666,7881706608626644020,8606268435902339941,9773245926323434094,15104735110242726515,8350926549132024548,10227839012753274013,16461955659031748300);
+    irBlob(11858833734772614298,10139485565145810431,16457123305423725696,7125928144039881591,12857345304997453224,14006887467237476257,8623887735229396530,13018779003793208491,10353340812970147701,17326321480367540885,9396888902303965813,8419678203327776759);
+    irBlob(3905327259289284003,13287456228498485554,12586433539865020787,7493889256414736499,13287448701605036405,16456685409032875123,8498425278287554658,9399983885482894178,9730647343655695922,11778277194792137622,4050485991490241430,7260213163829007114);
+    irBlob(3199151623251177910,9775171724242073538,7268650793493265288,7820230791745954931,759039635471494505,14878355454029685639,15645619955787342708,13796131789246761606,7596638488455242671,14299035896996608109,4002787896966805944,9730722726329333814);
+    irBlob(11799278966396055667,8097863205716798327,13225369542072056006,14299056011358281316,7260213163829007348,16444826062686269878,7176803462957687905,9773226748321364466,3484592494680770921,6593935825362710446,8787195423888404005,11773705242200705629);
+    irBlob(7171712380625798038,7018130761844485261,13236345966656480368,13147306331877261412,12135481860435443852,14739701508265371271,17484781957830594974,10227913927776581552,7257463880758173388,18421010048832332710,8243459623122236003,9904768454612249967);
+    irBlob(7244030665138857114,12570899434489603507,12926675677976243063,8787195342012586853,9010270043101241354,7388933640349729546,16458533118018620598,9730725322950894689,12117201362719719536,8117323685304860295,13867554715834418954,9286024852582928526);
+    irBlob(7337879502655419902,11858833721891131106,9262979544395116799,15376103262307116186,10677023666890859621,7125928143989605664,11773705240947820456,7526829407758308706,8103029546466668810,11532170222858,0,0);
 }
 
 void nativeHeapReferences() {
@@ -48552,12 +48682,15 @@ void nativeDispatch0() {
     //|  %revision = load volatile i32, ptr @revision
     //|  call void @reply(i32 1973, i32 %revision, i32 0, i32 0)
     //|  unreachable
+    //|returned:
+    //|  call void @returned(i32 %fn)
+    //|  unreachable
     //|dispatch:
     //|  %fn = load i32, ptr @request
-    //|  switch i32 %fn, label %bad [i32 0, label %probe
+    //|  switch i32 %fn, label %returned [i32 0, label %probe
     irBlob(6909983508826290883,14802804386357887381,11532165175057741172,2343772237047363973,7378415351561743829,11849948579942681702,16679188681074049570,16708890532371724385,13436599149491026020,7889038510423915646,3468015952790661071,11499208778650926795);
     irBlob(12675930390178969399,17566020082372936302,11229368812541928603,11858999928238545506,12119785335940501247,13790692111597363091,9982124555905255434,8399182392889272694,16242643869362995049,7813898184070204083,3690481302815684217,13991755923051678436);
-    irBlob(10006879247622351920,7594206688759081158,7955194920958652531,10765139614818537186,7395991100838875914,2345365962286603118,268703619390256,0,0,0,0,0);
+    irBlob(10006879247622351920,8489297114698967238,15059936632930201202,7386058105193132661,7019078319015700590,13506422178971303778,13731161277693665750,8328011772706779530,15031729568393640055,2345365962690032245,268703619390256,0);
 }
 
 void nativeDispatch() {

@@ -1835,8 +1835,8 @@ i32 main(){return select(true)(41);}
             assert ask("call select false")["handle"] == twice
             assert ask("call " + plus + " 41")["value"] == 42
             assert ask("call " + twice + " 21")["value"] == 42
-            if args[0] != ZERO:
-                assert ask("call hidden")["error"] == "invalid scalar arguments"
+            literal = ask("call hidden")["handle"]
+            assert ask("call " + literal + " 41")["value"] == 41
             assert ask("call through 41")["value"] == 41
             # Relocate the declarations and the selected target.
             changed = base.replace("n+1", "n+2+3")
@@ -1849,6 +1849,48 @@ i32 main(){return select(true)(41);}
             assert not ask("reload 2")["ok"]
             assert ask("call select true")["handle"] == plus
             assert ask("call " + plus + " 41")["value"] == 46
+
+
+def anonymous_results(exe, source, tools):
+    base = """module factory;
+type Op=fn(i32)->i32;
+i32 plus(i32 n){return n+1;}
+Op pick(bool anon){if(anon){return fn(i32 n)->i32{return n+2;};}return plus;}
+i32 main(){return pick(true)(40);}
+"""
+    for args in ([exe, "--live", source], native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            # An ordinary in-program invocation cannot expose a private site.
+            assert ask("call main")["value"] == 42
+            assert ask("call @65538 1")["error"] == "unknown function"
+            selected = ask("call pick true")["handle"]
+            assert selected == "@65538" and ask(f"call {selected} 1")["value"] == 3
+            assert ask("call pick false")["handle"] == ask("handle plus")["handle"]
+            assert not ask(f"call {selected} false")["ok"]
+            edited = base.replace("n+2", "n+4").replace("n+1", "n+1+5")
+            source.write_text(edited)
+            assert ask("reload 1")["ok"]
+            assert ask(f"call {selected} 1")["value"] == 5
+            # Reorder by inserting a helper before the owner and add
+            # another private literal, displacing both IDs.
+            extended = edited.replace("i32 plus", "i32 zero(){return fn()->i32{return 0;}();} i32 plus")
+            source.write_text(extended)
+            assert ask("extend 2")["ok"]
+            assert ask("call pick true")["handle"] == selected
+            assert ask(f"call {selected} 1")["value"] == 5
+            literal = "fn(i32 n)->i32{return n+4;}"
+            for replacement in ("plus", "fn(i32 x)->i32{return x+4;}",
+                                literal + ";}if(!anon){return (" + literal + ")"):
+                source.write_text(extended.replace(literal, replacement))
+                row = ask("reload 3")
+                assert row.get("error") == "incompatible interface" and row["revision"] == 3, row
+                assert ask(f"call {selected} 1")["value"] == 5
+            trapping = extended.replace("n+4", "n/0")
+            source.write_text(trapping)
+            assert ask("reload 3")["ok"]
+            row = ask(f"call {selected} 1")
+            assert row["trap"] == "T0002" and trapping[row["start"]:row["end"]] == "n/0", row
 
 
 def thin_reload(exe, source, tools):
@@ -1894,7 +1936,8 @@ i32 effect(i32 n){auto a=[n];auto v=view_mut(a,0,1);return v[0];}
             assert ask("step @4")["value"] == 2 and ask("call read")["value"] == 82
             hidden = original.replace("return inc;", "return fn(i32 x)->i32{return inc(x);};")
             patch(2, hidden)
-            assert ask("call pick")["error"] == "invalid scalar arguments"
+            # Keep this literal private so it may still be removed below.
+            assert ask("call @65539 41")["error"] == "unknown function"
             assert ask("step @4")["value"] == 3 and not ask("call @9")["ok"]
             failed = hidden.replace("inc(x)", "x/0")
             patch(3, failed)
@@ -3375,6 +3418,7 @@ def exercise(exe, folder, tools):
     thin_values(exe, source, tools)
     thin_reload(exe, source, tools)
     named_results(exe, source, tools)
+    anonymous_results(exe, source, tools)
     published_effects(exe, source, tools)
     captures(exe, source, tools)
     capture_reload(exe, source, tools)
