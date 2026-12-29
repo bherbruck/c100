@@ -11072,7 +11072,7 @@ i32 valueStatement(i32 t, i32 k) {
         } else {
             if (peek()!=59) { expect(59); }
             if (valueType(target) != VOID &&
-                (kind(target) == WAIT || kind(target) == READ_BYTE ||
+                (kind(target) == 40 || kind(target) == WAIT || kind(target) == READ_BYTE ||
                  kind(target) == BATCH || handle(valueType(target)) ||
                  valueType(target)==INT || floatHint(valueType(target)) || scalar(valueType(target)))) {
                 typeFailure(NEED_VOID_STATEMENT, start(t), finish(at()));
@@ -32570,8 +32570,12 @@ void callbackSignature(i32 s, bool check) {
             advance();
             skipGroup();
         }
-        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) {
-            if (ownedPtr(ty)) { ownershipFailure(RES_STORAGE, start(begin), finish(at() - 1)); }
+        // A synchronous call transfers an owner to its caller. Only
+        // the callable travels with the slot, never the owned value.
+        if (ownedPtr(ty) && asyncDecl(s)) {
+            ownershipFailure(RES_ASYNC_RETURN, start(begin), finish(at() - 1));
+        }
+        if (loan(ty) || sliceType(ty) || callbackRef(ty)) {
             ownershipFailure(RES_RETURN, start(begin), finish(at() - 1));
         }
         // A named alias uses its signature keyword. Inline signatures reserve

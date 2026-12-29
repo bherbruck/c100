@@ -102,6 +102,10 @@ def fixtures():
     yield tagged.IMMEDIATE, 42
     yield scalar.IMMEDIATE_TRAP, b"T0006"
     yield scalar.POINTER_CALLS, 42
+    yield scalar.OWNER_CALLBACKS, 42
+    yield scalar.OWNER_AGGREGATE, 42
+    yield scalar.OWNER_GUARD, 42
+    yield scalar.OWNER_TRAP, b"T0004"
     yield scalar.POINTER_LAYOUTS, 42
     yield scalar.CALLBACK_ROWS, 42
     yield scalar.CALLBACK_ROWS_TRAP, b"T0004"
@@ -292,6 +296,7 @@ def check(folder, compiler, tools):
         if source in (LABELS, GROUPED, GROUPED_BOUNDS, GROUPED_DIV,
                       scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP,
                       scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP,
+                      scalar.OWNER_CALLBACKS, scalar.OWNER_AGGREGATE, scalar.OWNER_GUARD, scalar.OWNER_TRAP,
                       scalar.POINTER_ALIASES, scalar.POINTER_ALIAS_TRAP,
                       scalar.CALLBACK_ROWS, scalar.CALLBACK_ROWS_TRAP,
                       scalar.CALLBACK_TAG_ROWS, scalar.CALLBACK_WIDE, scalar.CALLBACK_MATRIX,
