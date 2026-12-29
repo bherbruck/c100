@@ -9,7 +9,7 @@ import tempfile
 
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
 from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER, depth_cases
-from test_seed_stream import command, compile_module
+from test_seed_stream import adapter_probe, command, compile_module
 
 
 TYPES = """module types;
@@ -361,6 +361,90 @@ def counts(folder, exe, expected, wanted, isolated=False):
         assert trace.count("socketpair(") == trace.count("shutdown(") == wanted, trace
         assert trace.count("close(") == 2 * wanted, trace
         assert trace.count("mmap(") == trace.count("munmap(") == int(wanted > 0), trace
+
+
+def session_exchange(folder, module, tools):
+    """Run the actual private task channel and fault only its owner."""
+    probe = adapter_probe(module, (
+        b"exit", b"live_sys", b"packet_send", b"packet_ready", b"session_spawn", b"session_reap",
+        b"pause83", b"session_launch", b"session_endpoint", b"session_probe", b"session_signal",
+        b"session_receive", b"session_message", b"session_collect", b"session_task"))
+    probe += b"""
+@session_socket = internal global i64 -1
+@session_connection = internal global i64 -1
+@session_channel = internal global i64 -1
+@session_child = internal global i64 -1
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 98)
+  unreachable
+}
+define void @c100_start(ptr %stack) noreturn {
+  %start = call i32 @session_task(i32 2)
+  %child = icmp eq i32 %start, 0
+  br i1 %child, label %ack, label %parent
+ack:
+  %step = call i32 @session_task(i32 3)
+  %resume = icmp eq i32 %step, 9
+  br i1 %resume, label %again, label %bad
+again:
+  %end = call i32 @session_task(i32 3)
+  %done = icmp eq i32 %end, 10
+  br i1 %done, label %exit, label %bad
+bad:
+  call void @exit(i32 99)
+  unreachable
+parent:
+  %pending = call i32 @session_task(i32 4)
+  %turn = call i32 @session_task(i32 9)
+  %drain = call i32 @session_task(i32 10)
+  %result = alloca [4 x i32]
+  %b = getelementptr i32, ptr %result, i64 1
+  %c = getelementptr i32, ptr %result, i64 2
+  %d = getelementptr i32, ptr %result, i64 3
+  store i32 %start, ptr %result
+  store i32 %pending, ptr %b
+  store i32 %turn, ptr %c
+  store i32 %drain, ptr %d
+  %address = ptrtoint ptr %result to i64
+  %wrote = call i64 @kernel(i64 1, i64 1, i64 %address, i64 16, i64 0, i64 0, i64 0)
+  %pid = load i64, ptr @session_child
+  %fd = load i64, ptr @session_channel
+  %released = icmp eq i64 %fd, -1
+  %reaped = icmp eq i64 %pid, -1
+  %clean = and i1 %released, %reaped
+  br i1 %clean, label %exit, label %bad
+exit:
+  call void @exit(i32 0)
+  unreachable
+}
+"""
+    normal = (3, 3, 3, 1)
+    failed = (3, 3, -1, -1)
+    absent = (-1, -1, -1, -1)
+    log = folder / "task-channel.log"
+    for level in (0, 2):
+        _, exe = compile_module(folder, "task-channel", probe, level, tools)
+        assert command([exe]) == struct.pack("<4i", *normal)
+        for fault, expected in (
+                ("socketpair:error=EMFILE:when=1", absent), ("fork:error=EAGAIN:when=1", absent),
+                ("poll:error=EINTR:when=1", normal), ("recvfrom:error=EINTR:when=1", normal),
+                ("recvfrom:error=EINTR:when=2", normal), ("wait4:error=EINTR:when=1", normal),
+                ("sendto:error=EINTR:when=1", failed), ("sendto:error=EIO:when=1", failed),
+                ("recvfrom:error=EIO:when=2", failed),
+                ("recvfrom:retval=2:when=2", failed), ("recvfrom:retval=5:when=2", failed)):
+            result = subprocess.run(["strace", "-qq", "-o", log,
+                                     "-e", "trace=socketpair,fork,sendto,poll,recvfrom,close,wait4",
+                                     "-e", "inject="+fault, exe], capture_output=True, timeout=15)
+            trace = log.read_text()
+            assert trace.count("(INJECTED)") == 1, trace
+            assert (result.returncode, result.stdout, result.stderr) == (
+                0, struct.pack("<4i", *expected), b""), (result, trace)
+            # Interrupted receives must not resend the last command.
+            assert trace.count("sendto(") == (2 if expected == normal else int(expected == failed)), trace
+            children = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
+            joined = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
+            assert children == joined and len(joined) == int(expected != absent), trace
+            assert len(closed_fds(trace)) == (0 if fault.startswith("socketpair") else 2), trace
 
 
 def trap_routing(folder, stream, tools):
@@ -1089,7 +1173,33 @@ void taskOptionPolicy(){
     #check(!taskOptions(7,9,taskFlag,longScript,noSelection));
     #check(taskOptions(7,9,taskFlag,fullScript,selectedScript));
 }
+isize noTaskStatus(){#check(false);return -1;}
+isize inWorker(){return 0;}
+isize inOwner(){return 1;}
+isize parentChannel(){return 8;}
+isize cleanTask(){return 2;}
+bool noProbe(isize channel){#check(false);return false;}
+bool noSignal(isize channel,usize word){#check(false);return false;}
+bool taskSignal(isize channel,usize word){#check(channel==8 && word==9);return true;}
+isize noPacket(isize channel,usize word){#check(false);return -1;}
+isize taskPacket(isize channel,usize word){#check(channel==8 && word==9);return 4;}
+isize shortPacket(isize channel,usize word){return 3;}
+isize nextTurn(usize word){#check(word==9);return 9;}
+isize pausedTask(usize word){#check(word==9);return 3;}
+void sessionPolicy(){
+    #check(sessionTask(2,8,9,noTaskStatus,noTaskStatus,noProbe,noSignal,noPacket,badRead,noTaskStatus)==-1);
+    #check(sessionTask(9,-1,9,noTaskStatus,noTaskStatus,noProbe,noSignal,noPacket,badRead,noTaskStatus)==-1);
+    #check(sessionTask(7,8,9,noTaskStatus,noTaskStatus,noProbe,noSignal,noPacket,badRead,noTaskStatus)==-1);
+    #check(sessionTask(2,-1,9,inWorker,noTaskStatus,noProbe,noSignal,noPacket,badRead,noTaskStatus)==0);
+    #check(sessionTask(2,-1,9,inOwner,parentChannel,noProbe,noSignal,taskPacket,pausedTask,noTaskStatus)==3);
+    #check(sessionTask(3,8,9,noTaskStatus,noTaskStatus,noProbe,taskSignal,taskPacket,nextTurn,noTaskStatus)==9);
+    #check(sessionTask(3,8,9,noTaskStatus,noTaskStatus,noProbe,taskSignal,shortPacket,badRead,noTaskStatus)==-1);
+    #check(sessionTask(9,8,9,noTaskStatus,noTaskStatus,noProbe,taskSignal,shortPacket,badRead,cleanTask)==2);
+    #check(sessionTask(10,8,9,noTaskStatus,noTaskStatus,noProbe,taskSignal,taskPacket,nextTurn,cleanTask)==2);
+    #check(sessionTask(6,8,9,noTaskStatus,noTaskStatus,noProbe,noSignal,noPacket,badRead,cleanTask)==2);
+}
 void readerPolicy(){
+    sessionPolicy();
     taskOptionPolicy();
     #check(exchangePacket(-1,10,11,denyPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
     #check(exchangePacket(2,10,11,denyPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
@@ -2108,6 +2218,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("session-reap", POLICY_CASE.replace("shortPacket,badRead,cleanTask", "shortPacket,badRead,noTaskStatus")),
         ("args-commit", POLICY_CASE.replace("sampleChar,sampleByte,checkThree", "sampleChar,sampleByte,none")),
         ("task-options", POLICY_CASE.replace("taskFlag,fullScript,selectedScript", "taskFlag,fullScript,noSelection")),
         ("trap-publish", POLICY_CASE.replace("badInput,idle,taggedTrap", "badInput,idle,rejectTrap")),
@@ -2239,7 +2350,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 83
+    assert len(definitions) >= 84
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -2254,7 +2365,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -2277,7 +2388,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -2305,7 +2416,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2362,11 +2473,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2461,7 +2572,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
@@ -2490,6 +2601,7 @@ def main():
         inherited_links(folder, stream, tools)
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)
+        session_exchange(folder, compiler, tools)
         malformed_outcomes(folder, stream, tools)
         pool_pressure(folder, stream, tools)
         checked_policy(folder, stream, tools)
