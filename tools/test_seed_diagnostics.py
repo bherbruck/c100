@@ -884,6 +884,24 @@ def numeric_contexts(cli, zero):
                 ("auto x=alloc(1);auto t=work();f32 a=abs(None?);free(x);auto n=await t;return Some(n);", "None?"),
                 ("auto t=work();auto x=alloc(1);f32 a=abs(None?);free(x);auto n=await t;return Some(n);", "None?")):
             compare("async i32 work(){return 42;}async Option<i32> f(){" + body + "}", site, "E0500")
+        # Resolve the intrinsic's operands before its outer conversion.
+        # A numeric destination that is not floating gives no width.
+        floats = "const f32 A=1;const f64 B=1;"
+        opt = floats + "Option<i32> g(){"
+        for arg in ("Some(-2.0)?", "None?", "Some(1)?", "Some(A)?", "Some(B)?", "Some(true)?"):
+            compare(opt + f"f64 v=abs(A+{arg});return Some(1);}}", "A")
+        for item in ("B", "true"):
+            compare(opt + f"i32 v=fma(A,Some({item})?,0.0);return Some(1);}}", item)
+            compare(opt + f"i32 v=abs(A+Some({item})?);return Some(1);}}", item)
+        for item in ("A", "true"):
+            compare(opt + f"i32 v=fma(abs(1.0),Some({item})?,0.0);return Some(1);}}", item)
+        for expr, site in (("fma(A,Ok(B)?,1.0)", "B"), ("abs(A+Ok(true)?)", "true"),
+                           ("fma(A,Err(B)?,1.0)", "fma(A,Err(B)?,1.0)")):
+            compare(floats + "Result<i32,f64> g(){i32 v=" + expr + ";return Ok(1);}", site)
+        compare(opt + "f64 v=abs(A" + "+1.0"*120 + "+Some(true)?);return Some(1);}", "A")
+        compare(opt + "i32 v=fma(A,abs(A+Some(B)?),A);return Some(1);}", "B")
+        compare(opt + "i32 v=fma(A,Some(true)?,Some(B)?);return Some(1);}", "true")
+        compare(opt + "f32 v=abs(cast<f64>(A));return Some(1);}", "cast<f64>(A)")
         # A void initializer must fail before any slot or store is
         # emitted, after resolving the expression and its own errors.
         for free in (True, False):
