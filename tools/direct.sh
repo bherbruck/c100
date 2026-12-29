@@ -668,17 +668,19 @@ case $parent in /*) ;; *) parent=./$parent ;; esac
 # probe succeeds, so empty, partial or failed probes cannot authorize a
 # rename. The C100 planner validates identity and decides whether the
 # original file may be replaced.
+entry_batch() {
+    dereference=$1; shift
+    printf '%s\000' "$@" &&
+        LC_ALL=C stat ${dereference:+"$dereference"} --printf='%n\0%d %i %f %h %s %.9Y %.9Z\n' -- "$@"
+}
 entry_publication() {
     [ ! -L "$out" ] || return 2
     if [ -n "$entry_pin" ]; then printf 1; else printf 0; fi
-    if [ -e "$out" ]; then printf 1; else printf 0; fi
-    LC_ALL=C stat -Lc '%d %i %f' -- "$entry_parent" "$parent" || return 2
-    LC_ALL=C stat -c '%d %i %f' -- "$root" || return 2
-    if [ -n "$pins" ]; then LC_ALL=C stat -c '%d %i %f' -- "$pins" || return 2; fi
-    LC_ALL=C stat -Lc '%d %i %f %h %s %.9Y %.9Z' -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" || return 2
-    # Always probe the original files, even after taking private copies.
-    LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$entry_source" ${entry_pin:+"$entry_pin"} || return 2
-    if [ -e "$out" ]; then LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$out" || return 2; fi
+    publish_out=
+    if [ -e "$out" ]; then printf 1; publish_out=$out; else printf 0; fi
+    entry_batch --dereference "$entry_parent" "$parent" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" || return 2
+    # Probe original inputs, never their private copies or symlink targets.
+    entry_batch '' "$root" ${pins:+"$pins"} "$entry_source" ${entry_pin:+"$entry_pin"} ${publish_out:+"$publish_out"} || return 2
     printf + || return 2
     if [ "$1" = D ] || [ "$1" = E ]; then
         for product in "$checked_product" "$work/product"; do

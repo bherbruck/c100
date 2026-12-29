@@ -6352,7 +6352,7 @@ if [ "$2" = '%u:%a' ]; then
     esac
     case "$MODE" in nul|failed) exit 0 ;; esac
 fi
-if [ "$#" -ge 8 ]; then
+if [ "$1" = -L ] && [ "$#" -ge 8 ]; then
     case "$MODE" in
         empty_tools) exit 0 ;;
         partial_tools) exec "$REAL_STAT" "$1" "$2" -- "$4" ;;
