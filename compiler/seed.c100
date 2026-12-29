@@ -9038,7 +9038,7 @@ i32 productRequest(i32 s, i32 count, i32 ty) {
         skipGroup();
         if (kind(t) == ENSURES && exactClause(t,at(),x,y,z)) {
             set(END,t,finish(at()-1));
-            if (goal != 0) { reject(700,goal); }
+            if (goal != 0) { unsupportedAccuracy(goal); }
             goal = t;
         }
     }
@@ -9072,8 +9072,8 @@ bool finiteGuard(i32 t, i32 param) {
     return kind(t) == FINITE && productRef(io_get(RIGHT,t),param);
 }
 
-// Find the exact resolved function among the already replayed products.
-// An unmarked helper with the same name or signature is not a premise.
+// Match a candidate by declaration identity. This establishes the edge,
+// not the proof. All leaves must pass replay before any edge can be used.
 bool directProduct(i32 t, i32 ty, i32 x, i32 y) {
     if (kind(t) != 40) { return false; }
     i32 callee = io_get(LEFT,t);
@@ -9091,57 +9091,83 @@ bool directProduct(i32 t, i32 ty, i32 x, i32 y) {
     return false;
 }
 
-void checkAccuracy(i32 q, i32 s, i32 ty, i32 returned, bool tripleInput) {
+void unsupportedAccuracy(i32 q) {
+    diagnoseWithAccuracy(700,start(q),finish(q),0,0,0,
+        AccuracyNotice{clause:q,rule:CERT_UNSUPPORTED,a:0,b:0,c:0});
+}
+
+// Reconstruct the checked guards, parameter bindings and return operation
+// before considering a bound. A malformed child invalidates the caller's
+// proposed shape even if the child's ratio would have been refutable.
+InputBox accuracyShape(i32 q,i32 owner) {
+    i32 s=io_get(TYPE_BINDING,q);
+    i32 ty=io_get(SYMBOL,s);
+    i32 returned=io_get(OPERAND,q);
+    i32 arity=io_get(ARITY,s);
+    if (kind(q)!=ACCURACY || (arity!=2 && arity!=3)) { unsupportedAccuracy(owner); }
+    bool tripleInput=arity==3;
     i32 x = typeEnd(firstType(s))+1;
     i32 y = typeEnd(nextType(firstType(s)))+1;
     i32 z = 0;
     if (tripleInput) { z = typeEnd(nextType(nextType(firstType(s))))+1; }
     i32 first = io_get(ARITY,s-1);
-    if (first == 0 || kind(first) != REQUIRES) { reject(700,q); }
+    if (first == 0 || kind(first) != REQUIRES) { unsupportedAccuracy(owner); }
     i32 next = io_get(RIGHT,first);
-    if (next == 0 || kind(next) != REQUIRES) { reject(700,q); }
+    if (next == 0 || kind(next) != REQUIRES) { unsupportedAccuracy(owner); }
     i32 last = io_get(RIGHT,next);
     if (last == 0 || kind(last) != ENSURES || !finiteGuard(io_get(LEFT,last),0) ||
-        io_get(RIGHT,last) != q || kind(q) != ACCURACY || io_get(RIGHT,q) != 0) { reject(700,q); }
+        io_get(RIGHT,last) != q || kind(q) != ACCURACY || io_get(RIGHT,q) != 0) { unsupportedAccuracy(owner); }
     i32 finiteTree = io_get(LEFT,first);
     i32 boxTree = io_get(LEFT,next);
     u64 c = 0;
     if (tripleInput) {
         if (kind(finiteTree) != AND || !finiteGuard(io_get(RIGHT,finiteTree),z) ||
-            kind(boxTree) != AND) { reject(700,q); }
+            kind(boxTree) != AND) { unsupportedAccuracy(owner); }
         c = guardLimit(io_get(RIGHT,boxTree),z,ty);
-        if (c == 0) { reject(700,q); }
+        if (c == 0) { unsupportedAccuracy(owner); }
         finiteTree = io_get(LEFT,finiteTree);
         boxTree = io_get(LEFT,boxTree);
     }
     if (kind(finiteTree) != AND || !finiteGuard(io_get(LEFT,finiteTree),x) ||
-        !finiteGuard(io_get(RIGHT,finiteTree),y) || kind(boxTree) != AND) { reject(700,q); }
+        !finiteGuard(io_get(RIGHT,finiteTree),y) || kind(boxTree) != AND) { unsupportedAccuracy(owner); }
     u64 a = guardLimit(io_get(LEFT,boxTree),x,ty);
     u64 b = guardLimit(io_get(RIGHT,boxTree),y,ty);
-    if (a == 0 || b == 0 || (!tripleInput && (a != 1000 || b != 1000))) { reject(700,q); }
+    if (a == 0 || b == 0 || (!tripleInput && (a != 1000 || b != 1000))) { unsupportedAccuracy(owner); }
     bool fused = tripleInput && kind(returned) == FUSED;
     if (fused) {
         i32 arg = io_get(RIGHT,returned);
         i32 second = io_get(NEXT,arg);
         i32 third = io_get(NEXT,second);
         if (!productRef(arg,x) || !productRef(second,y) ||
-            !productRef(third,z) || io_get(NEXT,third) != 0) { reject(700,q); }
+            !productRef(third,z) || io_get(NEXT,third) != 0) { unsupportedAccuracy(owner); }
     } else {
         i32 mul = returned;
         if (tripleInput) {
-            if (kind(returned) != 43 || !productRef(io_get(RIGHT,returned),z)) { reject(700,q); }
+            if (kind(returned) != 43 || !productRef(io_get(RIGHT,returned),z)) { unsupportedAccuracy(owner); }
             mul = io_get(LEFT,returned);
         }
         if (kind(mul) == 42) {
-            if (!productRef(io_get(LEFT,mul),x) || !productRef(io_get(RIGHT,mul),y)) { reject(700,q); }
+            if (!productRef(io_get(LEFT,mul),x) || !productRef(io_get(RIGHT,mul),y)) { unsupportedAccuracy(owner); }
         } else {
-            if (!tripleInput || !directProduct(mul,ty,x,y)) { reject(700,q); }
+            if (!tripleInput || !directProduct(mul,ty,x,y)) { unsupportedAccuracy(owner); }
         }
     }
+    return InputBox{x:a,y:b,z:c};
+}
+
+void dischargeAccuracy(i32 q,InputBox box) {
+    i32 s=io_get(TYPE_BINDING,q);
+    i32 ty=io_get(SYMBOL,s);
+    i32 returned=io_get(OPERAND,q);
+    bool tripleInput=io_get(ARITY,s)==3;
+    bool fused=tripleInput && kind(returned)==FUSED;
+    u64 a=box.x;
+    u64 b=box.y;
+    u64 c=box.z;
     u64 n = magnitude(io_get(LEFT,q),0);
     u64 d = magnitude(valueType(q),0);
     i32 verdict = -1;
-    if (tripleInput) { verdict = sumReplay(ty,InputBox{x:a,y:b,z:c},fused,n,d); }
+    if (tripleInput) { verdict = sumReplay(ty,box,fused,n,d); }
     else { verdict = productReplay(ty,n,d); }
     if (verdict < 0) {
         diagnoseWithAccuracy(700,start(q),finish(q),0,0,0,
@@ -9162,37 +9188,54 @@ void checkAccuracy(i32 q, i32 s, i32 ty, i32 returned, bool tripleInput) {
     }
 }
 
-// Keep the actual expression and declaration on each proof-only token.
-// Postpone replay until all functions and their effect summaries exist.
-// First discharge every two-input product. Only these can be dependencies.
+// Token order follows module discovery and source order, independently
+// of the order in which the current backend visits function bodies.
+// Insert into a bounded list, retaining the checked return expression.
 void rememberAccuracy(i32 q, i32 s) {
     i32 old = reg(ACCURACY_HEAD);
+    i32 before=0;
     i32 count = 1;
     while (old != 0) {
-        if (count == 64) { reject(700,q); }
+        if (count == 64) { unsupportedAccuracy(q); }
+        if (old<q) { before=old; }
         count = count+1;
         old = io_get(NEXT,old);
     }
     set(TYPE_BINDING,q,s);
     set(OPERAND,q,reg(LAST_EXPR));
-    set(NEXT,q,reg(ACCURACY_HEAD));
-    save(ACCURACY_HEAD,q);
+    if (before==0) {
+        set(NEXT,q,reg(ACCURACY_HEAD));
+        save(ACCURACY_HEAD,q);
+    } else {
+        set(NEXT,q,io_get(NEXT,before));
+        set(NEXT,before,q);
+    }
 }
 
+// A linked caller must refer directly to a checked two-input product,
+// so one dependency level suffices. Reconstruct the complete shape on
+// the first visit but defer its numerical discharge until all independent
+// operations in this revision have succeeded. No cached marker is trusted.
 void replayAccuracy() {
-    i32 count = 2;
-    while (count <= 3) {
+    i32 pass=0;
+    while (pass<2) {
         i32 q = reg(ACCURACY_HEAD);
-        while (q != 0) {
-            i32 s = io_get(TYPE_BINDING,q);
-            i32 arity = io_get(ARITY,s);
-            if (kind(q) != ACCURACY || (arity != 2 && arity != 3)) { reject(700,q); }
-            if (arity == count) {
-                checkAccuracy(q,s,io_get(SYMBOL,s),io_get(OPERAND,q),count==3);
+        while (q!=0) {
+            i32 returned=io_get(OPERAND,q);
+            bool linked=kind(returned)==43 && kind(io_get(LEFT,returned))==40;
+            if (pass==0 || linked) {
+                InputBox box=accuracyShape(q,q);
+                if (linked && pass==0) {
+                    i32 linkedCallSite=io_get(LEFT,returned);
+                    i32 helper=io_get(LEFT,io_get(LEFT,linkedCallSite));
+                    i32 child=certAccuracy(helper);
+                    if (child==0 || io_get(ARITY,helper)!=2) { unsupportedAccuracy(q); }
+                    InputBox leaf=accuracyShape(child,q);
+                } else { dischargeAccuracy(q,box); }
             }
-            q = io_get(NEXT,q);
+            q=io_get(NEXT,q);
         }
-        count = count+1;
+        pass=pass+1;
     }
 }
 
@@ -26343,7 +26386,7 @@ i32 accuracyFunction(AccuracyNotice note) {
 }
 
 void accuracyFields(AccuracyNotice note) {
-    if (note.clause==0) { return; }
+    if (note.clause==0 || note.rule==CERT_UNSUPPORTED) { return; }
     if (note.rule==0) {
         /* ,"certificate":"unknown","checked":[] */ irText5(7623934080659804460,7992352024509100259,7153036820228077419,6590045151643103976,93);
         return;
@@ -27185,7 +27228,9 @@ void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Ac
         if (note.clause==0) { jsonMessage(code,begin,end); }
         else {
             if (note.rule==0) { /* Multiply-add enclosure insufficient and no checked counterexample */ irText6(3311187541815409357,8059630746536063585,8495965148773399283,2371632487655437158,7549866406349191009,8493662480440685029); irText2(8132242838203759214,13036); }
-            else { accuracyWords(note,true); }
+            else { if (note.rule==CERT_UNSUPPORTED) {
+                /* Unsupported exact arithmetic goal or more than 64 goals */ irText6(8423349264855136085,2371583975734391397,7631797544650701153,8277197639766364259,7048644717094631072,7837318032493744238); irText(115);
+            } else { accuracyWords(note,true); } }
         }
         irByte(34);
     }
@@ -31340,7 +31385,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     contracts(s, count);
     i32 body = at();
     // block rejects statements following an unconditional return.
-    if (product != 0 && kind(at()+1) != RETURN) { reject(700,product); }
+    if (product != 0 && kind(at()+1) != RETURN) { unsupportedAccuracy(product); }
     loopStart(s);
     save(POINTERS, 0);
     save(PENDING_OWNER, 0);

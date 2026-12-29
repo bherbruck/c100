@@ -197,8 +197,9 @@ the requested ratio using quotient and remainder arithmetic within `u64`.
 
 The product may instead be a direct call to a verified, effect-free,
 local or imported two-parameter product of the same type. The seed
-checks those declarations before their users, including forward references.
-The actual operands must be the caller's first two parameters in order.
+reconstructs the proposed edge by declaration identity, including forward
+references. The actual operands must be the caller's first two parameters
+in order.
 The caller's guards entail the helper's guards. A caller marked
 `#terminates` may use an unmarked product helper only after replay verifies
 both the exact product rule and its use in the caller. The direct edge
@@ -207,9 +208,39 @@ infer totality for arbitrary floating-point helpers or indirect calls.
 The checked multiplication
 body permits the same tighter product enclosure on the caller's box as
 for the inline operation. A matching signature alone is insufficient.
-See [numerical dependencies](numerical-dependencies.md). If the imported
-body has the wrong shape, the seed diagnoses the helper first. Stage zero
-can diagnose the caller instead. Both give E0700.
+See [numerical dependencies](numerical-dependencies.md).
+
+The mandatory replay pass visits claims in module discovery order and
+then in declaration order within a module. It verifies the shape of a
+linked claim and its direct product dependency before scheduling the
+claim. If the imported product has the wrong body or guards, the
+importing claim fails with E0700. No numerical witness is issued.
+Independent products, fused operations and separate operations replay
+as they are encountered. Linked operations wait until every independent
+claim has succeeded. A well-formed product with a refuted bound therefore
+reports E0701 at its own declaration, even if a caller precedes it.
+The two passes use the same immutable typed trees from this revision.
+The 64-claim limit still applies across the entire module graph.
+
+To compare two stream compilers built with the same LLVM settings, run
+`python3 tools/test_seed_madd.py --benchmark-replay BEFORE AFTER` with
+paths to the two `c100-ir` binaries. The benchmark checks 1, 32 and 63
+callers followed by a shared product, reaching 64 claims in the final
+case. Each sample includes process startup, parsing, typing and all
+mandatory replay. After one warmup per binary it alternates the order
+and reports median child CPU time and elapsed time over nine runs.
+
+One Linux x86-64 run compared `48d7a243` with ordered replay, using
+LLVM 19 `llc -O=0` for both static compilers. The executable grew from
+3,258,272 to 3,262,432 bytes. The machine was shared, so elapsed times
+include substantial scheduler delay. These samples establish a local
+baseline only.
+
+| Callers | Source bytes | Prior CPU ms | Ordered CPU ms | Prior elapsed ms | Ordered elapsed ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 580 | 1.059 | 1.145 | 40.042 | 38.696 |
+| 32 | 10,243 | 14.848 | 15.411 | 236.388 | 238.364 |
+| 63 | 19,915 | 27.995 | 26.391 | 445.130 | 395.111 |
 
 A smaller proposed bound fails with E0701 only after the seed checks
 a violating tie. It uses the product near 768 when the box admits both

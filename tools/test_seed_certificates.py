@@ -244,6 +244,17 @@ def check_ieee(issue, replay, interchange):
     linked = local_product()
     good = interchange(linked, "blend")
     assert good.count(b"C100-DEPENDENCY") == 1
+    # Shape failures precede arithmetic replay. Stale valid evidence
+    # cannot discharge a changed leaf or a reordered call. Even a
+    # refutable bound cannot yield a witness for an invalid expression.
+    tight = linked.replace(b"1000000000)", b"17179869185)")
+    for broken in (tight.replace(b"product(x, y)", b"product(y, x)"),
+                   tight.replace(b"return x * y;", b"return x + y;")):
+        lo = broken.index(b"#ensures(abs(real")
+        hi = broken.index(b"\n", lo)
+        denial = f"E0700 at [{lo},{hi})\n".encode()
+        assert issue(broken, "blend", 1) == replay(broken, good, "blend", 1) == denial
+    assert issue(linked, "blend") == good
     reject_rows(linked, "blend", good, b"prd ", 2)
     reject_rows(linked, "blend", good, b"pad ", 4)
     dep = good.index(b"C100-DEPENDENCY")

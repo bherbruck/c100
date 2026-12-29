@@ -3298,6 +3298,37 @@ pub #pure {ty} blend({ty} x,{ty} y,{ty} z)
             failure = compare_failure(text)
             assert failure["function"] == "product" and failure["rule"]=="ieee-product-v1"
             assert failure["diagnostics"][0]["file"] == str(helper)
+
+            # A caller must first describe a valid edge. A bad argument
+            # binding or malformed child cannot borrow an unrelated
+            # refutation from the imported declaration.
+            def malformed(source):
+                report = compare_failure(source)
+                error, = report["diagnostics"]
+                assert error["code"] == "E0700" and error["file"] == str(src)
+                assert error["start"] == source.encode().index(b"#ensures(abs(real")
+                assert "witness" not in report and "certificate" not in report
+
+            malformed(text.replace("product(x,y)", "product(y,x)"))
+            for bad in (false_product.replace("x * y;", "x + y;"),
+                        false_product.replace("1000.0", "999.0")):
+                helper.write_text(bad)
+                malformed(text)
+
+            # Within a module, declaration order decides which independent
+            # failure is reported. A linked claim waits for all leaves.
+            leaf = false_product[false_product.index("pub #pure"):]
+            invalid = leaf.replace("product(", "other(").replace("x * y;", "y * x;")
+            malformed("module mixed;" + invalid + leaf)
+            early = compare_failure("module mixed;" + leaf + invalid)
+            assert early["rule"] == "ieee-product-v1" and early["function"] == "product"
+            local = text.replace("import accuracy;", "").replace("accuracy.product", "product")
+            late = compare_failure(local + leaf)
+            assert late["rule"] == "ieee-product-v1" and late["function"] == "product"
+            malformed(local + leaf.replace("x * y;", "y * x;"))
+            inline = local.replace("product(x,y)", "x*y")
+            first = compare_failure(inline + leaf)
+            assert first["rule"] == "ieee-mul-add-v1" and first["function"] == "blend"
         src.write_text("module m;void bad(){#prove(false);}")
         ordinary = json.loads(run(cli,"check",src,"--json",status=1))
         assert ordinary["diagnostics"][0]["code"]=="E0701"
