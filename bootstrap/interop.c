@@ -231,9 +231,9 @@ static bool exports(Context *c, Program *p, const CExports *request, Interface *
     return api->count!=0;
 }
 
-static void parameters(FILE *out, const Export *e, bool context) {
+static void parameters(FILE *out, const Export *e, const char *context) {
     fputc('(',out);
-    if (context) fputs("void *context",out);
+    if (context) fputs(context,out);
     for (unsigned i=0; i<e->argc; ++i) {
         const Parameter *a=&e->args[i];
         if (i || context) fputs(", ",out);
@@ -283,10 +283,10 @@ static void callback(FILE *out, const Interface *api, const Export *e) {
     char name[3*MAX_NAME+2];
     snprintf(name,sizeof name,"%s_%s",api->module,e->fn->decl->name);
     fputs("#ifdef C100_CALLBACKS\ntypedef struct {\n    int (*invoke)",out);
-    parameters(out,e,true);
+    parameters(out,e,"void *context");
     fprintf(out,";\n    C100Callback *context;\n} c100cb_type_%s;\n"
                 "static inline int c100cb_linked_%s",name,name);
-    parameters(out,e,true);
+    parameters(out,e,"void *context");
     fputs(" {\n    if (context) return C100_CB_INVALID;\n"
           "    C100CallbackCall call;\n"
           "    int status=c100cb_borrow(&call);\n"
@@ -306,15 +306,18 @@ static void callback(FILE *out, const Interface *api, const Export *e) {
             fprintf(out,"'%c',%s",e->symbol[i],i%20==19 ? "\n" : "");
         fputs("0};\n",out);
     }
-    fprintf(out,"static inline int c100cb_retained_%s",name);
-    parameters(out,e,true);
-    fprintf(out," {\n    C100CallbackCall call;\n"
-                "    int status=c100cb_enter(context,c100cb_symbol_%s,&call);\n"
-                "    if (status) return status;\n    int (*fn)",name);
-    parameters(out,e,false);
-    fputs(";\n    memcpy(&fn,&call.address,sizeof fn);\n    status=fn(",out);
-    arguments(out,e);
-    fputs(");\n    c100cb_leave(&call);\n    return status;\n}\n",out);
+    for (int pinned=0; pinned<2; ++pinned) {
+        fprintf(out,"static inline int c100cb_%s_%s",pinned ? "invoke_at" : "retained",name);
+        parameters(out,e,pinned ? "C100Callback *context, uint64_t expected" : "void *context");
+        fprintf(out," {\n    C100CallbackCall call;\n"
+                    "    int status=c100cb_%sc100cb_symbol_%s,&call);\n"
+                    "    if (status) return status;\n    int (*fn)",
+                pinned ? "enter_at(context,expected," : "enter(context,",name);
+        parameters(out,e,NULL);
+        fputs(";\n    memcpy(&fn,&call.address,sizeof fn);\n    status=fn(",out);
+        arguments(out,e);
+        fputs(");\n    c100cb_leave(&call);\n    return status;\n}\n",out);
+    }
     fprintf(out,"static inline int c100cb_register_%s(const char *path,c100cb_type_%s *out) {\n"
                 "    if (!out) return C100_CB_INVALID;\n"
                 "    C100Callback *context;\n"
@@ -339,9 +342,9 @@ static void header(FILE *out, const Interface *api) {
     for (unsigned j=0; j<api->count; ++j) {
         const Export *e=&api->items[j];
         fprintf(out,"\nextern int %s",e->symbol);
-        parameters(out,e,false);
+        parameters(out,e,NULL);
         fprintf(out,";\nstatic inline int c100_%s_%s",api->module,e->fn->decl->name);
-        parameters(out,e,false);
+        parameters(out,e,NULL);
         fprintf(out," {\n    return %s(",e->symbol);
         arguments(out,e);
         fputs(");\n}\n",out);
@@ -433,7 +436,7 @@ static void adapter(FILE *out, const Interface *api) {
         const Export *e=&api->items[j];
         fprintf(out,"extern void f%u(Machine *, uint64_t *, uint64_t *);\nint %s",
                 e->fn->id,e->symbol);
-        parameters(out,e,false);
+        parameters(out,e,NULL);
         fputs(" {\n",out);
         preflight(out,e);
         fprintf(out,"    uint64_t value[%u]={0}, args[%u]={0};\n",e->fn->result,e->fn->input);

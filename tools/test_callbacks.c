@@ -33,15 +33,14 @@ static void nested(void) {
     C100Callback *c = callback.context;
     int32_t y = 55;
     assert(callback.invoke(c, 1, &y) == C100_CB_RECURSIVE && y == 55);
+    assert(c100cb_invoke_at_plugin_transform(c, 1, 1, &y) == C100_CB_RECURSIVE && y == 55);
     assert(c100cb_unregister(c, 1) == C100_CB_RECURSIVE);
     assert(c100cb_replace(c, 1, candidate) == C100_CB_RECURSIVE);
     assert(c100cb_retain(c) == C100_CB_RECURSIVE);
     assert(c100cb_release(c) == C100_CB_RECURSIVE);
 }
 
-int __real_c100cb_enter(C100Callback *, const char *, C100CallbackCall *);
-int __wrap_c100cb_enter(C100Callback *c, const char *name, C100CallbackCall *call) {
-    int status = __real_c100cb_enter(c, name, call);
+static int admitted(int status) {
     if (!status && pause_call) {
         pause_call = 0;
         nested();
@@ -49,6 +48,16 @@ int __wrap_c100cb_enter(C100Callback *c, const char *name, C100CallbackCall *cal
         meet();
     }
     return status;
+}
+
+int __real_c100cb_enter(C100Callback *, const char *, C100CallbackCall *);
+int __wrap_c100cb_enter(C100Callback *c, const char *name, C100CallbackCall *call) {
+    return admitted(__real_c100cb_enter(c, name, call));
+}
+
+int __real_c100cb_enter_at(C100Callback *, uint64_t, const char *, C100CallbackCall *);
+int __wrap_c100cb_enter_at(C100Callback *c, uint64_t expected, const char *name, C100CallbackCall *call) {
+    return admitted(__real_c100cb_enter_at(c, expected, name, call));
 }
 
 void *__real_dlopen(const char *path, int mode);
@@ -70,6 +79,15 @@ static void *held(void *arg) {
     return NULL;
 }
 
+static void *held_at(void *arg) {
+    pause_call = 1;
+    int32_t y = 0;
+    assert(!c100cb_invoke_at_plugin_transform(callback.context, requested, 41, &y));
+    assert(y == *(int *)arg);
+    assert(!c100cb_release(callback.context));
+    return NULL;
+}
+
 static void *writer(void *unused) {
     (void)unused;
     if (writing_replacement) assert(!c100cb_replace(callback.context, requested, current));
@@ -83,27 +101,33 @@ static void drain(int replace, int old_result) {
     writing_replacement = replace;
     requested = c100cb_generation(c);
     assert(requested);
-    pthread_t a, b;
-    assert(!pthread_barrier_init(&barrier, NULL, 2));
+    pthread_t a, b, checked;
+    assert(!pthread_barrier_init(&barrier, NULL, 3));
     assert(!c100cb_retain(c));
     assert(!pthread_create(&a, NULL, held, &old_result));
-    meet(); /* The worker is pinned in its old image but has not executed it. */
+    assert(!c100cb_retain(c));
+    assert(!pthread_create(&checked, NULL, held_at, &old_result));
+    meet(); /* Both call forms have pinned the old image before executing. */
     assert(!c100cb_retain(c));
     assert(!pthread_create(&b, NULL, writer, NULL));
     while (c100cb_generation(c) == requested) sched_yield();
+    int32_t y = 127;
     if (replace) {
         assert(c100cb_generation(c) == requested + 1);
+        assert(c100cb_invoke_at_plugin_transform(c, requested, 41, &y) == C100_CB_STALE && y == 127);
+        assert(!c100cb_invoke_at_plugin_transform(c, requested + 1, 41, &y) && y == 84);
         assert(invoke(41) == 84);
         assert(c100cb_unregister(c, requested + 1) == C100_CB_BUSY);
         assert(c100cb_replace(c, requested + 1, candidate) == C100_CB_BUSY);
     } else {
-        int32_t y = 127;
         assert(!c100cb_generation(c));
+        assert(c100cb_invoke_at_plugin_transform(c, requested, 41, &y) == C100_CB_CLOSED && y == 127);
         assert(callback.invoke(c, 1, &y) == C100_CB_CLOSED && y == 127);
         assert(c100cb_retain(c) == C100_CB_CLOSED);
     }
     meet(); /* Writer may now finish retiring the old image. */
     assert(!pthread_join(a, NULL));
+    assert(!pthread_join(checked, NULL));
     assert(!pthread_join(b, NULL));
     assert(!pthread_barrier_destroy(&barrier));
 }
@@ -115,6 +139,7 @@ static void borrowed(void) {
     assert(!ref.invoke(ref.context, 41, &y) && y == 42);
     assert(ref.invoke(ref.context, INT32_MAX, &y) == 1 && y == 42);
     assert(c100cb_retain(ref.context) == C100_CB_INVALID);
+    assert(c100cb_invoke_at_plugin_transform(ref.context, 1, 41, &y) == C100_CB_INVALID && y == 42);
     c100cb_type_plugin_noop noargs = c100cb_borrow_plugin_noop();
     assert(!noargs.invoke(noargs.context));
 }
@@ -123,6 +148,11 @@ static void records(const char *path, const char *incompatible) {
     c100cb_type_plugin_update ref;
     assert(!c100cb_register_plugin_update(path, &ref));
     c100_record_Sample a = {1.5, 42}, result = {2.5, 43};
+    assert(c100cb_invoke_at_plugin_update(ref.context, 2, &a, 1, true, &result) == C100_CB_STALE);
+    assert(a.field_value == 1.5 && result.field_value == 2.5);
+    assert(c100cb_invoke_at_plugin_update(ref.context, 1, &a, 1, false, &result) == 3);
+    assert(a.field_value == 1.5 && result.field_value == 2.5);
+    assert(c100cb_invoke_at_plugin_update(ref.context, 1, &a, 1, true, &a) == C100_CALL_ALIAS);
     assert(ref.invoke(ref.context, &a, 1, false, &result) == 3);
     assert(a.field_value == 1.5 && result.field_value == 2.5);
     assert(ref.invoke(ref.context, &a, 1, true, &a) == C100_CALL_ALIAS);
@@ -131,6 +161,7 @@ static void records(const char *path, const char *incompatible) {
     assert(c100cb_replace(ref.context, 1, incompatible) == C100_CB_SIGNATURE);
     int32_t y = 100;
     assert(callback.invoke(ref.context, 1, &y) == C100_CB_SIGNATURE && y == 100);
+    assert(c100cb_invoke_at_plugin_transform(ref.context, 1, 1, &y) == C100_CB_SIGNATURE && y == 100);
     assert(!c100cb_release(ref.context)); /* Final reference also closes. */
 }
 
@@ -148,6 +179,11 @@ static void *reader(void *unused) {
     for (int i = 0; i < 2000; ++i) {
         int result = invoke(41);
         assert(result == 42 || result == 84);
+        uint64_t generation = c100cb_generation(callback.context);
+        int32_t y = -1;
+        int status = c100cb_invoke_at_plugin_transform(callback.context, generation, 41, &y);
+        if (status == C100_CB_STALE) assert(y == -1);
+        else assert(!status && y == (generation % 2 ? 42 : 84));
         if (!(i % 25)) sched_yield();
     }
     assert(!c100cb_release(callback.context));
@@ -196,6 +232,9 @@ int main(int argc, char **argv) {
     assert(c100cb_replace(c, 1, argv[8]) == C100_CB_IMAGE);
     int32_t y = 99;
     assert(callback.invoke(c, INT32_MAX, &y) == 1 && y == 99);
+    assert(c100cb_invoke_at_plugin_transform(c, 0, 1, &y) == C100_CB_STALE && y == 99);
+    assert(c100cb_invoke_at_plugin_transform(c, UINT64_MAX, 1, &y) == C100_CB_STALE && y == 99);
+    assert(c100cb_invoke_at_plugin_transform(c, 1, INT32_MAX, &y) == 1 && y == 99);
     swap_from = candidate;
     assert(c100cb_replace(c, 1, current) == C100_CB_STALE);
     assert(!swap_from && c100cb_generation(c) == 1 && invoke(41) == 42);
@@ -209,6 +248,7 @@ int main(int argc, char **argv) {
     assert(c100cb_unregister(c, requested) == C100_CB_CLOSED);
     assert(c100cb_replace(c, requested, first) == C100_CB_CLOSED);
     assert(callback.invoke(c, 1, &y) == C100_CB_CLOSED && y == 99);
+    assert(c100cb_invoke_at_plugin_transform(c, 1, 1, &y) == C100_CB_CLOSED && y == 99);
     assert(!c100cb_release(c));
     borrowed();
     assert(descriptors() == before);

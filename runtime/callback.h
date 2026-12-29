@@ -42,6 +42,7 @@ typedef struct {
 typedef char C100CallbackPointerSize[sizeof(void *) == sizeof(void (*)(void)) ? 1 : -1];
 int c100cb_open(const char *path, const char *symbol, C100Callback **);
 int c100cb_enter(C100Callback *, const char *symbol, C100CallbackCall *);
+int c100cb_enter_at(C100Callback *, uint64_t expected, const char *symbol, C100CallbackCall *);
 int c100cb_borrow(C100CallbackCall *);
 void c100cb_leave(C100CallbackCall *);
 #endif
