@@ -48,6 +48,8 @@
 - bench/compiler-0.152.md
 - bench/compiler-edits.json
 - bench/compiler-edits.md
+- bench/compiler-instructions.json
+- bench/compiler-instructions.md
 - bench/compiler-loans.json
 - bench/compiler-o2-cost.json
 - bench/compiler-o2-full.json
