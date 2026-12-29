@@ -836,6 +836,13 @@ and publishes the returned end offset. A number requires 11 bytes
 of remaining space even for zero. Decimal digits fill only the
 appended field. Scalar result printing is independent.
 
+The live `//+prev` policy computes word offsets for the 23 previous
+generation banks and byte offsets for the 4 MiB source. It requires
+a previous generation for both. Mailbox reads and writes retain the
+separate 1,024-word bound and require only the current mailbox. The
+host still checks mailbox presence before dispatch, rejects a negative
+offset and preserves volatile access to the shared words.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
