@@ -44031,6 +44031,19 @@ i32 irFloatBits(i32 k, i32 x) {
 i32 irPack(i32 k, i32 x) {
     i32 unordered = irFresh();
     irDef(unordered); /* fcmp uno  */ irText(2368818268075684326); irFormat(k); irByte(32); irPair(x,x); irByte(10);
+    // Keep a loop-carried arithmetic result in its FP format through
+    // the selection. The cold arm is the exact same quiet NaN bit
+    // pattern, and selecting the other arm preserves even negative zero.
+    // Let the backend keep the hot recurrence in an FP register.
+    if (reg(LOOP_TOKEN)!=0 && !irApi() && !liveMode() && !irTransform()) {
+        i32 chosen=irFresh();
+        irDef(chosen); /* select i1  */ irText2(3590076602974417651,32); irRef(unordered);
+        if (k==F32) { /* , float bitcast (i32 2143289344 to float),  */ irText5(7080172150540832812,7588710126412429929,4063598864132217139,7368381167970359737,142260567570412); }
+        else { /* , double bitcast (i64 9221120237041090560 to double),  */ irText6(2363179342428180524,2900832311039571170,3558628291257375593,3486579424095934514,2368841739949398073,2330796626603243492); }
+        irFormat(k); irByte(32); irRef(x);
+        /* , !prof !{!"branch_weights", i32 1, i32 2000}\n */ irText6(2396367447273263148,7550208974151782651,2515211216611802079,2330829424485355564,9034433621494897129,10);
+        return irFloatBits(k,chosen);
+    }
     i32 bits = irFloatBits(k,x);
     i32 v = irFresh();
     irDef(v); /* select i1  */ irText2(3590076602974417651,32); irRef(unordered);

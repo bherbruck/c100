@@ -122,6 +122,23 @@ i32 after_probe(bool stop){
     return 7;
 }
 
+i32 packed(i32 rounds){
+    f32 x=f32_from_bits(2139095041);
+    f64 y=f64_from_bits(18442240474082181121);
+    f32 tiny=f32_from_bits(1);
+    f64 zero=f64_from_bits(9223372036854775808);
+    while(rounds>0){
+        x=x*1.0;
+        y=y/1.0;
+        tiny=tiny/1.0;
+        zero=zero*1.0;
+        #check(f32_bits(x)==2143289344 && f64_bits(y)==9221120237041090560);
+        #check(f32_bits(tiny)==1 && f64_bits(zero)==9223372036854775808);
+        rounds=rounds-1;
+    }
+    return 7;
+}
+
 i32 main(){
     i32 n=scenario();
     if(n<=3){return branch(n);}
@@ -134,6 +151,7 @@ i32 main(){
     if(n==14){return guard_call();}
     if(n<=16){return after_probe(n==16);}
     if(n==17){f64 x=cast<f64>(nested(1));return 7;}
+    if(n==19){return packed(n);}
     f32 y=cast<f32>(2147483647+nested(1));
     return 7;
 }
@@ -295,6 +313,7 @@ SITES = (
     None,          # break before the next iteration
     "cast<f64>(nested(1))", # the operand itself changes the environment
     "2147483647+nested(1)", # operand overflow wins over the cast guard
+    None,          # signaling NaNs, smallest subnormal and negative zero
 )
 
 
@@ -319,6 +338,8 @@ i32 main(){
     assert ir.count(b"load i1, ptr %fpReady") == ir.count(probe) == 2
     assert ir.index(probe) < ir.index(b"sitofp i32") < ir.index(b"fadd float") < ir.rindex(probe)
     assert b"call i64 @rt_float_cast(" not in ir
+    if standalone:
+        assert b"float bitcast (i32 2143289344 to float), float " in ir
 
 
 def check(argv, status=0, error=b"", env=None):
