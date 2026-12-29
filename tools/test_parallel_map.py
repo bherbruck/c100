@@ -122,7 +122,8 @@ i32 main(){
     src.write_text("module large;#pure #terminates u8 keep(u8 n){return n;}"
                    "void run(u8[65537] input){auto output=parallel_map(input,keep);}")
     large = json.loads(run(CC,"check",src,"--json",status=1).stdout)["diagnostics"][0]
-    assert large["code"] == "E0400" and "exceeds 65536 elements" in large["message"], large
+    assert (large["code"], large["start"], large["end"]) == ("E0200", 64, 66), large
+    assert large["message"] == "Exceeded cells per array (limit 65536, requested 65537)", large
     src.write_text(SAMPLE)
     inventory=json.loads(run(CC,"prove",src,"--json").stdout)
     batch,=[item for item in inventory["obligations"] if item["kind"]=="parallel batch"]

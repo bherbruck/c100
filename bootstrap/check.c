@@ -792,8 +792,15 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
     if (fresh) {
         if (!numeric(result) && result!=BOOL)
             BAD(worker,"Returning parallel_map requires a scalar worker result");
-        if (a->length>65536)
-            BAD(n,"Returning parallel_map exceeds 65536 elements");
+        if (a->length>65536) {
+            /* A returned array must fit the same cell budget as its
+             * fixed input. Point to the declared element type if present.
+             * Other uses of large array parameters remain independent. */
+            Node *ref=input->binding ? input->binding->type_ref : NULL;
+            Node *site=ref && ref->kind==N_ARRAY_TYPE && ref->type_ref ? ref->type_ref : n;
+            FAIL(site,"E0200","Exceeded cells per array (limit 65536, requested %llu)",
+                 (unsigned long long)a->length);
+        }
         b=type(c,TY_ARRAY,"array");
         b->elem=result;
         b->length=a->length;

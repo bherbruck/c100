@@ -3321,14 +3321,14 @@ i32 main(){
 def returning_frame(stream):
     """Five descriptor/width slots, one local identifier, and the packed result."""
     form = """module frame;
-#pure #terminates T keep(T x){return x;}
-void run(T[N] input){auto output=parallel_map(input,keep);}
+#pure #terminates i32 keep(i32 x){return x;}
+void run(i32[5] input){auto output=parallel_map(input,keep);}
 i32 main(){return 0;}
 """
     for ty, limit in (("i32", 1018), ("u8", 8144)):
-        program = form.replace("T",ty)
-        assert command([stream,"--check"], program.replace("N",str(limit)).encode()) == b""
-        large = program.replace("N",str(limit+1)).encode()
+        program = form.replace("i32 keep(i32 x)", f"{ty} keep({ty} x)").replace("i32[5]", f"{ty}[5]")
+        assert command([stream,"--check"], program.replace("[5]",f"[{limit}]").encode()) == b""
+        large = program.replace("[5]",f"[{limit+1}]").encode()
         rejected = command([stream,"--print-result"],large,1)
         assert rejected.startswith(b"E0200 at ["), rejected
         assert b"temporary slots per function (limit 1024, requested 1025)" in rejected, rejected
