@@ -304,6 +304,40 @@ int32_t c100_import_transfer(const uint8_t *a, size_t na, uint8_t *b, size_t nb)
             assert result == (b"", b"T0007 at [16,68)\n" if failed else b""), (a, b, fault, result)
 
 
+def floating_environment(folder, stream, zero):
+    # A trusted C call changes just one control after an earlier valid
+    # calculation. Check the second iteration at the same source site.
+    source = """module controls;
+#extern_c void change(i32 step);
+i32 main(){
+    f64 x=1.0;
+    i32 i=0;
+    while(i<2){
+        change(i);
+        x=x+1.0;
+        i=i+1;
+    }
+    return cast<i32>(x);
+}
+"""
+    adapter = """
+void c100_import_change(int32_t step) {
+    if(step == 1) {
+        unsigned word = VALUE;
+        __asm__ __volatile__("CONTROL %0" : : "m"(word) : "memory");
+    }
+}
+"""
+    start = source.index("x+1.0")
+    fault = f"T0014 at [{start},{start+5})\n".encode()
+    for op, value in (("ldmxcsr", 0x3f80), ("fldcw", 0x77f)):
+        control = adapter.replace("CONTROL", op).replace("VALUE", str(value))
+        assert exercise(folder, stream, zero, source, control, status=101) == (b"", fault)
+    # Sticky exception flags are not modes. No unsupported control is set.
+    flags = adapter.replace("CONTROL", "ldmxcsr").replace("VALUE", "0x1fbf")
+    assert exercise(folder, stream, zero, source, flags, status=3) == (b"", b"")
+
+
 def positives(work, stream, zero):
     for name, source, adapter in (
         ("sample", SAMPLE.read_text(), ADAPTER.read_text()),
@@ -554,6 +588,12 @@ pub Pair swap(Pair p,slice_mut<i32> v,bool ok,i8 a,u8 b,i16 c,u16 d) {
     return Pair{x:p.y,y:p.x};
 }
 pub f64 first_real(slice<Sample> rows){return rows[0].real;}
+pub f64 guarded(slice_mut<f64> slots,i32 mode) {
+    slots[0]=1.0;
+    #check(mode>=0);
+    if(mode==0){return slots[0];}
+    return slots[0]+1.0;
+}
 pub Pair spill(i64 a,i64 b,i64 c,slice<i32> v,Pair p,i32 n,f64 f) {
     #check(a==1 && b==2 && c==3 && v[0]==4 && n==-7 && f==2.5);
     return p;
@@ -585,6 +625,19 @@ pub void change(slice_mut<Sample> rows) {
 #include <unistd.h>
 
 static void edge_cases(void) {
+    /* A skipped operation cannot trap at entry. Earlier checks retain
+       priority and neither failure publishes a staged write or result. */
+    unsigned old;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(old));
+    unsigned downward = (old & ~0x6000u) | 0x2000u;
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(downward) : "memory");
+    double slot=9.0, result=3.0;
+    assert(c100_data_guarded(&slot,1,-1,&result)==3 && slot==9.0 && result==3.0);
+    assert(c100_data_guarded(&slot,1,1,&result)==14 && slot==9.0 && result==3.0);
+    assert(!c100_data_guarded(&slot,1,0,&result) && slot==1.0 && result==1.0);
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(old) : "memory");
+    assert(!c100_data_guarded(&slot,1,1,&result) && slot==1.0 && result==2.0);
+
     int32_t x=4, out=73;
     c100_record_Pair pair={-27,19};
     assert(!c100_data_spill(1,2,3,&x,1,pair,-7,2.5,&pair));
@@ -1021,6 +1074,7 @@ def main():
             installed_views(work/"views", args.cli.resolve(strict=True), stream, zero)
         negatives(work, stream, zero)
         mismatches(work, stream, zero)
+        floating_environment(work, stream, zero)
         positives(work, stream, zero)
         scratch_budget(work, stream, zero)
     print("Standalone C imports passed header, register, adapter, view, trap and rejection checks")
