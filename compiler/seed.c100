@@ -230,7 +230,30 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
         // A syntax retry resets DEPTH. Keep room for a recovery walk
         // only when the original checker is near the top of its stack.
         if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }
+        // Reinspect only ordinary name/type failures. The retry is
+        // terminal and cannot admit a program or create a task.
+        if (reg(RETRY_SYNTAX)==2 && (code==301 || code==400) && id==0) {
+            save(RETRY_SYNTAX,RETRY_TASK);
+            save(FAIL_START,begin);
+            save(FAIL_STOP,end);
+            save(FAIL_REASON,0);
+            save(FAIL_SCOPE,0);
+            save(FAIL_ARENA,0);
+        }
         syntaxRetry(reg(MODULE_ID));
+        if (reg(RETRY_SYNTAX)==RETRY_TASK && reg(FAIL_REASON)!=0) {
+            code=400;
+            begin=reg(FAIL_START);
+            end=reg(FAIL_STOP);
+            limit=0;
+            requested=0;
+            if (editorDetails()) {
+                set(CERT_STATE,EDITOR_ACTUAL,0);
+                set(CERT_STATE,EDITOR_EXPECTED,0);
+                set(CERT_STATE,EDITOR_VALUE,0);
+            }
+            typeReason(reg(FAIL_REASON));
+        }
         save(RETRY_SYNTAX,0);
     }
     if (editorProject() && code > 0) {
@@ -4503,6 +4526,9 @@ i32 pauseExpr(i32 t, i32 name) {
         if (peek() == 44) { reject(400, name); }
     }
     expect(41);
+    // A postfix '?' may itself be inside an enclosing group. Let
+    // the syntax retry distinguish propagation from a missing ')'.
+    if (peek()==63) { typeFailure(AWAIT_PROPAGATION,start(name),finish(at())); }
     while (wrappers > 0) { expect(41); wrappers = wrappers - 1; }
     // Postfix operators bind inside await. Only (await read_byte())?
     // propagates a result. A bare await read_byte()? has no task operand.
@@ -25474,6 +25500,7 @@ const i32 NEED_SPAWN_SCOPE=68;
 const i32 NEED_HANDLE_EXPRESSION=69;
 const i32 NEED_TASK_HANDLE=70;
 const i32 NEED_COLD_TASK=71;
+const i32 AWAIT_PROPAGATION=72;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -25502,6 +25529,7 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==AWAIT_PROPAGATION) { /* To propagate after suspension, write (await task)? */ irText6(7477034757365708756,8271937369814956641,7631273904383556000,7343584936333096815,8377209114366333984,16999184865); return; }
     if (reason==NEED_ASYNC_BODY) { /* This operation requires an async function body */ irText6(8271920069592380500,8199868578157722209,2368195245197014261,7992650215785920993,7268678986454694499,121); return; }
     if (reason==NEED_SPAWN_SCOPE) { /* spawn requires an enclosing scope */ irText4(8199868578174367859,2368195245197014261,7484322457060964197,3500632766880); return; }
     if (reason==NEED_HANDLE_EXPRESSION) { /* Expected a named handle or a cold call */ irText5(2362586219771870277,7512447482903367777,2370508613918209889,7045462869755351137,13932); return; }
@@ -33829,7 +33857,10 @@ void discoverCalls(i32 depth,i32 parentItem) {
         if (kind(name - 1) == 46) {
             i32 base=beforeGroups(name-1);
             i32 qualifier = lookup(base);
-            if (qualifier == 0 || io_get(SYMBOL, qualifier) != IMPORT) { reject(400, site); }
+            if (qualifier == 0 || io_get(SYMBOL, qualifier) != IMPORT) {
+                typeReason(NEED_TEMPLATE);
+                badApplication(site);
+            }
             s = lookupIn(name, io_get(SYMBOL, io_get(VALUE, qualifier)));
             if (s == 0 || io_get(PUBLIC, s) == 0) { diagnosticName(name); fail(301, start(base), finish(name)); }
         }
@@ -33936,7 +33967,11 @@ void instantiate() {
             set(ARITY, io_get(VALUE, item) + 1, io_get(VALUE, s + 1) - 1);
         }
         selectInstance(item);
+        // As in Phase.Calls, recover lexical context in the source
+        // module if discovery inside a concrete template fails.
+        save(RETRY_SYNTAX,1);
         discoverCalls(io_get(ARITY, item) + 1,item);
+        save(RETRY_SYNTAX,0);
         if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,0); }
         item = io_get(OPERAND, item);
     }
@@ -34097,6 +34132,44 @@ void syntaxPrimary() {
     syntaxId();
 }
 
+// Task syntax can take precedence over a lookup or conversion inside
+// the operand. Discovery sees generic targets before checking bodies.
+// On the terminal syntax retry only, the first eight proof scratch
+// registers are free. Track original token ranges, including grouping,
+// without reading lowered links or allocating unchecked expression nodes.
+const i32 RETRY_TASK=3;
+const i32 FAIL_START=65;
+const i32 FAIL_STOP=66;
+const i32 FAIL_REASON=67;
+const i32 FAIL_SCOPE=68;
+const i32 FAIL_ARENA=69;
+const i32 TERM_FIRST=70;
+const i32 TERM_ROOT=71;
+const i32 TERM_LAST=72;
+
+void taskDiagnostic(i32 prefix) {
+    i32 first=start(prefix);
+    i32 last=finish(at()-1);
+    if (reg(FAIL_START)<first || reg(FAIL_STOP)>last) { return; }
+    i32 reason=NEED_ASYNC_BODY;
+    if (reg(POLLING)!=0) {
+        bool launch=word(prefix, /* spawn */ 115112097,119110000)==1;
+        if (launch && reg(FAIL_SCOPE)==0) { reason=NEED_SPAWN_SCOPE; }
+        else {
+            if (!launch && reg(FAIL_ARENA)!=0) { return; }
+            i32 op=kind(reg(TERM_ROOT));
+            if (op==40 || op==APPLY || (syntaxName(op) && !taskPrefix(reg(TERM_ROOT)))) { return; }
+            first=start(reg(TERM_FIRST));
+            last=finish(reg(TERM_LAST));
+            reason=NEED_HANDLE_EXPRESSION;
+            if (op==63 && !launch) { reason=AWAIT_PROPAGATION; }
+        }
+    }
+    save(FAIL_REASON,reason);
+    save(FAIL_START,first);
+    save(FAIL_STOP,last);
+}
+
 // Follow the precedence parser's recursion separately from the
 // constructed expression height. Flat binary and postfix sequences
 // are iterative, while prefix operators consume recursive frames.
@@ -34104,16 +34177,29 @@ i32 syntaxTree(i32 min) {
     if (reg(DEPTH)>=128) { syntaxError(); return 1; }
     enter();
     i32 height=1;
+    bool terminal=reg(RETRY_SYNTAX)==RETRY_TASK;
+    i32 first=at();
+    i32 root=first;
+    i32 last=0;
     if (peek()==33 || peek()==45 || peek()==42 || peek()==38 ||
         peek()==MOVE || taskPrefix(at())) {
         i32 k=peek();
         advance();
         if (k==38 && peek()==MUT) { advance(); }
         height=syntaxTree(7)+1;
+        if (terminal && k==ID) { taskDiagnostic(first); }
     } else {
-        if (syntaxTake(40)) { height=syntaxTree(1); syntaxNeed(41); }
-        else { syntaxPrimary(); }
+        if (syntaxTake(40)) {
+            height=syntaxTree(1);
+            if (terminal) {
+                first=reg(TERM_FIRST);
+                root=reg(TERM_ROOT);
+                last=reg(TERM_LAST);
+            }
+            syntaxNeed(41);
+        } else { syntaxPrimary(); }
         while (true) {
+            i32 op=at();
             if (syntaxTake(46)) { syntaxId(); }
             else {
                 if (syntaxTake(91)) { i32 indexHeight=syntaxTree(1); syntaxNeed(93); }
@@ -34125,11 +34211,23 @@ i32 syntaxTree(i32 min) {
                     } else { if (!syntaxTake(63)) { break; } }
                 }
             }
+            // A postfix application on a call result is never a
+            // named generic. This includes synchronous await(x)::<T>().
+            if (terminal && kind(op)==APPLY && (kind(root)==40 || kind(root)==APPLY) &&
+                reg(FAIL_START)>=start(first) && reg(FAIL_STOP)<=finish(at()-1)) {
+                save(FAIL_REASON,NEED_TEMPLATE);
+                save(FAIL_START,start(first));
+                save(FAIL_STOP,finish(at()-1));
+            }
+            root=op;
+            last=0;
             height=height+1;
             if (height>TREE_LIMIT) { syntaxError(); }
         }
     }
     while (precedence(peek())>=min) {
+        root=at();
+        last=0;
         i32 level=precedence(peek());
         advance();
         i32 right=syntaxTree(level+1);
@@ -34138,6 +34236,12 @@ i32 syntaxTree(i32 min) {
         if (height>TREE_LIMIT || ((level==3 || level==4) && precedence(peek())==level)) {
             syntaxError();
         }
+    }
+    if (terminal) {
+        if (last==0) { last=at()-1; }
+        save(TERM_FIRST,first);
+        save(TERM_ROOT,root);
+        save(TERM_LAST,last);
     }
     leave();
     return height;
@@ -34167,7 +34271,7 @@ void syntaxArm() {
 }
 
 void syntaxStatement() {
-    if (scopeHead(at())) { advance(); syntaxBlock(); return; }
+    if (scopeHead(at())) { advance(); syntaxRegion(FAIL_SCOPE); return; }
     if (peek()==123) { syntaxBlock(); return; }
     if (peek()==ID && matchHead(at())) {
         advance(); syntaxPredicate(); syntaxNeed(123);
@@ -34185,7 +34289,7 @@ void syntaxStatement() {
         syntaxBlock();
         return;
     }
-    if (syntaxTake(ARENA)) { syntaxId(); syntaxBlock(); return; }
+    if (syntaxTake(ARENA)) { syntaxId(); syntaxRegion(FAIL_ARENA); return; }
     if (syntaxTake(BREAK) || syntaxTake(CONTINUE)) { syntaxNeed(59); return; }
     if (syntaxTake(RETURN)) {
         if (peek()!=59) { syntaxExpr(); }
@@ -34203,6 +34307,14 @@ void syntaxStatement() {
         }
     }
     syntaxNeed(59);
+}
+
+void syntaxRegion(i32 scratch) {
+    if (reg(RETRY_SYNTAX)!=RETRY_TASK) { syntaxBlock(); return; }
+    i32 outer=reg(scratch);
+    save(scratch,1);
+    syntaxBlock();
+    save(scratch,outer);
 }
 
 // Only the body of an async declaration treats ambiguous await/spawn
