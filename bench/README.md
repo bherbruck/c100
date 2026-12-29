@@ -1,5 +1,9 @@
 # Application and compiler measurements
 
+The [project column](project-columns.md) and [declaration scan](project-scans.md)
+studies isolate two costs of an edit to the root of a multi-module graph.
+Both include raw observations, CPU, time to the first result and p95.
+
 The [transfer study](transfer.md) measures both tiny matrix calls
 and all six workloads. The combined llc byte sum fell from 11.24 to
 8.50 µs. Empty matrix calls still take more than 3× optimized C.
