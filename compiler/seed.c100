@@ -28921,7 +28921,7 @@ i64 ivSmallUpper(i32 ref,i32 depth) {
 bool ivSameMath(i32 x,i32 y,i32 depth) {
     if (ivSameValue(x,y)) { return true; }
     i32 op=ivTerm(x,0);
-    if (depth>=3 || (op!=43 && op!=42 && op!=45) || ivTerm(y,0)!=op) { return false; }
+    if (depth>=4 || (op!=43 && op!=42 && op!=45) || ivTerm(y,0)!=op) { return false; }
     return ivSameMath(ivTerm(x,1),ivTerm(y,1),depth+1) &&
         ivSameMath(ivTerm(x,2),ivTerm(y,2),depth+1);
 }
@@ -28968,6 +28968,8 @@ bool ivFits(i32 t,i32 predicate) {
     if (ivRangeFits(ty,ref)) { return true; }
     if ((op==43 || op==42 || op==45) && ivEarlierGuard(ty,ref)) { return true; }
     if (op==45) { return false; }
+    if (op==43 && ivTerm(ref,0)==43 && ivLiteral(ivTerm(ref,2))==0 &&
+        ivEarlierGuard(ty,ivTerm(ref,1))) { return true; }
     if (op==43 && ivSpace(ty,ref,0)) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
     if (op==CAST && ivNarrow(ref,ty)) { return true; }
@@ -29277,6 +29279,12 @@ IvLine ivShiftEquation(i32 test) {
         if (c==IV_ABSENT) { return missing; }
         expr=other;
     }
+    // An unshifted equality can also refer to one captured call
+    // result. Each invocation has its own atom, even with equal inputs.
+    if (ivTerm(expr,0)==IV_VAR && (ivTerm(expr,1)>=0 || ivTerm(expr,1)== -5) &&
+        ivTerm(expr,3)==iv(IV_CONTEXT) && integerWidth(ivTerm(expr,4))<0) {
+        return IvLine{atom:expr,offset:c};
+    }
     // At most nine small constants enter the inverse, including c.
     // Every shift must already carry a guard in the same signed type.
     i32 steps=0;
@@ -29401,10 +29409,11 @@ i32 ivSignedBranch(i32 test) {
         i32 input=ivTerm(eq,1);
         i32 fixed=ivTerm(eq,2);
         if (ivTerm(input,0)!=IV_VAR) { i32 swap=input; input=fixed; fixed=swap; }
-        if (ivTerm(input,0)!=IV_VAR || ivTerm(input,1)<0 || ivTerm(input,3)!=iv(IV_CONTEXT) ||
-            integerWidth(ivTerm(input,4))>=0 || ivSmallConstant(fixed)==IV_ABSENT) { return test; }
+        if (ivTerm(input,0)!=IV_VAR || (ivTerm(input,1)<0 && ivTerm(input,1)!= -5) ||
+            ivTerm(input,3)!=iv(IV_CONTEXT) || integerWidth(ivTerm(input,4))>=0 ||
+            ivSmallConstant(fixed)==IV_ABSENT) { return test; }
         ivSet(IV_RELATIONS,96);
-        IvRange before=ivInputBounds(input,ivTerm(input,4),false);
+        IvRange before=ivInputBounds(input,ivTerm(input,4),true);
         if (before.lo>before.hi) { return test; }
         IvRange yes=ivSignedFact(eq,true,input,before,0,false);
         IvRange no=ivSignedFact(eq,false,input,before,0,false);
@@ -29420,6 +29429,11 @@ i32 ivSignedBranch(i32 test) {
     IvRange r=ivInputBounds(solved.atom,ivTerm(solved.atom,4),false);
     if (r.lo>r.hi || ivExpired()) { return test; }
     if (solved.offset<r.lo || solved.offset>r.hi) { return ivTruth(negate); }
+    // Only rescan for an excluded zero if the entire comparison path
+    // fit in the bounded walk above. Otherwise decline the extra search.
+    if (solved.offset==0 && iv(IV_RELATIONS)>0 && ivExcludes(solved.atom,0) && !ivExpired()) {
+        return ivTruth(negate);
+    }
     if (r.lo==r.hi) { return ivTruth(!negate); }
     return test;
 }
@@ -30280,6 +30294,27 @@ i32 ivChoiceResult(i32 s,i32 site) {
     return answer;
 }
 
+// A normal exit through a pure, clause-free return has executed
+// every retained arithmetic guard. Keep the chain only if it consists
+// entirely of those guards in this specialization. A conditional RHS
+// has already restored its incoming chain. Never import a contract,
+// an assumed branch, an opaque check or a failed literal.
+bool ivReturnGuards(i32 saved,i32 child) {
+    i32 f=iv(IV_CHAIN);
+    i32 left=32;
+    while (f!=saved && left>0) {
+        if (f==0 || ivFact(f,0)!=IV_SAFE || ivFact(f,7)==0 ||
+            ivFact(f,5)!=iv(IV_CONTEXT) || ivFact(f,6)!=child) { return false; }
+        i32 source=ivFact(f,3);
+        i32 op=kind(source);
+        if ((op!=43 && op!=45 && op!=42) || integerWidth(valueType(source))==0 ||
+            ivLiteral(ivFact(f,1))==0) { return false; }
+        left=left-1;
+        f=ivFact(f,4);
+    }
+    return f==saved;
+}
+
 i32 ivCall(i32 t,i32 depth) {
     i32 a=io_get(LEFT,t);
     i32 arg=io_get(RIGHT,t);
@@ -30402,7 +30437,8 @@ i32 ivCall(i32 t,i32 depth) {
         set(VM_MID,t,iv(IV_CONTEXT));
         return 0;
     }
-    ivSet(IV_CHAIN,saved);
+    if (!inlineCall || !outer || !known || io_get(ARITY,s-1)!=0 ||
+        ivExpired() || !ivReturnGuards(saved,child)) { ivSet(IV_CHAIN,saved); }
     if (!known) { return 0; }
     // At the one-body specialization limit, evaluate only a recognized
     // quotient on ordered concrete inputs, using the exact divisor and
@@ -31014,6 +31050,30 @@ i32 ivStrideCandidate(i32 root) {
     if (initial<=0 || ivSmallConstant(initial)==IV_ABSENT) { return 0; }
     return name;
 }
+// If two local signed snapshots already disprove a plain loop test,
+// evaluate the first condition on those snapshots. A synthetic header
+// counter could otherwise refute a cast on an impossible iteration.
+// An exclusive loan, untracked write or non-literal loses the value.
+i64 ivEntryNumber(i32 t) {
+    if (kind(t)!=ID || integerWidth(valueType(t))>=0) { return -1; }
+    i32 name=io_get(LEFT,t);
+    if (foldedBinding(name) || (io_get(VM_LOW,name)!=0 && !ivTracks(name))) { return -1; }
+    i32 ref=io_get(VM_MID,name);
+    if (ref<=0 || ivTerm(ref,3)!=iv(IV_CONTEXT)) { return -1; }
+    return ivKnown(ref);
+}
+
+bool ivEmptyEntry(i32 root) {
+    i32 op=kind(root);
+    if ((op!=60 && op!=LE) || ivExpired()) { return false; }
+    i32 a=io_get(LEFT,root);
+    i32 b=io_get(RIGHT,root);
+    if (valueType(a)!=valueType(b)) { return false; }
+    i64 x=ivEntryNumber(a);
+    i64 y=ivEntryNumber(b);
+    return x>=0 && y>=0 && (x>y || (op==60 && x==y));
+}
+
 void ivLoopLocals(i32 header) {
     if (iv(IV_NLOCALS)==0) { return; }
     i32 token=ivEvent(header,1);
@@ -31380,7 +31440,9 @@ void ivAnalyze(i32 f) {
             if (iv(IV_NLOCALS)==0) { ivCounter(root); }
             else {
                 ivForgetRead();
-                if (i-2<ivFn(f,2) || ivEvent(i-2,0)!=INVARIANT) { ivLoopLocals(i-1); }
+                i32 prior=0;
+                if (i-2>=ivFn(f,2)) { prior=ivEvent(i-2,0); }
+                if (prior!=INVARIANT && (prior== -6 || !ivEmptyEntry(root))) { ivLoopLocals(i-1); }
             }
         }
         if (op==0 && root==t && kind(root)==INDEX) { ivSet(IV_PLACE,root); }

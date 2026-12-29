@@ -85,6 +85,19 @@ source spans still refer to the helper's module. Repeating the call
 creates new variables, even for the same arguments. A type range alone
 cannot establish that an arbitrary signed subtraction fits.
 
+After an ordinary call specializes a pure return with no contract
+clauses, the standalone checker can retain a chain of up to 32 integer
+arithmetic guards from that helper. The whole chain must belong to the
+same helper and caller context. A later guard can use the original
+predicate only with matching endpoint types and the same arithmetic
+on the same operand snapshots. Structural comparison follows up to
+four levels of sums, products and differences in operand order. Adding
+zero to a previously checked value preserves its range. For example,
+two calls to `certField(row, lane)` can share the range of `4 * row`
+even if `lane` changes. The final addition still depends on the lane.
+The first call keeps its guard. A conditional call supplies no fact
+to a path that skipped it.
+
 A `#terminates` caller can also follow nested unannotated scalar helpers after
 the [termination pass](../compiler/README.md) checks the complete acyclic
 graph. The inventory follows at most 32 return expressions along a chain.
@@ -340,6 +353,12 @@ input, or writing through a loan between comparisons, cannot use this
 reasoning. A zero budget retains the visits to both sides even for a
 literal condition.
 
+The checker can also compare a previously captured signed call result
+with a constant. A second invocation has a fresh identity. Testing
+whether a selected fact excludes zero is limited to paths that fit
+the bounded comparison search. The capacity test includes 8,280 checks
+of unrelated call results against zero.
+
 An inner condition may force a return inside one arm of an outer `if`.
 If only one arm can continue, the standalone checker retains that arm's
 local snapshots and path facts. Two continuing arms keep their shared
@@ -347,6 +366,15 @@ facts and discard conflicting values. A loop header is separate. The
 bootstrap may skip the suffix after a loop when it proves the first
 visit, the body exits and no break or backedge is reachable. A possible
 break, a changed loop condition or an expired budget forbids that step.
+
+Before discarding loop writes, both checkers can recognize a false
+first test of the form `i < n` or `i <= n`. This rule requires signed
+names of the same width, exact nonnegative values through the unsigned
+32-bit maximum and no loop clauses. A fresh or unavailable snapshot
+disables it. The bootstrap examines at most 128 bindings per operand.
+The standalone checker requires a tracked value for a mutable local.
+The body retains its source sites, and a zero budget restores the
+arbitrary iteration check.
 
 For two terms of the same signed type, a comparison can also prove
 a minimum distance. If `end - start >= 10` on the current path,
@@ -617,6 +645,23 @@ does not treat that refutation as authority to discard the suffix.
 The other nine occur in `curStmt`, `unresolvedIdentifier`, `liveLine`,
 `nativeRecord`, `sampleWorker`, `certPart` and `ivPollBudget`. Proof
 parity remains open even for matching visits.
+
+On `0df70d4d` the two inventories now agree on all five refutations.
+In `sampleWorker` the placeholder argument count and the initial counter
+are both zero. The first test fails, so the arbitrary negative counter
+that previously refuted `cast<u32>(i)` cannot enter the loop. Tests with
+an intervening assignment, an exclusive loan and an outer backedge
+still exercise the failing cast and its exact runtime span.
+
+On that fixed input stage zero generates 9,947 obligations and the
+standalone checker generates 9,956. The latter gained 332 proofs and
+lost 71 where visits decreased. Comparing proofs by caller and source
+occurrence, 369 appear only in stage zero and 131 only in standalone.
+The nine standalone-only visits include the five after refuted digit
+conversions and one each in `liveInsertHelpers`, `liveLine`,
+`sampleWorker` and `certPart`. For example, `liveInsertHelpers` still
+checks `oldRoots + added` on a path whose preceding comparisons depend
+on both old and current module counts.
 
 Pass `--tools` to the inventory test to compare every C100 tool and
 `compiler/build.c100` with the independent bootstrap. The check requires
