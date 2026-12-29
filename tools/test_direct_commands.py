@@ -61,6 +61,17 @@ def verify(planner):
     for invalid in (frame + b"--require-cert\0more\0other\0", frame[:-1],
                     frame.replace(b"f31", b"f0"), frame.replace(b"f7", b"bad@pin")):
         assert not invoke(planner, head + invalid + b"\0", 2)
+    # Reject missing evidence paths before emitting any project, lock,
+    # proof or publication actions. Do not swallow the next graph flag.
+    for args in (("check", "src"), ("check", "--project", "dir", "--entry"),
+                 ("build", "src", "-o", "out", "--c-api"),
+                 ("build", "--project", "dir", "-o", "out"),
+                 ("run", "src"), ("live", "src"), ("fuzz", "src", "f"),
+                 ("watch", "src"), ("serve", "src", "--session", "demo")):
+        prefix = ("\0".join([*args, "--require-cert", "f"]) + "\0").encode()
+        assert invoke(planner, prefix + b"./--locked\0\0", 0), args
+        for flag in (b"--locked", b"--root", b"--json", b"--unknown"):
+            assert not invoke(planner, prefix + flag + b"\0\0", 2), args
     # Truncated and surplus data, prefixes, noncanonical levels, empty
     # paths and repeated selectors must never produce usable actions.
     for invalid in (
@@ -1463,6 +1474,16 @@ def rule_pins(folder):
     run("lock",source,"-o",pin)
     run("prove",source,"--certify","midpoint","-o",proof)
     evidence = proof.read_bytes()
+    # A genuine proof in the working directory must not make a missing
+    # artifact operand succeed or publish an accidentally unlocked build.
+    previous = root / "previous"
+    previous.write_bytes(b"keep")
+    for flag in ("--locked", "--root", "--json"):
+        (root / flag).write_bytes(evidence)
+        for command in (("check", source), ("build", source, "-o", previous)):
+            assert not run(*command, *plain[:2], flag, status=2).stdout
+        assert previous.read_bytes() == b"keep"
+        run("check", source, *plain[:2], "./" + flag, "--locked", pin)
     expected = json.loads(run("replay-proof",source,"midpoint",proof).stdout)
     assert expected["rule"] == "ordered-quotient-v1" and "requiredRule" not in expected
     for _ in range(2):
