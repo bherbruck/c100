@@ -1661,7 +1661,7 @@ i32 main(){return cast<i32>(midpoint(40,44));}
                 assert ask("call main")["value"] == 41
 
 
-def floating_project_reuse(folder, backend=()):
+def floating_project_reuse(folder, backend=(), guarded=False):
     """Move IEEE literal limbs, qualified constants and forward calls independently."""
     cli = folder / "bin/c100"
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -1682,10 +1682,21 @@ pub f32 bits(){return 1.401298464324817e-45;}
 pub f64 large(){return 1e400;}
 """
         fixed = "module config; pub const f64 up=1.0000000000000002;"
+        flags = []
+        if guarded:
+            proof = root / "quotient.cert"
+            source += ("#pure u32 midpoint(u32 a,u32 b) #requires(a<=b) "
+                       "#ensures(a<=result && result<=b){return a+(b-a)/2;}")
+            flags = ["--require-cert", "midpoint@ordered-quotient-v1", proof]
         entry.write_text(source)
         dep.write_text(other)
         config.write_text(fixed)
-        with live_session(cli, "--project", root, *backend) as ask:
+        if guarded:
+            subprocess.run([cli, "prove", entry, "--certify", "midpoint", "-o", proof],
+                           check=True, timeout=10, stdout=subprocess.DEVNULL)
+            good = proof.read_bytes()
+        checked = 2 if guarded else 1
+        with live_session(cli, "--project", root, *flags, *backend) as ask:
             handle = ask("handle exact")["handle"]
             for rev, expr in enumerate(("1+1", "1+1", "1", "(1)", "(1)"), 1):
                 text = source.replace("return 1;", f"return {expr};")
@@ -1694,12 +1705,18 @@ pub f64 large(){return 1e400;}
                 lib = other.replace("return 42;", "return 42.0+0.5;") if 2 <= rev <= 4 else other
                 entry.write_text(text)
                 dep.write_text(lib)
+                if guarded:
+                    proof.write_bytes(good[:-1] + b"!")
+                    bad = ask(f"reload {rev}", False)
+                    assert bad["revision"] == rev and bad["diagnostics"][0]["code"] == "E0700", bad
+                    assert ask(f"call {handle} --bits")["result_bits"] == "3ff0000000000001"
+                    proof.write_bytes(good)
                 row = ask(f"reload {rev}")
-                assert row["semantic_checked"] == 1 and row["semantic_reused"] == 9, row
+                assert row["semantic_checked"] == checked and row["semantic_reused"] == 9, row
                 if backend:
-                    assert row["native_emitted"] == 1 and row["native_reused"] == 9, row
+                    assert row["native_emitted"] == 1 and row["native_reused"] == (10 if guarded else 9), row
                 calls = ["call tiny --bits", "call zero --bits", "call exact --bits", "call main"]
-                with live_session(cli, "--project", root) as cold:
+                with live_session(cli, "--project", root, *flags) as cold:
                     for cmd, result in zip(calls, ("00000001", "8000000000000000", "3ff0000000000001", 42)):
                         got = ask(cmd)
                         assert got == {**cold(cmd), "revision":rev+1}, got
@@ -1719,7 +1736,14 @@ pub f64 large(){return 1e400;}
             config.write_text(fixed)
             entry.write_text(source)
             final = ask(f"reload {rev+1}")
-            assert final["semantic_checked"] == 1 and final["semantic_reused"] == 9, final
+            assert final["semantic_checked"] == checked and final["semantic_reused"] == 9, final
+            if guarded:
+                # A new quotient cannot borrow the original evidence.
+                entry.write_text(source.replace("(b-a)/2", "(b-a)/3"))
+                failed = ask(f"reload {rev+2}", False)
+                assert failed["revision"] == rev+2 and failed["diagnostics"][0]["code"] == "E0700", failed
+                assert ask("call midpoint 40 44")["value"] == 42
+                assert ask("call zero --bits")["result_bits"] == "8000000000000000"
 
 
 def project_source_words(folder, backend=()):
@@ -2149,6 +2173,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
         project_source_words(folder, backend)
         scalar_project_reuse(folder, backend)
         floating_project_reuse(folder, backend)
+        floating_project_reuse(folder, backend, guarded=True)
         large_project_scopes(folder, backend)
         project_declaration_edits(folder, backend)
         complex_project_reuse(folder, backend)
