@@ -1892,10 +1892,18 @@ const i32 NAV_INFERRED=27;
 // NAV5 distinguishes explicit scalar declarations from auto bindings.
 // Both share the type suffix, but only auto bindings produce hints.
 const i32 NAV_SCALAR=29;
+// NAV6 reserves the high bit for resolved scalar fields, constants
+// and type aliases. Strip it only for symbol classification.
+bool namedScalar(i32 tag) { return tag==128+8 || tag==128+14 || tag==128+26; }
+i32 navSymbol(i32 record) {
+    i32 tag=io_read(record);
+    if (namedScalar(tag)) { return tag-128; }
+    return tag;
+}
 i32 navNext(i32 record) {
     if (io_read(record)==12) { return record+16; }
     if (io_read(record)==NAV_INFERRED) { return typeEnd(record+13); }
-    if (io_read(record)==NAV_SCALAR) {
+    if (io_read(record)==NAV_SCALAR || namedScalar(io_read(record))) {
         i32 last=scalarEnd(record+13,false);
         if (last<0 || io_read(last)!=0) { return -1; }
         return last+1;
@@ -1995,7 +2003,8 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     i32 version=io_read(header+3);
     bool inferred=false;
     bool resolved=false;
-    if (version>=3 && version<=5) {
+    bool named=false;
+    if (version>=3 && version<=6) {
         if (io_read(end+2)<0) { return -1; }
         types=coord(end);
         if (types==0 && version>=4) { end=end+3; }
@@ -2028,8 +2037,12 @@ i32 navigation(i32 slot,i32 base,i32 size) {
             inferred=true;
         }
         if (io_read(end)==NAV_SCALAR) {
-            if (version!=5 || low==start) { return -1; }
+            if (version<5 || low==start) { return -1; }
             resolved=true;
+        }
+        if (io_read(end)>=128) {
+            if (version!=6 || !namedScalar(io_read(end)) || low==start) { return -1; }
+            named=true;
         }
         if (io_read(end)==12) {
             i32 signature=coord(end+13);
@@ -2038,7 +2051,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         previous=last;
         end=next;
     }
-    if ((version==4 && !inferred) || (version==5 && !resolved)) { return -1; }
+    if ((version==4 && !inferred) || (version==5 && !resolved) || (version==6 && !named)) { return -1; }
     positionIndex(base,limit);
     if (slot>=0) {
         set(NAV_SLOT,slot+1);
@@ -2159,7 +2172,7 @@ bool outline(i32 base,i32 size,i32 end) {
     bool any=false;
     i32 i=get(NAV_START);
     while (i<end && coord(i+1)<size) {
-        i32 tag=io_read(i);
+        i32 tag=navSymbol(i);
         if (completionKind(tag)!=0) {
             i32 name=coord(i+1);
             i32 last=coord(i+4);
@@ -2219,7 +2232,7 @@ i32 symbolAt(i32 pos,i32 end) {
 }
 
 void completionItem(i32 base,i32 size,i32 i,i32 start,i32 stop,i32 rangeBase) {
-    i32 tag=io_read(i);
+    i32 tag=navSymbol(i);
     i32 category=completionKind(tag);
     if (tag==NAV_INFERRED || tag==13 || tag==NAV_SCALAR) { category=6; }
     i32 name=coord(i+1);
@@ -2360,7 +2373,7 @@ i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
         i32 decl=symbolAt(name,end);
         if (decl==0 || io_read(decl)==0 || coord(decl+1)!=name || coord(decl+4)!=name+width ||
             !equal(LEFT+name,LEFT+start,width)) { continue; }
-        if (completionKind(io_read(decl))==0) {
+        if (completionKind(navSymbol(decl))==0) {
             if (localDeclaration(decl,end,LEFT,next)==0) { continue; }
         } else { if (localUse!=0) { continue; } }
         if (count==0) { /* {"items":[ */ lit(4198990300533379451); lit(91); }
@@ -2390,7 +2403,7 @@ bool completion(i32 base,i32 size,i32 end,i32 pos) {
     i32 stop=coord(use+4);
     i32 target=symbolAt(coord(use+7),end);
     if (target==0 || io_read(target)==0 || coord(target+1)!=coord(use+7)) { return false; }
-    i32 tag=io_read(target);
+    i32 tag=navSymbol(target);
     i32 category=completionKind(tag);
     if (category==0) { /* [] */ lit(11995); return true; }
     if (!identifier(base+start,stop-start,4096) || stop>size) { return false; }
@@ -2402,7 +2415,7 @@ bool completion(i32 base,i32 size,i32 end,i32 pos) {
     bool more=false;
     i32 i=get(NAV_START);
     while (i<end && coord(i+1)<size) {
-        if (io_read(i)==tag) {
+        if (navSymbol(i)==tag) {
             i32 name=coord(i+1);
             i32 last=coord(i+4);
             if (last-name>=pos-start && equal(base+name,base+start,pos-start)) {
@@ -2428,7 +2441,7 @@ i32 moduleLeaf(i32 base,i32 size,i32 end,i32 use) {
     i32 name=coord(use+7);
     if (name<=size) { return 0; }
     i32 decl=symbolAt(name,end);
-    if (decl==0 || coord(decl+1)!=name || completionKind(io_read(decl))==0) { return 0; }
+    if (decl==0 || coord(decl+1)!=name || completionKind(navSymbol(decl))==0) { return 0; }
     i32 width=coord(decl+4)-name;
     if (coord(use+4)-coord(use+1)!=width || !identifier(base+name,width,4096) ||
         !equal(base+name,base+coord(use+1),width)) { return 0; }
@@ -2511,7 +2524,7 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         if (io_read(decl)==12) {
             if (!functionHover(base,base+first,base+coord(decl+13),args)) { return false; }
         } else {
-            if (io_read(decl)==NAV_INFERRED || io_read(decl)==NAV_SCALAR) {
+            if (io_read(decl)==NAV_INFERRED || io_read(decl)==NAV_SCALAR || namedScalar(io_read(decl))) {
                 emit(34);
                 checkedDisplayType(decl);
                 emit(32);

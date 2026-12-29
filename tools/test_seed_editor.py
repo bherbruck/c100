@@ -248,8 +248,8 @@ def specialized_types(exe, stream, folder, level, tools):
     src = (b"module test; type A=i32; void accept<T>(){} i32 main(){"
            b"accept::<i32>(); accept::<u32>(); accept::<A>();return 0;}")
     nav = command([stream, "--navigation"], src)
-    assert nav.startswith(b"NAV\3\2\0\0"), nav[:24]
-    assert nav.count(b"i32\0") == nav.count(b"u32\0") == 1
+    template = src.index(b"accept").to_bytes(3, "little")
+    assert nav.startswith(b"NAV\6\2\0\0"+template+b"i32\0"+template+b"u32\0"), nav[:24]
     # A test checker with the same host ABI returns a different malformed
     # response for each version. Only a complete, bounded table may be cached.
     def offset(n):
@@ -267,10 +267,15 @@ def specialized_types(exe, stream, folder, level, tools):
                valid[:-3]+offset(2), valid[:-6]+offset(1)+offset(1), valid]
     scalar = b"\x1d"+local[1:]
     nav5 = b"NAV\5"+offset(0)
+    nav6 = b"NAV\6"+offset(0)
+    alias_row = bytes([128+26])+local[1:]
     bad_scalars = [nav5, nav5+name, nav5+local+b"i32\0", nav5+scalar+b"i32",
                    nav5+scalar+b"i128\0", nav5+scalar+b"i32 x\0", nav5+scalar+b"bool\0!",
                    nav5+scalar+b"Task<i32>\0", typed+scalar+b"i32\0",
-                   b"NAV\2"+scalar+b"i32\0", b"NAV\6"+offset(0)+scalar+b"i32\0"]
+                   b"NAV\2"+scalar+b"i32\0", nav6+scalar+b"i32\0",
+                   nav5+alias_row+b"i32\0", nav6+alias_row+b"u32", nav6+alias_row+b"Nope\0",
+                   nav6+alias_row+b"i32\0"+bytes([128+13])+local[1:]+b"i32\0",
+                   b"NAV\7"+offset(0)+alias_row+b"i32\0"]
 
     # Return a sound navigable edit, a changed dependency byte, a
     # changed module path, or a redirected use. Only the first case
@@ -1079,31 +1084,49 @@ def qualifier_navigation(args, folder, direct):
                 proc.kill()
 
 
-def scalar_dependency(args, folder):
+def scalar_dependency(args, folder, direct):
     uri = (folder / "scalar user.c100").as_uri()
     dep = folder / "scalar_alias.c100"
-    text = ("module client; import scalar_alias; scalar_alias.Count pass(scalar_alias.Count count){"
-            "const scalar_alias.Count value=count; return value;}")
-    template = "module scalar_alias; pub type Count="
-    dep.write_text(template+"i32;")
+    text = ("module client; import scalar_alias; type Scale=scalar_alias.Count; const Scale START=1;"
+            "Scale pass(scalar_alias.Count count, scalar_alias.Data row){"
+            "const scalar_alias.Count value=count; return value+row.amount+scalar_alias.VALUE+START;}")
+    template = ("module scalar_alias; pub type Count=%s; pub struct Data{Count amount;};"
+                "pub const Count VALUE=1;")
+    dep.write_text(template % "i32")
     stamp = dep.stat()
     with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as proc:
         try:
             c = Client(proc)
-            c.request("initialize")
+            c.request("initialize", capabilities=RENAME_CAPS)
             c.open(uri, text)
+            doc = dict(uri=uri)
             # No root edit. Keep the dependency size and timestamp too.
             for ty in ("i32", "u32", "bad", "i32"):
-                dep.write_text(template+ty+";")
+                dep.write_text(template % ty)
                 os.utime(dep, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-                for word in ("count", "value"):
-                    where = span(text, word, 1)
-                    result = c.request("textDocument/hover", textDocument=dict(uri=uri), position=where["start"])
+                for word in ("count", "value", "Scale", "START", "Count", "amount", "VALUE"):
+                    where = span(text, word, int(word not in ("amount", "VALUE")))
+                    result = c.request("textDocument/hover", textDocument=doc, position=where["start"])
                     if ty == "bad":
                         assert result is None, result
                     else:
-                        assert result["contents"]["value"] == f"{ty} {word}" and result["range"] == where, result
+                        assert result["contents"]["value"] == f"{ty} {word}", result
+                        if direct or word in ("count", "value", "Scale", "START"):
+                            assert result["range"] == where, result
+            if direct:
+                symbols = c.request("textDocument/documentSymbol", textDocument=doc)
+                assert [(x["kind"], x["name"]) for x in symbols] == [(26,"Scale"),(14,"START"),(12,"pass")]
+                assert c.request("textDocument/inlayHint", textDocument=doc, range=span(text, text)) == []
+                for word in ("Scale", "START", "Count", "amount", "VALUE"):
+                    point = span(text, word)["start"]
+                    assert c.request("textDocument/prepareRename", textDocument=doc, position=point) is None
+                for token, decl in (("scalar_alias.Count", "pub type Count=i32;"),
+                                    ("scalar_alias.VALUE", "pub const Count VALUE=1;"),
+                                    ("amount", "Count amount;")):
+                    point = span(text, token)["start"]
+                    target = c.request("textDocument/definition", textDocument=doc, position=point)
+                    assert target == [dict(uri=dep.as_uri(), range=span(template % "i32", decl))], target
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -1118,12 +1141,13 @@ def nav_versions(stream):
     cases = [(2, "i32 f(i32 n){return n;}"),
              (3, "T id<T>(T n){return n;} i32 f(){return id::<i32>(1);}"),
              (4, "i32 f(i32 n){auto x=n;return x;}"),
-             (5, "type A=i32; A f(A n){return n;}"),
-             (5, "i32 f(){const i32 x=42;return x;}")]
+             (5, "i32 f(){const i32 x=42;return x;}"),
+             (6, "type A=i32; A f(A n){return n;}"),
+             (6, "pub const i32 START=1;")]
     for version, body in cases:
         table = command([stream, "--navigation"], ("module test; "+body).encode())
         assert table.startswith(b"NAV"+bytes([version])), table
-        if version == 5:
+        if version >= 5:
             assert table[4:7] == bytes(3) and b"i32\0" in table
 
 
@@ -2520,7 +2544,7 @@ def main():
             outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
             scalar_hovers([args.zero.resolve(), "lsp"], folder, False)
-            scalar_dependency([args.zero.resolve(), "lsp"], imports)
+            scalar_dependency([args.zero.resolve(), "lsp"], imports, False)
             qualifier_navigation([args.zero.resolve(), "lsp"], imports, False)
             diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
             syntax_reports([args.zero.resolve(), "lsp"], folder, reference=True)
@@ -2546,7 +2570,7 @@ def main():
                     assert observed == qualified
             inferred_locals(launch, folder, True)
             scalar_hovers(launch, folder, True)
-            scalar_dependency([*launch, imports, ROOT, "--graph"], imports)
+            scalar_dependency([*launch, imports, ROOT, "--graph"], imports, True)
             qualifier_navigation([*launch, imports, ROOT, "--graph"], imports, True)
             if reference is not None:
                 assert actual == reference and symbols == outline
