@@ -14,11 +14,11 @@ help_text() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
-        'c100 check --project DIR [--entry [--json] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
-        'c100 lock --project DIR [--entry [--c-api]] (-o NEW_DIR | --verify DIR)' \
-        'c100 interpret --project DIR [--locked DIR]' \
+        'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
+        'c100 lock --project DIR [--entry [--c-api | --async NAME]] (-o NEW_DIR | --verify DIR)' \
+        'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
         'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
-        'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
+        'c100 run|build --project DIR [--locked DIR] [--async NAME [--input-hex HEX]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked LOCKDIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \
@@ -395,6 +395,13 @@ directory_names() {
 }
 project=
 entries=
+lock_task=
+case $actions in
+    '66 68 237 '*|'68 237 '*)
+        pick "${actions##* }" "$@"
+        lock_task=$selected
+        actions=${actions% *} ;;
+esac
 case $actions in
     '61 '*|'62 '*|'66 68 237'|'67 69 237'|'68 237'|'69 237'|91|107|'143 144 237'|'144 237'|'157 '*|158)
         project=${actions%% *}
@@ -782,22 +789,28 @@ scratch() {
 }
 bounded_case=0
 compile() {
-    if [ -n "$task" ]; then
-        mode=$1
-        set -- "${mode%-print-result}" --async "$task"
-        case $mode in
-            --interpret-project*) set -- "--eval-project${mode#--interpret-project}" --async "$task" --input-hex "${script-}" ;;
-            *) case $inputmode in
-            0) ;;
-            13) set -- "$@" --input-hex "$script" ;;
-            14) set -- "$@" --stdin ;;
-            15) set -- "$@" --input-file ;;
-            16) set -- "$@" --input-tcp ;;
-            *) fail 'unknown task input' ;;
-            esac ;;
-        esac
-        case $mode in *-print-result) set -- "$@" --print-result ;; esac
-    fi
+    # Lock creation, proof replay and publication checks use the graph
+    # independently of the task selected for lowering or interpretation.
+    case $1 in
+        --project|--project-locked|--project-print-result|--project-locked-print-result|\
+        --interpret-project|--interpret-project-locked)
+            if [ -n "$task" ]; then
+                mode=$1
+                set -- "${mode%-print-result}" --async "$task"
+                case $mode in
+                    --interpret-project*) set -- "--eval-project${mode#--interpret-project}" --async "$task" --input-hex "${script-}" ;;
+                    *) case $inputmode in
+                    0) ;;
+                    13) set -- "$@" --input-hex "$script" ;;
+                    14) set -- "$@" --stdin ;;
+                    15) set -- "$@" --input-file ;;
+                    16) set -- "$@" --input-tcp ;;
+                    *) fail 'unknown task input' ;;
+                    esac ;;
+                esac
+                case $mode in *-print-result) set -- "$@" --print-result ;; esac
+            fi ;;
+    esac
     if [ "$bounded_case" = 1 ]; then set -- --test-case "$@"; fi
     if [ -n "$pin" ]; then
         "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
@@ -1405,7 +1418,7 @@ lock_inputs() {
 lock_receipts() {
     {
         kind=1
-        if [ "$actions" = 68 ]; then kind=3; fi
+        if [ "$actions" = 68 ] && [ -z "$lock_task" ]; then kind=3; fi
         if [ "$1" = V ]; then
             printf '\000V%s\000' "$total" || exit 2
         else
@@ -1414,7 +1427,11 @@ lock_receipts() {
         while IFS= read -r name; do
             lock_inputs
             printf '\001' || exit 2
-            compile --check-json "$kind" "$source" "$root" "$bin/.." || exit 2
+            if [ -n "$lock_task" ]; then
+                compile --check-json Y "$source" "$root" "$bin/.." "$lock_task" || exit 2
+            else
+                compile --check-json "$kind" "$source" "$root" "$bin/.." || exit 2
+            fi
         done <<EOF
 $names
 EOF
@@ -1455,7 +1472,12 @@ EOF
         while IFS= read -r name; do
             lock_inputs
             case $actions in
-                68) compile --project-locked > /dev/null ;;
+                68)
+                    if [ -n "$lock_task" ]; then
+                        compile --project-locked --async "$lock_task" > /dev/null
+                    else
+                        compile --project-locked > /dev/null
+                    fi ;;
                 144) compile --c-api-project-locked "$@" > /dev/null ;;
                 69) compile --check-project-locked ;;
                 *) fail 'missing project verification pass' ;;
@@ -1736,7 +1758,11 @@ guarded_check_json() {
     check_kind=1
     if [ "$project" = 61 ]; then check_kind=3; fi
     status=0
-    compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" || status=$?
+    if [ -n "$task" ]; then
+        compile --check-json Y "$proof_source" "$root" "$bin/.." "$task" > "$work/check" || status=$?
+    else
+        compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" || status=$?
+    fi
     if [ "$status" != 0 ]; then cat "$work/check"; exit "$status"; fi
     IFS= read -r body < "$work/check" || fail 'missing check report'
     case $body in
@@ -1849,7 +1875,12 @@ perform() {
                 check_kind=0
                 if [ "$project" = 61 ]; then check_kind=2; fi
                 if [ -n "$pin" ]; then check_kind=$((check_kind+1)); fi
-                compile --check-json "$check_kind" "$source" "$root" "$bin/.." ;;
+                if [ -n "$task" ]; then
+                    if [ -n "$pin" ]; then check_kind=Y; else check_kind=X; fi
+                    compile --check-json "$check_kind" "$source" "$root" "$bin/.." "$task"
+                else
+                    compile --check-json "$check_kind" "$source" "$root" "$bin/.."
+                fi ;;
             1) compile --check-project ;;
             2) compile --check-project-locked ;;
             3) scratch; compile --lock-project > "$work/product" ;;

@@ -2337,6 +2337,8 @@ i32 projectPlan(i32 command,i32 start) {
     if (end<0) { return 2; }
     i32 index=3;
     i32 pin=0;
+    bool scripted=command==TEST || command==EMIT_LLVM || command==INTERPRET ||
+                  command==RUN || command==BUILD;
     i32 task=0;
     i32 dataArg=0;
     i32 output=0;
@@ -2391,11 +2393,11 @@ i32 projectPlan(i32 command,i32 start) {
         else { end=limit(start); }
         if (end<0) { return 2; }
         index=index+1;
-        if (key==TASK && (command==TEST || command==EMIT_LLVM) && task==0 && taskName(start,end)) {
+        if (key==TASK && (scripted || command==LOCK || command==CHECK) && task==0 && taskName(start,end)) {
             task=index;
             continue;
         }
-        if (key==HEX && (command==TEST || command==EMIT_LLVM) && dataArg==0 && script(start,end)) {
+        if (key==HEX && scripted && dataArg==0 && script(start,end)) {
             dataArg=index;
             continue;
         }
@@ -2443,6 +2445,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
+    if (task!=0 && (api || (!entry && command!=TEST))) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
     if (!api && exports!=0) { return 2; }
     send(index); send(3); send(pin); send(output);
@@ -2471,6 +2474,9 @@ i32 projectPlan(i32 command,i32 start) {
             send(SUITE_VERIFY);
         } }
         send(RECHECK_SET);
+        // Only the lowering pass selects the task. Both inventory passes
+        // still validate the complete graph and the original entry bytes.
+        if (task!=0) { send(task); }
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }

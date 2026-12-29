@@ -368,6 +368,7 @@ def task_plans(planner):
 
 
 def exercise_tasks(folder):
+    import json
     import test_tcp
 
     cli = folder / "bin/c100"
@@ -395,6 +396,8 @@ async i32 answer(){
 }
 async u32 high(){return 4294967295;}
 async i32 trap(){await yield_now();return 1/0;}
+#pure u32 midpoint(u32 a,u32 b) #requires(a<=b)
+    #ensures(a<=result && result<=b){return a+(b-a)/2;}
 """)
     pin = folder / "async.lock"
     app = folder / "reader"
@@ -415,9 +418,82 @@ async i32 trap(){await yield_now();return 1/0;}
     # no optimizer, linker or runtime input provider available.
     (root / "main.c100").write_bytes(src.read_bytes())
     pins = folder / "task pins"
-    # Project --entry locks require synchronous main. Pin this task-only file directly.
-    pins.mkdir()
-    run("lock", root / "main.c100", "--root", root, "-o", pins / "main.c100.lock")
+    project = ["--project", root]
+    chosen = ["--async", "answer"]
+    env_empty = dict(env, PATH="")
+    badpins = folder / "failed task pins"
+    assert b"E0400" in run("lock", *project, "--entry", "--async", "missing",
+                            "-o", badpins, status=1)
+    assert not badpins.exists()
+    run("lock", *project, *chosen, "--entry", "-o", pins)
+    assert (pins / "main.c100.lock").read_bytes() == pin.read_bytes()
+    locked = [*project, "--locked", pins]
+    selected = [*locked, *chosen]
+    for args, value in [
+        (["lock", *project, "--entry", *chosen, "--verify", pins], b""),
+        (["check", *locked, "--entry", *chosen], b""),
+        (["interpret", *selected, "--input-hex", "2A"], b"42\n"),
+        (["interpret", *selected, "--input-hex", ""], b"-1\n"),
+        (["interpret", *project, "--async", "high"], b"4294967295\n"),
+    ]:
+        p = subprocess.run([cli, *args], env=env_empty, capture_output=True, timeout=15)
+        assert (p.returncode, p.stdout, p.stderr) == (0, value, b""), (args, p)
+    assert b"E0400" in run("lock", *project, "--entry", "--async", "absent",
+                            "--verify", pins, status=1)
+    assert b"E0400" in run("check", *locked, "--entry", "--async", "absent", status=1)
+    assert b"T0002" in run("interpret", *locked, "--async", "trap", status=101)
+    def report(args, code=None):
+        p = subprocess.run([cli, "check", *args, "--entry", "--json"], env=env_empty,
+                           capture_output=True, timeout=15)
+        assert p.returncode == int(bool(code)) and not p.stderr, p
+        body = json.loads(p.stdout)
+        assert body["ok"] == (code is None), body
+        assert [d["code"] for d in body["diagnostics"]] == ([code] if code else []), body
+        return body
+    assert report(selected) == report([*project, *chosen])
+    assert report(selected)["revision"] == report([*project, "--async", "high"])["revision"]
+    report([*locked, "--async", "absent"], "E0400")
+    report([*project, "--async", "receive"], "E0400")
+    for form in (["X"], ["X", "bad.name"], ["X", "1name"], ["X", "answer", "extra"]):
+        p = subprocess.run([folder/"bin/c100-ir", "--check-json", form[0], "main.c100",
+                            "root", "std", *form[1:]], input=src.read_bytes(), env=env_empty,
+                           capture_output=True, timeout=15)
+        assert p.returncode == 2 and not p.stdout, p
+    product = folder / "task product"
+    for opt in ("0", "2"):
+        run("run", *project, *chosen, "--opt", opt, "--input-hex", "2a",
+            "--print-result", expected=b"42\n")
+        run("build", *project, *chosen, "--input-hex", "2a", "--opt", opt, "-o", product)
+        assert subprocess.run([product], timeout=15).returncode == 42
+        run("build", *selected, "--print-result", "--input-hex", "2a",
+            "--opt", opt, "-o", product)
+        p = subprocess.run([product], timeout=15, capture_output=True)
+        assert (p.returncode, p.stdout, p.stderr) == (0, b"42\n", b""), p
+    evidence = folder / "midpoint proof"
+    require = ["--require-cert", "midpoint@ordered-quotient-v1", evidence]
+    run("prove", root / "main.c100", "--root", root, "--certify", "midpoint", "-o", evidence)
+    def guarded_json(status):
+        p = subprocess.run([cli, "check", *selected, "--entry", "--json", *require],
+                           env=env, capture_output=True, timeout=15)
+        assert p.returncode == status and not p.stderr, p
+        return json.loads(p.stdout)
+    assert guarded_json(0)["certificate"] == "checked"
+    run("build", *selected, *require, "--input-hex", "2a", "-o", product)
+    assert subprocess.run([product], timeout=15).returncode == 42
+    prior = product.read_bytes()
+    evidence.write_bytes(evidence.read_bytes() + b"forged")
+    assert guarded_json(1)["diagnostics"][0]["code"] == "E0700"
+    assert b"E0700" in run("build", *selected, *require, "-o", product, status=1)
+    assert product.read_bytes() == prior
+    for args in (["build", *selected, "--cache", root, "-o", product],
+                 ["lock", *project, *chosen, "-o", badpins],
+                 ["lock", *project, "--entry", "--c-api", *chosen, "-o", badpins],
+                 ["check", *selected], ["check", *selected, "--entry", "--input-hex", ""],
+                 ["run", *selected, "--stdin"], ["interpret", *selected, "--input-hex", "x"],
+                 ["build", *selected, "--c-api", "-o", badpins],
+                 ["run", *project, "--input-hex", "2a"]):
+        run(*args, status=2)
+    assert not badpins.exists() and prior == product.read_bytes()
 
     def inspect(*args, status=0):
         p = subprocess.run([cli, *args], env={"PATH": ""}, input=b"",
@@ -486,6 +562,16 @@ async i32 trap(){await yield_now();return 1/0;}
     assert b"c100 run" in run("build", *task, "--input-hex", "1", "-o", app, status=2)
     helper.write_text(helper.read_text()+"\n")
     assert b"E0304" in run("build", *task, "-o", app, status=1)
+    for args in (["build", *selected, "-o", product], ["run", *selected],
+                 ["check", *selected, "--entry"], ["interpret", *selected],
+                 ["lock", *project, "--entry", *chosen, "--verify", pins]):
+        assert b"E0304" in run(*args, status=1), args
+    report(selected, "E0304")
+    helper.write_text("module reader; pub async i32 receive(){return missing;}")
+    rejected = report([*project, *chosen], "E0301")["diagnostics"][0]
+    assert Path(rejected["file"]) == helper
+    assert helper.read_bytes()[rejected["start"]:rejected["end"]] == b"missing", rejected
+    assert prior == product.read_bytes()
     assert b"E0304" in inspect("llvm", *task, status=1)
     assert b"E0304" in inspect("emit-llvm", "--project", root, "--locked", pins,
                                "--async", "answer", status=1)
