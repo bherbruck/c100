@@ -2715,6 +2715,68 @@ isize mcpSource(isize dir,usize name,EntryOpen open,SourceStat inspect,
     return length;
 }
 
+// O_PATH pins the checker before any request can run. Its Linux mode
+// must describe a regular file with at least one execute bit.
+isize editorOpen(usize path,ReopenDirectory open,SourceStat inspect,SessionClose close) {
+    if (path==0) { return -1; }
+    isize fd=open(path);
+    if (fd<0) { return -1; }
+    isize[2] fields=[0,0];
+    if (fd>=3 && inspect(fd,view_mut(fields,0,2))==0) {
+        isize mode=fields[0];
+        if ((mode/4096)%16==8 && (mode%2==1 || (mode/8)%2==1 || (mode/64)%2==1)) {
+            return fd;
+        }
+    }
+    close(fd);
+    return -1;
+}
+
+// The optional installation frame is consumed before opening any
+// authority. A plain editor pins only the checker. A project adds a
+// root, optionally the installed library and an entry or graph grant.
+// Close staged descriptors in reverse order on a failed selection.
+type EditorReady = fn(usize service,isize bytes,isize exe,isize root,isize install)->void;
+bool editorStart(usize stack,usize argc,usize editor,usize library,SessionAttach read,
+                 ArgumentWord word,ReopenDirectory checker,ReopenDirectory pin,
+                 WatchAction grant,SessionClose close,EditorReady publish) {
+    if (stack==0 || editor>1 || library>1) { return false; }
+    isize bytes=0;
+    if (library==1) {
+        bytes=read(9,400001);
+        if (bytes<1 || bytes>400000 || (editor==0 && argc<5)) { return false; }
+    }
+    if (argc<3 || argc>7 || (argc==3 && editor==0)) { return false; }
+    isize exe=checker(word(stack,3));
+    if (exe<0) { return false; }
+    if (argc==3) {
+        publish(57,bytes,exe,-1,-1);
+        return true;
+    }
+    isize root=-1;
+    isize install=-1;
+    usize path=word(stack,4);
+    if (path!=0) { root=pin(path); }
+    if (root>=3) {
+        bool ready=argc==4;
+        if (argc>=5) {
+            path=word(stack,5);
+            if (path!=0) { install=pin(path); }
+            if (install>=3) { ready=grant(stack,argc,editor); }
+        }
+        if (ready) {
+            usize service=70;
+            if (editor==1) { service=80; }
+            publish(service,bytes,exe,root,install);
+            return true;
+        }
+    }
+    if (install>=0) { close(install); }
+    if (root>=0) { close(root); }
+    close(exe);
+    return false;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -2928,6 +2990,7 @@ void emit(i32 size) {
 // @query108 selects MCP child operations and stages authorized requests.
 // @cmdls109 selects the fixed argument vector for each checker operation.
 // @mcpin110 checks and snapshots one MCP source file.
+// @eopen111 and @estab112 pin the checker and select the LSP or MCP service.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -3052,6 +3115,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+mcpq\n */ 752506185083203375)) { return 84; }
     if (bytesAt(p+4,/* //+argv\n */ 753903728585289519)) { return 85; }
     if (bytesAt(p+4,/* //+msrc\n */ 748567803151986479)) { return 86; }
+    if (bytesAt(p+4,/* //+eopn\n */ 751661811558461231)) { return 87; }
+    if (bytesAt(p+4,/* //+estr\n */ 752792126691684143)) { return 88; }
     return 0;
 }
 
@@ -3178,6 +3243,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==108) { ints=4; limit=12; }
     if (index==109) { ints=5; limit=7; }
     if (index==110) { ints=2; limit=6; }
+    if (index==111) { ints=1; limit=4; }
+    if (index==112) { ints=4; limit=11; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -3380,6 +3447,8 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==84) { first=108; limit=109; prefix=521610294641; }
     if (policy==85) { first=109; limit=110; prefix=495739759971; }
     if (policy==86) { first=110; limit=111; prefix=474215375725; }
+    if (policy==87) { first=111; limit=112; prefix=474148269925; }
+    if (policy==88) { first=112; limit=113; prefix=422541816677; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -3420,14 +3489,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || index==109 || index==110)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=110) {
+        if (index>=36 && index<=112) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -3558,9 +3627,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[86] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[88] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[112] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[114] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -3600,7 +3669,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,112));
+            n=policyBytes(p,policy,view_mut(starts,0,114));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -3635,7 +3704,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=86)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=88)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

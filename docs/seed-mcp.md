@@ -345,6 +345,9 @@ produces `-32603` with no partial results.
 Use a stable trusted project tree, a trusted checker and Linux x86-64
 with `openat2`, `memfd_create`, `CLOSE_RANGE_CLOEXEC` and `execveat`.
 Startup pins the executable and each directory by file descriptor.
+The checker must be a regular file with an execute bit. If a later
+directory or entry grant fails, startup releases the pinned directories
+and checker in reverse order.
 No final path component may be a symlink. No client message can
 select or replace those descriptors. Requests accept relative regular
 `.c100` paths up to 4,095 bytes. Absolute paths, empty components,
