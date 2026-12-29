@@ -10626,7 +10626,12 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==106) { return pinnedTestOutcome(); }
-        if (io_read(0)==0 && io_read(1)==75) { return fileTestBatch(false); }
+        // The two K requests have disjoint first fields. A file list
+        // starts with a decimal count and NUL. A lock catalogue starts
+        // with one or more LF-terminated names, even for numeric stems.
+        if (io_read(0)==0 && io_read(1)==75 && io_read(endDigits(2))==0) {
+            return fileTestBatch(false);
+        }
         if (io_read(0)==0 && io_read(1)==107) { return fileTestBatch(true); }
         if (io_read(0)==0 && (io_read(1)==78 || io_read(1)==77)) { return batchSummary(true); }
         if (io_read(0)==0 && (io_read(1)==110 || io_read(1)==109)) { return matrixSchedule(); }

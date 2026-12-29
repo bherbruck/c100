@@ -5143,6 +5143,13 @@ exec "${0%/*}/c100-plan.real" "$@"
     original = b".dot.c100\na.c100\na.c100!.c100\n"
     pins = b"a.c100!.c100.lock\0.dot.c100.lock\0a.c100.lock\0\0"
     check = b"\0K"+(original+b"\0")*2+pins
+    # Both requests start with K. A leading digit alone cannot
+    # distinguish a file count from a numeric source filename.
+    numeric = b"1.c100\n\0"
+    assert frame(b"\0K"+numeric*2+b"1.c100.lock\0\0") == b"1\n"
+    assert frame(b"\0K1\0!\0") == b"!"
+    frame(b"\0K1\0!!\0", 2)
+    frame(b"\0K1.c100\0"+numeric+b"1.c100.lock\0\0", 2)
     assert frame(check) == b"1\n"
     for raw in (check[:-1], check+b"\0", check.replace(b".dot", b".Dot", 1),
                 check.replace(b"\n\0", b"\0"), check.replace(b"\n\0", b"\n\n\0"),
