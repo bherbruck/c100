@@ -199,3 +199,91 @@ echo 'i32 main(){u8[3] src=[34,65,34];return cast<i32>(classify(view(src,0,3)));
 "$AFTER/bin/c100" bench --project "$PWD/build/text" --replace 'return 3;' 'return 8;' \
     --samples 31 --warmup 2 --native "$C100_LLC" "$C100_LD" --call main
 ```
+
+## Name lookup in large scalar projects
+
+The same three-module project exposed a second cost. Even when only
+`entry` needed checking, each declaration scanned the module's earlier
+names, and each body looked up its signature again. A temporary index
+now covers one module's top-level scope during these two passes for
+unguarded scalar projects with imports and at least 1,024 tokens in the
+module. Collisions still require an exact spelling match.
+
+The [measurements](project-scopes.json) compare `7857de6` → `1743e84`
+on the standalone VM. Each row varies the number of definitions in the
+leaf. There are three more functions in the graph. Both compilers
+checked one body, reused every other body and produced the expected
+answers of 42 and 44 on every measured edit.
+
+| Leaf functions | Edits per build | Median ms | P95 ms | CPU ms per command |
+| ---: | ---: | ---: | ---: | ---: |
+| 128 | 26 | 7.44 → 7.06 | 27.94 → 21.87 | 120.47 → 131.85 |
+| 1,024 | 26 | 105.96 → 40.36 | 126.83 → 71.51 | 1,535.97 → 695.56 |
+| 2,048 | 26 | 421.26 → 88.79 | 531.74 → 141.42 | 4,807.02 → 1,530.42 |
+
+With 2,048 leaf functions, mean time per edit fell from 198.76 to
+61.52 ms in declarations and from 203.32 to 24.07 ms in bodies.
+Planning rose from 5.47 to 7.26 ms. Declarations, which include reading
+the imports, remain the largest cost. The phase totals cannot isolate
+the time spent on file I/O.
+
+A second series used longer commands to check smaller scopes.
+
+| Leaf functions | Edits per build | Median ms | P95 ms | CPU ms per command |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 64 | 2.38 → 2.44 | 2.90 → 3.60 | 69.90 → 68.53 |
+| 128 | 64 | 5.07 → 4.37 | 7.48 → 6.10 | 116.07 → 104.26 |
+| 256 | 64 | 9.79 → 8.09 | 15.79 → 12.35 | 218.06 → 189.23 |
+| 512 | 64 | 28.33 → 13.91 | 39.59 → 18.53 | 587.66 → 320.05 |
+
+At 64 functions both wall-time percentiles increased. At 128 the
+CPU difference changed direction between runs. The shared Linux
+x86-64 host had a four-CPU quota and concurrent builds. Small differences
+and tail estimates are sensitive to scheduling, especially with only 26
+edits. These measurements cover a root edit with unchanged dependencies.
+They do not estimate native reload times or execution speed relative to C.
+
+### Reproducing the scope measurements
+
+Use the 0.138 standalone installation at `d1435d0` as `base`, LLVM
+19.1.7 and GNU ld 2.44. Keep the same CLI and library in both directories
+and rebuild each compiler. The driver alternates command order in
+successive pairs and also runs a separate example. The linked data
+retains only the `transitive` rows for each size.
+
+```sh
+set -eu
+study=build/project-scopes
+mkdir -p "$study"
+for rev in 7857de6 1743e84
+do
+    dir="$study/$rev"
+    mkdir -p "$dir"
+    cp -R "$base/." "$dir/"
+    git show "$rev:compiler/seed.c100" >"$dir/seed.c100"
+    "$base/bin/c100-ir" --compiler <"$dir/seed.c100" >"$dir/seed.ll"
+    llc -filetype=obj -O=2 -o "$dir/seed.o" - <"$dir/seed.ll"
+    ld -static -e _start --build-id=none --fatal-warnings \
+        -o "$dir/bin/c100-ir" "$dir/seed.o"
+    "$dir/bin/c100-ir" --compiler <"$dir/seed.c100" | cmp - "$dir/seed.ll"
+done
+before="$study/7857de6/bin/c100"
+after="$study/1743e84/bin/c100"
+for n in 2048 1024 128
+do
+    python3 bench/project-reuse.py "$before" "$after" --leaf-functions "$n" \
+        --pairs 2 --samples 13 --native-samples 0 >"$study/run$n.json"
+done
+for n in 64 128 256 512
+do
+    python3 bench/project-reuse.py "$before" "$after" --leaf-functions "$n" \
+        --pairs 4 --samples 16 --native-samples 0 >"$study/repeat$n.json"
+done
+```
+
+Pool `times_us` within each build and size in each series. Use nearest
+ranks for both percentiles and divide by 1,000 for milliseconds. Divide
+each summed `phase_totals_us` field by the measured edit count and by
+1,000. Average `command_cpu_us` across commands, including both cold
+calls, one warmup and validation, and divide by 1,000. Compare CPU
+within a row because the series use different edit counts per command.

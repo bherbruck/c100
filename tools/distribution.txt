@@ -192,6 +192,7 @@
 - bench/project-reuse.json
 - bench/project-reuse.md
 - bench/project-reuse.py
+- bench/project-scopes.json
 - bench/proof_dependencies.py
 - bench/proof_jobs.py
 - bench/proof_sets.py
