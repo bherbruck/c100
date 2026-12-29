@@ -4515,7 +4515,7 @@ void consume(i32 t, i32 node) {
     save(OWNED, reg(OWNED) - io_get(OPERAND, s));
 }
 
-i32 allocation(i32 t) {
+i32 allocation(i32 t,i32 hint) {
     bool release = kind(t) == FREE;
     expect(40);
     if (peek()==41) {
@@ -4549,7 +4549,15 @@ i32 allocation(i32 t) {
         if (r != reg(REGION)) { ownershipError(RES_ARENA,name); }
         save(CURSOR,comma+1);
     }
-    i32 a = tree(1,0,0,0);
+    // A literal's first constructor needs its expected element type
+    // before emission. Supply only the aggregate shape. The allocator
+    // still determines ownership and allocationType checks the result.
+    i32 initial=0;
+    if (!release && pointer(hint)) {
+        i32 item=pointee(hint);
+        if (arrayType(item) || tagged(item)) { initial=item; }
+    }
+    i32 a = tree(1,initial,0,0);
     expect(41);
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
@@ -4639,7 +4647,7 @@ bool sharedViewHead(i32 first) {
     return open-name-1==name-first && kind(open)==40;
 }
 
-i32 pointerExpr(i32 t) {
+i32 pointerExpr(i32 t,i32 expectedSlot) {
     if (reg(CLAUSE) != 0) {
         i32 height = syntaxTree(7);
         if (kind(t)==ALLOC || kind(t)==FREE) { rejectClause(t,CLAUSE_CALL); }
@@ -4648,7 +4656,7 @@ i32 pointerExpr(i32 t) {
     pointerMode(t);
     i32 k = kind(t);
     advance();
-    if (k == ALLOC || k == FREE) { return allocation(t); }
+    if (k == ALLOC || k == FREE) { return allocation(t,expectedSlot); }
     bool exclusive = k == 38 && peek() == MUT;
     if (exclusive) { advance(); }
     i32 a = 0;
@@ -5176,7 +5184,7 @@ i32 primary(i32 hint,i32 groups,i32 prior) {
                 save(CURSOR,open);
                 if (viewKeyword(op)) { return makeView(name,t); }
                 pointerMode(name);
-                return allocation(name);
+                return allocation(name,hint);
             }
         }
         i32 selected=groupedName(t,name,hint);
@@ -5213,7 +5221,7 @@ i32 primary(i32 hint,i32 groups,i32 prior) {
         if (reg(CLAUSE)!=0 && kind(t+1)==APPLY) { checkClausePostfix(t,t+1); }
         reject(301,t);
     }
-    if (k == 38 || k == 42 || k == MOVE || k == ALLOC || k == FREE) { return pointerExpr(t); }
+    if (k == 38 || k == 42 || k == MOVE || k == ALLOC || k == FREE) { return pointerExpr(t,hint); }
     if (viewKeyword(k)) { advance(); return makeView(t,t); }
     if (k == CAST) {
         advance();

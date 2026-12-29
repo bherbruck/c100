@@ -1262,6 +1262,17 @@ def grouped_intrinsics(cli, zero):
                             for cc, flags in ((zero, ()), (cli, ("--bindings",)))]
         assert expected == actual and len(actual[0]["errors"]) == 5, (expected, actual)
 
+        # Grouping a heap or arena call keeps the destination row's
+        # constructor context. An inferred owner still needs a typed peer.
+        row = "type Row=Option<i32>[2];"
+        for alloc in ("alloc", "(alloc)", "((alloc))"):
+            create = row + "void f(){own Row* p=" + alloc + "([None,Some(42)]);free(p);}"
+            compare(create)
+            compare(create.replace("own Row*", "auto"), "E0400", "None")
+            compare(create.replace("Some(42)", "Ok(42)"), "E0400", "Ok")
+            compare(create.replace("Some(42)", "Some(false)"), "E0400", "false")
+            compare(create.replace("free(p);", "free(p);auto a=*p;"), "E0500", "p")
+            compare(row + "void f(){arena r{mut Row* p=" + alloc + "((r),[None,Some(1)]);}}")
         prefix = "i32 main(){i32[2] a=[41,1];"
         for body in (
                 "auto p=(view)(a,0,2);return p[0]+p[1];",

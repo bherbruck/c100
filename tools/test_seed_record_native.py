@@ -188,6 +188,33 @@ struct Archive {u8 header; Payload segments; Ops handlers; u8 tail;};
 """
 
 
+ALLOCATED_LITERALS = """module initialized;
+type Maybe=Option<i32>;
+type Pair=Maybe[2];
+type Grid=Pair[2];
+type Wrapped=Option<Pair>;
+i32 read(Maybe slot){match(slot){Some(v)=>{return v;}None=>{return -1;}}}
+own Pair* make(){return alloc([None,Some(40)]);}
+i32 consume(own Pair* p){Pair row=*p;free(p);return read(row[1]);}
+i32 main() {
+    #check(consume(make())==40);
+    #check(consume(alloc([None,Some(41)]))==41);
+    arena r {
+        mut Grid* g=(alloc)((r),[[None,None],[Some(1),Some(3)]]);
+        #check(read((*g)[1][1])==3);
+    }
+    own Wrapped* w=alloc(Some([None,Some(7)]));
+    auto saved=*w;
+    free(w);
+    match(saved){None=>{return 1;}Some(row)=>{#check(read(row[1])==7);}}
+    own Pair* p=((alloc))(([None,Some(42)]));
+    Pair copy=*p;
+    free(p);
+    return read(copy[1]);
+}
+"""
+
+
 ALLOCATED_ROWS = CALLBACK_ROW_TYPES + """
 type Table=Right[2];
 type Functions=Step[2];
@@ -1051,6 +1078,9 @@ i32 main(){
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
     yield "opaque_record_rows", "module archive;" + OPAQUE_RECORD_ROWS + "i32 main(){return 42;}", 42
     yield "opaque_tag_rows", "module tables;" + WIDE_DECLARATIONS + "i32 main(){return 42;}", 42
+    yield "allocated_literals", ALLOCATED_LITERALS, 42
+    yield "allocated_literals_trap", ALLOCATED_LITERALS.replace("read(copy[1])", "read(copy[2])"), (
+        "T0006", "copy[2]")
     yield "allocated_callbacks", ALLOCATED_ROWS, 42
     yield "allocated_callbacks_trap", ALLOCATED_ROWS.replace("apply(stored[1],41)", "apply(stored[2],1/0)"), (
         "T0006", "stored[2]")
