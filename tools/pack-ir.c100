@@ -3015,8 +3015,11 @@ type SelectCompiler = fn(usize reader,usize service,usize compiler,usize printin
 isize singleOption(usize arg,ServerSlot matches,SelectCompiler publish) {
     if (arg==0) { return -1; }
     usize key=0;
-    while (key<72 && !matches(arg,key)) { key=key+1; }
-    if (key==72) { return -1; }
+    while (key<74 && !matches(arg,key)) { key=key+1; }
+    if (key==74) { return -1; }
+    // Opt-in joined Linux threads for a standalone single module.
+    if (key==72) { publish(8,156,0,0); return 0; } // --threads
+    if (key==73) { publish(8,157,0,1); return 0; } // --threads-result
     // Only the distribution writer and codec need a 12 MiB frame.
     if (key==71) { publish(8,155,0,0); return 0; } // --bundle
     // Project sessions use the shared live setup instead of stdin.
