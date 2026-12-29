@@ -77,6 +77,26 @@ async i32 carry(Packet x){
 }
 async i32 answer(){return await carry(Packet{bytes:[""" + "0,"*1023 + "2]});}")
     yield src, "answer", b"", 42
+    # The first argument and the awaited result each occupy 1024
+    # logical words in a full 8192-word frame. The two physical
+    # buffers each use 129 words with a partial final byte row.
+    values = "0," * 1022 + "2"
+    src.write_text("module boundary;\n" + """
+struct Packet{u8[1023] bytes;u64 tail;};
+Packet make(){return Packet{bytes:[""" + values + """],tail:77};}
+async Packet fetch(){await yield_now();return make();}
+i32 combine(Packet a,Packet b){
+    #check(a.tail==77 && b.tail==77);
+    return cast<i32>(a.bytes[1022])+cast<i32>(b.bytes[1022]);
+}
+async i32 carry(Packet x){
+    auto a0=x;auto a1=x;auto a2=x;auto a3=x;
+    a0.bytes[1022]=40;
+    return combine(a0,await fetch());
+}
+async i32 answer(){return await carry(make());}
+""")
+    yield src, "answer", b"", 42
     # A suspended task is outside the active synchronous call chain.
     for depth, expected in ((511, 42), (512, "T0011")):
         src.write_text("module depth;i32 recurse(i32 n){if(n==0){return 42;}return recurse(n-1);}"

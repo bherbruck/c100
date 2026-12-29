@@ -45,6 +45,9 @@
 - bench/compiler-o2-llc.json
 - bench/compiler-o2.json
 - bench/compiler-o2.md
+- bench/compiler-paired.json
+- bench/compiler-shifted.json
+- bench/compiler-shifted.md
 - bench/compiler_edits.py
 - bench/diagnostics-results.md
 - bench/diagnostics.py

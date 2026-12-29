@@ -12,7 +12,7 @@ count and the declaration untouched. We varied those properties separately.
 | Parentheses | `(49)<=c` | Two more tokens, same byte count |
 | Signature | `49 <= c` | Move one space from before the brace to after the opening parenthesis in `digit( i32 c){` |
 
-## Results
+## Baseline results at 0.137
 
 Parenthesizing the new literal increased median standalone edit time
 by **4.4×**, even with exactly the original file size. Each edit forced
@@ -59,12 +59,9 @@ the header bytes even though every token retains its index. Both cases
 abort the plan. Extra spaces inside the body can shift subsequent byte
 offsets without failing either check.
 
-A small first optimization to investigate is allowing whitespace changes
-between signature tokens. It would need to establish lexical equivalence
-before folding or rewriting tokens, preserve source locations and reject
-changes in meaning. Handling token insertions also requires remapping
-references to later declarations. The timings give no reason to relax
-the existing checks without those safeguards.
+The [follow-up comparison](compiler-shifted.md) measures reuse after
+matching the original lexical boundaries and remapping the declarations
+that moved. It also reports the remaining cost of relocating instructions.
 
 ## Reproduce
 
