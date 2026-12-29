@@ -1927,6 +1927,16 @@ alone never justify a skip. A block crossing the edit is scanned again.
 Only the closing position is cached this way. Declaration, effect and
 body checks remain independent of the lexer.
 
+Within one unguarded single-file candidate the first type pass marks
+runs of ordinary headers and balanced bodies between top-level type
+declarations. Layout and alias passes can jump to the first token of
+the next `struct`, `type` or `enum`, or to EOF. These markers occupy
+non-brace instruction-site cells with values strictly below the negative
+token capacity. Balanced blocks keep their separate markers on the
+opening braces. Instruction emission overwrites scratch entries. The
+next reload constructs a fresh index. No layout, type resolution or
+declaration result is imported from the previous revision.
+
 The Linux x86-64 range adapter can restore three columns directly from
 the immutable previous image into the candidate. Operations 44 (raw
 tokens) and 46 (checked body tokens) encode the first source row in the
