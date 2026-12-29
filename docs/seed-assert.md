@@ -143,7 +143,14 @@ justifies reporting the arithmetic site. This replay supports literal
 local initializers, a simple decreasing variable, and an optional
 skipped branch before the return. It rejects intervening writes, entry
 contracts and unsupported conditions. Failure to find a witness leaves
-the summary unchanged. A loop that never executes can still be rejected.
+the summary unchanged.
+
+Inside loops the forward checker can exclude a return after a Boolean
+literal or an exact unsigned comparison rules out its branch. The loop
+header first discards values that a backedge could change. A two-way
+join discards any exclusion specific to either arm. The checker still
+type-checks the return and emits its ordinary runtime checks. More
+complex unreachable paths can still be rejected.
 
 Proof of safety uses a separate rule. In a terminating function the
 forward checker can use current literal values for unsigned addition
