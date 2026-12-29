@@ -2146,6 +2146,20 @@ def stream_commands(folder):
     assert lock.read_bytes() == snapshot
     lib.write_bytes(saved)
     assert result(invocation, 0) == (b"42\n", b"")
+    library = folder / "imported library.c100"
+    library.write_bytes(b"module wrapper;import helper;pub i32 f(i32 x){return helper.divide(x);}")
+    library_pin = folder / "library pin"
+    library_pin.write_bytes(result(["/bin/sh", "-c", 'exec "$1" --lock-project < "$2" 3< "$3" 4< "$4"',
+                                    "lock", raw, library, root, folder], 0)[0])
+    ir, err = result([cli, "llvm", library, *rooted], 0)
+    assert not err and b"@c100_start" not in ir and b".globl _start" not in ir
+    for spelling in ("llvm", "emit-llvm"):
+        args = [cli, spelling, library, *rooted, "--locked", library_pin]
+        assert result(args, 0) == (ir, b"")
+        assert b"E0301" in result([*args, "--print-result"], 1)[1]
+        lib.write_bytes(saved+b" ")
+        assert result(args, 1) == (b"", b"E0304 at [0,0)\n")
+        lib.write_bytes(saved)
     import json
     race = folder / "race.c100"
     race.write_text("module race;async i32 race(){await yield_now();return 42;}")
