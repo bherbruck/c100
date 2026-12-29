@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import ARRAY_PARAMETERS, accessor_library, require_parity, sources
+from test_seed_parity import ARRAY_PARAMETERS, accessor_library, combined_variants, require_parity, sources
 from test_seed_parity import compare_vm, compare_tasks, compare_native
 from test_seed_parity import check, enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
@@ -165,6 +165,18 @@ class ParityGate(unittest.TestCase):
         del report["async"]
         with self.assertRaisesRegex(SystemExit, "Missing async"):
             enforce_baseline(baseline, report)
+
+    def test_combined_boundaries(self):
+        base = (DOCS.parent / "bench/combined.c100").read_bytes()
+        marker = b"    i32 op ="
+        prefix, suffix = base.split(marker)
+        expected = dict(combined_variants())
+        self.assertEqual(len(expected), 5)
+        for slots in (1023, 1024, 1025, 1152, 2400):
+            data = expected[f"generated-combined-{slots}"]
+            self.assertEqual(data, prefix + b"    #check(true);\n" * (slots - 353) + marker + suffix)
+        self.assertEqual([(key, data) for key, data in sources() if key in expected],
+                         list(expected.items()))
 
     def test_source_trees(self):
         paths = {str(path.relative_to(DOCS.parent)) for tree in ("examples", "tests", "bench", "tools", "compiler")

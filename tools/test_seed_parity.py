@@ -69,6 +69,18 @@ def isolated_files():
                 yield str(path.relative_to(ROOT)), data
 
 
+def combined_variants():
+    """Feed the exact issue #4 scale fixtures to every library parity check."""
+    original = (ROOT / "bench/combined.c100").read_bytes()
+    marker = b"    i32 op ="
+    assert original.count(marker) == 1
+    # The 353-slot original already runs through isolated_files(). Match
+    # combined_scale.py without importing executable benchmark code.
+    for slots in (1023, 1024, 1025, 1152, 2400):
+        padding = b"    #check(true);\n" * (slots - 353)
+        yield f"generated-combined-{slots}", original.replace(marker, padding + marker)
+
+
 def sources():
     # Count each source file at its own path. Give files precedence over
     # identical test literals, which have no separate file identity.
@@ -84,6 +96,10 @@ def sources():
             seen.add(data.decode())
             yield f"generated-array-{index}", data
     yield "generated-accessors", accessor_library()
+    for origin, data in combined_variants():
+        assert data.decode() not in seen, origin
+        seen.add(data.decode())
+        yield origin, data
     for path in sorted((ROOT / "tools").glob("test*.py")):
         for origin, text in literals(path):
             if isinstance(text, bytes):
