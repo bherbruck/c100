@@ -1906,6 +1906,41 @@ def project_source_words(folder, backend=()):
                     assert ask("call main")["value"] == int(digit)
 
 
+def project_local_types(folder, backend=()):
+    """Re-evaluate each module's type declarations after every edit."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        (root / "main.c100").write_text("module app; import mid; i32 main(){return mid.answer();}")
+        dep = root / "mid.c100"
+        (root / "leaf.c100").write_text("module leaf; pub type Count=i32;")
+        head = "module mid; import leaf; "
+        plain = head + "pub leaf.Count answer(){return 42;}"
+        typed = head + "type N=leaf.Count; pub leaf.Count answer(){N x=43;return x;}"
+        invalid = head + "type P=R;struct R{P self;}; pub leaf.Count answer(){return 44;}"
+        for initial, other, value in ((plain, typed, 42), (typed, plain, 43)):
+            dep.write_text(initial)
+            with live_session(cli, "--project", root, *backend) as ask:
+                assert ask("call main")["value"] == value
+                for revision in (1, 2):
+                    dep.write_text(invalid)
+                    row = ask(f"reload {revision}", False)
+                    # Live reload diagnostics use the concatenated graph offset.
+                    start = len((root / "main.c100").read_bytes()) + 1 + len(head)
+                    assert row["diagnostics"] == [
+                        {"code": "E0400", "start": start, "end": start + len("type P=R;")}], row
+                    assert row["revision"] == revision and ask("call main")["value"] == value
+                    dep.write_text(other)
+                    row = ask(f"reload {revision}", False)
+                    assert row["error"] == "incompatible interface" and not row["diagnostics"], row
+                    assert row["revision"] == revision and ask("call main")["value"] == value
+                    dep.write_text(initial.replace(str(value), str(value + 1)))
+                    initial = dep.read_text()
+                    value += 1
+                    assert ask(f"reload {revision}")["revision"] == revision + 1
+                    assert ask("call main")["value"] == value
+
+
 def project_column_moves(folder, backend=()):
     """Relocate checked imports across short circuits, casts, guards and calls."""
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -2414,6 +2449,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
         guarded_project(folder, backend)
         project_source_words(folder, backend)
         scalar_project_reuse(folder, backend)
+        project_local_types(folder, backend)
         project_column_moves(folder, backend)
         floating_project_reuse(folder, backend)
         floating_project_reuse(folder, backend, guarded=True)

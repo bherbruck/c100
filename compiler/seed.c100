@@ -35710,11 +35710,19 @@ void visitModules(Phase phase) {
                     phase==Phase.Sequences || phase==Phase.Declarations;
         if (defer) { set(PUBLIC,m,-1-io_get(PUBLIC,m)); }
         if (phase == Phase.Types) { collectTypes(); }
-        if (phase == Phase.Layouts) { resolveLayouts(false); }
-        if (phase == Phase.Definitions) { resolveLayouts(true); }
+        // At this point the scope contains only import qualifiers and
+        // the types just collected from this snapshot. A qualifier is
+        // always before the first declaration. With no local types these
+        // three walks would only repeat the structural checks in Types.
+        if (phase==Phase.Layouts || phase==Phase.Aliases || phase==Phase.Definitions) {
+            if (reg(SCOPE)>=at()) {
+                if (phase==Phase.Aliases) { resolveAliases(false); }
+                else { resolveLayouts(phase==Phase.Definitions); }
+            }
+        }
         if (phase == Phase.Templates) { collectTemplates(); }
         if (phase == Phase.Sequences) { resolveSequences(); }
-        if (phase == Phase.Aliases || phase == Phase.Signatures) { resolveAliases(phase==Phase.Signatures); }
+        if (phase == Phase.Signatures) { resolveAliases(true); }
         if (phase == Phase.Declarations) { collectDeclarations(projectIndex); }
         if (phase == Phase.Calls) { discoverCalls(1,0); }
         if (phase == Phase.Bodies) { checkBodies(); }
