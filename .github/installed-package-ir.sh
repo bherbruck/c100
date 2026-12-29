@@ -861,6 +861,27 @@ exercise_cli() {
                 }
                 next
             }
+            if ($6=="--eval-project" && $10=="--fuzz") {
+                if ($4!=$2 || NF!=19 || $8!="midpoint" || $12!="1000" || $14!="84" ||
+                    $16!="100000" || $18!="1") reject()
+                plainFuzz++
+                next
+            }
+            if ($6=="--eval-project" && $10=="--all") {
+                if ($4!=$2 || NF!=13 || $8!="next" || $12!="100000") reject()
+                plainFinite++
+                next
+            }
+            if ($6=="--check-json" && $8=="0" && $10=="/install/examples/midpoint.c100") {
+                if ($4!=$2 || NF!=15 || $12!="/install/examples" || $14!="/install/bin/..") reject()
+                fuzzChecks++
+                next
+            }
+            if ($6=="--check-json" && $8=="0" && $10=="finite.c100") {
+                if ($4!=$2 || NF!=15 || $12!="." || $14!="/install/bin/..") reject()
+                finiteChecks++
+                next
+            }
             if ($6=="--eval-project-locked" && $8=="divide") {
                 if ($4!=$2 || $10!="--fuzz") reject()
                 if (NF==21 && $12=="--entry" && $14=="1000" && $16=="1" && $18=="100000" && $20=="1") caseSaves++
@@ -955,7 +976,8 @@ exercise_cli() {
         # A hit checks both tool snapshots and the cached executable.
         # A miss repeats its publication checks after the output rename.
         # The compiler edit benchmark makes one separate --compiler call.
-        # Save, replay and resume each require a checked campaign report.
+        # Five campaign reports use the planner. Offline fuzz and
+        # enumeration each check the graph before and after the run.
         # Replay and resume each read the original case twice.
         # Include the cache hit and the two rejected true/false optimizer
         # selections. Each consults llc before resolving an optimizer.
@@ -967,8 +989,9 @@ exercise_cli() {
             issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||
+            plainFuzz!=1 || plainFinite!=1 || fuzzChecks!=2 || finiteChecks!=2 ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+3+2 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+5+2 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||

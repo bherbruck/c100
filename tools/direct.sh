@@ -2735,6 +2735,37 @@ campaign_copy() {
         dd if="$prior" of="$1" iflag=nofollow,nonblock,fullblock conv=excl bs=65536 count=1 status=none &&
         [ -f "$1" ] && [ ! -L "$1" ] || fail 'cannot snapshot case'
 }
+# Keep a plain file command independent of temporary files and PATH.
+# The VM writes raw bytes to the planner through fd 6. Capture only
+# diagnostics in a shell variable and forward them on stderr.
+campaign_stream() {
+    target=$1
+    mode=--eval-project
+    graph=0
+    if [ -n "$pin" ]; then mode=--eval-project-locked; graph=1; fi
+    if [ "$op" = 49 ]; then
+        kind=1
+        set -- "$mode" "$target" --fuzz "$runs" "$seed" "$fuel" 1
+    else
+        kind=2
+        set -- "$mode" "$target" --all "$fuel"
+    fi
+    {
+        printf '\000f%s%s\000%s\000%s\000%s\000' "$kind" "$target" "$runs" "$seed" "$fuel" || exit 2
+        checked=0
+        compile --check-json "$graph" "$campaign_source" "$root" "$bin/.." || checked=$?
+        printf '\000%s\000' "$checked" || exit 2
+        result=0
+        exec 6>&1
+        reason=$(compile "$@" 2>&1 >&6 6>&-) || result=$?
+        diagnostic=0
+        if [ -n "$reason" ]; then printf '%s\n' "$reason" >&2 || exit 2; diagnostic=1; fi
+        printf '\000%s%s\000' "$result" "$diagnostic" || exit 2
+        checked=0
+        compile --check-json "$graph" "$campaign_source" "$root" "$bin/.." || checked=$?
+        printf '\000%s\000+' "$checked"
+    } | "$bin/c100-plan" --interpret
+}
 # Remember the exact installed participants, entry, pin and original
 # evidence and case paths. This catches a replacement even if the new
 # file has identical bytes. Imported source bytes are checked by the VM
@@ -2954,7 +2985,7 @@ EOF
             # pass through this split.
             status=0
             if [ "$op" = 50 ]; then
-                compile --eval-project-locked "$target" --all "$fuel" > "$work/report" || status=$?
+                campaign_stream "$target" > "$work/report" || status=$?
             else
                 compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" "$flags" $words \
                     > "$work/report" 2> "$work/error" || status=$?
@@ -3025,13 +3056,7 @@ EOF
             cat "$report" || fail 'cannot write report'
             exit "$status"
         fi
-        if [ "$op" = 49 ]; then set -- "$3" --fuzz "$runs" "$seed" "$fuel"
-        else set -- "$3" --all "$fuel"; fi
-        if [ -n "$pin" ]; then
-            "$bin/c100-ir" --eval-project-locked "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
-        else
-            "$bin/c100-ir" --eval-project "$@" < "$source" 3< "$root" 4< "$bin/.."
-        fi
+        campaign_stream "$3"
         exit 0 ;;
     '193 '*)
         read -r op prefix replay <<EOF

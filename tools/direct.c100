@@ -4733,18 +4733,27 @@ i32 witnessOrigin(i32 p) {
     return p;
 }
 
-i32 fuzzWitness(i32 p,i32 code) {
+i32 campaignWitness(i32 p,i32 code,i32 domain,i32 trial,bool limited) {
     p=/* {"trap":" */ scheduleText(p,2482762702739280251);
-    if (p<0 || caseCode(p)!=TRAP_CODE+code) { return -1; }
+    if (p<0) { return -1; }
+    i32 trap=caseCode(p)-TRAP_CODE;
+    if (domain>0) {
+        if (trap<1 || trap>14 || (trap==7 || trap==10 || trap==11)!=limited) { return -1; }
+    } else { if (trap!=code) { return -1; } }
     p=witnessOrigin(p+5);
     if (p<0) { return -1; }
-    // The module-local and graph spans must be translations by one
-    // nonnegative base. The dependency lock binds actual module bytes.
     i32 start=/* ","start": */ scheduleText(scheduleText(p,2515765133463557666),58);
     p=scheduleNumber(start,2147483647);
     i32 finish=/* ,"end": */ scheduleText(p,256282004640044);
     p=scheduleNumber(finish,2147483647);
     if (p<0) { return -1; }
+    if (domain>0) {
+        if (fuzzValue(start)>fuzzValue(finish) || fuzzValue(finish)>4194304) { return -1; }
+        p=/* ,"args":[ */ scheduleText(p,6590045667590689068);
+        return finiteArguments(p,domain,trial);
+    }
+    // The module-local and graph spans must be translations by one
+    // nonnegative base. The dependency lock binds actual module bytes.
     u64 lo=fuzzValue(io_get(0,3));
     u64 hi=fuzzValue(io_get(0,4));
     if (lo>hi || hi>2147483647 || lo<fuzzValue(start) || hi<fuzzValue(finish) ||
@@ -5080,13 +5089,15 @@ i32 campaignReplay(i32 first,i32 status) {
 i32 campaignReport() {
     i32 status=io_read(2)-48;
     i32 name=limit(3);
-    if ((status!=0 && status!=1) || name<0 || !taskName(3,name)) { return 2; }
+    if (name<0 || !taskName(3,name)) { return 2; }
     i32 runs=scheduleNumber(name+1,1000000);
     if (runs<0 || io_read(runs)!=0 || io_read(name+1)==48) { return 2; }
     i32 seed=scheduleWord(runs+1);
     if (seed<0 || io_read(seed)!=0) { return 2; }
     i32 fuel=scheduleNumber(seed+1,100000000);
     if (fuel<0 || io_read(fuel)!=0 || io_read(seed+1)==48) { return 2; }
+    if (io_read(1)==102) { return campaignStream(name,runs,seed,fuel,status); }
+    if (status!=0 && status!=1) { return 2; }
     i32 flags=io_read(fuel+1)-48;
     if (flags!=1 && flags!=3 && flags!=4) { return 2; }
     i32 graph=checkRevision(fuel+2);
@@ -5105,16 +5116,51 @@ i32 campaignReport() {
             fuzzValue(io_get(0,0))!=fuzzValue(seed+1)) { return 2; }
         return campaignReplay(first,status);
     }
-    i32 p=first+2;
+    return campaignBody(first,-1,name,runs,seed,fuel,revision,status,false);
+}
+
+// NUL f, mode 1 (fuzz) or 2 (enumerate), target NUL, runs NUL, seed
+// NUL, fuel NUL, precheck NUL status NUL, worker NUL status diagnostic
+// NUL, postcheck NUL status NUL +. Require both graph revisions even
+// when no witness exists. Source rejections have diagnostics on stderr.
+i32 campaignStream(i32 name,i32 runs,i32 seed,i32 fuel,i32 mode) {
+    if (mode!=1 && mode!=2) { return 2; }
+    i32 before=limit(fuel+1);
+    if (before<0 || io_read(before+2)!=0) { return 2; }
+    i32 first=before+3;
+    i32 stop=first;
+    while (io_read(stop)>0) { stop=stop+1; }
+    i32 status=io_read(stop+1)-48;
+    if (io_read(stop)!=0 || status<0 || status>1 || io_read(stop+3)!=0) { return 2; }
+    i32 after=limit(stop+4);
+    if (after<0 || io_read(after+2)!=0 || io_read(after+3)!=43 || io_read(after+4)!= -1) { return 2; }
+    if (io_read(before+1)!=io_read(after+1) || after-(stop+4)!=before-(fuel+1) ||
+        !sameRange(fuel+1,before,stop+4)) { return 2; }
+    if (io_read(stop+2)==49 && status==1 && stop==first &&
+        (io_read(before+1)==48 || io_read(before+1)==49)) { return 1; }
+    if (io_read(stop+2)!=48 || io_read(before+1)!=48) { return 2; }
+    i32 graph=checkRevision(fuel+1);
+    if (graph<0 || checkSuccessEnd(graph)!=before) { return 2; }
+    return campaignBody(first,stop,name,runs,seed,fuel,campaignRevision(graph),status,mode==2);
+}
+
+// A negative stop selects the private case/report pair. Plain commands
+// expose only the validated report and preserve the worker exit status.
+i32 campaignBody(i32 first,i32 stop,i32 name,i32 runs,i32 seed,i32 fuel,u64 revision,i32 status,bool enumerate) {
+    i32 p=first;
     i32 code=0;
-    if (io_read(first)==45) {
-        if (io_read(first+1)!=10) { return 2; }
-    } else {
-        p=witnessLine(first,name);
-        if (status!=1 || p<0 || fuzzValue(io_get(0,0))!=fuzzValue(seed+1) ||
-            fuzzValue(io_get(0,1))!=revision) { return 2; }
-        code=cast<i32>(fuzzValue(io_get(0,2)));
+    if (!enumerate) {
+        if (io_read(first)==45) {
+            if (io_read(first+1)!=10) { return 2; }
+            p=p+2;
+        } else {
+            p=witnessLine(first,name);
+            if (status!=1 || p<0 || fuzzValue(io_get(0,0))!=fuzzValue(seed+1) ||
+                fuzzValue(io_get(0,1))!=revision) { return 2; }
+            code=cast<i32>(fuzzValue(io_get(0,2)));
+        }
     }
+    i32 report=p;
     /* {"schema":1,"engine":"direct-vm-1","function":" */
     p=scheduleText(p,2505047228301496699); p=scheduleText(p,7985901894827186362);
     p=scheduleText(p,7191064767041016165); p=scheduleText(p,2474879224758769396);
@@ -5123,9 +5169,24 @@ i32 campaignReport() {
     p=/* ","ok": */ scheduleText(p+name-3,256283884688930);
     if (status==0) { p=/* true */ scheduleText(p,213743988); }
     else { p=/* false */ scheduleText(p,27354935526); }
-    p=/* ,"backend":"fuzz","seed": */ scheduleText(scheduleText(scheduleText(p,7268131804638908716),3190215221269011746),256281985776034);
-    if (p<0 || !sameRange(runs+1,seed,p)) { return 2; }
-    p=/* ,"fuel": */ scheduleText(p+seed-runs-1,32804369090580780);
+    i32 domain=0;
+    if (enumerate) {
+        /* ,"backend":"exhaustive","domain": */
+        p=scheduleText(p,7268131804638908716); p=scheduleText(p,8352918675261005090);
+        p=scheduleText(p,8054838988302562548); p=scheduleText(p,2002224050413);
+        i32 start=p;
+        p=scheduleNumber(p,65536);
+        if (p<0) { return 2; }
+        domain=natural(start,p);
+        i32 n=1;
+        while (n<domain) { n=n*2; }
+        if (domain!=n) { return 2; }
+    } else {
+        p=/* ,"backend":"fuzz","seed": */ scheduleText(scheduleText(scheduleText(p,7268131804638908716),3190215221269011746),256281985776034);
+        if (p<0 || !sameRange(runs+1,seed,p)) { return 2; }
+        p=p+seed-runs-1;
+    }
+    p=/* ,"fuel": */ scheduleText(p,32804369090580780);
     if (p<0 || !sameRange(seed+1,fuel,p)) { return 2; }
     i32 accepted=/* ,"accepted": */ scheduleText(scheduleText(p+fuel-seed-1,7343615270754734380),954724);
     p=scheduleNumber(accepted,1000000);
@@ -5133,30 +5194,55 @@ i32 campaignReport() {
     p=scheduleNumber(rejected,1000000);
     if (p<0) { return 2; }
     u64 trials=fuzzValue(accepted)+fuzzValue(rejected);
-    if (trials>fuzzValue(name+1) || (code==0 && trials!=fuzzValue(name+1)) ||
-        ((status==0 || code!=0) && fuzzValue(accepted)==0) ||
-        (status==1 && code==0 && fuzzValue(accepted)!=0)) { return 2; }
     p=/* ,"coverage": */ scheduleText(scheduleText(p,7477043210934079788),954725);
     p=scheduleWord(p);
     i32 reductions=/* ,"reductions": */ scheduleText(scheduleText(p,7631789022330523948),15642457967);
     p=scheduleNumber(reductions,2048);
-    if (p<0 || (code==0 && io_read(reductions)!=48) ||
-        (code!=0 && fuzzValue(reductions)>cast<u64>(io_get(0,37)-5)*64)) { return 2; }
-    p=/* ,"status":" */ scheduleText(scheduleText(p,2515216025387847980),4410);
-    if (status==0) { p=/* passed */ scheduleText(p,3463328887024); }
-    else {
-        if (code==0) { p=/* vacuous */ scheduleText(p,509825481502966); }
-        else {
-            if (code==7 || code==10 || code==11) { p=/* limit */ scheduleText(p,31360513260); }
-            else { p=/* trap */ scheduleText(p,236484980); }
+    if (p<0) { return 2; }
+    if (enumerate) {
+        bool failed=status==1 && fuzzValue(accepted)>0;
+        if (trials>cast<u64>(domain) || (!failed && trials!=cast<u64>(domain)) ||
+            io_read(reductions)!=48 || (status==0 && fuzzValue(accepted)==0)) { return 2; }
+        p=/* ,"status":" */ scheduleText(scheduleText(p,2515216025387847980),4410);
+        if (p<0) { return 2; }
+        bool limited=io_read(p)==117;
+        if (failed) {
+            if (limited) { p=finiteWord(p,117); } else { p=finiteWord(p,114); }
+        } else {
+            if (status==0) { p=finiteWord(p,112); } else { p=finiteWord(p,105); }
         }
+        p=/* ","witness": */ scheduleText(scheduleText(p,8343969058938983970),954739);
+        if (!failed) { p=/* null */ scheduleText(p,228276974); }
+        else { p=campaignWitness(p,0,domain,cast<i32>(trials)-1,limited); }
+    } else {
+        if (trials>fuzzValue(name+1) || (code==0 && trials!=fuzzValue(name+1)) ||
+            ((status==0 || code!=0) && fuzzValue(accepted)==0) ||
+            (status==1 && code==0 && fuzzValue(accepted)!=0)) { return 2; }
+        if ((code==0 && io_read(reductions)!=48) ||
+            (code!=0 && fuzzValue(reductions)>cast<u64>(io_get(0,37)-5)*64)) { return 2; }
+        p=/* ,"status":" */ scheduleText(scheduleText(p,2515216025387847980),4410);
+        if (status==0) { p=/* passed */ scheduleText(p,3463328887024); }
+        else {
+            if (code==0) { p=/* vacuous */ scheduleText(p,509825481502966); }
+            else {
+                if (code==7 || code==10 || code==11) { p=/* limit */ scheduleText(p,31360513260); }
+                else { p=/* trap */ scheduleText(p,236484980); }
+            }
+        }
+        p=/* ","witness": */ scheduleText(scheduleText(p,8343969058938983970),954739);
+        if (code==0) { p=/* null */ scheduleText(p,228276974); }
+        else { p=campaignWitness(p,code,0,0,false); }
     }
-    p=/* ","witness": */ scheduleText(scheduleText(p,8343969058938983970),954739);
-    if (code==0) { p=/* null */ scheduleText(p,228276974); }
-    else { p=fuzzWitness(p,code); }
-    if (p<0 || io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
-    copyRange(first,p+2);
-    return io_finish();
+    if (p<0 || io_read(p)!=125 || io_read(p+1)!=10) { return 2; }
+    if (stop<0) {
+        if (io_read(p+2)!= -1) { return 2; }
+        copyRange(first,p+2);
+        return io_finish();
+    }
+    if (p+2!=stop) { return 2; }
+    copyRange(report,stop);
+    if (io_finish()!=0) { return 2; }
+    return status;
 }
 
 // Each LLVM query ends with the raw banner, a NUL and the adapter's
@@ -7772,7 +7858,7 @@ i32 main() {
     }
     if (io_mode()==50) {
         if (io_read(0)==0 && io_read(1)==65) { return finiteProof(); }
-        if (io_read(0)==0 && io_read(1)==70) { return campaignReport(); }
+        if (io_read(0)==0 && (io_read(1)==70 || io_read(1)==102)) { return campaignReport(); }
         if (io_read(0)==0 && io_read(1)==80) { return scheduleReplay(); }
         if (io_read(0)==0 && io_read(1)==68) { return packageManifest(); }
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }
