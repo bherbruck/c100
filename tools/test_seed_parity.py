@@ -38,10 +38,13 @@ async Answer run(){await yield_now();return 42;}
 ENTRY_DEPENDENCY = b"""module result_alias;
 pub type Count=i32;
 pub Count answer(){return 42;}
+pub async Count later(i32 d){await yield_now();return 42/d;}
 """
 IMPORTED_ENTRY = b"""module imported_entry;
 import result_alias;
 result_alias.Count main(){return result_alias.answer();}
+async result_alias.Count resume(){return await result_alias.later(1);}
+async result_alias.Count fail(){return await result_alias.later(0);}
 """
 
 
@@ -159,6 +162,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     counts = Counter()
     groups = {name: Counter() for name in ("std", "example", "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
+    tasks = Counter()
     changed_revisions = 0
     token_totals = Counter()
     libraries = Counter()
@@ -199,9 +203,12 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                     flags = ["--root", root]
                     bindings = read_index([zero, "index", source, *flags], origin)
                     assert bindings["revision"] == revision, origin
-                    main, _ = entry_points(bindings)
+                    main, names = entry_points(bindings)
                     if data == IMPORTED_ENTRY:
-                        assert main, origin
+                        assert main and set(names) == {"resume", "fail"}, (origin, names)
+                    if vm:
+                        compare_tasks(zero, None, cli, opt, source, data, origin, digest.hex(),
+                                      native, tasks, names, flags)
                 else:
                     main = False
                 if opt and expected is None and got is None and not main:
@@ -258,7 +265,9 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     if native:
         assert sum(optimized.values()) == emission["verified"]
         report["nativeO2"] = optimized
-    for key in ("llvm", "vm", "nativeO2"):
+    if vm:
+        report["async"] = tasks
+    for key in ("llvm", "vm", "async", "nativeO2"):
         if key in report:
             print("Imported", key, json.dumps(report[key], sort_keys=True))
     return report
@@ -407,7 +416,7 @@ def compare_vm(zero, stream, source, data, origin, digest, cli=None, flags=()):
     return "matchedTrap", reference
 
 
-def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, tasks, names):
+def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, tasks, names, graph=()):
     """Exercise zero-argument task entries on an empty input script."""
     def invoke(*args, stdin=b""):
         return subprocess.run(args, input=stdin, env={"PATH": "", "LC_ALL": "C"},
@@ -415,8 +424,11 @@ def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, 
 
     for name in names:
         case = f"{origin} ({name})"
-        flags = ["--async", name]
-        emitted = invoke(stream, *flags, "--print-result", stdin=data)
+        flags = [*graph, "--async", name]
+        if graph:
+            emitted = invoke(cli, "emit-llvm", source, *flags, "--print-result")
+        else:
+            emitted = invoke(stream, *flags, "--print-result", stdin=data)
         if not emitted.returncode:
             assert not emitted.stderr and b"@task_switch" in emitted.stdout, case
             verified = invoke(opt, "-passes=verify", "-disable-output", "-", stdin=emitted.stdout)
@@ -430,7 +442,8 @@ def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, 
                 continue
 
         ref = invoke(zero, "run", source, *flags, "--print-result")
-        vm = invoke(stream, "--eval", name, stdin=data)
+        vm = (invoke(cli, "eval", source, *graph, name) if graph else
+              invoke(stream, "--eval", name, stdin=data))
         if emitted.returncode:
             assert ref.returncode == 1 and not ref.stdout and (
                 b"E0600 C imports require build --c-imports" in ref.stderr), (case, ref.stderr[:160])

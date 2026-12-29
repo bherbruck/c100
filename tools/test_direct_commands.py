@@ -411,6 +411,43 @@ async i32 trap(){await yield_now();return 1/0;}
         return p.stderr
 
     run("lock", src, "--root", root, "-o", pin)
+    # Emission selects the same task, including its scripted input, with
+    # no optimizer, linker or runtime input provider available.
+    (root / "main.c100").write_bytes(src.read_bytes())
+    pins = folder / "task pins"
+    # Project --entry locks require synchronous main. Pin this task-only file directly.
+    pins.mkdir()
+    run("lock", root / "main.c100", "--root", root, "-o", pins / "main.c100.lock")
+
+    def inspect(*args, status=0):
+        p = subprocess.run([cli, *args], env={"PATH": ""}, input=b"",
+                           capture_output=True, timeout=15)
+        assert p.returncode == status, (args, p.stderr[:160])
+        if status:
+            assert not p.stdout and p.stderr
+            return p.stderr
+        assert not p.stderr and b"@task_switch" in p.stdout
+        return p.stdout
+
+    for flags in ([], ["--print-result"]):
+        modes = ["--async", "answer", *flags]
+        for script in ("", "2A"):
+            options = ["--input-hex", script]
+            unit = inspect("emit-llvm", *graph, *options, *modes)
+            assert unit == inspect("llvm", src, *modes, "--root", root, *options)
+            assert unit == inspect("llvm", "--project", root, *modes, "--locked", pins, *options)
+            if not script:
+                assert unit == inspect("emit-llvm", "--project", root, *modes)
+                empty = unit
+            else:
+                assert empty != unit
+    assert b"E0400" in inspect("llvm", *graph, "--async", "absent", status=1)
+    for args in (["--input-hex", "00"], ["--async", "bad.name"], ["--async", "answer"]*2,
+                 ["--async", "answer", "--input-hex", "12"]*2, ["--async", "answer", "--stdin"],
+                 ["--async", "answer", "--input-hex", "x0"], ["--async", "answer", "--c-api"],
+                 ["--transform", "--async", "answer"], ["--async", "answer", "--input-hex", "0"]):
+        inspect("llvm", src, *args, status=2)
+        inspect("emit-llvm", "--project", root, *args, status=2)
     run("run", *graph, "--async", "high", "--print-result", expected=b"4294967295\n")
     for opt in ("0", "2"):
         # Each test must start a fresh scheduler with its own script.
@@ -449,6 +486,9 @@ async i32 trap(){await yield_now();return 1/0;}
     assert b"c100 run" in run("build", *task, "--input-hex", "1", "-o", app, status=2)
     helper.write_text(helper.read_text()+"\n")
     assert b"E0304" in run("build", *task, "-o", app, status=1)
+    assert b"E0304" in inspect("llvm", *task, status=1)
+    assert b"E0304" in inspect("emit-llvm", "--project", root, "--locked", pins,
+                               "--async", "answer", status=1)
     assert app.read_bytes() == before
     print("Async CLI passed locked projects, input modes, cancellation, traps and rollback")
 

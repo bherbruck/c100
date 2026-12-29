@@ -1303,6 +1303,8 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (end < 0) { return 2; }
     i32 count = 2;
     i32 action = LLVM;
+    i32 task=0;
+    i32 dataArg=0;
     i32 exports=0;
     i32 root = 0;
     i32 pin = 0;
@@ -1491,6 +1493,16 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (end < 0) { return 2; }
         i32 key = keyword(start,end);
         count=count+1;
+        if (key==TASK || key==HEX) {
+            start=end+1;
+            if (key==HEX && io_read(start)==0) { end=start; }
+            else { end=limit(start); }
+            if (end<0) { return 2; }
+            count=count+1;
+            if (key==TASK && task==0 && taskName(start,end)) { task=count; continue; }
+            if (key==HEX && dataArg==0 && script(start,end)) { dataArg=count; continue; }
+            return 2;
+        }
         if (key==ROOT || key==PIN) {
             end=limit(end+1);
             if (end<0) { return 2; }
@@ -1520,7 +1532,8 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (exports!=0 && action!=LLVM_EXPORTS) { return 2; }
-    if (command==EMIT_LLVM && (root!=0 || pin!=0)) {
+    if (dataArg!=0 && task==0) { return 2; }
+    if (command==EMIT_LLVM && (root!=0 || pin!=0 || task!=0)) {
         if (action==LLVM) { action=PROJECT_LLVM; }
         else {
             if (action!=LLVM_PRINT) { return 2; }
@@ -1529,6 +1542,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     send(count); send(root); send(pin); send(0); emitExports(exports);
     if (grow) { send(EXTEND); send(3); }
+    scriptedTask(task,dataArg);
     send(action);
     if (action==VM_EVAL || action==VM_EVAL_NAME_FIRST) { send(prefix); }
     return io_finish();
@@ -2377,11 +2391,11 @@ i32 projectPlan(i32 command,i32 start) {
         else { end=limit(start); }
         if (end<0) { return 2; }
         index=index+1;
-        if (key==TASK && command==TEST && task==0 && taskName(start,end)) {
+        if (key==TASK && (command==TEST || command==EMIT_LLVM) && task==0 && taskName(start,end)) {
             task=index;
             continue;
         }
-        if (key==HEX && command==TEST && dataArg==0 && script(start,end)) {
+        if (key==HEX && (command==TEST || command==EMIT_LLVM) && dataArg==0 && script(start,end)) {
             dataArg=index;
             continue;
         }
@@ -2462,6 +2476,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (entry) { send(APP); } else { send(SUITE); }
     if (command==CHECKED_IR) { send(CHECKED_IR); return io_finish(); }
     if (command==EMIT_LLVM) {
+        scriptedTask(task,dataArg);
         if (print) { send(PROJECT_LLVM_PRINT); } else { send(PROJECT_LLVM); }
         return io_finish();
     }
