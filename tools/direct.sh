@@ -72,6 +72,7 @@ help_text() {
         'c100 ir --project DIR [--locked PINS]' \
         'c100 ir FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE [--root DIR]' \
+        'c100 c-header (FILE [--root DIR] | --project DIR) --c-api [--locked PIN_OR_DIR] [--export NAME]... [--require-cert NAME CERT]...' \
         'c100 c-header --project DIR [--locked DIR]' \
         'c100 lock --project DIR --entry --c-imports (-o NEWDIR | --verify DIR)' \
         'c100 build|run --project DIR (--c-imports ADAPTER.c [--c-object EXTRA.o] | --c-object ADAPTER.o) [--c-declarations HEADER] [--locked DIR] [--opt 0|2] (build requires -o FILE)' \
@@ -2122,6 +2123,7 @@ perform() {
                     "$work/module.o" || fail 'library link failed' ;;
             21) api_inspect ;;
             142) api_validate; api_evidence compare "$@"; recheck_declarations ;;
+            269) cat -- "$work/api/c100.h" ;;
             22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
