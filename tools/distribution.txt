@@ -7,6 +7,8 @@
 - bench/admission-short.json
 - bench/admission.md
 - bench/admission.py
+- bench/alloc-before-pool.json
+- bench/alloc-pool.json
 - bench/alloc-results.json
 - bench/alloc.c
 - bench/alloc.c100
@@ -210,6 +212,9 @@
 - bench/task_replay.py
 - bench/text-host.c
 - bench/text-results.json
+- bench/text-stdlib-punctuation.json
+- bench/text-stdlib.json
+- bench/text-stdlib.py
 - bench/text.c
 - bench/text.c100
 - bench/text.md
