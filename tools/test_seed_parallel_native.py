@@ -1841,10 +1841,12 @@ def protocol_input(folder, stream, tools):
     """A read can end on either side of the shared page's last byte."""
     import shutil
 
+    # Outside --compiler the stub represents an empty input. Returning
+    # a byte forever would hang the independent stage-zero parity oracle.
     source = b"""module inputs;
 i32 io_mode(){return 0;}
 i32 io_async(i32 begin,i32 end){return 0;}
-i32 io_lock(i32 op,i32 a,i32 b){return 0;}
+i32 io_lock(i32 op,i32 a,i32 b){return -1;}
 i32 io_write(i32 byte){return 0;}
 i32 io_finish(){return 0;}
 i32 main(){
