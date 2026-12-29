@@ -1088,8 +1088,9 @@ and strictly reduce `hi - lo`. Every `continue` counts as a backedge.
 
 A function with `#decreases` uses a bounded forward proof. Each loop
 must declare an unsigned variant of the form `hi - lo` or `hi`. The
-verifier supports unit increments and decrements, midpoints with
-positive literal divisors, reads from named slices and early returns.
+verifier supports unit increments, [guarded decrements and division](../docs/seed-assert.md#unsigned-progress),
+midpoints with positive literal divisors, reads from named slices and early
+returns.
 A `break` bypasses the next invariant and condition. The verifier
 discards both at that loop's exit. Short-circuit conditions and
 checked sums support guarded addition across `u8`, `u16`, `u32`,

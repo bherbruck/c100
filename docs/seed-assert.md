@@ -125,6 +125,38 @@ the offending operation. A failed `#terminates` obligation gives
 [differential tests](../tools/test_seed_assert.py) compare byte spans,
 generated C, interpreter results, native results and runtime trap locations.
 
+### Unsigned progress
+
+For a loop with a decreasing unsigned counter, the checker must show
+that the next subtraction is safe and that the new value is smaller.
+For example, either `n >= 4` or `n > 3` justifies the subtraction below.
+The comparison uses integer ordering at the operand width. Even at
+the maximum value it need not form a successor that might overflow.
+
+```c100
+#terminates u32 remainder(u32 n) {
+    while (n > 3) #decreases(n) {
+        n = n - 4;
+    }
+    return n;
+}
+```
+
+For `x - y`, safety requires `y <= x`. A strict decrease also requires
+`y > 0`. For a literal stride larger than one, the checker can record
+the same-width equality `(x - y) + y == x` after proving safety. This
+justifies a smaller increment such as `(x - 4) + 1`. A tag on the
+equality prevents using a wider addition as evidence for a narrower
+operation. Facts refer to the operand values at that program point.
+
+Unsigned division by a constant greater than one gives strict progress
+only when the dividend is positive. Modulo by a positive divisor
+produces a result below the divisor, which proves progress if the
+divisor is at most the old counter. A guard that admits zero cannot
+justify a strict decrease by halving. The runtime retains arithmetic
+guards. A failed proof can still give an unknown result where the
+independent checker has a concrete counterexample.
+
 ### Termination diagnostics and concrete overflow
 
 The installed JSON checker can include a second error after the termination
