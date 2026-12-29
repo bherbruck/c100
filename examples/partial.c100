@@ -202,6 +202,12 @@ i32 main() {
     #check(net.ready_with(clock,wait,1,net.Budget{until:7,timer:0},0)==-110);
     #check(net.ready(driver,1,net.deadline(driver,0,0),0)==-22);
     u8[4] bytes=[4,3,2,1];
+    // The fourth read times out before the fourth write. Both prefixes
+    // survive and the last receive slot stays untouched.
+    u8[4] reply=[0,0,0,9];
+    auto both=net.duplex(driver,1,view(bytes,0,4),view_mut(reply,0,4),4,budget);
+    #check(both.sent==3 && both.received==3 && both.error==-110 && !both.eof);
+    #check(reply[0]==42 && reply[2]==42 && reply[3]==9);
     // A TLS driver tries its own buffers before blocking. Exercise the
     // same short writes and a read timeout after three committed bytes.
     auto control=net.TlsControl{clock:clock,wait:wait,step:connected};
