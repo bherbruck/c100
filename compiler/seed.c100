@@ -840,8 +840,8 @@ void expectedSyntax(i32 k) {
 }
 
 void expect(i32 k) {
-    if (peek() == UNSUPPORTED) { reject(200, at()); }
     if (peek() != k) {
+        if (k==ID || k==INT) { grammarError(k); return; }
         expectedSyntax(k);
         reject(100, at());
     }
@@ -4536,7 +4536,7 @@ i32 primary() {
         i32 candidate = floatOp(t);
         if (candidate != 0 && lookup(t) == 0) { return floatCall(t,candidate); }
     }
-    if (reg(CLAUSE) != 0 && (k == ID || k == UNSUPPORTED || viewKeyword(k)) && kind(t + 1) == 40) {
+    if (reg(CLAUSE) != 0 && (k == ID || viewKeyword(k)) && kind(t + 1) == 40) {
         advance();
         skipGroup();
         rejectClause(t);
@@ -4592,10 +4592,7 @@ i32 primary() {
     }
     // A qualified call through std.slice is distinct from slice<T>.
     if (k == SLICE && kind(t + 1) == 46) { set(KIND, t, ID); }
-    if (peek()!=ID && peek()!=UNSUPPORTED) {
-        expectedSyntax(NEED_EXPRESSION);
-        reject(100,t);
-    }
+    if (peek()!=ID) { grammarError(NEED_EXPRESSION); }
     expect(ID);
     if (reg(CLAUSE) != 0) { checkClauseIndex(t, at()); }
     if (resultName(t)) {
@@ -9864,6 +9861,7 @@ i32 loopStatement(i32 t) {
         expect(41);
         set(END, clause, finish(at() - 1));
         set(LEFT, clause, measure);
+        if (peek()==INVARIANT || peek()==DECREASES) { expectedSyntax(123); reject(100,at()); }
         if (integerWidth(valueType(measure)) <= 0) { typeFailure(NEED_UNSIGNED_VARIANT,start(clause),finish(clause)); }
         // Type check and validate literals, but never execute a
         // proof-only expression in the generated binary.
@@ -17851,7 +17849,7 @@ void skipBlock() {
 
 void parameter(i32 definition, i32 index) {
     i32 first = at();
-    if ((peek()==MUT || peek()==OWN) && kind(first+1)==PUB) { advance(); declarationError(ID); }
+    if ((peek()==MUT || peek()==OWN) && kind(first+1)==PUB) { advance(); grammarError(ID); }
     if (peek()==PUB || peek()==0 || peek()==41 || peek()==44 || peek()==INT || peek()==DECIMAL || peek()==38) {
         expectedSyntax(ID);
         reject(100,first);
@@ -31547,15 +31545,22 @@ void invalidModuleEnd(i32 token) {
     reject(100,token);
 }
 
-// A directive in an identifier slot is distinct from an ordinary
-// keyword. Only the lexer's own token span may supply its spelling.
-void declarationError(i32 expected) {
+// Match the parser's distinction between a misplaced directive and
+// missing punctuation. A negative site in a bounded syntax walk records
+// a directive error without interrupting the rest of the diagnostics.
+void grammarError(i32 expected) {
     if (peek()!=0 && io_read(start(at()))==35) {
         expectedSyntax(MISPLACED_DIRECTIVE);
-        reject(200,at());
-    }
-    expectedSyntax(expected);
-    reject(100,at());
+        if (reg(RETRY_SYNTAX)>=0) { reject(200,at()); return; }
+        if (reg(DIAGNOSTIC_SITE)==0) { save(DIAGNOSTIC_SITE,-at()); }
+    } else { expectedSyntax(expected); }
+    syntaxError();
+}
+
+i32 syntaxSite() {
+    i32 t=reg(DIAGNOSTIC_SITE);
+    if (t<0) { return -t; }
+    return t;
 }
 
 // Parse declaration qualifiers without resolving types or effect names.
@@ -31564,7 +31569,7 @@ void declarationError(i32 expected) {
 void declarationPrefix() {
     bool exported=syntaxTake(PUB);
     if (syntaxTake(TYPE) || syntaxTake(STRUCT) || syntaxTake(ENUM)) {
-        if (!syntaxName(peek())) { declarationError(ID); }
+        if (!syntaxName(peek())) { grammarError(ID); }
         return;
     }
     bool constDecl=syntaxTake(CONST);
@@ -31579,14 +31584,14 @@ void declarationPrefix() {
     }
     i32 k=peek();
     if (!syntaxName(k) && !syntaxPrimitive(k) && k!=FN && k!=MUT && k!=OWN && !sliceKeyword(k)) {
-        declarationError(ID);
+        grammarError(ID);
     }
     // A named or primitive result without a suffix ends here. Do not
     // look through an alias, a qualified name or a callback signature.
     if (syntaxPrimitive(k) || (syntaxName(k) && !refWord(at()) && !inlineAsync(at()))) {
         i32 next=kind(at()+1);
         if (next!=46 && next!=60 && next!=42 && next!=91 && !syntaxName(next)) {
-            advance(); declarationError(ID);
+            advance(); grammarError(ID);
         }
     }
     if (foreign) {
@@ -31596,9 +31601,32 @@ void declarationPrefix() {
         syntaxParams(false);
         i32 clauses=at();
         syntaxContracts();
-        if (exported || modified || generic || clauses!=at()) { declarationError(PRIVATE_PROTOTYPE); }
+        if (exported || modified || generic || clauses!=at()) { grammarError(PRIVATE_PROTOTYPE); }
         syntaxNeed(59);
     }
+}
+
+// Before opening a dependency, verify a suspicious body against the
+// syntax grammar only. An effect flag may belong to a callback type.
+// Bound the walk to one declaration and discard speculative details
+// unless the offending token itself is a directive or misplaced pub.
+void bodyDirectives(i32 first,i32 limit) {
+    i32 cursor=at();
+    i32 polling=reg(POLLING);
+    i32 retry=reg(RETRY_SYNTAX);
+    i32 saved=kind(limit);
+    set(KIND,limit,0);
+    save(CURSOR,first); save(POLLING,0);
+    save(RETRY_SYNTAX,-limit); save(DIAGNOSTIC_SITE,0);
+    recoverDeclaration();
+    i32 site=syntaxSite();
+    i32 code=100;
+    if (reg(DIAGNOSTIC_SITE)<0) { code=200; }
+    set(KIND,limit,saved);
+    save(CURSOR,cursor); save(POLLING,polling);
+    save(RETRY_SYNTAX,retry); save(DIAGNOSTIC_SITE,0);
+    if (site>0 && site<limit && (kind(site)==PUB || io_read(start(site))==35)) { reject(code,site); }
+    if (site!=0 && sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TOKEN,0); }
 }
 
 // At this point the input ends with this module's own EOF. An
@@ -31628,11 +31656,13 @@ void checkModuleEnd(i32 m,i32 base) {
     i32 opened=0;
     i32 groups=0;
     bool initializer=false;
+    bool review=false;
     while (t<eof) {
         i32 k=kind(t);
         if (opened==0) {
             if (t==head) {
                 initializer=k==CONST || (k==PUB && kind(t+1)==CONST);
+                review=false;
                 if (!syntaxPrimitive(k) || kind(t+1)!=ID) {
                     save(CURSOR,t);
                     declarationPrefix();
@@ -31644,12 +31674,16 @@ void checkModuleEnd(i32 m,i32 base) {
                 if (k==PUB) {
                     save(CURSOR,head);
                     recoverDeclaration();
-                    save(CURSOR,t); declarationError(ID);
+                    save(CURSOR,t); grammarError(ID);
                 }
             }
             if (k==40) { groups=groups+1; }
             if (k==41 && groups>0) { groups=groups-1; }
             if (k==59 && groups==0) { head=t+1; }
+        }
+        if (opened>0 && !review && k>=CHECK && (k==PUB || io_read(start(t))==35)) {
+            i32 prev=kind(t-1);
+            review=(k!=PROVE && k!=CHECK) || (prev!=123 && prev!=125 && prev!=59);
         }
         if (k==IMPORT) { invalidModuleEnd(t); }
         if (k==123) {
@@ -31659,7 +31693,10 @@ void checkModuleEnd(i32 m,i32 base) {
         if (k==125) {
             if (opened==0) { invalidModuleEnd(t); }
             opened=opened-1;
-            if (opened==0 && groups==0 && !initializer && kind(t+1)!=59) { head=t+1; }
+            if (opened==0 && groups==0 && !initializer) {
+                if (review) { bodyDirectives(head,t+1); }
+                if (kind(t+1)!=59) { head=t+1; }
+            }
         }
         // Even without a symbol table, an infix-only operator cannot
         // start a return value, initializer or array element. Minus and
@@ -32245,10 +32282,11 @@ const i32 ARG_BASE = 64;
 const i32 INSTANCE_BUCKETS = 96;
 // Five-word proof edges start at 65. The final complete edge ends
 // at 8189, leaving two registers before the conversion queue. Negative
-// sites identify a generic expansion, positive sites a proof assertion.
-// RETRY_SYNTAX is 1 for retry, 2 for recovery only, or zero outside
-// checked declarations. After terminal JSON rejection its negative
-// value bounds one declaration and DIAGNOSTIC_SITE stores its fault.
+// sites identify generic expansions and positive sites proof assertions
+// during checking. RETRY_SYNTAX is 1 for retry, 2 for recovery only,
+// or zero outside checked declarations. During bounded syntax walks
+// its negative value marks the end of a declaration. DIAGNOSTIC_SITE
+// then stores the first fault, negated only for misplaced directives.
 const i32 RETRY_SYNTAX = 8190;
 const i32 DIAGNOSTIC_SITE = 8191;
 
@@ -32744,8 +32782,8 @@ bool syntaxName(i32 k) {
     return k==ID || k==ALLOC || k==FREE || k==VIEW || k==MUT_VIEW;
 }
 
-// The normal parser fails immediately. Only after a rejected plain
-// JSON check, a negative retry register names the declaration boundary.
+// The normal parser fails immediately. Import checks and JSON recovery
+// use a negative retry register to name the declaration boundary.
 // Latch its first error and expose EOF until the syntax walk unwinds.
 void syntaxError() {
     if (reg(RETRY_SYNTAX)>=0) { reject(100,at()); return; }
@@ -32755,14 +32793,16 @@ void syntaxError() {
 
 void syntaxNeed(i32 k) {
     if (reg(RETRY_SYNTAX)>=0) { expect(k); }
-    else { if (!syntaxTake(k)) { expectedSyntax(k); syntaxError(); } }
+    else {
+        if (!syntaxTake(k)) {
+            if (k==INT) { grammarError(k); }
+            else { expectedSyntax(k); syntaxError(); }
+        }
+    }
 }
 
 void syntaxId() {
-    if (!syntaxName(peek())) {
-        if (reg(RETRY_SYNTAX)>=0) { declarationError(ID); }
-        expectedSyntax(ID); syntaxError(); return;
-    }
+    if (!syntaxName(peek())) { grammarError(ID); return; }
     advance();
 }
 
@@ -32874,7 +32914,7 @@ void syntaxPrimary() {
         if (!syntaxTake(125)) { syntaxList(125,true); }
         return;
     }
-    if (!syntaxName(k)) { expectedSyntax(NEED_EXPRESSION); syntaxError(); return; }
+    if (!syntaxName(k)) { grammarError(NEED_EXPRESSION); return; }
     syntaxId();
 }
 
@@ -32961,7 +33001,8 @@ void syntaxStatement() {
     }
     if (syntaxTake(WHILE)) {
         syntaxPredicate();
-        while (peek()==INVARIANT || peek()==DECREASES) { advance(); syntaxPredicate(); }
+        while (syntaxTake(INVARIANT)) { syntaxPredicate(); }
+        if (syntaxTake(DECREASES)) { syntaxPredicate(); }
         syntaxBlock();
         return;
     }
@@ -33116,7 +33157,7 @@ void refineSyntax(i32 first,i32 limit,i32 begin) {
     set(KIND,limit,0);
     recoverDeclaration();
     set(KIND,limit,saved);
-    if (reg(DIAGNOSTIC_SITE)==0 || start(reg(DIAGNOSTIC_SITE))!=begin || io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==0) {
+    if (syntaxSite()==0 || start(syntaxSite())!=begin || io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==0) {
         set(VM_FRAME,jsonTable()+JSON_TOKEN,old);
         set(VM_FRAME,jsonTable()+JSON_TOKEN_START,site);
     }
@@ -33183,11 +33224,11 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
             set(VM_FRAME,jsonTable()+JSON_TOKEN,0);
             recoverDeclaration();
             set(KIND,next,saved);
-            i32 token=reg(DIAGNOSTIC_SITE);
+            i32 token=syntaxSite();
             if (token!=0) {
                 if (count>0) { irByte(44); }
                 i32 code=100;
-                if (kind(token)==UNSUPPORTED) { code=200; }
+                if (reg(DIAGNOSTIC_SITE)<0) { code=200; }
                 jsonDiagnostic(code,start(token),finish(token),0,0,0,noAccuracy(),0);
                 count=count+1;
             }
