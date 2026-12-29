@@ -574,7 +574,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
                 replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || completeCatalog[stage]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
-            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",examples-4,0,54,1) ||
+            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",examples-4,0,55,1) ||
                 !sameInputs(stage,"--linux-loopback-lock","--linux-loopback-project-locked",3,2,4,0) ||
                 !sameInputs(stage,"--linux-loopback-tls-lock","--linux-loopback-tls-project-locked",1,1,1,0)) bad=1
             for (path in known)
@@ -1236,7 +1236,7 @@ exercise_cli() {
         if (bad || runSnapshots!=taskRuns || graphChecks!=10+taskRuns ||
             editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
-            identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
+            identities!=1 || bindings!=1 || queries!=6 || synchronous!=26 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||
             publicationTools!=5 || issueSources!=2 || pinSources!=2 || pinDestinations!=1 ||
             pinCandidates!=2 || pinChecks!=1 || pinMoves!=1 || pinCommitted!=1 ||
