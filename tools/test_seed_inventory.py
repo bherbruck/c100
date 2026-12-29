@@ -545,6 +545,54 @@ i32 main(){return 0;}
             assert pair[0].stderr.startswith(b"T0001 at ")
 
 
+def signed_constants(path, compare, report, cli, zero, denied):
+    # Mathematical reference uses unbounded integers. A negative
+    # remainder follows the dividend and / truncates toward zero.
+    source = ["module arithmetic;"]
+    expected = {}
+    for x in (-128, -127, -10, -1, 0, 1, 10, 126, 127):
+        for y in (-10, -3, -1, 1, 3, 10):
+            q = abs(x)//abs(y)
+            if (x < 0) != (y < 0):
+                q = -q
+            for op, n in (("+", x+y), ("-", x-y), ("*", x*y), ("/", q), ("%", x-y*q)):
+                name = f"f{len(expected)}"
+                invalid = n < -128 or n > 127 or (op in "/%" and x == -128 and y == -1)
+                expression = "a"+op+"b"
+                if invalid:
+                    body = "return "+expression+";"
+                else:
+                    body = f"#check({expression}== {n});return 0;"
+                source.append(f"i8 {name}(){{i8 a= {x};i8 b= {y};{body}}}")
+                expected[name] = invalid
+    # Signed and unsigned limits, including products wider than u64.
+    for ty, lo, hi in (("i64", -(1<<63), (1<<63)-1), ("u64", 0, (1<<64)-1)):
+        points = [0, 1, 2, (1<<32)-1, 1<<32, hi//2, hi//2+1, hi]
+        if lo:
+            points.extend([lo, lo+1, -1, -2, -(1<<32)])
+        for x in points:
+            for y in points:
+                name = f"f{len(expected)}"
+                source.append(f"{ty} {name}(){{{ty} a= {x};{ty} b= {y};return a*b;}}")
+                expected[name] = not lo <= x*y <= hi
+    path.write_text("\n".join(source))
+    direct, cold = compare(path)
+    for data in (direct, cold):
+        failed = Counter()
+        for g in data["obligations"]:
+            assert g["status"] != "unknown", (g, source[int(g["function"][1:])+1])
+            if g["status"] == "refuted":
+                assert g["enforcement"] == "guarded"
+                failed[g["function"]] += 1
+        assert failed == Counter(k for k, v in expected.items() if v), (failed, expected)
+    timed = report(cli, path, "--timeout", "0")
+    assert timed["timeout"] and timed["proved"] == timed["refuted"] == 0
+    denied("module product;i32 main(){i64 n= -4294967295;auto x=n*n;return 0;}",
+           "overflow", b"T0001")
+    denied("module negative;i32 main(){i32 n= -1;auto x=cast<u8>(n-48);return 0;}",
+           "cast", b"T0009")
+
+
 def folded_constants(path, compare, report, cli, zero):
     # Forward and compound initializers must resolve completely. Endpoint
     # comparisons must keep mathematical signs, including the i64 minimum.
@@ -1494,6 +1542,7 @@ def exercise(folder, cli, zero):
     signed_ranges(path, report, cli, zero)
     short_circuit_results(path, compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
+    signed_constants(path, compare, report, cli, zero, denied)
     signed_distances(path, report, cli, zero)
     signed_quotients(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
@@ -2144,9 +2193,9 @@ def exercise(folder, cli, zero):
     path.write_text("""module sites;
         i32 wide(){u32 n=4294967295; auto square=n*n; return cast<i32>(n);}
     """)
-    wide = report(cli, path, "--strict", status=1)
-    assert [(g["kind"],g["status"]) for g in wide["obligations"]] == [
-        ("overflow","unknown"), ("cast","refuted")]
+    for wide in compare(path, "--strict", status=1):
+        assert [(g["kind"],g["status"],g["enforcement"]) for g in wide["obligations"]] == [
+            ("overflow","refuted","blocked"), ("cast","refuted","blocked")]
 
     tagged_records(path, cli, zero, compare)
     async_proofs(path, cli, zero)
