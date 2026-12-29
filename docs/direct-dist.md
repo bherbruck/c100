@@ -16,8 +16,12 @@ bin/c100 check --project demo --entry --json
 Both commands write one schema 1 object to stdout. A successful check
 exits 0 with an empty diagnostics list. An ordinary source rejection
 exits 1 with the first error code, path and half-open byte range within
-that file. The standalone messages describe the error category. The
-bootstrap can add more detail and secondary diagnostics.
+that file. Scalar conversion failures name both types and out-of-range
+integer literals name the target type. A lexical error on an unexpected
+UTF-8 character covers all its bytes. The [diagnostic tests](../tools/test_seed_diagnostics.py)
+compare the full report with the bootstrap for every acceptance case,
+including syntax errors and invalid operands in skipped branches.
+Other failures can still differ in wording or secondary diagnostics.
 
 For name and type errors in a generic specialization, `check --json`
 includes up to eight `E0400` rows whose messages start with

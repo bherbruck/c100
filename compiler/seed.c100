@@ -645,7 +645,10 @@ i32 triviaFrom(i32 offset,i32 priorSize) {
                 i = i + 2;
                 while (true) {
                     i32 b = scanByte(i,priorSize);
-                    if (b < 0) { fail(1, begin, i); }
+                    if (b < 0) {
+                        if (sourceDetail()) { set(VM_FRAME,JSON_LEXICAL,1); }
+                        fail(1, begin, i);
+                    }
                     if (b == 42 && scanByte(i + 1,priorSize) == 47) { break; }
                     i = i + 1;
                 }
@@ -695,6 +698,10 @@ i32 scanFrom(i32 t,i32 offset,i32 priorSize) {
         }
         if (incomplete || letter(scanByte(i,priorSize)) == 1) {
             while (letter(scanByte(i,priorSize)) == 1 || digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
+            if (sourceDetail()) {
+                if (incomplete) { set(VM_FRAME,JSON_LEXICAL,2); }
+                else { set(VM_FRAME,JSON_LEXICAL,3); }
+            }
             fail(1, offset, i);
         }
         set(END, t, i);
@@ -706,7 +713,14 @@ i32 scanFrom(i32 t,i32 offset,i32 priorSize) {
         set(END, t, i + 2);
         return pair;
     }
-    if (punctuation(c) == 0) { fail(1, i, i + 1); }
+    if (punctuation(c) == 0) {
+        if (sourceDetail()) { set(VM_FRAME,JSON_LEXICAL,4); }
+        // The validation pass has already checked UTF-8. Include the
+        // entire unexpected character in the diagnostic and token error.
+        i32 stop=i+1;
+        while (scanByte(stop,priorSize)>=128 && scanByte(stop,priorSize)<192) { stop=stop+1; }
+        fail(1, i, stop);
+    }
     set(END, t, i + 1);
     return c;
 }
@@ -768,9 +782,27 @@ i32 peek() { return kind(at()); }
 void advance() { save(CURSOR, at() + 1); }
 void reject(i32 code, i32 t) { fail(code, start(t), finish(t)); }
 
+// The diagnostic walk records one expectation per declaration. A
+// negative retry bound hides all tokens after the first local error.
+const i32 NEED_EXPRESSION= -1;
+const i32 NEED_IDENTIFIER= -2;
+
+void expectedSyntax(i32 k) {
+    if (!sourceDetail()) { return; }
+    if (reg(RETRY_SYNTAX)<0 && reg(DIAGNOSTIC_SITE)!=0) { return; }
+    if (k==ID) { k=NEED_IDENTIFIER; }
+    if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || (k>0 && k<128 && punctuation(k)!=0)) {
+        set(VM_FRAME,JSON_TOKEN,k);
+        set(VM_FRAME,JSON_TOKEN_START,start(at()));
+    }
+}
+
 void expect(i32 k) {
     if (peek() == UNSUPPORTED) { reject(200, at()); }
-    if (peek() != k) { reject(100, at()); }
+    if (peek() != k) {
+        expectedSyntax(k);
+        reject(100, at());
+    }
     advance();
 }
 
@@ -1936,6 +1968,19 @@ bool sequenceConversion(i32 ty,i32 want) {
         (!arrayType(ty) || arrayLength(ty)==arrayLength(want));
 }
 
+void rejectConversion(i32 t,i32 want,i32 ty) {
+    if (sourceDetail() && batchScalar(want)) {
+        i32 actual=ty;
+        if (actual==INT) { actual=I32; }
+        if (floatHint(actual)) { actual=F64; }
+        if (batchScalar(actual)) {
+            set(VM_FRAME,JSON_EXPECTED,want);
+            set(VM_FRAME,JSON_ACTUAL,actual);
+        }
+    }
+    reject(400,t);
+}
+
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
 // Negative destinations denote invariant sequences or tagged values.
@@ -1953,7 +1998,9 @@ void conversion(i32 t, i32 want) {
     if (sequence(want) && sequence(ty)) {
         if (!sequenceConversion(ty,want)) { reject(400,t); }
     } else {
-        if (want >= 0 || ty >= 0) { reject(400, t); }
+        if (want >= 0 || ty >= 0) {
+            rejectConversion(t,want,ty);
+        }
     }
     queueConversion(t, want);
 }
@@ -2637,7 +2684,10 @@ u64 roundedRatio(i32 bias, i32 precision, u64 unit, slice_mut<u64> a, usize n,
 u64 checkedMagnitude(i32 k, i32 t, i32 negative) {
     u64 n = magnitude(t, negative);
     if (negative != 0 && integerWidth(k) > 0) { fail(400, start(t - 1), finish(t)); }
-    if (n > literalLimit(k, negative)) { fail(401, start(t - negative), finish(t)); }
+    if (n > literalLimit(k, negative)) {
+        if (sourceDetail() && integerWidth(k)!=0) { set(VM_FRAME,JSON_EXPECTED,k); }
+        fail(401, start(t - negative), finish(t));
+    }
     return n;
 }
 
@@ -2713,8 +2763,8 @@ i32 commonType(i32 t, i32 a, i32 z) {
     i32 x = valueType(a);
     i32 y = valueType(z);
     if (kind(t) == AND || kind(t) == OR) {
-        if (x != BOOL && x != PENDING_TRY) { reject(400, a); }
-        if (y != BOOL && y != PENDING_TRY) { reject(400, z); }
+        if (x != BOOL && x != PENDING_TRY) { rejectConversion(a,BOOL,x); }
+        if (y != BOOL && y != PENDING_TRY) { rejectConversion(z,BOOL,y); }
         return BOOL;
     }
     if (tagged(x) || tagged(y) || x == PENDING_TAG || y == PENDING_TAG) { reject(400, t); }
@@ -4204,6 +4254,10 @@ i32 primary() {
     }
     // A qualified call through std.slice is distinct from slice<T>.
     if (k == SLICE && kind(t + 1) == 46) { set(KIND, t, ID); }
+    if (peek()!=ID && peek()!=UNSUPPORTED) {
+        expectedSyntax(NEED_EXPRESSION);
+        reject(100,t);
+    }
     expect(ID);
     if (reg(CLAUSE) != 0) { checkClauseIndex(t, at()); }
     if (resultName(t)) {
@@ -17281,7 +17335,16 @@ void skipBlock() {
 
 void parameter(i32 definition, i32 index) {
     i32 first = at();
+    if (peek()==0 || peek()==41 || peek()==44 || peek()==INT || peek()==DECIMAL || peek()==38) {
+        expectedSyntax(ID);
+        reject(100,first);
+    }
     i32 k = readType();
+    if (k==VOID) {
+        expect(ID);
+        if (sourceDetail()) { set(VM_FRAME,JSON_EXPECTED,VOID); }
+        fail(400,start(first),finish(at()-1));
+    }
     requireStorage(k,first);
     if (!slotType(k)) { reject(200, first); }
     // A local callback can outlive the scope used to resolve its
@@ -23813,6 +23876,16 @@ const i32 JSON_LOWERING=5125;
 const i32 JSON_CORE_OPERATION=5126;
 const i32 JSON_CORE_SIGNATURE=5127;
 const i32 JSON_BORROW_PLACE=5128;
+// Only the failing path saves diagnostic context. Bind expected
+// punctuation to the offending byte so recovery cannot reuse it.
+// Source checking precedes certificate lookup. Use the same
+// spelling on both paths without enabling instance collection.
+bool sourceDetail() { return io_mode()==CHECK_JSON; }
+const i32 JSON_EXPECTED=5129;
+const i32 JSON_ACTUAL=5130;
+const i32 JSON_TOKEN=5131;
+const i32 JSON_TOKEN_START=5132;
+const i32 JSON_LEXICAL=5133;
 bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson() || taskJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
@@ -24094,6 +24167,21 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         while (vmByte(p)>0) { jsonChar(vmByte(p)); p=p+1; }
         return;
     }
+    if (code==1 && sourceDetail()) {
+        i32 reason=io_get(VM_FRAME,JSON_LEXICAL);
+        if (reason==1) { /* Unterminated block comment */ irText3(7051976687465871189,7766386527836910324,65789479536554400); return; }
+        if (reason==2) { /* Expected exponent digits */ irText3(2362586219771870277,2371632489022897253,3982730327268); return; }
+        if (reason==3) { /* Suffix on decimal literal */ irText3(7988967678060116691,2367071988301263392,478352733189356); return; }
+        if (reason==4) { /* Unexpected source character */ irText3(7343558099683866453,2363140309765640292,8271937266907640931); return; }
+    }
+    if (code==100 && sourceDetail() && io_get(VM_FRAME,JSON_TOKEN)!=0 &&
+        io_get(VM_FRAME,JSON_TOKEN_START)==first) {
+        if (io_get(VM_FRAME,JSON_TOKEN)==NEED_IDENTIFIER) { /* Expected identifier */ irText3(2362586219771870277,7337378982827487849,114); return; }
+        if (io_get(VM_FRAME,JSON_TOKEN)==NEED_EXPRESSION) { /* Expected expression */ irText3(2362586219771870277,8058012437390834789,110); return; }
+        /* Expected ' */ irText2(2362586219771870277,39);
+        irByte(io_get(VM_FRAME,JSON_TOKEN)); irByte(39);
+        return;
+    }
     if (code==1) { /* Invalid source bytes or token */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(111117114); irChars(99101032); irChars(98121116); irChars(101115032); irChars(111114032); irChars(116111107); irChars(101110000); return; }
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
     if (code==200) { /* Unsupported construct or compiler limit */ irChars(85110115); irChars(117112112); irChars(111114116); irChars(101100032); irChars(99111110); irChars(115116114); irChars(117099116); irChars(32111114); irChars(32099111); irChars(109112105); irChars(108101114); irChars(32108105); irChars(109105116); return; }
@@ -24132,6 +24220,21 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         } else {
             /* ' exceeds depth 48 */ irText2(8343366009563467815,4064643005978079776);
         }
+        return;
+    }
+    if (code==400 && sourceDetail() && io_get(VM_FRAME,JSON_EXPECTED)==VOID) {
+        /* Parameter cannot be void */ irText3(8271937338812969168,7080172631312855456,3464394281061);
+        return;
+    }
+    if (code==400 && sourceDetail() && batchScalar(io_get(VM_FRAME,JSON_EXPECTED)) &&
+        batchScalar(io_get(VM_FRAME,JSON_ACTUAL))) {
+        /* Expected  */ irText(2362586219771870277); scalarSpelling(io_get(VM_FRAME,JSON_EXPECTED));
+        /* , got  */ irText(1130884616236); scalarSpelling(io_get(VM_FRAME,JSON_ACTUAL));
+        return;
+    }
+    if (code==401 && sourceDetail() && integerWidth(io_get(VM_FRAME,JSON_EXPECTED))!=0) {
+        /* Literal is outside  */ irText3(7584540125225104588,7334577770812133491,32); scalarSpelling(io_get(VM_FRAME,JSON_EXPECTED));
+        /*  range */ irText(3498214717728);
         return;
     }
     if (code==400) { /* Type or signature mismatch */ irChars(84121112); irChars(101032111); irChars(114032115); irChars(105103110); irChars(97116117); irChars(114101032); irChars(109105115); irChars(109097116); irChars(99104000); return; }
@@ -29272,6 +29375,10 @@ void docType(i32 k) {
         irByte(62);
         return;
     }
+    scalarSpelling(k);
+}
+
+void scalarSpelling(i32 k) {
     if (k==I8) { /* i8 */ irText(7273); return; }
     if (k==I16) { /* i16 */ irText(891113); return; }
     if (k==I32) { /* i32 */ irText(825833); return; }
@@ -31493,11 +31600,11 @@ void syntaxError() {
 
 void syntaxNeed(i32 k) {
     if (reg(RETRY_SYNTAX)>=0) { expect(k); }
-    else { if (!syntaxTake(k)) { syntaxError(); } }
+    else { if (!syntaxTake(k)) { expectedSyntax(k); syntaxError(); } }
 }
 
 void syntaxId() {
-    if (!syntaxName(peek())) { syntaxError(); return; }
+    if (!syntaxName(peek())) { expectedSyntax(ID); syntaxError(); return; }
     advance();
 }
 
@@ -31609,6 +31716,7 @@ void syntaxPrimary() {
         if (!syntaxTake(125)) { syntaxList(125,true); }
         return;
     }
+    if (!syntaxName(k)) { expectedSyntax(NEED_EXPRESSION); syntaxError(); return; }
     syntaxId();
 }
 
@@ -31871,6 +31979,9 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
             set(KIND,next,0);
             save(CURSOR,first); save(DEPTH,0); save(POLLING,0);
             save(RETRY_SYNTAX,-next); save(DIAGNOSTIC_SITE,0);
+            i32 expectedToken=io_get(VM_FRAME,JSON_TOKEN);
+            i32 expectedStart=io_get(VM_FRAME,JSON_TOKEN_START);
+            set(VM_FRAME,JSON_TOKEN,0);
             recoverDeclaration();
             set(KIND,next,saved);
             i32 token=reg(DIAGNOSTIC_SITE);
@@ -31881,6 +31992,8 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
                 jsonDiagnostic(code,start(token),finish(token),0,0,0,noAccuracy(),0);
                 count=count+1;
             }
+            set(VM_FRAME,JSON_TOKEN,expectedToken);
+            set(VM_FRAME,JSON_TOKEN_START,expectedStart);
         }
         first=next;
     }
