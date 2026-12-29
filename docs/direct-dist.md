@@ -1315,7 +1315,8 @@ evidence file. Before printing a success, the command reopens the evidence
 and requires an identical second replay report and matching graph
 revisions before and after both replays. This works with an empty
 `PATH` and no temporary files. A rejected proof returns status 1.
-A malformed or inconsistent success returns status 2 without a report.
+Both replay passes require empty stderr for success. A malformed or
+inconsistent response returns status 2 without a report.
 Use stable inputs. Matching reports do not guarantee byte-identical
 evidence, or detect reverted edits or edits after the last read.
 
@@ -2676,7 +2677,9 @@ bin/c100 schedule --project app --locked pins read_one --input-hex 2a --save rea
 bin/c100 schedule --project app --locked pins read_one --replay read.json
 ```
 
-A plain trial works with an empty PATH. For project save and replay,
+A plain trial works with an empty PATH. The planner checks diagnostics
+on a separate pipe, including the final newline and worker status, before
+releasing a trace. For project save and replay,
 the adapter snapshots `main.c100` and the supplied lock or generates
 a private lock. It rechecks the graph and participant files before
 publishing a witness or printing a replay verdict. Replacing a witness
@@ -3631,10 +3634,17 @@ sequence, even for a pass with no witness. These checks add two graph
 passes without repeating any trial. Enumeration also checks the reported
 domain, verdict, resource trap classification and witness arguments
 against the last attempted bit pattern. The VM owns signature checks,
-execution and trap comparison. A malformed report or a detected graph
-change exits 2 without printing a result or publishing a case. Plain file
-commands still work with an empty `PATH` and no temporary files. Keep
-inputs stable throughout. A change reverted between checks can escape
+execution and trap comparison.
+
+Plain file fuzzing, exhaustive checks, plain schedule trials and file
+proof replay send stdout and stderr to separate planner processes.
+The diagnostic reader accepts at most 4,096 bytes of printable ASCII
+and line feeds per worker. A valid witness or report requires empty
+stderr. A source rejection requires an empty report and a complete
+diagnostic with an ordered byte span. A malformed report or a detected
+graph change exits 2 without printing a result or publishing a case.
+Plain file commands still work with an empty `PATH` and no temporary
+files. Keep inputs stable throughout. A change reverted between checks can escape
 detection.
 
 A standalone case is a canonical single-line JSON array ending in LF

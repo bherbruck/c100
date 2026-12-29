@@ -8790,6 +8790,61 @@ bool bindingCapacity(i32 first,i32 end) {
     return p>0 && io_read(p)==41 && p+1==end;
 }
 
+// The VM and proof reader can reject source before producing a
+// report. Require one complete diagnostic with an ordered byte span.
+// Resource limits may supply their measured counts on another line.
+bool trialRejection(i32 stop) {
+    i32 first=2;
+    i32 code=caseCode(first)-REJECT_CODE;
+    if (code<=0) {
+        i32 line=first;
+        while (line<stop && io_read(line)!=10) { line=line+1; }
+        if (!bindingCapacity(first,line)) { return false; }
+        first=line+1;
+        code=caseCode(first)-REJECT_CODE;
+        if (code!=200) { return false; }
+    }
+    if (code<=0 || code>=5000) { return false; }
+    /* " at [" */ i32 low=scheduleText(first+5,24496648352);
+    if (low<0) { return false; }
+    i32 comma=endDigits(low);
+    i32 high=endDigits(comma+1);
+    i32 begin=natural(low,comma);
+    i32 end=natural(comma+1,high);
+    if (begin<0 || end<begin || end>4194304 || io_read(comma)!=44 ||
+        io_read(high)!=41 || io_read(high+1)!=10) { return false; }
+    return high+2==stop || (code==200 && first==2 && bindingCapacity(high+2,stop-1));
+}
+
+// NUL role stderr NUL status NUL. The report runs on a separate
+// pipe. Return 1 followed by the two decimal flags expected by the
+// report checker: status (0/1), source diagnostic (0/1). A silent
+// checker or a signal cannot produce a successful receipt.
+i32 trialDiagnostic(i32 role) {
+    if (io_read(0)!=0 || io_read(1)!=role) { return 2; }
+    i32 stop=2;
+    while (io_read(stop)>0) {
+        i32 c=io_read(stop);
+        if (stop>=4098 || (c!=10 && (c<32 || c>126))) { return 2; }
+        stop=stop+1;
+    }
+    i32 end=endDigits(stop+1);
+    i32 status=natural(stop+1,end);
+    if (io_read(stop)!=0 || status<0 || status>255 ||
+        io_read(end)!=0 || io_read(end+1)!= -1) { return 2; }
+    if (stop==2) {
+        if (status==0) { return 100; }
+        // Replay needs an actual rejection. No silent denial.
+        if (status==1 && role!=80) { return 110; }
+        return 2;
+    }
+    // Preserve tool diagnostics without treating them as evidence.
+    copyRange(2,stop);
+    if (io_finish()!=0) { return 2; }
+    if (status==1 && io_read(stop-1)==10 && trialRejection(stop)) { return 111; }
+    return 2;
+}
+
 // Both MCP and the CLI use the project binding worker. MCP consumes a
 // private detail line after a source diagnostic. Only the canonical span
 // and (for E0200) human-readable capacity message belong on CLI stderr.
@@ -8978,6 +9033,7 @@ i32 main() {
         if (io_async(-2,-2)!=2) { return 2; }
         i32 role=io_async(-2,0);
         if (role==67 || role==71 || role==75) { return projectInventory(role); }
+        if (role==70 || role==69 || role==84 || role==80) { return trialDiagnostic(role); }
         return abiSize(role);
     }
     if (io_mode()==149) { return suiteSize(); }

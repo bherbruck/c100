@@ -2454,6 +2454,31 @@ def file_replay_protocol(folder):
     plan = folder / "bin/c100-plan"
     shutil.copy2(folder / "bin/c100", cli)
     (proxy / "c100-plan").symlink_to(plan)
+    # Only the C100 diagnostic reader may classify the bytes on stderr.
+    # The outer report checker gets two flags in its receipt. A plain
+    # source rejection differs from a valid negative VM verdict.
+    def reader(role, body, status=2, output=b""):
+        result = subprocess.run([plan,"--scan-graph",role],input=b"\0"+role.encode()+body,
+                                env={"PATH":""},capture_output=True,timeout=10)
+        assert (result.returncode,result.stdout,result.stderr)==(status,output,b""),(body[:80],result)
+    ok = b"\0000\0"
+    failed = b"\0001\0"
+    message = b"E0301 at [0,1)\n"
+    limit = b"Exceeded cells per array (limit 4096, requested 4097)\n"
+    for role in ("P","F","E","T"):
+        reader(role,ok,100)
+        reader(role,failed,2 if role=="P" else 110)
+        reader(role,message+failed,111,message)
+        reader(role,b"unexpected\n"+ok,2,b"unexpected\n")
+        for reason in (b"E0200 at [4,5)\n"+limit,limit+b"E0200 at [4,5)\n"):
+            reader(role,reason+failed,111,reason)
+        for bad in (b"",ok[:-1],ok+b"!",b"\00000\0",b"\000256\0",b"\0"+ok,
+                    b"\0"+failed,b"x"*4097+failed,message+b"\0"+failed):
+            reader(role,bad)
+        for bad in (b"\n",b"unexpected\n",message[:-1],message+b"\n",message*2,
+                    b"E0301 at [1,0)\n",b"E0301 at [0,4194305)\n",b"T0002 at [0,1)\n",
+                    message+limit,b"E0200 at [4,5)\nExceeded bogus\n"):
+            reader(role,bad+failed,2,bad)
     raw = proxy / "c100-ir"
     raw.write_text(r'''#!/bin/sh
 case "$1" in
@@ -2469,6 +2494,9 @@ case "$CHANGE" in
     report) exec "$CAT" receipt ;;
     error) "$REAL" "$@"; exit 1 ;;
     diagnostic) printf 'unexpected\n' >&2 ;;
+    nul) printf '\000' >&2 ;;
+    newline) printf '\n' >&2 ;;
+    noise) printf 'unexpected\n' >&2; exit 1 ;;
 esac
 "$REAL" "$@" || exit $?
 if [ ! -e once ]; then
@@ -2514,7 +2542,7 @@ fi
         assert path.read_bytes() != before and (root / "calls").read_bytes() == b"rr"
         path.write_bytes(before)
         assert run().stdout == issued
-    for change in ("error", "diagnostic", "noisy", "missing"):
+    for change in ("error", "diagnostic", "noisy", "missing", "nul", "newline", "noise"):
         run(change, 2)
     for bad in (b"", issued[:-1], issued + issued, issued + b"\0", pinned,
                 issued.replace(b"midpoint", b"elsewhere"),
@@ -3465,6 +3493,18 @@ def schedule_commands(folder):
                                  capture_output=True,timeout=10)
             assert mixed.returncode==2 and not mixed.stdout and b"unexpected" in mixed.stderr
             assert not refused.exists()
+        # Even a valid report cannot hide NUL output on the diagnostic
+        # channel or supply a final trailer if the checker fails.
+        engine.write_text(r"""#!/bin/sh
+"$CAT" "$PRODUCER"
+printf '\000' >&2
+""")
+        import shutil
+        for payload in (report, report+b"\00000+"):
+            output.write_bytes(payload)
+            rejected = subprocess.run([cli,"schedule",source,"run"],
+                env=dict(env,PATH="",CAT=shutil.which("cat")),capture_output=True,timeout=10)
+            assert rejected.returncode==2 and not rejected.stdout,rejected
         engine.write_text('#!/bin/sh\ncat "$PRODUCER"\nexit "$STATUS"\n')
         # A bad regeneration is a tool failure. It must not become a JSON
         # mismatch or change the original witness.
