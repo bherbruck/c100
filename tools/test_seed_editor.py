@@ -1092,6 +1092,8 @@ def diagnostic_details(launch, folder, reference=False):
         ("struct Row{i32 free;u8 free;};", "E0302", "u8 free;", "Duplicate name 'free'"),
         ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
          "Name 'input' is reserved or already visible"),
+        ("type F=fn(void /* λ */ x)->void;", "E0400", "void /* λ */ x", "Parameter cannot be void"),
+        ("type F=fn(void n,fn(i32)->void n)->void;", "E0302", "fn(i32)->void n", "Duplicate name 'n'"),
         ("type Empty=void*;", "E0400", "void*", "Expected a value"),
         ("type Empty=Result<void,i32*>;", "E0400", "Result<void,i32*>", "Expected a value"),
         ("type Big=u8[18446744073709551616];", "E0401", "u8[18446744073709551616]", "Integer is out of range"),

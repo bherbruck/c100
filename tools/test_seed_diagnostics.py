@@ -561,6 +561,20 @@ def pointer_aliases(cli, zero):
         # The first non-storable arm wins, even before adding the tag.
         huge = "u8[1152921504606846975]"
         for body, site, code in (
+                ("type A=fn(void)->i32;", "void", "E0400"),
+                ("type V=void;type A=async fn(V item)->void;", "V item", "E0400"),
+                ("void f(fn_ref(void x)->void h){}", "void x", "E0400"),
+                ("struct R{fn(fn(void x)->void)->i32 f;};", "void x", "E0400"),
+                ("type A=fn(void x,i32 x)->i32;", "i32 x", "E0302"),
+                ("type A=fn(i32 x,void x)->i32;", "void x", "E0302"),
+                ("type A=fn(void x,fn(i32)->void x)->i32;", "fn(i32)->void x", "E0302"),
+                ("type A=fn(void x,void y)->i32;", "void x", "E0400"),
+                ("void f(void x,i32 x){}", "i32 x", "E0302"),
+                ("void f(i32 x,void x){}", "void x", "E0302"),
+                ("#extern_c void use(void x);", "void x", "E0400"),
+                ("void f(){auto h=fn(void x,i32 x)->i32{return 0;};}", "i32 x", "E0302"),
+                ("void f(){auto h=fn(void x)->i32{return 4;};}", "void x", "E0400"),
+                ("T id<T>(T x){return x;}void f(){id::<void>(4);}", "void", "E0400"),
                 ("type A=void*;", "void*", "E0400"),
                 ("struct Box{void item;};", "void item;", "E0400"),
                 ("type A=void;type B=own A*;", "own A*", "E0400"),
@@ -942,6 +956,9 @@ def callback_syntax(cli, zero):
                     "E0100", start, end, message), (marked, issue)
                 start = end + len(parts[i*2+2].encode())
 
+        for spelling in ("fn", "fn_ref", "async fn"):
+            compare("void f(" + spelling + "(void |mut|)->i32 h){}", "Expected ')'")
+            compare("struct R{" + spelling + "(void |123|)->i32 op;};", "Expected ')'")
         name = "Expected identifier"
         for result in ("|fn|(i32)->i32", "fn_ref|(|i32)->i32", "async |fn|(i32)->i32"):
             cb = "fn(i32)->" + result
@@ -981,6 +998,14 @@ def callback_syntax(cli, zero):
                                   text=True, env={"PATH": ""}) as child:
                 try:
                     assert json.loads(child.stdout.readline())["ok"]
+                    edit = prefix + "void f(fn(void n,i32 n)->i32 x){}" + main
+                    src.write_text(edit)
+                    child.stdin.write("reload 1\n")
+                    child.stdin.flush()
+                    rejected = json.loads(child.stdout.readline())
+                    assert not rejected["ok"] and rejected["revision"] == 1, rejected
+                    issue, = rejected["diagnostics"]
+                    assert issue["code"] == "E0302" and edit[issue["start"]:issue["end"]] == "i32 n", rejected
                     edit = prefix + good.replace("i32 x", "fn_ref(i32)->i32 x") + main
                     src.write_text(edit)
                     start = edit.index("fn_ref") + len("fn_ref")

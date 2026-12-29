@@ -54,7 +54,10 @@ The compiler resolves an inline signature's parameter and result types
 during layout. Its predicates see the declaring module's constants,
 including later declarations. A field that forces a tagged alias from
 another module uses that alias's own scope. Parameter labels can differ
-when equivalent contracts refer to the same parameter positions.
+when equivalent contracts refer to the same parameter positions. A
+callback can return `void`. A `void` parameter is rejected at its
+complete declaration, including any label. Duplicate parameter labels
+take precedence over that storage error.
 
 A thin field stores one pointer. Its complete signature still participates
 in cycle detection, the 32-level record and callback layout limit, and
