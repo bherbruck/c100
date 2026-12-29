@@ -10096,6 +10096,30 @@ i32 rangeExpr(i32 t, i32 depth) {
         if (k == 37) { rangeEdge(2, t, y); }
         return t;
     }
+    // Both subexpressions have already passed their own checks.
+    // An unsigned value bounded above by zero is exactly zero. Use
+    // the current snapshots, never an earlier initializer.
+    if (k==43 && reg(VARIANT)!=0 && terminating(reg(CURRENT))) {
+        if (ranged(x,0,false)) { return y; }
+        if (ranged(y,0,false)) { return x; }
+        // Offset + (end - offset) equals end. Only use direct,
+        // immutable operand snapshots. A fresh read cannot supply an
+        // offset from a previous call. Also accept the reversed sum.
+        i32 sub=b;
+        i32 offset=x;
+        if (kind(a)==45) { sub=a; offset=y; }
+        if (kind(sub)==45) {
+            i32 end=io_get(LEFT,sub);
+            i32 amount=io_get(RIGHT,sub);
+            if ((kind(end)==ID || kind(end)==INT) && (kind(amount)==ID || kind(amount)==INT) &&
+                rangeAtom(amount)==offset) { return rangeAtom(end); }
+        }
+        if (kind(a)==INT && magnitude(a,0)==1) {
+            unitStep(t,y,true);
+            rangeRequire(boundedStep(t,y,x,true));
+            return t;
+        }
+    }
     // A same-width sum witness can prove (n-c)+d safe even when
     // the framed n is a synthetic key without a type-bearing token.
     if (k==43 && reg(VARIANT)!=0 && kind(a)==45 && kind(b)==INT &&

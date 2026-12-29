@@ -201,8 +201,13 @@ A direct equality between an unsigned parameter and a literal supplies
 that parameter’s concrete value in either operand order. The trial keeps
 other bindings independent. For example, under `n == 42`, assigning
 `n = n - 43` gives a concrete underflow. An inclusive upper bound below
-the type maximum can independently prove that `n + 1` is safe. This
-proof uses the current value after any intervening assignments.
+the type maximum can independently prove that `n + 1` or `1 + n` is
+safe. A guard proving an unsigned addend is at most zero makes that
+addend exactly zero. The checker can also recognize `n + (m - n)` and
+`(m - n) + n` as `m` after checking the subtraction and matching the
+offset to the same snapshot of `n`. All these proofs use current values
+after intervening assignments. The emitted operations retain their
+ordinary checks and evaluation order.
 
 For a simple unsigned loop measure, the checker can also report
 `decreases refuted` at the variant clause. It tries the first guard with

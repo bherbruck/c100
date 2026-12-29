@@ -2286,6 +2286,27 @@ i32 main(){
                 for tail in ("", "n=n-1;"):
                     compare(f"module strides;#terminates void f({ty} n){{while(n>0)"
                             f"#decreases(n){{n={rhs};{tail}}}}}", reset != bool(tail))
+            for guard, expr in (("n<m", "1+n"), (f"n<{maximum}", "1+n"),
+                                ("m>=n", "n+(m-n)"), ("m>=n", "(m-n)+n"),
+                                ("n==m", "n+(m-n)"), ("n==0", "n+m"),
+                                ("n<=0", "m+n"), ("n==0", "(n+m)-m")):
+                compare(f"module strides;#terminates {ty} f({ty} n,{ty} m){{"
+                        f"while({guard})#decreases(n){{return {expr};}}return n;}}", True)
+        # An apparently cancelling expression must still check its
+        # intermediate results and use the very same offset snapshot.
+        for guard, body in (("n>m", "return n+(m-n);"),
+                            ("n<=m", "return m+(m-n);"),
+                            ("n>=m", "return n+(m-n);"),
+                            ("n==0", "n=1;return n+m;"),
+                            ("n<=0", "n=m;return m+n;"),
+                            ("n<m", "n=255;return 1+n;"),
+                            ("n<255", "if(m>0){n=255;}return 1+n;"),
+                            ("n>=0", "return (n+m)-m;")):
+            src.write_text(f"module strides;#terminates u8 f(u8 n,u8 m){{"
+                           f"while({guard})#decreases(n){{{body}}}return n;}}")
+            for exe in (zero, cli):
+                report = json.loads(run(exe, "check", src, "--json", status=1))
+                assert report["diagnostics"][0]["code"] == "E0700", (guard, body, report)
         # A write to another binding cannot reset n. Do not splice
         # together the two sides of a branch or skip an intervening write.
         for body in ("m=0;return 1/n;", "n=0;n=1;return 1/n;",
