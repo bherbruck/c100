@@ -146,6 +146,13 @@ relative filename and its bytes. Qualified names come from bounded
 identifier tokens, excluding comments and spaces. The original byte
 range still covers the full expression or import clause.
 
+The installed parity reports also compare secondary diagnostics in
+order, including their position among generic caller frames, owning
+file, code, message and byte span. The reports record matching counts
+in `secondaryDiagnostics` and preserve both lists on a mismatch in
+`secondaryDifferences`. The [termination cases](seed-assert.md#termination-diagnostics-and-concrete-overflow)
+distinguish an unknown result from a replayed counterexample.
+
 Repeated scalar `Option` expansion reaches the same 48-instance limit
 on both paths. More than one tagged layer per call can exhaust the
 [standalone storage limits](../compiler/README.md) sooner.
