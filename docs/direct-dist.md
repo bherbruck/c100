@@ -192,8 +192,11 @@ message on both live and cached diagnostics.
 
 Configure an LSP client to launch `bin/c100 lsp` from the extracted
 package. The server tracks UTF-16 edits and reports the first diagnostic
-for each standalone module. Identical text and exact repairs can reuse
-cached results. For imports, start `bin/c100 lsp ROOT`. To check the
+for each standalone module. Enable
+[type hints and symbol highlighting](seed-editor.md#navigation-in-unsaved-documents)
+in your editor to see inferred local types and the uses of a selected
+binding. Identical text and exact repairs can reuse cached results.
+For imports, start `bin/c100 lsp ROOT`. To check the
 unsaved project entry with optional locks, start
 [`bin/c100 lsp --project DIR [--locked PINS]`](seed-editor.md#editing-a-project-entry).
 The launcher grants the specified project and installed standard
