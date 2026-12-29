@@ -273,3 +273,93 @@ do
         --rounds 11 --reuse-both --edit "$edit" >"$study/live-$edit.json"
 done
 ```
+
+## Local loans in a large module
+
+Checking an array access used to walk all declarations visible at that
+point. In a large module that meant examining thousands of unrelated
+functions and constants on every access. Live checking now stops the
+search for local pointer and slice loans at the exact indexed module
+head. The language requires module constants to be scalar. The checker
+still visits parameters, captures, local constants and loans beyond the
+64 tracked slots. The [regressions](../tools/test_seed_live.py) check
+the failure spans against a fresh interpreter and call the previous
+revision after each rejection.
+
+The [paired and phase results](compiler-loans.json) compare `b7ba6cb` →
+`1646b18` using the 3,054,245-byte compiler source at `b7ba6cb`. Every
+measured edit checked 46 bodies and reused 2,012 in both builds. Both
+rejected the final unknown name with E0301 and preserved the prior result.
+
+| Edit | Median ms | P95 ms | Faster pairs | Session CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Literal | 400.71 → 321.96 | 871.82 → 687.56 | 11 of 15 | 3,923.08 → 3,125.32 |
+| Parentheses | 472.85 → 414.40 | 751.13 → 723.89 | 9 of 15 | 4,466.39 → 4,122.64 |
+
+The single rejected parentheses edit took 613 → 949 ms. P95 is the
+maximum of 15 samples and includes scheduling delays on the shared
+four-CPU Linux host. Phase runs were separate and used the same two
+commands of six measured edits per build as the input validation study.
+
+| Edit | Mean check ms | Mean relocation ms | Mean declarations ms | Mean command CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Literal | 111.58 → 63.60 | 67.41 → 41.47 | 72.59 → 73.84 | 2,882.02 → 2,556.28 |
+| Parentheses | 137.38 → 70.78 | 114.72 → 109.52 | 77.69 → 84.41 | 3,355.40 → 2,833.37 |
+
+Relocation code did not change. Its timing variation illustrates the
+effect of concurrent work. With parentheses, relocation remained the
+largest measured component after the change.
+
+### Control with a fixed body
+
+A one-function program updates an array 64 times. Only the number of
+unrelated scalar constants changes across rows. Every edit checks the
+whole body. The mean check phase includes setup and excludes resolution
+and relocation. With zero constants, measured checking time increased.
+The larger rows show how this cost previously grew with the module.
+
+| Constants | Median ms | Mean check ms | Mean command CPU ms |
+| ---: | ---: | ---: | ---: |
+| 0 | 5.86 → 5.26 | 1.06 → 1.98 | 36.24 → 35.00 |
+| 128 | 8.37 → 6.37 | 5.10 → 0.98 | 47.66 → 44.72 |
+| 2,048 | 57.22 → 37.45 | 32.96 → 2.57 | 262.32 → 147.34 |
+
+### Reproduce the loan search study
+
+Run the preceding input validation commands with the following changes.
+
+* Set `study=build/loan-search`. Replace `e145ad1` with `b7ba6cb`
+  and `c551f87` with `1646b18` throughout.
+* In the phase assertions, expect 2,058 functions and 2,012 reused.
+  Use `--rounds 15` in the paired driver.
+
+Then measure the control with the same tools. Pool the 12 elapsed
+samples per build and size, taking the sixth smallest for the median.
+Divide summed `body_totals_us.check` by 12,000 to obtain milliseconds
+per edit. CPU is the mean per complete command.
+
+```sh
+python3 - "$study" >"$study/scaling.json" <<'PY'
+import json, resource, subprocess, sys
+from pathlib import Path
+def cpu():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+study = Path(sys.argv[1])
+path = study/"access.c100"
+rows = []
+for n in (0, 128, 2048):
+    path.write_text("module access;\n" + "".join(f"const i32 k{i}={i};\n" for i in range(n)) +
+                    "i32 main(){i32[1] a=[40];" + "a[0]=a[0]+0;"*64 + "return a[0]+2;}")
+    for rev in ("b7ba6cb", "1646b18", "1646b18", "b7ba6cb"):
+        start = cpu()
+        raw = subprocess.check_output([study/rev/"bin/c100", "bench", path, "--replace",
+            "a[0]+2;", "a[0]+3;", "--samples", "6", "--warmup", "2", "--call", "main"])
+        elapsed = (cpu() - start)*1000
+        row = json.loads(raw)
+        assert row["results"] == [42,43] and row["totals"]["semantic_checked"] == 6
+        build = "before" if rev == "b7ba6cb" else "after"
+        rows.append(dict(constants=n, build=build, command_cpu_ms=elapsed, **row))
+print(json.dumps(rows, indent=2))
+PY
+```
