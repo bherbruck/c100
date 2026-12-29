@@ -918,6 +918,11 @@ tests and tools.
 
 ## Inspect source and emit LLVM
 
+The installed CLI accepts both `llvm` and `emit-llvm` for LLVM output.
+The bootstrap spelling `c100 llvm FILE` selects the same standalone backend
+and options as `c100 emit-llvm FILE`. The two compilers can produce
+different LLVM modules for the same program.
+
 The single-input commands write their products to standard output.
 They run only the installed planner and compiler. The command adapter
 does not start a C compiler, optimizer, linker or application.

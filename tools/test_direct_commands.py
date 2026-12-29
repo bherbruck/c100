@@ -2000,12 +2000,15 @@ def stream_commands(folder):
         ("interpret", [], ["--interpret"], main.replace(b"-123", b"true"), 1),
         ("tokens", [], ["--tokens"], main, 0),
         ("emit-llvm", [], [], main, 0),
+        ("llvm", [], [], main, 0),
+        ("llvm", [], [], main.replace(b"-123", b"true"), 1),
         ("c-header", [], ["--c-header"], bridge, 0),
     ]
     for flag, data in [("--print-result", main), ("--c-imports", bridge),
                        ("--c-api", b"module demo;pub i32 f(){return 7;}"),
                        ("--transform", transform), ("--transform-aarch64", transform)]:
-        cases.append(("emit-llvm", [flag], [flag], data, 0))
+        for spelling in ("emit-llvm", "llvm"):
+            cases.append((spelling, [flag], [flag], data, 0))
 
     def result(args, status, data=None):
         p = subprocess.run(args, input=data, env=env, capture_output=True, timeout=10)
@@ -2027,7 +2030,7 @@ def stream_commands(folder):
     source.write_bytes(main + b"#terminates i32 bad(){return 1/0;}")
     assert b"E070" in result([cli, "ir", source], 1)[1]
     result([cli, "eval", source, "--ir"], 2)
-    for command in ("ir", "interpret", "tokens", "emit-llvm", "c-header"):
+    for command in ("ir", "interpret", "tokens", "emit-llvm", "llvm", "c-header"):
         result([cli, command], 2)
         for flags in (["--locked", "path"], ["--opt", "2"], ["--stdin"],
                       ["--print-result", "--transform"], ["--c-imports", "--c-api"]):
@@ -2049,6 +2052,9 @@ def stream_commands(folder):
     for flags in (["--root",root]*2, ["--c-api","--root",root], ["--root",root,"--transform"],
                   ["--root",root,"--c-imports"], ["--root", root, "--print-result", "--print-result"]):
         result([cli, "emit-llvm", source, *flags], 2)
+    for flags in ([], ["--print-result"]):
+        args = [source, "--root", root, *flags]
+        assert result([cli, "llvm", *args], 0) == result([cli, "emit-llvm", *args], 0)
     assert b"helper.divide" in listing and b"demo.main" in listing
     assert f"binary / i32 [{start},{start+4})".encode() in listing
     for args in (["interpret",source,"--root",root], ["eval",source,"--root",root,"call","0"]):

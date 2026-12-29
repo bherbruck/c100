@@ -68,6 +68,7 @@ help_text() {
         'c100 lock FILE --c-imports [--root DIR] -o PIN' \
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
+        'c100 llvm accepts the same options as emit-llvm' \
         'c100 emit-llvm FILE [--root DIR] [--locked PIN] [--print-result]' \
         'c100 emit-llvm --project DIR [--locked PINS] [--print-result]' \
         'c100 emit-llvm FILE [--c-api | --c-imports | --transform | --transform-aarch64]' \
