@@ -32,6 +32,15 @@ def valid(s, cells, i, count, o, capacity, r):
 
 
 def vectors():
+    # Touching half-open intervals at the top of the address space.
+    # Move each by one byte (one word for scratch) into overflow.
+    yield 8, 8, MAX-3, 3, MAX-7, 4, 72
+    yield 8, 8, MAX-2, 3, MAX-7, 4, 72
+    yield 8, 8, MAX-7, 4, MAX-3, 3, 72
+    yield 8, 8, MAX-7, 4, MAX-2, 3, 72
+    yield MAX-71, 8, MAX, 0, MAX, 0, 4
+    yield MAX-63, 8, MAX, 0, MAX, 0, 4
+    yield 8, LIMIT, MAX, 0, MAX, 0, 4
     addresses = (0, 1, 7, 8, 16, 24, 28, 29, 30, 31, 32, 92, 95, 96, 99, 100,
                  MAX-63, MAX-7, MAX-4, MAX-3, MAX)
     for i, o, r in product(addresses, repeat=3):
@@ -47,15 +56,16 @@ def vectors():
         yield s & ~7, rng.getrandbits(61), i, rng.getrandbits(59), o, rng.getrandbits(59), r & ~3
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    for opt in ("0", "2"):
-        # No synthetic address is ever dereferenced.
-        lib = Path(tmp) / ("check" + opt + ".so")
-        subprocess.run([os.environ.get("C100_CLANG") or "clang", "-std=c99", "-O"+opt,
-                        "-fPIC", "-shared", "-ffreestanding", "-iquote", ROOT/"runtime",
-                        "-x", "c", "-", "-o", lib], input=SOURCE, text=True, check=True)
-        check = ct.CDLL(str(lib)).check
-        check.argtypes = [ct.c_uint64]*7
-        for n, args in enumerate(vectors(), 1):
-            assert check(*args) == valid(*args), args
-        print(f"LP64 buffer checks matched {n} exact interval comparisons at -O{opt}")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for opt in ("0", "2"):
+            # No synthetic address is ever dereferenced.
+            lib = Path(tmp) / ("check" + opt + ".so")
+            subprocess.run([os.environ.get("C100_CLANG") or "clang", "-std=c99", "-O"+opt,
+                            "-fPIC", "-shared", "-ffreestanding", "-iquote", ROOT/"runtime",
+                            "-x", "c", "-", "-o", lib], input=SOURCE, text=True, check=True)
+            check = ct.CDLL(str(lib)).check
+            check.argtypes = [ct.c_uint64]*7
+            for n, args in enumerate(vectors(), 1):
+                assert check(*args) == valid(*args), args
+            print(f"LP64 buffer checks matched {n} exact interval comparisons at -O{opt}")

@@ -1698,6 +1698,8 @@ void coreBudget(){
     #check(transformBudget(8,8,71,2,75,1,80)==0);
     #check(transformBudget(8,8,72,2,73,1,80)==0);
     #check(transformBudget(8,8,72,2,79,2,80)==0);
+    #check(transformBudget(8,8,maximum-3,3,maximum-7,4,72)==1);
+    #check(transformBudget(8,8,maximum-3,3,maximum-6,4,72)==0);
     #check(transformBudget(8,8,maximum-1,1,0,0,72)==7);
     #check(transformBudget(8,8,maximum-1,2,0,0,72)==0);
     #check(transformBudget(8,8,0,0,maximum,1,72)==0);
