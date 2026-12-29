@@ -5235,7 +5235,11 @@ i32 argument(i32 param) {
     while (kind(t) == 40) { t = t + 1; }
     if (!erasure(t)) {
         i32 arg = tree(1,0,0,0);
-        if (kind(arg) != ID || !callbackRef(valueType(arg))) { reject(400, arg); }
+        i32 actual=valueType(arg);
+        if (kind(arg) != ID || !callbackRef(actual)) {
+            if (actual<0) { typeFailure(NEED_COMPATIBLE_FN,start(arg),finish(arg)); }
+            rejectConversion(arg,expected,actual);
+        }
         return arg;
     }
     i32 outer = t - at();
@@ -32318,18 +32322,24 @@ void indexFunction(i32 first, i32 s, i32 last) {
     /* ,"end": */ irText(256282004640044); irNum(finish(last)); irByte(125);
 }
 
+// Lambda slots and ordinary function results can contain inline
+// signatures before the usual parameter discovery pass reaches them.
+// Keep each prototype and its contracts in the declaration's scope.
+void resolveCallableSlot() {
+    if (inlineTagSlot(at())) {
+        i32 signature=resolveTagSlot(at(),reg(SCOPE),0);
+        i32 height=defineCallback(-signature,0);
+    }
+}
+
 void function(i32 pass) {
     i32 first = at();
     i32 flags = promises();
     bool polling = asyncModifier();
     if (polling) { advance(); }
     i32 resultStart=at();
-    // Resolve ordinary inline returns before emitting the prototype.
-    // Specializations already did so in their concrete type scope.
-    if (pass==0 && inlineTagSlot(resultStart)) {
-        i32 signature=resolveTagSlot(resultStart,reg(SCOPE),0);
-        i32 height=defineCallback(-signature,0);
-    }
+    // Specializations already resolved their result in concrete scope.
+    if (pass==0) { resolveCallableSlot(); }
     i32 k = readResult(slotType);
     requireStorage(k,first);
     i32 s = at();
@@ -33919,12 +33929,35 @@ i32 declareLambda(i32 parent) {
         }
         expect(93);
     }
-    expect(40);
-    i32 paramsStart = at();
+    // Check the complete parameter grammar first. As for a named
+    // function, resolve the result (including its borrow restriction)
+    // before binding any parameter types. Keep nested callback flags
+    // local to this syntax walk.
+    i32 paramsStart = at()+1;
+    i32 flags=reg(FLAGS);
+    i32 bound=reg(BOUND);
+    i32 total=reg(TERMINATING);
+    syntaxParams(false);
+    save(FLAGS,flags);
+    save(BOUND,bound);
+    save(TERMINATING,total);
+    expect(45062);
+    resolveCallableSlot();
+    i32 resultType = readResult(slotType);
+    requireStorage(resultType,t);
+    checkEdges(resultType,t,at()-1,1);
+    i32 body = at();
+    skipBlock();
+    set(END, t, finish(at() - 1));
+    if (loan(resultType) || sliceType(resultType) || callbackRef(resultType)) { ownershipError(RES_RETURN, t); }
+    ensureSlot(resultType);
+    i32 resume=at();
+    save(CURSOR,paramsStart);
     i32 count = 0;
     if (peek() != 41) {
         while (true) {
             i32 first = at();
+            resolveCallableSlot();
             i32 ty = readType();
             identifierSpelling();
             if (ty == VOID) { fail(400, start(first), finish(at() - 1)); }
@@ -33939,14 +33972,7 @@ i32 declareLambda(i32 parent) {
     }
     expect(41);
     expect(45062);
-    i32 resultType = readResult(slotType);
-    requireStorage(resultType,t);
-    checkEdges(resultType,t,at()-1,1);
-    i32 body = at();
-    skipBlock();
-    set(END, t, finish(at() - 1));
-    if (loan(resultType) || sliceType(resultType) || callbackRef(resultType)) { ownershipError(RES_RETURN, t); }
-    ensureSlot(resultType);
+    save(CURSOR,resume);
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 1 >= TOKEN_LIMIT) { reject(200, t); }
     save(LEX_NEXT, s + 2);

@@ -527,6 +527,7 @@ def installed_diagnostics(driver, project):
             "i32 main() #ensures(result[bad]>0){return 0;}",
             "type Num=i32; i32 main(){return Num;}",
             "i32 step(){return 1;} i32 main(){return step;}",
+            "i32 main(){auto g=fn(fn_ref(i32)->i32 op)->void{};g(42);return 0;}",
             "enum Hue{Red}; type Shade=Hue; i32 main(){return Shade.Red;}",
             "enum Hue{Red}; i32 main(){return Hue.Blue;}",
             "i32 main(){return 1?;}",
