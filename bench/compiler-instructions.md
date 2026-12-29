@@ -1,5 +1,7 @@
 # Moving instructions during compiler edits
 
+See the follow-up on [local slots and literal operands](compiler-slots.md).
+
 See also the [declaration and formatting measurements](compiler-declarations.md).
 
 Restoring the three VM instruction columns at their new addresses

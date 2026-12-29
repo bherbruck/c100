@@ -13005,8 +13005,22 @@ bool liveReuse(i32 s) {
         i32 dst=pc+offset;
         if (copied) {
             op=io_get(VM_OP,dst);
-            arg=io_get(VM_ARG,dst);
             site=io_get(VM_SITE,dst);
+            // The bulk copy already placed literal bits and local slot
+            // numbers. Only the token and its checked type move. Named
+            // constants still need binding relocation, and moving record
+            // declarations may change the type itself.
+            if (!moveRecords && (op==VM_LOAD || op==VM_STORE ||
+                (op==VM_LITERAL && kind(site+tokens)!=ID))) {
+                i32 targetSite=site+tokens;
+                i32 targetType=liveOld(VALUE,site);
+                set(VALUE,targetSite,targetType);
+                if (op==VM_LITERAL && floatType(targetType)) { vmObserve(op,targetSite); }
+                if (tokens!=0) { set(VM_SITE,dst,targetSite); }
+                pc=pc+1;
+                continue;
+            }
+            arg=io_get(VM_ARG,dst);
         } else {
             op=liveOld(VM_OP,pc);
             arg=liveOld(VM_ARG,pc);

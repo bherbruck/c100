@@ -701,6 +701,36 @@ i32 main(){return route(1);}
                     assert ask(f"reload {rev+1}", False)["revision"] == rev+1
                     assert ask(f"call {handle} 1")["value"] == 40+value
 
+            # Shift typed literals, load/store sites and a named constant.
+            # The same number of tokens can produce different PC offsets.
+            # The local addition must still trap at 8 bits after relocation.
+            narrow = """module narrow;
+const u8 STEP=1;
+i32 pad(){return 1;}
+i32 test(bool add){
+    u8 n=254;
+    n=n+STEP;
+    if (add) { n=n+1; }
+    return cast<i32>(n);
+}
+i32 main(){return test(false)-213;}
+"""
+            src.write_text(narrow)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                handle = ask("handle test")["handle"]
+                for rev, expr in enumerate(("(1)", "1+0", " 1 ", "((1))", "1"), 1):
+                    text = narrow.replace("return 1;", f"return {expr};")
+                    src.write_text(text)
+                    row = ask(f"reload {rev}")
+                    assert row["semantic_reused"] >= 2, row
+                    assert ask("call main")["value"] == 42
+                    trap = ask(f"call {handle} true", False)
+                    assert trap["trap"] == "T0001", trap
+                    assert text[trap["start"]:trap["end"]] == "n+1", trap
+                    src.write_text(text.replace("254", "256"))
+                    assert ask(f"reload {rev+1}", False)["revision"] == rev+1
+                    assert ask(f"call {handle} false")["value"] == 255
+
             # Empty blocks and a unary minus displace all later bodies
             # by 4095 rows, then 4096. Exercise both directions of the
             # packed copy and the checked fallback. Keep a raw token tail.

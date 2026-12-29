@@ -62,6 +62,8 @@
 - bench/compiler-relocation.json
 - bench/compiler-shifted.json
 - bench/compiler-shifted.md
+- bench/compiler-slots.json
+- bench/compiler-slots.md
 - bench/compiler-validation.json
 - bench/compiler_edits.py
 - bench/diagnostics-results.md
