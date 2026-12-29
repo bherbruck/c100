@@ -197,7 +197,7 @@ printf '    //|  %%test = add i32 1, 2\n    //|  ret i32 %%test\n' > "$root/plai
 "$root/pack" < "$root/plain" > "$root/example"
 "$root/pack" --check < "$root/example"
 sed 's/add i32/sub i32/' "$root/example" > "$root/edited"
-sed 's/irBlob([0-9]*/irBlob(0/' "$root/example" > "$root/substituted"
+sed -E 's/ir(Blob|Wide|Tail)\([0-9]*/ir\1(0/' "$root/example" > "$root/substituted"
 for invalid in plain edited substituted; do
     status=0
     "$root/pack" --check < "$root/$invalid" > "$root/rejected" || status=$?

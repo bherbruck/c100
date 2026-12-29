@@ -5248,8 +5248,14 @@ bool literal(i32 p) {
 }
 
 bool generated(i32 p) {
-    return indent(p) && io_read(p+4)==105 && io_read(p+5)==114 && io_read(p+6)==66 &&
-           io_read(p+7)==108 && io_read(p+8)==111 && io_read(p+9)==98 && io_read(p+10)==40;
+    if (!indent(p) || io_read(p+4)!=105 || io_read(p+5)!=114 || io_read(p+10)!=40) { return false; }
+    i32 a=io_read(p+6);
+    i32 b=io_read(p+7);
+    i32 c=io_read(p+8);
+    i32 d=io_read(p+9);
+    return (a==66 && b==108 && c==111 && d==98) ||
+           (a==87 && b==105 && c==100 && d==101) ||
+           (a==84 && b==97 && c==105 && d==108);
 }
 
 // Schedule the dictionary once. Replacements commute unless one uses
@@ -5470,9 +5476,24 @@ void emit(i32 size) {
     i32 cursor=0;
     while (cursor<size) {
         put(32);put(32);put(32);put(32);
-        put(105);put(114);put(66);put(108);put(111);put(98);put(40);
+        // Round the final record to four words. Three complete
+        // records at either width can use the next width instead.
+        i32 width=4;
+        put(105);put(114);
+        if (size-cursor>256) {
+            width=36;
+            /* Wide */ put(87);put(105);put(100);put(101);
+        } else {
+            if (size-cursor>64) {
+                width=12;
+                /* Blob */ put(66);put(108);put(111);put(98);
+            } else {
+                /* Tail */ put(84);put(97);put(105);put(108);
+            }
+        }
+        put(40);
         i32 i=0;
-        while (i<12) {
+        while (i<width) {
             if (i>0) { put(44); }
             u64 packed=0;
             i32 j=8;

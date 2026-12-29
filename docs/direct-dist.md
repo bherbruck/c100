@@ -611,8 +611,26 @@ PKC1 verification and exact PKE1 reproduction on every run.
 The optimized packer object text grew from 255,316 to 255,860 bytes.
 These measurements cover the packer alone.
 
-Each generated call carries twelve little-endian 64-bit words. Commands
-can cross call boundaries. Zero padding fills the end of the last call.
+The source packer now rounds each encoded block up to the next
+32-byte boundary. It writes groups of 36 little-endian 64-bit words
+with `irWide`, then groups of twelve with `irBlob` and groups of four
+with `irTail`. Only the last call can contain zero padding. The wrappers
+feed the same twelve-word decoder in order, so commands can cross
+record boundaries. The packer recognizes each generated prefix at
+four spaces of indentation immediately followed by the name and
+opening parenthesis. Ordinary calls in the wrappers separate the
+name from the parenthesis with a space.
+
+On the 0.198 source at `96ed79a9`, changing the packer and adding
+the wrappers reduced the number of generated calls from 2,981 to
+1,690. The seed shrank from 3,608,734 to 3,588,484 bytes. The installed
+0.198 stream compiler's `--tokens` output dropped from 501,116 to
+493,409 lines. The x86-64 object text grew from 1,999,473 to
+2,011,681 bytes. To repeat, compare the seed at that revision with
+the first revision using these wrappers. Feed each to the same
+0.198 `c100-ir --compiler`, compile each output with LLVM 19
+`llc -O=2 -filetype=obj` and use GNU `size` on both objects.
+
 During LLVM emission the decoder uses a 65,536-cell ring and four
 state cells after the root lookup table in compiler scratch storage.
 The C backend uses this region for its file-wide array wrappers in a

@@ -6984,13 +6984,21 @@ def pair_equivalence(pack, source):
         data = labels(data)
         data = matches(data)
         assert block(expand(data)) == result
-        data += bytes(-len(data) % 96)
-        lines = (b",".join(str(word).encode() for word in row)
-                 for row in struct.iter_unpack("<12Q", data))
-        return result + b"".join(b"    irBlob(" + line + b");\n" for line in lines)
+        # Round to four-word units, then express their count in base
+        # three. This oracle does not use the packer's byte thresholds.
+        data += bytes(-len(data) % 32)
+        chunks, tail = divmod(len(data)//32, 9)
+        middle, small = divmod(tail, 3)
+        words = iter(struct.iter_unpack("<Q", data))
+        for op, count, width in ((b"Wide", chunks, 36), (b"Blob", middle, 12), (b"Tail", small, 4)):
+            for _ in range(count):
+                line = b",".join(str(next(words)[0]).encode() for _ in range(width))
+                result += b"    ir" + op + b"(" + line + b");\n"
+        assert next(words, None) is None
+        return result
 
     # Independent blocks exercise scratch reuse, newline pairs, the last
-    # possible read, and both exact and padded 96-byte output records.
+    # possible read, and both exact and padded output records at each width.
     sep = b"// next block\n"
     inputs = [b"\n", b"~"*95+b"\n", b"~"*96+b"\n", b"\n".join(samples)+b"\n",
               b"i32 "*65535 + b"   \n", b"end\n"]
@@ -7000,8 +7008,8 @@ def pair_equivalence(pack, source):
     assert labels(b"x100b154b209x154x098") == (
         bytes([127, 252, 32, 132, 127, 251, 127, 254, 32, 241, 127, 32])
         + substitute(b"x098"))
-    for offset in range(92, 97):
-        lead = bytes(range(33, 33+offset))[:94] + b"!"*max(0, offset-94)
+    for offset in (31, 32, 33, 63, 64, 65, 92, 93, 94, 95, 96, 255, 256, 257, 287, 288, 289):
+        lead = bytes(range(33, 33+min(94, offset))) + b"!"*max(0, offset-94)
         inputs.append(lead + labels_case*7)
     # The longest representable back-reference and the first
     # disallowed distance. Repetition crosses a complete ring wrap.
@@ -7035,7 +7043,7 @@ def pair_equivalence(pack, source):
     inputs.append(b"!"*262143 + b"\n")
     # Check every packed word in the installed source independently.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
-    calls = rb"((?:    irBlob\([0-9,]+\);\n)+)"
+    calls = rb"((?:    ir(?:Wide|Blob|Tail)\([0-9,]+\);\n)+)"
     blocks = re.findall(rb"((?:^    //\|[^\n]*\n)+)" + calls, seed, re.M)
     def unmirror(text):
         data = bytearray()
@@ -7073,10 +7081,18 @@ def pair_equivalence(pack, source):
     assert command([pack, "--check"], seed[:pos]+b"~:::"+seed[pos:], 2) == b""
     assert blocks and grouped
     assert len(grouped) == len(re.findall(rb"^    //\+[a-z]{4}\n", seed, re.M))
-    assert sum(body.count(b"irBlob(") for _, body in blocks + grouped) == seed.count(b"    irBlob(")
+    for name in (b"irWide(", b"irBlob(", b"irTail("):
+        assert sum(body.count(name) for _, body in blocks + grouped) == seed.count(b"    " + name) > 0
     for lines, body in blocks + [(block(raw_text), body) for raw_text, body in grouped]:
         encoded = b"".join(int(n).to_bytes(8, "little") for n in re.findall(rb"[0-9]+", body))
-        assert block(expand(encoded.rstrip(b"\0"))) == lines
+        plain = expand(encoded.rstrip(b"\0"))
+        assert block(plain) == lines
+        assert canonical(plain) == lines + body
+    # A wrong width, even on a correctly padded value, is stale.
+    for name, wrong in ((b"irWide(", b"irBlob("), (b"irBlob(", b"irTail("), (b"irTail(", b"irWide(")):
+        call = next(line for line in seed.splitlines(keepends=True) if line.startswith(b"    " + name))
+        assert command([pack, "--check"], seed.replace(call, call.replace(name, wrong), 1), 1) == b""
+        assert command([pack], call, 2) == b""
     opening, closing = b"    /*|\n", b"    |*/\n"
     short = b"    /*~\n"
     # Distance one overlaps the match. Check both ends of the copy
@@ -7096,7 +7112,7 @@ def pair_equivalence(pack, source):
         assert command([pack], source_block) == packed
         assert command([pack], packed) == packed
         assert command([pack, "--check"], packed) == b""
-        assert command([pack, "--check"], packed.replace(b"irBlob(", b"irBlob(0,", 1), 1) == b""
+        assert command([pack, "--check"], re.sub(rb"(    ir(?:Blob|Wide|Tail)\()", rb"\g<1>0,", packed, count=1), 1) == b""
     for broken in (opening, opening + closing, opening[:-1] + b"x\n" + closing,
                    opening + b"x\n" + closing[:-1], opening + b"x" + closing,
                    opening + b"!"*262144 + b"\n" + closing,
