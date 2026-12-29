@@ -1,5 +1,6 @@
 """Direct process workers, ordered failures and publication boundaries."""
 from pathlib import Path
+import os
 import re
 import signal
 import subprocess
@@ -192,6 +193,15 @@ WAIT_FAULTS = ("wait4:error=EINTR:when=1", "wait4:error=EINTR:when=1+2",
                "wait4:retval=0:when=3")
 
 
+def pool_links(trace):
+    pairs = re.findall(r"^socketpair\(.*\[(\d+), (\d+)\]\) += 0$", trace, re.M)
+    return [a for a, _ in pairs], [b for _, b in pairs]
+
+
+def closed_fds(trace):
+    return re.findall(r"^close\((\d+)\)", trace, re.M)
+
+
 def inject(folder, exe, fault, workers, text, *, pooled=False):
     # Observe just the parent, including repeated waits on the same PID.
     log = folder / "trace"
@@ -214,6 +224,11 @@ def inject(folder, exe, fault, workers, text, *, pooled=False):
     if pooled:
         assert trace.count("mmap(NULL, 1048928,") == 1, trace
         assert trace.count("shutdown(") == workers, trace
+        owners, children = pool_links(trace)
+        # On failed fork, close both ends of the new pair before
+        # shutting down any registered worker. Never retry close.
+        assert len(owners) == workers + int(fault.startswith("fork:")), trace
+        assert closed_fds(trace) == children + owners[workers:] + owners[:workers], trace
         drops = re.findall(r"^munmap\(([^,]+), (\d+)\)", trace, re.M)
         if fault.startswith("mmap:error"):
             assert not drops, trace
@@ -359,6 +374,51 @@ def pool_pressure(folder, stream, tools):
         assert command([stream, option], BATCH.encode(), 1).startswith(b"E0600 at [")
 
 
+def inherited_links(folder, stream, tools):
+    # Closing stdin forces fd zero to be a valid owner endpoint. Each
+    # discarded child fd is then reused by the next socketpair, including
+    # when the pool grows from three to four after the first dispatch.
+    source = repeated(1)
+    first = source.index("parallel_try_map(")
+    last = source.index(";", first)
+    ir = command([stream, "--print-result"], source.encode())
+    for level in (0, 2):
+        _, exe = compile_module(folder, "links", ir, level, tools)
+        for broken in (False, True):
+            path = folder / f"links-{level}-{int(broken)}"
+            args = ["strace", "-ff", "-qq", "-o", path, "-e",
+                    "trace=socketpair,fork,wait4,sendto,read,shutdown,close"]
+            if broken:
+                # The second owner close and the second child's first
+                # inherited close both fail. That PID must still be reaped.
+                args += ["-e", "inject=close:error=EIO:when=2"]
+            p = subprocess.run([*args, exe], stdin=subprocess.DEVNULL, preexec_fn=lambda: os.close(0),
+                               capture_output=True, timeout=15)
+            logs = {f.suffix[1:]: f.read_text() for f in folder.glob(path.name+".*")}
+            owner, = [log for log in logs.values() if "socketpair(" in log]
+            pids = re.findall(r"^fork\(\) += (\d+)$", owner, re.M)
+            owners, children = pool_links(owner)
+            assert len(pids) == len(owners) == (2 if broken else 4), logs
+            assert owners == ["0", *children[:-1]], owner
+            assert closed_fds(owner) == children + owners, owner
+            assert re.findall(r"^wait4\((\d+),.* = \1$", owner, re.M) == pids, owner
+            for i, pid in enumerate(pids):
+                log = logs[pid]
+                assert closed_fds(log) == [owners[i], *owners[:i]], log
+                if broken and i == 1:
+                    assert "(INJECTED)" in log and "sendto(" not in log, log
+                    assert f"wait4({pid}, [{{WIFEXITED(s) && WEXITSTATUS(s) == 2}}" in owner, owner
+                else:
+                    assert log.rindex("close(") < log.index(f"sendto({children[i]},"), log
+            if broken:
+                assert "sendto(" not in owner and owner.count("read(") == 1, owner
+                assert (p.returncode, p.stdout, p.stderr) == (
+                    101, b"", f"T0007 at [{first},{last})\n".encode()), p
+            else:
+                assert owner.index("sendto(") < owner.rindex("socketpair("), owner
+                assert (p.returncode, p.stdout, p.stderr) == (0, b"42\n", b""), p
+
+
 def pooled_faults(folder, ir, text, level, tools):
     _, raw = compile_module(folder, "pool", ir, level, tools)
     observed_ir = watch_output(ir)
@@ -412,7 +472,8 @@ continue:
         assert (calls.returncode, calls.stdout, calls.stderr) == (0, b"0\n", b""), calls
         assert log.read_text().count("(INJECTED)") == 8, log.read_text()
     for fault, workers in (("mmap:error=ENOMEM", 0), ("mmap:retval=0", 0),
-                           ("socketpair:error=EMFILE", 0),
+                           ("socketpair:error=EMFILE", 0), ("socketpair:error=EMFILE:when=2", 1),
+                           ("socketpair:retval=0", 0), ("fork:error=EAGAIN:when=1", 0),
                            ("fork:error=EAGAIN:when=2", 1), ("close:error=EIO:when=2", 2),
                            ("read:error=EIO:when=2", 2), ("sendto:error=EIO:when=2", 3),
                            ("read:error=EIO:when=5", 3), ("read:error=EINTR:when=4", 3),
@@ -786,7 +847,43 @@ usize stopWire(isize fd,usize state,usize sending){#check(fd==9 && state==8);ret
 usize errorWire(isize fd,usize state,usize sending){#check(sending==1);return 2;}
 usize staleWire(isize fd,usize state,usize sending){if(sending==0){return 2;}return 1;}
 usize workWire(isize fd,usize state,usize sending){return 1;}
+i32 testEndpoint(usize pair,usize side){#check(pair==8 && side<2);return 3+cast<i32>(side);}
+i32 noEndpoint(usize pair,usize side){#check(false);return 0;}
+i32 sameEndpoint(usize pair,usize side){return 3;}
+isize forkOwner(){return 17;}
+isize forkWorker(){return 0;}
+isize forkDenied(){return -11;}
+isize noFork(){#check(false);return -1;}
+i32 noPrior(usize index){#check(false);return 0;}
+i32 priorLink(usize index){#check(index<=1);if(index==0){return 0;}return 2;}
+i32 staleLink(usize index){return 4;}
+bool closeInherited(i32 fd){#check(fd==3 || fd==0 || fd==2);return true;}
+bool failInherited(i32 fd){#check(fd==3 || fd==0);return fd==3;}
+void noRemember(usize index,i32 owner,isize pid,usize total){#check(false);}
+void didRemember(usize index,i32 owner,isize pid,usize total){
+    #check(index==2 && owner==3 && pid==17 && total==3);
+}
+bool linkReady(usize index){#check(index==2);return true;}
+bool linkLost(usize index){#check(index==2);return false;}
+void noBind(usize index,i32 child){#check(false);}
+void didBind(usize index,i32 child){#check(index==2 && child==4);}
+void launchPolicy(){
+    #check(launchWorker(16,16,8,badRead,noEndpoint,noFork,writerOnly,noPrior,noRemember,never,noBind)==0);
+    #check(launchWorker(2,3,8,badRead,noEndpoint,noFork,writerOnly,noPrior,noRemember,never,noBind)==0);
+    #check(launchWorker(2,2,0,badRead,noEndpoint,noFork,writerOnly,noPrior,noRemember,never,noBind)==0);
+    #check(launchWorker(2,2,8,failedRead,noEndpoint,noFork,writerOnly,noPrior,noRemember,never,noBind)==0);
+    #check(launchWorker(2,2,8,emptyRead,sameEndpoint,noFork,writerOnly,noPrior,noRemember,never,noBind)==0);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkDenied,closeGood,noPrior,noRemember,never,noBind)==0);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkOwner,failWriter,noPrior,didRemember,never,noBind)==0);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkOwner,writerOnly,noPrior,didRemember,linkLost,noBind)==0);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkOwner,writerOnly,noPrior,didRemember,linkReady,noBind)==1);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkWorker,failReader,noPrior,noRemember,never,noBind)==2);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkWorker,failInherited,priorLink,noRemember,never,noBind)==2);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkWorker,closeInherited,staleLink,noRemember,never,noBind)==2);
+    #check(launchWorker(2,2,8,emptyRead,testEndpoint,forkWorker,closeInherited,priorLink,noRemember,never,didBind)==3);
+}
 void wirePolicy(){
+    launchPolicy();
     #check(exchangeWorker(-1,8,0,1,badLink,forbidden,noWire)==2);
     #check(exchangeWorker(2147483648,8,0,1,badLink,forbidden,noWire)==2);
     #check(exchangeWorker(9,0,0,1,badLink,forbidden,noWire)==2);
@@ -1307,6 +1404,11 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("launch-discard", POLICY_CASE.replace("forkDenied,closeGood", "forkDenied,writerOnly")),
+        ("launch-remember", POLICY_CASE.replace("didRemember,never,noBind", "noRemember,never,noBind")),
+        ("launch-receive", POLICY_CASE.replace("didRemember,linkReady", "didRemember,never")),
+        ("launch-inherited", POLICY_CASE.replace("closeInherited,priorLink", "closeInherited,noPrior")),
+        ("launch-bind", POLICY_CASE.replace("never,didBind", "never,noBind")),
         ("pool-zero", POLICY_CASE.replace("nullMap,zeroPool", "nullMap,unexpected")),
         ("pool-install", POLICY_CASE.replace("installPool,partialGrowth", "noInstall,partialGrowth")),
         ("pool-prepare", POLICY_CASE.replace("preparePool,failPool", "discardCopy,failPool")),
@@ -1403,10 +1505,10 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 59
+    assert len(definitions) >= 60
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
@@ -1432,7 +1534,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1457,7 +1559,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1486,11 +1588,12 @@ def checked_policy(folder, stream, tools):
                        (43, b"115"), (44, b"1152921504606846975"), (45, b"264"), (46, b"65537"),
                        (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536"),
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
-                       (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928")):
+                       (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
+                       (59, b" 16\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1572,7 +1675,7 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
-                     (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt")):
+                     (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
@@ -1598,6 +1701,7 @@ def main():
         compiler = command([SEEDS[-1], "emit-llvm", ROOT / "compiler/seed.c100", "--compiler"])
         _, stream = compile_module(folder, "compiler", compiler, 0, tools)
         exercise(folder, stream, tools)
+        inherited_links(folder, stream, tools)
         pool_pressure(folder, stream, tools)
         checked_policy(folder, stream, tools)
     print("Checked C100 policy, serial, pooled and isolated workers, ordered cancellation, traps, cleanup and rollback passed")
