@@ -1660,6 +1660,47 @@ def manifest_diagnostics(cli, zero):
     print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
 
 
+def incomplete_files(cli, zero):
+    """The parser must retain the original error and its file while editing."""
+    def compare(src, *args):
+        command = ("check", src, "--json", *args)
+        a, b = (json.loads(run(tool, *command, status=1)) for tool in (zero, cli))
+        assert a == b, (src.read_bytes()[:128], a, b)
+        row, = a["diagnostics"]
+        return row
+
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        src, dep = root / "entry.c100", root / "dep.c100"
+        for prefix in (b"\xef\xbb\xbf", b"//\0", b"//\x80", b"//\xc0\x80",
+                       b"//\xed\xa0\x80", b"//\xf4\x90\x80\x80", b"//\xe2\x82", b"//\rx"):
+            src.write_bytes(prefix + b"\nmodule entry;")
+            assert compare(src)["code"] == "E0001"
+
+        for tail in ("pub ", "struct Row{", "pub enum Flag{", "struct Row{u8[",
+                     "i32 f(){", "i32 f(){if(true){/* } */", "i32 f(){return ",
+                     "i32 f(){return (1 + ", "i32 f(){auto v=[1,2,",
+                     "i32 f(){i32 x=1;return x", "i32 f(){return call(1,",
+                     "i32 f(){auto item=Item{n:", "i32 f(i32 ", "#extern_c i32 f("):
+            src.write_text("module entry; /* λ */ i32 ok(){return 1;}" + tail)
+            row = compare(src)
+            assert row["start"] == row["end"] == len(src.read_bytes()), (tail, row)
+        for flag in ("#pure", "#noblock", "#noalloc", "#terminates"):
+            src.write_text(f"module entry; {flag} {flag} i32 f(){{return 1;}}")
+            assert compare(src)["message"] == "Duplicate function flag"
+
+        # No file lookup may supersede an incomplete importer's error.
+        src.write_text("module entry; import dep; i32 f(){return ")
+        before = compare(src, "--root", root)
+        dep.write_text("module dep; pub i32 f(){return 1;}")
+        assert before == compare(src, "--root", root)
+        src.write_text("module entry; import dep;")
+        dep.write_text("module dep; /* λ */ pub struct R{")
+        row = compare(src, "--root", root)
+        assert row["file"] == str(dep) and row["start"] == len(dep.read_bytes()), row
+    print("UTF-8 failures and incomplete local and imported declarations matched the bootstrap")
+
+
 def borrowed_operands(cli, zero):
     """An immediate address still requires a place with storage."""
     targets = [(), ("--freestanding", "--target", "x86_64-pc-linux-gnu"),
@@ -2087,6 +2128,7 @@ if __name__ == "__main__":
     guarded_checks(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
+    incomplete_files(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())
     freestanding(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())

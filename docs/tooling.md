@@ -112,8 +112,13 @@ rejection coverage gate. The two suites together cover every C100
 source in those four directories. Tools run as ordinary programs with
 their source stubs. Separate installation tests exercise their platform
 interfaces. Some literals are deliberately
-unfinished or malformed. The initial checker comparison excludes generated cases, imports,
-runtime behavior, additional diagnostics and message wording.
+unfinished or malformed. With the installed CLI, every isolated
+lexical or syntax rejection must also match the primary message.
+The report counts E0001 and E0100 separately under `primaryMessages`.
+Each count has its own baseline. The [diagnostic suite](../tools/test_seed_diagnostics.py)
+covers incomplete headers, bodies and imported files. It compares
+whole JSON reports on the acceptance manifest. Broader comparisons
+of wording and secondary diagnostics remain open.
 
 With `--cli`, each accepted input also goes through
 `index --bindings` in the installed compiler. The import comparison

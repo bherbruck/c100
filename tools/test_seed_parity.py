@@ -323,7 +323,7 @@ def compare_tokens(zero, cli, source, data, origin, totals):
     totals["accepted"] += 1
 
 
-def check(argv, data=None, *, files=None, specializations=None):
+def check(argv, data=None, *, files=None, specializations=None, primary=None):
     p = subprocess.run(argv, input=data if data is not None else b"", capture_output=True,
                        env={"PATH": "", "LC_ALL": "C"}, timeout=15)
     assert p.returncode in (0, 1), (argv, p.returncode, p.stderr[:160])
@@ -349,6 +349,8 @@ def check(argv, data=None, *, files=None, specializations=None):
                 frames = {f[0] for f in specializations}
                 first = next(d for i, d in enumerate(diagnostics) if i not in frames)
         assert first["severity"] == "error", first
+        if primary is not None:
+            primary.append(first["message"])
         if files is not None:
             # Check offsets against the owning file, even in a dependency.
             name = str(Path(first["file"]).relative_to(argv[2].parent))
@@ -667,19 +669,24 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     gaps = []
     corpus = hashlib.sha256()
     groups = {name: Counter() for name in (*TREES.values(), "literal")}
+    wording = Counter()
     for origin, data in sources():
         group = TREES.get(origin.partition("/")[0], "literal")
         digest = hashlib.sha256(data).digest()
         corpus.update(digest)
         source.write_bytes(data)
-        contexts = []
-        revision, expected = check([zero, "check", source, "--json"], specializations=contexts)
+        contexts, messages = [], []
+        revision, expected = check([zero, "check", source, "--json"],
+                                   specializations=contexts, primary=messages)
         got = check([stream, "--check"], data)
         if cli:
             compare_tokens(zero, cli, source, data, origin, token_totals)
-            actual_contexts = []
+            actual_contexts, actual_messages = [], []
             actual_revision, diagnostic = check([cli, "check", source, "--json"],
-                                                specializations=actual_contexts)
+                                                specializations=actual_contexts, primary=actual_messages)
+            if expected and expected == diagnostic and expected[0] in ("E0001", "E0100"):
+                assert actual_messages == messages and len(messages) == 1, (origin, actual_messages, messages)
+                wording[expected[0]] += 1
             assert actual_contexts == contexts, (origin, actual_contexts, contexts)
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
@@ -725,6 +732,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     if cli:
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
+        report["primaryMessages"] = wording
+        print("Matching lexer and parser messages", json.dumps(wording, sort_keys=True))
         report["bindings"] = index
         assert sum(token_totals[k] for k in ("accepted", "rejected")) == report["inputs"]
         report["tokens"] = token_totals
@@ -777,6 +786,7 @@ def enforce_baseline(previous, report):
         if report["revisionMismatches"] > previous["revisionMismatches"]:
             raise SystemExit("More import revision mismatches")
     metrics = {
+        "primaryMessages": ("E0001", "E0100"),
         "tokens": ("accepted", "rejected", "spans"),
         "libraryLLVM": ("verified", "explicitAdapter"),
         "bindings": previous.get("bindings", {}).keys(),

@@ -144,6 +144,15 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "imported " + group):
                     enforce_baseline(IMPORTS, report)
 
+    def test_primary_messages(self):
+        previous = deepcopy(LITERALS)
+        previous["primaryMessages"] = {"E0001": 2, "E0100": 5}
+        for code in ("E0001", "E0100"):
+            report = deepcopy(previous)
+            report["primaryMessages"][code] -= 1
+            with self.assertRaisesRegex(SystemExit, "primaryMessages coverage for " + code):
+                enforce_baseline(previous, report)
+
     def test_outcomes(self):
         for baseline, section, key in (
                 (LITERALS, "bindings", "modules"), (LITERALS, "async", "nativeTrap"),

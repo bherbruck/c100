@@ -588,25 +588,31 @@ i32 punctuation(i32 c) {
 // No byte index can equal -1, so an ordinary scan runs to EOF.
 void validate(i32 base) { validateSpan(base,base,-1); }
 
+void badSource(i32 first,i32 width,i32 reason) {
+    if (sourceDetail()) { set(VM_FRAME,JSON_LEXICAL,reason); }
+    fail(1,first,first+width);
+}
+
 void validateSpan(i32 base,i32 i,i32 stop) {
     // Ordinary ASCII needs neither a lookahead nor a second load.
     while (i!=stop) {
         i32 c = io_read(i);
         if (c < 0) { break; }
-        if (c == 0 || (c == 13 && io_read(i + 1) != 10)) { fail(1, i, i + 1); }
+        if (c == 0) { badSource(i,1,5); }
+        if (c == 13 && io_read(i + 1) != 10) { badSource(i,1,6); }
         i32 n = 1;
         if (c >= 128) {
             i32 d = io_read(i + 1);
-            if (i == base && c == 239 && d == 187 && io_read(i + 2) == 191) { fail(1, i, i + 3); }
+            if (i == base && c == 239 && d == 187 && io_read(i + 2) == 191) { badSource(i,3,7); }
             if (c < 194 || c > 244 || (c == 224 && d < 160) ||
                 (c == 237 && d > 159) || (c == 240 && d < 144) ||
-                (c == 244 && d > 143)) { fail(1, i, i + 1); }
+                (c == 244 && d > 143)) { badSource(i,1,8); }
             i32 width = 2;
             if (c >= 224) { width = width + 1; }
             if (c >= 240) { width = width + 1; }
             while (n < width) {
                 i32 byte = io_read(i + n);
-                if (byte < 128 || byte > 191) { fail(1, i, i + 1); }
+                if (byte < 128 || byte > 191) { badSource(i,1,8); }
                 n = n + 1;
             }
         }
@@ -786,12 +792,16 @@ void reject(i32 code, i32 t) { fail(code, start(t), finish(t)); }
 // negative retry bound hides all tokens after the first local error.
 const i32 NEED_EXPRESSION= -1;
 const i32 NEED_IDENTIFIER= -2;
+const i32 NEED_BLOCK_END= -3;
+const i32 DUPLICATE_FLAG= -4;
 
 void expectedSyntax(i32 k) {
     if (!sourceDetail()) { return; }
     if (reg(RETRY_SYNTAX)<0 && reg(DIAGNOSTIC_SITE)!=0) { return; }
     if (k==ID) { k=NEED_IDENTIFIER; }
-    if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || (k>0 && k<128 && punctuation(k)!=0)) {
+    if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || k==NEED_BLOCK_END ||
+        k==DUPLICATE_FLAG || k==INT || k==ARM_ARROW || k==45062 ||
+        (k>0 && k<128 && punctuation(k)!=0)) {
         set(VM_FRAME,JSON_TOKEN,k);
         set(VM_FRAME,JSON_TOKEN_START,start(at()));
     }
@@ -1066,6 +1076,11 @@ i32 effectList() {
     return mask;
 }
 
+void duplicateFlag() {
+    expectedSyntax(DUPLICATE_FLAG);
+    reject(100,at());
+}
+
 i32 promises() {
     i32 first = at();
     bool pure = false;
@@ -1077,14 +1092,14 @@ i32 promises() {
            peek() == EFFECTS || peek() == TERMINATES) {
         i32 k = peek();
         if (k == TERMINATES) {
-            if (reg(TERMINATING) != 0) { reject(100, at()); }
+            if (reg(TERMINATING) != 0) { duplicateFlag(); }
             save(TERMINATING, 1);
         }
         if ((k == PURE && pure) || (k == NOALLOC && noalloc) || (k == NOBLOCK && noblock)) {
-            reject(100, at());
+            duplicateFlag();
         }
         if (k == EFFECTS) {
-            if (bound != UNKNOWN) { reject(100, at()); }
+            if (bound != UNKNOWN) { duplicateFlag(); }
             advance();
             bound = effectList();
             continue;
@@ -24208,9 +24223,18 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         if (reason==2) { /* Expected exponent digits */ irText3(2362586219771870277,2371632489022897253,3982730327268); return; }
         if (reason==3) { /* Suffix on decimal literal */ irText3(7988967678060116691,2367071988301263392,478352733189356); return; }
         if (reason==4) { /* Unexpected source character */ irText3(7343558099683866453,2363140309765640292,8271937266907640931); return; }
+        if (reason==5) { /* NUL in source */ irText2(8063276728167115470,213449077); return; }
+        if (reason==6) { /* Expected LF after CR */ irText3(2362586219771870277,2370467519915369292,10563); return; }
+        if (reason==7) { /* UTF-8 byte order mark is not permitted */ irText5(8427229975961250389,7872797023363911781,8060462150199212385,8424448673906954356,12901); return; }
+        if (reason==8) { /* Invalid UTF-8 */ irText2(6143353333353396041,118186836); return; }
     }
     if (code==100 && sourceDetail() && io_get(VM_FRAME,JSON_TOKEN)!=0 &&
         io_get(VM_FRAME,JSON_TOKEN_START)==first) {
+        if (io_get(VM_FRAME,JSON_TOKEN)==NEED_BLOCK_END) { /* Unclosed block */ irText2(2362586188647823189,28932044386); return; }
+        if (io_get(VM_FRAME,JSON_TOKEN)==DUPLICATE_FLAG) { /* Duplicate function flag */ irText3(7343549232967334596,7989288596422882080,27854058272); return; }
+        if (io_get(VM_FRAME,JSON_TOKEN)==INT) { /* Expected positive array length */ irText4(2362586219771870277,2363223563130697712,7983669410688448865,1718887); return; }
+        if (io_get(VM_FRAME,JSON_TOKEN)==ARM_ARROW) { /* Expected '=>' */ irText2(2362586219771870277,82812583); return; }
+        if (io_get(VM_FRAME,JSON_TOKEN)==45062) { /* Expected '->' */ irText2(2362586219771870277,82810535); return; }
         if (io_get(VM_FRAME,JSON_TOKEN)==NEED_IDENTIFIER) { /* Expected identifier */ irText3(2362586219771870277,7337378982827487849,114); return; }
         if (io_get(VM_FRAME,JSON_TOKEN)==NEED_EXPRESSION) { /* Expected expression */ irText3(2362586219771870277,8058012437390834789,110); return; }
         /* Expected ' */ irText2(2362586219771870277,39);
@@ -31867,7 +31891,8 @@ void syntaxBlock() {
     enter();
     syntaxNeed(123);
     while (peek()!=125 && peek()!=0) { syntaxStatement(); }
-    syntaxNeed(125);
+    if (peek()==0) { expectedSyntax(NEED_BLOCK_END); syntaxError(); }
+    else { syntaxNeed(125); }
     leave();
 }
 
@@ -31935,7 +31960,7 @@ void recoverFlags() {
         i32 k=peek();
         i32 t=first;
         while (t<at()) {
-            if (kind(t)==k) { syntaxError(); return; }
+            if (kind(t)==k) { expectedSyntax(DUPLICATE_FLAG); syntaxError(); return; }
             t=t+1;
         }
         advance();
@@ -31952,6 +31977,7 @@ void recoverDeclaration() {
     if (syntaxTake(STRUCT)) {
         syntaxId(); syntaxNeed(123);
         while (peek()!=125 && peek()!=0) { syntaxType(); syntaxId(); syntaxNeed(59); }
+        if (peek()==0) { expectedSyntax(ID); syntaxError(); return; }
         syntaxNeed(125); syntaxNeed(59); return;
     }
     if (syntaxTake(ENUM)) {
@@ -31982,7 +32008,7 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
     i32 m=reg(MODULE_ID);
     i32 first=io_get(ARITY,m);
     i32 eof=restoreSyntax(m);
-    if (first<=m || first>=eof || eof>=reg(LEX_NEXT) || begin<start(first) || begin>=start(eof)) {
+    if (first<=m || first>=eof || eof>=reg(LEX_NEXT) || begin<start(first) || begin>start(eof)) {
         jsonDiagnostic(original,begin,end,0,0,0,noAccuracy(),0);
         return;
     }
@@ -32002,6 +32028,29 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
                 }
             }
             if (k==59 && braces==0) { break; }
+        }
+        // Signature collection skips balanced blocks. On an incomplete
+        // final declaration the brace scan only knows the EOF span.
+        // Use a bounded syntax walk to refine that message. Never let
+        // a different token displace the primary error or emit a second
+        // diagnostic for a file that previously had one EOF report.
+        if (begin==start(eof)) {
+            if (next==eof) {
+                i32 old=io_get(VM_FRAME,JSON_TOKEN);
+                i32 site=io_get(VM_FRAME,JSON_TOKEN_START);
+                set(VM_FRAME,JSON_TOKEN,0);
+                save(CURSOR,first); save(DEPTH,0); save(POLLING,0);
+                save(RETRY_SYNTAX,-eof); save(DIAGNOSTIC_SITE,0);
+                recoverDeclaration();
+                if (reg(DIAGNOSTIC_SITE)!=eof || io_get(VM_FRAME,JSON_TOKEN)==0) {
+                    set(VM_FRAME,JSON_TOKEN,old);
+                    set(VM_FRAME,JSON_TOKEN_START,site);
+                }
+                jsonDiagnostic(original,begin,end,0,0,0,noAccuracy(),0);
+                return;
+            }
+            first=next;
+            continue;
         }
         // Signature collection may have failed after an earlier
         // broken body. Keep the actual fault in its source position.
@@ -32036,13 +32085,22 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
 
 void syntaxDeclarations(bool bound) {
     while (peek()!=0) {
-        if (peek()==PUB) { advance(); }
+        if (peek()==PUB) {
+            advance();
+            if (peek()==0) { expectedSyntax(ID); reject(100,at()); }
+        }
         if (peek()==IMPORT) { reject(100,at()); }
         if (peek()==TYPE || peek()==ENUM || peek()==STRUCT) {
             if (bound) { skipType(); continue; }
             // Before resolution no declaration has an end pointer.
             if (peek()!=TYPE) {
-                advance(); expect(ID); skipBlock(); expect(59);
+                advance(); expect(ID);
+                // Before resolving imports an incomplete header may
+                // already have ended at the first member's position.
+                if (peek()==123 && kind(at()+1)==0) {
+                    advance(); expectedSyntax(ID); reject(100,at());
+                }
+                skipBlock(); expect(59);
                 continue;
             }
         }
