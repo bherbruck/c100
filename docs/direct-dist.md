@@ -19,6 +19,15 @@ exits 1 with the first error code, path and half-open byte range within
 that file. The standalone messages describe the error category. The
 bootstrap can add more detail and secondary diagnostics.
 
+For name and type errors in a generic specialization, `check --json`
+includes up to eight `E0400` rows whose messages start with
+`While specializing`. Each points to the first application that requested
+that concrete instance. The checker walks from the failing instance
+outward, skipping consecutive repeats, then sorts the report by file
+and byte range. A caller can appear before the underlying error. A bad
+argument to an ordinary caller's generic call does not add a frame for
+the callee. Later loan conflicts also have no specialization frames.
+
 For a valid `check --project DIR --entry --json` or
 `prove --project DIR --entry --json` request, a missing or unsafe
 project directory, entry, lock directory or lock file exits 2. The

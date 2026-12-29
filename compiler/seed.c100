@@ -3336,6 +3336,9 @@ i32 lambdaValue(i32 t) {
         if (kind(parent)==FN) { parent=io_get(VM_LOW,parent); }
         set(VM_LOW,s,parent);
     }
+    // The lambda body is checked after the specialization queue has
+    // drained. Preserve its original context, including nested lambdas.
+    if (jsonDiscovery()) { set(VM_LOW,s,io_get(VM_FRAME,JSON_INSTANCE)); }
     bindCaptures(s);
     i32 p = firstType(s);
     i32 count = io_get(ARITY, s);
@@ -4144,7 +4147,7 @@ i32 invocation(i32 target) {
     // Charge its poll effects here, before a slot can be reassigned.
     // recordCall uses the declared bound for indirect constructors.
     if (bindingIndex()) { bindingCall(t,target,s); }
-    if (jsonInstances()) { jsonApplication(t,s); }
+    if (jsonDiscovery()) { jsonApplication(t,s); }
     recordCall(at() - 1, target, t);
     if (asyncDecl(s)) {
         if (reg(POLLING) == 0) { reject(400, t); }
@@ -22859,23 +22862,23 @@ void jsonDependency(i32 base,ModulePath path) {
 // Plain check --json only. A concrete body's copied declaration points
 // at its original file. Its application's token belongs to the caller,
 // possibly another specialization. Save the actual checked call span
-// before grouping or an enclosing expression can widen it.
+// before grouping or an enclosing expression can widen it. The active
+// descriptor is negative during signature and type argument discovery,
+// positive during body checking and zero outside specialization.
 const i32 JSON_INSTANCE=5120;
 const i32 JSON_TEMPLATE=5121;
 const i32 JSON_CALLER=5122;
 const i32 JSON_EXPANSION=5123;
 const i32 JSON_REFUTATION=5124;
 bool jsonDiscovery() { return io_mode()==CHECK_JSON && io_async(-2,0)<=51; }
-bool jsonInstances() {
-    return jsonDiscovery() && reg(MODULE_HEAD)>1;
-}
 
+// VM_LOW retains the parent descriptor from discovery. The
+// application can be checked later, in a lifted lambda.
 void jsonApplication(i32 t,i32 s) {
     i32 item=io_get(VM_HIGH,t);
     if (item==0 || io_get(VALUE,item)!=s) { return; }
     set(VM_MID,item,start(t));
     set(VM_SIZE,item,finish(t));
-    set(VM_LOW,item,io_get(VM_FRAME,JSON_INSTANCE));
 }
 
 // Sort by raw path bytes, before JSON escaping. Each of two scratch
@@ -23191,9 +23194,9 @@ i32 pendingUseEnd(i32 opening) {
     return 0;
 }
 
-// Report the original E0400 and up to eight applications, just as the
-// hosted checker does. Never borrow a span from a duplicate use.
-void jsonTypeError(i32 begin,i32 end,i32 item) {
+// Keep the original error code alongside up to eight E0400 caller
+// frames. Sort all rows together, even when the use precedes the cause.
+void jsonInstanceError(i32 code,i32 begin,i32 end,i32 item) {
     i32[9] lo=[begin,0,0,0,0,0,0,0,0];
     i32[9] hi=[end,0,0,0,0,0,0,0,0];
     i32[9] names=[0,0,0,0,0,0,0,0,0];
@@ -23222,7 +23225,9 @@ void jsonTypeError(i32 begin,i32 end,i32 item) {
     usize i=0;
     while (i<count) {
         if (i>0) { irByte(44); }
-        jsonDiagnostic(400,lo[i],hi[i],0,0,0,noAccuracy(),names[i]);
+        i32 rowCode=400;
+        if (names[i]==0) { rowCode=code; }
+        jsonDiagnostic(rowCode,lo[i],hi[i],0,0,0,noAccuracy(),names[i]);
         i=i+1;
     }
 }
@@ -23266,12 +23271,19 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
     if (code==0) { /* ,"ok":true,"diagnostics":[]}\n */ irChars(44034111); irChars(107034058); irChars(116114117); irChars(101044034); irChars(100105097); irChars(103110111); irChars(115116105); irChars(99115034); irChars(58091093); irChars(125010000); return; }
     /* ,"ok":false,"diagnostics":[ */ irText3(7837276904540066092,7984749434574156531,6590045666498394607);
     i32 context=0;
-    if (code==400 && id==0 && note.clause==0 && jsonDiscovery()) {
-        if (io_get(VM_FRAME,JSON_EXPANSION)!=0) { context=io_get(VM_FRAME,JSON_CALLER); }
-        else { context=io_get(VM_FRAME,JSON_INSTANCE); }
+    if (id==0 && note.clause==0 && jsonDiscovery()) {
+        i32 item=io_get(VM_FRAME,JSON_INSTANCE);
+        if (code==400 && io_get(VM_FRAME,JSON_EXPANSION)!=0) {
+            context=io_get(VM_FRAME,JSON_CALLER);
+        } else {
+            if (code==301 || code==302 || code==400 || code==401 || (code==500 && item<0)) {
+                context=item;
+                if (item<0) { context= -item; }
+            }
+        }
     }
     if (context!=0) {
-        jsonTypeError(begin,end,context);
+        jsonInstanceError(code,begin,end,context);
     } else {
         if ((code==100 || (code==200 && id==0 && io_read(begin)==35)) &&
             reg(RETRY_SYNTAX)>0 && reg(DEPTH)<=8 && jsonDiscovery()) {
@@ -29931,7 +29943,7 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     // At discovery the cursor is on the first application's opening
     // parenthesis. bindingCall later records the checked expression span.
     if (bindingIndex()) { set(VM_HIGH,item,at()); }
-    if (jsonInstances()) { set(VM_HIGH,at(),item); }
+    if (jsonDiscovery()) { set(VM_HIGH,at(),item); }
     if (inventoryMode()) {
         set(VM_LOW,io_get(VALUE,item),at());
         set(VM_MID,io_get(VALUE,item),reg(MODULE_ID));
@@ -30085,9 +30097,11 @@ void lambdaBodies() {
         save(MODULE_ID, m);
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(TYPE_BINDING, s));
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,io_get(VM_LOW,s)); }
         lambdaHeader(s, 1);
         i32 visible = reg(TYPE_COUNT);
         functionBody(s, io_get(SYMBOL, s), io_get(ARITY, s));
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,0); }
         save(TYPE_COUNT, visible);
         s = io_get(LINK, s);
     }
@@ -30281,6 +30295,10 @@ void selectInstance(i32 item) {
 void instantiate() {
     i32 item = reg(INSTANCE_HEAD);
     while (item != 0) {
+        // Distinguish type discovery from body checking. A rejected
+        // type argument is part of the active specialization, whereas
+        // loan conflicts belong to the later, independent ownership pass.
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,-item); }
         selectInstance(item);
         resolveSequences();
         selectInstance(item);
@@ -30292,6 +30310,7 @@ void instantiate() {
         }
         selectInstance(item);
         discoverCalls(io_get(ARITY, item) + 1,item);
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,0); }
         item = io_get(OPERAND, item);
     }
 }
@@ -30784,9 +30803,9 @@ void instanceBodies() {
     while (item != 0) {
         selectInstance(item);
         if (bindingIndex()) { set(VM_OP,io_get(VALUE,item),-item); }
-        if (jsonInstances()) { set(VM_FRAME,JSON_INSTANCE,item); }
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,item); }
         function(1);
-        if (jsonInstances()) { set(VM_FRAME,JSON_INSTANCE,0); }
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,0); }
         item = io_get(OPERAND, item);
     }
     // Check the grammar even for declarations outside the export set.
