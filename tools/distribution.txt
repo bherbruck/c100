@@ -178,6 +178,9 @@
 - bench/native-compiler.json
 - bench/native-compiler.md
 - bench/numerical_proofs.py
+- bench/pack.json
+- bench/pack.md
+- bench/pack.py
 - bench/packed-results.json
 - bench/packed-results.md
 - bench/paired-short-calls.json

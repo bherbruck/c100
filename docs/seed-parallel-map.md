@@ -419,6 +419,11 @@ verification. The compiler itself rejects `--archive`. For smaller pairs
 `--modules` and `--check-modules` still accept an unframed seed, NUL and
 module within 4 MiB.
 
+The packer records validated function boundaries within a single
+request. Out-of-order markers still trigger a fresh render of the
+requested group with its cumulative output limit. The [packer
+benchmark](../bench/pack.md) compares both input formats.
+
 The two-input mode requires exactly one marker per runtime component. It replaces
 `//+pool` with the first five scalar functions from the packer's module,
 `//+task` with the next two [mapping functions](seed-async.md#stack-allocation-and-rollback),
