@@ -43,6 +43,7 @@ const i32 FILE_INPUT = 15;
 const i32 TCP_INPUT = 16;
 const i32 PEER_INPUT = 312;
 const i32 LISTEN_INPUT = 314;
+const i32 DNS_INPUT = 315;
 
 const i32 INTERPRET = 17;
 const i32 CHECKED_IR = 195;
@@ -324,6 +325,8 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size == 7 && a == 45045115 && b == 116100105 && c == 110000000) { return STDIN; }
     // --input-file
     if (size == 12 && a == 45045105 && b == 110112117 && c == 116045102 && triple(start+9,end) == 105108101) { return FILE_INPUT; }
+    // --dns-query
+    if (size==11 && a==45045100 && b==110115045 && c==113117101 && triple(start+9,end)==114121000) { return DNS_INPUT; }
     // --tcp-listen
     if (size==12 && a==45045116 && b==99112045 && c==108105115 && triple(start+9,end)==116101110) { return LISTEN_INPUT; }
     // --tcp-peer
@@ -1613,8 +1616,8 @@ bool peerPin(i32 start,i32 end) {
     return i<first+20 || (i==stop-1 && io_read(i)==49);
 }
 
-// Both TCP grants are run-only and distinct from async input.
-bool endpointGrant(i32 key) { return key==PEER_INPUT || key==LISTEN_INPUT; }
+// Explicit endpoint grants are run-only and distinct from async input.
+bool endpointGrant(i32 key) { return key==PEER_INPUT || key==LISTEN_INPUT || key==DNS_INPUT; }
 
 bool validNetworkInput(i32 command,i32 input,bool local) {
     if (endpointGrant(input)) { return local && command==RUN; }
@@ -3727,6 +3730,22 @@ bool tlsHost(i32 start,i32 end) {
     return letter && io_read(end-1)!=45;
 }
 
+// The pin has already passed peerPin. Require a canonical hostname
+// and one exact record type before recording the three original slots.
+i32 dnsEnd(i32 end) {
+    i32 host=end+1;
+    end=limit(host);
+    if (end<0 || !tlsHost(host,end)) { return -1; }
+    i32 kind=end+1;
+    end=limit(kind);
+    if (end<0 || (end-kind!=1 && end-kind!=4)) { return -1; }
+    while (kind<end) {
+        if (io_read(kind)!=65) { return -1; }
+        kind=kind+1;
+    }
+    return end;
+}
+
 // The local pair takes three paths. A client takes CA, host and address.
 // Keep only positions in the plan and never treat a flag as a credential.
 i32 tlsEnd(i32 end,bool client) {
@@ -4082,6 +4101,11 @@ i32 projectPlan(i32 command,i32 start) {
         if (key==HEX || key==FILE_INPUT || key==TCP_INPUT || endpointGrant(key)) {
             if (!inputArgument(key,start,end)) { return 2; }
             dataArg=index;
+            if (key==DNS_INPUT) {
+                end=dnsEnd(end);
+                if (end<0) { return 2; }
+                index=index+2;
+            }
             continue;
         }
         if (key==NATIVE_FLAG && (command==LIVE || command==SERVE) && backend==0) {
@@ -8159,6 +8183,11 @@ i32 filePlan(i32 command, i32 end) {
         if (key == HEX || key == FILE_INPUT || key == TCP_INPUT || endpointGrant(key)) {
             if (!inputArgument(key,start,end)) { return 2; }
             argument = index;
+            if (key==DNS_INPUT) {
+                end=dnsEnd(end);
+                if (end<0) { return 2; }
+                index=index+2;
+            }
             continue;
         }
         if (key == ROOT && root == 0) {
@@ -8245,7 +8274,7 @@ i32 filePlan(i32 command, i32 end) {
         applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,workers);
         return io_finish();
     }
-    // An explicit outbound grant also needs the file graph pinned
+    // An explicit endpoint grant also needs the file graph pinned
     // through the final link and checked again before launch.
     if (endpointGrant(input) || tlsClient) { send(SNAPSHOT_REVIEW); }
     loopbackPlan(secure,pin!=0 || endpointGrant(input) || tlsClient);

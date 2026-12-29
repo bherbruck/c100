@@ -257,7 +257,12 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Accept [one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection)
   on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
   listener before exposing the accepted stream. Reusable external
-  listeners, peer authentication and general resolver grants remain open.
+  listeners and peer authentication remain open.
+- [x] Authorize [one A or AAAA lookup](seed-platform.md#one-explicit-dns-query)
+  at an exact numeric UDP endpoint. Test sender and transaction checks,
+  deadline expiry, cancellation and unchanged buffers on failure using
+  local fixtures. Multi-record answers, CNAME traversal, TCP fallback
+  and authenticated DNS remain open.
 - [ ] Require explicit network capabilities for Linux TCP clients and
   servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly

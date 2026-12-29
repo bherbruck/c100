@@ -4045,6 +4045,99 @@ def listener_commands(folder):
     print("TCP listener grants passed file and project runs, graph review and exclusive argument checks")
 
 
+def resolver_commands(folder):
+    """One authorized query reaches the reviewed product, never a build tool."""
+    import shutil
+    import socket
+    from test_seed_platform import dns_example, dns_exchange
+
+    cli, planner = folder/"bin/c100", folder/"bin/c100-plan"
+    flag, local, pin = "--dns-query", "--linux-loopback", "4:7f000002:257"
+    grant = [flag, pin, "node.test", "A"]
+    root = folder/"query $project"
+    root.mkdir()
+    entry = root/"main.c100"
+    entry.write_bytes(dns_example())
+    env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/cc", CC="/missing/cc")
+
+    def run(*args, status=0, **overrides):
+        p = subprocess.run([cli, *args], cwd=folder, env={**env, **overrides}, capture_output=True, timeout=30)
+        assert p.returncode == status and not p.stdout, (args, p.returncode, p.stderr[:300])
+
+    def request(args, code):
+        return invoke(planner, ("\0".join(args)+"\0\0").encode(), code)
+
+    for project in (False, True):
+        where = ["--project", "d"] if project else ["src"]
+        for value, kind in ((pin, "A"), ("6:20010db8"+"0"*23+"1:1", "AAAA")):
+            for options in ([flag, value, "node.test", kind, local], [local, flag, value, "node.test", kind]):
+                args = ["run", *where, *options, "--opt", "2"]
+                role = f"315:{args.index(value)+1}"
+                expected = ([len(args), 3, 0, 0, "36:0", role, 61, 290] if project else
+                            [len(args), 0, 0, 0, role, 291])
+                assert request(args, 0).split() == [str(x).encode() for x in (*expected, 35, 9, 10, 12)]
+        for index, values in ((1, ("--opt", "4:00000000:1", "4:e0000001:1", "4:7f000002:01")),
+                              (2, ("--opt", "Node.test", "n.test.", "n..test", "127.0.0.1", "x"*64)),
+                              (3, ("--opt", "a", "AA", "AAA", "AAAAA", "CNAME"))):
+            for value in values:
+                invalid = grant.copy()
+                invalid[index] = value
+                assert not request(["run", *where, local, *invalid], 2)
+        for extra in (grant, ["--input-file", "f"], ["--tcp-peer", pin], ["--tcp-listen", pin],
+                      ["--async", "job"], ["--print-result"], ["--cache", "x"], ["--threads"],
+                      ["--tls-peer", "ca", "name.test", pin], ["--tls", "ca", "cert", "key"]):
+            assert not request(["run", *where, local, *grant, *extra], 2)
+            assert not request(["run", *where, local, *extra, *grant], 2)
+        for args in (["run", *where, local, *grant[:2]], ["run", *where, local, *grant[:3]],
+                     ["run", *where, *grant], ["run", *where, "--linux-loopback-tls", *grant],
+                     ["build", *where, local, *grant, "-o", "app"],
+                     ["lock", *where, *(["--entry"] if project else []), local, *grant, "-o", "file"]):
+            assert not request(args, 2)
+
+        selected = ["--project", root] if project else [entry]
+        lock = folder/("resolver pins" if project else "resolver pin")
+        run("lock", *selected, *(["--entry"] if project else []), local, "-o", lock)
+        graph = lock/"main.c100.lock" if project else lock
+        original = graph.read_bytes()
+        run("run", *selected, local, "--locked", lock, status=3,
+            C100_DNS_QUERY=pin, dns_slot="1", selected=pin)
+        for family, opt in ((socket.AF_INET, "0"), (socket.AF_INET6, "2")):
+            args = [cli, "run", *selected, "QUERY", local, "--opt", opt]
+            if opt == "2":
+                args.extend(["--locked", lock])
+            trace = folder/"resolver exec"
+            if shutil.which("strace"):
+                args = ["strace", "-qq", "-f", "-s", "512", "-e", "execve", "-o", trace, *args]
+            target = dns_exchange(args, family, cwd=folder, env=env)
+            if trace.exists():
+                passed = [line for line in trace.read_text().splitlines() if target in line]
+                assert len(passed) == 2 and '/product"' in passed[1], passed
+                assert f'"--dns-query", "{target}", "node.test", "A"' in passed[1]
+            assert target.encode() not in original and graph.read_bytes() == original
+
+        linker = folder/"changed resolver"
+        linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
+        linker.chmod(0o700)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as held:
+            held.bind(("127.0.0.2", 0))
+            target = "4:7f000002:"+str(held.getsockname()[1])
+            for changed in (entry, graph):
+                saved = changed.read_bytes()
+                try:
+                    run("run", *selected, local, "--locked", lock, flag, target, "node.test", "A", status=2,
+                        C100_LD=linker, REAL=env.get("C100_LD", "ld"), CHANGE=changed)
+                    assert changed.read_bytes() == saved+b" "
+                finally:
+                    changed.write_bytes(saved)
+            held.setblocking(False)
+            try:
+                packet = held.recv(300)
+            except BlockingIOError:
+                continue
+            raise AssertionError(packet)
+    print("DNS grants passed file and project runs, graph review and exclusive argument checks")
+
+
 def loopback_commands(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
@@ -9160,6 +9253,7 @@ if __name__ == "__main__":
         project_loopback(folder)
         peer_commands(folder)
         listener_commands(folder)
+        resolver_commands(folder)
         certificate_cache(folder)
         proof_issue_schedule(folder)
         proof_publication_races(folder)
