@@ -21,6 +21,36 @@ def campaigns(cli, zero):
             assert not r.stdout
         return r
 
+    # A name can contain a newline. Only checked fields may travel back
+    # through a shell variable, with a terminator after the last row.
+    def snapshot(frame, expected=None):
+        r = subprocess.run([cli.with_name("c100-plan"), "--interpret"],
+                           input=frame, env={"PATH": ""}, capture_output=True, timeout=5)
+        assert (r.returncode, r.stdout, r.stderr) == (
+            2 if expected is None else 0, expected or b"", b""), (frame[:80], r)
+
+    names = [b"cli", b"plan", b"engine", b"$ a\nb"]
+    stamp = b"9 11 81ed 1 256 -2.123456789 4.123456789\n"
+    labels = b"".join(x+b"\0" for x in names)
+    facts = b"".join(x+b"\0"+stamp for x in names)
+    saved_facts = stamp*4+b"+"
+    packet = b"\0zC4\0\0"+labels+facts+b"+"
+    snapshot(packet, saved_facts)
+    check = b"\0zC4\0"+saved_facts+b"\0"+labels+facts+b"+"
+    snapshot(check, b"+")
+    witness = b"\0zW1\0\0case\0case\0"+stamp+b"+"
+    snapshot(witness, stamp+b"+")
+    for bad in (packet[:-1], packet+b"\0", packet.replace(b"C4",b"C3"),
+                packet.replace(b"C4",b"C04"), packet.replace(b"C4",b"W4"),
+                packet.replace(b"cli", b"bad", 1), packet.replace(b"81ed", b"a1ff"),
+                packet.replace(b"256", b"0"), packet.replace(b".123456789", b".12345678"),
+                packet.replace(b"11", b"0", 1), packet.replace(b" 1 ", b" 0 ", 1),
+                packet.replace(stamp, b"", 1), packet.replace(stamp, stamp*2, 1),
+                check.replace(b"9 11", b"9 12", 1), check.replace(b"+", b"", 1),
+                check.replace(b"4.123456789", b"4.123456788", 1),
+                witness.replace(b"W1", b"C1"), witness.replace(b"case", b"", 1)):
+        snapshot(bad)
+
     for src, result in (("midpoint", 0), ("faulty_midpoint", 1)):
         path = ROOT/"examples"/(src+".c100")
         for seed in (0, 84, 2**64-1):
@@ -128,6 +158,7 @@ def campaigns(cli, zero):
             run(driver, "replay", source, invalid, *pinned, *rooted, status=2, native=True)
             assert case.read_bytes() == original
             assert json.loads(run(*replay_file, *rooted, *pinned, native=True).stdout)["reproduced"]
+        file_case = case
         # Resolve only main.c100. Never run its trapping entry, hooks or
         # malformed tests. Pin validation must precede the first trial.
         entry = folder/"main.c100"
@@ -435,6 +466,27 @@ exec "$REAL" "$@"
             edited = json.loads(failure)
             edited["witness"][field] = bad
             deliver(all_inputs, encoded(edited), 1)
+
+        # Replace a file after the real evaluation. Even byte-identical
+        # replacements must invalidate private trials.
+        adapter.write_text("""#!/bin/sh
+"$REAL" "$@"
+rc=$?
+if [ "$1" = --eval-project-locked ]; then
+    cp -- "$CHANGE" "$CHANGE.next" && mv -- "$CHANGE.next" "$CHANGE" || exit 2
+fi
+exit "$rc"
+""")
+        adapter.chmod(0o700)
+        for src, opts in ((source, ("fuzz", source, "target", *rooted, *pinned, "--save", prior)),
+                          (lock, ("fuzz", source, "target", *rooted, *pinned, "--save", prior)),
+                          (file_case, ("replay", source, file_case, *rooted, *pinned))):
+            old = src.stat().st_ino
+            data = src.read_bytes()
+            env = dict(os.environ, REAL=str(cli.with_name("c100-ir")), CHANGE=str(src))
+            rejected = subprocess.run([front/"c100", *opts], env=env, capture_output=True, timeout=30)
+            assert src.stat().st_ino != old and src.read_bytes() == data, rejected
+            assert rejected.returncode == 2 and not rejected.stdout and not prior.exists(), rejected
 
         # Simulate a dependency changing just after successful evaluation.
         adapter.write_text("""#!/bin/sh

@@ -2852,6 +2852,14 @@ campaign_stream() {
 # evidence and case paths. This catches a replacement even if the new
 # file has identical bytes. Imported source bytes are checked by the VM
 # against the private dependency lock.
+trial_snapshot() {
+    kind=$1 previous=$2
+    shift 2
+    {
+        printf '\000z%s%s\000%s\000' "$kind" "$#" "$previous" &&
+            entry_batch '' "$@" && printf +
+    } | "$bin/c100-plan" --interpret
+}
 campaign_identity() {
     remaining=$campaign_actions
     count=$#
@@ -2869,7 +2877,7 @@ EOF
         set -- "$@" "$selected"
     fi
     shift "$count"
-    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@"
+    trial_snapshot C "$campaign_before" "$@"
 }
 campaign_files_current() {
     [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
@@ -2881,13 +2889,17 @@ campaign_files_current() {
 }
 campaign_fresh() {
     [ "$project" = 61 ] || [ -n "$campaign_before" ] || return 0
-    current=$(campaign_identity "$@") && [ "$current" = "$campaign_before" ] ||
+    current=$(campaign_identity "$@") && [ "$current" = + ] ||
         fail 'project campaign inputs changed'
+    if [ -n "$case_before" ]; then
+        current=$(trial_snapshot W "$case_before" "$prior") && [ "$current" = + ] ||
+            fail 'saved case changed'
+    fi
     if [ -n "$out" ]; then
         [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'case already exists'
     fi
 }
-campaign_before=
+campaign_before= case_before=
 campaign_source=${source:-}
 campaign_pin=$pin
 campaign= review_launch= guard_library=
@@ -2905,11 +2917,14 @@ case $actions in
             291) review_launch=1 ;;
             292)
                 campaign=1
-                if [ "$project" = 61 ] || [ "$actions" != "${actions#193 }" ]; then
-                    campaign_actions=$actions
-                    campaign_before=$(campaign_identity "$@") && [ -n "$campaign_before" ] ||
-                        fail 'invalid campaign input'
-                fi ;;
+                campaign_actions=$actions
+                # A file fuzz case must remain unopened until lock
+                # validation. Give it a separate receipt at first read.
+                if [ "$project" != 61 ] && [ "$1" != schedule ]; then
+                    campaign_actions="${actions% *} 0"
+                fi
+                campaign_before=$(campaign_identity "$@") && [ -n "$campaign_before" ] ||
+                    fail 'invalid campaign input' ;;
             293) lock_writer=--c-imports-lock; review_launch=1 ;;
         esac
         # File schedules validate the replay file before checking source.
@@ -3052,6 +3067,10 @@ EOF
                 # snapshot and must never produce a campaign report.
                 if [ "$project" = 61 ] && [ -n "$campaign_pin" ]; then
                     compile --check-project-locked
+                fi
+                if [ "$project" != 61 ]; then
+                    case_before=$(trial_snapshot W "" "$prior") && [ -n "$case_before" ] ||
+                        fail 'invalid saved case'
                 fi
                 campaign_copy "$work/input"
                 campaign_fresh "$@"

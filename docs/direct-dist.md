@@ -4217,9 +4217,12 @@ The standalone driver checks a synchronous `i32 main()` in `main.c100`
 but executes only the selected pure function. It ignores test files
 and project hooks. It snapshots the entry, pins and any required proofs,
 then checks those files and the imports again before publishing a result.
-Project fuzzing, replay and exhaustive checks use GNU `stat` to check the identities,
-sizes and timestamps of the launcher, planner, compiler, entry, lock,
-proofs and any prior case. These checks run again after reading a case
+Project trials and file trials with a saved case, prior case or required
+certificate use GNU `stat`. The C100 planner verifies each expected name
+and checks the device, inode, mode, link count, size and nanosecond times
+of the launcher, planner, compiler, entry, lock, proofs and any prior
+case. A replacement with identical bytes still changes the identity.
+These checks run again after reading a case
 and before publishing the result. A stale dependency lock at startup
 exits 1. A detected input change during the campaign suppresses the report
 and exits 2. Use stable trusted directories throughout. Changes after the
