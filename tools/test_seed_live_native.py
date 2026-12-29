@@ -819,6 +819,24 @@ i32 main(){return tick(41);}
                 else:
                     assert row["value"] == 3, row
 
+    # Recheck the logical size of opaque fields in the native planner.
+    # The second layout fits in one cell but has too many dimensions to
+    # store. Neither a failed edit nor its oversized layout can be used.
+    rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(33))
+    for decl in ("type L=u8[1152921504606846974];struct Box{Result<i32,L> value;};",
+                 rank + "struct Box{A33 value;};"):
+        text = "module sizes;" + decl + "i32 main(){return 42;}"
+        edited = text + "void take(Box x){}"
+        for args in (vm, compiled):
+            source.write_text(text)
+            oracle(source, text, 42)
+            with loan_session(args) as ask:
+                assert ask("call main")["value"] == 42
+                source.write_text(edited)
+                denied = ask("reload 1")
+                assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == "E0200", denied
+                assert ask("call main")["value"] == 42
+
     # Two 511-cell children leave one cell for a stored flag. Wider
     # declarations consume no frame slots. Build a shared DAG reaching
     # 2**33 cells to catch narrowing or recursive revalidation.

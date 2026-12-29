@@ -166,8 +166,33 @@ def resources(cli, zero):
         symbols = json.loads(run(cli, "index", src, "--bindings"))["symbols"]
         assert any(item["name"] == "Alias" and item["type"] == "fn(i32)->i32[1152921504606846975]"
                    for item in symbols)
-        for use in ("void take(Alias v){}", "struct Box{Big v;};", "type Take=fn(Big)->void;"):
+        arrays_ok(aliases + "struct Box{Big v;};")
+        for use in ("void take(Alias v){}", "type Take=fn(Big)->void;"):
             capacity(check(aliases + use), "cells-per-array", 1024, 2**60 - 1)
+        # Enclosing layouts must retain the full width and rank. In
+        # particular, no truncated payload may reach either runtime.
+        declarations = (
+            "pub type L=u8[1048576];pub type T=Option<L>;type P=T*;",
+            "type T=Result<i32,u8[1152921504606846974]>;struct Box{T v;};",
+            "struct Box{u8[1152921504606846975] v;};",
+            grid + "struct Box{A33 v;};type T=Option<Box>;",
+        )
+        for prefix in declarations:
+            arrays_ok(prefix + "i32 main(){return 42;}")
+            assert run(cli, "interpret", src) == b"42\n"
+            assert run(cli, "emit-llvm", src)
+        arrays_ok(declarations[0])
+        entry.write_text("module entry; import fixture; type Outer=Result<fixture.T,i32>;i32 main(){return 42;}")
+        assert json.loads(run(cli, "check", entry, "--root", src.parent, "--json"))["ok"]
+        entry.write_text("module entry; import fixture; i32 main(){return 0;}")
+        for prefix in (declarations[0], declarations[-1]):
+            d = check(prefix + "void f(T x){}")
+            assert d["code"] == "E0200" and src.read_bytes()[d["start"]:d["end"]] == b"T"
+        for extra in ("type U=Option<T>;", "struct X{T a;u8 b;};"):
+            d = check(declarations[1] + extra)
+            expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
+            assert d["code"] == "E0400"
+            assert (d["start"], d["end"]) == (expected["start"], expected["end"])
         generic = check(unknown)
         assert generic["code"] == "E0200" and not {"resource", "requested", "limit"}.intersection(generic)
         for mode in ("interpret", "emit-llvm"):

@@ -1257,6 +1257,7 @@ const i32 RECORD_VALUE_CELLS = TEMP_SLOTS - 1;
 const u64 MAX_LAYOUT = 1152921504606846975;
 const u64 LAYOUT_RADIX = 1073741824;
 i32 cells(i32 k) {
+    if (largeArray(k)) { rejectArrayStorage(k,at()); }
     if (arrayType(k)) { return arrayLength(k)*cells(arrayElement(k)); }
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
@@ -1310,14 +1311,24 @@ i32 payloadDepth(i32 k) {
 // every representation that also carries a borrowed environment.
 bool tagPayload(i32 k) { return dataType(k) || irThin(k); }
 
+// Declaration-only dimensions never become runtime type IDs. Check the
+// innermost stored type for callbacks and backend support without
+// claiming that the complete aggregate fits in a slot.
+i32 layoutElement(i32 k) {
+    while (largeArray(k)) { k=io_get(VALUE,k-LARGE_ARRAY_BASE); }
+    return k;
+}
+
 // Keep ordinary (non-callable) tags on the exact type-ID path.
 bool callbackTag(i32 k) {
     return tagged(k) && io_get(PATH_BYTES,TAG_LAYOUTS + k - TAG_BASE) != 0;
 }
 
 i32 internTag(i32 a, i32 b, i32 t) {
+    i32 first=layoutElement(a);
+    i32 second=layoutElement(b);
     if (a<0 || b<0) {
-        if (!tagPayload(a) || (b!=0 && !tagPayload(b))) { reject(500,t); }
+        if (!tagPayload(first) || (b!=0 && !tagPayload(second))) { reject(500,t); }
         // Live slots also admit inline signatures. Their synthetic
         // IDs are private to this generation. liveInterfaces compares
         // declaration tokens and nativePlan groups dispatch with its sites.
@@ -1326,14 +1337,14 @@ i32 internTag(i32 a, i32 b, i32 t) {
     // Check each edge once, including context-inferred constructors.
     // Walking both alternatives recursively would expand shared DAGs.
     if (interpreting()) {
-        vmType(a,t);
-        if (b != 0) { vmType(b,t); }
+        vmType(first,t);
+        if (b != 0) { vmType(second,t); }
         if (liveMode() && liveNative()) {
-            nativeValue(a,t);
-            if (b != 0) { nativeValue(b,t); }
+            nativeValue(first,t);
+            if (b != 0) { nativeValue(second,t); }
         }
     }
-    if (irMode() && (!irPayload(a) || (b != 0 && !irPayload(b)))) { reject(700,t); }
+    if (irMode() && (!irPayload(first) || (b != 0 && !irPayload(second)))) { reject(700,t); }
     // Signature IDs are negative. Normalize before indexing buckets
     // so a callback cannot address the preceding tag metadata.
     i32 hash=(a % 16384 * 257 + b % 16384) % 16384;
@@ -1374,6 +1385,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
 const i32 LAYOUT_OK = 2048;
 const i32 LAYOUT_ERR = 2049;
 bool declarationOnly(i32 k) {
+    if (largeArray(k)) { return true; }
     if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE) < 0; }
     return tagged(k) && io_get(PATH_BYTES,tagIndex(k)+2)/4096 >= LAYOUT_OK;
 }
@@ -1382,6 +1394,7 @@ bool declarationOnly(i32 k) {
 // 30-bit limbs on the struct keyword, separate from the nominal name,
 // its field list, and the height used for cycle detection.
 u64 layoutCells(i32 k, i32 site) {
+    if (largeArray(k)) { return arrayExtent(k-LARGE_ARRAY_BASE); }
     if (arrayType(k)) {
         i32 stride = cells(arrayElement(k));
         if (arrayLength(k) > ARRAY_CELLS/stride) { exhausted(site,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayLength(k)*stride); }
@@ -1680,10 +1693,8 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
         (largeArray(b) && arrayExtent(b-LARGE_ARRAY_BASE)==MAX_LAYOUT)) {
         fail(400,start(t),finish(end));
     }
-    if (largeArray(a)) { rejectArrayStorage(a,t+2); }
-    if (largeArray(b)) { rejectArrayStorage(b,middle+1); }
     if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
-    if (!tagPayload(a) || (middle != end && !tagPayload(b))) { fail(400, start(t), finish(end)); }
+    if (!tagPayload(layoutElement(a)) || (middle != end && !tagPayload(layoutElement(b)))) { fail(400, start(t), finish(end)); }
     k = internTag(a, b, t);
     set(TYPE_BINDING, t, k);
     return k;
@@ -12821,6 +12832,7 @@ void nativeValue(i32 ty,i32 t) {
 void nativeRecord(i32 s) {
     i32 field=io_get(ARITY,s);
     bool opaque=declarationOnly(STRUCT_BASE+s);
+    bool containsOpaque=false;
     u64 declared=0;
     i32 width=0;
     while (field!=0) {
@@ -12828,8 +12840,10 @@ void nativeRecord(i32 s) {
         // nativeGeneration checks every record definition once, even
         // for forward references. internTag checks each alternative.
         // Count the whole nested value when validating later offsets.
-        if (recordType(ty) || arrayType(ty) || tagged(ty) || irThin(ty)) { nativeValue(ty,field); }
-        else { vmScalar(ty,field); }
+        i32 item=layoutElement(ty);
+        if (recordType(item) || arrayType(item) || tagged(item) || irThin(item)) { nativeValue(item,field); }
+        else { vmScalar(item,field); }
+        if (declarationOnly(ty)) { containsOpaque=true; }
         if (opaque) {
             // defineRecord emits no VM offsets for declaration-only
             // layouts. Recheck the full width without requesting storage.
@@ -12843,7 +12857,7 @@ void nativeRecord(i32 s) {
         field=io_get(LINK,field);
     }
     if (opaque) {
-        if (declared<=cast<u64>(RECORD_VALUE_CELLS) || declared!=layoutCells(STRUCT_BASE+s,s)) { reject(700,s); }
+        if ((!containsOpaque && declared<=cast<u64>(RECORD_VALUE_CELLS)) || declared!=layoutCells(STRUCT_BASE+s,s)) { reject(700,s); }
         return;
     }
     if (width==0) { width=1; }
@@ -13964,7 +13978,7 @@ void nativeGeneration() {
     while (i<end) {
         i32 k = kind(i);
         if (k==TYPE && io_get(SYMBOL,i+1)!=TYPE_ARG && !tagSpelling(i+3) &&
-            !callbackRef(io_get(TYPE_BINDING,i+1))) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
+            !callbackRef(io_get(TYPE_BINDING,i+1))) { nativeValue(layoutElement(io_get(TYPE_BINDING,i+1)),i+1); }
         if (k == STRUCT) { nativeRecord(i+1); }
         if (k==ASYNC_SIG) { reject(700,i); }
         if (k==ALLOC || k==FREE) { heap=true; }
@@ -29759,7 +29773,8 @@ void recordLayout() {
     while (peek() != 125) {
         i32 begin = at();
         if (peek() == UNSUPPORTED || peek() == 38 || peek() == FN) { reject(200, begin); }
-        i32 ty = readType();
+        i32 ty = resolveTypeIn(begin,reg(SCOPE),0,true);
+        save(CURSOR,typeEnd(begin)+1);
         if (peek() == 91 || peek() == 42 || peek() == 38) { reject(200, begin); }
         i32 name = at();
         expect(ID);
@@ -29771,12 +29786,13 @@ void recordLayout() {
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
         if (count >= 64 && exportMode()) { reject(400,begin); }
-        if (!slotType(ty)) { reject(200,begin); }
+        i32 item=layoutElement(ty);
+        if (!slotType(item)) { reject(200,begin); }
         if (count >= 64) { exhausted(begin,CAP_FIELDS_PER_RECORD,64,count+1); }
         // Validate even unused declarations. No alternate backend gets
         // a chance to supply the layout for an unsupported field.
-        if (interpreting()) { vmType(ty,begin); }
-        if (irMode() && !irFieldType(ty)) {
+        if (interpreting()) { vmType(item,begin); }
+        if (irMode() && !irFieldType(item)) {
             reject(700,begin);
         }
         if (navigating()) { navDeclaration(name,8,begin,at()-1); }
@@ -29823,6 +29839,7 @@ i32 defineCallback(i32 s, i32 depth) {
 // The tag metadata packs tag-only depth, completed layout height (six
 // bits each) and size. Cache both bounds to handle shared subgraphs.
 i32 defineField(i32 ty, i32 depth, i32 field) {
+    ty=layoutElement(ty);
     if (arrayType(ty)) {
         // Signature and field collection may see a forward record with
         // no size yet. Recheck its full width on every array edge, even
@@ -29858,18 +29875,21 @@ i32 defineRecord(i32 s, i32 depth) {
     set(VALUE, s - 1, -1);
     height = 1;
     u64 total = 0;
+    bool opaque=false;
     i32 field = io_get(ARITY, s);
     while (field != 0) {
         i32 ty = valueType(field);
         i32 child = defineField(ty, depth + 1, field);
         if (height <= child) { height = child + 1; }
         u64 width = layoutCells(ty,field);
+        // Even a one-cell array can exceed the stored rank limit.
+        if (declarationOnly(ty)) { opaque=true; }
         if (width > MAX_LAYOUT-total) { fail(400,start(s-1),finish(io_get(OPERAND,s))); }
         total = total + width;
         if (arrayType(ty) || tagged(ty)) { ensureSequence(ty); }
         field = io_get(LINK, field);
     }
-    if (total > cast<u64>(RECORD_VALUE_CELLS)) {
+    if (opaque || total > cast<u64>(RECORD_VALUE_CELLS)) {
         set(LEFT,s-1,cast<i32>(total/LAYOUT_RADIX));
         set(RIGHT,s-1,cast<i32>(total%LAYOUT_RADIX));
         set(VALUE,s,-1);
