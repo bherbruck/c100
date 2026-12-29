@@ -380,7 +380,63 @@ done:
             assert clean(exe, isolated=True)==b""
 
 
+def export_guard_counts(folder, stream):
+    # Instrument a separate library so timing and the production API stay clean.
+    import ctypes as ct
+    source = b"""module checks;
+type Unary = fn(f64) -> f64 #pure;
+f64 scale(f64 x) { return x * 2.0; }
+f64 invoke(Unary f, f64 x) { return f(x); }
+f64 loop(i32 n) {
+    f64 x = 1.0;
+    i32 i = 0;
+    while (i < n) {
+        x = scale(x);
+        i = i + 1;
+    }
+    return x;
+}
+pub f64 test(i32 n) {
+    f64 x = loop(n);
+    if (n == 0) { return x; }
+    if (n == 3) { x = invoke(scale, x); }
+    return scale(x);
+}
+"""
+    ir = clean(stream, "--c-api", data=source, isolated=True)
+    marker = b"define internal i1 @fpEnv() {\n"
+    assert ir.count(marker) == 1
+    ir = ir.replace(marker, b"@probe_count = global i32 0\n" + marker + b"""
+  %prior = load volatile i32, ptr @probe_count
+  %more = add i32 %prior, 1
+  store volatile i32 %more, ptr @probe_count
+""")
+    for level in ("0", "2"):
+        module = ir
+        if level == "2" and OPT:
+            module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+        obj = folder / ("checks" + level + ".o")
+        library = obj.with_suffix(".so")
+        clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level,
+              "-o", obj, "-", data=module)
+        clean(os.environ.get("C100_LD") or "ld", "-shared", "-z", "defs", obj, "-o", library)
+        lib = ct.CDLL(str(library.resolve()))
+        fn = lib.c100abi1_checks_test_di
+        fn.argtypes = (ct.c_int32, ct.POINTER(ct.c_double))
+        fn.restype = ct.c_int32
+        probes = ct.c_int32.in_dll(lib, "probe_count")
+        # The indirect call at n=3 must clear readiness on both sides.
+        # Consecutive public invocations must never inherit the bit.
+        for n, expected, count in ((0, 1, 0), (8, 512, 1), (8, 512, 1),
+                                   (3, 32, 3), (0, 1, 0), (1, 4, 1)):
+            probes.value = 0
+            out = ct.c_double()
+            assert fn(n, ct.byref(out)) == 0 and out.value == expected
+            assert probes.value == count, (level, n, probes.value, count)
+
+
 def floating_environment(folder, stream, zero):
+    export_guard_counts(folder, stream)
     guard_counts(folder, stream, zero)
     # A trusted C call changes just one control after an earlier valid
     # calculation. Check the second iteration at the same source site.
