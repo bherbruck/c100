@@ -31570,7 +31570,11 @@ void checkModuleEnd() {
         }
         t=t+1;
     }
-    if (opened!=0 || kind(eof-1)==PUB) { invalidModuleEnd(eof); }
+    // A complete declaration ends with a semicolon or closing brace.
+    // An unfinished signature can have balanced braces. Diagnose it
+    // against this EOF before an import can change the graph revision.
+    i32 last=kind(eof-1);
+    if (opened!=0 || (last!=59 && last!=125)) { invalidModuleEnd(eof); }
     save(CURSOR,first);
 }
 
@@ -33106,10 +33110,18 @@ void syntaxDeclarations(bool bound) {
             expect(59);
             continue;
         }
+        i32 header=at();
         // As in collectTemplates, ignore braces inside contracts.
         while (peek()!=123 && peek()!=0) {
             if (peek()==40) { skipGroup(); }
             else { advance(); }
+        }
+        // A missing body can also mean a truncated return type,
+        // function name or argument list. Recover just this header.
+        if (!bound && peek()==0) {
+            save(CURSOR,header);
+            recoverDeclaration();
+            reject(100,at());
         }
         syntaxBlock();
     }
