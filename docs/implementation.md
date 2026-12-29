@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.132 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.133 is the C99 driver `build/c100`.
 The separate [standalone installation](direct-dist.md) uses
 `bin/c100` and rebuilds without the C99 driver. The
 [cutover checklist](production.md#cutover-checks) tracks
@@ -72,6 +72,8 @@ the compiler checks the private entry against a frozen import lock
 and revalidates the on-disk inputs before reporting.
 For the [acceptance suites](direct-dist.md#acceptance-cases), the
 planner checks manifest syntax, case inventory, results and spans.
+It also validates the staged distribution catalogue and manifest bytes,
+editor scope selection and saved fuzz reports.
 It also validates interpreter output and counts outcomes for file and
 project tests. For [library examples](direct-dist.md#test-the-published-library-examples)
 the planner checks signed results, traps and completion. For a
@@ -118,7 +120,8 @@ selection, worker launch gates, wait retries, ordered joins and shutdown
 decisions come from this module. Its
 [pool policies](seed-parallel-map.md#direct-llvm-workers) also coordinate
 worker handshakes, shared mapping size and lifetime, publication and
-release. The adapter owns the atomic operations and system calls. It also controls
+release. The adapter owns the atomic operations and system calls.
+The checked C100 policies control root task completion, quiescence,
 task stack reservations, rollback and release, activation, FIFO dispatch,
 timer wakeups, scripted input consumption, suspension, resumption and completion,
 cancellation, single-waiter joins, result consumption,

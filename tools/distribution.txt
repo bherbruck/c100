@@ -137,6 +137,7 @@
 - bench/numerical_proofs.py
 - bench/packed-results.json
 - bench/packed-results.md
+- bench/paired-short-calls.json
 - bench/patch-llvm.md
 - bench/patch-results.md
 - bench/patch.py
@@ -150,10 +151,14 @@
 - bench/pipeline-inline.json
 - bench/pipeline-results.json
 - bench/pipeline-results.md
+- bench/pipeline-short.json
 - bench/pipeline.cpp
 - bench/pipeline.py
 - bench/pipeline.rs
 - bench/pipeline_start.c
+- bench/placement.json
+- bench/placement.md
+- bench/placement.py
 - bench/pool-one.json
 - bench/pool-three.json
 - bench/pool.md
@@ -180,6 +185,7 @@
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
+- bench/short.md
 - bench/staging-combined.json
 - bench/staging-combined.md
 - bench/staging-frame.json
@@ -324,6 +330,7 @@
 - docs/0.130.md
 - docs/0.131.md
 - docs/0.132.md
+- docs/0.133.md
 - docs/0.14.md
 - docs/0.15.md
 - docs/0.16.md

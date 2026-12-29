@@ -205,7 +205,9 @@ both optimization settings. Keep timing separate from CI correctness.
   tiny calls. Report compile cost, text size, undefined symbols and
   remaining gaps against 2×. Preserve traps, spans, rollback, scratch,
   depth, aliasing and ABI. See [measurements](../bench/combined-results.md)
-  and [short-call costs](../bench/buffer-validation.md). See also [recursive and tiny calls](../bench/entry-cost.md).
+  and [short-call costs](../bench/buffer-validation.md). See the
+  [placement experiment](../bench/placement.md) and
+  [short transfers and reduction alignment](../bench/short.md). See also [recursive and tiny calls](../bench/entry-cost.md).
 - [ ] For each supported target, publish reproducible build instructions,
   negative and differential results, sanitizer coverage, extracted-package
   tests and limitations. Resolve outstanding production blockers and
