@@ -245,8 +245,8 @@ if no other owner or handle would escape cleanup.
 - A `break` still reaches code after the loop. A loan declared inside
   the loop starts fresh on each trip, but a nested loop can revisit
   that same loan. Backedge checks can conservatively include a use
-  after a nested loop in a different branch. Suspension checks
-  continue to assume the outer loop can repeat.
+  after a nested loop in a different branch. The same path checks
+  apply when a [suspension](seed-async.md) would invalidate a loan.
 - The checker tracks each local pointer, slice or closure loan that fits
   the function’s 1,024 temporary slots. Each branch saves only the
   conflicts for bindings in scope on entry. A loop exit uses that

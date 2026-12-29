@@ -69,6 +69,50 @@ async i32 answer(){
 }
 """
 
+# A cancelled read must leave the input byte untouched. The sibling
+# arm can still call through the closure, and each loop iteration
+# creates a fresh loan before yielding.
+RESUME_LOANS = """module resume;
+i32 apply(fn_ref()->i32 op){return op();}
+async i32 reader(){
+    auto item=await read_byte();
+    match(item){
+        Some(value)=>{return 1;}
+        None=>{#check(cancelled());return 7;}
+    }
+}
+async i32 choose(bool flag){
+    auto a=[35];
+    auto s=view(a,0,1);
+    auto f=fn[s]()->i32{return s[0];};
+    auto g=f;
+    if(flag){
+        scope{
+            auto token=spawn reader();
+            request_cancel(token);
+            return await token;
+        }
+    }
+    return apply(borrow_fn(g));
+}
+async i32 answer(){
+    i32 a=await choose(true);
+    i32 b=await choose(false);
+    i32 n=0;
+    while(n<2){
+        i32 x=n;
+        auto p=&x;
+        n=*p+1;
+        await yield_now();
+    }
+    #check(n==2);
+    match(await read_byte()){
+        Some(value)=>{#check(value==42);return a+b;}
+        None=>{return 0;}
+    }
+}
+"""
+
 # A single task can hold values across suspension once the owner has
 # been discharged. A waiting chain retains a distinct n in every frame.
 CHAIN = """module chain;
@@ -511,6 +555,8 @@ async i32 example() {
         for source in (SNAPSHOT, FLOW, CHAIN, SHADOW, PROPAGATION):
             src.write_text(source)
             execute(src, exe, "answer", 42)
+        src.write_text(RESUME_LOANS)
+        execute(src, exe, "answer", 42, b"*", clock=0, cancellations=1)
         src.write_text(TIMER)
         execute(src, exe, "answer", 42, clock=5, cancellations=1)
         src.write_text(MESSAGE)

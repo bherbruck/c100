@@ -765,6 +765,32 @@ def loop_ownership(cli, zero):
                     assert row["ok"] and row["revision"] == rev+1, row
                     assert ask("call main")["value"] == 2*rev + 2
 
+        # A poll never stores a borrowed address. Only reads reachable
+        # after resumption keep a local loan live at the wait.
+        for binding, access in (
+            ("i32 x=42;auto p=&x;", "*p"),
+            ("i32 x=42;auto p=&mut x;", "*p"),
+            ("auto a=[42];auto s=view_mut(a,0,1);", "s[0]"),
+            ("i32 x=42;auto f=fn[&x]()->i32{return x;};auto g=f;", "g()"),
+        ):
+            header = "async i32 id(i32 n){return n;}async i32 task(bool b){" + binding
+            for wait in ("await yield_now();", "auto input=await read_byte();",
+                         "scope{auto j=spawn id(1);request_cancel(j);i32 k=await j;}"):
+                fork = header + "if(b){" + wait
+                check(fork + "return 0;}return " + access + ";}")
+                check(fork + "}return " + access + ";}", reject=True)
+            repeated = header + "while(" + access + ">0){await sleep_ticks(2);"
+            check(repeated + "break;}return 0;}")
+            check(repeated + "continue;}return 0;}", reject=True)
+            # The expression is fully parsed before the emitter spills
+            # its operands. Preserve left-to-right evaluation order.
+            check(header + "return " + access + "+await id(1);}")
+            check(header + "return await id(1)+" + access + ";}", reject=True)
+        from test_seed_async import RESUME_LOANS
+        src.write_text(RESUME_LOANS)
+        assert run(zero, "run", src, "--async", "answer", "--input-hex", "2a",
+                   "--print-result") == run(cli, "eval", src, "answer", "--input-hex", "2a") == b"42\n"
+
         # Task handles use the same linear state. The awaited handle
         # cannot be consumed a second time by a continue or fallthrough.
         start = "async bool yes(){return true;}async i32 go(){auto t=yes();while(await t){"
