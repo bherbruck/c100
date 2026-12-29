@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
         shutil.copy2(CC.parent.parent / "std/math.c100", work / "install/std")
         utilities = work / "file utilities"
         utilities.mkdir()
-        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm", "wc", "ln", "stat"):
+        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm", "wc", "ln", "stat", "dd"):
             (utilities / name).symlink_to(shutil.which(name))
     else:
         tools = work / "install/tools"
