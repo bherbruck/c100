@@ -5488,6 +5488,16 @@ exec "$REAL_MV" "$@"
     (tools/"dd").write_text("""#!/bin/sh
 set -eu
 "$REAL_DD" "$@"
+case "$FAULT:$1" in
+    hit_input:if=*/observed|miss_input:if=*/record)
+        : > ready
+        n=0
+        while [ ! -e go ]; do
+            [ "$n" -lt 3000 ] || exit 42
+            n=$((n+1))
+            sleep 0.01
+        done ;;
+esac
 case "$1" in
     if=*/c100-native-*) if [ "$FAULT" = hit ]; then printf winner > "$SLOT"; fi ;;
     if=*/record)
@@ -5507,6 +5517,44 @@ esac
     assert not run("initial")
     slot, = cache.iterdir()
     env.update(SLOT=str(slot))
+    out.write_bytes(b"previous")
+    # Hold the final review open after the entry and pin byte checks.
+    # Neither an old hit nor a newly linked record may escape after
+    # the caller edits those original files during the review.
+    pins = root/"pins"
+    subprocess.run([command[0],"lock","--project",root,"--entry","-o",pins],
+                   cwd=root,check=True,timeout=30)
+    source = root/"main.c100"
+    pin = pins/"main.c100.lock"
+    saved_slot = root/"saved slot"
+    original = slot.read_bytes()
+    for fault in ("hit_input","miss_input"):
+        if fault=="miss_input":
+            slot.rename(saved_slot)
+        for path in (source,pin):
+            before = path.read_bytes()
+            with subprocess.Popen([*command,"--locked",pins],cwd=root,stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE,env=dict(env,FAULT=fault)) as proc:
+                try:
+                    deadline = time.monotonic()+25
+                    while not ready.exists() and proc.poll() is None and time.monotonic()<deadline:
+                        time.sleep(.01)
+                    assert ready.is_file(),(fault,path)
+                    path.write_bytes(before.replace(b"42",b"43") if path==source else before+b" ")
+                finally:
+                    go.touch()
+                    stdout,stderr = proc.communicate(timeout=30)
+                assert proc.returncode==2 and not stdout and b"project input, destination or compiler changed" in stderr, (fault,path,stderr)
+            assert out.read_bytes()==b"previous" and not list(root.rglob(".c100.*"))
+            if fault=="hit_input":
+                assert list(cache.iterdir())==[slot] and slot.read_bytes()==original
+            else:
+                assert not list(cache.iterdir())
+            path.write_bytes(before)
+            ready.unlink()
+            go.unlink()
+    saved_slot.rename(slot)
+    assert not run("recovered") and subprocess.run([out],timeout=10).returncode==42
     out.write_bytes(b"previous")
     assert b"changed before publication" in run("hit",2)
     assert out.read_bytes()==b"previous" and slot.read_bytes()==b"winner"

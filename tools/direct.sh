@@ -669,12 +669,8 @@ entry_publication() {
     LC_ALL=C stat -c '%d %i %f' -- "$root" || return 2
     if [ -n "$pins" ]; then LC_ALL=C stat -c '%d %i %f' -- "$pins" || return 2; fi
     LC_ALL=C stat -Lc '%d %i %f %h %s %.9Y %.9Z' -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" || return 2
-    if [ "$entry_begin" = C ]; then
-        LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$entry_source" || return 2
-        if [ -n "$entry_pin" ]; then
-            LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$entry_pin" || return 2
-        fi
-    fi
+    # Always probe the original files, even after taking private copies.
+    LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$entry_source" ${entry_pin:+"$entry_pin"} || return 2
     if [ -e "$out" ]; then LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$out" || return 2; fi
     printf + || return 2
     if [ "$1" = D ] || [ "$1" = E ]; then
@@ -703,19 +699,20 @@ publication_decision() {
         if [ "$entry_end" = L ]; then file_lock_receipt || exit 2; fi
         entry_publication "$entry_end"
     } |
-        "$bin/c100-plan" --interpret) || fail 'project destination or compiler changed'
+        "$bin/c100-plan" --interpret) || fail 'project input, destination or compiler changed'
     case $disposition in N|R) ;; *) fail 'invalid publication decision' ;; esac
 }
 # A benchmark can end with argv index 11, the same number as the
 # publish action. Match the command as well as its action suffix.
 entry_begin=
-entry_pin=$pins
+entry_source=${source-}
+entry_pin=$pin
 case "$project/$1/$actions" in
-    '/lock/3 11') entry_begin=C; entry_end=L; entry_source=$source; entry_pin= ;;
+    '/lock/3 11') entry_begin=C; entry_end=L; entry_pin= ;;
     '61/build/'*' 11') entry_begin=B; entry_end=F ;;
     '61/prove/39 11'|'61/prove/39 11 41') entry_begin=B; entry_end=E ;;
     '/prove/39 11'|'/prove/39 11 41')
-        entry_begin=C; entry_end=D; entry_source=$source; entry_pin=$pin ;;
+        entry_begin=C; entry_end=D ;;
 esac
 if [ -n "$entry_begin" ]; then
     # Pin staging and cleanup to the same directory as publication.

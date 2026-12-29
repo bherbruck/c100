@@ -503,7 +503,12 @@ As with file commands, `run` builds a temporary executable. Use
 `interpret` for a printed result with no LLVM tools. Check, run and
 build accept the same entry certificate requirements as the file
 commands. Builds compile a private entry snapshot and dependency lock
-and recheck both before replacing the executable.
+and recheck both before replacing the executable. Before publishing
+an executable or entry certificate, the C100 planner also compares
+the original `main.c100` and any supplied `main.c100.lock` with their
+initial file metadata. An in-place edit or a replacement with identical
+bytes can invalidate a build, including a native cache hit. Keep
+inputs stable through the final rename.
 
 For a [freestanding project](freestanding.md#direct-stream-transforms),
 add `--freestanding` to entry checks, lock creation or verification,
