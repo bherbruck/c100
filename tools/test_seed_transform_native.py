@@ -416,6 +416,92 @@ int test_runner(void) {
 """.replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["descend"]))
 
 
+NESTED_TAGS = """module tagged;
+struct Item { i32 n; Option<i32> extra; };
+type Read = Result<i32,Option<i32>>;
+type Lookup = Result<Option<Item>,Option<i32>>;
+Read read(u8 tag) {
+    if (tag == 1 || tag == 5) { return Err(Some(17)); }
+    if (tag == 2) { return Err(None); }
+    return Ok(40);
+}
+Lookup find(u8 tag) #ensures(tag != 5) {
+    i32 n = read(tag)?;
+    if (tag == 3) { return Ok(None); }
+    if (tag == 4) { return Ok(Some(Item{n: n, extra: None})); }
+    return Ok(Some(Item{n: n, extra: Some(2)}));
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 11;
+    auto saved = find(src[0]);
+    match (saved) {
+        Ok(hit) => {
+            match (hit) {
+                Some(item) => { item.n = 1; item.extra = None; }
+                None => { return -19; }
+            }
+        }
+        Err(reason) => {
+            match (reason) {
+                Some(code) => { return -code; }
+                None => { return -18; }
+            }
+        }
+    }
+    match (saved) {
+        Ok(hit) => {
+            match (hit) {
+                Some(item) => {
+                    match (item.extra) {
+                        Some(n) => { return item.n + n; }
+                        None => { return item.n; }
+                    }
+                }
+                None => { return -20; }
+            }
+        }
+        Err(reason) => { return -21; }
+    }
+}
+"""
+
+
+def nested_budget(frames):
+    # The propagated error is shorter than the success layout. Case 5
+    # traps in the outgoing postcondition before the caller can publish.
+    return """
+int test_runner(void) {
+    int expected[] = {42, -17, -18, -19, 40, 0};
+    for (uint8_t tag = 0; tag < 6; ++tag) {
+        for (size_t n = NEED-1; n <= NEED; ++n) {
+            int32_t value = 83;
+            uint8_t out = 17;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,&tag,1,&out,1,&value);
+            CHECK(trap == (n < NEED ? 7 : tag == 5 ? 5 : 0));
+            CHECK(value == (trap ? 83 : expected[tag]));
+            CHECK(out == (trap ? 17 : 11));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("NEED", str(2 + sum(frames.values())))
+
+
+def example_budget(frames):
+    # The deepest path in each example is selected by its own checks.
+    calls = (("main", "find", "insertion_index", "lower_bound") if "find" in frames
+             else ("main", "text_header", "parse_header", "finish"))
+    return """
+int test_runner(void) {
+    CHECK(check(NULL,0,NEED-1,7,0));
+    CHECK(check(NULL,0,NEED,0,0));
+    return 0;
+}
+""".replace("NEED", str(sum(frames[name] for name in calls)))
+
+
 PROPAGATION = """module propagation;
 struct Tiny { i32 n; };
 struct Wide { i32 a; i32 b; i32 c; };
@@ -1031,7 +1117,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed", "nested"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1041,6 +1127,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         mode = "--transform-aarch64" if arm else "--transform"
         if name in ("packet", "gunzip"):
             ir = imported_ir(args, mode, src, arm)
+        elif name in ("seed_tags", "ws"):
+            ir = project_ir(args.stream, mode+"-project", src)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
@@ -1066,6 +1154,10 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         expected = list(frames.values())
         if name in ("packet", "gunzip"):
             expected = expected[1:] + expected[:1]
+        if name == "seed_tags":
+            expected = expected[4:] + expected[:4]  # std.search, root
+        if name == "ws":
+            expected = expected[6:] + expected[2:6] + expected[:2]  # std.io, std.ws, root
         assert list(map(int, actual)) == expected, (name, actual, frames)
         assert b"@guard(" not in ir and b"asm " not in ir
         for level in ("0", "2", "opt"):
@@ -1160,7 +1252,7 @@ def reject(stream):
                  reader.replace("slice", "slice_mut"),
                  reader.replace("i32", "usize"), reader.replace("slice<u8> b",""),
                  reader.replace(" b)", " b,i32 n)"), reader.replace("_main(", "_main<T>("),
-                 reader+"Option<Option<i32>> nested(){return None;}", "async "+reader,
+                 reader+"Option<Option<i32[2]>> nested(){return None;}", "async "+reader,
                  "i32 unused(){return 0;}", entry+"i32 main(){return 0;}", entry+"i32 bytes_main(slice<u8> b){return 0;}",
                  entry.replace("slice_mut", "slice"), entry.replace("<u8>", "<i8>"),
                  entry.replace("i32", "u32"), entry.replace(",slice_mut<u8> y", ""),
@@ -1174,6 +1266,15 @@ def reject(stream):
             assert p.returncode == 1 and not p.stdout, (mode, text, p)
             assert re.fullmatch(rb"E0[0-9]{3} at \[[0-9]+,[0-9]+\)\n", p.stderr), p.stderr
 
+    # A shared child on both branches must not trigger 2**32 visits.
+    aliases = "module tags;type X0=i32;" + "".join(
+        f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32))
+    for mode in ("--transform", "--transform-aarch64"):
+        body = "X32 echo(X32 x){return x;}" + reader
+        assert run(stream, mode, data=(aliases + body).encode())
+        assert not run(stream, mode, data=(aliases + "type TooDeep=Option<X32>;" +
+                                           body).encode(), status=1)
+
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
     for code, function in (
@@ -1181,7 +1282,8 @@ def reject(stream):
         ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
         ("E0700", "struct T { u8[3] b; }; i32 f(T x){return cast<i32>(x.b[0]);}"),
         ("E0700", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){return x.t.n;}"),
-        ("E0700", "struct T { Option<i32> o; }; Option<T> f(){return None;}"),
+        ("E0700", "struct T { Option<i32[2]> o; }; Option<T> f(){return None;}"),
+        ("E0700", "Result<i32, Option<u8[2]>> f(){return Ok(42);}"),
         ("E0400", "Option<i32> f(Result<i32,u8> x){return Some(x?);}"),
         ("E0400", "Result<i32,u8> f(Result<i32,u16> x){return Ok(x?);}"),
         ("E0500", "i32 f(){auto a=[1,2];auto x=view(a,0,2);a[0]=0;return x[0];}"),
@@ -1263,6 +1365,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "nested", NESTED_TAGS, nested_budget)
+        for name in ("seed_tags", "ws"):
+            probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
+                  example_budget, "c100_run")
         probe(tmp, args, "typed", TYPED_VIEWS, typed_view_budget)
         probe(tmp, args, "ledger", (ROOT/"examples/ledger.c100").read_text(),
               cross.MAIN.replace("EXPECTED", "0"), "c100_run")

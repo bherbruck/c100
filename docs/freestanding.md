@@ -207,19 +207,25 @@ The language function receives no arguments. A `transform_main` object
 exports only `c100_transform`.
 
 The direct profile covers integer and Boolean calculations, enums,
-records with scalar fields, direct calls, checked casts, contracts,
-loops and bounded call depth. Fixed arrays and shared or mutable
-slices can hold scalars or flat records. For example, the
-[ledger](../examples/ledger.c100) updates a record field through
-a mutable view, then sums the records through a shared view.
+records with scalar or tagged fields, direct calls, checked casts,
+contracts, loops and bounded call depth. Fixed arrays and shared or
+mutable slices can hold scalars or records in this profile. The
+[ledger](../examples/ledger.c100) updates a field through a mutable
+view, then sums the records through a shared view.
 Only byte slices cross the embedding boundary.
-`Option` and `Result` accept scalar or flat record payloads, including
-record errors. They support construction, copies, calls, matching and
-`?` propagation. Nested tags, array payloads, aggregate fields, nested
-arrays, allocation, pointer operations, floating point, indirect
-calls, workers and tasks remain outside this profile. Unsupported
-operations in unused concrete functions also cause rejection. The wider
-language profile remains available through the stage-zero driver.
+
+`Option` and `Result` accept scalars, records and other tagged values
+as success or error payloads. The [lookup example](../examples/seed_tags.c100)
+distinguishes a missing value from a failed search with a nested
+`Result<Option<usize>, LookupError>`. The [WebSocket parser](../std/ws.c100)
+returns a record with an optional mask offset. Both branches of each
+tag must fit the profile, including branches absent from the input.
+
+The direct profile excludes array payloads, fields that store a record
+or array directly, nested arrays, allocation, pointer operations, floating
+point, indirect calls, workers and tasks. Unsupported operations in unused
+concrete functions also cause rejection. The wider language profile
+remains available through the stage-zero driver.
 
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
