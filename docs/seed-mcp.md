@@ -406,9 +406,15 @@ select or replace those descriptors. Requests accept relative regular
 `.`, `..`, backslashes, symlinks and crossing mounts are refused.
 The host uses `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV`
 with no fallback. It reads an entry snapshot of at most 4 MiB.
-For a file request the server checks that a single read returns exactly
-the size recorded by `fstat`. It rejects a short read, growth beyond
-that size or a failed close. A same-size edit can still go undetected.
+For a file request the C100 policy requires a single read to return
+exactly the size recorded by `fstat`. While holding the original file
+open, it reopens the same name beneath the same directory and compares
+the device, inode, mode, size and both modification and status-change
+times through nanoseconds. Either open or stat failure, a short read,
+growth, changed metadata or either close failure rejects the snapshot.
+An identical replacement still changes the inode. In-place changes
+that leave all observed fields unchanged can escape detection on coarse
+clocks. This check covers the entry read, not edits after revalidation.
 The direct compiler resolves imports under those same restrictions and
 rejects cycles, mismatched module names, repeated dependency identities
 and project shadows of separately installed standard modules. The graph

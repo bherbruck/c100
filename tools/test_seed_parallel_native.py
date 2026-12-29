@@ -1407,7 +1407,7 @@ def editor_startup(folder, stream, tools):
 
 
 def mcp_source(folder, module, tools):
-    """Check size stability, confinement and exact descriptor cleanup."""
+    """Check identity and size stability, confinement and exact descriptor cleanup."""
     import shutil
 
     probe = adapter_probe(module, (
@@ -1438,10 +1438,10 @@ define void @c100_start(ptr %stack) noreturn {
     source = project / "a"
     log = folder / "mcp-source.trace"
 
-    def snapshot(status, *, fault=None, reads=1, opens=1):
+    def snapshot(status, *, fault=None, reads=1, opens=1, when=1):
         trace = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=openat2,fstat,read,close"]
         if fault:
-            trace.extend(["-e", "inject=" + fault + ":when=1"])
+            trace.extend(["-e", "inject=" + fault + f":when={when}"])
         args = ["/bin/sh", "-c", 'exec 3< "$1"; shift; exec "$@"', "mcp", project, *trace, exe]
         assert not command(args, status=status)
         data = log.read_text()
@@ -1449,21 +1449,25 @@ define void @c100_start(ptr %stack) noreturn {
         for flag in ("RESOLVE_BENEATH", "RESOLVE_NO_XDEV", "RESOLVE_NO_SYMLINKS"):
             assert flag in data, data
         opened = re.findall(r"^openat2\(3, .*\) += (\d+)$", data, re.M)
-        assert len(opened) == opens and closed_fds(data) == opened, data
+        assert len(opened) == opens and closed_fds(data) == opened[::-1], data
         assert data.count("read(") == reads, data
 
     for level in (0, 2):
         _, exe = compile_module(folder, "mcp-read", probe, level, tools)
         source.write_bytes(b"abc")
-        snapshot(3)
+        snapshot(3, opens=2)
+        snapshot(9, fault="openat2:error=ENOENT", when=2)
+        snapshot(9, fault="fstat:error=EIO", when=2, opens=2)
+        for index in (1, 2):
+            snapshot(9, fault="close:error=EINTR", when=index, opens=2)
         snapshot(9, fault="openat2:error=EACCES", opens=0, reads=0)
         snapshot(9, fault="fstat:error=EIO", reads=0)
-        for fault in ("read:error=EIO", "read:retval=2", "read:retval=4", "close:error=EINTR"):
+        for fault in ("read:error=EIO", "read:retval=2", "read:retval=4"):
             snapshot(9, fault=fault)
         for size, status in ((0, 0), (4194304, 4), (4194305, 9)):
             with source.open("wb") as f:
                 f.truncate(size)
-            snapshot(status, reads=int(size <= 4194304))
+            snapshot(status, reads=int(size <= 4194304), opens=1 + int(size <= 4194304))
         source.unlink()
         os.mkfifo(source)
         snapshot(9, reads=0)
@@ -1471,6 +1475,39 @@ define void @c100_start(ptr %stack) noreturn {
         source.symlink_to(".")
         snapshot(9, opens=0, reads=0)
         source.unlink()
+
+        # Change the real entry right after the read, before the second
+        # openat2. An identical replacement tests inode identity. Writing
+        # through fd 4 with an old mtime tests a same-length in-place edit.
+        finish = b"  ret i64 %count"
+        assert probe.count(finish) == 1
+        for action, syscall in (
+            ("replace", b"i64 264, i64 3, i64 %b, i64 3, i64 %a, i64 0, i64 0"),
+            ("rewrite", b"i64 18, i64 4, i64 %b, i64 1, i64 0, i64 0, i64 0"),
+        ):
+            source.write_bytes(b"abc")
+            os.utime(source, (1, 1))
+            (project / "b").write_bytes(b"abc")
+            os.utime(project / "b", (1, 1))
+            injected = probe.replace(finish, b"""
+  %a = ptrtoint ptr @old_name to i64
+  %b = ptrtoint ptr @new_name to i64
+  %change = call i64 @live_sys(""" + syscall + b""")
+  %changed = icmp sge i64 %change, 0
+  br i1 %changed, label %done, label %bad
+bad:
+  call void @exit(i32 97)
+  unreachable
+done:
+  ret i64 %count""") + br"""
+@old_name = private constant [2 x i8] c"a\00"
+@new_name = private constant [2 x i8] c"b\00"
+"""
+            _, mutant = compile_module(folder, "mcp-" + action, injected, level, tools)
+            command(["/bin/sh", "-c", 'exec 3< "$1" 4<> "$1/a"; exec "$2"',
+                     "edit", project, mutant], status=9)
+            assert source.read_bytes() == (b"abc" if action == "replace" else b"bbc")
+            assert (project / "b").exists() == (action == "rewrite")
 
 
 def mcp_requests(folder, stream):
@@ -4500,7 +4537,7 @@ void commandPolicy(){
     #check(editorInvoke(80,2,3,22,17,failMapImage,noCommand)==-1);
 }
 isize sourceMetadata(isize fd,slice_mut<isize> fields){
-    #check(fd==8 && fields.len==2);
+    #check(fd==8 && fields.len==8);
     fields[0]=33188;
     fields[1]=41;
     return 0;
