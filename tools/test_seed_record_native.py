@@ -402,6 +402,33 @@ i32 main() {
 """
 
 
+PROPAGATED_ROWS = """module outcomes;
+type Row=i32[2];
+struct Box{Row row;};
+type Step=fn(i32 y)->i32 #requires(y>0);
+i32 inc(i32 n) #requires(n>0){return n+1;}
+Step danger(){#check(false);return inc;}
+Result<i32,u8> evaluate(bool stop){
+    if(stop){
+        Step[2] unused=[Err(7)?,danger()];
+        return Ok(0);
+    }
+    Row[1] rows=[Ok([2,41])?];
+    Box[1] boxes=[Ok(Box{row:rows[0]})?];
+    Step[1] steps=[Ok(inc)?];
+    rows[0][1]=1;
+    auto saved=alloc(boxes[0]);
+    Box src=*saved;
+    free(saved);
+    return Ok(steps[0](src.row[1]));
+}
+i32 main(){
+    match(evaluate(true)){Ok(n)=>{return 1;}Err(e)=>{#check(e==7);}}
+    match(evaluate(false)){Ok(n)=>{return n;}Err(e)=>{return 2;}}
+}
+"""
+
+
 TAG_ROWS = """module tagged_rows;
 type Step=Result<Option<i32>,i32>;
 type Pair=Step[2];
@@ -1108,6 +1135,11 @@ i32 main(){
     yield "tag_rows_packed", PACKET_ROWS, 42
     yield "tag_rows_packed_trap", PACKET_ROWS.replace("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])"), (
         "T0006", "rows[1][2]")
+    yield "propagated_rows", PROPAGATED_ROWS, 42
+    yield "propagated_rows_guard", PROPAGATED_ROWS.replace("steps[0](src.row[1])", "steps[0](0)"), (
+        "T0004", "#requires(n>0)")
+    yield "propagated_rows_bounds", PROPAGATED_ROWS.replace("steps[0](src.row[1])", "steps[1](1/0)"), (
+        "T0006", "steps[1]")
     yield "tag_rows", TAG_ROWS, 42
     yield "tag_rows_trap", TAG_ROWS.replace("rows[1][1]=Err(-1)", "rows[1][2]=Err(1/0)"), (
         "T0006", "rows[1][2]")

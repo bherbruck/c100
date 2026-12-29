@@ -879,6 +879,23 @@ def numeric_contexts(cli, zero):
         compare("i32 f(){return cast<bool>(1+);}", ")", "E0100")
         for decl in ("const i32[2] a=[1,2];", "pub const fn(i32)->i32 value=id;"):
             compare(decl + "i32 id(i32 n){return n;}", decl)
+        # A later argument cannot type an earlier unhinted constructor.
+        # Report the constructor even through a cast or nested arithmetic.
+        for expr, site in (("abs(Some(1)?)", "Some(1)"), ("fma(1,Some(2)?,x)", "Some(2)"),
+                           ("finite(abs(None?))", "None"), ("cast<f32>(-Some(1)?)", "Some(1)"),
+                           ("[Some(1)?,x]", "Some(1)"), ("abs(Some(1)?+1.0)", "Some(1)"),
+                           ("fma(1,None?,0)==x", "None")):
+            compare("Option<i32> f(){f32 x=1;auto a=" + expr + ";return Some(1);}", site)
+        compare("i32 use(own i32* p,f32 x){free(p);return 0;}"
+                "Option<i32> f(){auto y=use(alloc(1),abs(None?));return Some(y);}", "None?", "E0500")
+        # Record obligations at the propagation edge. Later arguments,
+        # stores and scope cleanup must not erase or reorder them.
+        for body, site in (
+                ("auto t=work();f32 a=abs(None?);auto n=await t;return Some(n);", "None?"),
+                ("scope{auto t=spawn work();f32[1] a=[Some(1)?];auto n=await t;return Some(n);}", "Some(1)?"),
+                ("auto x=alloc(1);auto t=work();f32 a=abs(None?);free(x);auto n=await t;return Some(n);", "None?"),
+                ("auto t=work();auto x=alloc(1);f32 a=abs(None?);free(x);auto n=await t;return Some(n);", "None?")):
+            compare("async i32 work(){return 42;}async Option<i32> f(){" + body + "}", site, "E0500")
         # A void initializer must fail before any slot or store is
         # emitted, after resolving the expression and its own errors.
         for free in (True, False):

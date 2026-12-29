@@ -81,6 +81,14 @@ of `Result`. Use a named alias or an inline signature such as
 binding. Postfix `?` can return an error callback unchanged even when
 the enclosing function has a different success type.
 
+An explicit array element type can supply the success type for a direct
+constructor with `?`. In a function returning `Result<i32,u8>`,
+`Step[1] steps=[Ok(inc)?];` requires `inc` to satisfy the full `Step`
+signature, including its contracts. The same rule covers stored records
+and nested rows. An error leaves before later elements are evaluated.
+A live owner, task or join on that edge still prevents compilation.
+Inferred arrays need a concrete element type before that constructor.
+
 ```c100
 module tagged;
 type Op = fn(i32) -> i32;
