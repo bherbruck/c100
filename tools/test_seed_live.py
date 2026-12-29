@@ -113,6 +113,7 @@ i32 main(){return read();}
     live_token_edits(folder)
     column_relocation(folder)
     declaration_blocks(folder)
+    live_classifier_edits(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -225,6 +226,54 @@ def live_session(cli, *args):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def live_classifier_edits(folder):
+    """Compare token-range classification with full scans on the same edits."""
+    from test_seed_native import tool_env
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    base = """module changes;
+i32 head(i32 x){return x+1;}
+i32 changed(i32 n){return n+1;}
+i32 another(i32 n){return head(n);}
+i32 main(){return another(changed(40));}
+"""
+    # Move from scalar to mixed to ineligible syntax and back. Changing
+    # one classifier must not silently enable a different classifier.
+    variants = [
+        "return n+1;",
+        "return n+2;",
+        "i32[1] a=[n];return a[0]+1;",
+        "i32[1] a=[n];return a[0]+2;",
+        "auto p=&n;return *p+2;",
+        "auto p=&n;return *p+1;",
+        "i32[1] a=[n];return a[0]+1;",
+        "auto f=fn[n]()->i32{return n+1;};return f();",
+        "return n+1;",
+        "return n+2;",
+        "return n+3;",
+    ]
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"main.c100"
+        for backend in ([], native):
+            def run(suffix):
+                def save(body):
+                    src.write_text(base.replace("return n+1;",body.ljust(80)) + suffix)
+                save(variants[0])
+                rows = []
+                with live_session(folder/"bin/c100", src, *backend) as ask:
+                    for rev, body in enumerate(variants[1:], 1):
+                        save(body)
+                        row = ask(f"reload {rev}")
+                        rows.append((row["semantic_checked"],row["semantic_reused"],
+                                     ask("call main")["value"]))
+                return rows
+            full = run("")
+            assert full == run(" " * 16384), full
+            assert full[0] == (1,3,43) and full[-1] == (1,3,44), full
+            assert full[4] == (4,0,42), full
+    print("Live scalar, mixed, loan and capture transitions matched complete scans")
 
 
 def declaration_blocks(folder):
