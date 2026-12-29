@@ -21,7 +21,7 @@ typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
     BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT,
-    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD
+    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -38,6 +38,10 @@ static const RuleInfo rules[]={
     [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
         "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]",
         "natural-division-v1","nonnegative-linear-v1"},
+    [STATUS_SELECTION]={"status-selection-v1","checked-order-v1","sts",9,7,
+        "[\"sign-partition\",\"primary-error\",\"close-fallback\",\"positive-to-eio\","
+        "\"nonpositive\",\"termination\"]",
+        "integer-total-order-v1","binder-substitution-v1"},
     [CLAMP]={"branch-selection-v1","checked-order-v1","ord",8,9,
         "[\"first\",\"second\",\"fallthrough\",\"range\"]",
         "integer-total-order-v1","rank-substitution-v1"},
@@ -251,6 +255,43 @@ static bool quotient(Node *fn, ProofData *d) {
     d->width=t->bits;
     d->divisor=(unsigned)div->right->value;
     d->rule=QUOTIENT;
+    return true;
+}
+
+/* Extract all four returns separately. The kernel decides which binder
+ * or literal is required for each pair of input signs. */
+static bool select_status(Node *fn,ProofData *d) {
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
+        node_extra(fn)->clauses || fn->type->effects.inferred) return false;
+    Type *t=fn->type->elem;
+    Node *x=node_extra(fn)->params,*y=x ? x->next : NULL;
+    if (!y || y->next || t->kind!=TY_INT || strcmp(t->name,"i64") ||
+        !same_type(t,x->type) || !same_type(t,y->type)) return false;
+    Node *stmt=fn->body ? fn->body->body : NULL;
+    unsigned fields[7];
+    for (unsigned i=0;i<4;i++,stmt=stmt->next) {
+        Node *ret=stmt;
+        if (i<3) {
+            if (!stmt || stmt->kind!=N_IF || node_extra(stmt)->other || !stmt->body) return false;
+            Node *test=stmt->left;
+            if ((!op(test,"<") && !op(test,">")) || !ref(test->left,i<2 ? x : y) ||
+                test->right->kind!=N_INT || test->right->value || test->right->name[0]=='-' ||
+                !same_type(t,test->right->type)) return false;
+            fields[i]=op(test,"<") ? 0 : 2;
+            ret=stmt->body->body;
+        }
+        if (!ret || ret->kind!=N_RETURN || ret->next || !ret->left) return false;
+        Node *value=ret->left;
+        if (ref(value,x)) fields[3+i]=0;
+        else if (ref(value,y)) fields[3+i]=1;
+        else if (value->kind==N_INT && same_type(value->type,t) && value->value==UINT64_MAX-4)
+            fields[3+i]=2;
+        else return false;
+    }
+    memcpy(d->branch,fields,sizeof fields);
+    d->width=64;
+    d->signed_type=true;
+    d->rule=STATUS_SELECTION;
     return true;
 }
 
@@ -1564,7 +1605,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
         memset(g,0,sizeof *g);
     }
     ProofData *d=g->entries;
-    if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
+    if (!(select_status(fn,d) || select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
           affine_function(g,fn) || byte_map(fn,d) || byte_fold(fn,d))) {
         memset(g,0,sizeof *g);
@@ -2185,6 +2226,17 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "ensures x<=result<=y\n"
             "goals sub-safe divisor-nonzero add-safe range\n",d->width,d->divisor);
         break;
+    case STATUS_SELECTION: {
+        const char *outputs[]={"x","y","-5"};
+        n=snprintf(body,space,
+            "forall x y i64\nrequires true\n"
+            "if x%c0 return %s\nif x%c0 return %s\nif y%c0 return %s\nreturn %s\n"
+            "ensures result=normalize(first-nonzero(x,y)) positive=-5\n"
+            "goals sign-partition primary-error close-fallback positive-to-eio nonpositive termination\n",
+            r[0] ? '>' : '<',outputs[r[3]],r[1] ? '>' : '<',outputs[r[4]],
+            r[2] ? '>' : '<',outputs[r[5]],outputs[r[6]]);
+        break;
+    }
     case CLAMP:
         n=snprintf(body,space,
             "forall x a b %c%u\nrequires a<=b\n"
@@ -2400,7 +2452,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d) || numerical_rule(d->rule) || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
+    if (calls(d) || numerical_rule(d->rule) || d->rule==STATUS_SELECTION || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
         d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];

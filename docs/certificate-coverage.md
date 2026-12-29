@@ -48,10 +48,11 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations in stage zero. Of 209 named functions across 26 standard modules,
-42 have replayable claims and 167 remain unsupported, including the eight
+43 have replayable claims and 166 remain unsupported, including the eight
 TLS control, transfer and budget helpers,
-`std.real.sqrt` and the `std.net` functions `with_connection`, `with_peer`, `with_datagrams` and
-`after_close`. The additional
+`std.real.sqrt` and the `std.net` functions `with_connection`, `with_peer` and
+`with_datagrams`. The [status rule](#status-selection) covers only
+`after_close` in this module. The additional
 byte predicate covers `std.dns.host_byte`. It makes no claim about a
 whole DNS message, network driver or peer. The UTF-8 byte-result
 certificate checks the reference continuation map on every input.
@@ -74,9 +75,9 @@ python3 tools/test_certificate_matrix.py build/c100
 ```
 
 The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
-For each of the 28 current issuance rules it compares individual issuance,
+For each of the 29 current issuance rules it compares individual issuance,
 module coverage and independent replay. The remaining rule, `slice-scan-v1`,
-only replays [frozen evidence](../tests/replay/scan-v1.json). For all 29
+only replays [frozen evidence](../tests/replay/scan-v1.json). For all 30
 it compares the bound goals with the reported claims and checks the
 profile, evidence format and rule pin. It rejects a wrong pin, an
 extra goal and a modified proof row in separate trials. The linked suites
@@ -90,6 +91,7 @@ exercise additional source mutations and boundary cases separately.
 | `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. | [least](../tests/replay/scalars.c100) |
 | `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. | [greatest](../tests/replay/scalars.c100) |
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. | [select_u32](../std/core.c100) |
+| `status-selection-v1` | [Status selection](certificate-coverage.md#status-selection) for two signed 64-bit inputs. Preserve the primary failure, fall back to close status on success and map positive codes to −5. | [Sign and exit combinations](../tools/test_seed_certificates.py) and [stale and forged evidence](../tools/test_selection_certificate.py). | [after_close](../std/net.c100) |
 | `slice-scan-v2` | [Shared slice scan](scan-certificate.md) over a stable integer slice. Check the cursor invariant, read, arithmetic, termination and both result bounds. Prove the first index satisfying the actual comparison or length on absence. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject changed predicates, skipped indices, forged rank cases, false exhaustion or stale evidence. | [find_byte](../std/mem.c100) |
 | `slice-scan-v1` | [Legacy replay](scan-certificate.md#existing-artifacts) retains the original safety, termination and result bounds. | [Compatibility tests](../tools/test_scan_certificate.py) reject attempts to relabel old evidence as a first-match proof. | [seek](../tests/replay/scan.c100) |
 | `slice-bisect-v2` | [Lower bound](bisect-certificate.md) checks safety, termination and result bounds for every valid input. The separate `conditional` object proves the first position at least the key or absence on nondecreasing inputs. | [Sorted and unsorted examples](../tools/test_bisect_certificate.py). Reject omitted ordering assumptions, misclassified duplicate keys, forged intervals and stale evidence. | [lower_bound](../std/search.c100) |
@@ -198,6 +200,45 @@ tests C or its negation. The `checked-boolean-v1` profile uses
 exit and binder. The checker takes C in order 0, 1 and derives the actual
 test and exit. It checks binder identity for arbitrary X and Y. Sampling
 equal payload values would miss a swapped return.
+
+## Status selection
+
+The `status-selection-v1` rule checks the status policy of
+[`std.net.after_close`](../std/net.c100) for all pairs of signed
+64-bit inputs, including both extremes. Take X when X is nonzero and Y
+otherwise. If this value is positive, return −5 (EIO). Otherwise return
+the selected value unchanged. The result is always nonpositive.
+The rule proves termination of this helper. The caller supplies both
+statuses. No claim covers the close operation, descriptor lifetime,
+callbacks, retries or successful network delivery.
+
+The `checked-order-v1` profile requires two `i64` parameters and an
+`i64` result. The synchronous function has no clauses or additional
+statements. Three ordered single-return guards compare X, X and Y
+respectively to zero with `<` or `>`. Each guarded return and the final
+fallthrough select X, Y or the literal −5. The certificate binds these
+comparisons and returns in source order.
+
+Nine `sts SX SY EXIT SELECTOR` rows enumerate sign pairs in lexicographic
+order. Signs 0, 1 and 2 denote negative, zero and positive. Under
+`integer-total-order-v1` each input has exactly one sign and every sign
+pair is feasible. Each guard is constant within a pair. The checker
+reconstructs the first matching exit (0 through 2, or 3 for fallthrough)
+and checks the actual selector against the policy above. Under
+`binder-substitution-v1` selectors 0 and 1 preserve the exact values of
+X and Y. Selector 2 means the literal −5. This distinction catches
+swapped binders even when both values are negative.
+
+```sh
+build/c100 prove std/net.c100 --certify after_close -o build/close.cert --json
+build/c100 replay-proof std/net.c100 after_close build/close.cert --json
+```
+
+The differential suite enumerates all 648 combinations of the guards
+and exits and checks both implementations against concrete inputs.
+Only the two orderings of the primary sign tests with the required
+returns pass. The sign partition and binder checks establish the
+universal result independently of this test sample.
 
 ## Trust and regression tests
 

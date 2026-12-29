@@ -1626,6 +1626,76 @@ def check_predicates(issue, replay, interchange):
         assert replay(src,good,"accept",1).startswith(b"E0700")
 
 
+STATUS = (b"module close; i64 f(i64 x,i64 y){if(x>0){return -5;}if(x<0){return x;}"
+          b"if(y>0){return -5;}return y;}")
+
+
+def status_oracle(scan):
+    # Enumerate all eight guard combinations and all 81 exit vectors.
+    # Use actual unequal payloads and integer extremes independently of
+    # the checkers' symbolic signs. The chosen value must be preserved.
+    accepted = 0
+    for a,b,c in product("<>",repeat=3):
+        functions = ["module close;"]
+        valid = []
+        for i,exits in enumerate(product(("x","y","-5"),repeat=4)):
+            functions.append(f"i64 f{i}(i64 x,i64 y){{if(x{a}0){{return {exits[0]};}}"
+                             f"if(x{b}0){{return {exits[1]};}}if(y{c}0){{return {exits[2]};}}"
+                             f"return {exits[3]};}}")
+            for x,y in product((-2**63,-7,0,9,2**63-1),repeat=2):
+                selected = x or y
+                expected = -5 if selected>0 else selected
+                index = (0 if OPS[a](x,0) else 1 if OPS[b](x,0) else
+                         2 if OPS[c](y,0) else 3)
+                if {"x":x,"y":y,"-5":-5}[exits[index]] != expected:
+                    break
+            else:
+                valid.append(i)
+        rows = scan("".join(functions).encode(),1)["functions"]
+        assert len(rows)==81 and all(r["rule"]=="status-selection-v1" for r in rows)
+        assert [i for i,r in enumerate(rows) if r["ok"]] == valid
+        accepted += len(valid)
+    assert accepted == 2
+
+
+def check_status(issue,replay,interchange):
+    good = interchange(STATUS,"f")
+    grouped = STATUS.replace(b"x",b"primary").replace(b"return -5;",b"return ((-5));")
+    assert interchange(grouped,"f") == good
+    reordered = STATUS.replace(b"if(x>0){return -5;}if(x<0){return x;}",
+                               b"if(x<0){return x;}if(x>0){return -5;}")
+    assert interchange(reordered,"f") != good
+    assert replay(reordered,good,"f",1).startswith(b"E0700")
+    # Keep the header, source and all nine rows consistent while
+    # returning Y on primary failure. Replay must still demand X.
+    forged = good.replace(b"return x",b"return y")
+    for y in range(3):
+        forged = forged.replace(f"sts 0 {y} 1 0".encode(),f"sts 0 {y} 1 1".encode())
+    assert replay(STATUS.replace(b"return x",b"return y"),forged,"f",1).startswith(b"E0700")
+    lines = good.splitlines(keepends=True)
+    assert all(line.startswith(b"sts ") for line in lines[-9:])
+    for i in range(-9,0):
+        for j in range(1,5):
+            fields = lines[i].split()
+            fields[j] = str(int(fields[j]) ^ 1).encode()
+            changed = lines.copy()
+            changed[i] = b" ".join(fields)+b"\n"
+            assert replay(STATUS,b"".join(changed),"f",1).startswith(b"E0700")
+    for forged in (good+lines[-1],good[:-len(lines[-1])],good.replace(lines[-2],lines[-3]),
+                   good.replace(b"positive=-5",b"positive=-6"),good.replace(b"sts 0",b"sts 00")):
+        assert replay(STATUS,forged,"f",1).startswith(b"E0700")
+    for old,new in ((b"return x;",b"return y;"),(b"return y;",b"return x;"),
+                    (b"x>0",b"x<0"),(b"y>0",b"y<0"),(b"y>0",b"x>0"),
+                    (b"y>0",b"y>=0"),(b"y>0",b"y>1"),(b"-5",b"-6"),
+                    (b"i64",b"isize"),(b"i64",b"i32"),(b"i64 f",b"async i64 f"),
+                    (b"y){if",b"y)#requires(x<=0){if"),
+                    (b"return x;",b"return x+0;"),(b"return y;",b"#check(true);return y;")):
+        bad = STATUS.replace(old,new)
+        assert bad != STATUS
+        assert issue(bad,"f",1).startswith(b"E0700"), bad
+        assert replay(bad,good,"f",1).startswith(b"E0700"), bad
+
+
 def coverage(folder, stream, zero):
     """Compare inventories and claims independently of the selected target."""
     src = folder / "inventory.c100"
@@ -1657,6 +1727,7 @@ def coverage(folder, stream, zero):
                                                  data=data+b"\0"+proof))
         return seen
 
+    status_oracle(scan)
     assert not scan(b"module empty;")["functions"]
     mixed = (b"module mixed; void f(){} void g(){} pub T identity<T>(T x){return x;}"
              b"i32 use(){return identity::<i32>(42);} async i32 later(){return 42;}" +
@@ -1775,6 +1846,10 @@ def coverage(folder, stream, zero):
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
             assert row["certificate"] == ref["certificate"], (source,row["function"])
+            if ref["rule"] == "status-selection-v1":
+                assert source.name == "net.c100" and row["function"] == "after_close"
+                assert {**ref,"trusted":row["trusted"]} == row
+                exchange(row,ref)
             if ref["rule"] in ("slice-equal-v1","byte-prefix-v1","mapped-byte-fold-v1"):
                 assert row["ok"] and row["dependencies"] == ref["dependencies"]
                 assert {**ref,"trusted":row["trusted"]} == row
@@ -1833,7 +1908,7 @@ def coverage(folder, stream, zero):
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
         checked += observed["summary"]["checked"]
-    assert (total, checked) == (209, 42), (total, checked)
+    assert (total, checked) == (209, 43), (total, checked)
 
 
 def exercise(folder, stream, zero):
@@ -1946,6 +2021,7 @@ def exercise(folder, stream, zero):
         assert issue(bad, status=1) == replay(bad, good, status=1) == expected
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
+    check_status(issue, replay, interchange)
     check_orders(issue, replay, interchange)
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)

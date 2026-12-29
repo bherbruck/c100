@@ -1503,6 +1503,7 @@ bool policyRule(i32 start,i32 stop) {
     if (a==7342757754787363170 && b==8528616471857263340 && c==49) { return unbound; } // branch-selection-v1
     if (a==7880115373536524137 && b==3597451891303937897 && c==0) { return unbound; } // integer-minimum-v1
     if (a==7880115373536524137 && b==3597451891303939169 && c==0) { return unbound; } // integer-maximum-v1
+    if (a==7342758137588906611 && b==8528616471857263340 && c==49) { return unbound; } // status-selection-v1
     if (a==8312443207616821218 && b==3305008048866162277 && c==6390) { return unbound; } // boolean-selection-v1
     if (a==7045826015926056563 && b==104699630 && c==0) { return unbound; } // slice-scan-v1
     if (a==8423287674185268450 && b==28105093156600425 && c==0) { return unbound; } // byte-partition-v1
@@ -8538,7 +8539,8 @@ bool replayProfile(i32 p,i32 finish,i32 rule,i32 stop) {
         p=scheduleText(p,4401);
         return p==finish;
     }
-    if (scheduleText(rule,/* branch- */ 201512313190754)>=0 || scheduleText(rule,/* integer- */ 25837623402379113)>=0) {
+    if (scheduleText(rule,/* status- */ 201895114734195)>=0 ||
+        scheduleText(rule,/* branch- */ 201512313190754)>=0 || scheduleText(rule,/* integer- */ 25837623402379113)>=0) {
         /* "checked-order-v1" */ p=scheduleText(p,3299334633027154338); p=scheduleText(p,2478063291498838383);
         return p==finish;
     }

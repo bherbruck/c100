@@ -1464,7 +1464,38 @@ i32 check_byte_range() {
     return check_predicate(20,20,true);
 }
 
+// Reconstruct the first exit from the source guards. Independently
+// demand the intended binder for every sign pair. A sign alone cannot
+// identify which of two arbitrary negative values was returned.
+i32 check_status() {
+    if (io_goal(0) != 64) { return 1; }
+    i32 j = 0;
+    while (j < 3) {
+        if (io_goal(3+j) != 0 && io_goal(3+j) != 2) { return 1; }
+        j = j+1;
+    }
+    i32 x = 0;
+    while (x < 3) {
+        i32 y = 0;
+        while (y < 3) {
+            i32 branch = 3;
+            if (y == io_goal(5)) { branch = 2; }
+            if (x == io_goal(4)) { branch = 1; }
+            if (x == io_goal(3)) { branch = 0; }
+            i32 expected = 2;
+            if (x == 0) { expected = 0; }
+            if (x == 1 && y != 2) { expected = 1; }
+            if (io_goal(6+branch) != expected ||
+                !exact_row(3*x+y,x,y,branch,expected)) { return 1; }
+            y = y+1;
+        }
+        x = x+1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 30) { return check_status(); }
     if (io_goal(2) == 24) { return check_literal_window(); }
     if (io_goal(2) == 25) { return check_byte_range(); }
     if (io_goal(2) == 22) { return check_fold(); }

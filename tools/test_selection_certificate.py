@@ -139,6 +139,53 @@ def mutate(rule, test):
     assert art.read_bytes() == evidence
 
 
+def status_cases():
+    original = ("module close; i64 f(i64 x,i64 y){if(x>0){return -5;}if(x<0){return x;}"
+                "if(y>0){return -5;}return y;}")
+    src.write_text(original)
+    args = [*issue,"--proof-cache",folder/"status-cache"]
+    assert not run(*args)["cacheHit"]
+    proof = art.read_bytes()
+    assert run(*args)["cacheHit"]
+    assert run(*replay)["rule"] == "status-selection-v1"
+    slot, = (folder/"status-cache").iterdir()
+    damaged = slot.read_bytes().replace(b"sts 0 0 1 0",b"sts 0 0 1 1")
+    assert damaged != slot.read_bytes()
+    slot.write_bytes(damaged)
+    assert not run(*args)["cacheHit"] and art.read_bytes()==proof
+    lines = proof.splitlines(keepends=True)
+    for i in range(-9,0):
+        for j in range(1,5):
+            fields = lines[i].split()
+            fields[j] = str(int(fields[j]) ^ 1).encode()
+            forged = lines.copy()
+            forged[i] = b" ".join(fields)+b"\n"
+            art.write_bytes(b"".join(forged))
+            assert run(*replay,status=1)["certificate"] == "rejected"
+    src.write_text(original.replace("return x;", "return y;"))
+    forged = proof.replace(b"return x",b"return y")
+    for y in range(3):
+        forged = forged.replace(f"sts 0 {y} 1 0".encode(),f"sts 0 {y} 1 1".encode())
+    art.write_bytes(forged)
+    assert run(*replay,status=1)["certificate"] == "rejected"
+    art.write_bytes(proof)
+    for old,new,state in (("return x;","return y;","rejected"),("return y;","return x;","rejected"),
+                          ("x>0","x<0","rejected"),("y>0","y<0","rejected"),
+                          ("y>0","x>0","unsupported"),("y>0","y>=0","unsupported"),
+                          ("-5","-6","unsupported"),("i64","isize","unsupported"),
+                          ("i64 f","async i64 f","unsupported"),("y){if","y)#requires(x<=0){if","unsupported"),
+                          ("return x;","return x+0;","unsupported")):
+        src.write_text(original.replace(old,new))
+        for cmd in (args,replay):
+            result = run(*cmd,status=1)
+            assert result.get("certificate")==state and not result["checked"], (old,new,result)
+        assert art.read_bytes()==proof
+    src.write_text(original.replace("if(x>0){return -5;}if(x<0){return x;}",
+                                    "if(x<0){return x;}if(x>0){return -5;}"))
+    assert run(*replay,status=1)["certificate"]=="rejected"
+    assert not run(*args)["cacheHit"] and art.read_bytes()!=proof
+
+
 def cache_and_constructor():
     src.write_text(source("min", "x<y"))
     args = [*issue, "--proof-cache", folder/"proofs"]
@@ -195,5 +242,6 @@ with tempfile.TemporaryDirectory(prefix="selection proofs ") as tmp:
     oracle()
     for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
         mutate(rule, test)
+    status_cases()
     cache_and_constructor()
 print("Selection certificates passed 8 integer types, 200 branch programs, mutation and independent replay")
