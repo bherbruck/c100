@@ -721,6 +721,17 @@ for its own child and accepts only a matching PID and a clean exit.
 The host supplies the fixed argument vectors, pinned descriptors and
 the syscall adapters.
 
+The compiler-only `//+tool` block pins the absolute tool arguments
+and selects native build operations. Tools use the same checked
+executable-mode and rejected-descriptor cleanup policy as the editor.
+The native opener retains `O_PATH | O_CLOEXEC` and follows symlinks.
+The editor retains its separate `O_NOFOLLOW` flag. Only successful
+pins are published. The checked build policy accepts exact writes of
+1 byte through 64 MiB, disjoint compiler and linker descriptors above
+2, successful seals and a successful probe exchange. Only probe word
+indices 0 through 3 reach the raw load. The host provides argument
+vectors, file operations and the staged descriptor slots.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
