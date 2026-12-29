@@ -415,10 +415,32 @@ UTF-16 coordinates relative to each file.
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
 | `textDocument/hover` | Plain-text function signature and documentation, inferred local type and name, or written declaration prefix, with a range on the selected occurrence |
+| `textDocument/completion` | Prefix matches for an existing reference to a declaration in the open module, with UTF-16 replacement edits |
 | `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
 | `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
 | `textDocument/prepareRename` | Selected identifier range for a local or parameter that can be renamed |
 | `textDocument/rename` | Versioned edits for a checked local or parameter rename in the open document |
+
+The standalone server advertises `completionProvider`. For example,
+in a checked document containing functions `plus` and `plane`, put
+the cursor after `pl` in a call to `plus(42)`. Request completion to
+see both functions and their signatures. Selecting `plane` replaces
+the whole name, including `us`, to produce `plane(42)`. The client
+applies the edit and the next change notification checks it.
+
+Suggestions use the same validated binding and dependency snapshot
+as hover. They match the identifier prefix exactly and stay within
+the selected declaration kind. A function match does not guarantee
+that its parameter types fit the call. Declarations, local bindings,
+fields, imported names, unbound positions and invalid documents
+return an empty list. The server never uses the last successful
+document to suggest edits to a failed revision. Stage zero has no
+completion method.
+
+Matches follow source order. The server marks the result incomplete
+when there are further matches after 128 items or after the response
+has passed 900,000 bytes. Function details include written signatures
+up to 512 source bytes. Longer signatures are omitted.
 
 Selecting a name highlights only occurrences bound to that declaration.
 For example, highlighting `x` in one function skips identically named
