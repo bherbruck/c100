@@ -901,6 +901,36 @@ def repair_session(exe, stream, folder, mode):
             page = ask(5, partial(5, crowded, "zz")["end"])
             assert page["isIncomplete"] and [x["label"] for x in page["items"]] == [
                 f"zz{i}" for i in range(8)], page
+            # A short replacement crosses a position checkpoint in
+            # the old name. Check the original UTF-16 span, even with CRLF
+            # immediately after the use in the speculative document.
+            long_name = "ca" + "n" * 320
+            caller = ("module demo;" + ("import helper;" if mode else "") +
+                      "\r\nconst i32 capital=1; i32 f(i32 castle){return castle;}"
+                      "i32 g(i32 cargo){auto camp=1; bool cancelled=false;"
+                      "i32 " + long_name + "=0; /* 🌙 */return " + long_name +
+                      "\r\n+1;} i32 main(){return g(40)" + ("+helper.value()" if mode else "") + ";}")
+            c.change(doc["uri"], 6, caller)
+            assert not c.diagnostics(doc["uri"], 6)
+            at = caller.rindex(long_name)
+            point = position(caller[:at+2])
+            values = ask(6, point)
+            assert [(x["label"],x["kind"],x["detail"]) for x in values["items"]] == [
+                ("cargo",6,"i32"),("camp",6,"i32")], values
+            for item in values["items"]:
+                assert item["textEdit"] == dict(range=span(caller,long_name,1), newText=item["label"])
+            # No unrelated function's parameter, incompatible bool or
+            # module constant may replace an already-bound local.
+            assert c.request("textDocument/hover", textDocument=doc, position=point)[
+                "contents"]["value"] == "i32 " + long_name
+            damaged = caller[:at+2] + caller[at+len(long_name):]
+            c.change(doc["uri"], 7, damaged)
+            issue, = c.diagnostics(doc["uri"], 7)
+            assert issue["code"] == "E0301" and issue["range"]["end"] == point
+            values = ask(7, point)
+            assert [x["label"] for x in values["items"]] == ["capital","cargo","camp",long_name], values
+            for item in values["items"]:
+                assert item["textEdit"] == dict(range=issue["range"], newText=item["label"])
             assert entry.read_bytes() == old.encode()
             c.request("shutdown")
             c.notify("exit")

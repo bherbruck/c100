@@ -428,8 +428,8 @@ see both functions and their signatures. Selecting `plane` replaces
 the whole name, including `us`, to produce `plane(42)`. The client
 applies the edit and the next change notification checks it.
 
-For a valid document, suggestions use the same validated binding
-and dependency snapshot as hover. They match the identifier prefix
+For a checked reference to a module declaration, suggestions use the
+same binding and dependency snapshot as hover. They match the prefix
 exactly and stay within the selected declaration kind. A function
 match does not guarantee that its parameter types fit the call.
 Matches follow source order. The server marks the result incomplete
@@ -440,18 +440,29 @@ If typing `pl(42)` instead gives an unresolved name (`E0301`), request
 completion immediately after `pl`. The server tries the first eight
 distinct longer spellings with that prefix found in the open text.
 It marks the result incomplete if more spellings remain. Each edit
-must pass a full check and bind that exact occurrence to the proposed
-module declaration. In this case, a function with the wrong number
-of arguments cannot qualify. Each project check must agree on imported
-paths, directories and source bytes, allowing only the offset shift
-from the longer name. The server probes the original graph again before
+must pass a full check and bind that occurrence to a declaration in
+the open file. In this case, a function with the wrong number of
+arguments cannot qualify. Local variables and parameters can qualify
+when they are visible at that use and their types fit the expression.
+
+At an existing local or parameter reference, place the cursor after a
+prefix to see other local bindings. The server tries up to eight
+alternative spellings using the full checks above. It excludes module
+declarations even when they could also fit. For example, completion
+after `ca` in `cargo` can offer `camp` from the same function. Applying
+the edit replaces all of `cargo`. Variable details include the written
+type prefix or the inferred type for `auto`, up to 512 bytes.
+
+Every trial in a project must agree on imported paths, directories
+and source bytes, allowing only the dependency offset shift from
+the replacement. The server probes the original graph again before
 returning suggestions. The legacy project profile without graph
-snapshots skips this recovery.
+snapshots skips both types of speculative completion.
 
 These trials leave the open version and diagnostics unchanged.
 Suggestions never use the last successful document after a failed edit.
-Other errors, unbound positions, declarations, local bindings, fields
-and imported names return an empty list. Function details include
+Other errors, unbound positions, declarations, fields and imported
+names return an empty list. Function details include
 written signatures up to 512 source bytes. Longer signatures are
 omitted. Stage zero has no completion method.
 
