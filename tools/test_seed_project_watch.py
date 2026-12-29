@@ -651,6 +651,105 @@ def async_declarations(tool, root):
         quiet()
 
 
+def project_tasks(cli, root):
+    """Check selected tasks on each watched graph. Only synchronous probes may run."""
+    root.mkdir()
+    src, dep = root / "main.c100", root / "helper.c100"
+    code = """module entry;
+import helper;
+async i32 work_1(){await yield_now(); #check(false); return helper.delta();}
+async u32 other(){return 7;}
+async i32 argument(i32 n){return n;}
+async bool flag(){return false;}
+i32 tick(i32 n){return n+helper.delta();}
+#pure u32 center(u32 a,u32 b) #requires(a<=b) #ensures(a<=result && result<=b) {
+    return a+(b-a)/2;
+}
+"""
+    lib = "module helper; pub i32 delta(){return 1;} pub async i32 hidden(){return 0;}"
+    task = ["--async", "work_1"]
+    put(src, code)
+    put(dep, lib)
+    with watch(cli, root) as (event, quiet):
+        assert event(0, False)["diagnostics"][0]["code"] == "E0301"
+    for name in ("absent", "argument", "flag", "hidden", "tick"):
+        with watch(cli, root, "--async", name) as (event, quiet):
+            assert event(0, False)["diagnostics"][0]["code"] == "E0400"
+    with watch(cli, root, *task, "--step", "tick") as (event, quiet):
+        event(1)
+        event(1, value=1)
+        put(src, code.replace("work_1", "gone") + "i32 main(){return 0;}")
+        assert event(1, False)["diagnostics"][0]["code"] == "E0400"
+        quiet()
+        put(src, code.replace("return helper.delta()", "return false"))
+        assert event(1, False)["diagnostics"][0]["code"] == "E0400"
+        put(src, code)
+        event(2)
+        event(2, value=2)
+        put(dep, lib.replace("return 1", "return 3"))
+        event(3)
+        event(3, value=5)
+        quiet()
+    with watch(cli, root, "--extend", "--async", "other", "--call", "tick", "7") as (event, quiet):
+        event(1)
+        event(1, value=10)
+    with watch(cli, root, *task, "--call", "work_1") as (event, quiet):
+        event(1)
+        event(1, False, error="async function requires start")
+    pins = root.parent / "task pins"
+    pins.mkdir()
+    fresh = root.parent / "fresh task locks"
+
+    def issue():
+        subprocess.run([cli, "lock", "--project", root, "--entry", *task, "-o", fresh],
+                       check=True, timeout=10)
+        (fresh / "main.c100.lock").replace(pins / "main.c100.lock")
+        fresh.rmdir()
+
+    issue()
+    with watch(cli, root, "--locked", pins, *task, "--step", "tick") as (event, quiet):
+        event(1)
+        event(1, value=3)
+        put(dep, lib)
+        assert event(1, False)["diagnostics"][0]["code"] == "E0304"
+        quiet()
+        issue()
+        event(2)
+        event(2, value=4)
+    proof = root.parent / "task proof"
+    subprocess.run([cli, "prove", src, "--certify", "center", "-o", proof], check=True, timeout=10)
+    good = proof.read_text()
+    proof.unlink()
+    with watch(cli, root, "--require-cert", "center", proof, *task, "--locked", pins) as (event, quiet):
+        assert event(0, False)["diagnostics"][0]["code"] == "E0700"
+        put(proof, good)
+        event(1)
+        quiet()
+        put(proof, good[:-1])
+        assert event(1, False)["diagnostics"][0]["code"] == "E0700"
+    native = ["--native", "/missing/llc", "/missing/ld"]
+    for bad in (["--async"], ["--async", ""], ["--async", "no-name"], [*task, *task],
+                [*task, "--input-hex", "00"], [*task, "--stdin"], [*native, *task], [*task, *native],
+                ["--call", "tick", *task]):
+        # Even a missing native backend must be rejected by the planner
+        # before the launcher can attempt to open either tool.
+        args = ["watch", "--project", str(root), *bad]
+        frame = ("\0".join(args) + "\0\0").encode()
+        plan = subprocess.run([cli.with_name("c100-plan")], env=OFFLINE, input=frame,
+                              timeout=5, capture_output=True)
+        assert plan.returncode == 2 and not plan.stdout, (bad, plan)
+        result = subprocess.run([cli, *args], env=OFFLINE, timeout=5, capture_output=True)
+        assert result.returncode == 2 and not result.stdout, (bad, result)
+    result = subprocess.run([cli, "watch", src, *task], env=OFFLINE, timeout=5, capture_output=True)
+    assert result.returncode == 2 and not result.stdout, result
+    for bad in (["--watch-project", "--async", "work_1"],
+                ["--watch-project-locked", "--async", "", "status"],
+                ["--watch-file", src.name, *task, "status"]):
+        raw = subprocess.run([cli.with_name("c100-ir"), *bad], env=OFFLINE, input=b"",
+                             timeout=5, capture_output=True)
+        assert raw.returncode == 2 and not raw.stdout, (bad, raw)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zero", required=True, type=Path)
@@ -666,6 +765,7 @@ def main():
         file_evidence(cli, work / "guarded file")
         native_watches(cli, work, work / "native.trace" if args.trace else None)
         async_declarations(cli, work / "async")
+        project_tasks(cli, work / "task entry")
         async_declarations(args.zero.resolve(), work / "async zero")
         indexed_edits(cli, work)
         mixed_edits(cli, work)

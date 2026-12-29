@@ -3157,10 +3157,29 @@ PATH='' bin/c100 watch --project watch-demo --locked watch-pins --call main
 ```
 
 Stop the process with Ctrl+C. Omit `--call main` to check each revision
-without running application code. The project watcher requires a synchronous
-`i32 main()` and never searches for tests or invokes project hooks. Only root functions can be actions. Before the action, you
-can also [require a certificate](#require-a-certificate-on-each-project-reload)
+without running application code. The default entry is a synchronous
+`i32 main()`. The watcher never searches for tests or invokes project
+hooks. Before the action, you can also
+[require a certificate](#require-a-certificate-on-each-project-reload)
 for an entry function. The lock and requirement can appear in either order.
+
+For an interpreted project watch, use `--async NAME` to select a
+zero-argument async function returning `i32` or `u32` in `main.c100`.
+For example, to check edits to a task without starting it, run
+
+```sh
+mkdir task-demo
+cp examples/async.c100 task-demo/main.c100
+PATH='' bin/c100 watch --project task-demo --async answer
+```
+
+The watcher validates the selected task on each revision. A missing
+or incompatible task rejects the edit with `E0400` even if the new
+source has a synchronous `main`. To pin the graph, generate locks with
+`lock --project DIR --entry --async NAME -o PINS` and pass
+`--locked PINS` to the watcher. Actions can probe synchronous root
+functions in that same revision. The watch never starts the task and
+accepts no task input. Native live sessions require synchronous code.
 
 ```sh
 bin/c100 watch --project guarded-demo --locked guarded-pins \
@@ -3238,8 +3257,10 @@ or `--watch-file-locked LEAF PIN`. Supply the import root on descriptor 3,
 the installation on 4, the lock directory when needed on 5 and the source
 directory on 6. LEAF and PIN are basenames. For either form, append
 `[--native LLC LD] [--require-cert NAME[@RULE] CERT]` in this order, then
-`status`, `call NAME [ARG ...]` or `step NAME`. The installed CLI accepts
-options in any order before the action.
+`status`, `call NAME [ARG ...]` or `step NAME`. For a raw interpreted
+project watch, `--async NAME` occupies the optional backend position
+before any certificate requirement. The installed CLI accepts options
+in any order before the action.
 
 ## Share a running session
 
