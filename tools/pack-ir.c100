@@ -3726,6 +3726,68 @@ isize projectPages(isize service,isize op,isize index,isize value,
     return 0;
 }
 
+// Resolve one service after the optional prefix has shifted the stack.
+// Return 0 for ordinary source input, 1 for a ready service and -1 on
+// failure. A recognized but invalid request never reaches another parser.
+type OpenMailbox = fn(isize service,isize reader,usize path,isize mailbox)->void;
+isize startupRequest(usize stack,usize argc,ArgumentWord word,SlotLookup single,
+                     SelectEditor multi,SelectEditor editor,SelectEditor pair,
+                     SelectEditor session,SelectProof proof,ServerSlot task,
+                     NotifyInput fixture,MapImage map,OpenMailbox publish) {
+    if (stack==0 || argc==0) { return -1; }
+    if (argc==1) { return 0; }
+    isize service=0;
+    usize slot=3;
+    if (argc==2) {
+        isize option=single(word(stack,2));
+        if (option==0) { return 0; }
+        if (option==1) { fixture(); return 0; }
+        if (option==2) { return 1; }
+        if (option!=3 && option!=4) { return -1; }
+        service=90+(option-3);
+    } else {
+        isize option=multi(stack,argc);
+        if (option==1) { return 0; }
+        if (option!=0) {
+            if (option!=2 && option!=3) { return -1; }
+            service=90+(option-2);
+        }
+        if (service==0) {
+            isize front=editor(stack,argc);
+            if (front==1) { return 0; }
+            if (front==2) { return 1; }
+            if (front!=0) { return -1; }
+            service=pair(stack,argc);
+            if (service!=0 && service!=56 && service!=90 && service!=91) { return -1; }
+        }
+        if (service==0) {
+            isize live=session(stack,argc);
+            if (live==0) {
+                isize resultCode=proof(stack,argc,0);
+                if (resultCode==1) { return 0; }
+                if (resultCode==0 && argc<=7 && task(stack,argc)) { return 0; }
+                return -1;
+            }
+            if (live==1 || live==2) {
+                service=56;
+                if (live==2) { slot=4; }
+            } else {
+                if (live!=3 && live!=4) { return -1; }
+                service=90+(live-3);
+            }
+        }
+    }
+    // Bare project flags have a null argv terminator in the path slot.
+    // They use the directory grants rather than a file path.
+    isize reader=15;
+    if (service==56) { reader=8; }
+    usize path=word(stack,slot);
+    isize mailbox=map(-1,8192,33);
+    if (mailbox<0) { return -1; }
+    publish(service,reader,path,mailbox);
+    return 1;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -4006,6 +4068,7 @@ void emit(i32 size) {
 // @pulls134..135 refill live and editor input and stage command bytes.
 // @certs136..137 protect live proof selectors and bound evidence reads.
 // @banks138 validates project generation identity, page and source offsets.
+// @boots139 sequences service selection and publishes live mailboxes.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -4152,6 +4215,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+pull\n */ 751094489512881967)) { return 106; }
     if (bytesAt(p+4,/* //+cert\n */ 753352817458753327)) { return 107; }
     if (bytesAt(p+4,/* //+memo\n */ 751939945184833327)) { return 108; }
+    if (bytesAt(p+4,/* //+boot\n */ 753349561856765743)) { return 109; }
     return 0;
 }
 
@@ -4306,6 +4370,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==136) { ints=8; limit=11; }
     if (index==137) { ints=3; limit=4; }
     if (index==138) { ints=8; limit=16; }
+    if (index==139) { ints=2; limit=13; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -4530,6 +4595,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==106) { first=134; limit=136; prefix=495740286320; }
     if (policy==107) { first=136; limit=138; prefix=495874893155; }
     if (policy==108) { first=138; limit=139; prefix=495723635042; }
+    if (policy==109) { first=139; limit=140; prefix=495874699106; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -4570,14 +4636,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=138))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=139))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=138) {
+        if (index>=36 && index<=139) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -4753,9 +4819,9 @@ bool renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[108] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[109] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[140] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[141] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -4796,7 +4862,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,140));
+            n=policyBytes(p,policy,view_mut(starts,0,141));
             if (n<0 || !renderPolicy(n)) { return 2; }
             policy=0;
             if (grouped) {
@@ -4842,7 +4908,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=108)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=109)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

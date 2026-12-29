@@ -789,6 +789,17 @@ within both sources. The host provides word access, a dirty-page scan,
 single-page comparison and transfer, and a bounded first-difference
 scan. All offsets are checked before use.
 
+After prefix handling, `//+boot` owns standalone service selection.
+A single flag can arm the fixture or select a reader directly. Longer
+requests try multi-option, editor, paired file, session, proof and task
+selectors in order. Only an unmatched request advances to the next
+selector. C100 selects the path slot (skipping a named file session's
+name), file or project reader, and service number. It requests an
+8,192-byte shared anonymous mailbox for live operation and publishes
+these fields only after successful allocation. The host binds callbacks,
+applies the prefix stack offset, stores the fields and starts the chosen
+input path.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
