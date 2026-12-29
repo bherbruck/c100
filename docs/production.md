@@ -253,8 +253,11 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Verify an [outbound TLS 1.3 client](seed-tls.md#outbound-tls-client)
   against an exact numeric endpoint, DNS SAN and explicit trust file.
   Exercise both address families offline through the installed `run`
-  command and directly built executables. External listeners and
-  general resolver grants remain open.
+  command and directly built executables.
+- [x] Accept [one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection)
+  on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
+  listener before exposing the accepted stream. Reusable external
+  listeners, peer authentication and general resolver grants remain open.
 - [ ] Require explicit network capabilities for Linux TCP clients and
   servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly

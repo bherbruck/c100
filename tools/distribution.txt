@@ -98,6 +98,7 @@
 - bench/fp-chains.json
 - bench/fp-controls.json
 - bench/fp-controls.md
+- bench/fp-live.json
 - bench/fp-weights.json
 - bench/fp-weights.md
 - bench/fp_controls.py
@@ -126,6 +127,7 @@
 - bench/import-prefix-compiler.json
 - bench/import-prefix.json
 - bench/import-prefix.py
+- bench/indexed-builds.json
 - bench/inline.md
 - bench/installed-edit-0.98.json
 - bench/installed-edit-0.99.json
