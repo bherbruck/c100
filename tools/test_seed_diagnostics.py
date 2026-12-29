@@ -143,13 +143,22 @@ def resources(cli, zero):
         arrays_ok("void f(u8[2040] x){auto a=x;auto b=x;auto c=x;auto d=x;}")
         capacity(check("void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}"),
                  slots, 1024, 1028)
-        capacity(check("async void f(u8[1024] x){auto a=x;}"))
+        arrays_ok("async void f(u8[1024] x){auto a=x;}")
+        capacity(check("async void f(u16[1024] x){auto a=x;}"))
         # Round each row before multiplying. With two 1017-byte rows
         # four copies use 4 * (2 * 128 + 1) slots, even inside a record.
         copies = "type Row=u8[1017];struct R{Row[2] x;};void f(R x){auto a=x;auto b=x;auto c=x;auto d=x;}"
         arrays_ok(copies.replace("1017", "1016"))
         capacity(check(copies), slots, 1024, 1028)
-        capacity(check("struct R{u8[1024] x;};async void f(R x){auto a=x;}"))
+        # A packed copy still occupies all 1024 logical words at an
+        # await. The constructor and parameter each reserve one copy.
+        header = "struct R{u8[1024] x;};async void f(R x){"
+        copies_in_poll = "".join(f"auto a{i}=x;" for i in range(6))
+        arrays_ok(header + copies_in_poll + "await yield_now();}")
+        overflow = header + copies_in_poll + "auto b=x;"
+        arrays_ok(overflow + "}")
+        capacity(check(overflow + "await yield_now();}"), "async-frame-words", 8192, 9216)
+        capacity(check(overflow + "auto c=x;}"), slots, 1024, 1032)
         # The same partial rows need independent padding as standalone
         # arrays and through each enclosing dimension.
         copies = copies.replace("struct R{Row[2] x;};", "type R=Row[2];")
@@ -162,7 +171,7 @@ def resources(cli, zero):
         capacity(check("type Row=u16[512];void f(Row[2] x){auto y=x;}"))
         grid = "type Row=u8[512];type Grid=Row[2];"
         arrays_ok(grid + "void f(Grid x){auto y=x;}")
-        capacity(check(grid + "async void f(Grid x){auto y=x;}"))
+        arrays_ok(grid + "async void f(Grid x){auto y=x;await yield_now();}")
         capacity(check(grid + "void f(Option<Grid> x){auto y=x;}"), slots, 1024, 1026)
         assert check(f"void f(u8[{2**60}] a){{}}")["code"] == "E0400"
         capacity(check("void f(" + ",".join(f"u8 v{i}" for i in range(65)) + "){}"),

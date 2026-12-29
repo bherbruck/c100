@@ -626,7 +626,7 @@ def record_limits():
     # Both bounds matter, and a tag keeps its full union width.
     for fields in ("u64[877] a;u8[1171] b;", "u8[2048] a;bool b;", "Option<u8[1023]> v;"):
         yield f"module limits;struct S{{{fields}}};void use(S value){{}}i32 main(){{return 0;}}"
-    yield "module limits;struct S{u8[1024] a;};async void use(S x){auto copy=x;}i32 main(){return 0;}"
+
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
     yield record_layout(1023) + "void extra(Wide x){auto y=x;auto z=1;}i32 main(){return 0;}"
     # This 257-cell packet fits in an array but still exceeds the
@@ -776,6 +776,7 @@ i32 main(){invoke();return 42;}
     for name, text, cells in record_arrays():
         if cells <= 2048:
             yield name, text, 0
+    yield "poll_copy", "module limits;struct S{u8[1024] a;};async void use(S x){auto copy=x;}i32 main(){return 0;}", 0
     yield "record_frame", record_frame(8), 42
     # Store a complete 257-cell record and check that indexing its final
     # byte leaves the adjacent flag intact. The outer bound precedes RHS.

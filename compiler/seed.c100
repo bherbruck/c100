@@ -2394,12 +2394,11 @@ void ensureSlot(i32 k) {
 
 void temp(i32 x) { put(116); num(x); }
 
-// Synchronous copies use the storage layout for byte rows and records,
+// Aggregate temporaries in both ordinary functions and polls use the storage layout for byte rows and records,
 // even when they are elements of another array. irCells rounds each row
 // before multiplying by the outer lengths. Tags, coroutine spills, VM
 // frames, captures and transform scratch retain their logical widths.
 i32 temporaryWords(i32 k) {
-    if (reg(POLLING)!=0 || asyncDecl(reg(CURRENT))) { return tagCells(k); }
     i32 item=k;
     while (arrayType(item)) { item=arrayElement(item); }
     if (item==U8 || recordType(item)) { return irCells(k); }

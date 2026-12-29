@@ -2249,11 +2249,14 @@ a 513-slot record. Three such records fit in an array. Four require
 2,052 slots, so the standalone compiler reports `E0200` for
 `cells-per-array`. Each array inside a record must also fit independently.
 A `u16[2048]` parameter fits, but a temporary copy would exceed
-the separate 1,024-slot limit. Synchronous `u8[2048]` copies cost
-256 temporary slots plus one identifier each. Synchronous copies of
+the separate 1,024-slot limit. Both synchronous and async `u8[2048]` copies cost
+256 temporary slots plus one identifier each. Copies of
 records and nested arrays round up each byte row to whole words before
 multiplying by the outer lengths. The interpreter reserves the full
-logical width for each copy on its value stack.
+logical width for each copy on its value stack. A task separately
+charges each value retained across a suspension against its 8,192-word
+frame. A 1,024-byte record copy needs 129 temporary slots and still
+costs 1,024 words if spilled.
 For a nested array the limit covers the entire value, including all
 rows. With `type Row=i32[3]; type Table=Row[2];`, a table uses six slots.
 Each index has its own bounds check. Assigning `auto row=a[1];` copies

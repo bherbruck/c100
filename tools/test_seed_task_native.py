@@ -65,6 +65,18 @@ async i32 answer(){
 }
 """)
     yield src, "answer", b"", 42
+    # A wide record uses a packed expression temporary. Both copies
+    # must survive suspension at their independent logical offsets.
+    src.write_text("""module packet;
+struct Packet{u8[1024] bytes;};
+async i32 carry(Packet x){
+    auto copy=x;
+    copy.bytes[1023]=40;
+    await yield_now();
+    return cast<i32>(copy.bytes[1023])+cast<i32>(x.bytes[1023]);
+}
+async i32 answer(){return await carry(Packet{bytes:[""" + "0,"*1023 + "2]});}")
+    yield src, "answer", b"", 42
     # A suspended task is outside the active synchronous call chain.
     for depth, expected in ((511, 42), (512, "T0011")):
         src.write_text("module depth;i32 recurse(i32 n){if(n==0){return 42;}return recurse(n-1);}"

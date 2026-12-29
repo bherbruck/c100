@@ -353,12 +353,12 @@ cells. An array of three such records fits. Four elements require
 of 2,048 and a request for 2,052. Stage zero accepts the larger array.
 
 The array and temporary limits are independent. A 2,048-cell parameter
-can be indexed directly. A synchronous `u8[2048]` temporary takes
-257 slots, one identifier and 256 eight-byte words. Synchronous
+can be indexed directly. A `u8[2048]` temporary takes
+257 slots, one identifier and 256 eight-byte words. Ordinary and async
 record copies also use their word count. Each byte field or row inside
 a record rounds up independently. For example, a record containing
 `u8[2047]` and a trailing `u64` uses 2,048 logical cells, 257 words
-and 258 temporary slots. Synchronous arrays of records and nested arrays
+and 258 temporary slots. Arrays of records and nested arrays
 use the same rule. Three rows of `u8[681]` each need 86 words, so a
 copy costs 259 slots including its identifier. A row of `u8[1]` still
 uses a full word. Tags reserve their full logical payload, and non-byte
@@ -367,7 +367,7 @@ An array of 1,023 `u16` literals uses all 1,024 temporary slots.
 A `u16[1024]` literal
 requires at least 1,025 and fails with `temporary-slots-per-function`.
 Other expressions, retained copies and spills can exhaust the budget
-sooner. Async temporaries, frame widths in the VM, transform scratch
+sooner. Values saved across suspension, VM frames, transform scratch
 and capture limits continue to count one logical cell per byte.
 The checker resolves forward references before enforcing both bounds,
 including arrays inside `Option` and `Result`. Nested arrays use a type
