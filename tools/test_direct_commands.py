@@ -2074,6 +2074,10 @@ def bad_slot_batches(stamp):
         yield bad
 
 
+def split_rows(rows):
+    return b"".join(str(len(row)).encode()+b"\n"+row for row in rows[:-1])+rows[-1]
+
+
 def proof_slots(planner):
     """Validate binary observations and all slot headers before a miss."""
     def check(raw,rc=2,expected=b""):
@@ -2113,6 +2117,44 @@ def proof_slots(planner):
         check(bad)
     for code in (2,3,71,255):
         check(f"JA11{code}\n".encode(),4)
+
+    # Bulk splitting must match independent single-row selection in
+    # manifest order. Include repeated slot IDs, different row counts,
+    # a single unframed result, and the full set of sixteen lemmas.
+    bound = b"C100-CERT 1\nbound\n"
+    for count in (1,4,16):
+        manifest = bound+b"\0"
+        product = bound
+        expected = []
+        for i in range(count):
+            header = f"C100-LEMMA 1\nlocal {i}\n".encode()
+            body = f"row {i}\n".encode()*(1+i%3)
+            manifest += bytes((i%4,1+i%3))+header+b"\0"
+            product += body
+            expected.append(header+body)
+        manifest += b"\xff"
+        for i,row in enumerate(expected,1):
+            check(b"S"+manifest+f"{i}\n".encode()+product,0,row)
+        frame = b"G"+manifest+product+b"\0+"
+        check(frame,0,split_rows(expected))
+        for bad in (frame[:-1], frame+b"X", frame[:-3]+b"\0+", frame[:-2]+b"extra\n\0+",
+                    frame.replace(b"row 0",b"row\x000"), frame.replace(b"bound",b"wrong",1)):
+            check(bad)
+    for n in (8192,8193):
+        header = b"x"*(n-2)
+        raw = b"G"+bound+b"\0\1\1"+header+b"\0\xff"+bound+b"x\n\0+"
+        if n==8192:
+            check(raw,0,header+b"x\n")
+        else:
+            check(raw)
+
+    header = b"h"*8190
+    for count in (16,17):
+        many = b"G"+bound+b"\0"+(b"\1\1"+header+b"\0")*count+b"\xff"+bound+b"x\n"*count+b"\0+"
+        if count==16:
+            check(many,0,split_rows([header+b"x\n"]*count))
+        else:
+            check(many)
 
     def slot(number,payload=None,size=None):
         prefix=f"{number:02}\n42\n".encode()+b"42 7 81 41c0\n"*2
@@ -2294,9 +2336,9 @@ exec "${0%/*}/real-ir" "$@"
     graph = folder / "graph"
     def bundle(name):
         return run("prove",source,"--certify",name,"--proof-cache",str(graph)+"/","-o",target,"--json")
-    # The fourth split may fail or produce the wrong bytes. Validate
-    # all four rows before replacing even the first slot. A truncated
-    # publication decision must also preserve the previous certificate.
+    # Split once and validate all four rows before replacing even
+    # the first slot. A corrupted bulk frame or a truncated publication
+    # decision must also preserve the previous certificate.
     planner = folder/"bin/c100-plan"
     original = planner.with_suffix(".original")
     prior = target.read_bytes()
@@ -2308,14 +2350,16 @@ tool=${0%/*}/c100-plan.original
 if [ "${1:-}" != --compiler ]; then exec "$tool" "$@"; fi
 cat > plan.frame.$$
 case $(head -c1 plan.frame.$$) in
-    S)
-        echo row >> splits
-        if [ "$(wc -l < splits)" = 4 ]; then
-            case $(cat fault) in
-                fail) exit 2 ;;
-                corrupt) "$tool" --compiler < plan.frame.$$; echo x; exit 0 ;;
-            esac
-        fi ;;
+    G)
+        echo batch >> splits
+        cp plan.frame.$$ bulk
+        case $(cat fault) in
+            fail) "$tool" --compiler < plan.frame.$$; exit 2 ;;
+            corrupt) "$tool" --compiler < plan.frame.$$; echo x; exit 0 ;;
+            short) "$tool" --compiler < plan.frame.$$ | head -c -1; exit 0 ;;
+            huge) echo 8193; exit 0 ;;
+            swapped) cat reversed; exit 0 ;;
+        esac ;;
     T)
         cp plan.frame.$$ captured
         if [ "$(cat fault)" = late ]; then
@@ -2329,12 +2373,23 @@ esac
 exec "$tool" --compiler < plan.frame.$$
 """)
         planner.chmod(0o700)
-        for fault in ("fail","corrupt","late","truncate"):
+        for fault in ("fail","corrupt","short","huge","swapped","late","truncate"):
             (folder/"fault").write_text(fault)
             (folder/"splits").write_text("")
             run("prove",source,"--certify","range","--proof-cache",graph,"-o",target,"--json",status=2)
-            assert (folder/"splits").read_bytes()==b"row\n"*4
+            assert (folder/"splits").read_bytes()==b"batch\n"
             assert target.read_bytes()==prior and not list(graph.iterdir())
+            if fault=="fail":
+                def split(raw):
+                    return subprocess.run([original,"--compiler"],input=raw,env={"PATH":""},
+                                          timeout=10,check=True,capture_output=True).stdout
+                batch = (folder/"bulk").read_bytes()
+                assert batch.startswith(b"G") and batch.endswith(b"\0+")
+                manifest,product = batch[1:-2].split(b"\xff",1)
+                rows = [split(b"S"+manifest+b"\xff"+f"{i}\n".encode()+product) for i in range(1,5)]
+                assert split(batch)==split_rows(rows)
+                assert rows[0]!=rows[1]
+                (folder/"reversed").write_bytes(split_rows([rows[1],rows[0],*rows[2:]]))
     finally:
         original.replace(planner)
 

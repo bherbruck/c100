@@ -1435,12 +1435,25 @@ cache_event() {
     printf C | "$bin/c100-plan" --compiler >> "$work/events" || fail 'cannot read proof clock'
 }
 cache_stage() {
+    split=$work/split
+    if [ "$lemmas" = 1 ]; then split=$staging/1; fi
+    { printf G && cat "$work/goals" "$work/product" && printf '\000+'; } |
+        "$bin/c100-plan" --compiler > "$split" || fail 'cannot split checked evidence'
+    if [ "$lemmas" = 1 ]; then return 0; fi
+    # Read from one open file. Keep one extra byte on the final row
+    # for the transaction checker to reject oversized or trailing data.
     index=0
     for number in $slots; do
         index=$((index+1))
-        { printf S; cat "$work/goals"; printf '%s\n' "$index"; cat "$work/product"; } > "$work/split"
-        "$bin/c100-plan" --compiler < "$work/split" > "$staging/$index" || fail 'cannot split checked evidence'
-    done
+        bytes=8193
+        if [ "$index" -lt "$lemmas" ]; then
+            IFS= read -r bytes || fail 'missing proof row length'
+            case $bytes in ''|0*|*[!0-9]*|?????*) fail 'invalid proof row length' ;; esac
+            [ "$bytes" -le 8192 ] || fail 'oversized proof row'
+        fi
+        dd iflag=fullblock bs="$bytes" count=1 status=none > "$staging/$index" ||
+            fail 'cannot stage checked evidence'
+    done < "$split"
 }
 cache_transaction() {
     printf T
