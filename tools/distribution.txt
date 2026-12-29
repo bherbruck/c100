@@ -448,6 +448,7 @@
 - docs/0.154.md
 - docs/0.155.md
 - docs/0.156.md
+- docs/0.157.md
 - docs/0.16.md
 - docs/0.17.md
 - docs/0.18.md
