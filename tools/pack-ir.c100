@@ -2934,8 +2934,8 @@ isize startupPrefix(usize stack,usize argc,TaskOption matches) {
 }
 
 // Live and benchmark commands share the same tool pins, proof selector
-// and live image. Only a project pair may derive a certificate. A rooted
-// pair grants one checked leaf under descriptor 6 instead of a selector.
+// and live image. A rooted pair ends in one checked entry leaf under
+// descriptor 6. Keep that leaf outside the optional graph proof group.
 type PublishPair = fn(usize mode,usize role,usize edit,usize stack,usize derive)->void;
 isize startPair(usize stack,usize argc,TaskOption matches,ArgumentWord word,
                 ArgumentByte fetch,WatchLeaf leaf,ServerSlot proof,
@@ -2961,18 +2961,21 @@ isize startPair(usize stack,usize argc,TaskOption matches,ArgumentWord word,
     if (paired) {
         usize plain=4;
         if (tools) { plain=6; first=5; }
+        usize options=argc;
         if (op==60 || op==63) {
-            if (argc!=plain+1) { return -1; }
+            if (argc<=plain) { return -1; }
             basename=word(stack,argc);
             if (basename==0 || !leaf(basename,fetch)) { return -1; }
-        } else {
-            if (argc!=plain) {
-                if (!project) { return -1; }
-                if (argc==plain+2 && matches(stack,plain+1,64)) {
-                    derive=plain-1; // --derive-cert followed by a name
-                } else {
-                    if (argc!=plain+3 || !proof(stack,plain-1)) { return -1; }
-                }
+            options=argc-1;
+        }
+        if (options!=plain) {
+            if (!project) { return -1; }
+            if (options==plain+2 && matches(stack,plain+1,64)) {
+                usize selector=word(stack,options);
+                if (selector==0 || fetch(selector,0)==0) { return -1; }
+                derive=plain-1;
+            } else {
+                if (options!=plain+3 || !proof(stack,plain-1)) { return -1; }
             }
         }
         role=4;

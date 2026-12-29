@@ -1949,7 +1949,8 @@ invalidate the entire run. The shell adapter uses `cp`, `cmp`, `cat`,
 `mktemp` and `rm`. The compiler uses Linux CLOCK_MONOTONIC and
 getrusage. No external timer, language runtime
 or code generation tool is required for the interpreter. Certificate guards
-are available for [project benchmarks](#require-a-certificate-during-project-benchmarks).
+are available for [files](#guard-a-file-benchmark) and
+[projects](#require-a-certificate-during-project-benchmarks).
 
 ### Time edits to a file with imports
 
@@ -2027,6 +2028,34 @@ verification are included in `declarations`. Both unguarded engines can reuse
 [unchanged scalar bodies](#reuse-scalar-bodies-across-imports).
 Native code has a separate reuse check. Lock preparation, final
 validation and report publication are outside the timed intervals.
+
+### Guard a file benchmark
+
+Pass one `--derive-cert NAME[@RULE]` or `--require-cert NAME[@RULE] CERT`
+before `--call`. For example, from a standalone installation, run
+
+~~~sh
+bin/c100 bench examples/midpoint.c100 --derive-cert midpoint@ordered-quotient-v1 \
+    --replace ' / 2;' ' / 4;' --samples 5 --warmup 1 --call midpoint 40 48
+~~~
+
+The call returns 44 on the original and 42 on the edit. This checks a
+new proof for each version. To require an existing claim, use
+`--require-cert` with a certificate that is valid for both versions.
+Neither option rewrites the source, pin or certificate.
+
+A guard selects a private locked graph even without `--root` or
+`--locked`. The import root defaults to the source directory. The entry
+keeps its actual file name and can be outside an explicit root. Both
+execution engines apply the same [proof checks as projects](#require-a-certificate-during-project-benchmarks).
+A failed proof suppresses the report. After timing, the launcher
+rechecks the graph, entry, any supplied lock and the supplied certificate.
+If the contents changed, it discards the measurements.
+
+Guarded file reports add a `file` object with `locked`, `requirements`
+and `result_bits`. The lock flag describes a caller-supplied pin.
+The report omits local paths and proof bytes. Unguarded file reports
+keep their original fields.
 
 ### Require a certificate during project benchmarks
 

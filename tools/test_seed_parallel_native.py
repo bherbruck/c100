@@ -1165,6 +1165,12 @@ i32 main(){
             check(91 + cost + 32, project, *side, *derive)
             root = "--bench-rooted" + backend
             check(91 + cost + 1, root, *side, "main.c100")
+            check(91 + cost + 17, root, *side, *proof, "api.c100")
+            check(91 + cost + 33, root, *side, *derive, "api.c100")
+            for bad in (["--derive-cert", "", "api.c100"], [*derive, "a/b"],
+                        [*proof, ".."], [*proof, *derive, "api.c100"],
+                        ["--require-cert", "fn", "api.c100"]):
+                check(2, root, *side, *bad)
             for name in ([], [""], [".."], ["a/b"], ["main", "extra"]):
                 check(2, root, *side, *name)
             for option in (proof, derive):
@@ -4282,6 +4288,14 @@ usize pairName(usize stack,usize index){
     #check(stack==9 && (index==4 || index==7));
     if(index==7){return 3;}return index;
 }
+bool derivedRoot(usize stack,usize index,usize flag){
+    #check(stack==9 && (index==2 || index==7));
+    return (index==2 && flag==63) || (index==7 && flag==64);
+}
+usize proofPairName(usize stack,usize index){
+    #check(stack==9 && (index==4 || index==8 || index==9));
+    if(index==4){return 4;}return 3;
+}
 void noPair(usize mode,usize role,usize edit,usize stack,usize derive){#check(false);}
 void pairRoot(usize mode,usize role,usize edit,usize stack,usize derive){
     #check(mode==15 && role==4 && edit==4 && stack==9 && derive==0);
@@ -4296,7 +4310,8 @@ void pairPolicy(){
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,denySlot,sixthSlot,noWatch,noPair)==-1);
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,denySlot,noWatch,noPair)==-1);
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
-    #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
+    #check(startPair(9,8,derivedKey,proofPairName,watchChar,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
+    #check(startPair(9,9,derivedRoot,proofPairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairProof)==91);
 }
 bool rawKey(usize text,usize key){#check(key<86);return text==key+1;}
 void noMode(usize reader,usize service,usize compiler,usize printing){#check(false);}

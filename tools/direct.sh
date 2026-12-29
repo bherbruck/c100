@@ -32,7 +32,7 @@ help_text() {
         'c100 index|status --project DIR [--bindings] [--async NAME] [--locked PINS]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 bench --project DIR --replace FROM TO [--locked PINS] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
-        'c100 bench FILE --replace FROM TO [--root DIR] [--locked PIN] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
+        'c100 bench FILE --replace FROM TO [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | [--from CHECKOUT] -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
@@ -2502,17 +2502,17 @@ EOFPLAN
             246) kind=--bench-project-native; scope=project ;;
         esac
         scratch
-        if [ "$project" = 61 ]; then
-            case $guard in
-                235) pick "$namearg" "$@"; selector=$selected ;;
-                47)
-                    pick "$namearg" "$@"; selector=$selected
-                    pick "$certarg" "$@"; evidence=$selected
-                    guard_copy "$evidence" "$work/proof" ;;
-                0) ;;
-                *) fail 'invalid benchmark proof plan' ;;
-            esac
-        else
+        case $scope/$guard in file/0) ;; file/*) fail 'missing benchmark graph' ;; esac
+        case $guard in
+            235) pick "$namearg" "$@"; selector=$selected ;;
+            47)
+                pick "$namearg" "$@"; selector=$selected
+                pick "$certarg" "$@"; evidence=$selected
+                guard_copy "$evidence" "$work/proof" ;;
+            0) ;;
+            *) fail 'invalid benchmark proof plan' ;;
+        esac
+        if [ "$project" != 61 ]; then
             if [ "$scope" = rooted ]; then
                 watch_input "$source"
                 entry=$leaf

@@ -7639,7 +7639,7 @@ i32 benchPlan(i32 cursor) {
             if (key==PIN) { pin=count; } else { root=count; }
             continue;
         }
-        if (project && guards==0 && key==DERIVE_CERT) {
+        if (guards==0 && key==DERIVE_CERT) {
             i32 selector=end+1;
             end=limit(selector);
             if (end<0 || !addSelector(0,count+2,selector,end)) { return 2; }
@@ -7648,7 +7648,7 @@ i32 benchPlan(i32 cursor) {
             count=count+2;
             continue;
         }
-        if (project && key==REQUIRE_CERT && guards==0) {
+        if (key==REQUIRE_CERT && guards==0) {
             i32 name=end+1;
             end=limit(name);
             if (end<0 || !addRequirement(0,count+2,name,end)) { return 2; }
@@ -7701,10 +7701,10 @@ i32 benchPlan(i32 cursor) {
     if (warm<0) { warm=3; }
     send(count);
     send(root); send(pin); send(0);
-    // A pin alone selects a rooted file. Only graph runs accept the
+    // A pin or a proof alone selects a rooted file. Only graph runs accept the
     // third control word. It records whether the caller supplied a lock,
     // even though the adapter also freezes unpinned graphs privately.
-    bool graph=root!=0 || pin!=0;
+    bool graph=root!=0 || pin!=0 || guards!=0;
     if (project) {
         send(APP);
         if (backend!=0) { send(BENCH_PROJECT_NATIVE); } else { send(BENCH_PROJECT); }

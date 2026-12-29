@@ -8256,6 +8256,9 @@ def rooted_bench_commands(folder):
             row = json.loads(proc.stdout)
             assert "project" not in row and row["results"] == [42, 44]
             assert row["engine"] == ("standalone-native" if "--native" in args else "standalone-vm")
+            if "--derive-cert" in args or "--require-cert" in args:
+                return row
+            assert "file" not in row
             assert row["reused"] == [2] and row["totals"]["semantic_checked"] == 1
             if "--native" in args:
                 assert row["totals"]["native_emitted"] == 1 and row["totals"]["native_reused"] == 2
@@ -8319,6 +8322,45 @@ def rooted_bench_commands(folder):
             assert links.read_bytes() == b"   " and b"stale benchmark" in error, error
             changed.write_bytes(saved)
             target.unlink()
+        # A proof guard opts into a frozen graph, preserving the real
+        # leaf even when the entry is outside the import root.
+        (tools / "dd").symlink_to(shutil.which("dd"))
+        cert = pins / 'checked "$ proof'
+        src.write_text(src.read_text() + "#pure u32 midpoint(u32 a,u32 b) #requires(a<=b) "
+                       "#ensures(a<=result && result<=b){return a+(b-a)/2;}")
+        subprocess.run([cli, "prove", src, *rooted, "--certify", "midpoint", "-o", cert],
+                       check=True, cwd=work)
+        original = cert.read_bytes()
+        rule = "ordered-quotient-v1"
+        selector = "midpoint@" + rule
+        supplied = ("--require-cert", selector, cert)
+        derived = ("--derive-cert", selector)
+        for guard, evidence in ((supplied, "supplied"), (derived, "derived")):
+            for backend in ((), ("--native", llc, ld)):
+                for graph in ((), (*locked, *rooted)):
+                    row = run(*guard, *edit, *graph, *backend, *call)
+                    assert row["file"] == dict(locked=bool(graph),
+                        requirements=[dict(function="midpoint", evidence=evidence, requiredRule=rule)],
+                        result_bits=["000000000000002a", "000000000000002c"]), row
+                    assert row["totals"]["certificate_replays"] == 1
+                    assert row["totals"]["proof_reused"] == 0
+                    assert str(cert) not in json.dumps(row)
+                run(*rooted, "--replace", "(b-a)/2", "(b-a)/0", *guard, *backend, *call, failure=True)
+            run(*rooted, *edit, *guard, *guard, *call, failure=True)
+        cert.write_bytes(original[:-1])
+        run(*supplied, *edit, *call, failure=True)
+        cert.write_bytes(original)
+        alias.unlink()
+        alias.symlink_to(cert)
+        run("--require-cert", selector, alias, *edit, *call, failure=True)
+        run("--derive-cert", "midpoint@byte-predicate-v1", *edit, *call, failure=True)
+        assert cert.read_bytes() == original
+        links.write_bytes(b"")
+        target.symlink_to(cert)
+        error = run(*edit, *supplied, *rooted, *locked, "--native", llc, probe, *call, failure=True)
+        assert links.read_bytes() == b"   " and cert.read_bytes() == original + b" ", error
+        assert b"stale benchmark certificate" in error, error
+        target.unlink()
         # The original unrooted path must also withhold stale reports.
         src.write_text("module api; i32 go(i32 n){return n+3;}")
         links.write_bytes(b"")
@@ -8340,14 +8382,14 @@ def bench_plans(planner):
     for project, rooted, pinned, backend in product((False, True), repeat=4):
         if project and rooted:
             continue
-        graph = project or rooted or pinned
-        if project:
-            action = 246 if backend else 245
-        elif graph:
-            action = 244 if backend else 243
-        else:
-            action = 248 if backend else 247
-        for guard in ([[], proof, derive] if project else [[]]):
+        for guard in ([], proof, derive):
+            graph = project or rooted or pinned or bool(guard)
+            if project:
+                action = 246 if backend else 245
+            elif graph:
+                action = 244 if backend else 243
+            else:
+                action = 248 if backend else 247
             args = ["bench", "--project", "dir"] if project else ["bench", "source"]
             if rooted:
                 args += root
@@ -8380,7 +8422,9 @@ def bench_plans(planner):
             data = ("\0".join(args)+"\0\0").encode()
             assert invoke(planner, data, 0).split() == [str(i).encode() for i in expected], args
     # A partially valid request must never produce a usable prefix.
-    for extra in (root + root, proof, derive, locked + locked, native + native,
+    for extra in (root + root, proof + derive, derive + proof, proof + proof, derive + derive,
+                  ["--derive-cert", "fn@"], ["--require-cert", "bad!", "cert"],
+                  locked + locked, native + native,
                   ["--samples", "0"], ["--warmup", "65"]):
         args = ["bench", "source", *edit, *extra, *call]
         assert not invoke(planner, ("\0".join(args)+"\0\0").encode(), 2), args
