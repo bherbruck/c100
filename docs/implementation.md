@@ -284,6 +284,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | std | `base64.c100 compress.c100 csv.c100 dns.c100 http.c100 json.c100 position.c100 text.c100 url.c100 utf8.c100 ws.c100` | C100 | Codecs, source positions and protocol parsing. |
 | std | `fuzz.c100 math.c100 proof.c100 real.c100 search.c100 test.c100` | C100 | Algorithms, proofs and independent test utilities. |
 | tests/parallel | `async_jobs.ll async_process.ll async_threads.ll` | Test | Private bindings between the async join prototype and the installed LLVM process and thread pools. |
+| tests/parallel | `cpu_barrier.ll` | Test | Hold both scalar workers until the application reader releases them.
 | examples/c-api | `caller.c` | Test | External C consumer of the generated header. |
 | examples/c-imports | `adapter.c` | Test | Explicit foreign import implementation. |
 | examples/network | `deadline_host.c deadline_script.c loopback.c script.c` | Test | Trusted loopback grants and deterministic socket fixtures. |
@@ -293,6 +294,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | bench | `map_scaling.c map_scaling.rs` | Test | Serial and reusable thread controls for the checked scalar map comparison. |
 | bench | `geometry.c geometry.rs mesh.c mesh.rs pipeline.cpp pipeline.rs pipeline_start.c` | Test | Application comparisons and startup measurements. These programs are excluded from the standalone toolchain. |
 | tools | `test_arena.c test_callbacks.c test_map_threads.c test_parallel.c test_strict.c test_watch_events.c` | Test | Independent C checks of storage, foreign calls, scheduling, arithmetic and watch events. |
+| tools | `test_pair_wait.c` | Test | Drive cold LLVM and staged C workers through the private scheduler and check cancellation and mandatory drain.
 | tools | `test_network.c test_network_deadlines.c test_network_tls.c` | Test | Socket, deadline and TLS integration tests. |
 
 ## Process and loader sites
