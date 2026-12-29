@@ -1519,9 +1519,12 @@ are eligible. A field write, nested record, array or floating-point
 field requires a fresh check. Command arguments and results remain
 scalar even for a one-cell record.
 
-Declarations must retain their token positions and all text outside
-the bodies must match. The compiler rebuilds direct call edges and
-checks inferred effects again before publication. Proof requirements,
+The tokens between bodies must retain their order and spelling.
+In an unguarded single file, comments or whitespace may move them.
+Changing a body can also shift the token indices of later declarations.
+The compiler maps constants, record names and fields independently
+of each caller and checks the new field types and offsets. It rebuilds
+direct call edges and checks inferred effects before publication. Proof requirements,
 termination dependencies, generic and async declarations, explicit lambda
 captures, address expressions, heap operations, scoped arenas and project imports
 disable this optimization.
