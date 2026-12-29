@@ -29962,13 +29962,20 @@ void resolveLayouts(bool define) {
     }
 }
 
+// Validate syntax before type lookahead can skip a missing element,
+// closing bracket or pointer suffix. Keep callback promises local.
+void aliasSyntax(i32 t) {
+    i32 after = inlineSlotEnd(t) + 1;
+    if (kind(after) != 59) { reject(100,after); }
+}
+
 void aliasName() {
     i32 first = at();
     expect(TYPE);
     i32 s = at();
     expect(ID);
     expect(61);
-    if (peek()==0 || peek()==59) { reject(100,at()); }
+    aliasSyntax(at());
     if (asyncModifier()) {
         if (kind(at() + 1) != FN) { reject(200, at()); }
         set(KIND, at(), ASYNC_SIG);
@@ -32253,10 +32260,6 @@ void irProfile(i32 first) {
         }
         if (k == C_IMPORT && (loopbackMode() || foreignProgram())) { i = i+1; continue; }
         if ((irTransform() || irApi()) && (k == ALLOC || k == FREE || k == OWN || k == ARENA)) { reject(700,i); }
-        // A missing alias target is a syntax error. Leave the empty
-        // production to aliasName instead of reporting an unsupported ABI.
-        if (k==TYPE && kind(i+1)==ID && kind(i+2)==61 &&
-            (kind(i+3)==0 || kind(i+3)==59)) { i=i+1; continue; }
         if (k==TYPE && kind(i+1)==ID && kind(i+2)==61 &&
             sliceKeyword(kind(i+3)) && kind(i+4)==60 &&
             (kind(i+5)==BOOL || kind(i+5)==ID || numberType(kind(i+5)))) {
@@ -32284,7 +32287,11 @@ void irProfile(i32 first) {
             k == CAST || k == WHILE || k == BREAK || k == CONTINUE || k == INVARIANT || k == DECREASES ||
             k == PURE || k == NOALLOC || k == NOBLOCK || k == TERMINATES || k == PROVE ||
             k == 40 || k == 41 || k == 123 || k == 125 || k == 59 || k == 44 ||
-            k == 33 || k == 61 || k == 46 || precedence(k) != 0)) { reject(700,i); }
+            k == 33 || k == 61 || k == 46 || precedence(k) != 0)) {
+            // Report malformed aliases before the ABI restriction.
+            if (k==TYPE && kind(i+1)==ID && kind(i+2)==61) { aliasSyntax(i+3); }
+            reject(700,i);
+        }
         i = i + 1;
     }
 }
