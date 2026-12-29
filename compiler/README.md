@@ -340,20 +340,25 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-Each fixed array can hold up to 256 logical cells. The seed can store
+Each stored fixed array can hold up to 512 logical cells. The seed can store
 a record value of up to 1,023 cells. An array counts its length times
 the size of its element.
 A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
-`u8[256]` buffer costs 257 cells. It fits as a record and exceeds the
-array limit even for a single element. The checker resolves forward
-references before enforcing both bounds, including arrays inside
-`Option` and `Result`. Nested arrays use a type
+`u8[256]` buffer costs 257 cells. An array with one such record fits.
+A record with a `u8[512]` buffer and the same length field costs 513
+cells. It fits as a record, but even a one-element array of it exceeds
+the seed's bound. Stage zero accepts this array. The seed reports
+`E0200` with `cells-per-array`, a limit of 512 and a request for 513.
+The checker resolves forward references before enforcing both bounds,
+including arrays inside `Option` and `Result`. Nested arrays use a type
 alias for each inner dimension. For example, `type Row=u8[3];` and
 `type Grid=Row[2];` define a six-cell grid. Indexing checks each dimension
 separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
-its storage. Stored arrays support up to 32 dimensions and 8,192 distinct
-array types used as elements of other arrays or slices.
+its storage. Stored arrays support up to 32 dimensions. The 8,192-entry
+row type table is shared by array types used as elements of arrays or
+slices and element types of arrays with 257 through 512 elements.
+Repeated uses of the same element type share one entry.
 
 An unused record declaration needs no temporary or runtime storage.
 The checker can validate layouts through `2^60 - 1` logical cells, the

@@ -168,7 +168,7 @@ Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Nested records count
 toward the layout depth limit of 32 and the 1,023-cell limit per stored
 record. Larger declarations are checked without allocating storage
-and cannot be used as values. Each fixed array occupies at most 256
+and cannot be used as values. Each fixed array occupies at most 512
 guest cells, counting the full width of records and nested arrays.
 Tasks, async callbacks, async templates and foreign code are outside this profile.
 There is no automatic interpreter fallback.

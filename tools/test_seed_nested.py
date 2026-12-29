@@ -252,14 +252,27 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
         path.write_text(path.read_text().replace("void f", "#terminates void f"))
         check(path)
 
+    # Preserve both former over-limit layouts, then check the last
+    # fitting width and the next larger width for each array stride.
+    oversized = []
+    for n, width in ((129, 65), (256, 128), (257, 129)):
+        forward = (f"struct Outer{{Rows values;}};type Rows=Row[{n}];"
+                   "struct Row{i32 a;i32 b;};")
+        nested = f"struct Row{{u8[{width}] data;}};type Rows=Row[4];"
+        for decl, cells in ((forward, 2 * n), (nested, 4 * width)):
+            if cells > 512:
+                oversized.append((decl, "E0200"))
+            else:
+                path.write_text("module demo;" + decl + "i32 main(){return 0;}")
+                compare(path, out, 0)
+
     # Larger aggregate sizes, fields with unsupported storage and
     # unsupported proof requests fail before publishing C.
     for decl, code in [
         (chain(33, False), "E0200"),
         (chain(33, True), "E0200"),
         (dag + "struct Huge{R9 a;R9 b;};void take(Huge x){}", "E0200"),
-        ("struct Outer{Rows values;};type Rows=Row[129];struct Row{i32 a;i32 b;};", "E0200"),
-        ("struct Row{u8[65] data;};type Rows=Row[4];", "E0200"),
+        *oversized,
         (unused + "void take(S x){}", "E0200"),
         (unused + aliases + "void take(X31 x){}", "E0200"),
         ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),

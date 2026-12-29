@@ -561,17 +561,29 @@ def storage_errors():
         yield UNUSED_TAG + extra + "i32 main(){return 0;}"
 
 
+def record_arrays():
+    # Exercise the old and new limits through forward declarations,
+    # aliases and inactive alternatives in both native and VM tests.
+    for i, field in enumerate(("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;")):
+        for n in (129, 257):
+            text = (f"module forward;struct Outer{{{field}}};type Rows=Row[{n}];"
+                    "struct Row{u8 x;u8 y;};i32 main(){return 0;}")
+            yield f"rows_{i}_{n}", text, 2 * n
+    for cells in (257, 512, 513):
+        text = LARGE.replace("u8[256]", f"u8[{cells - 1}]") + "type List=Packet[1];"
+        yield f"packet_array_{cells}", text, cells
+
+
 def record_limits():
-    # The array limit applies to each occurrence, including through
-    # aliases, forward layouts and inactive alternatives.
-    for field in ("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;"):
-        yield "module forward;struct Outer{" + field + "};type Rows=Row[129];" + \
-              "struct Row{u8 x;u8 y;};i32 main(){return 0;}"
+    for _, text, cells in record_arrays():
+        if cells > 512:
+            yield text
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
     yield record_layout(1023) + "void extra(Wide x){auto y=x;auto z=1;}i32 main(){return 0;}"
-    yield LARGE + "type List=Packet[1];"
+    # This 257-cell packet fits in an array but still exceeds the
+    # separate 256-cell closure environment budget.
     yield LARGE + "void use(Packet p){auto f=fn[p]()->bool{return p.valid;};}"
     yield record_frame(9)  # 9,216 cells exceed the 8,192-word task frame
     # Keep the 1025-slot case. With only one computed element the
@@ -713,7 +725,16 @@ void invoke(){forward(None);}
 i32 main(){invoke();return 42;}
 """, 42
     yield "full_layout", LARGE, 0
+    for name, text, cells in record_arrays():
+        if cells <= 512:
+            yield name, text, 0
     yield "record_frame", record_frame(8), 42
+    # Store a complete 257-cell record and check that indexing its final
+    # byte leaves the adjacent flag intact. The outer bound precedes RHS.
+    packets = full_packet().replace("return read(make());",
+        "Packet[1] list=[make()];list[0].data[255]=42;#check(list[0].valid);return cast<i32>(list[0].data[255]);")
+    yield "packet_store", packets, 42
+    yield "packet_guard", packets.replace("list[0].data[255]=42", "list[1].data[255]=1/0"), ("T0006", "list[1]")
     yield "full_packet", full_packet(), 42
     yield "full_trap", full_packet().replace("last[0]=42", "last[1]=1/0"), ("T0006", "last[1]")
     yield "large_copy", large_record(), 42
