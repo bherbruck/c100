@@ -250,6 +250,22 @@ UTF-16 coordinates relative to each file.
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
 | `textDocument/hover` | Plain-text function signature and documentation, inferred local type and name, or written declaration prefix, with a range on the selected occurrence |
+| `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
+| `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
+
+Selecting a name highlights only occurrences bound to that declaration.
+For example, highlighting `x` in one function skips identically named
+locals in other functions. Highlighting an imported name includes its
+uses in the current document. To see locations in other modules, request
+references. Highlights omit the optional read or write classification.
+
+Type hints appear immediately after the name in `auto` and `const auto`
+declarations. For `auto count=42;` the response includes a type hint
+(`kind` 1) labeled `: i32` at the end of `count`. The required `range`
+includes its start and excludes its end. Positions use UTF-16 units.
+The server rejects reversed ranges and surrogate splits with `-32602`.
+Both requests use the same validated bindings, document version and
+dependency probes as hover. Failed checks return empty lists.
 
 Navigation also covers parameters, locals, fields and enum members.
 Function hovers include the written signature, contracts and immediately
@@ -372,8 +388,9 @@ partial hover. A checked source graph may use up to 4 MiB, including
 one separator per imported file. Responses including the dependency
 snapshot are capped at 12 MiB. The graph-only probe uses an 8 MiB
 limit and separate scratch space in the existing editor byte store.
-Outlines and reference lists stop with an error if another item is
-needed after the response has passed 900,000 bytes.
+Outlines, reference lists, highlights and type hints return an error
+if another item is needed after the response has passed 900,000 bytes.
+The server discards the partial response.
 
 In either mode the [compiler host](../compiler/seed.c100) binds the byte store,
 stdio and fixed checker operations. It opens the checker before reading any
@@ -410,7 +427,8 @@ The standalone tests compare edits at every byte boundary of a small
 program against freshly opened documents, including malformed comments
 and ambiguous division signs. The trace checks that two successive
 comment changes require no new checker process and that navigation
-refreshes after a line shift.
+refreshes after a line shift. Hover, type hints and highlights share the
+same navigation response in this trace.
 
 The seed-specific suite builds at LLC levels 0 and 2. The optional `--zero` compares
 diagnostics and shared navigation cases with the stage-zero server.

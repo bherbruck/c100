@@ -816,6 +816,14 @@ void writePoint(i32 base, i32 size, i32 pos) {
     /* {"line": */ lit(32804130963263867); number(line); /* ,"character": */ lit(8414843507568070956); lit(122206565); number(column); emit(125);
 }
 
+// Compare requested positions before offset() clamps them. Two distinct
+// positions can map to the same end of line or file.
+bool orderedRange(i32 from,i32 to) {
+    i32 a=integer(field(from,LINE));
+    i32 b=integer(field(to,LINE));
+    return a<b || (a==b && integer(field(from,CHARACTER))<=integer(field(to,CHARACTER)));
+}
+
 struct Snapshot { i32 base; i32 size; i32 tail; };
 
 Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
@@ -837,15 +845,9 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
         i32 first=0;
         i32 end=size;
         if (range>0) {
-            // Reject a reversed client range before clamping. Two
-            // distinct positions can map to the same end of line or EOF.
             i32 from=field(range,START);
             i32 to=field(range,FINISH);
-            i32 a=integer(field(from,LINE));
-            i32 b=integer(field(to,LINE));
-            if (a>b || (a==b && integer(field(from,CHARACTER))>integer(field(to,CHARACTER)))) {
-                return bad;
-            }
+            if (!orderedRange(from,to)) { return bad; }
             first=offset(base,size,from);
             end=offset(base,size,to);
             if (first<0 || end<first) { return bad; }
@@ -1288,6 +1290,8 @@ const i32 SYMBOLS=5;
 const i32 HOVER=6;
 const i32 DEFINITION=7;
 const i32 REFERENCES=8;
+const i32 HIGHLIGHT=9;
+const i32 HINTS=10;
 const i32 NAV_SLOT=9;
 const i32 NAV_REV=10;
 const i32 NAV_LIMIT=11;
@@ -1587,6 +1591,37 @@ bool outline(i32 base,i32 size,i32 end) {
     return true;
 }
 
+// NAV4 type strings have already passed typeEnd's display alphabet
+// and length checks. Hover and inlay hints use the same checked bytes.
+void inferredType(i32 decl) {
+    i32 posType=decl+13;
+    while (io_read(posType)!=0) { emit(io_read(posType)); posType=posType+1; }
+}
+
+bool inlayHints(i32 base,i32 size,i32 end,i32 first,i32 stop) {
+    emit(91);
+    bool any=false;
+    i32 i=get(NAV_START);
+    // Only the open buffer has positions in this request. Dependencies
+    // follow it in the table and must never contribute their own labels.
+    while (i<end && coord(i+1)<stop) {
+        if (io_read(i)==NAV_INFERRED) {
+            i32 anchor=coord(i+4);
+            if (anchor>=first && anchor<stop) {
+                if (get(OUT)>900000) { return false; }
+                if (any) { emit(44); }
+                any=true;
+                /* {"position": */ lit(8058016495591756155); lit(954734); writePoint(base,size,anchor);
+                /* ,"kind":1,"label":":  */ lit(3563626204461977900); lit(4198959238484791596); lit(531746);
+                inferredType(i); emit(34); emit(125);
+            }
+        }
+        i=navNext(i);
+    }
+    emit(93);
+    return true;
+}
+
 i32 symbolAt(i32 pos,i32 end) {
     i32 i=get(NAV_START);
     while (i<end && coord(i+1)<=pos) {
@@ -1625,8 +1660,7 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         } else {
             if (io_read(decl)==NAV_INFERRED) {
                 emit(34);
-                i32 posType=decl+13;
-                while (io_read(posType)!=0) { emit(io_read(posType)); posType=posType+1; }
+                inferredType(decl);
                 emit(32);
                 hoverBytes(base+coord(decl+1),base+nameEnd);
                 emit(34);
@@ -1642,13 +1676,19 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         bool any=false;
         i32 i=get(NAV_START);
         while (i<end) {
+            if (kind==HIGHLIGHT && coord(i+1)>=size) { break; }
             bool use=io_read(i)==0 && coord(i+7)==name;
             if (use || (include && i==decl)) {
                 if (get(OUT)>900000) { return false; }
                 if (any) { emit(44); }
                 any=true;
-                if (use) { location(uri,base,size,coord(i+1),coord(i+4)); }
-                else { location(uri,base,size,first,last); }
+                if (kind==HIGHLIGHT) {
+                    /* {"range": */ lit(4198928524100014459);
+                    sourceRange(base,size,coord(i+1),coord(i+4)); emit(125);
+                } else {
+                    if (use) { location(uri,base,size,coord(i+1),coord(i+4)); }
+                    else { location(uri,base,size,first,last); }
+                }
             }
             i=navNext(i);
         }
@@ -1667,11 +1707,22 @@ void navigate(i32 id,i32 kind,i32 params) {
     i32 base=baseOf(slot);
     i32 size=meta(slot,BYTES);
     i32 pos=0;
-    if (kind!=SYMBOLS) {
-        pos=offset(base,size,field(params,POSITION));
-        if (pos<0) { invalid(id); return; }
+    i32 stop=0;
+    if (kind==HINTS) {
+        i32 range=field(params,RANGE);
+        i32 from=field(range,START);
+        i32 to=field(range,FINISH);
+        if (!orderedRange(from,to)) { invalid(id); return; }
+        pos=offset(base,size,from);
+        stop=offset(base,size,to);
+        if (pos<0 || stop<pos) { invalid(id); return; }
+    } else {
+        if (kind!=SYMBOLS) {
+            pos=offset(base,size,field(params,POSITION));
+            if (pos<0) { invalid(id); return; }
+        }
     }
-    bool include=false;
+    bool include=kind==HIGHLIGHT;
     if (kind==REFERENCES) {
         i32 context=field(params,CONTEXT);
         i32 choice=field(context,INCLUDE_DECL);
@@ -1687,7 +1738,9 @@ void navigate(i32 id,i32 kind,i32 params) {
     begin(id);
     /* ,"result": */ lit(2515739432082772268); lit(58);
     if (graphMode()) { base=GRAPH_BYTES; }
-    bool ok=navigationReply(kind,uri,base,size,end,pos,include);
+    bool ok=false;
+    if (kind==HINTS) { ok=inlayHints(base,size,end,pos,stop); }
+    else { ok=navigationReply(kind,uri,base,size,end,pos,include); }
     set(NAV_POINTS,0);
     if (!ok) { set(OUT,0); failure(id,32603); return; }
     emit(125);
@@ -1722,6 +1775,10 @@ i32 request(i32 size) {
     if (/* textDocument/hover */ same(method,18,7920582133718856436,8271946477056374629,0)) { kind=HOVER; }
     if (/* textDocument/definition */ same(method,23,7920582133718856436,7985897187303044965,29762419305)) { kind=DEFINITION; }
     if (/* textDocument/references */ same(method,23,7920582133718856436,8271875767399167845,31083525989)) { kind=REFERENCES; }
+    if (/* textDocument/inlayHint */ same(method,22,7920582133718856436,8774053820951770981,245085384)) { kind=HINTS; }
+    // The 30-byte method needs one more packed word than same compares.
+    if (/* textDocument/documentHighlight */ same(method,30,7920582133718856436,7920582142164023141,7627306933180774245) &&
+        packed(io_get(BASE,method)+27,io_get(BASE,method)+30)==1913959) { kind=HIGHLIGHT; }
     if ((exitMessage || (kind>0 && kind<PULL)) && id>0) { failure(0,32600); return -1; }
     if (exitMessage) {
         if (get(STOP)!=0) { return 0; }
@@ -1737,6 +1794,7 @@ i32 request(i32 size) {
             /* ,"result":{"capabilities":{"textDocumentSync":2,"positionEncoding":"utf-16", */ lit(2515739432082772268); lit(7621646954466426298); lit(8895888676248958188); lit(8486961098843060770); lit(2506178207848051437); lit(8418300272925415738); lit(7622833983775815657); lit(3300526829689418734); lit(92838705);
             /* "documentSymbolProvider":true,"hoverProvider":true, */ lit(8421053382801486370); lit(8062924817476320467); lit(8280124200664511734); lit(8271946477027930869); lit(2514582159086057808); lit(1539187718714);
             /* "definitionProvider":true,"referencesProvider":true, */ lit(7631815171435491874); lit(7334577872542381935); lit(2475176248872964466); lit(7334036329484366578); lit(8271867109953022067); lit(197016027995426);
+            /* "inlayHintProvider":true,"documentHighlightProvider":true, */ lit(7985765932425000098); lit(8271867109953022068); lit(7225096718237113634); lit(7607093750937776623); lit(8260115491276403815); lit(8391485483613059951); lit(93944562);
             /* "diagnosticProvider":{"interFileDependencies": */ lit(8423912143631053346); lit(7334577872542380521); lit(7343606594702053746); lit(7341313959113941874); lit(2515145279210615406); lit(58);
             if (io_mode()==80) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
             /* ,"workspaceDiagnostics":false} */ lit(7053146499139359020); lit(8349598109620318947); lit(7837276904556655860); lit(2061043);

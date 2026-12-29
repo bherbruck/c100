@@ -294,6 +294,10 @@ def specialized_types(exe, stream, folder, level, tools):
                     assert "result" in response and response["result"]["contents"]["value"] == "f\n\nType arguments i32", response
                 else:
                     assert response["error"]["code"] == -32603 and "result" not in response, response
+                    c.send(dict(id=100, method="textDocument/inlayHint", params=dict(
+                        textDocument=dict(uri=uri), range=span("f0f", "f0f"))))
+                    response = c.receive()
+                    assert response["error"]["code"] == -32603 and "result" not in response, response
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -316,11 +320,13 @@ def audit(exe, stream, folder):
             checker.unlink()
             checker.write_text("replacement")
             uri = "file:///never-open-me%20%24%28echo%29.c100"
-            source = "module disk; i32 f(){return 5;}"
+            source = "module disk; i32 f(){auto n=5;return n;}"
             c.open(uri, source)
             assert c.request("textDocument/documentSymbol", textDocument={"uri": uri})[0]["name"] == "f"
             at = span(source, "f()")["start"]
             assert c.request("textDocument/hover", textDocument={"uri": uri}, position=at)
+            assert c.request("textDocument/documentHighlight", textDocument={"uri": uri}, position=at)
+            assert c.request("textDocument/inlayHint", textDocument={"uri": uri}, range=span(source, source))
             c.change(uri, 2, source)
             assert not c.diagnostics(uri, 2) and c.stats["diagnostic_reused"]
             assert c.request("textDocument/hover", textDocument={"uri": uri, "version": 2}, position=at)
@@ -391,10 +397,27 @@ def navigation_session(args, folder, direct):
             assert ask("definition", position=span(source, "adjust", 1)["start"]) == [
                 {"uri": uri, "range": span(source, first)}]
             if direct:
+                assert caps["inlayHintProvider"] and caps["documentHighlightProvider"]
                 assert items[0]["selectionRange"] == span(source, "adjust")
                 assert ask("hover", position={"line": 1, "character": 9999}) is None
+                highlighted = [{"range": span(source, "count", i)} for i in range(3)]
+                assert ask("documentHighlight", position=at) == highlighted
+                assert ask("documentHighlight", position=highlighted[0]["range"]["start"]) == highlighted
+                assert not ask("documentHighlight", position={"line": 1, "character": 1})
+                assert not ask("inlayHint", range=span(source, source))
+                # The final packed method word must also match.
+                c.send({"id": 99, "method": "textDocument/documentHighligxx",
+                        "params": {"textDocument": doc, "position": at}})
+                assert c.receive()["error"]["code"] == -32601
                 for method, params in (
                     ("hover", {"position": {"line": 1, "character": 239}}),
+                    ("documentHighlight", {"position": {"line": 1, "character": 239}}),
+                    ("inlayHint", {}),
+                    ("inlayHint", {"range": {"start": at}}),
+                    ("inlayHint", {"range": {"start": at, "end": {"line": 1, "character": 239}}}),
+                    ("inlayHint", {"range": {"start": {"line": 1, "character": 239}, "end": at}}),
+                    ("inlayHint", {"range": {"start": {"line": 8, "character": 1},
+                                             "end": {"line": 8, "character": 0}}}),
                     ("references", {"position": at, "context": {"includeDeclaration": 1}}),
                     ("definition", {"position": {"line": -1, "character": 0}}),
                 ):
@@ -483,15 +506,34 @@ def inferred_locals(args, folder, direct):
                 check(source, "pair", "demo.Pair", 1)
                 check(source, "mark", "demo.Mark")
                 check(source, "callback", "fn()->i32", 1)
+
+                def hints(area):
+                    return client.request("textDocument/inlayHint", textDocument=doc, range=area)
+
+                expected = [{"kind": 1, "position": span(source, name, n)["end"], "label": ": "+ty}
+                            for name, n, ty in (
+                                ("found", 0, "bool"), ("found", 2, "i32"), ("other", 0, "u16"),
+                                ("floating", 0, "f64"), ("pair", 0, "demo.Pair"), ("mark", 0, "demo.Mark"),
+                                ("list", 0, "i32[2]"), ("part", 0, "slice<i32>"), ("callback", 0, "fn()->i32"))]
+                assert hints(span(source, source)) == expected
+                # The anchor is after the identifier. Both range boundaries
+                # use the UTF-16 coordinates of the unsaved document.
+                start, stop = [x["position"] for x in expected[1:3]]
+                assert hints(dict(start=start, end=stop)) == expected[1:2]
+                assert not hints(dict(start=start, end=start))
+                assert not hints(span(source, "other"))
                 assert "Type arguments u16" in ask("hover", span(source,"id",1)["start"])["contents"]["value"]
             updated = source.replace("u16", "u32")
             client.change(uri, 2, updated)
             assert not client.diagnostics(uri, 2)
             check(updated, "other", "u32")
             if direct:
+                assert hints(span(updated, updated))[2]["label"] == ": u32"
                 client.change(uri, 3, updated.replace("number();", "absent();"))
                 assert client.diagnostics(uri, 3)[0]["code"] == "E0301"
                 assert ask("hover", use["start"]) is None
+                assert not hints(span(updated, updated))
+                assert not ask("documentHighlight", use["start"])
                 for version, (file, expectations) in enumerate([
                     ("ownership", [("answer", "own i32*"), ("shared", "i32*"),
                                    ("scale", "closure fn(i32)->i32")]),
@@ -501,8 +543,10 @@ def inferred_locals(args, folder, direct):
                     text = (ROOT / "examples" / (file+".c100")).read_text()
                     client.change(uri, version, text)
                     assert not client.diagnostics(uri, version)
+                    labels = hints(span(text, text))
                     for name, value in expectations:
                         check(text, name, value)
+                        assert dict(position=span(text, name)["end"], kind=1, label=": "+value) in labels
             client.request("shutdown")
             client.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -838,6 +882,8 @@ def graph_session(driver, folder, zero, trace):
                     if direct:
                         assert ask("references", position=key, context={"includeDeclaration":False}) == [
                             dict(uri=uri, range=span(src, "sample", i)) for i in range(5)]
+                        assert ask("documentHighlight", position=key) == [
+                            dict(range=span(src, "sample", i)) for i in range(5)]
                     if direct:
                         # Build more than 10,000 position checkpoints.
                         # The generic tuple in the same banks must survive.
@@ -862,9 +908,17 @@ def graph_session(driver, folder, zero, trace):
                     assert not c.diagnostics(uri, 6)
                     at = span(caller,"resultValue")["start"]
                     assert ask("hover", position=at)["contents"]["value"] == "i32 resultValue"
+                    if direct:
+                        typed = dict(kind=1, position=span(caller, "resultValue")["end"], label=": i32")
+                        assert ask("inlayHint", range=span(caller, caller)) == [typed]
                     dep.write_text(saved.replace("i32", "u64"))
                     assert ask("hover", position=at)["contents"]["value"] == "u64 resultValue"
+                    if direct:
+                        dep.write_text(saved.replace("i32", "u64").replace("return 7;", "auto x=1;return 7;"))
+                        assert ask("inlayHint", range=span(caller, caller)) == [dict(typed, label=": u64")]
                     dep.write_text(saved.replace("7", "true"))
+                    if direct:
+                        assert ask("inlayHint", range=span(caller, caller)) == []
                     assert ask("hover", position=at) is None
                 finally:
                     dep.write_bytes(old)
@@ -1014,7 +1068,8 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
     leaf = project / "leaf.c100"
     original = "module app; import support . lib; import std.math;\ni32 saved(){return lib.answer();}\n" \
                "i32 main(){#check(false);return saved();}"
-    overlay = original.replace("saved", "buffer").replace("lib.answer()", "lib.identity::<i32>(lib.answer())")
+    overlay = original.replace("saved", "buffer").replace(
+        "return lib.answer();", "auto got=lib.identity::<i32>(lib.answer());return got;")
     entry.write_text(original)
     declaration = "pub i32 answer(){return leaf.get();}"
     library = ("module support.lib; import leaf;\r\n/* 🌙 */ " + declaration +
@@ -1155,6 +1210,12 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                     "pub T identity<T>(T x)\n\nType arguments i32")
                 denied("documentSymbol", version=0)
                 denied("diagnostic", version=2)
+                if compiler == driver:
+                    denied("inlayHint", version=0)
+                    denied("documentHighlight", version=2)
+                    assert query("documentHighlight", position=point) == [dict(range=span(overlay, "answer"))]
+                    hints = [dict(position=span(overlay, "got")["end"], kind=1, label=": i32")]
+                    assert query("inlayHint", range=span(overlay, overlay)) == hints
                 for other in (dep.as_uri(), doc["uri"].replace("main", "%6dain")):
                     c.notify("textDocument/didOpen", textDocument=dict(uri=other, version=2, text=overlay))
                     assert c.receive()["method"] == "window/logMessage"
@@ -1178,10 +1239,15 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                             mismatch, = pull()
                             assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
                             assert query("definition", position=point) == []
+                            if compiler == driver:
+                                assert query("documentHighlight", position=point) == []
+                                assert query("inlayHint", range=span(overlay, overlay)) == []
                             assert query("hover", position=identity) is None
                             assert not query("definition", position=span(overlay, "buffer", 1)["start"])
                             target.write_bytes(content)
                             assert not pull()
+                            if compiler == driver:
+                                assert query("inlayHint", range=span(overlay, overlay)) == hints
                     for target in (entry, lock, dep):
                         assert query("definition", position=point) == [definition]
                         interrupt(target)
@@ -1264,6 +1330,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                                 dict(uri=dep.as_uri(), range=span(library, "get"))]
                         target = dict(uri=leaf.as_uri(), range=span(value, "pub i32 get(){return 42;}"))
                         assert query("definition", position=at) == [target]
+                        assert query("documentHighlight", position=at) == [dict(range=span(graph, "get"))]
                         for include in (False, True):
                             found = query("references", position=at, context={"includeDeclaration": include})
                             assert found == uses + ([target] if include else []), found
