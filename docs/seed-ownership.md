@@ -229,13 +229,16 @@ if no other owner or handle would escape cleanup.
   through invocation, including evaluation of later arguments and
   [borrowed callbacks](seed-borrowed.md). Owners and mutable pointers
   cannot be captured.
-- Last use is conservative. A later occurrence in a different branch
-  can extend a loan. For pointer and slice accesses, an earlier use in
-  a loop guard or body extends the loan across a later `continue` or
-  fallthrough. A loop that only breaks or returns has no next iteration.
-  A loan declared inside a loop starts fresh on each trip, but a nested
-  loop can still revisit that loan. Closure capture and suspension checks
-  continue to assume the outer loop can repeat.
+- Last use is conservative. A later occurrence in another branch or
+  after the loop can extend a loan even on a path that returns before
+  that occurrence. For pointer and slice accesses, an earlier use in
+  a loop guard or body extends the loan across a reachable `continue`
+  or fallthrough. An `if` or `match` arm that writes after that use can
+  break or return even if its sibling repeats the loop. A break still
+  reaches code after the loop, including an enclosing loop's next
+  iteration. A loan declared inside a loop starts fresh on each trip,
+  but a nested loop can still revisit that loan. Closure capture and
+  suspension checks continue to assume the outer loop can repeat.
 
 ## Fields and array elements
 

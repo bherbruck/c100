@@ -302,6 +302,48 @@ def loop_ownership(cli, zero):
                       "(a,0,a.len);while(true){i32 n=s[0];a[0]=2;" + action +
                       "}return 42;}", reject=action == "continue;")
 
+        # The two arms start with the same pending conflicts. Only
+        # paths that reach a backedge must preserve the earlier use.
+        scalar = "i32 branch(bool flag){i32 x=1;auto p=&x;"
+        start_loop = "while(true){i32 n=*p;"
+        end_loop = "}return x;}"
+        for first in (True, False):
+            def arms(write, other):
+                left, right = (write, other) if first else (other, write)
+                return "if(flag){" + left + "}else{" + right + "}"
+
+            for finish in ("break;", "return 42;"):
+                for other in ("continue;", ""):
+                    check(scalar + start_loop + arms("x=2;" + finish, other) + end_loop)
+            # A write that falls through still reaches a later continue,
+            # except when the join unconditionally leaves the loop.
+            joined = scalar + start_loop + arms("x=2;", "continue;")
+            check(joined + end_loop, reject=True)
+            check(joined + "break;" + end_loop)
+            check(scalar + start_loop + arms("x=2;continue;", "break;") +
+                  end_loop, reject=True)
+            # A break can reach uses after the loop.
+            check(scalar + start_loop + arms("x=2;break;", "continue;") +
+                  "}return *p;}", reject=True)
+            # An inner break can reach a different loop's backedge.
+            outer = scalar + start_loop + "while(n>0){"
+            check(outer + arms("x=2;break;", "continue;") +
+                  "}continue;" + end_loop, reject=True)
+            check(outer + arms("x=2;return 3;", "continue;") +
+                  "}continue;" + end_loop)
+            # Every path back to the inner guard can later exit it.
+            check(outer + arms("x=2;continue;", "return 1;") +
+                  "}continue;" + end_loop, reject=True)
+            # A conflict before the fork is inherited by both arms.
+            check(scalar + start_loop + "x=2;" + arms("break;", "continue;") +
+                  end_loop, reject=True)
+            for action, reject in (("break;", False), ("", True)):
+                changed = "Some(v)=>{x=2;" + action + "}"
+                other_arm = "None=>{continue;}"
+                branches = changed + other_arm if first else other_arm + changed
+                check(scalar + "Option<i32> o=Some(1);" + start_loop +
+                      "match(o){" + branches + "}" + end_loop, reject=reject)
+
         # Exercise a fresh loan each trip through both interpreters.
         check(entry + "while(*p<42){" + loan + read +
               "*p=n+1;continue;}auto resultp=*p;free(p);return resultp;}")
@@ -313,8 +355,8 @@ def loop_ownership(cli, zero):
         from test_seed_live_native import loan_session
         def edit(ref, edge, value):
             src.write_text("module guard;" + entry + loan + "while(*p<2){" +
-                           f"i32 n=*{ref};*p={value};{edge};" +
-                           "}auto y=*p;free(p);return y;}")
+                           f"i32 n=*{ref};if(n==1){{*p={value};{edge};" +
+                           "}else{continue;}}auto y=*p;free(p);return y;}")
         for launch in ([zero, "live", src], [cli.with_name("c100-ir"), "--live", src]):
             edit("viewp", "break", 2)
             with loan_session(launch) as ask:

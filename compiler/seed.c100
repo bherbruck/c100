@@ -2928,6 +2928,43 @@ void checkLoanBackedge(i32 loop) {
     if (node != 0) { reject(500, node); }
 }
 
+// Each row stores the first possible conflict for every enclosing
+// loop. The lower half of bank zero ends with the conversion queue.
+// Depth and loop nesting are bounded by enter() at 128, so these two
+// sets of rows occupy only cells 262144..295167. Initialize each row
+// before reading it, even on a replay after a rejected edit.
+i32 armLoans() { return 262144 + 256 * reg(DEPTH); }
+i32 exitLoans() { return 262144 + 256 * reg(LOOPS) + 128; }
+
+void saveLoans(i32 loop, i32 pathSlot, bool merge) {
+    while (loop != 0) {
+        if (!merge || reg(pathSlot) == 0) { save(pathSlot, io_get(SYMBOL, loop)); }
+        pathSlot = pathSlot + 1;
+        loop = io_get(LINK, loop);
+    }
+}
+
+// Start the second arm with the incoming conflicts. Keep the first
+// arm's final state until we know which arms reach the join.
+void alternateLoans(i32 pathSlot) {
+    i32 loop = reg(LOOP_TOKEN);
+    while (loop != 0) {
+        i32 incoming = reg(pathSlot);
+        save(pathSlot, io_get(SYMBOL, loop));
+        set(SYMBOL, loop, incoming);
+        pathSlot = pathSlot + 1;
+        loop = io_get(LINK, loop);
+    }
+}
+
+void restoreLoans(i32 loop, i32 pathSlot, bool merge) {
+    while (loop != 0) {
+        if (!merge || reg(pathSlot) != 0) { set(SYMBOL, loop, reg(pathSlot)); }
+        pathSlot = pathSlot + 1;
+        loop = io_get(LINK, loop);
+    }
+}
+
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     i32 root = origin(path);
     // A shared capture can keep even a slice parameter borrowed via
@@ -7212,6 +7249,8 @@ i32 matchStatement() {
     i32 count = 0;
     i32 incoming = reg(OWNED);
     i32 joined = -1;
+    i32 branches = armLoans();
+    saveLoans(reg(LOOP_TOKEN), branches, false);
     while (count < 2) {
         save(OWNED, incoming);
         i32 first = at();
@@ -7271,6 +7310,8 @@ i32 matchStatement() {
             ivNote(IV_TAG_ARM,arm,witnessToken,binding);
         }
         i32 exits = block();
+        if (count == 0) { alternateLoans(branches); }
+        else { if (leaves == 0) { restoreLoans(reg(LOOP_TOKEN), branches, exits == 0); } }
         if (inventoryMode()) {
             if (witnessToken!=0) { set(END,first,finish(at()-1)); }
             if (witnessToken>0 && exits!=0) { ivNote(IV_TAG_END,matchToken,0,0); }
@@ -8872,6 +8913,10 @@ i32 loopStatement(i32 t) {
     i32 exitOwners = reg(OWNED);
     set(OPERAND, t, exitOwners);
     save(LOOPS, reg(LOOPS) + 1);
+    // The false test, every break and any path returning to the test
+    // may reach an enclosing loop. Function exits cannot.
+    i32 exits = exitLoans();
+    saveLoans(outerToken, exits, false);
     i32 ignored = block();
     if (deferred) {
         // No jump can enter a loop body past its test. Its deferred
@@ -8887,6 +8932,7 @@ i32 loopStatement(i32 t) {
         ivNote(-2,t,test,0);
     }
     if (ignored == 0) { checkLoanBackedge(t); }
+    restoreLoans(outerToken, exits, ignored == 0);
     set(LINK, t, 0);
     set(SYMBOL, t, 0);
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
@@ -8973,6 +9019,7 @@ i32 statement() {
             else { backedge(); }
         }
         if (k == CONTINUE) { checkLoanBackedge(reg(LOOP_TOKEN)); }
+        saveLoans(io_get(LINK, reg(LOOP_TOKEN)), exitLoans(), true);
         if (inventoryMode() && k==CONTINUE) { ivRepeat(t); }
         if (inventoryMode() && k==BREAK) { set(VM_OP,reg(LOOP_TOKEN),-1); }
         advance();
@@ -9068,7 +9115,10 @@ i32 statement() {
         if (proving) { premise(t + 1, root); }
         i32 incoming = reg(OWNED);
         if (assertionsOnly() && kind(root)==FALSE) { rangeEdge(DEAD_ARM,0,0); }
+        i32 branches = armLoans();
+        saveLoans(reg(LOOP_TOKEN), branches, false);
         i32 a = block();
+        alternateLoans(branches);
         if (irMode()) {
             if (a == 0) { irJump(join); }
             irLabel(no);
@@ -9097,6 +9147,7 @@ i32 statement() {
         }
         save(FACTS, prior);
         if (a == 0) {
+            restoreLoans(reg(LOOP_TOKEN), branches, z == 0);
             if (z == 0 && reg(OWNED) != yes) { fail(500, start(t), finish(at() - 1)); }
             save(OWNED, yes);
         }
