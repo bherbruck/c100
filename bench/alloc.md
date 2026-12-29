@@ -76,9 +76,17 @@ Counters describe source-level payloads. They include both pages while
 copying and exclude allocator metadata, runtime frames, unused address
 space and alignment. The separate untimed audit traces every standalone
 `mmap` and `munmap` over lengths 1–64 and checks ordering, exact sizes
-and address pairing. It also injects allocation failure and requires
-`T0007` at the first owner expression. It does not trace malloc calls in
-the other runtimes. Process `VmHWM` is the kernel's resident high-water
+and address pairing. Current compilers use [private owner slots](../docs/seed-native.md#owned-values-and-loans)
+and must make no owner mapping calls for either workload. A second
+untimed build holds eight additional owners through each request. This
+forces all collection allocations down the mapping path, validates
+the full workload and checks that an injected allocation failure raises
+`T0007` at the unchanged first collection allocation. The workload
+counters exclude the eight test owners. To audit a compiler from before
+the slot optimization, add `--legacy-mappings` to `--audit`. This
+requires every collection allocation to have its own matching mapping
+and release in the original program. The audit does not trace malloc
+calls in the other runtimes. Process `VmHWM` is the kernel's resident high-water
 mark in KiB. It includes runtime, loader, code, stack and verification
 costs from process start. Linux RSS accounting can miss transient pages.
 Each variant and workload uses its own persistent process.
@@ -146,7 +154,56 @@ optimization target. Across 64 requests per standalone build, arena
 churn needed no owner mappings. Collection growth made 260 successful
 owner mappings and 260 matching releases, even though each request was
 only 32–512 bytes. Each process also mapped one 8,527,872-byte virtual
-task stack and released it on exit. A bounded allocator for small owners
-would merit a comparison on these same fixtures, including allocation
-failure and cleanup checks. This experiment does not isolate the cost
-of mapping from copying, guards or allocator policy.
+task stack and released it on exit. This experiment does not isolate
+the cost of mapping from copying, guards or allocator policy.
+
+## Bounded owner storage
+
+The [before run](alloc-before-pool.json) used standalone and stage zero
+from `e04863d`. The [after run](alloc-pool.json) used the same bootstrap,
+launcher and tools with the direct compiler and packed policy source
+from `8f5edf6`. To compare them, use the timing command above with
+the same runner for both builds and add `--legacy-mappings` only for
+the before run. Both runs used CPU 3, seed 20808 and the same trial
+counts and flags as the earlier measurements. The runs were consecutive.
+Within each, the tool shuffled variants identically. The work phases
+matched on every input, expected output, allocation count and byte
+count, including warmups. All fresh builds within a variant produced
+identical executable hashes. File bytes include the entire executable.
+The zero-initialized storage contributes to memory size separately.
+
+| Variant | File bytes | Build ms | Startup ms | Arena ns | Collection ns | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fast, before | 32,360 | 687.61 | 1.276 | 873.3 / 1,055.2 | 22,041.0 / 23,006.1 | 44 / 40 |
+| Fast, after | 32,760 | 733.73 | 3.924 | 891.6 / 963.7 | 1,095.7 / 1,446.1 | 40 / 52 |
+| Full O2, before | 18,992 | 967.71 | 6.081 | 445.8 / 486.5 | 21,333.8 / 23,513.3 | 36 / 36 |
+| Full O2, after | 23,232 | 901.70 | 6.569 | 444.1 / 558.1 | 515.4 / 597.7 | 40 / 48 |
+| C17, before | 16,232 | 314.57 | 6.025 | 265.3 / 388.1 | 477.5 / 532.0 | 584 / 596 |
+| C17, after | 16,232 | 369.24 | 3.988 | 273.8 / 325.8 | 472.4 / 518.8 | 588 / 592 |
+| C++20, before | 16,368 | 480.71 | 7.003 | 270.2 / 306.6 | 505.4 / 544.0 | 1,596 / 1,608 |
+| C++20, after | 16,368 | 508.84 | 7.621 | 296.6 / 323.7 | 498.9 / 552.1 | 1,596 / 1,604 |
+| Rust, before | 500,336 | 1,429.14 | 7.202 | 348.7 / 370.4 | 441.9 / 478.5 | 1,092 / 1,092 |
+| Rust, after | 500,336 | 1,019.87 | 2.371 | 337.9 / 384.2 | 437.9 / 525.5 | 1,088 / 1,092 |
+| Stage zero, before | 89,592 | 932.12 | 4.734 | 4,537.2 / 4,828.9 | 2,064.5 / 2,304.6 | 596 / 608 |
+| Stage zero, after | 89,592 | 715.31 | 8.021 | 4,538.6 / 5,031.7 | 1,907.1 / 2,054.7 | 592 / 608 |
+
+For growth, median CPU time fell **41.39×** with full O2 and **20.12×**
+with fast code generation. Full O2 used **1.09×** C17's time for
+growth and **1.62×** for arena churn. Fast still used **2.32×** and
+**3.26×** respectively. The unchanged C17, C++20, Rust and stage-zero
+binaries had identical hashes across the two runs. The shared cgroup
+recorded 592 throttled periods before and 540 after. Treat wall times
+as observations under contention.
+
+Both standalone pipelines eliminated all 260 owner mappings and 260
+releases from the growth audit. Both still performed the paired root
+stack operations. Keeping all eight slots occupied restored the exact
+old owner mapping trace by size and order and the failure at
+`[2073,2089)`. Small allocations still require slot arbitration,
+initialization, checks and clearing. The full O2 executable grew by
+4,240 bytes. The bank reserves 4,096 bytes plus 64 bytes of state,
+before alignment. Peak growth process memory rose by 12 KiB in both
+standalone builds. This trial measures at most two concurrent live
+payloads, each at most 512 bytes. Larger requests and sustained slot
+exhaustion still pay the mapping cost. No throughput result here covers
+simultaneous callers.
