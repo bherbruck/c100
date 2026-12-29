@@ -153,7 +153,14 @@ or embedded NUL stops the build before publication. The same permission
 checks apply to the proof cache, where the planner also verifies that
 the user owns each proof slot.
 
-Keys or executables larger than 512,000 bytes each bypass storage.
+The installed planner uses Linux x86-64 `fstat` on the open files to
+check the saved tool identity, LLVM module and new executable. It
+requires nonempty regular files and checks both halves of the 64-bit
+size. Keys or executables larger than 512,000 bytes bypass storage.
+An oversized module never enters key staging. For an admitted key the
+planner checks that the saved identity ends exactly at its file boundary
+and that both files together match the expected length before emitting
+the key.
 An existing slot larger than 1,536,010 bytes counts as a miss without
 copying it into the workspace. A successful rebuild can replace that
 slot. Remove the directory while idle to reclaim space.

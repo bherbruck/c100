@@ -1068,7 +1068,6 @@ cache_facts() {
         D) id -u && printf '\000' && stat -Lc %u:%a -- "$2" ;;
         P) printf '%s\n\000' "$owner" && stat -c %u:%h -- "$2" ;;
         R) stat -c %h:%s -- "$2" ;;
-        K|W) stat -c %s -- "$2" ;;
         *) return 2 ;;
     esac
 }
@@ -1117,10 +1116,11 @@ build_facts() {
     LC_ALL=C stat -L --printf='%n\0%d %i %f %h %s %.9Y %.9Z\n' -- "$@" || return 2
     printf +
 }
-# Keep the key and binary payload separate. Only R and W open fd 4.
+# I joins the saved identity and the module. K, R and W keep that
+# complete key separate from any candidate record or executable.
 build_request() {
     printf '\000%s%s\n' "$1" "$key_size" > "$work/request" || return 2
-    "$bin/c100-plan" --lock-project < "$work/request" 3< "$work/key"
+    "$bin/c100-plan" --lock-project < "$work/request" 3< "${2:-$work/key}"
 }
 # Reopen the supplied path one component at a time, independently of
 # the descriptor locked by this build. Only the C100 planner validates
@@ -1179,13 +1179,14 @@ build_lookup() {
     { printf IB && build_facts; } | "$bin/c100-plan" --compiler > "$work/identity" ||
         fail 'cannot identify build tools'
     [ -s "$work/identity" ] || fail 'missing native cache identity'
-    cat "$work/identity" "$work/module.ll" > "$work/key" || fail 'cannot read build inputs'
-    admission=$(cache_admit K "$work/key") || fail 'invalid native cache key'
+    admission=$("$bin/c100-plan" --check-json K </dev/null 3< "$work/identity" 4< "$work/module.ll") ||
+        fail 'invalid native cache key'
     case $admission in
         B) cache_result=bypass; return 0 ;;
         K?*) key_size=${admission#K} ;;
         *) fail 'missing cache key plan' ;;
     esac
+    build_request I "$work/identity" 4< "$work/module.ll" > "$work/key" || fail 'cannot read build inputs'
     number=$(build_request K 4<&-) || fail 'invalid native cache key'
     case $number in ''|*[!0-9]*) fail 'invalid native slot' ;; esac
     slot=$cache/c100-native-$number
@@ -1213,7 +1214,8 @@ build_lookup() {
 }
 build_stage() {
     if [ "$cache_result" = miss ]; then
-        admission=$(cache_admit W "$work/product") || fail 'cannot inspect executable'
+        admission=$("$bin/c100-plan" --check-json W </dev/null 3< "$work/product") ||
+            fail 'cannot inspect executable'
         case $admission in
             B) cache_result=bypass ;;
             W) cache_staging

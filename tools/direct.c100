@@ -1811,6 +1811,37 @@ bool staticImage(i32 base,i32 bytes) {
     return executable;
 }
 
+// Only the --check-json stream grants the extended fstat words.
+// Linux x86-64 st_size is at byte 48. A negative high word also
+// rejects adapters lacking this field. Saturate before adding lengths.
+i32 nativeBytes(i32 fd) {
+    if ((fd!=3 && fd!=4) || io_load(1,fd)!=32768) { return -1; }
+    i32 low=io_load(2,12);
+    i32 high=io_load(2,13);
+    if (high<0 || (high==0 && low==0)) { return -1; }
+    if (high>0 || low<0 || low>CACHE_BYTES) { return CACHE_BYTES+1; }
+    return low;
+}
+
+// Reject incomplete operations even if one input already exceeds the
+// cache budget. A bypass never reads or copies the oversized module.
+i32 nativeAdmission() {
+    if (io_async(-2,-2)!=2 || io_read(0)!= -1) { return 2; }
+    i32 op=io_async(-2,0);
+    if (op!=75 && op!=87) { return 2; }
+    i32 bytes=nativeBytes(3);
+    if (bytes<1) { return 2; }
+    if (op==75) {
+        i32 moduleBytes=nativeBytes(4);
+        if (moduleBytes<1) { return 2; }
+        bytes=bytes+moduleBytes;
+    }
+    if (bytes>CACHE_BYTES) { put(66); return io_finish(); }
+    put(op);
+    if (op==75) { i32 written=io_number(bytes); }
+    return io_finish();
+}
+
 // The key includes its canonical decimal length and newline.
 i32 nativePrefix(i32 first) {
     i32 stop=scheduleNumber(first,cast<u64>(CACHE_BYTES));
@@ -7905,6 +7936,23 @@ i32 cacheSnapshot(i32 start) {
     return p+1;
 }
 
+// NUL I size LF. Independently check the identity boundary and
+// expected total before emitting any of the raw identity and LLVM.
+i32 nativeInputs() {
+    i32 prefix=nativePrefix(2);
+    if (prefix<0 || io_read(prefix)!= -1) { return 2; }
+    i32 first=plannerFile(3);
+    if (first<0) { return 2; }
+    i32 facts=cacheHeader(first,true);
+    if (facts<0 || cacheSnapshot(facts)!=io_read(-2)) { return 2; }
+    i32 code=plannerFile(4);
+    i32 finish=io_read(-2);
+    if (code<0 || finish<=code || finish-first-1!=natural(2,prefix-1)) { return 2; }
+    copyRange(first,code-1);
+    copyRange(code,finish);
+    return io_finish();
+}
+
 // IB creates a canonical key prefix. IF compares that complete prefix
 // against fresh raw facts before execution or cache publication.
 i32 cacheIdentity() {
@@ -8663,6 +8711,7 @@ i32 main() {
         if (io_read(0)!=0) { return 2; }
         i32 op=io_read(1);
         if (op==75 || op==82 || op==87) { return nativeRecord(op); }
+        if (op==73) { return nativeInputs(); }
         if (op==70) { return cacheIdentity(); }
         if (op==104 || op==109) { return cachePublication(); }
         if (op==65) { return caseTranslation(); }
@@ -8685,6 +8734,7 @@ i32 main() {
         if (io_read(0)==67) { return scheduleWords(); }
         return witnessWords();
     }
+    if (io_mode()==131) { return nativeAdmission(); }
     if (io_mode()==127) { return abiSize(); }
     if (io_mode()==149) { return suiteSize(); }
     if (io_mode()==87) { return fixture(); }

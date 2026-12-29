@@ -785,12 +785,6 @@ exercise_cli() {
             next
         }
         if ($2=="/bin/stat" && NF==13 && $4=="stat" && $6=="-c" && $10=="--") {
-            if ($8=="%s") {
-                if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/key$/) keySizes++
-                else if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) productSizes++
-                else reject()
-                next
-            }
             if ($8=="%u %d %i %f %h %s %.9Y %.9Z" && $12 ~ /^\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
                 cacheSlots++
                 next
@@ -845,6 +839,8 @@ exercise_cli() {
         if ($2=="/install/bin/c100-plan") {
             planner=1
             if ($6=="--compiler" && NF==7 && $4==$2) cachePlans++
+            else if ($6=="--check-json" && NF==9 && $4==$2 && $8=="K") keySizes++
+            else if ($6=="--check-json" && NF==9 && $4==$2 && $8=="W") productSizes++
             else if ($6=="--tokens") inspections++
             else if ($6=="--check" && NF==7 && $4==$2) taskResults++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
@@ -1038,7 +1034,7 @@ exercise_cli() {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         # A hit checks both tool snapshots and the cached executable.
         # A miss repeats its publication checks after the output rename.
-        # Each cached build uses descriptor requests for the slot,
+        # Each cached build uses descriptor requests for the key, slot,
         # record, tool identity and product. A miss also checks the
         # committed product before inserting the record.
         # The compiler edit benchmark makes one separate --compiler call.
@@ -1070,10 +1066,10 @@ exercise_cli() {
             plainFuzz!=1 || plainFinite!=1 || midpointChecks!=4 || finiteChecks!=2 ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
-            reviewPlans!=1+1+2*2+boundedNative+4*cacheLocks+1 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
+            reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
-            cacheLocks!=2 || cacheHits!=1 || cachePlans!=7+6+1 || benchmarks!=1 ||
+            cacheLocks!=2 || cacheHits!=1 || cachePlans!=5+5+1 || benchmarks!=1 ||
             keySizes!=2 || productSizes!=1 || apiInputs!=4 ||
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||

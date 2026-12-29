@@ -5016,6 +5016,54 @@ def native_compare(planner, request, saved, expected=b""):
         assert (p.returncode, p.stdout, p.stderr)==(0 if expected else 2,expected,b""), p
 
 
+def native_inputs(planner, identity):
+    """Count both inputs before assembling the key. No oversized reads."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def request(args, first, second=None, data=b"", expected=None):
+            launch = 'exec "$@"'
+            for fd, value in enumerate((first,second), 3):
+                if value is None:
+                    launch += f' {fd}<&-'
+                elif value == "/dev/null":
+                    launch += f' {fd}</dev/null'
+                else:
+                    with (Path(tmp)/str(fd)).open("wb") as stream:
+                        if isinstance(value, int):
+                            stream.truncate(value)
+                        else:
+                            stream.write(value)
+                    launch += f' {fd}<{fd}'
+            p = subprocess.run(["/bin/sh", "-c", launch, "sh", planner.resolve(), *args],
+                               input=data, cwd=tmp, env={"PATH":""}, capture_output=True, timeout=10)
+            assert (p.returncode, p.stdout, p.stderr)==(0 if expected else 2,expected or b"",b""), p
+
+        key = ["--check-json","K"]
+        product = ["--check-json","W"]
+        for size in (512001, 2**31+1, 2**32+1):
+            request(key, 1, size, expected=b"B")
+            request(product, size, expected=b"B")
+        request(key, 1, 511999, expected=b"K512000")
+        request(key, 1, 512000, expected=b"B")
+        request(product, 512000, expected=b"W")
+        for bad in (None, "/dev/null", 0):
+            request(product, bad)
+            request(key, 512001, bad)
+            request(key, bad, 1)
+        request(key, 1, 1, b"x")
+        request([*key, "x"], 1, 1)
+        request(["--check-json", "X"], 1, 1)
+        code = b"llvm\0body"
+        size = str(len(identity)+len(code)).encode()
+        request(key, identity, code, expected=b"K"+size)
+        join = ["--lock-project"]
+        header = b"\0I"+size+b"\n"
+        request(join, identity, code, header, identity+code)
+        for left,right in ((identity[:-1],b"+"+code), (identity+code[:1],code[1:]),
+                           (identity,code[:-1]), (identity[:-1]+b"x",code), (identity,None)):
+            request(join, left, right, header)
+        request(join,identity,code,header+b"x")
+
+
 def cache_admission(planner):
     def check(frame, result=None):
         p = subprocess.run([planner, "--compiler"], input=frame, capture_output=True,
@@ -5063,6 +5111,7 @@ def cache_admission(planner):
         reports = b"".join(path+b"\0"+stamp for path in paths)
         return b"\0".join(args)+b"\0"+reports+b"+"
     debug = identity()
+    native_inputs(planner, header+debug)
     full = identity(b"2")
     disabled = identity(b"2",b"off")
     for facts in (debug,full,disabled,identity(b"2",b"/tools/optimizer",True),
@@ -5369,12 +5418,6 @@ exec "$REAL_LLC" "$@"
     # 0700. Shell command substitution formerly stripped the embedded NUL.
     stat = root/"stat"
     stat.write_text(r"""#!/bin/sh
-if [ "$2" = '%s' ] && [ "${4##*/}" = key ]; then
-    case "$MODE" in
-        nul_key) printf '1\0002\n'; exit 0 ;;
-        failed_key) "$REAL_STAT" "$@"; exit 1 ;;
-    esac
-fi
 if [ "$2" = '%u:%a' ]; then
     case "$MODE" in
         nul) printf '%s:7\00000\n' "$(id -u)" ;;
@@ -5404,11 +5447,28 @@ exec "$REAL_STAT" "$@"
         assert b"expected a private cache" in p.stderr and not p.stdout
         assert out.read_bytes() == original and record.read_bytes() == saved
     inject = dict(PATH=str(root)+os.pathsep+os.environ["PATH"], REAL_STAT=shutil.which("stat"))
-    for mode in ("nul_key", "failed_key"):
-        p = invoke("build", src, "--cache", cache, "-o", out, **inject, MODE=mode, status=2)
-        assert b"invalid native cache key" in p.stderr and not p.stdout
-        assert out.read_bytes()==original and list(cache.iterdir())==[record]
-        assert record.read_bytes()==saved and not list(root.glob(".c100.*"))
+    # A silent, failed or false size report cannot reach a backend.
+    # Keep the original tool identities intact for subsequent hit tests.
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        tools = shutil.copytree(cli.parent, Path(tmp)/"bin")
+        planner = tools/"c100-plan"
+        planner.rename(planner.with_suffix(".original"))
+        planner.write_text("""#!/bin/sh
+if [ "${1-}" = --check-json ] && [ "${2-}" = K ]; then
+    printf '%s' "$SIZE"
+    exit "$RESULT"
+fi
+exec "${0%/*}/c100-plan.original" "$@"
+""")
+        planner.chmod(0o700)
+        for size,result in (("",0), ("W",0), ("K1",0), ("K999999",0), ("B",1)):
+            p = subprocess.run([tools/"c100", "build", src, "--cache", cache, "-o", out],
+                               cwd=root, capture_output=True, timeout=60,
+                               env=dict(env, SIZE=size, RESULT=str(result)))
+            assert p.returncode==2 and (b"cache key" in p.stderr or b"cannot read build inputs" in p.stderr), p
+            assert p.stderr and not p.stdout and log.read_text().splitlines()==["compile"]
+            assert out.read_bytes()==original and list(cache.iterdir())==[record]
+            assert record.read_bytes()==saved and not list(root.glob(".c100.*"))
     for mode in ("empty_tools", "partial_tools", "swapped_tools", "nul_tools", "failed_tools"):
         p = invoke("build", "--project", root, "--cache", cache, "-o", out,
                    **inject, MODE=mode, status=2)

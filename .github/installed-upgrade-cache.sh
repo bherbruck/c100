@@ -85,14 +85,8 @@ FNR==1 {
 }
 /^execve/ {
     if ($1!="execve(" || $0 !~ / = 0$/) reject()
-    if ($2=="/bin/stat" && $8=="%s") {
-        if (NF!=13 || $4!="stat" || $6!="-c" || $10!="--" || role !~ /-(miss|hit)$/) reject()
-        if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/key$/) keySizes[role]++
-        else if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) productSizes[role]++
-        else reject()
-        next
-    }
-    if ($2 ~ /^\/bin\/(mktemp|mkdir|mv|cp|cmp|cat|rm|chmod|stat|id)$/) next
+    if ($2=="/bin/stat" && $8=="%s") reject()
+    if ($2 ~ /^\/bin\/(mktemp|mkdir|mv|cp|cmp|rm|chmod|stat|id)$/) next
     if ($2=="/bin/flock" && NF==9 && $4=="flock" && $6=="-x" && $8=="7") { locks[role]++; next }
     if ($2=="/bin/dd") {
         if ($4!="dd" || role !~ /-(hit|miss)$/) reject()
@@ -120,6 +114,8 @@ FNR==1 {
         else if (NF==7 && $6=="--interpret" && role=="lock") pinPlans++
         else if (NF==7 && $6=="--compiler" && role ~ /-(miss|hit)$/) cachePlans[role]++
         else if (NF==7 && $6=="--lock-project" && role ~ /-(miss|hit)$/) records[role]++
+        else if (NF==9 && $6=="--check-json" && $8=="K" && role ~ /-(miss|hit)$/) keySizes[role]++
+        else if (NF==9 && $6=="--check-json" && $8=="W" && role ~ /-miss$/) productSizes[role]++
         else reject()
         next
     }
@@ -175,13 +171,13 @@ END {
             if (keySizes[key]!=1 || productSizes[key]!=1-j) bad=1
             if (j) {
                 if (cacheReads[key]!=1 || observed[key]!=1 || products[key]!=1 ||
-                    staged[key] || committed[key] || cachePlans[key]!=6 || records[key]!=4) bad=1
+                    staged[key] || committed[key] || cachePlans[key]!=5 || records[key]!=5) bad=1
             } else {
                 # A hash collision on upgrade can require reading the
                 # previous entry and rejecting its different tool key.
                 if (cacheReads[key]>1 || observed[key] || products[key]!=1 ||
                     staged[key]!=2 || committed[key]!=1 ||
-                    cachePlans[key]!=7+cacheReads[key] || records[key]!=5+cacheReads[key]) bad=1
+                    cachePlans[key]!=5+cacheReads[key] || records[key]!=6+cacheReads[key]) bad=1
             }
         }
     }
