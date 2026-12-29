@@ -2064,7 +2064,7 @@ i32 firstType(i32 s) {
 
 i32 nextType(i32 t) {
     t = typeEnd(t);
-    if (kind(t + 1) == ID) { return t + 3; }
+    if (syntaxName(kind(t + 1))) { return t + 3; }
     return t + 2;
 }
 
@@ -4761,7 +4761,7 @@ i32 groupedName(i32 first,i32 name) {
     while (last-name<name-first && kind(last+1)==41) { last=last+1; }
     i32 remaining=name-first-(last-name);
     i32 member=name;
-    if (kind(last+1)==46 && kind(last+2)==ID) {
+    if (kind(last+1)==46 && syntaxName(kind(last+2))) {
         member=last+2;
         last=member;
         while (remaining>0 && kind(last+1)==41) { last=last+1; remaining=remaining-1; }
@@ -4980,7 +4980,7 @@ i32 namedValue(i32 t,i32 s) {
     if (peek() == 46 && enumName(s)) {
         advance();
         i32 name = at();
-        expect(ID);
+        identifierSpelling();
         set(END, t, finish(name));
         i32 ty = io_get(TYPE_BINDING, s);
         i32 member = lookupIn(name, io_get(ARITY, ty - ENUM_BASE));
@@ -10407,7 +10407,12 @@ i32 statement() {
         pointerMode(t);
         advance();
         i32 region = at();
-        expect(ID);
+        identifierSpelling();
+        if (kind(region)!=ID || resultName(region) || lookup(region)!=0) {
+            skipBlock();
+            diagnosticName(region);
+            fail(302,start(t),finish(at()-1));
+        }
         i32 saved = reg(REGION);
         i32 outer = reg(SCOPE);
         declare(region, ARENA, region, region);
@@ -18768,7 +18773,7 @@ void importFunction(i32 pass) {
     expect(C_IMPORT);
     i32 ty = readType();
     i32 s = at();
-    expect(ID);
+    identifierSpelling();
     i32 outer = reg(SCOPE);
     typeName(ty); functionName(s); put(40);
     expect(40);
@@ -24869,6 +24874,18 @@ void diagnosticName(i32 token) {
     if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_NAME,token); }
 }
 
+// Duplicate fields and signature labels have their own namespace.
+// Preserve the checked name for renderers without quoting source text
+// outside the declaration or exposing it in the worker protocol.
+void duplicateDeclaration(i32 first,i32 name,i32 last) {
+    if (editorDetails()) { set(CERT_STATE,EDITOR_NAME,-name); }
+    if (sourceDetail()) {
+        set(VM_FRAME,jsonTable()+JSON_NAME,name);
+        set(VM_FRAME,jsonTable()+JSON_PATH_LAST,-1);
+    }
+    fail(302,start(first),finish(last));
+}
+
 void diagnosticPath(ModulePath path) {
     if (sourceDetail()) {
         diagnosticName(path.first);
@@ -25589,6 +25606,12 @@ bool nameMessage(i32 code) {
     i32 token=io_get(VM_FRAME,jsonTable()+JSON_NAME);
     if (token==0) { return false; }
     i32 last=io_get(VM_FRAME,jsonTable()+JSON_PATH_LAST);
+    if (last<0) {
+        if (code!=302 || !unresolvedIdentifier(start(token),finish(token))) { return false; }
+        /* Duplicate name ' */ irText2(7343549232967334596,172650667734816);
+        certReportName(token); irByte(39);
+        return true;
+    }
     if (last==0) {
         if (!unresolvedIdentifier(start(token),finish(token))) { return false; }
         if (code==301) {
@@ -30691,7 +30714,7 @@ void bindingApiErrors(i32 ty) {
             i32 member=s+2;
             while (true) {
                 irByte(34); docQualified(s); irByte(46); indexName(member); irByte(34);
-                if (kind(member+1)!=44 || kind(member+2)!=ID) { break; }
+                if (kind(member+1)!=44 || !syntaxName(kind(member+2))) { break; }
                 irByte(44); member=member+2;
             }
         } else { bindingApiResolved(err); }
@@ -32187,7 +32210,7 @@ void callbackSignature(i32 s, bool check) {
             i32 input = readType();
             if (interpreting()) { vmType(input,first); }
             if (asyncDecl(s) && (pointer(input) || sliceType(input) || callbackRef(input))) {
-                if (peek() == ID) { advance(); }
+                if (syntaxName(peek())) { advance(); }
                 ownershipFailure(RES_STORAGE, start(first), finish(at() - 1));
             }
             // Synchronous signatures carry the exact access mode. The
@@ -32199,7 +32222,7 @@ void callbackSignature(i32 s, bool check) {
             }
             count = count + 1;
             if (count > 64) { exhausted(s,CAP_PARAMETERS_PER_FUNCTION,64,count); }
-            if (peek() == ID) { advance(); }
+            if (syntaxName(peek())) { advance(); }
             if (peek() != 44) { break; }
             advance();
         }
@@ -32226,8 +32249,15 @@ void callbackSignature(i32 s, bool check) {
         i32 t = firstType(s);
         while (index <= count) {
             i32 param = typeEnd(t) + 1;
-            if (kind(param) == ID) {
-                if (lookup(param) != 0 || (guarded && resultName(param))) {
+            if (syntaxName(kind(param))) {
+                // Unguarded labels are metadata. A contract would bind
+                // the label in expression scope and must reject intrinsics.
+                i32 existing=lookup(param);
+                if (existing!=0 && (!guarded || (existing>=firstType(s) && existing<param))) {
+                    duplicateDeclaration(t,param,param);
+                }
+                if (existing!=0 || (guarded && (kind(param)!=ID || resultName(param)))) {
+                    diagnosticName(param);
                     fail(302, start(t), finish(param));
                 }
                 set(LINK, param, reg(SCOPE));
@@ -32818,14 +32848,14 @@ void enumeration() {
     i32 first = at();
     expect(ENUM);
     i32 s = at();
-    expect(ID);
+    identifierSpelling();
     expect(123);
     i32 members = 0;
     i32 ordinal = 0;
     while (true) {
         i32 name = at();
-        expect(ID);
-        if (lookupIn(name, members) != 0) { reject(302, name); }
+        identifierSpelling();
+        if (lookupIn(name, members) != 0) { duplicateDeclaration(name,name,name); }
         if (navigating()) {
             navDeclaration(name,22,name,name);
             set(VM_MID,name,ENUM_BASE+s);
@@ -32851,7 +32881,7 @@ void recordName() {
     i32 first = at();
     expect(STRUCT);
     i32 s = at();
-    expect(ID);
+    identifierSpelling();
     skipBlock();
     expect(59);
     declare(s, STRUCT, first, at() - 1);
@@ -32877,7 +32907,7 @@ void recordLayout() {
         identifierSpelling();
         expect(59);
         if (lookupIn(name, io_get(ARITY, s)) != 0) {
-            fail(302, start(begin), finish(at() - 1));
+            duplicateDeclaration(begin,name,at()-1);
         }
         if (ty == STRUCT_BASE + s) { typeFailure(NEED_TYPE_CYCLE, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
@@ -32934,7 +32964,7 @@ i32 defineCallback(i32 s, i32 depth) {
                 reject(400,s);
             }
             i32 end=typeEnd(param);
-            if (path==TYPE_EDGES+1 && kind(end+1)==ID) { end=end+1; }
+            if (path==TYPE_EDGES+1 && syntaxName(kind(end+1))) { end=end+1; }
             typeFailure(NEED_RESOLVED_DEPTH,start(param),finish(end));
         }
         if (edges<path) { edges=path; }
@@ -33133,7 +33163,7 @@ void aliasName() {
     i32 first = at();
     expect(TYPE);
     i32 s = at();
-    expect(ID);
+    identifierSpelling();
     expect(61);
     aliasSyntax(at());
     if (asyncModifier()) {
@@ -33522,7 +33552,7 @@ i32 declareLambda(i32 parent) {
         while (true) {
             i32 first = at();
             i32 ty = readType();
-            expect(ID);
+            identifierSpelling();
             if (ty == VOID) { fail(400, start(first), finish(at() - 1)); }
             if (!slotType(ty)) { reject(200, first); }
             ensureSlot(ty);
@@ -73139,9 +73169,11 @@ void editorNameNote(i32 begin,i32 end) {
     save(SPILLS,0);
     if (!editorDetails() || io_get(CERT_STATE,EDITOR_EXPECTED)!=0) { return; }
     i32 t=io_get(CERT_STATE,EDITOR_NAME);
+    i32 marker=78;
+    if (t<0) { t=-t; marker=68; }
     if (t<=0 || start(t)<begin || finish(t)>end ||
         finish(t)<=start(t) || finish(t)-start(t)>4096) { return; }
-    noteByte(78,true);
+    noteByte(marker,true);
     noteNumber(cast<u64>(start(t)-begin),true);
     noteByte(32,true);
     noteNumber(cast<u64>(finish(t)-start(t)),true);

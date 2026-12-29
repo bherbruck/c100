@@ -8048,7 +8048,7 @@ i32 bindingLabel(i32 p,bool extended) {
 // Both MCP and the CLI use the project binding worker. MCP consumes a
 // private detail line after a source diagnostic. Only the canonical span
 // and (for E0200) human-readable capacity message belong on CLI stderr.
-bool bindingDetail(i32 code,i32 p,i32 end) {
+bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
     // diagnostic_note is a 128-byte buffer including its final LF.
     if (end-p<2 || end-p>=128) { return false; }
     i32 i=p;
@@ -8062,14 +8062,17 @@ bool bindingDetail(i32 code,i32 p,i32 end) {
         if (code==301) { return rule==1; }
         return rule>0 && (code==400 || code==401 || code==500 || code==600 || code==700 || code==701);
     }
-    if (tag==78 || tag==77) {
+    if (tag==78 || tag==77 || (tag==68 && code==302)) {
         if (code!=301 && code!=302) { return false; }
         if (tag==77) {
             if (code!=301 || io_read(p+1)!=64) { return false; }
             p=p+1;
         }
         i32 split=endDigits(p+1);
-        return natural(p+1,split)>=0 && io_read(split)==32 && natural(split+1,end)>0;
+        i32 offset=natural(p+1,split);
+        i32 length=natural(split+1,end);
+        if (offset<0 || io_read(split)!=32 || length<=0) { return false; }
+        return tag!=68 || (length<=4096 && offset+length<=span);
     }
     if (code==200) { /* Exceeded  */ return scheduleText(p,2362585670552714309)>0; }
     if (code==401) {
@@ -8114,7 +8117,7 @@ i32 bindingFailure() {
         io_read(high)!=41 || high+1!=end) { return 2; }
     if (at!=2 && code%5000!=200) { return 2; }
     if (end<stop) {
-        if (!bindingDetail(code,end+1,stop)) { return 2; }
+        if (!bindingDetail(code,end+1,stop,natural(comma+1,high)-start)) { return 2; }
         if (code==200) { copyRange(end+1,stop); put(10); }
     }
     copyRange(2,at+1);

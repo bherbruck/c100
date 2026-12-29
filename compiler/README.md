@@ -862,12 +862,16 @@ The same source loan is reserved before evaluating the view bounds.
 Region allocations still require the innermost arena, and freeing a
 heap owner still consumes it exactly once. The four names `view`,
 `view_mut`, `alloc` and `free` remain reserved for ordinary bindings.
-A record may use these spellings for fields. Grouping does not make
-these operations available as first-class values or in specifications.
-The standalone parser still rejects those names as enum members
-or callback type parameter labels. In freestanding checks,
-the profile can report a prohibited outer operation before a nested
-allocation or an ownership error in the same expression.
+Record fields, enum members and callback parameter labels without
+contracts may use these names. A callback contract puts the parameters
+in expression scope, where the same reserved-name rules apply as in
+a function body. Duplicate labels and members are rejected within their
+own declaration. Grouping does not make an intrinsic available as a
+first-class value or in specifications.
+
+The freestanding profile still rejects `alloc` and `free` tokens,
+including as member names. It can report a prohibited outer operation
+before a nested allocation or an ownership error in the same expression.
 
 The profile allows up to 8,192 distinct tagged types per compilation.
 A chain of `Option` or `Result` with only scalar leaves can nest 48
