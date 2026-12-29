@@ -114,6 +114,7 @@ i32 main(){return read();}
     column_relocation(folder)
     declaration_blocks(folder)
     live_classifier_edits(folder)
+    live_wide_arrays(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -226,6 +227,45 @@ def live_session(cli, *args):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def live_wide_arrays(folder):
+    """Change element rank allocation before a stationary wide array."""
+    from test_seed_native import tool_env
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    def source(kind, size):
+        return f"""module columns;
+i32 prefix(){{{kind}[{size}] other=[{','.join(['1']*size)}];return cast<i32>(other[0]);}}
+i32 tail(usize n){{
+    u16[512] a=[{','.join(map(str,range(512)))}];
+    auto p=&mut a;
+    auto last=view_mut(*p,510,512);
+    last[1]=41;
+    return cast<i32>(a[n]);
+}}
+i32 main(){{return prefix()+tail(511);}}
+"""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"wide.c100"
+        for backend in ([], native):
+            src.write_text(source("u16",257))
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                target = ask("handle tail")["handle"]
+                assert ask("call main")["value"] == 42
+                for rev, (kind, size) in enumerate([("i32",257), ("u8",1), ("u16",512)],1):
+                    data = source(kind,size)
+                    src.write_text(data)
+                    assert ask(f"reload {rev}")["revision"] == rev+1
+                    assert ask("call main")["value"] == 42
+                    assert ask("call "+target+" 510")["value"] == 510
+                    trap = ask("call "+target+" 512",False)
+                    assert trap["trap"] == "T0006" and data[trap["start"]:trap["end"]] == "a[n]", trap
+                    src.write_text(source(kind,513))
+                    rejected = ask(f"reload {rev+1}",False)
+                    assert rejected["revision"] == rev+1 and rejected["diagnostics"][0]["code"] == "E0200"
+                    assert ask("call "+target+" 511")["value"] == 41
+    print("Live wide arrays preserved rank identity, handles, bounds spans and rollback")
 
 
 def live_classifier_edits(folder):
