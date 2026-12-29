@@ -1530,32 +1530,54 @@ perform_link() {
         -o "$work/product" "$work/module.o" || fail 'link failed'
     [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable'
 }
-# Each case is a private snapshot. Never let a failing command reuse the
-# preceding executable or substitute test data into a shell expression.
+# Keep the manifest, directory grant and fixture bytes stable through
+# preflight and publication. The planner checks exact membership.
+manifest_current() {
+    directory "$root"
+    directory "$cases"
+    [ "$root" -ef /proc/self/fd/7 ] && [ "$cases" -ef /proc/self/fd/8 ] &&
+        [ -f "$source" ] && [ ! -L "$source" ] &&
+        cmp -s -- "$source" "$work/manifest" || fail 'manifest or suite directory changed'
+    (directory_names "$cases") > "$work/current"
+    cmp -s -- "$work/current" "$work/names" || fail 'fixture directory changed during test'
+    while IFS="$tab" read -r want name; do
+        [ -f "$cases/$name" ] && [ ! -L "$cases/$name" ] &&
+            cmp -s -- "$cases/$name" "$work/cases/$name" || fail "fixture changed: $name"
+    done < "$work/list"
+}
+manifest_input() {
+    printf '\000%s%s %s\n' "$1" "$actions" "$manifest_bytes"
+    cat "$work/manifest"
+    printf '\000'
+    cat "$work/names"
+}
+# Send one observation, retaining its mode and any unexpected stream
+# bytes. The boundary precedes the worker even if it omits its result.
 case_result() {
-    printf '!%s %s %s\n' "$want" "$status" "$bytes" > "$work/frame"
+    printf '\000O%s%s %s\000!%s %s %s\n' "$1" "$2" "$name" "$want" "$status" "$bytes" > "$work/frame"
     cat "$work/stdout" >> "$work/frame"
     printf '\000' >> "$work/frame"
     cat "$work/stderr" >> "$work/frame"
     printf '\000' >> "$work/frame"
-    verdict=0
-    "$bin/c100-plan" --symbols < "$work/frame" || verdict=$?
-    case $verdict in
-        0) ;;
-        1) bad=1 ;;
-        *) fail "tool failure testing $name" ;;
-    esac
+    printf '\001' >> "$work/results"
+    "$bin/c100-plan" --symbols < "$work/frame" >> "$work/results" || fail "tool failure testing $name"
 }
 manifest_suite() {
     scratch
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'expected a regular manifest'
-    "$bin/c100-plan" --symbols < "$source" > "$work/list" || fail 'invalid manifest'
-    [ -s "$work/list" ] || fail 'empty manifest'
     directory "$root/cases"
     cases=$path
+    exec 7< "$root" 8< "$cases"
+    manifest_bytes=$(wc -c < "$source")
+    [ "$manifest_bytes" -le 1048576 ] || fail 'oversized manifest'
+    cp -P -- "$source" "$work/manifest" || fail 'cannot snapshot manifest'
+    [ -f "$work/manifest" ] && [ ! -L "$work/manifest" ] || fail 'invalid manifest snapshot'
+    (directory_names "$cases") > "$work/names"
+    manifest_input M > "$work/frame"
+    "$bin/c100-plan" --symbols < "$work/frame" > "$work/list" || fail 'invalid manifest or case inventory'
+    [ -s "$work/list" ] || fail 'missing test plan'
     mkdir "$work/cases"
     tab=$(printf '\t')
-    total=0
     while IFS="$tab" read -r want name; do
         input=$cases/$name
         local_case=$work/cases/$name
@@ -1565,61 +1587,51 @@ manifest_suite() {
         cp -P -- "$input" "$local_case" || fail 'cannot snapshot fixture'
         [ -f "$local_case" ] && [ ! -L "$local_case" ] || fail 'invalid snapshot'
         "$bin/c100-plan" --format-map < "$local_case" || fail "invalid source bytes in $name"
-        total=$((total+1))
     done < "$work/list"
-    # An unlisted source could otherwise silently reduce coverage.
-    count=0
-    set +f
-    for item in "$cases"/*.c100 "$cases"/.*.c100 "$cases"/.c100; do
-        if [ -e "$item" ] || [ -L "$item" ]; then count=$((count+1)); fi
-    done
-    set -f
-    [ "$count" = "$total" ] || fail 'manifest does not cover every source in cases'
-    case $actions in
-        132|133|134)
-            [ "$total" = 26 ] || fail 'incomplete installed test suite'
-            case $actions in
-                132) actions=111 ;;
-                133) actions=112 ;;
-                134) actions=113 ;;
-            esac ;;
-    esac
-    failures=0
+    manifest_current
+    : > "$work/results"
     while IFS="$tab" read -r want name; do
         local_case=$work/cases/$name
         bytes=$(wc -c < "$local_case")
-        bad=0
         status=0
         "$bin/c100-ir" --interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
-        case_result
-        if [ "$actions" != 111 ]; then
-            cp "$work/stdout" "$work/reference"
-            cp "$work/stderr" "$work/diagnostic"
-            previous=$status
-            status=0
-            "$bin/c100-ir" --print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
-            if [ "$status" = 0 ]; then
-                [ ! -s "$work/stderr" ] || bad=1
-                if [ "$actions" = 112 ]; then lower -O=0; else lower -O=2; fi
-                perform_link
-                "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
-            else
-                [ ! -s "$work/module.ll" ] || bad=1
-                : > "$work/stdout"
-            fi
-            case_result
-            [ "$previous" = "$status" ] && cmp -s "$work/reference" "$work/stdout" &&
-                cmp -s "$work/diagnostic" "$work/stderr" || bad=1
-            rm -f "$work/product" "$work/module.o"
+        case_result I 0
+        case $actions in 111|132) continue ;; esac
+        status=0
+        "$bin/c100-ir" --print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
+        if [ "$status" = 0 ]; then
+            extra=$(wc -c < "$work/stderr")
+            case $actions in 112|133) lower -O=0 ;; 113|134) lower -O=2 ;; esac
+            perform_link
+            "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
+            case_result N "$extra"
+        else
+            extra=$(wc -c < "$work/module.ll")
+            : > "$work/stdout"
+            case_result C "$extra"
         fi
-        if [ "$bad" = 1 ]; then
-            printf 'FAIL cases/%s\n' "$name" >&2
-            failures=$((failures+1))
-        fi
+        rm -f "$work/product" "$work/module.o"
     done < "$work/list"
-    printf '%s cases, %s failures\n' "$total" "$failures"
-    if [ "$failures" != 0 ]; then exit 1; fi
-    exit 0
+    manifest_current
+    manifest_input Q > "$work/frame"
+    cat "$work/results" >> "$work/frame"
+    printf '\002' >> "$work/frame"
+    status=0
+    "$bin/c100-plan" --symbols < "$work/frame" > "$work/report" || status=$?
+    case $status in 0|1) ;; *) fail 'invalid or incomplete test run' ;; esac
+    [ -s "$work/report" ] || fail 'missing test report'
+    manifest_current
+    summary=
+    while IFS= read -r line; do
+        [ -z "$summary" ] || fail 'unexpected trailing test output'
+        case $line in
+            'FAIL '*) printf '%s\n' "$line" >&2 ;;
+            *) summary=$line ;;
+        esac
+    done < "$work/report"
+    [ -n "$summary" ] || fail 'missing test summary'
+    printf '%s\n' "$summary"
+    exit "$status"
 }
 case $actions in 111|112|113|132|133|134) manifest_suite ;; esac
 

@@ -412,14 +412,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
-        if (planChecks!=(self ? 3 : 2) || fixtures!=26 || verdicts!=27 || suite!=26) bad=1
+        if (planChecks!=(self ? 3 : 2) || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+84) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+85) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
@@ -669,11 +669,11 @@ exercise_cli() {
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=8 ||
+            interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=22 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
-            fixtures!=78 || verdicts!=133 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
+            fixtures!=78 || verdicts!=136 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*

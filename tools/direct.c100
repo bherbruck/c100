@@ -2188,22 +2188,32 @@ i32 caseObject(i32 p,i32 row) {
     return skipSpace(p+1);
 }
 
-i32 caseList() {
-    if (io_read(1048576)>=0) { return 2; }
-    i32 p=skipSpace(0);
-    if (io_read(p)!=91) { return 2; }
+i32 caseEnd(i32 p) {
+    while (io_read(p)>=0) { p=p+1; }
+    return p;
+}
+
+i32 caseRows(i32 start,i32 end) {
+    if (end-start>1048576) { return -1; }
+    i32 p=skipSpace(start);
+    if (io_read(p)!=91) { return -1; }
     p=skipSpace(p+1);
     i32 rows=0;
     while (true) {
-        if (rows==4096) { return 2; }
+        if (rows==4096) { return -1; }
         rows=rows+1;
         p=caseObject(p,rows);
-        if (p<0) { return 2; }
+        if (p<0) { return -1; }
         if (io_read(p)==93) { break; }
-        if (io_read(p)!=44) { return 2; }
+        if (io_read(p)!=44) { return -1; }
         p=skipSpace(p+1);
     }
-    if (io_read(skipSpace(p+1))!= -1) { return 2; }
+    if (skipSpace(p+1)!=end) { return -1; }
+    return rows;
+}
+
+i32 caseList(i32 rows) {
+    if (rows<1) { return 2; }
     i32 row=1;
     while (row<=rows) {
         i32 ignored=io_number(io_get(4,row));
@@ -2217,30 +2227,17 @@ i32 caseList() {
 
 // !want status bytes LF stdout NUL stderr NUL. Compare full result
 // lines and both endpoints. A successful result of 101 is not a trap.
-i32 caseResult() {
-    i32 p=endDigits(1);
-    i32 want=natural(1,p);
-    if (want<0 || io_read(p)!=32) { return 2; }
-    i32 start=p+1;
-    p=endDigits(start);
-    i32 status=natural(start,p);
-    if (status<0 || io_read(p)!=32) { return 2; }
-    start=p+1;
-    p=endDigits(start);
-    i32 size=natural(start,p);
-    if (size<=0 || io_read(p)!=10) { return 2; }
-    p=p+1;
-    if (status==2 || status>127) { return 2; }
+i32 caseVerdict(i32 want,i32 status,i32 size,i32 p,i32 end) {
     if (want<TRAP_CODE) {
         i32 last=endDigits(p);
         if (status!=0 || natural(p,last)!=want || io_read(last)!=10 ||
-            io_read(last+1)!=0 || io_read(last+2)!=0 || io_read(last+3)!= -1) { return 1; }
+            io_read(last+1)!=0 || io_read(last+2)!=0 || last+3!=end) { return 1; }
         return 0;
     }
     if ((want>=REJECT_CODE && status!=1) || (want<REJECT_CODE && status!=101)) { return 1; }
     if (io_read(p)!=0 || caseCode(p+1)!=want || triple(p+6,p+9)!=32097116 ||
         io_read(p+9)!=32 || io_read(p+10)!=91) { return 1; }
-    start=p+11;
+    i32 start=p+11;
     p=endDigits(start);
     i32 lo=natural(start,p);
     if (lo<0 || io_read(p)!=44) { return 1; }
@@ -2248,8 +2245,220 @@ i32 caseResult() {
     p=endDigits(start);
     i32 hi=natural(start,p);
     if (hi<lo || hi>size || io_read(p)!=41 || io_read(p+1)!=10 ||
-        io_read(p+2)!=0 || io_read(p+3)!= -1) { return 1; }
+        io_read(p+2)!=0 || p+3!=end) { return 1; }
     return 0;
+}
+
+// The installed inventory is fixed by this planner. Keep the expected
+// values in the manifest so a changed expectation is still tested.
+// A distinct complete list of these names is required in any order.
+const i32 INSTALLED_COUNT=26;
+bool installedCase(i32 p,i32 end) {
+    /* add_overflow */ if (scheduleText(scheduleText(p,7414499173702644321),1964012)==end) { return true; }
+    /* and_skip */ if (scheduleText(p,63515897229817697)==end) { return true; }
+    /* assert */ if (scheduleText(p,4016545004001)==end) { return true; }
+    /* bad_check */ if (scheduleText(p,7766342410333401314)==end) { return true; }
+    /* bad_return */ if (scheduleText(scheduleText(p,8280944539405463778),110)==end) { return true; }
+    /* bad_skip */ if (scheduleText(p,63515897229816034)==end) { return true; }
+    /* div_overflow */ if (scheduleText(scheduleText(p,7414499173702939876),1964012)==end) { return true; }
+    /* group */ if (scheduleText(p,30311971175)==end) { return true; }
+    /* lex */ if (scheduleText(p,1979116)==end) { return true; }
+    /* literal */ if (scheduleText(p,478352733189356)==end) { return true; }
+    /* logic */ if (scheduleText(p,26797012972)==end) { return true; }
+    /* min */ if (scheduleText(p,1815789)==end) { return true; }
+    /* mul_overflow */ if (scheduleText(scheduleText(p,7414499173702777581),1964012)==end) { return true; }
+    /* neg_overflow */ if (scheduleText(scheduleText(p,7414499173702693614),1964012)==end) { return true; }
+    /* or_skip */ if (scheduleText(p,496217947109743)==end) { return true; }
+    /* order */ if (scheduleText(p,30815107439)==end) { return true; }
+    /* precedence */ if (scheduleText(scheduleText(p,7196073970623936880),101)==end) { return true; }
+    /* rem_overflow */ if (scheduleText(scheduleText(p,7414499173702791922),1964012)==end) { return true; }
+    /* remainder */ if (scheduleText(p,8271867278232613618)==end) { return true; }
+    /* signed */ if (scheduleText(p,3463318205683)==end) { return true; }
+    /* sub_overflow */ if (scheduleText(scheduleText(p,7414499173702613747),1964012)==end) { return true; }
+    /* syntax */ if (scheduleText(p,4149451930867)==end) { return true; }
+    /* unknown */ if (scheduleText(p,487903953876853)==end) { return true; }
+    /* zero */ if (scheduleText(p,234664698)==end) { return true; }
+    /* zero_div */ if (scheduleText(p,66893351097250554)==end) { return true; }
+    /* zero_rem */ if (scheduleText(p,61809690366751482)==end) { return true; }
+    return false;
+}
+
+// Verify each actual .c100 entry against the manifest's name table,
+// including hidden entries. An unexpected name cannot stand in for
+// an omitted case even when the two inventories have identical sizes.
+i32 manifestFiles(i32 p,i32 rows,bool installed) {
+    if (installed && rows!=INSTALLED_COUNT) { return -1; }
+    i32 found=0;
+    while (io_read(p)!=0) {
+        i32 end=limit(p);
+        if (end<0 || end-p>255) { return -1; }
+        if (end-p>=5 && triple(end-5,end)==46099049 && triple(end-2,end)==48048000) {
+            if (installed && !installedCase(p,end-5)) { return -1; }
+            i32 bucket=0;
+            i32 i=p;
+            while (i<end) {
+                bucket=(bucket*131+io_read(i))%8191;
+                i=i+1;
+            }
+            i32 row=io_get(0,bucket);
+            while (row!=0) {
+                i32 begin=io_get(1,row);
+                if (io_get(2,row)-begin==end-p && sameRange(p,end,begin)) { break; }
+                row=io_get(3,row);
+            }
+            if (row==0 || io_get(5,row)!=0) { return -1; }
+            i32 saved=io_set(5,row,1);
+            found=found+1;
+        }
+        p=end+1;
+    }
+    if (found!=rows) { return -1; }
+    return p+1;
+}
+
+// One checked process observation. I is interpreter, N is native,
+// C is a rejected translation. A rejection oracle cannot authorize an
+// executable to imitate a compiler diagnostic (or vice versa).
+i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
+    i32 base=stop+2;
+    i32 p=endDigits(base);
+    i32 want=natural(base,p);
+    if (want<0 || io_read(p)!=32) { return 2; }
+    i32 start=p+1;
+    p=endDigits(start);
+    i32 status=natural(start,p);
+    if (status<0 || status==2 || status>127 || io_read(p)!=32) { return 2; }
+    start=p+1;
+    p=endDigits(start);
+    i32 size=natural(start,p);
+    if (size<=0 || size>4194304 || io_read(p)!=10) { return 2; }
+    p=p+1;
+    i32 end=caseEnd(p);
+    if (end-p<3 || io_read(end-1)!=0) { return 2; }
+    i32 verdict=caseVerdict(want,status,size,p,end);
+    if (kind==0) { return verdict; }
+    if (extra!=0 || (kind==67 && status!=1) || (kind==78 && status==1)) { verdict=1; }
+    put(kind); put(48+verdict);
+    copyRange(name,stop+1);
+    i32 written=io_number(want); put(32); written=io_number(size); put(0);
+    if (verdict==0) { copyRange(p,end); }
+    else { put(0); put(0); }
+    return io_finish();
+}
+
+// NUL O kind extra SPACE filename NUL !want status bytes LF stdout
+// NUL stderr NUL. Extra counts unexpected compiler output bytes.
+i32 caseOutcome() {
+    i32 kind=io_read(2);
+    if (kind!=73 && kind!=78 && kind!=67) { return 2; }
+    i32 p=endDigits(3);
+    i32 extra=natural(3,p);
+    if (extra<0 || io_read(p)!=32) { return 2; }
+    i32 stop=limit(p+1);
+    if (!suiteName(p+1,stop) || io_read(stop+1)!=33) { return 2; }
+    return caseObservation(kind,extra,p+1,stop);
+}
+
+// Byte 1 marks every expected result before the worker runs. An
+// interrupted, missing, repeated, or reordered report fails closed.
+i32 caseRecord(i32 p,i32 row,bool native) {
+    if (io_read(p)!=1) { return -1; }
+    i32 kind=io_read(p+1);
+    if (native) {
+        if (kind!=67 && kind!=78) { return -1; }
+    } else { if (kind!=73) { return -1; } }
+    i32 mark=io_read(p+2);
+    i32 start=p+3;
+    i32 end=limit(start);
+    i32 begin=io_get(1,row);
+    if (end-start!=io_get(2,row)-begin || !sameRange(start,end,begin)) { return -1; }
+    p=endDigits(end+1);
+    i32 want=io_get(4,row);
+    if (natural(end+1,p)!=want || io_read(p)!=32) { return -1; }
+    start=p+1;
+    p=endDigits(start);
+    i32 size=natural(start,p);
+    if (size<=0 || size>4194304 || io_read(p)!=0) { return -1; }
+    if (native && io_get(6,row)!=size) { return -1; }
+    i32 saved=io_set(6,row,size);
+    p=p+1;
+    if (mark==49) {
+        if (io_read(p)!=0 || io_read(p+1)!=0) { return -1; }
+        return p+2;
+    }
+    if (mark!=48 || (native && (kind==67)!=(want>=REJECT_CODE))) { return -1; }
+    i32 status=0;
+    if (want>=TRAP_CODE) { status=101; }
+    if (want>=REJECT_CODE) { status=1; }
+    end=p;
+    while (io_read(end)>0) { end=end+1; }
+    if (io_read(end)!=0) { return -1; }
+    end=end+1;
+    while (io_read(end)>0) { end=end+1; }
+    if (io_read(end)!=0 || caseVerdict(want,status,size,p,end+1)!=0) { return -1; }
+    return end+1;
+}
+
+i32 caseSummary(i32 p,i32 rows,bool native) {
+    i32 failures=0;
+    i32 row=1;
+    while (row<=rows) {
+        i32 begin=p;
+        p=caseRecord(p,row,false);
+        if (p<0) { return 2; }
+        bool bad=io_read(begin+2)!=48;
+        if (native) {
+            i32 second=p;
+            p=caseRecord(p,row,true);
+            if (p<0) { return 2; }
+            // Equal payloads also require exact diagnostic and trap spans.
+            if (p-second!=second-begin || !sameRange(begin+2,second,second+2)) { bad=true; }
+        }
+        if (bad) {
+            failures=failures+1;
+            i32 saved=io_set(7,row,1);
+        }
+        row=row+1;
+    }
+    if (io_read(p)!=2 || io_read(p+1)!= -1) { return 2; }
+    row=1;
+    while (row<=rows) {
+        if (io_get(7,row)!=0) {
+            /* FAIL cases/ */ lit(7342986263350370502); lit(6131);
+            copyRange(io_get(1,row),io_get(2,row)); put(10);
+        }
+        row=row+1;
+    }
+    i32 written=io_number(rows);
+    /*  cases,  */ lit(18211891280638368);
+    written=io_number(failures);
+    /*  failures */ lit(8343986686261752608);
+    put(10);
+    if (io_finish()!=0) { return 2; }
+    if (failures!=0) { return 1; }
+    return 0;
+}
+
+// NUL M (plan) or Q (finish), action SPACE manifest length LF,
+// exact JSON bytes, NUL, the actual directory inventory and an empty
+// name. Only Q can consume a sequence of checked results.
+i32 manifestFrame(bool finish) {
+    i32 p=endDigits(2);
+    i32 action=natural(2,p);
+    bool installed=action>=132 && action<=134;
+    if ((!installed && (action<111 || action>113)) || io_read(p)!=32) { return 2; }
+    i32 begin=p+1;
+    p=endDigits(begin);
+    i32 size=natural(begin,p);
+    if (size<1 || size>1048576 || io_read(p)!=10) { return 2; }
+    p=p+1;
+    i32 rows=caseRows(p,p+size);
+    if (rows<1 || io_read(p+size)!=0) { return 2; }
+    p=manifestFiles(p+size+1,rows,installed);
+    if (p<0) { return 2; }
+    if (finish) { return caseSummary(p,rows,action!=111 && action!=132); }
+    if (io_read(p)!= -1) { return 2; }
+    return caseList(rows);
 }
 
 i32 manifestPlan(i32 start) {
@@ -4357,8 +4566,11 @@ i32 main() {
             if (transformObject(183)) { return 0; }
             return 2;
         }
-        if (io_read(0)==33) { return caseResult(); }
-        return caseList();
+        if (io_read(0)==33) { return caseObservation(0,0,0,-1); }
+        if (io_read(0)==0 && io_read(1)==77) { return manifestFrame(false); }
+        if (io_read(0)==0 && io_read(1)==81) { return manifestFrame(true); }
+        if (io_read(0)==0 && io_read(1)==79) { return caseOutcome(); }
+        return caseList(caseRows(0,caseEnd(0)));
     }
     if (io_mode()==50) {
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(); }

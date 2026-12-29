@@ -3026,9 +3026,24 @@ selected optimization level. The interpreter needs the shell and file
 utilities. Native builds also require llc and ld. Provide a writable
 current directory or set `TMPDIR` to a private work directory.
 
-To run a separate trusted suite, use `bin/c100 test --manifest FILE`.
-The command resolves `cases/` beside that manifest. Both modes validate
-and snapshot every case before starting the first program. Missing,
-extra or symlinked sources and invalid manifests exit 2. A completed
-run with a failed expectation exits 1. Project and explicit file tests
-continue to use the sources selected on the command line.
+The C100 planner checks the installed names against its own list.
+Renaming both a case and its manifest entry cannot replace an installed
+test. The manifest controls order and expectations. Use
+`bin/c100 test --manifest FILE` for a separate trusted suite. It reads
+`cases/` beside the manifest and checks that every direct `.c100` entry,
+including hidden files, occurs exactly once.
+
+Both commands snapshot every case before execution and compare the
+manifest, directory inventory and source bytes before reporting. The
+planner requires a complete ordered set of interpreter results and, for
+native runs, a second result per case. Successful comparisons include
+both ends of trap and diagnostic spans. A native executable cannot satisfy
+an expected compiler rejection.
+
+Missing, extra or symlinked sources, invalid manifests, edits detected
+during a run and incomplete results exit 2 without a summary. Keep the
+inputs stable through the final reads. A completed run with a failed
+expectation exits 1. The manifest limit is 1 MiB and 4,096 cases. The
+combined manifest, directory listing and checked results must fit in
+the planner's 4 MiB input. Project and explicit file tests continue to
+use the sources selected on the command line.

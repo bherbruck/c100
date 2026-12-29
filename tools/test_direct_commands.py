@@ -3020,6 +3020,14 @@ def installed_commands(folder):
         manifest.write_text(json.dumps(entries[1:]))
         run(status=2)  # Removing both a file and its expectation must fail.
         moved.rename(zero)
+        # Changing one name in both inventories preserves the count but
+        # cannot stand in for an installed acceptance case.
+        substitute = cases/"replacement.c100"
+        zero.rename(substitute)
+        entries[0] = {"file":"cases/replacement.c100", "expect":0}
+        manifest.write_text(json.dumps(entries))
+        run(status=2)
+        substitute.rename(zero)
         manifest.write_text("not JSON")
         run(status=2)
         manifest.write_bytes(original)
@@ -3092,6 +3100,104 @@ def manifest_commands(folder):
         assert not (folder / "engine-launched").exists()
     finally:
         backup.replace(engine)
+    # An edit during execution cannot publish an earlier fixture, a
+    # different manifest or a now-incomplete directory as a passing run.
+    extra.unlink()
+    single()
+    engine.rename(backup)
+    try:
+        engine.write_text('#!/bin/sh\nprintf " " >> "$CHANGE"\nprintf "101\\n"\n')
+        engine.chmod(0o700)
+        for path in (manifest, fixture, extra):
+            result = run(2, CHANGE=str(path))
+            assert not result.stdout and result.stderr
+            if path == extra:
+                extra.unlink()
+            single()
+        engine.write_text('#!/bin/sh\nexit 0\n')
+        assert not run(2).stdout
+    finally:
+        backup.replace(engine)
+
+    # Even if a verdict worker exits successfully, it must have produced
+    # its own complete record. Silently dropping a row cannot shrink the
+    # suite. The final planner must not print any partial summary.
+    planner = cli.with_name("c100-plan")
+    actual = planner.with_suffix(".saved")
+    planner.rename(actual)
+    try:
+        planner.write_text("""#!/bin/sh
+set -eu
+tool=${0%/*}/c100-plan.saved
+if [ "${1-}" = --symbols ]; then
+    if [ -e worker-started ]; then
+        rm worker-started
+        exit 0
+    fi
+    : > worker-started
+fi
+exec "$tool" "$@"
+""")
+        planner.chmod(0o700)
+        assert not run(2).stdout
+    finally:
+        actual.replace(planner)
+        (folder/"worker-started").unlink(missing_ok=True)
+
+    def check(raw, status=0):
+        p = subprocess.run([planner, "--symbols"], input=raw, env={"PATH":""},
+                           capture_output=True, timeout=10)
+        assert p.returncode == status and not p.stderr, (p.returncode, raw[:140], p.stderr)
+        if status == 2:
+            assert not p.stdout, p.stdout
+        return p.stdout
+
+    def frame(op="Q", mode=111, text=valid, paths=b"one case.c100\0"):
+        body = text.encode()
+        return f"\0{op}{mode} {len(body)}\n".encode()+body+b"\0"+paths+b"\0"
+
+    def row(kind=b"I", want=b"101", value=b"101\n\0\0", status=b"0", size=b"40", extra=b"0"):
+        raw = b"\0O"+kind+extra+b" one case.c100\0!"+want+b" "+status+b" "+size+b"\n"+value
+        return b"\1"+check(raw)
+
+    good = row()
+    optimized = row(b"N")
+    assert check(frame("M")) == b"101\tone case.c100\n"
+    assert check(frame()+good+b"\2") == b"1 cases, 0 failures\n"
+    # Two distinct names land in the same casePath bucket. Comparing
+    # just the count or bucket would miss a single-file substitution.
+    a = entry.replace("one case", "case0107")
+    b = entry.replace("one case", "case0060")
+    pair = frame("M", text="["+a+","+b+"]", paths=b"case0060.c100\0case0107.c100\0")
+    assert check(pair) == b"101\tcase0107.c100\n101\tcase0060.c100\n"
+    check(frame("M", text="["+a+"]", paths=b"case0060.c100\0"), 2)
+    for corrupt in (frame("M")[:-1], frame("M", paths=b"one case.c100\0"*2),
+                    frame("M", paths=b".hidden.c100\0"), frame("M", paths=b"one case.c100\0.c100\0"),
+                    frame("M", text=valid+"\0x"), frame("M", mode=132),
+                    frame()+good, frame()+good+b"\2\2", frame()+good[:-1]+b"\2",
+                    frame()+b"\1\2", frame()+good*2+b"\2", frame()+optimized+b"\2",
+                    frame()+good.replace(b"one case", b"new case")+b"\2",
+                    frame(text=valid.replace("101","100"))+good+b"\2",
+                    frame(mode=112)+good+b"\2", frame(mode=113)+good*2+b"\2",
+                    frame(mode=113)+good+row(b"N",size=b"39")+b"\2"):
+        check(corrupt, 2)
+    assert check(frame(mode=113)+good+optimized+b"\2") == b"1 cases, 0 failures\n"
+    wrong = row(b"N", extra=b"1")
+    failed = b"FAIL cases/one case.c100\n1 cases, 1 failures\n"
+    assert check(frame(mode=113)+good+wrong+b"\2", 1) == failed
+    # Require equality of both byte spans, even when the codes agree.
+    trap = frame(mode=112, text=valid.replace("101", '"T0001"'))
+    def trapped(kind, end):
+        return row(kind, b"10001", b"\0T0001 at [1,"+end+b")\n\0", status=b"101")
+    pair = trap+trapped(b"I",b"3")
+    assert check(pair+trapped(b"N",b"3")+b"\2") == b"1 cases, 0 failures\n"
+    assert check(pair+trapped(b"N",b"4")+b"\2", 1) == failed
+    # A rejection must come from translation, never a native executable.
+    rejected = frame(mode=112, text=valid.replace("101", '"E0001"'))
+    def rejection(kind):
+        return row(kind, b"20001", b"\0E0001 at [0,1)\n\0", status=b"1")
+    assert check(rejected+rejection(b"I")+rejection(b"C")+b"\2") == b"1 cases, 0 failures\n"
+    assert check(rejected+rejection(b"I")+rejection(b"N")+b"\2", 1) == failed
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 
