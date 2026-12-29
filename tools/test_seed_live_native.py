@@ -1143,6 +1143,76 @@ def failures(exe, source, tools):
     assert not result["ok"] and result["diagnostics"][0]["code"] == "E0400"
 
 
+def launch_grants(exe, source, tools):
+    """Trace tool descriptor grants, interrupted reaping and failed setup."""
+    trace = shutil.which("strace")
+    original = "module launch;i32 tick(i32 n){return n+1;}i32 main(){return tick(40);}"
+    source.write_text(original)
+    args = native(exe, source, tools)
+    with tempfile.TemporaryDirectory(dir=source.parent) as scratch:
+        log = Path(scratch) / "process"
+        selected = "trace=dup2,close_range,execveat,wait4"
+        run = [trace, "-ff", "-qq", "-s", "256", "-e", selected, "-o", log,
+               "-e", "inject=wait4:error=EINTR:when=1", *args]
+        with loan_session(run) as ask:
+            source.write_text(original.replace("n+1", "n+2"))
+            edit = ask("reload 1")
+            assert edit["revision"] == 2 and edit["native_emitted"] == 1, edit
+            assert ask("call main")["value"] == 42
+
+        launched = set()
+        merged = 0
+        interrupted = set()
+        reaped = set()
+        for path in Path(scratch).glob("process.*"):
+            data = path.read_text()
+            interrupted.update(re.findall(r"^wait4\((\d+),.*EINTR.*INJECTED", data, re.M))
+            reaped.update(re.findall(r"^wait4\((\d+),.*WEXITSTATUS.*== 0.*= \1$", data, re.M))
+            setup, sep, command = data.partition("execveat(")
+            if not sep:
+                continue
+            launched.add(path.suffix[1:])
+            calls = [s for s in setup.splitlines() if s.startswith(("dup2(", "close_range("))]
+            line = command.splitlines()[0]
+            assert "AT_EMPTY_PATH" in line and 'NULL,' in line, line
+            assert re.fullmatch(r"dup2\(\d+, 0\) += 0", calls[0]), calls
+            assert re.fullmatch(r"dup2\(\d+, 1\) += 1", calls[1]), calls
+            assert re.fullmatch(r"close_range\(3, (?:4294967295|~0U), CLOSE_RANGE_CLOEXEC\) += 0",
+                                calls[2]), calls
+            if '"-r"' in line:
+                assert '"/proc/self/fd/3"' in line and len(calls) == 4, line
+                assert re.fullmatch(r"dup2\(\d+, 3\) += 3", calls[3]), calls
+                merged += 1
+            else:
+                assert len(calls) == 3, calls
+        assert merged == 1 and launched & interrupted and launched <= reaped, (
+            merged, launched, interrupted, reaped)
+
+        # Break each child setup step. No compiler, linker or image may
+        # execute after a failed duplication or close-on-exec seal.
+        for fault in ("dup2:error=EBADF:when=1", "dup2:error=EBADF:when=2",
+                      "close_range:error=EINVAL:when=1"):
+            run = [trace, "-f", "-qq", "-e", selected, "-o", log, "-e", "inject="+fault, *args]
+            reply, = batch(run, "", 1)
+            assert reply["error"] == "worker failed" and reply["revision"] == 0, reply
+            data = log.read_text()
+            assert "INJECTED" in data and "execveat(" not in data, data
+
+        # Only a patch merge needs the third duplication. A failure
+        # there cannot publish or consume the previous generation.
+        source.write_text(original)
+        run = [trace, "-ff", "-qq", "-e", selected, "-o", log.with_name("merge"),
+               "-e", "inject=dup2:error=EBADF:when=3", *args]
+        with loan_session(run) as ask:
+            source.write_text(original.replace("n+1", "n+2"))
+            failed = ask("reload 1")
+            assert failed["revision"] == 1 and failed["error"] == "worker failed", failed
+            assert ask("call main")["value"] == 41
+        records = (p.read_text() for p in Path(scratch).glob("merge.*"))
+        faults = [record for record in records if re.search(r"dup2\(\d+, 3\).*INJECTED", record)]
+        assert len(faults) == 1 and "execveat(" not in faults[0], faults
+
+
 def trace(exe, source, tools):
     # Observe the native path independently of the response metadata.
     log = source.with_suffix(".trace")
@@ -4179,6 +4249,7 @@ def exercise(exe, folder, tools):
     sequences(exe, source, tools)
     replace(exe, source, tools)
     failures(exe, source, tools)
+    launch_grants(exe, source, tools)
     trace(exe, source, tools)
     guarded(exe, source, tools)
     incremental(exe, source, tools)
