@@ -228,10 +228,10 @@ a fresh budget to finish consuming the original data.
 
 ## Checked operation state
 
-Eight functions in [the C100 runtime source](../tools/pack-ir.c100)
+Nine functions in [the C100 runtime source](../tools/pack-ir.c100)
 control startup, session setup, each synchronous TLS step and cleanup.
 The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
-compares the eight embedded functions with a fresh compilation. Plaintext
+compares the nine embedded functions with a fresh compilation. Plaintext
 programs omit them.
 
 | Function | Generated symbol | Responsibility |
@@ -239,6 +239,7 @@ programs omit them.
 | `authorizeTls` | `@grant72` | Require the launch flag and three paths, block SIGPIPE and initialize the provider without automatic configuration. |
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
+| `advanceTls` | `@txfer150` | Validate the stream key, authorize staging, save the retry size and dispatch one step. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
 | `dispatchTls` | `@pumps74` | Select a single provider operation and distinguish verification results, errors and the first shutdown alert. |
 | `tlsOutcome` | `@steps32` | Check the provider result, choose the next state and authorize any read prefix. |
@@ -260,8 +261,8 @@ the descriptor and any OpenSSL object. C100 passes the opaque session
 handle to callbacks for setup and teardown. A client requires both an
 exact DNS SAN match during verification and successful SNI configuration.
 A server selects the accept state. Setup returns the key only on success.
-If allocation, attachment or identity configuration fails, the policy revokes the key
-once and reports -71 even if closing the descriptor fails. OpenSSL
+If allocation, attachment or identity configuration fails, the policy
+revokes the key once and reports -71 even if closing the descriptor fails. OpenSSL
 owns the protocol, trust store, certificate validation and session memory.
 
 Revocation clears the key before releasing a session. The policy detaches
@@ -269,19 +270,23 @@ the handle before calling `SSL_free` and wipes all 16,384 bytes of the
 staging buffer before closing the descriptor. A slot without a session
 skips both provider calls. On exit, including a trap or partial startup,
 the policy clears the provider grant and both context pointers before
-draining live keys. The policy never retries a failed close or skips later
-closes. The policy keeps the first close error, releases each distinct
+draining live keys. It never retries a failed close or skips later
+closes. It keeps the first close error, releases each distinct
 non-null context and calls `OPENSSL_cleanup` once. Process exit preserves
 the original exit status. A second cleanup does nothing.
 
-An invalid key fails before the provider sees a request. Switching
+C100 resolves the key in one table scan per step. It checks the key
+range before lookup, the returned index before reading the other fields
+and the stream kind and descriptor before borrowing the slot. A detached
+session fails with -9. No bytes are staged on those failures. Switching
 operations while one is pending is a fatal protocol error, even for an
 empty view. An invalid size on the same operation leaves the pending
 state intact. A cancelled wait also leaves it intact. The caller can retry with the original
 arguments or close the key.
 
-The private adapter resolves the slot, stages bytes and clears the
-thread's provider error queue. C100 selects the OpenSSL operation via
+The request policy can stage bytes through the private adapter. Only
+after acceptance does C100 save the retry size and clear the thread's
+provider error queue. C100 selects the OpenSSL operation via
 a typed callback and requests the error immediately on the same thread
 after a failed operation. A zero from shutdown means the first alert
 has been sent, so C100 waits for the peer without querying the error
@@ -323,6 +328,10 @@ A teardown probe installs a session and a second descriptor in the real
 slot table. It checks revocation before session release, both ends of
 the cleansed record, further cleanup after an interrupted first close,
 and the order and count of context releases and provider shutdown.
+A separate read probe counts table scans and records the retry size
+at the provider error reset. Invalid keys, a detached session, a timer,
+an invalid size and a changed retry size must all leave the provider
+untouched. The valid request reaches a simulated provider once.
 The [scripted policy tests](../tools/test_seed_parallel_native.py) also
 compare stage zero, the standalone interpreter and native execution for
 retry decisions, verifier errors and exact prefix lengths. The

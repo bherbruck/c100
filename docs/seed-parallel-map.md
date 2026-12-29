@@ -860,6 +860,9 @@ grant function, then five scalars and six callbacks in the configuration
 function. The `//+init`, `//+prep` and `//+done` blocks implement
 [TLS setup, request and completion checks](seed-tls.md#checked-operation-state).
 The setup signature requires a descriptor, a role and six callbacks.
+The `//+step` block checks stream access and sequences one request.
+Its signature requires four scalar arguments, four slot accessors,
+a request check, a length store, an error queue reset and a dispatcher.
 The `//+pump` block dispatches one TLS step. The packer checks the four
 scalar arguments, four operation callbacks, error and verification
 callbacks, and the completion and publication callbacks.
