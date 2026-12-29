@@ -3846,10 +3846,40 @@ fi
     subprocess.run([folder/"bin/c100", "lock", "--project", app, "--verify", target],
                    cwd=app, env={"PATH": ""}, check=True, timeout=30)
 
+    # The launcher must not mistake a silent or malformed comparison
+    # receipt for permission to publish the lock set or the graph.
+    planner = bin_dir/"c100-plan"
+    actual = planner.with_suffix(".real")
+    planner.rename(actual)
+    try:
+        planner.write_text("""#!/bin/sh
+if [ "${1-}" = --scan-graph ] && [ "${2-}" = "$ROLE" ]; then
+    : > "$SEEN"
+    printf '%s' "$REPLY"
+    exit 0
+fi
+exec "${0%/*}/c100-plan.real" "$@"
+""")
+        planner.chmod(0o700)
+        seen = app/"inventory visited"
+        for role, args in (("K", ["lock","--project",app,"-o",creation]),
+                           ("G", ["doc","--project",app,"--locked",target])):
+            for reply in ("","0","1+"):
+                env = dict(os.environ,ENGINE=str(folder/"bin/c100-ir"),MARK=str(mark),
+                           CHANGE="unchanged",ROLE=role,SEEN=str(seen),REPLY=reply)
+                if role == "G":
+                    env["PATH"] = ""
+                result = subprocess.run([bin_dir/"c100",*args],cwd=app,capture_output=True,
+                                        timeout=30,env=env)
+                assert result.returncode==2 and not result.stdout and seen.exists(),result
+                assert not creation.exists() and not list(app.rglob(".c100.*")),result
+                seen.unlink()
+    finally:
+        actual.replace(planner)
+
     # The private planner sorts by source names even when removing the
     # .lock suffix changes the order. Omitted, duplicate and truncated
     # checks or inventory markers invalidate the entire pass.
-    planner = bin_dir/"c100-plan"
     def frame(raw, status=0):
         result = subprocess.run([planner, "--interpret"], input=raw, capture_output=True, timeout=10)
         assert result.returncode == status and not result.stderr, (raw, result)
@@ -3880,6 +3910,37 @@ fi
                 check.replace(original, b"a.c100\n.dot.c100\na.c100!.c100\n")):
         frame(raw, 2)
 
+    # The wide scanner consumes raw listings. Lock checks may only
+    # omit the suite scan for a single, explicit main.c100 selection.
+    def scan(role, raw, valid=False):
+        result = subprocess.run([planner,"--scan-graph",role],input=raw,
+                                capture_output=True,timeout=15)
+        assert (result.returncode,result.stdout,result.stderr)==(
+            (0,b"1\n",b"") if valid else (2,b"",b"")), (role,raw[:80],result)
+
+    listing = b"a.c100\0.dot.c100\0ignored\0a.c100!.c100\0\0"
+    sources = original+b"\0"+listing
+    for role, prefix, tail in (("K", b"\0K69\0", pins), ("G", b"\0G", b"")):
+        scan(role,prefix+sources+tail,True)
+        for broken in (sources[:-1],sources+b"\0",sources.replace(b"ignored",b"a.c100"),
+                       sources.replace(b"ignored",b".extra.c100"),sources.replace(b"\0.dot",b"\0.new"),
+                       sources.replace(b"a.c100\n",b""),sources.replace(b"a.c100\0",b"../a.c100\0"),
+                       sources.replace(b"ignored\0",b"x\0"*16382)):
+            scan(role,prefix+broken+tail)
+        scan(role,prefix+sources+tail+b"\0")
+        scan("K" if role=="G" else "G",prefix+sources+tail)
+    for action in (b"68",b"144"):
+        entry = b"\0K"+action+b"\0main.c100\n\0\0main.c100.lock\0\0"
+        scan("K",entry,True)
+        for broken in (entry[:-1],entry.replace(action,b"069"),entry.replace(action,b"69"),
+                       entry.replace(action,b"143"),entry.replace(b"main",b"else"),
+                       entry.replace(b"\n\0\0",b"\n\0main.c100\0\0"),
+                       entry.replace(b"main.c100.lock",b".extra\0main.c100.lock")):
+            scan("K",broken)
+    for bad in (pins[:-1],b"unexpected\0"+pins,b".dot.c100.lock\0"+pins,
+                pins.replace(b".dot.c100.lock\0",b""),pins.replace(b".dot",b".new")):
+        scan("K",b"\0K69\0"+sources+bad)
+
     def final(action, count, prior, reports):
         return b"\0W%d\0%d\0" % (action, count)+prior+b"\0"+reports+b"\0"
 
@@ -3901,6 +3962,8 @@ fi
     names = [b"%04d" % i+b"x"*241+b".c100" for i in range(4096)]
     full = b"\0K"+(b"\n".join(names)+b"\n\0")*2+b"".join(p+b".lock\0" for p in reversed(names))+b"\0"
     assert frame(full) == b"1\n"
+    scan("K",b"\0K69\0"+b"\n".join(names)+b"\n\0"+b"\0".join(reversed(names))+b"\0\0"+
+         b"".join(p+b".lock\0" for p in reversed(names))+b"\0",True)
     assert frame(final(69, 4096, a*4096, row*4096)) == b"Verified 4096 project locks in\n"
     print("Project lock revalidation rejected mid-build edits and preserved one complete winner")
 

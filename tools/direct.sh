@@ -814,8 +814,9 @@ graph_pass() {
     done <<EOF
 $names
 EOF
-    current=$(directory_names "$base" | "$bin/c100-plan" --interpret) || exit 2
-    [ "$current" = "$names" ] || exit 2
+    current=$({ printf '\000G%s\n\000' "$names" && directory_names "$base"; } |
+        "$bin/c100-plan" --scan-graph G) || exit 2
+    [ "$current" = 1 ] || exit 2
 }
 # The private join compares the complete checked inputs and the
 # proof results from both passes. Only its JSON reaches the client.
@@ -1542,14 +1543,14 @@ lock_inventory() {
         [ "$pins" -ef /proc/self/fd/6 ] || fail 'project or lock directory replaced'
     # The planner compares both root catalogues and every lock name.
     current=$({
-        printf '\000K%s\n\000' "$names" || exit 2
+        printf '\000K%s\000%s\n\000' "$actions" "$names" || exit 2
         if [ "$actions" = 69 ]; then
-            directory_names "$base" | "$bin/c100-plan" --interpret || exit 2
+            directory_names "$base" || exit 2
         else
-            printf '%s\n' "$names" || exit 2
+            printf '\000' || exit 2
         fi
-        printf '\000' && directory_names "$pins"
-    } | "$bin/c100-plan" --interpret) || fail 'project or lock inventory changed'
+        directory_names "$pins"
+    } | "$bin/c100-plan" --scan-graph K) || fail 'project or lock inventory changed'
     [ "$current" = 1 ] || fail 'missing lock inventory check'
     while IFS= read -r name; do
         [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] &&
@@ -3022,11 +3023,10 @@ EOF
     done <<EOF
 $names
 EOF
-    directory_names "$base" | "$bin/c100-plan" --interpret || fail 'invalid final project inventory'
-    printf '\000'
+    directory_names "$base"
 }
 if [ "$project" = 62 ] && [ "$1" = check ]; then
-    check_roots | "$bin/c100-plan" --interpret || {
+    check_roots | "$bin/c100-plan" --scan-graph C || {
         if [ "$?" = 1 ]; then exit 1; fi
         fail 'incomplete check results or changed project inputs'
     }
