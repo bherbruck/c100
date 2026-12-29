@@ -1009,6 +1009,76 @@ def scalar_hovers(args, folder, direct):
                 proc.kill()
 
 
+def qualifier_navigation(args, folder, direct):
+    """Only checked module members can lend their binding to a qualifier."""
+    uri = (folder / "qualifiers.c100").as_uri()
+    dep = folder / "pkg/helper.c100"
+    dep.parent.mkdir(exist_ok=True)
+    step = "pub i32 step(i32 x){return x+1;}"
+    alias = "pub type Count=i32;"
+    library = ("module pkg.helper; " + alias + " pub struct Data{i32 step;}; " +
+               step + " pub T id<T>(T x){return x;}")
+    dep.write_text(library)
+    dep.with_name("wrapper.c100").write_text("module pkg.wrapper; import pkg.helper; pub type Row=helper.Data;")
+    first = "helper /* 🌙 .notAName */ . // line\r\n step"
+    second = "helper.step"
+    text = ("module app; import pkg.helper; helper.Count pass(helper.Count x){"
+            "/* helper.fake */ return " + first + "(x)+" + second + "(x)+helper.id::<i32>(x);}")
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            c.open(uri, text)
+
+            def query(method, pos, **params):
+                return c.request("textDocument/"+method, textDocument=dict(uri=uri), position=pos, **params)
+
+            target = dict(uri=dep.as_uri(), range=span(library, step))
+            uses = [dict(uri=uri, range=span(text, token)) for token in (first, second)]
+            dot = span(text, ". // line")["start"]
+            for pos, site in [(span(text, first)["start"], 0), (dot, 0), (span(text, second)["start"], 1)]:
+                assert query("definition", pos) == [target]
+                hover = query("hover", pos)
+                assert hover["contents"]["value"] == "pub i32 step(i32 x)", hover
+                assert hover["range"] == uses[site]["range"]
+                assert query("references", pos, context=dict(includeDeclaration=False)) == uses
+                if direct:
+                    assert query("documentHighlight", pos) == [dict(range=u["range"]) for u in uses]
+            assert query("definition", span(text, "helper.Count")["start"]) == [
+                dict(uri=dep.as_uri(), range=span(library, alias))]
+            generic = query("hover", span(text, "helper.id")["start"])
+            assert generic["contents"]["value"] == "pub T id<T>(T x)\n\nType arguments i32"
+            assert query("definition", span(text, "pkg.helper")["start"]) == []
+            if direct:
+                assert query("definition", span(text, "helper.fake")["start"]) == []
+            # No cached qualifier survives a dependency or overlay change.
+            stamp = dep.stat()
+            dep.write_text(library.replace("step(", "skip("))
+            os.utime(dep, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            assert query("hover", dot) is None and not query("definition", dot)
+            dep.write_text(library)
+            assert query("definition", dot) == [target]
+            # A local named like a transitive module owns a field named
+            # like a function in that module, declared in the same file.
+            local = "module app; import pkg.wrapper; i32 pass(wrapper.Row helper){return helper.step;}"
+            c.change(uri, 2, local)
+            assert not c.diagnostics(uri, 2)
+            assert query("definition", span(local, "helper.step")["start"]) == [
+                dict(uri=uri, range=span(local, "wrapper.Row helper"))]
+            assert query("definition", span(local, "step")["start"]) == [
+                dict(uri=dep.as_uri(), range=span(library, "i32 step;"))]
+            if direct:
+                assert not query("definition", span(local, ".step")["start"])
+                assert query("hover", span(local, ".step")["start"]) is None
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def scalar_dependency(args, folder):
     uri = (folder / "scalar user.c100").as_uri()
     dep = folder / "scalar_alias.c100"
@@ -2242,6 +2312,9 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                 definition = dict(uri=dep.as_uri(), range=span(library, declaration))
                 assert query("definition", position=point) == [definition]
                 assert query("hover", position=point)["contents"]["value"] == "pub i32 answer()"
+                qualifier = span(overlay, "lib.answer")["start"]
+                assert query("definition", position=qualifier) == [definition]
+                assert query("hover", position=qualifier)["range"] == span(overlay, "lib.answer")
                 identity = span(overlay, "identity")["start"]
                 assert query("hover", position=identity)["contents"]["value"] == (
                     "pub T identity<T>(T x)\n\nType arguments i32")
@@ -2294,6 +2367,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                             mismatch, = pull()
                             assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
                             assert query("definition", position=point) == []
+                            assert query("definition", position=qualifier) == []
                             if compiler == driver:
                                 assert query("documentHighlight", position=point) == []
                                 assert query("inlayHint", range=span(overlay, overlay)) == []
@@ -2394,6 +2468,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                         math_call = span(graph, "clamp")["start"]
                         loc, = query("definition", position=math_call)
                         assert loc["uri"] == libmath.as_uri(), loc
+                        assert query("definition", position=span(graph, "math.clamp")["start"]) == [loc]
                         clean = libmath.read_bytes()
                         faulty = "module std.math;\n/*" + "x" * 512 + "🌙*/ pub i32 clamp(){return absent;}"
                         libmath.write_bytes(faulty.encode())
@@ -2444,6 +2519,7 @@ def main():
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
             scalar_hovers([args.zero.resolve(), "lsp"], folder, False)
             scalar_dependency([args.zero.resolve(), "lsp"], imports)
+            qualifier_navigation([args.zero.resolve(), "lsp"], imports, False)
             diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
             syntax_reports([args.zero.resolve(), "lsp"], folder, reference=True)
             dependency_details([args.zero.resolve(), "lsp", "--project", imports], imports, reference=True)
@@ -2469,6 +2545,7 @@ def main():
             inferred_locals(launch, folder, True)
             scalar_hovers(launch, folder, True)
             scalar_dependency([*launch, imports, ROOT, "--graph"], imports)
+            qualifier_navigation([*launch, imports, ROOT, "--graph"], imports, True)
             if reference is not None:
                 assert actual == reference and symbols == outline
             trivia_edits(launch, folder)

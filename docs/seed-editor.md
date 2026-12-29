@@ -550,11 +550,24 @@ If the document fails checking or the position is unbound, hover returns `null` 
 the other requests return empty lists. Synthetic declarations and
 references in uninstantiated generic bodies may have no recorded binding.
 
-With `lsp ROOT` or `lsp --project DIR`, select the member name in a
-qualified use such as `lib.answer`. Definition opens the imported
-declaration, and hover shows its documented signature. References include
-bound uses in the entry followed by uses in the checked dependencies,
-in first-visit order. The outline still lists only entry declarations.
+With `lsp ROOT` or `lsp --project DIR`, select either `lib` or `answer`
+in a qualified use such as `lib.answer`. Definition opens the imported
+declaration. Hover shows its signature and documentation. Selecting
+the qualifier, the dot or intervening trivia includes the whole
+qualified name in hover, reference and highlight ranges in the open
+document. Selecting the member keeps the narrower member ranges.
+Type arguments on a generic call still belong to the checked use.
+
+A qualifier must match the final component of the target module's
+checked path. The editor follows a bound member into the same
+dependency snapshot, with comments skipped when locating the dot.
+An import clause, a local record binding and its fields cannot
+substitute for that link. Rename and completion still require their
+own eligible identifier selections.
+
+References include bound uses in the entry followed by uses in the
+checked dependencies, in first-visit order. The outline still lists
+only entry declarations.
 Both local and installed `std.*` modules use their physical directory
 paths. In `--project` mode only the unsaved entry accepts queries. In
 `lsp ROOT`, each open buffer can be queried as its own root.
@@ -627,9 +640,9 @@ each outline item. A checker failure or response budget failure returns
 a JSON-RPC error without publishing a partial list.
 
 The standalone service can return references across the checked graph.
-It selects the member name in a qualified call, where the
-[stage-zero server](editor.md) may highlight the whole qualified use.
-Hover text and diagnostic wording may differ. There are no workspace
+The [stage-zero server](editor.md) can also highlight an entire
+qualified use when the cursor is on its member. Hover text and
+diagnostic wording may differ. There are no workspace
 diagnostics or function-level incremental semantic checks.
 
 ## Limits and process boundary

@@ -2419,10 +2419,74 @@ bool completion(i32 base,i32 size,i32 end,i32 pos) {
     return true;
 }
 
+// The checker indexes the member of a qualified use. Recover its
+// qualifier only for a module declaration in the same validated graph.
+// A field, enum member, local binding or import statement cannot supply
+// this link. The graph path is metadata, never a filesystem request.
+i32 moduleLeaf(i32 base,i32 size,i32 end,i32 use) {
+    if (use>=end || io_read(use)!=0 || coord(use+1)>=size) { return 0; }
+    i32 name=coord(use+7);
+    if (name<=size) { return 0; }
+    i32 decl=symbolAt(name,end);
+    if (decl==0 || coord(decl+1)!=name || completionKind(io_read(decl))==0) { return 0; }
+    i32 width=coord(decl+4)-name;
+    if (coord(use+4)-coord(use+1)!=width || !identifier(base+name,width,4096) ||
+        !equal(base+name,base+coord(use+1),width)) { return 0; }
+    i32 file=1;
+    while (file<=get(GRAPH_COUNT) && graphLast(file)<=name) { file=file+1; }
+    if (file>get(GRAPH_COUNT) || graphFirst(file)>name) { return 0; }
+    i32 at=io_get(GRAPH_FILES,file)+7;
+    i32 leaf=at;
+    while (io_read(at)>0) {
+        if (io_read(at)==47) { leaf=at+1; }
+        at=at+1;
+    }
+    return leaf;
+}
+
+// A preceding bound name is never part of a module qualifier. Start
+// after that record, skipping complete comments so fake names and dots
+// cannot qualify. Inter-record gaps in a reference list are disjoint.
+i32 qualifiedStart(i32 base,i32 previous,i32 use,i32 leaf) {
+    i32 member=coord(use+1);
+    i32 limit=base+member;
+    i32 cursor=base+previous;
+    i32 name=0;
+    i32 width=0;
+    while (cursor<limit) {
+        cursor=triviaEnd(cursor,limit);
+        if (cursor<0 || cursor==limit) { break; }
+        if (!labelByte(byte(cursor))) { cursor=cursor+1; continue; }
+        name=cursor;
+        while (cursor<limit && labelByte(byte(cursor))) { cursor=cursor+1; }
+        width=cursor-name;
+    }
+    if (name==0 || width>4090 || applicationName(base,name-base,coord(use+4))!=member) { return member; }
+    i32 i=0;
+    while (i<width && io_read(leaf+i)==byte(name+i)) { i=i+1; }
+    if (i!=width || io_read(leaf+i)!=0) { return member; }
+    return name-base;
+}
+
 bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool include) {
     if (kind==COMPLETION) { return completion(base,size,end,pos); }
     if (kind==SYMBOLS) { return outline(base,size,end); }
     i32 item=symbolAt(pos,end);
+    i32 leaf=0;
+    i32 qualifier=0;
+    if (item==0 && graphMode() && end>0 && pos<size && get(GRAPH_COUNT)>0) {
+        i32 previous=0;
+        i32 candidate=get(NAV_START);
+        while (candidate<end && coord(candidate+1)<=pos) {
+            previous=coord(candidate+4);
+            candidate=navNext(candidate);
+        }
+        leaf=moduleLeaf(base,size,end,candidate);
+        if (leaf!=0) {
+            qualifier=qualifiedStart(base,previous,candidate,leaf);
+            if (qualifier<=pos) { item=candidate; }
+        }
+    }
     if (item==0) {
         if (kind==HOVER) { /* null */ lit(228276974); } else { /* [] */ lit(11995); }
         return true;
@@ -2455,13 +2519,16 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
                 emit(34);
             } else { sourceText(base+first,base+nameEnd); }
         }
-        /* },"range": */ lit(2507272947224843901); lit(58); sourceRange(base,size,coord(item+1),coord(item+4)); emit(125);
+        i32 selected=coord(item+1);
+        if (leaf!=0) { selected=qualifier; }
+        /* },"range": */ lit(2507272947224843901); lit(58); sourceRange(base,size,selected,coord(item+4)); emit(125);
         return true;
     }
     emit(91);
     if (kind==DEFINITION) { location(uri,base,size,first,last); }
     else {
         i32 name=coord(decl+1);
+        i32 previous=0;
         bool any=false;
         i32 i=get(NAV_START);
         while (i<end) {
@@ -2471,14 +2538,17 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
                 if (get(OUT)>900000) { return false; }
                 if (any) { emit(44); }
                 any=true;
+                i32 selected=coord(i+1);
+                if (leaf!=0 && use && selected<size) { selected=qualifiedStart(base,previous,i,leaf); }
                 if (kind==HIGHLIGHT) {
                     /* {"range": */ lit(4198928524100014459);
-                    sourceRange(base,size,coord(i+1),coord(i+4)); emit(125);
+                    sourceRange(base,size,selected,coord(i+4)); emit(125);
                 } else {
-                    if (use) { location(uri,base,size,coord(i+1),coord(i+4)); }
+                    if (use) { location(uri,base,size,selected,coord(i+4)); }
                     else { location(uri,base,size,first,last); }
                 }
             }
+            previous=coord(i+4);
             i=navNext(i);
         }
     }
