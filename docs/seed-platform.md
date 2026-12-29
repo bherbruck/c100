@@ -370,4 +370,7 @@ for IPv4 and IPv6. They verify the error, syscall order, subsequent reuse
 of both handles and exactly one close per descriptor. A separate test
 clears the returned port after two real `accept4` calls on each family.
 The trace must show each accepted descriptor closing immediately and the
-listener remaining usable after the first rejection.
+listener remaining usable after the first rejection. The UDP test
+clears the peer port on the first receive attempt. The trace must show
+only one `recvfrom` across that rejection and the successful retry,
+which reads the original datagram.
