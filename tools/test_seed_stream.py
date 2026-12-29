@@ -44,6 +44,7 @@ def check(folder, first, source, level, tools):
 
     frame_limit(folder, exe, level, tools)
     cell_bounds(folder, first, level, tools)
+    pair_bounds(folder, first, level, tools)
     snapshot_reads(folder, first, level, tools)
     output_writes(folder, first, level, tools)
     packet_exchange(folder, first, level, tools)
@@ -385,6 +386,85 @@ bad:
         accepted = subprocess.run([exe, "regular", "file"], stdin=src, capture_output=True,
                                   env={"PATH": ""}, check=True, timeout=10)
     assert accepted.stdout == b"regular" and not accepted.stderr
+
+
+def pair_bounds(folder, module, level, tools):
+    """Exercise the exact emitted ranges without invoking a compiler session."""
+    end = module.index(b"\n}", module.index(b"define internal void @exit("))
+    probe = module[:end+3]
+    for line in module.splitlines(keepends=True):
+        if line.startswith((b"@mode =", b"@source =", b"@limit =", b"@ends =", b"@live_text =")):
+            probe += line
+    probe += b"""
+@prior = internal global [52432896 x i8] zeroinitializer
+define internal i32 @pair(i32 %iface, i32 %action, i32 %a, i32 %b, ptr %old) {
+  %live = icmp eq i32 %iface, 56
+  br label %pair_test
+"""
+    start = module.index(b"pair_test:\n", module.index(b"define internal i32 @io_lock("))
+    probe += module[start:module.index(b"grow_test:\n", start)]
+    probe += b"""
+grow_test:
+  ret i32 9
+none:
+  ret i32 0
+}
+define void @c100_start(ptr %stack) noreturn {
+  %packet = alloca [11 x i32]
+  %n = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 0, i64 0, ptr %packet, i64 44)
+  %full = icmp eq i64 %n, 44
+  br i1 %full, label %go, label %bad
+go:
+"""
+    names = "iface mode action a b len prior mark change has want".split()
+    for i, name in enumerate(names):
+        probe += (f"  %{name}_at = getelementptr i32, ptr %packet, i32 {i}\n"
+                  f"  %{name} = load i32, ptr %{name}_at\n").encode()
+    probe += b"""
+  store i32 %mode, ptr @mode
+  store i32 %len, ptr @limit
+  store i32 %prior, ptr @prior
+  %boundary = getelementptr i8, ptr @ends, i32 %mark
+  store i8 1, ptr %boundary
+  %byte = getelementptr i8, ptr @source, i32 %change
+  store i8 1, ptr %byte
+  %present = icmp ne i32 %has, 0
+  %old = select i1 %present, ptr @prior, ptr null
+  %out = call i32 @pair(i32 %iface, i32 %action, i32 %a, i32 %b, ptr %old)
+  %ok = icmp eq i32 %out, %want
+  br i1 %ok, label %done, label %bad
+done:
+  call void @exit(i32 0)
+  unreachable
+bad:
+  call void @exit(i32 3)
+  unreachable
+}
+"""
+    _, exe = compile_module(folder, "pair-bounds", probe, level, tools)
+    cap = 4194304
+    for op, width in ((42, 8), (64, 256)):
+        def test(expected, iface=90, mode=15, a=1, b=3, size=cap, old=cap,
+                 mark=cap, change=cap, present=1):
+            command([exe], struct.pack("<11i", iface, mode, op, a, b, size, old,
+                                      mark, change, present, expected))
+
+        test(1, size=1+width, old=3+width)
+        test(1, iface=91, a=cap-width, b=cap-width)
+        test(1, iface=56, mode=8, mark=1)
+        test(0, iface=56)
+        test(0, iface=89)
+        test(0, mode=14)
+        test(0, present=0)
+        test(0, size=width)
+        test(0, old=2+width)
+        for invalid in (-1, cap-width+1, 2**31-1):
+            test(0, a=invalid, size=2**31-1)
+            test(0, b=invalid, old=2**31-1)
+        for i in (0, 1, 3, width//2, width-2, width-1):
+            test(0, mark=1+i)
+            test(-1, change=1+i)
+        test(1, mark=0, change=1+width)
 
 
 def cell_bounds(folder, module, level, tools):

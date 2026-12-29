@@ -36,8 +36,9 @@ def compare(args, root):
     (root / "main.c100").write_text(
         "module app; import mid; i32 entry(i32 x){return mid.step(x)+2;} i32 main(){return entry(39);}")
     (root / "mid.c100").write_text("module mid; import leaf; pub i32 step(i32 x){return leaf.f0(x);}")
+    padding = " " * args.body_padding
     (root / "leaf.c100").write_text("module leaf;\n" + "".join(
-        f"pub i32 f{i}(i32 n){{if(n<0){{return n;}} return n+1;}}\n" for i in range(args.leaf_functions)))
+        f"pub i32 f{i}(i32 n){{if(n<0){{return n;}} return n+1;{padding}}}\n" for i in range(args.leaf_functions)))
     sample = Path(__file__).resolve().parents[1] / "examples/project"
     engines = [("vm", args.samples, [])]
     if args.native_samples:
@@ -77,7 +78,7 @@ def compare(args, root):
                     row = run(cli, directory, edit, call, expected, count, samples, backend, guard)
                     runs.append(dict(workload=workload, build=name, pair=pair, **row))
     return dict(compiler_sha256=hashes, leaf_functions=args.leaf_functions,
-                qualified_calls=args.qualified_calls, runs=runs)
+                qualified_calls=args.qualified_calls, body_padding=args.body_padding, runs=runs)
 
 
 if __name__ == "__main__":
@@ -94,9 +95,13 @@ if __name__ == "__main__":
     parser.add_argument("--pairs", type=int, default=2)
     parser.add_argument("--leaf-functions", type=int, default=128,
                         help="number of scalar definitions in the transitive dependency")
+    parser.add_argument("--body-padding", type=int, default=0,
+                        help="extra spaces inside each leaf body to isolate source comparisons")
     parser.add_argument("--samples", type=int, default=19)
     parser.add_argument("--native-samples", type=int, default=5, help="zero to omit native")
     args = parser.parse_args()
+    if args.body_padding < 0 or args.body_padding * args.leaf_functions > 4*1024*1024:
+        parser.error("expected nonnegative padding within the 4 MiB project limit")
     if args.leaf_functions < 1:
         parser.error("expected a positive number of leaf functions")
     if not 0 <= args.qualified_calls <= args.leaf_functions:

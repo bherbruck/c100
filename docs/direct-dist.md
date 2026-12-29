@@ -2446,7 +2446,9 @@ constants against the new declaration map even if the use and definition
 move by different amounts. The checker compares non-body tokens in source order across all
 files, including import lists, module boundaries and declarations after
 the final function. It matches body bytes exactly, including whitespace
-inside each body. A changed body receives a fresh check. Declarations,
+inside each body. [Block comparisons](../bench/live-blocks.md#imported-bodies)
+fall back to logical reads at module boundaries. A changed body receives
+a fresh check. Declarations,
 constants, effects and the final interface check still run on each edit.
 
 For unguarded scalar projects with imports, modules of at least 1,024
