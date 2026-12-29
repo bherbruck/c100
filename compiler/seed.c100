@@ -3128,26 +3128,68 @@ i32 inferred(i32 root) {
 // was a qualified name spread across three tokens.
 i32 bindingType(i32 s) { return valueType(s); }
 
-void arithmeticHint(i32 a,i32 z) {
-    i32 x=valueType(a);
-    i32 y=valueType(z);
-    i32 hint=io_get(SYMBOL,reg(CURRENT));
-    if (numberType(hint)) {
-        if (x!=hint && x!=INT && !(floatHint(x) && floatType(hint))) { rejectConversion(a,hint,x); }
-        if (y!=hint && y!=INT && !(floatHint(y) && floatType(hint))) { rejectConversion(z,hint,y); }
+// These destination hints only refine diagnostics for an operation
+// already known to be invalid. They must not type a literal, select a
+// conversion, change ownership or cause evaluation of another operand.
+bool arithmeticTail(i32 groups) {
+    // Look through transparent parentheses, stopping at the end of this
+    // argument, element, field or statement. A comparison outside this
+    // group but inside the argument cancels the arithmetic expectation.
+    i32 next=at();
+    while (true) {
+        i32 k=kind(next);
+        if (k==59 || k==44 || k==93 || k==125) { return true; }
+        if (k==0 || k==123) { return false; }
+        if (k==41) {
+            if (groups==0) { return true; }
+            groups=groups-1;
+        }
+        if (k==40) { next=recoverGroup(next,40,41); continue; }
+        if (k==91) { next=recoverGroup(next,91,93); continue; }
+        i32 level=precedence(k);
+        if (level>0 && level<5) { return false; }
+        next=next+1;
+    }
+    return false;
+}
+
+bool takesHint(i32 ty,i32 hint) {
+    return ty==hint || ty==INT || (floatHint(ty) && floatType(hint));
+}
+
+void hintMismatch(i32 t,i32 hint) {
+    if (t==0 || takesHint(valueType(t),hint)) { return; }
+    // A completed arithmetic subtree may contain the earlier mismatch.
+    // Walk to its first incompatible operand without crossing a call.
+    while (precedence(kind(t))>=5) {
+        i32 left=io_get(LEFT,t);
+        i32 right=io_get(RIGHT,t);
+        if (left<=0 || left>=t || right<=t) { break; }
+        if (!takesHint(valueType(left),hint)) { t=left; }
+        else {
+            if (takesHint(valueType(right),hint)) { break; }
+            t=right;
+        }
+    }
+    rejectConversion(t,hint,valueType(t));
+}
+
+void arithmeticHint(i32 a,i32 z,i32 hint,i32 groups,i32 prior) {
+    if (numberType(hint) && arithmeticTail(groups)) {
+        hintMismatch(prior,hint);
+        hintMismatch(a,hint);
+        hintMismatch(z,hint);
     }
 }
 
 // Called only after an incompatible binary expression has been
-// established. A direct numeric return supplies an arithmetic hint.
-// Otherwise an untyped left operand takes its type from its peer.
-void badOperands(i32 t,i32 a,i32 z) {
+// established. Without a numeric destination an untyped left
+// operand takes its type from its peer.
+void badOperands(i32 t,i32 a,i32 z,i32 hint,i32 groups,i32 prior) {
     i32 x=valueType(a);
     i32 y=valueType(z);
     i32 op=kind(t);
-    if (precedence(op)>=5 && kind(a-1)==RETURN && peek()==59 && reg(CURRENT)>0) {
-        arithmeticHint(a,z);
-    }
+    if (precedence(op)>=5) { arithmeticHint(a,z,hint,groups,prior); }
     if (x!=y) {
         if (untypedNumber(x)) { rejectConversion(a,y,x); }
         rejectConversion(z,x,y);
@@ -3166,34 +3208,7 @@ void badOperands(i32 t,i32 a,i32 z) {
     reject(400,t);
 }
 
-// On the failure path only, distinguish a numeric return chain from
-// arithmetic nested in a comparison. Look past groups without binding
-// callees or evaluating the remaining operands. A call argument cannot
-// borrow a return hint from its containing function.
-bool directArithmetic(i32 first) {
-    i32 before=first-1;
-    while (before>1) {
-        if (kind(before)==40) { before=before-1; continue; }
-        if (precedence(kind(before))<5) { break; }
-        i32 left=kind(before-1);
-        if (left!=INT && left!=DECIMAL && left!=ID) { return false; }
-        before=before-2;
-    }
-    if (before<=0 || kind(before)!=RETURN) { return false; }
-    i32 next=at();
-    while (kind(next)!=59) {
-        i32 k=kind(next);
-        if (k==0 || k==123 || k==125 || k==44) { return false; }
-        if (k==40) { next=recoverGroup(next,40,41); continue; }
-        if (k==91) { next=recoverGroup(next,91,93); continue; }
-        i32 level=precedence(k);
-        if (level>0 && level<5) { return false; }
-        next=next+1;
-    }
-    return true;
-}
-
-i32 commonType(i32 first,i32 t, i32 a, i32 z) {
+i32 commonType(i32 t,i32 a,i32 z,i32 hint,i32 groups,i32 prior) {
     i32 x = valueType(a);
     i32 y = valueType(z);
     if (kind(t) == AND || kind(t) == OR) {
@@ -3210,16 +3225,12 @@ i32 commonType(i32 first,i32 t, i32 a, i32 z) {
         reject(400, t);
     }
     if (handle(x) || handle(y)) {
-        // The root token of a call is its opening parenthesis. Test
-        // the source expression's first token for the return context.
-        if (precedence(kind(t))>=5 && reg(CURRENT)>0 && directArithmetic(first)) {
-            arithmeticHint(a,z);
-        }
+        if (precedence(kind(t))>=5) { arithmeticHint(a,z,hint,groups,prior); }
         // Handle type IDs describe the callee. Only two references to
         // one binding denote the same invocation. Independent calls
         // require a conversion diagnostic even for the same callee.
         if (x==y && kind(a)==ID && kind(z)==ID && io_get(LEFT,a)==io_get(LEFT,z)) {
-            badOperands(t,a,z);
+            badOperands(t,a,z,hint,groups,prior);
         }
         if (untypedNumber(x)) { rejectConversion(a,y,x); }
         rejectConversion(z,x,y);
@@ -3235,7 +3246,7 @@ i32 commonType(i32 first,i32 t, i32 a, i32 z) {
         }
         reject(400,t);
     }
-    if (x == VOID || y == VOID) { badOperands(t,a,z); }
+    if (x == VOID || y == VOID) { badOperands(t,a,z,hint,groups,prior); }
     if (x == y) { return x; }
     if (untypedNumber(x) && untypedNumber(y)) { return DECIMAL; }
     if ((floatHint(x) || x == INT) && (floatType(y) || y == PENDING_FMA)) {
@@ -3245,7 +3256,7 @@ i32 commonType(i32 first,i32 t, i32 a, i32 z) {
     if ((floatHint(y) || y == INT) && (floatType(x) || x == PENDING_FMA)) { return x; }
     if (x == INT && integerWidth(y) != 0) { return y; }
     if (y == INT && integerWidth(x) != 0) { return x; }
-    badOperands(t,a,z);
+    badOperands(t,a,z,hint,groups,prior);
     return 0;
 }
 
@@ -3322,7 +3333,9 @@ i32 construct(i32 t, i32 s) {
             i32 name = at();
             identifierSpelling();
             expect(58);
-            i32 value = tree(1);
+            i32 hint=0;
+            if (field!=0) { hint=valueType(field); }
+            i32 value = tree(1,hint,0,0);
             if (field == 0 || equal(field, name) != 1) {
                 fail(400, start(name), finish(at() - 1));
             }
@@ -3350,7 +3363,9 @@ i32 construct(i32 t, i32 s) {
 
 // The first typed peer fixes the element type for an inferred literal.
 // A surrounding array slot can instead supply the type during emission.
-i32 arrayLiteral() {
+i32 arrayLiteral(i32 hint) {
+    i32 itemHint=0;
+    if (arrayType(hint)) { itemHint=arrayElement(hint); }
     i32 t = at();
     expect(91);
     set(KIND, t, ARRAY);
@@ -3360,7 +3375,7 @@ i32 arrayLiteral() {
     i32 firstTypeHint = INT;
     i32 n = 0;
     while (true) {
-        i32 item = tree(1);
+        i32 item = tree(1,itemHint,0,0);
         if (handle(valueType(item)) || pointer(valueType(item)) || sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { storageError(item); }
         n = n + 1;
         if (head == 0) { head = item; }
@@ -3986,7 +4001,7 @@ i32 makeView(i32 t,i32 callee) {
     i32 n = 0;
     if (peek() != 41) {
         while (true) {
-            i32 arg = tree(1);
+            i32 arg = tree(1,0,0,0);
             n = n + 1;
             if (n == 1) {
                 set(LEFT, t, arg);
@@ -4150,17 +4165,39 @@ void checkClausePostfix(i32 first, i32 next) {
     }
 }
 
-i32 variant(i32 t) {
+i32 payloadHint(i32 k,i32 hint) {
+    if (compatibleTag(k,hint)) {
+        if (k==ERR) { return errorType(hint); }
+        return successType(hint);
+    }
+    // For a propagated constructor the success type comes from the
+    // use of '?', while an Err payload follows the function's result.
+    if (numberType(hint) && reg(CURRENT)>0) {
+        i32 ret=io_get(SYMBOL,reg(CURRENT));
+        if (compatibleTag(k,ret)) {
+            i32 next=recoverGroup(at(),40,41);
+            while (kind(next)==41) { next=next+1; }
+            if (kind(next)==63) {
+                if (k==ERR) { return errorType(ret); }
+                return hint;
+            }
+        }
+    }
+    return 0;
+}
+
+i32 variant(i32 t,i32 hint) {
     i32 k = variantName(t);
     if (k == 0 || (k != NONE && peek() != 40)) { reject(301, t); }
     set(OPERAND, t, finish(t));
     if (k != NONE) {
+        i32 expected=payloadHint(k,hint);
         expect(40);
         i32 payload = 0;
-        if (peek() != 41) { payload = tree(1); }
+        if (peek() != 41) { payload = tree(1,expected,0,0); }
         while (peek() == 44) {
             advance();
-            i32 extra = tree(1);
+            i32 extra = tree(1,0,0,0);
             payload = 0;
         }
         expect(41);
@@ -4354,7 +4391,7 @@ i32 allocation(i32 t) {
         if (r != reg(REGION)) { ownershipError(RES_ARENA,name); }
         save(CURSOR,comma+1);
     }
-    i32 a = tree(1);
+    i32 a = tree(1,0,0,0);
     expect(41);
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
@@ -4456,7 +4493,7 @@ i32 pointerExpr(i32 t) {
     if (exclusive && sharedViewHead(at())) {
         i32 previous = reg(LOAN_PLACE);
         save(LOAN_PLACE,-1);
-        a = tree(7);
+        a = tree(7,0,0,0);
         deferred = reg(LOAN_PLACE);
         save(LOAN_PLACE,previous);
         if (kind(a) == INDEX) {
@@ -4464,7 +4501,7 @@ i32 pointerExpr(i32 t) {
             i32 hint = valueType(index);
             if (hint != INT && hint != USIZE && hint != PENDING_TRY) { reject(400,index); }
         }
-    } else { a = tree(7); }
+    } else { a = tree(7,0,0,0); }
     i32 ty = valueType(a);
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
@@ -4591,7 +4628,7 @@ i32 pauseExpr(i32 t, i32 name) {
     }
     expect(40);
     if (timer) {
-        i32 ticks = tree(1);
+        i32 ticks = tree(1,0,0,0);
         set(LEFT, t, ticks);
         if (peek() == 44) { reject(400, name); }
     }
@@ -4647,7 +4684,7 @@ i32 taskExpr(i32 t) {
             return pauseExpr(t, name);
         }
     }
-    i32 a = tree(7);
+    i32 a = tree(7,0,0,0);
     i32 ty = valueType(a);
     set(END, t, finish(at() - 1));
     if (kind(a) != ID && kind(a) != 40) { sourceTypeError(a,NEED_HANDLE_EXPRESSION); }
@@ -4760,7 +4797,7 @@ i32 floatCall(i32 t, i32 k) {
         // argument syntax and arity before any operand name lookup.
         if (reg(CLAUSE)==CONST) { syntaxExpr(); }
         else {
-            i32 a = tree(1);
+            i32 a = tree(1,0,0,0);
             if (last == 0) { set(RIGHT,t,a); }
             else { set(NEXT,last,a); }
             last = a;
@@ -4813,7 +4850,7 @@ i32 parallelBatch(i32 t) {
     i32 count = 0;
     i32 last = 0;
     while (peek() != 41) {
-        i32 a = tree(1);
+        i32 a = tree(1,0,0,0);
         count = count+1;
         // An exclusive loan requires a writable binding. A mutable view
         // held through const auto cannot be the output of either map.
@@ -4888,7 +4925,7 @@ bool enumName(i32 s) {
 
 // Parentheses can wrap an import qualifier, an enum type or an entire
 // generic callee. Leave ordinary field access to the expression parser.
-i32 groupedName(i32 first,i32 name) {
+i32 groupedName(i32 first,i32 name,i32 hint) {
     if (kind(name)!=ID && kind(name)!=SLICE) { return 0; }
     i32 last=name;
     while (last-name<name-first && kind(last+1)==41) { last=last+1; }
@@ -4909,7 +4946,7 @@ i32 groupedName(i32 first,i32 name) {
         i32 tag=variantName(name);
         if (tag!=0 && tag!=NONE && lookup(name)==0) {
             save(CURSOR,last+1);
-            return variant(name);
+            return variant(name,hint);
         }
     }
     if (!application) {
@@ -4939,7 +4976,7 @@ i32 groupedName(i32 first,i32 name) {
     return namedValue(name,s);
 }
 
-i32 primary() {
+i32 primary(i32 hint,i32 groups,i32 prior) {
     i32 t = at();
     i32 k = peek();
     // Specifications forbid these primary forms before typing their
@@ -4951,7 +4988,7 @@ i32 primary() {
     }
     if (k == FN) { return lambdaValue(t); }
     if (taskPrefix(t)) { return taskExpr(t); }
-    if (k == 91) { return arrayLiteral(); }
+    if (k == 91) { return arrayLiteral(hint); }
     if (k == DECIMAL) { advance(); set(VALUE,t,DECIMAL); return t; }
     if (k == INT || k == TRUE || k == FALSE) {
         advance();
@@ -4979,7 +5016,7 @@ i32 primary() {
                 return allocation(name);
             }
         }
-        i32 selected=groupedName(t,name);
+        i32 selected=groupedName(t,name,hint);
         if (selected!=0) { return selected; }
         if (kind(name) == ID && kind(name+1) == 41 &&
             (floatOp(name) != 0 || (reg(CLAUSE) == 0 && batchName(name)))) {
@@ -4997,7 +5034,7 @@ i32 primary() {
         // Grouped float intrinsics above remain available in contracts.
         if (reg(CLAUSE)!=0) { checkClausePostfix(name,recoverGroup(t,40,41)); }
         advance();
-        i32 v = tree(1);
+        i32 v = tree(1,hint,groups+1,prior);
         expect(41);
         return v;
     }
@@ -5021,7 +5058,7 @@ i32 primary() {
         i32 dest = readType();
         expect(62);
         expect(40);
-        i32 child = tree(1);
+        i32 child = tree(1,0,0,0);
         expect(41);
         if (reg(CLAUSE) != CONST && (!numberType(dest) ||
             (valueType(child) != INT && !floatHint(valueType(child)) && !numberType(valueType(child))))) {
@@ -5038,7 +5075,9 @@ i32 primary() {
             advance();
             set(VALUE, t, INT);
         } else {
-            i32 child = tree(7);
+            i32 operandHint=0;
+            if (k==45 && numberType(hint)) { operandHint=hint; }
+            i32 child = tree(7,operandHint,groups,prior);
             set(RIGHT, t, child);
             if (k == 33) {
                 // A contract's ! operand must already be boolean.
@@ -5050,6 +5089,10 @@ i32 primary() {
             } else {
                 if (reg(CLAUSE) != CONST && valueType(child) != INT && valueType(child) != PENDING_TRY &&
                     !numberType(valueType(child)) && !floatHint(valueType(child))) {
+                    if (operandHint!=0 && arithmeticTail(groups)) {
+                        hintMismatch(prior,operandHint);
+                        hintMismatch(child,operandHint);
+                    }
                     fail(400, start(t), finish(at() - 1));
                 }
                 set(VALUE, t, valueType(child));
@@ -5092,7 +5135,7 @@ i32 primary() {
         ownershipFailure(RES_ERASE, start(t), finish(at() - 1));
     }
     if (s==0 && peek()==APPLY) { reject(301,t); }
-    if (s == 0) { return variant(t); }
+    if (s == 0) { return variant(t,hint); }
     if (peek() == 46 && io_get(SYMBOL, s) == IMPORT) {
         advance();
         i32 member = at();
@@ -5168,10 +5211,10 @@ i32 namedValue(i32 t,i32 s) {
 // Only a complete argument can borrow a local callable. Forwarded
 // parameters keep their original context. No reborrowing or storage.
 i32 argument(i32 param) {
-    if (param == 0) { return tree(1); }
+    if (param == 0) { return tree(1,0,0,0); }
     i32 expected = namedType(param);
     if (!callbackRef(expected)) {
-        i32 arg=tree(1);
+        i32 arg=tree(1,expected,0,0);
         // Diagnose the argument before checking the enclosing result.
         // Preserve deferred callback checks when only aliases differ.
         i32 ty=valueType(arg);
@@ -5186,7 +5229,7 @@ i32 argument(i32 param) {
     i32 t = at();
     while (kind(t) == 40) { t = t + 1; }
     if (!erasure(t)) {
-        i32 arg = tree(1);
+        i32 arg = tree(1,0,0,0);
         if (kind(arg) != ID || !callbackRef(valueType(arg))) { reject(400, arg); }
         return arg;
     }
@@ -5494,10 +5537,13 @@ void earlierTaskExit(i32 loop, bool extra) {
     }
 }
 
-i32 tree(i32 min) {
+// A new destination resets groups and prior. Transparent groups retain
+// both the diagnostic expectation and the earlier arithmetic operand.
+// These values never change the syntax depth or the checked tree.
+i32 tree(i32 min,i32 hint,i32 groups,i32 prior) {
     enter();
     i32 first = at();
-    i32 a = primary();
+    i32 a = primary(hint,groups,prior);
     i32 postfix = 0;
     while (peek() == 40 || peek() == 46 || peek() == 91 || peek() == 63) {
         postfix = postfix + 1;
@@ -5546,7 +5592,7 @@ i32 tree(i32 min) {
             }
             i32 outer = reg(HELD);
             i32 owner = holdIndexedBase(a);
-            i32 index = tree(1);
+            i32 index = tree(1,0,0,0);
             save(HELD, outer);
             expect(93);
             set(START, t, start(a));
@@ -5604,7 +5650,13 @@ i32 tree(i32 min) {
         i32 level = precedence(peek());
         advance();
         i32 incoming = reg(OWNED);
-        i32 z = tree(level + 1);
+        i32 rhsHint=0;
+        i32 earlier=prior;
+        if (level>=5 && numberType(hint)) {
+            rhsHint=hint;
+            if (earlier==0) { earlier=a; }
+        }
+        i32 z = tree(level+1,rhsHint,groups,earlier);
         height=height+1;
         if (height>TREE_LIMIT) { reject(100,at()); }
         if (level <= 2 && reg(OWNED) != incoming) { rejectConditionalMove(first, a, z, incoming); }
@@ -5619,9 +5671,9 @@ i32 tree(i32 min) {
             k = valueType(a);
             if (k == INT) { k = valueType(z); }
         } else {
-            k = commonType(first,t, a, z);
+            k = commonType(t,a,z,hint,groups,prior);
             if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
-                badOperands(t,a,z);
+                badOperands(t,a,z,hint,groups,prior);
             }
         }
         if (level <= 4) {
@@ -8087,7 +8139,7 @@ void proveTermination() {
 }
 
 i32 expression(i32 expected) {
-    const auto root = tree(1);
+    const auto root = tree(1,expected,0,0);
     save(LAST_EXPR, root);
     if (reg(DESTINATION) == 0) { permitWait(root); }
     return emit(root, expected);
@@ -8630,7 +8682,7 @@ void contracts(i32 s, i32 count) {
             continue;
         }
         expect(40);
-        i32 root = tree(1);
+        i32 root = tree(1,0,0,0);
         expect(41);
         set(END, t, finish(at() - 1));
         set(LEFT, t, root);
@@ -8708,7 +8760,7 @@ i32 matchStatement() {
     i32 matchToken = at();
     advance();
     expect(40);
-    i32 root = tree(1);
+    i32 root = tree(1,0,0,0);
     expect(41);
     i32 ty = valueType(root);
     if (!tagged(ty)) { typeReason(NEED_TAGGED); reject(400, root); }
@@ -10276,7 +10328,7 @@ void theorem(i32 t) {
     advance();
     save(CLAUSE, PROVE);
     expect(40);
-    i32 root = tree(1);
+    i32 root = tree(1,0,0,0);
     expect(41);
     expect(59);
     set(END, t, finish(at() - 1));
@@ -10327,7 +10379,7 @@ i32 loopStatement(i32 t) {
     // Parse in source order, but guard each visit to the loop head
     // before evaluating even a false (or trapping) condition.
     expect(40);
-    i32 test = tree(1);
+    i32 test = tree(1,0,0,0);
     expect(41);
     // The deferred proof assumes every statement runs at most once.
     // Only a literal false test excludes a backedge without a variant.
@@ -10352,7 +10404,7 @@ i32 loopStatement(i32 t) {
         save(CLAUSE, INVARIANT);
         advance();
         expect(40);
-        i32 predicate = tree(1);
+        i32 predicate = tree(1,0,0,0);
         expect(41);
         set(END, clause, finish(at() - 1));
         set(LEFT, clause, predicate);
@@ -10370,7 +10422,7 @@ i32 loopStatement(i32 t) {
         save(CLAUSE, DECREASES);
         advance();
         expect(40);
-        i32 measure = tree(1);
+        i32 measure = tree(1,0,0,0);
         expect(41);
         set(END, clause, finish(at() - 1));
         set(LEFT, clause, measure);
@@ -10601,7 +10653,7 @@ i32 statement() {
             // A void function cannot return even a void call. Resolve
             // the operand first for its range and any earlier errors.
             if (peek() != 59) {
-                i32 root=tree(1);
+                i32 root=tree(1,0,0,0);
                 expect(59);
                 i32 actual=valueType(root);
                 if (actual==VOID) { sourceTypeError(root,NEED_VALUE_RESULT); }
@@ -10613,7 +10665,7 @@ i32 statement() {
             }
         } else {
             if (peek() == 59) { typeFailure(NEED_RETURN_VALUE,start(t),finish(at())); }
-            i32 root = tree(1);
+            i32 root = tree(1,ty,0,0);
             save(LAST_EXPR, root);
             permitWait(root);
             v = emit(root, ty);
@@ -10768,7 +10820,7 @@ i32 valueStatement(i32 t, i32 k) {
         identifierSpelling();
         expect(61);
         statementConstructor(k);
-        i32 root = tree(1);
+        i32 root = tree(1,k,0,0);
         if (handle(valueType(root))) {
             if (k != AUTO) { rejectConversion(root,k,valueType(root)); }
             if (kind(root) != 40 && kind(root) != SPAWN) { ownershipError(RES_HANDLE, root); }
@@ -10863,7 +10915,7 @@ i32 valueStatement(i32 t, i32 k) {
             if (peek()!=61) { expect(59); }
             save(CURSOR,t);
         }
-        i32 target = tree(1);
+        i32 target = tree(1,0,0,0);
         if (peek() == 61) {
             if (inventoryMode()) {
                 if (kind(target)==ID) {
@@ -18385,7 +18437,7 @@ void constants() {
         save(MODULE_ID, m);
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, s + 2);
-        i32 root = tree(1);
+        i32 root = tree(1,0,0,0);
         expect(59);
         i32 checked = checkConstant(root, valueType(s), 0);
         set(ARITY, s + 1, root);
