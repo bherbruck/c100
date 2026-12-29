@@ -37,6 +37,7 @@
 - bench/combined_scale.py
 - bench/compaction.md
 - bench/compiler-0.124.md
+- bench/compiler-0.136.md
 - bench/compiler-o2-cost.json
 - bench/compiler-o2-full.json
 - bench/compiler-o2-llc.json
@@ -108,6 +109,7 @@
 - bench/live-columns-before.json
 - bench/live-columns.json
 - bench/live-compiler-0.124.json
+- bench/live-compiler-0.136.json
 - bench/live-compiler.json
 - bench/live-compiler.md
 - bench/live-compiler.py
@@ -158,6 +160,7 @@
 - bench/pending-results.md
 - bench/pending.py
 - bench/phases-0.124.json
+- bench/phases-0.136.json
 - bench/pipeline-0.124.json
 - bench/pipeline-0.124.md
 - bench/pipeline-0.94.json
