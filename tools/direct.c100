@@ -1823,10 +1823,11 @@ const i32 ENTRY_PROOF=157;
 const i32 TEXT_INVENTORY=231;
 const i32 PROJECT_COVERAGE=158;
 i32 projectProofPlan(i32 cursor) {
-    i32 end=limit(cursor+1);
+    i32 end=editorDirectory(cursor+1);
     if (end<0) { return 2; }
     i32 count=3;
     i32 pin=0;
+    i32 task=0;
     bool report=false;
     bool scan=false;
     bool strict=false;
@@ -1846,7 +1847,11 @@ i32 projectProofPlan(i32 cursor) {
         end=limit(start);
         if (end<0) { return 2; }
         count=count+1;
-        if (key==PIN && pin==0) { pin=count; continue; }
+        if (key==PIN && pin==0 && editorDirectory(start)>=0) { pin=count; continue; }
+        if (entry && key==TASK && task==0 && taskName(start,end)) {
+            task=count;
+            continue;
+        }
         if (entry && key==PROOF_TIMEOUT && !expired && end==start+1 && io_read(start)==48) {
             expired=true;
             continue;
@@ -1860,7 +1865,11 @@ i32 projectProofPlan(i32 cursor) {
         if (strict) { options=1; }
         if (expired) { options=options+2; }
         if (!report) { options=options+4; }
-        send(ENTRY_PROOF); send(options);
+        // Keep the output selector last so early input failures
+        // retain the same JSON or text diagnostic convention.
+        send(ENTRY_PROOF);
+        if (task!=0) { send(task); }
+        send(options);
     } else { send(PROJECT_COVERAGE); }
     return io_finish();
 }

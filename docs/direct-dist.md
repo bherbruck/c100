@@ -1113,12 +1113,28 @@ PATH='' bin/c100 prove --project examples/project --entry --json
 PATH='' bin/c100 prove --project examples/project --certificate-coverage --json
 ```
 
-Place `--entry` immediately after the directory. The application needs
-a synchronous `i32 main()`. Add `--strict` to block every undecided or
-refuted obligation. Add `--timeout 0` to exercise an exhausted analysis
-budget. These options can be combined. Positive time budgets are
-unavailable. The ordinary inventory keeps runtime guards on optional
-unknowns. It does not issue a certificate.
+Place `--entry` immediately after the directory. The default entry is
+a synchronous `i32 main()`. For an async application, add `--async NAME`
+to select a zero-argument async function returning `i32` or `u32` in
+`main.c100`. For example, from the extracted installation run
+
+```sh
+mkdir task-proof
+cp examples/async.c100 task-proof/main.c100
+bin/c100 lock --project task-proof --entry --async answer -o proof-pins
+PATH='' bin/c100 prove --project task-proof --entry --async answer --locked proof-pins --json
+```
+
+The compiler checks the selected declaration on each pass and inventories
+the entire graph without running any task. A missing or incompatible
+task fails with `E0400` even when the entry also declares `main`.
+Suite coverage accepts no task selector.
+
+Add `--strict` to block every undecided or refuted obligation. Add
+`--timeout 0` to exercise an exhausted analysis budget. These options
+can be combined. Positive time budgets are unavailable. The ordinary
+inventory keeps runtime guards on optional unknowns. It does not issue
+a certificate.
 
 Omit `--json` on an entry or file proof for a line per obligation, with
 its source location, verdict and enforcement, followed by totals. A
@@ -1140,7 +1156,7 @@ proofs and coverage scans reject C imports with `E0600`, even with a
 valid lock.
 
 For a locked entry use `--locked PINS` with the directory from
-`lock --project DIR --entry -o PINS`. The coverage command instead
+`lock --project DIR --entry [--async NAME] -o PINS`. The coverage command instead
 uses the suite pins from `lock --project DIR -o PINS`. Every test root
 needs its own lock, even if it shares a file with another root.
 See [project coverage](seed-certificates.md#scanning-a-project) for
