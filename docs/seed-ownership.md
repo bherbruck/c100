@@ -52,11 +52,31 @@ The checker assigns a bit to each owner parameter or local declaration.
 A set bit denotes a live owner. Every normal function exit requires
 an empty set. A block must discharge all its own locals. Two branches
 that reach the same join must agree on the live set. A returning branch
-does not contribute to the join. Loop guards, backedges, `break` and
-`continue` preserve the set at loop entry. The conditional side of a
-short-circuit expression cannot consume an owner from the surrounding
-scope. The seed can consequently reject some programs whose reachable
-paths need a finer analysis.
+does not contribute to the join.
+
+A loop guard can transfer ownership. In this example `take` consumes
+the slot even when the guard is false.
+
+```c100
+bool take(own i32* p) {
+    bool positive = *p > 0;
+    free(p);
+    return positive;
+}
+
+void drain(own i32* p) {
+    while (take(move p)) {
+        p = alloc(0);
+    }
+}
+```
+
+Falling through the body or using `continue` must restore the live set
+from before the test so the guard can run again. A `break` must match
+the live set after the test, just like the false exit. Nested loops
+check their own targets. The same rule applies to task handles consumed
+by `await`. The conditional side of a short-circuit expression still
+cannot consume an owner from the surrounding scope.
 
 ## Thin function slots
 

@@ -205,6 +205,73 @@ def tag_theorems(cli, zero):
     print("Verified Option and Result mutation, propagation, dead arms and proof diagnostics")
 
 
+def loop_ownership(cli, zero):
+    """A consumed guard joins breaks after the test and backedges before it."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory)/"guard.c100"
+        def check(text, *, reject=False):
+            src.write_text("module guard;" + text)
+            outcomes = []
+            for cc in (zero, cli):
+                doc = json.loads(run(cc, "check", src, "--json", status=int(reject)))
+                assert doc["ok"] == (not reject), doc
+                if reject:
+                    d = doc["diagnostics"][0]
+                    assert (d["code"], d["file"]) == ("E0500", str(src)), d
+                    outcomes.append((doc["revision"], d["start"], d["end"]))
+                else:
+                    outcomes.append(doc["revision"])
+            assert outcomes[0] == outcomes[1], (text, outcomes)
+
+        take = "bool take(own i32* p){bool yes=*p>0;free(p);return yes;}"
+        entry = "i32 main(){auto p=alloc(1);"
+        body = entry + """
+            i32 n=0;
+            while(take(move p) && n<5){
+                n=n+1;
+                if(n<3){p=alloc(1);continue;}
+                p=alloc(0);
+            }
+            #check(n==3);
+            p=alloc(1);
+            while(take(move p)){
+                auto q=alloc(1);
+                while(take(move q)){break;}
+                break;
+            }
+            p=alloc(1);
+            while(take(move p)){return 42;}
+            return 0;
+        }"""
+        src.with_name("items.c100").write_text("module items;pub " + take)
+        for text in (take+body, "import items;"+body.replace("take(", "items.take(")):
+            check(text)
+            for cc in (zero, cli):
+                assert run(cc, "eval", src, "main") == b"42\n"
+
+        for statement in (
+            "while(take(move p)){}",
+            "while(take(move p)){continue;}",
+            "while(take(move p)){p=alloc(1);break;}",
+            "while(take(move p)){p=alloc(1);return 42;}",
+            "while(take(move p)){auto q=alloc(1);break;}",
+            "while(take(move p)){free(p);break;}",
+            "while(take(move p)){break;}free(p);",
+            "auto b=&*p;while(take(move p)){break;}auto n=*b;",
+            "auto q=alloc(7);while(take(move p)){free(q);break;}free(q);",
+            "while(take(move p)){auto q=alloc(1);while(take(move q)){q=alloc(0);break;}break;}",
+            "while(true && take(move p)){break;}",
+        ):
+            check(take + entry + statement + "return 0;}", reject=True)
+
+        # Task handles use the same linear state. The awaited handle
+        # cannot be consumed a second time by a continue or fallthrough.
+        start = "async bool yes(){return true;}async i32 go(){auto t=yes();while(await t){"
+        for action in ("break;", "return 42;", "continue;", ""):
+            check(start + action + "}return 42;}", reject=action in ("continue;", ""))
+    print("Matched owner and task transfers in loop guards, nested exits and rejected backedges")
+
+
 def proof_errors(cli, zero):
     """Exercise both the temporary-lock and supplied-lock rejection paths."""
     with tempfile.TemporaryDirectory() as directory:
@@ -913,6 +980,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     resources(args.cli.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
+    loop_ownership(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
     strict_certificates(args.cli.resolve(), args.zero.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
