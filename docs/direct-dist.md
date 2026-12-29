@@ -2378,7 +2378,24 @@ bin/c100 schedule examples/packets.c100 example --runs 16 --seed 1 --input-hex 0
 bin/c100 schedule examples/packets.c100 example --replay packets.json
 ```
 
-Supply `--root DIR` and `--locked PIN` before the function name.
+For a file, put `--root DIR` and `--locked PIN` before the function
+name when needed. For a directory, use `--project DIR` with the optional
+entry lock directory `--locked PINS`. For example, reuse the
+[async project](#use-a-project-directory) above.
+
+```sh
+PATH='' bin/c100 schedule --project app --locked pins read_one --runs 3
+bin/c100 schedule --project app --locked pins read_one --input-hex 2a --save read.json
+bin/c100 schedule --project app --locked pins read_one --replay read.json
+```
+
+A plain trial works with an empty PATH. For project save and replay,
+the adapter snapshots `main.c100` and the supplied lock or generates
+a private lock. It rechecks the graph and participant files before
+publishing a witness or printing a replay verdict. Replacing a witness
+during replay also invalidates the operation. Save to a new file outside
+the supplied lock directory. Keep inputs stable until the command exits.
+
 Use `--save FILE` last. An explicit empty script (`--input-hex ''`)
 behaves like an omitted script. Replay takes no other trial options.
 The planner accepts 1 to 1,000 trials, with a default of one. Each
