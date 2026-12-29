@@ -1798,7 +1798,7 @@ i32 main(){return A()+B();}
                 assert request("reload 1")["error"] == "incompatible interface"
                 source.write_text(mixed.replace("x+cap","x+cap+1"))
                 info = request("reload 1")
-                assert info["ok"] and info["semantic_reused"] == 0,info
+                assert info["ok"] and info["semantic_reused"] == 8,info
                 assert request("call tick 2")["value"] == 4
                 print("quit",file=child.stdin,flush=True)
                 assert child.wait(timeout=5)==0
@@ -1840,10 +1840,10 @@ i32 fail(i32 x){return 12/x;}
                     source.write_text(invalid)
                     assert not request("reload 7")["ok"]
                     assert request("call main")["value"]==64
-                # A token-count change invalidates every mixed cache slot.
+                # Shift only scalar bodies. Recheck the changed body and view.
                 source.write_text(effects.replace("x+extra","x+extra+1"))
                 info=request("reload 7")
-                assert info["ok"] and info["semantic_checked"]==6,info
+                assert info["ok"] and info["semantic_checked"]==2,info
                 assert request("call main")["value"]==43
                 print("quit",file=child.stdin,flush=True)
                 assert child.wait(timeout=5)==0

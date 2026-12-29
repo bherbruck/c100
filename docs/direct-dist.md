@@ -2907,8 +2907,15 @@ checker indexes top-level names while reading declarations. It walks
 local bindings first and compares exact names on hash collisions.
 
 An interpreted watch of a single module can reuse unchanged integer and
-Boolean bodies from the last successful revision. It requires matching
-declaration positions, token counts and exact bytes outside bodies.
+Boolean bodies from the last successful revision. In mixed modules,
+the compiler compares the tokens of each declaration prefix in order.
+If whitespace or comments change, the single-file path compares fresh
+lexical boundaries and spelling in both images. A cached body still
+requires identical bytes between its braces. If another body grows or
+shrinks, scalar entries can move. The compiler maps each function and
+constant separately, since their positions can change by different
+amounts. It rechecks record operations after any token displacement
+and rebuilds the native callback dispatcher group.
 The live checker rechecks changed and complex bodies, reconstructs call
 edges and validates effects before committing. Termination and proof
 dependencies disable this optimization. Imported graphs use the
