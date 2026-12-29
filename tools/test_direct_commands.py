@@ -4036,9 +4036,20 @@ def project_bindings(folder):
             env={"PATH": ""}, timeout=10)
 
     for reason in (b"", b"E5000 at [0,0)", b"E5301 at [3,1)", b"T0001 at [0,1)",
-                   b"E5301 at [0,1", b"E5301 at [0,1)\0extra"):
+                   b"E5301 at [0,1", b"E5301 at [0,1)\0extra",
+                   b"E0301 at [0,0)\nR2", b"E0301 at [0,0)\nR1\nR1",
+                   b"E5301 at [0,1)\nR1", b"E0400 at [0,1)\nT0001 at [0,1)",
+                   b"E0301 at [0,0)\nN0 0", b"E0400 at [0,1)\nTbool i32\x1b",
+                   b"E0400 at [0,1)\nT"+b"a"*127):
         result = diagnostic(reason)
         assert result.returncode == 2 and not result.stdout, result
+    for code, note in (("0301", "R1"), ("0301", "N0 7"), ("0302", "N1 4"),
+                       ("0400", "Tbool i32"), ("0400", "R2"), ("0701", "R1")):
+        line = f"E{code} at [0,9)".encode()
+        result = diagnostic(line + b"\n" + note.encode())
+        assert result.returncode == 0 and result.stdout == line + b"\n", result
+    note = b"Exceeded cells per array (limit 2048, requested 4097)"
+    assert diagnostic(b"E0200 at [1,2)\n"+note).stdout == note + b"\nE0200 at [1,2)\n"
     converted = diagnostic(b"capacity note\nE5200 at [1,2)")
     assert converted.returncode == 0 and converted.stdout == b"capacity note\nE0200 at [1,2) (imported module)\n"
 
@@ -4102,6 +4113,14 @@ def project_bindings(folder):
         source.rename(root / "lib.c100")
         source.symlink_to("lib.c100")
         run("status", *project, status=2)
+
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        source = Path(tmp) / "main.c100"
+        for body, message in (("void main(){}", b"E0400 at [14,27)\n"),
+                              ("i32 main(){return true;}", b"E0400 at [32,36)\n"),
+                              ("i32 main(){return 999999999999;}", b"E0401 at [32,44)\n")):
+            source.write_text("module entry; " + body)
+            assert run("index", "--project", tmp, status=1).stderr == message
 
     # The task selector is checked on the same graph as the bindings.
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
