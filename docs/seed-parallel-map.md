@@ -535,6 +535,8 @@ job adapter passes the original caller depth unchanged.
 | `retirePool` | `@drain58` | Detach the pool, stop and join all recorded workers, then release the mapping. |
 | `launchWorker` | `@forks59` | Manage the socket pair, register every launched PID and drop inherited owner endpoints before worker readiness. |
 | `auditOutcomes` | `@audit60` | Validate every worker report and the final claim counter before ranking failures or staging output. |
+| `checkClaims` | `@audit67` | Reconcile the stop bit, terminal claims and highest reported index. |
+| `inspectBatch` | `@audit178` | Check that each positive index has one owner and validate the selected status before publication. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -618,21 +620,33 @@ must be released before reporting failure. The parent copies successful
 words into private scratch before releasing the mapping. A failed launch,
 join or release raises T0007 at the map call and prevents publication.
 
-Both parallel paths audit every quiescent slot, including those that
-cannot win. Job indices must be below the input count and the number
-of claims. The worker that ran the highest job retains its index in
-its slot. Each worker that neither trapped nor cancelled makes one
-final claim after the queue empties or stops, even if it ran no job.
+Fresh and pooled teams of threads or processes audit every quiescent
+slot, including those that cannot win. Job indices must be below the
+input count and the number of claims. The worker that ran the highest
+job retains its index in its slot. Each worker that neither trapped
+nor cancelled makes one final claim after the queue empties or stops,
+even if it ran no job.
 The low 31 counter bits must therefore equal the highest index plus
 one, plus the number of workers reporting success. This rejects a
 full counter with no record of the final job before staging output.
 
 The stop bit must agree with the presence of failed jobs. Two failures
 cannot claim the same index, even when one cancelled and the other
-trapped. Idle workers may share index zero with a real job. The owner
-only rescans earlier slots on a second or later failure, with at most
-120 comparisons for 16 workers. Only `parallel_try_map` can report
-cancellation. Success and cancellation carry zero span words.
+trapped. Idle workers may share index zero with a real job. Every
+positive index belongs to one worker, including successful jobs.
+For example, a five-job batch with three workers can finish with
+counter eight and indices `[4,0,0]`. The same counter and `[4,4,0]`
+would require two workers to have claimed job four. The owner checks
+positive indices against a private array of 16 words, at most 120
+comparisons. A second or later failure also requires a scan of earlier
+failure records, including job zero.
+
+Only `parallel_try_map` can report cancellation. Success and cancellation
+carry zero span words. The checked owner accepts status zero only with
+a clear stop bit. A stopped batch must return cancellation or a trap
+number from 1 through 14. The adapter narrows the result to 32 bits
+only after the checked owner has replaced any invalid status with
+the reserved value 2,147,483,648.
 
 On a failed guard the checked `routeBatchTrap` policy uses the presence
 of a private record to identify a worker. It requests an atomic stop
@@ -1227,12 +1241,14 @@ output and result only after a successful call.
 The `//+isol` and `//+send` blocks supply isolated batch setup and shared
 [publication policy](#checked-scheduling-policy). Persistent pools use
 `//+team` to acquire or reuse shared storage, `//+fork` for worker
-launch and `//+halt` for teardown. Both parallel modes use `//+jobs` to reconcile
-the claim counter with the slots and `//+scan` to validate individual
-reports and select the winner. The `//+fail` block routes failures in
-both modes. The packer checks its four scalar arguments, three callbacks
-and exact depth and remainder guard sequences. It translates the two
-failure exits to `ret i64 7` so the handler cannot call `@guard`
+launch and `//+halt` for teardown. In all four parallel modes, the
+`//+owns` block takes seven scalar arguments and seven callbacks.
+It calls `//+jobs` to reconcile the claim counter with the slots,
+checks for duplicate positive indices, then calls `//+scan` to
+validate individual reports and select the winner. The `//+fail`
+block routes failures. The packer checks its four scalar arguments,
+three callbacks and exact depth and remainder guard sequences.
+It translates the two failure exits to `ret i64 7` so the handler cannot call `@guard`
 recursively. Thread ticket and report lookup also run inside this
 handler. The packer checks each four-scalar signature and the exact
 sequence of depth, division and overflow guards. It checks eleven
