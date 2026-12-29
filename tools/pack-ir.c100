@@ -887,7 +887,6 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
                             usize dst,usize m,usize resultPtr) {
     if (cells>1152921504606846975 || n>=cells) { return 0; }
     usize room=cells-n;
-    if (m>=room) { return 0; }
     usize bytes=cells*8;
     usize maximum=18446744073709551615;
     if (scratch==0 || scratch%8!=0 || scratch>maximum-bytes) { return 0; }
@@ -903,14 +902,18 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
         if (src<areaEnd && scratch<srcEnd) { return 0; }
         if (src<resultEnd && resultPtr<srcEnd) { return 0; }
     }
+    // n < cells leaves at least one frame cell. Only a nonempty
+    // destination can consume the rest, and only after a strict check.
     if (m!=0) {
+        if (m>=room) { return 0; }
+        room=room-m;
         if (dst==0 || dst>maximum-m) { return 0; }
         usize dstEnd=dst+m;
         if (dst<areaEnd && scratch<dstEnd) { return 0; }
         if (dst<resultEnd && resultPtr<dstEnd) { return 0; }
         if (src<dstEnd && dst<srcEnd) { return 0; }
     }
-    return room-m;
+    return room;
 }
 
 // Isolated batches own one mapping per call. A complete launch joins
