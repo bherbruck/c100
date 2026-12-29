@@ -584,10 +584,18 @@ i32 testResult() {
     i32 i = 0;
     bool task=io_read(0)==64;
     if (task) { i=1; }
+    i32 end=i;
+    while (end<14 && io_read(end)>=0) { end=end+1; }
+    if (io_read(end)!= -1) { return 2; }
+    return resultValue(i,end,task);
+}
+
+i32 resultValue(i32 i,i32 end,bool task) {
+    if (end-i<2 || end-i>12 || io_read(end-1)!=10) { return 2; }
     bool negative = io_read(i) == 45;
     if (negative) { i = i+1; }
     if (io_read(i) == 48) {
-        if (negative || io_read(i+1) != 10 || io_read(i+2) != -1) { return 2; }
+        if (negative || i+2!=end) { return 2; }
         return 0;
     }
     i32 first = i;
@@ -598,9 +606,86 @@ i32 testResult() {
         value = value*10 + cast<i64>(byte-48);
         i = i+1;
     }
-    if (i == first || io_read(i+1) != -1 || value > 4294967295 ||
+    if (i == first || i+1!=end || value > 4294967295 ||
         (negative && value > 2147483648) || (!negative && !task && value > 2147483647)) { return 2; }
     return 3;
+}
+
+// Preserve the interpreter's exact output, including embedded NULs and
+// newlines, until we know it is one complete result of the required type.
+// NUL R task result NUL process-status NUL.
+i32 batchValue() {
+    i32 task=io_read(2);
+    if (task!=48 && task!=49) { return 2; }
+    i32 stop=3;
+    while (stop<16 && io_read(stop)>0) { stop=stop+1; }
+    if (io_read(stop)!=0) { return 2; }
+    i32 end=endDigits(stop+1);
+    i32 status=natural(stop+1,end);
+    if (io_read(end)!=0 || io_read(end+1)!= -1) { return 2; }
+    if (status==1 || status==101) {
+        if (stop!=3) { return 2; }
+        return status;
+    }
+    if (status!=0) { return 2; }
+    i32 verdict=resultValue(3,stop,task==49);
+    if (verdict==3) {
+        /* Returned */ lit(2362586017673589458);
+        copyRange(3,stop);
+        if (io_finish()!=0) { return 2; }
+    }
+    return verdict;
+}
+
+// Map one status to a progress line, then independently count the same
+// status stream at the end. Input and tool errors take priority.
+i32 batchClass(i32 status) {
+    if (status==0) { return 0; }
+    if (status==1 || status==3 || status==101) { return 1; }
+    return 2;
+}
+
+i32 batchLabel() {
+    i32 end=endDigits(2);
+    i32 status=natural(2,end);
+    if (status<0 || status>255 || io_read(end)!=0 || io_read(end+1)!= -1) { return 2; }
+    if (batchClass(status)==2) { /* ERROR (tool or input) */ lit(8063872176357681477); lit(8132837952354530927); lit(686709); }
+    if (status==0) { /* PASS */ lit(175431888); }
+    if (status==1) { /* FAIL (source) */ lit(8493733105756168390); lit(87650802); }
+    if (status==3) { /* FAIL (result) */ lit(8343984020099588294); lit(87897717); }
+    if (status==101) { /* FAIL (trap) */ lit(7054274472904384710); lit(5360); }
+    return io_finish();
+}
+
+// NUL J count NUL, one decimal status and space per entry, NUL.
+i32 batchSummary() {
+    i32 p=endDigits(2);
+    i32 count=natural(2,p);
+    if (count<1 || count>4096 || io_read(p)!=0) { return 2; }
+    i32 errors=0;
+    i32 failed=0;
+    i32 i=0;
+    while (i<count) {
+        i32 start=p+1;
+        p=endDigits(start);
+        i32 status=natural(start,p);
+        if (status<0 || status>255 || io_read(p)!=32) { return 2; }
+        i32 kind=batchClass(status);
+        if (kind==2) { errors=errors+1; }
+        if (kind==1) { failed=failed+1; }
+        i=i+1;
+    }
+    if (io_read(p+1)!=0 || io_read(p+2)!= -1) { return 2; }
+    i32 written=io_number(count-errors-failed);
+    /*  passed, */ lit(2331056113261770784);
+    written=io_number(failed);
+    /*  failed, */ lit(2331056111361749792);
+    written=io_number(errors);
+    /*  errors */ lit(509722396242592);
+    put(10);
+    if (io_finish()!=0 || errors!=0) { return 2; }
+    if (failed!=0) { return 1; }
+    return 0;
 }
 
 // The private --tokens entry reads the compiler-generated C header to
@@ -4613,6 +4698,9 @@ i32 main() {
         return caseList(caseRows(0,caseEnd(0)));
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==82) { return batchValue(); }
+        if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
+        if (io_read(0)==0 && io_read(1)==74) { return batchSummary(); }
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }

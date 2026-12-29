@@ -433,6 +433,14 @@ each test needs a synchronous `i32 main()` returning exactly zero. The
 suite continues after a rejected source, trap or nonzero result.
 Checking and creating suite locks need no such entry.
 
+The C100 planner validates each interpreter result as one complete
+decimal line. Missing results, embedded NULs and extra newlines count
+as errors. For both file lists and project suites it classifies each
+test status, checks the number of statuses against the planned count
+and prints totals. A rejected source, trap or nonzero program result
+makes the suite exit 1. An input or tool error takes priority and exits
+2. The shell launches the children and forwards output and statuses.
+
 A suite check with no `--entry` reports `OK tests/NAME` for each successful
 root and a final count on stdout. The compiler sends the first failure per
 rejected root to stderr, including the failing file, file-relative byte

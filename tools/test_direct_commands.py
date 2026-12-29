@@ -85,6 +85,34 @@ def verify(planner):
     print(f"Direct command planner passed {runs} valid orders and invalid framing checks")
 
 
+def test_batch_protocol(planner):
+    """Project results must survive the pipe byte for byte."""
+    def check(frame, status=2, output=b""):
+        p = subprocess.run([planner, "--interpret"], input=b"\0" + frame, capture_output=True,
+                           env={"PATH": ""}, timeout=10)
+        assert (p.returncode, p.stdout, p.stderr) == (status, output, b""), (frame[:60], p)
+
+    check(b"R00\n\0000\0", 0)
+    check(b"R0-2147483648\n\0000\0", 3, b"Returned -2147483648\n")
+    check(b"R14294967295\n\0000\0", 3, b"Returned 4294967295\n")
+    check(b"R0\0001\0", 1)
+    check(b"R1\000101\0", 101)
+    for value in (b"", b"0", b"@0\n", b"-0\n", b"0\n\n", b"0\0\n", b"0\n0\n",
+                  b"2147483648\n", b"-2147483649\n"):
+        check(b"R0" + value + b"\0000\0")
+    for tail in (b"\0000", b"\0000\0x", b"\00000\0", b"\0001\0", b"\000101\0", b"\0003\0"):
+        check(b"R00\n" + tail)
+    check(b"B0\0", 0, b"PASS")
+    check(b"B101\0", 0, b"FAIL (trap)")
+    check(b"B255\0", 0, b"ERROR (tool or input)")
+    check(b"J4\0000 1 3 101 \0", 1, b"1 passed, 3 failed, 0 errors\n")
+    check(b"J5\0000 1 3 101 2 \0", 2, b"1 passed, 3 failed, 1 errors\n")
+    check(b"J4096\0" + b"0 " * 4096 + b"\0", 0, b"4096 passed, 0 failed, 0 errors\n")
+    for data in (b"J0\0\0", b"J1\0\0", b"J2\0000 \0", b"J1\0000 0 \0", b"J1\0000 ",
+                 b"J1\0000 \0x", b"J1\00000 \0", b"J1\000256 \0", b"B256\0", b"B1\0x"):
+        check(data)
+
+
 def schedule_parser(planner):
     """Only a complete framed trace can yield schedule option words."""
     import json
@@ -3709,6 +3737,7 @@ if __name__ == "__main__":
         exact_pins(folder)
         schedule_parser(folder / "bin/c100-plan")
         verify(folder / "bin/c100-plan")
+        test_batch_protocol(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)
         exercise_programs(folder)

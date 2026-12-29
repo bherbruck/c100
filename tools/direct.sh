@@ -1767,10 +1767,14 @@ perform() {
             63) compile --project > /dev/null ;;
             64) compile --project-locked > /dev/null ;;
             65)
-                if [ -n "$pin" ]; then result=$(compile --interpret-project-locked)
-                else result=$(compile --interpret-project)
-                fi
-                if [ "$result" != 0 ]; then printf 'Returned %s\n' "$result" >&2; exit 3; fi ;;
+                (
+                    if [ -n "$task" ]; then printf '\000R1'; else printf '\000R0'; fi
+                    status=0
+                    if [ -n "$pin" ]; then compile --interpret-project-locked || status=$?
+                    else compile --interpret-project || status=$?
+                    fi
+                    printf '\000%s\000' "$status"
+                ) | "$bin/c100-plan" --interpret >&2 ;;
             164)
                 check_kind=0
                 if [ "$project" = 61 ]; then check_kind=2; fi
@@ -2499,9 +2503,7 @@ fi
 
 # Each child owns its cleanup trap. Collect its status before continuing
 # so a rejection can never run a previous test's executable.
-passed=0
-failed=0
-errors=0
+outcomes=
 test_one() {
     if [ -n "$task" ]; then printf 'TEST %s --async %s\n' "$source" "$task" >&2
     else printf 'TEST %s\n' "$source" >&2; fi
@@ -2509,13 +2511,10 @@ test_one() {
     (set -e; resolve_source "$@"; perform)
     status=$?
     set -e
-    case $status in
-        0) passed=$((passed+1)); label=PASS ;;
-        1) failed=$((failed+1)); label='FAIL (source)' ;;
-        3) failed=$((failed+1)); label='FAIL (result)' ;;
-        101) failed=$((failed+1)); label='FAIL (trap)' ;;
-        *) errors=$((errors+1)); label='ERROR (tool or input)' ;;
-    esac
+    label=$(printf '\000B%s\000' "$status" | "$bin/c100-plan" --interpret) ||
+        fail 'invalid test status'
+    [ -n "$label" ] || fail 'missing test status'
+    outcomes="$outcomes$status "
     printf '%s %s\n' "$label" "$source" >&2
 }
 if [ "$project" = 62 ]; then
@@ -2527,12 +2526,12 @@ if [ "$project" = 62 ]; then
 $names
 EOF
 else
+    total=0
+    for index in $entries; do total=$((total+1)); done
     for index in $entries; do
         pick "$index" "$@"
         source=$selected
         test_one "$@"
     done
 fi
-printf '%s passed, %s failed, %s errors\n' "$passed" "$failed" "$errors"
-if [ "$errors" -ne 0 ]; then exit 2; fi
-if [ "$failed" -ne 0 ]; then exit 1; fi
+printf '\000J%s\000%s\000' "$total" "$outcomes" | "$bin/c100-plan" --interpret
