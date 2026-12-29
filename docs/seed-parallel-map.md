@@ -253,6 +253,7 @@ job adapter passes the original caller depth unchanged.
 | `pooledBatch` | `@batch57` | Acquire or reuse shared storage, grow the team, prepare and dispatch work, and stage successful results. |
 | `retirePool` | `@drain58` | Detach the pool, stop and join all recorded workers, then release the mapping. |
 | `launchWorker` | `@forks59` | Manage the socket pair, register every launched PID and drop inherited owner endpoints before worker readiness. |
+| `auditOutcomes` | `@audit60` | Validate every worker report and the final claim counter before ranking failures or staging output. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -327,6 +328,23 @@ input. A negative mapping result means failure. A mapping at address zero
 must be released before reporting failure. The parent copies successful
 words into private scratch before releasing the mapping. A failed launch,
 join or release raises T0007 at the map call and prevents publication.
+
+Both parallel paths audit every quiescent slot, including those that
+cannot win. Job indices must be below the input count and the number
+of claims. A completed batch includes one final out-of-range claim
+per worker. An interrupted batch has the stop bit set and at least
+one failed job. Only `parallel_try_map` can report cancellation. Success
+and cancellation carry zero span words. Traps use codes 1 through 14
+and a nonempty span within the largest source file in the graph.
+The four-word records carry no module ID, so this bound cannot prove
+that a span points into the correct file.
+
+Only validated successes get the private rank 65,536. This prevents
+a malformed failure index from matching the success sentinel. The
+owner rejects an inconsistent report with T0007 at the map call
+without staging any words. The worker queue assigns each index and
+only runtime adapters record cancellation or a trap. Checked source
+has no interface to supply a report.
 
 The serial, isolated and pooled paths all pass their selected outcome
 to `resolveBatch`. It calls the private copy adapter only for success.
@@ -431,7 +449,8 @@ output and result only after a successful call.
 The `//+isol` and `//+send` blocks supply isolated batch setup and shared
 [publication policy](#checked-scheduling-policy). Persistent pools use
 `//+team` to acquire or reuse shared storage, `//+fork` for worker
-launch and `//+halt` for teardown.
+launch and `//+halt` for teardown. The `//+scan` block validates worker
+reports in both parallel modes.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -448,7 +467,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all sixty runtime
+The two-input verification additionally checks all sixty-one runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
@@ -463,7 +482,12 @@ watch the destination before a trap, repeat 3,072 calls at changing
 widths and check descriptor and PID counts. Host-side `strace` injection
 checks the wait order and retry count for interrupted waits, unexpected
 return values and wait errors. It also covers resource failures, partial
-launches, child read failures and teardown. Pool tests force stale
+launches, child read failures and teardown. Test-only instrumentation
+overwrites quiescent worker records in both modes, verifies that no
+staging or destination writes occurred, and checks the three PID joins
+and single unmap on each rejection. An imported guard beyond the end
+of the entry file must retain its exact trap span with or without pins.
+Pool tests force stale
 flags on each side and interrupt the first send and read in both the
 owner and every worker. They also force a mapping at address zero,
 repeat shutdown during cleanup and check the address, length and order

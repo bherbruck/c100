@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import re
 import signal
+import struct
 import subprocess
 import tempfile
 
@@ -332,6 +333,90 @@ def counts(folder, exe, expected, wanted, isolated=False):
         assert trace.count("mmap(") == trace.count("munmap(") == int(wanted > 0), trace
 
 
+def imported_outcome(folder, stream, tools):
+    # This failing guard is beyond the end of main.c100. Its span must
+    # survive the audit unchanged, independently of framing and lock bytes.
+    entry = ("module batch;import worker;\n" +
+             BATCH[BATCH.index("i32 main"):].replace("add_five,", "worker.add_five,"))
+    worker = ("module worker;" + " " * 500 +
+              "pub #pure #terminates u32 add_five(u32 x) #requires(x<5){return x+5;}")
+    src = folder / "main.c100"
+    src.write_text(entry)
+    (folder / "worker.c100").write_text(worker)
+    expected = run(ZERO, "run", src, "--print-result", status=101)
+    start = worker.index("#requires")
+    end = worker.index("{", start)
+    assert start > len(entry) and expected == (b"", f"T0004 at [{start},{end})\n".encode())
+    bundle = entry.encode() + b"\0" + worker.encode()
+    pin = command([stream, "--lock"], bundle)
+    ir = command([stream, "--modules-print-result"], bundle)
+    assert command([stream, "--locked-print-result"], bundle + b"\0\0" + pin) == ir
+    assert f"%limit = or i64 0, {len(worker)}\n".encode() in ir
+    _, exe = compile_module(folder, "imported", ir, 0, tools)
+    assert run(exe, status=101) == expected
+
+
+def malformed_outcomes(folder, stream, tools):
+    # No checked job can supply the worker records. Overwrite the counter,
+    # launch gate and three quiescent slots from one short test-only pipe
+    # write immediately before the owner reads them. Even staging is illegal.
+    inspect = b"  %counter = load atomic i32, ptr %shared acquire, align 4\n"
+    stage = b"define internal void @batchStage(i32 %depth, i64 %token, i64 %addr) {\n"
+    inject = b"""  %len = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 0, i64 0, ptr %shared, i64 56)
+  %ready = icmp eq i64 %len, 56
+  br i1 %ready, label %scan, label %short
+short:
+  call void @exit(i32 98)
+  unreachable
+scan:
+"""
+    start = BATCH.index("parallel_map")
+    stop = BATCH.index(";", start)
+    expected = (101, b"", f"T0007 at [{start},{stop})\n".encode())
+    empty = (0, 0, 0, 0)
+    trap = (0, 4, 1, 9)
+    stopped = 2**31 + 5
+    reports = [
+        (stopped, (65536, 4, 1, 9), empty),  # old success sentinel
+        (stopped, (5, 4, 1, 9), empty),
+        (stopped, (0, 15, 1, 9), empty),
+        (stopped, (0, 2**31, 1, 9), empty),
+        (stopped, (0, 4, 9, 1), empty),
+        (stopped, (0, 4, 0, 0), empty),
+        (stopped, (0, 4, 1, len(BATCH) + 1), empty),
+        (stopped, (0, 2**32 - 1, 0, 0), empty),  # plain map cannot cancel
+        (stopped, trap, (3, 15, 1, 9)),  # losing slot still matters
+        (stopped, empty, empty),
+        (2**31 + 3, (3, 4, 1, 9), empty),  # index not claimed
+        (8, trap, empty),
+        (8, (0, 0, 8, 10), empty),
+        (8, (5, 0, 0, 0), empty),
+        (7, empty, empty),  # incomplete claims
+        (9, empty, empty),
+    ]
+    log = folder / "outcomes.log"
+    for mode in ("--print-result", "--isolated-result"):
+        ir = watch_output(command([stream, mode], BATCH.encode()))
+        first = b"  %unchanged = icmp eq i64 %first, 0"
+        assert ir.count(inspect) == ir.count(stage) == ir.count(first) == 1
+        ir = ir.replace(first, b"  %all = load i320, ptr %watched, align 8\n  %unchanged = icmp eq i320 %all, 0")
+        ir = ir.replace(inspect, inject + inspect).replace(stage, stage + b"  call void @exit(i32 97)\n")
+        for level in (0, 2):
+            _, exe = compile_module(folder, "outcomes", ir, level, tools)
+            for claims, a, b in reports:
+                data = struct.pack("<14I", claims, 1, *a, *b, *empty)
+                p = subprocess.run(["strace", "-qq", "-o", log, "-e",
+                                    "trace=fork,wait4,shutdown,munmap", exe],
+                                   input=data, capture_output=True, timeout=15)
+                trace = log.read_text()
+                assert (p.returncode, p.stdout, p.stderr) == expected, (mode, claims, a, b, p, trace)
+                launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
+                reaped = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
+                assert len(launched) == 3 and launched == reaped, trace
+                assert trace.count("shutdown(") == (3 if mode == "--print-result" else 0), trace
+                assert trace.count("munmap(") == 1 and trace.rindex("wait4(") < trace.index("munmap("), trace
+
+
 def pool_pressure(folder, stream, tools):
     short = repeated(3).encode()
     long = repeated(1024).encode()
@@ -605,7 +690,7 @@ usize taskState(usize item){
     return 7;
 }
 usize noParent(usize item){return 0;}
-usize claimed(usize item){#check(item==2);return 1;}
+usize taskClaimed(usize item){#check(item==2);return 1;}
 usize oneWord(usize item){#check(item==2);return 1;}
 void claimForOne(usize item,usize caller){#check((item==2 || item==4) && caller==1);}
 void cold(usize item){#check(item==4);}
@@ -649,15 +734,15 @@ void taskJoins(){
     #check(!awaitTask(4,1,taskState,noParent,claimForOne,cold,checkOne,noItems));
     #check(!awaitTask(1,1,forbidden,forbidden,badLink,none,none,noItems));
     #check(!awaitTask(0,1,forbidden,forbidden,badLink,none,none,noItems));
-    #check(!awaitTask(2,1,forbidden,claimed,badLink,none,none,noItems));
+    #check(!awaitTask(2,1,forbidden,taskClaimed,badLink,none,none,noItems));
     #check(!awaitTask(5,1,taskState,noParent,badLink,none,none,noItems));
-    #check(consumeTask(2,1,42,1,taskState,claimed,oneWord,consume,copyResult,checkTwo));
+    #check(consumeTask(2,1,42,1,taskState,taskClaimed,oneWord,consume,copyResult,checkTwo));
     #check(consumeTask(2,0,42,1,taskState,noParent,oneWord,consume,copyResult,checkTwo));
-    #check(consumeTask(2,1,0,0,taskState,claimed,noParent,consume,noCopy,checkTwo));
-    #check(!consumeTask(2,1,42,8193,taskState,claimed,forbidden,badLink,noCopy,none));
-    #check(!consumeTask(2,1,42,2,taskState,claimed,oneWord,badLink,noCopy,none));
-    #check(!consumeTask(2,1,0,1,taskState,claimed,oneWord,badLink,noCopy,none));
-    #check(!consumeTask(2,1,42,0,taskState,claimed,noParent,badLink,noCopy,none));
+    #check(consumeTask(2,1,0,0,taskState,taskClaimed,noParent,consume,noCopy,checkTwo));
+    #check(!consumeTask(2,1,42,8193,taskState,taskClaimed,forbidden,badLink,noCopy,none));
+    #check(!consumeTask(2,1,42,2,taskState,taskClaimed,oneWord,badLink,noCopy,none));
+    #check(!consumeTask(2,1,0,1,taskState,taskClaimed,oneWord,badLink,noCopy,none));
+    #check(!consumeTask(2,1,42,0,taskState,taskClaimed,noParent,badLink,noCopy,none));
     #check(!consumeTask(2,0,0,0,taskState,noParent,noParent,badLink,noCopy,none));
     #check(!consumeTask(2,1,42,1,taskState,noParent,forbidden,badLink,noCopy,none));
     #check(!consumeTask(5,1,42,1,taskState,forbidden,forbidden,badLink,noCopy,none));
@@ -715,7 +800,7 @@ void turns(){
     #check(spawnTask(4,taskState,noParent,cold));
     #check(!spawnTask(0,forbidden,forbidden,none));
     #check(!spawnTask(3,taskState,forbidden,none));
-    #check(!spawnTask(2,noParent,claimed,none));
+    #check(!spawnTask(2,noParent,taskClaimed,none));
     #check(completeTask(1,oneItem,taskState,finishing));
     #check(!completeTask(1,noItems,forbidden,badLink));
     #check(!completeTask(1,oneItem,noParent,badLink));
@@ -902,7 +987,38 @@ void wirePolicy(){
     #check(serveWorker(9,8,errorWire,badAction)==2);
     #check(serveWorker(9,8,staleWire,badAction)==2);
 }
+usize doneReport(usize records,usize slot,usize field){
+    #check(records==8 && slot<2 && field<4);
+    return 0;
+}
+usize lastReport(usize records,usize slot,usize field){
+    if(slot==0 && field==0){return 65535;}
+    if(slot==0 && field==1){return 4294967295;}
+    if(records==9 && slot==0 && field==2){return 1;}
+    return 0;
+}
+void onlyDone(usize ranks,usize slot,usize position){
+    #check(ranks==16 && slot<2 && position==65536);
+}
+void lastRank(usize ranks,usize slot,usize position){
+    #check(ranks==16 && slot<2 && position==65535+slot);
+}
+usize pickDone(usize ranks,usize width){#check(ranks==16 && width==2);return width;}
+usize pickFirst(usize ranks,usize width){#check(ranks==16 && width==2);return 0;}
+usize skipTake(usize records,usize slot,usize target){#check(false);return 0;}
+usize takeLast(usize records,usize slot,usize target){
+    #check(records==8 && slot==0 && target==24);
+    return 4294967295;
+}
+void auditPolicy(){
+    #check(auditOutcomes(65536,2,65538,10,0,8,16,24,doneReport,onlyDone,pickDone,skipTake)==0);
+    #check(auditOutcomes(65536,2,2147549184,10,1,8,16,24,lastReport,lastRank,pickFirst,takeLast)==4294967295);
+    #check(auditOutcomes(65536,2,2147549184,10,1,9,16,24,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549184,10,0,8,16,24,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549183,10,1,8,16,24,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+}
 void workers(){
+    auditPolicy();
     wirePolicy();
     #check(runClaims(0,0,fakeClaim,noInvoke,none));
     #check(runClaims(65536,65536,fakeClaim,noInvoke,none));
@@ -1404,6 +1520,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("audit-rank", POLICY_CASE.replace("lastReport,lastRank", "lastReport,onlyDone")),
+        ("audit-take", POLICY_CASE.replace("pickFirst,takeLast", "pickFirst,skipTake")),
         ("launch-discard", POLICY_CASE.replace("forkDenied,closeGood", "forkDenied,writerOnly")),
         ("launch-remember", POLICY_CASE.replace("didRemember,never,noBind", "noRemember,never,noBind")),
         ("launch-receive", POLICY_CASE.replace("didRemember,linkReady", "didRemember,never")),
@@ -1505,11 +1623,11 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 60
+    assert len(definitions) >= 61
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks"}),
-               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
+               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply", "audit"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
                         ("--input-tcp", {"socks", "tcpin", "drops"})):
@@ -1534,7 +1652,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1559,7 +1677,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1589,11 +1707,11 @@ def checked_policy(folder, stream, tools):
                        (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536"),
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
-                       (59, b" 16\n")):
+                       (59, b" 16\n"), (60, b"2147483648")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1675,7 +1793,7 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
-                     (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork")):
+                     (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
@@ -1702,6 +1820,8 @@ def main():
         _, stream = compile_module(folder, "compiler", compiler, 0, tools)
         exercise(folder, stream, tools)
         inherited_links(folder, stream, tools)
+        imported_outcome(folder, stream, tools)
+        malformed_outcomes(folder, stream, tools)
         pool_pressure(folder, stream, tools)
         checked_policy(folder, stream, tools)
     print("Checked C100 policy, serial, pooled and isolated workers, ordered cancellation, traps, cleanup and rollback passed")
