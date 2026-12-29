@@ -889,14 +889,16 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
     return Snapshot{base:base,size:size,tail:tail};
 }
 
-// GRF1 is a private snapshot from the same checked process as the
-// following Edddd or NAV2. The path is a series of ASCII identifiers.
+// A private GRF snapshot comes from the same checked process as the
+// following error or navigation table. GRF2 is only for an imported
+// error with a detail note. Paths are series of ASCII identifiers.
 // Retain the path indices only until this response has been published.
 i32 graphFirst(i32 i) { return coord(io_get(GRAPH_FILES,i)); }
 i32 graphLast(i32 i) { return coord(io_get(GRAPH_FILES,i)+3); }
 
 i32 graphRead(i32 size,bool complete) {
-    if (io_read(0)!=71 || io_read(1)!=82 || io_read(2)!=70 || io_read(3)!=1 || io_read(6)<0) { return -1; }
+    if (io_read(0)!=71 || io_read(1)!=82 || io_read(2)!=70 || io_read(6)<0) { return -1; }
+    if (io_read(3)!=1 && (complete || io_read(3)!=2)) { return -1; }
     i32 count=coord(4);
     if (count>1023 || (!complete && count!=1)) { return -1; }
     i32 at=7;
@@ -957,7 +959,7 @@ void graphUri(i32 item) {
 }
 
 // The checker emits exactly one Edddd at [a,b) diagnostic on rejection.
-// A root E0200 can add a bounded line naming the exhausted resource.
+// Root and GRF2 errors can carry one code-specific, bounded note.
 // Treat every other child failure as an infrastructure error. Never turn
 // a broken checker invocation into an empty diagnostic list.
 struct Diagnostic { i32 code; i32 low; i32 high; };
@@ -1100,7 +1102,7 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
         code=code*10+io_read(i)-48;
         i=i+1;
     }
-    if (code==0 || io_read(i)!=32 || io_read(i+1)!=97 || io_read(i+2)!=116 ||
+    if (code==0 || code==5000 || io_read(i)!=32 || io_read(i+1)!=97 || io_read(i+2)!=116 ||
         io_read(i+3)!=32 || io_read(i+4)!=91) { return bad; }
     i=i+5;
     i32 low=0;
@@ -1120,12 +1122,20 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
         i=i+1;
     }
     if (high<low || io_read(i)!=41 || io_read(i+1)!=10) { return bad; }
+    // Validate the original code and all of the note before restoring
+    // the internal dependency marker. GRF1 errors never carry a note.
+    bool detailed=start>0 && io_read(3)==2;
     if (io_read(i+2)!=-1) {
+        if (start>0 && !detailed) { return bad; }
         if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
         else {
             if (io_read(i+2)==82) { if (!ruleNote(code,i+2,note)) { return bad; } }
             else { if (!conversionNote(code,i+2,note)) { return bad; } }
         }
+    }
+    if (detailed) {
+        if (code>=5000 || io_read(i+2)==-1) { return bad; }
+        code=code+5000;
     }
     if (graphMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
     return Diagnostic{code:code,low:low,high:high};
@@ -1310,7 +1320,7 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
         i32 origin=graphFirst(1);
         sourceRange(GRAPH_BYTES+origin,graphLast(1)-origin,low-origin,high-origin);
         /* },"message":" */ lit(7477048085448267389); lit(72257893);
-        diagnosticMessage(code,GRAPH_BYTES,low,high);
+        diagnosticText(code,GRAPH_BYTES,low,high,NOTES+slot*128);
         emit(34); emit(125); emit(93);
     }
     emit(125);

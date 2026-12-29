@@ -234,7 +234,7 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
                 // Entry sessions carry the actual dependency span and the
                 // bytes that produced it. No filesystem lookup on reply.
                 if (editorOverlay()) {
-                    editorDiagnostic(code,begin,end);
+                    editorDiagnostic(code,begin,end,id,limit,requested);
                     return;
                 }
                 // The private child protocol marks dependency diagnostics.
@@ -277,6 +277,11 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
             coverageFailure(code,begin,end,id,limit,requested,note);
         }
     }
+    bool detail=diagnosticNote(code,id,limit,requested);
+    i32 ignored = io_error(code, begin, end);
+}
+
+bool diagnosticNote(i32 code,i32 id,i32 limit,u64 requested) {
     // Only the terminal path may reuse SPILLS. Editor conversions carry
     // the expected and actual scalar IDs in the two numeric detail fields.
     // The syntax retry above can replace the error before any note is sent.
@@ -303,17 +308,17 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
         } else {
             if (editorDetails()) { editorRuleNote(code); }
         }
+        return reg(SPILLS)>0;
     }
     if (code==200 && !namedEntry()) {
         save(SPILLS,0);
-        // Editor workers also understand this bounded detail line.
-        // Imported failures have already been remapped or returned.
         if (id!=0) {
             capacityMessage(id,limit,requested,true);
             noteByte(10,true);
         }
+        return reg(SPILLS)>0;
     }
-    i32 ignored = io_error(code, begin, end);
+    return false;
 }
 
 // Single punctuation tokens use ASCII codes. Two-byte operators use
@@ -29325,8 +29330,8 @@ i32 editorField(i32 item) { return io_get(CERT_STATE,EDITOR_FILES+item); }
 // start and end offsets, its directory grant, a NUL-terminated identifier
 // path and exactly end-start original bytes. The paths are slices of
 // disjoint import clauses. Source, paths and bindings fit in 8 MiB.
-void editorGraph(i32 first,i32 last) {
-    irByte(71); irByte(82); irByte(70); irByte(1);
+void editorGraph(i32 first,i32 last,i32 version) {
+    irByte(71); irByte(82); irByte(70); irByte(version);
     navOffset(last-first+1);
     i32 i=first;
     while (i<=last) {
@@ -29349,13 +29354,19 @@ void editorGraph(i32 first,i32 last) {
     }
 }
 
-void editorDiagnostic(i32 code,i32 begin,i32 end) {
+// GRF2 carries one dependency followed by the original diagnostic code
+// and its bounded detail. The plain reporter accepts notes only for
+// original codes. GRF1 retains the +5000 marker for errors without notes.
+void editorDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     i32 item=editorField(0);
     while (item>0 && editorField(3*item)>begin) { item=item-1; }
     if (item==0) { i32 invalid=io_error(0,0,0); return; }
-    editorGraph(item,item);
+    i32 version=1;
+    if (diagnosticNote(code,id,limit,requested)) { version=2; }
+    else { code=code+5000; }
+    editorGraph(item,item,version);
     if (editorChanged() || io_finish()!=0) { i32 stale=io_error(0,0,0); return; }
-    i32 sent=io_error(code+5000,begin,end);
+    i32 sent=io_error(code,begin,end);
 }
 
 // The binding index uses the navigation pass. Walk only original
@@ -30102,7 +30113,7 @@ void bindingReport() {
 
 void navFinish() {
     if (bindingIndex()) { bindingReport(); return; }
-    if (editorOverlay()) { editorGraph(1,editorField(0)); }
+    if (editorOverlay()) { editorGraph(1,editorField(0),1); }
     irByte(78); irByte(65); irByte(86);
     i32 count=io_get(VM_FRAME,1);
     if (io_get(VM_MID,0)!=0) { irByte(4); navArguments(count); }
@@ -63876,7 +63887,7 @@ void compile(i32 profileFirst,i32 profileStop) {
     // A private editor probe returns only the resolved graph, never a
     // semantic success report. main still checks concurrent changes.
     if (io_mode()==EDITOR_CHECK && editorOverlay() && io_lock(28,5,0)==1) {
-        editorGraph(1,editorField(0));
+        editorGraph(1,editorField(0),1);
         return;
     }
     if (liveMode()) { set(VM_FRAME,LIVE_GRAPH_END,reg(LEX_NEXT)); }

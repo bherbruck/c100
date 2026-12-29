@@ -245,14 +245,19 @@ arguments. A missing type argument list names the generic function. The
 editor validates the identifier in the checked document, skipping a module
 qualifier and scanner trivia when present. Only an ASCII identifier of up
 to 4096 bytes can be quoted. Malformed spans fall back to a general type
-message and unknown rule numbers invalidate the worker response. Imported
-module errors keep their existing dependency diagnostics.
+message and unknown rule numbers invalidate the worker response.
 
-For root capacity errors (`E0200`), push and pull diagnostics include
-the compiler's resource name, limit and requested count in the message
-when available. This also works under a project grant. The [MCP
-server](seed-mcp.md#source-diagnostics) exposes the same counts as
-JSON fields.
+Graph and entry sessions preserve these details for errors in imported
+modules, including transitive imports. A type mismatch, out-of-range
+literal, ownership conflict, effect violation or proof failure gets the
+same message in the main diagnostic and its related location. Names
+come from the checked dependency bytes. The raw server without graph
+snapshots still points at the import clause and omits dependency details.
+
+For capacity errors (`E0200`), push and pull diagnostics include the
+compiler's resource name, limit and requested count when available.
+The [MCP server](seed-mcp.md#source-diagnostics) exposes the same counts
+as JSON fields for root errors.
 
 ## Navigation in unsaved documents
 
@@ -400,8 +405,11 @@ NAV3 remain valid for documents without inferred locals.
 
 For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. Diagnostics include
-only the affected dependency. The editor validates file boundaries,
-identifier paths and record bounds before using them. It never opens a
+only the affected dependency. The private GRF1 format carries navigation
+snapshots or a dependency error without a note. GRF2 carries exactly
+one dependency, the original error code and a required, code-specific
+note. The editor validates file boundaries, identifier paths, record
+bounds and the complete note before using them. It never opens a
 path from this metadata. It indexes line and column positions every 256
 source bytes, resetting the counts at each file boundary. This avoids rescanning the entire source for
 each outline item. A checker failure or response budget failure returns
