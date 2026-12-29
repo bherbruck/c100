@@ -83,6 +83,15 @@ i32 main() {
     #check(net.ready_with(clock,wait,1,net.Budget{until:7,timer:0},0)==-110);
     #check(net.ready(driver,1,net.deadline(driver,0,0),0)==-22);
     u8[4] bytes=[4,3,2,1];
+    // A TLS driver tries its own buffers before blocking. Exercise the
+    // same short writes and a read timeout after three committed bytes.
+    auto tls=net.Tls{clock:clock,wait:wait,pull:read,push:write};
+    auto delivered=net.tls_write_all(tls,1,view(bytes,0,4),4,budget);
+    #check(delivered.count==4 && delivered.error==0);
+    u8[4] input=[1,2,3,4];
+    auto received=net.tls_read_exact(tls,1,view_mut(input,0,4),budget);
+    #check(received.count==3 && received.error==-110 && !received.eof);
+    #check(input[0]==42 && input[1]==42 && input[2]==42 && input[3]==4);
     auto packets=net.Datagrams{clock:clock,wait:wait,send:send,receive:receive};
     #check(net.send_packet(packets,1,2,view(bytes,0,4),budget)==-5);
     #check(net.receive_packet(packets,1,2,view_mut(bytes,0,4),budget)==-5);
