@@ -83,7 +83,7 @@ descriptors on process exit.
 
 ### Ownership and waiting
 
-Both plaintext and TLS programs include seven checked resource functions from
+Both plaintext and TLS programs include eight checked resource functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
@@ -99,6 +99,7 @@ for validating requests and committing provider results.
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `startTimer` | `@times48` | Validate the delay, arm a one-shot timer and transfer ownership or close on error. |
+| `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
 
 The adapter builds a loopback address or resolves a live listener before
 requesting a socket. The C100 policy rejects a missing address, an unknown
@@ -108,6 +109,12 @@ only after a successful TCP bind. Only a nonblocking connect can treat
 descriptor once and preserve the original error, even if close fails.
 Installation takes ownership on entry. A full table or a TLS setup failure
 cannot cause the caller to close the same descriptor twice.
+
+Accepting a connection borrows the listener for one `accept4` call.
+The adapter decodes the address returned by Linux. If the peer address
+is missing, malformed or outside loopback, `acceptStream` closes the
+peer once and returns `-13`, even if close fails. A valid peer transfers
+to the installer. Failure to install the peer leaves the listener usable.
 
 The timer policy converts a delay of 1 through 60,000 milliseconds
 to seconds and nanoseconds before creating a descriptor. The Linux
@@ -159,8 +166,15 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_shutdown(stream)` | Half-close the write direction. Success is 0. |
 | `linux_close(key)` | Retire any live resource. Success is 0. |
 
-`linux_read` and `linux_write` take 1 through 65,536 bytes. A wait accepts
-0 through 60,000 ms and returns 0 on readiness, including hangup or error.
+In plaintext programs, `streamTransfer` (`@flows51`) checks that
+`linux_read` and `linux_write` receive 1 through 65,536 bytes before
+looking up a key. It allows TCP streams in either direction and regular
+files for reading only. A single system call returns its actual count,
+including a short transfer or EOF. A reported count larger than the
+offered buffer returns `-5` and discards any staged read. The caller
+controls retries under the original deadline.
+
+A wait accepts 0 through 60,000 ms and returns 0 on readiness, including hangup or error.
 Check the next operation for the outcome. An empty zero-time poll returns
 `-11` and a positive wait that times out returns `-110`.
 An expired timer returns `-125` even when data is ready in the same poll.

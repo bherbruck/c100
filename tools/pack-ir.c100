@@ -1046,6 +1046,41 @@ isize transferPacket(usize sending,usize local,usize peer,usize bytes,usize coun
     return got;
 }
 
+// The accepted descriptor is private until the loopback address has
+// been checked. Both installers take ownership even on failure. Only
+// the listener is borrowed, and its descriptor never reaches the caller.
+type AcceptPeer = fn(isize listener,usize address)->isize;
+type PeerAllowed = fn(usize address)->bool;
+isize acceptStream(usize key,usize address,ResolveKey resolve,AcceptPeer accept,
+                   PeerAllowed allowed,InspectInput install,InspectInput release) {
+    if (address==0) { return -22; }
+    isize fd=resolve(key,1);
+    if (fd<0) { return -9; }
+    isize peer=accept(fd,address);
+    if (peer<0) { return peer; }
+    if (allowed(address)) { return install(peer); }
+    isize ignored=release(peer);
+    return -13;
+}
+
+// Borrow a TCP stream for either direction or a regular file for read.
+// Perform exactly one operation. Return EOF, short counts and transient
+// errors to std.net so it can enforce the original absolute deadline.
+type StreamCall = fn(isize fd,usize bytes,usize count)->isize;
+isize streamTransfer(usize writing,usize key,usize bytes,usize count,
+                     ResolveKey resolve,StreamCall read,StreamCall write) {
+    if (writing>1 || bytes==0 || count==0 || count>65536) { return -22; }
+    usize mask=10;
+    if (writing==1) { mask=2; }
+    isize fd=resolve(key,mask);
+    if (fd<0) { return -9; }
+    isize resultCount=0;
+    if (writing==1) { resultCount=write(fd,bytes,count); }
+    else { resultCount=read(fd,bytes,count); }
+    if (resultCount>0 && cast<usize>(resultCount)>count) { return -5; }
+    return resultCount;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1157,7 +1192,7 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the fifty leading policy functions
+// checked --compiler output. Only the fifty-two leading policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
@@ -1166,8 +1201,9 @@ void emit(i32 size) {
 // @range36 and @stage37 for library exports, @turns38..40, @bytes41,
 // @parks42, @ports43, @admit44 for freestanding entry validation,
 // @teams45 for isolated runs, @apply46 for result publication,
-// @plain47 for diagnostics, @times48 for cancellation timers and
-// @dgram49 for loopback UDP transfers.
+// @plain47 for diagnostics, @times48 for cancellation timers,
+// @dgram49 for loopback UDP transfers, @peers50 for TCP acceptance
+// and @flows51 for plaintext transfers.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1240,6 +1276,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+line\n */ 749126312092446511)) { return 32; }
     if (bytesAt(p+4,/* //+time\n */ 749125212715036463)) { return 33; }
     if (bytesAt(p+4,/* //+pack\n */ 750803033032175407)) { return 34; }
+    if (bytesAt(p+4,/* //+peer\n */ 752775574072274735)) { return 35; }
+    if (bytesAt(p+4,/* //+data\n */ 748006974761414447)) { return 36; }
     return 0;
 }
 
@@ -1307,6 +1345,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==47) { ints=4; limit=4; }
     if (index==48) { ints=1; limit=5; }
     if (index==49) { ints=7; limit=12; }
+    if (index==50) { ints=2; limit=7; }
+    if (index==51) { ints=4; limit=7; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1452,6 +1492,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==32) { first=47; limit=48; prefix=474214394992; }
     if (policy==33) { first=48; limit=49; prefix=495622908276; }
     if (policy==34) { first=49; limit=50; prefix=469786322788; }
+    if (policy==35) { first=50; limit=51; prefix=495840486768; }
+    if (policy==36) { first=51; limit=52; prefix=495925029990; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1475,14 +1517,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || index==46 || index==47 || index==48 || index==49)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=51))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=49) {
+        if (index>=36 && index<=51) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1605,7 +1647,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[34] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[36] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1672,7 +1714,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=34)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=36)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

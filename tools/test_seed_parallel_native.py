@@ -946,7 +946,47 @@ void packetPolicy(){
     #check(transferPacket(0,4,4,20,1,10,11,packetKey,packetName,local4,noSend,readPair)==-90);
     #check(transferPacket(0,6,6,20,3,10,11,packetKey,packetName,local6,noSend,readPair)==2);
 }
+isize streamKey(usize key,usize allow){
+    if(key==1 && allow==1){return 3;}
+    if(key==2 && allow==2){return 4;}
+    if(key==2 && allow==10){return 4;}
+    if(key==8 && allow==10){return 0;}
+    return -9;
+}
+isize takePeer(isize fd,usize address){#check(fd==3 && address==20);return 9;}
+isize busyPeer(isize fd,usize address){#check(fd==3 && address==20);return -11;}
+bool allowPeer(usize address){#check(address==20);return true;}
+bool denyPeer(usize address){#check(address==20);return false;}
+isize acceptKey(isize fd){#check(fd==9);return 7;}
+isize failedKey(isize fd){#check(fd==9);return -24;}
+isize noTransfer(isize fd,usize bytes,usize count){#check(false);return -5;}
+isize fileEnd(isize fd,usize bytes,usize count){#check(fd==0 && bytes==20 && count==65536);return 0;}
+isize transferTwo(isize fd,usize bytes,usize count){#check(fd==4 && bytes==20);return 2;}
+isize streamInterrupted(isize fd,usize bytes,usize count){return -4;}
+isize streamBusy(isize fd,usize bytes,usize count){return -11;}
+void streamPolicy(){
+    #check(acceptStream(1,0,noLookup,noName,never,forbiddenInput,forbiddenInput)==-22);
+    #check(acceptStream(2,20,streamKey,noName,never,forbiddenInput,forbiddenInput)==-9);
+    #check(acceptStream(1,20,streamKey,busyPeer,never,forbiddenInput,forbiddenInput)==-11);
+    #check(acceptStream(1,20,streamKey,takePeer,denyPeer,forbiddenInput,fakeRelease)==-13);
+    #check(acceptStream(1,20,streamKey,takePeer,allowPeer,failedKey,forbiddenInput)==-24);
+    #check(acceptStream(1,20,streamKey,takePeer,allowPeer,acceptKey,forbiddenInput)==7);
+    #check(streamTransfer(0,2,20,0,noLookup,noTransfer,noTransfer)==-22);
+    #check(streamTransfer(1,2,20,65537,noLookup,noTransfer,noTransfer)==-22);
+    #check(streamTransfer(2,2,20,1,noLookup,noTransfer,noTransfer)==-22);
+    #check(streamTransfer(1,2,0,1,noLookup,noTransfer,noTransfer)==-22);
+    #check(streamTransfer(0,1,20,1,streamKey,noTransfer,noTransfer)==-9);
+    #check(streamTransfer(1,8,20,1,streamKey,noTransfer,noTransfer)==-9);
+    #check(streamTransfer(0,8,20,65536,streamKey,fileEnd,noTransfer)==0);
+    #check(streamTransfer(0,2,20,4,streamKey,transferTwo,noTransfer)==2);
+    #check(streamTransfer(1,2,20,4,streamKey,noTransfer,transferTwo)==2);
+    #check(streamTransfer(0,2,20,1,streamKey,transferTwo,noTransfer)==-5);
+    #check(streamTransfer(1,2,20,1,streamKey,noTransfer,transferTwo)==-5);
+    #check(streamTransfer(0,2,20,4,streamKey,streamInterrupted,noTransfer)==-4);
+    #check(streamTransfer(1,2,20,4,streamKey,noTransfer,streamBusy)==-11);
+}
 void resourcePolicy(){
+    streamPolicy();
     packetPolicy();
     timerPolicy();
     endpointPolicy();
@@ -1125,6 +1165,10 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("peer-release", POLICY_CASE.replace("denyPeer,forbiddenInput,fakeRelease", "denyPeer,forbiddenInput,forbiddenInput")),
+        ("peer-install", POLICY_CASE.replace("allowPeer,acceptKey", "allowPeer,forbiddenInput")),
+        ("stream-read", POLICY_CASE.replace("fileEnd,noTransfer", "noTransfer,noTransfer")),
+        ("stream-write", POLICY_CASE.replace("noTransfer,streamBusy", "noTransfer,noTransfer")),
         ("packet-send", POLICY_CASE.replace("local4,send4,noReceive", "local4,noSend,noReceive")),
         ("packet-recv", POLICY_CASE.replace("local6,noSend,readPair", "local6,noSend,noReceive")),
         ("timer-release", POLICY_CASE.replace("almostSecond,neverGive,fakeRelease", "almostSecond,neverGive,forbiddenInput")),
@@ -1203,7 +1247,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 50
+    assert len(definitions) >= 52
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply"}),
@@ -1215,8 +1259,8 @@ def checked_policy(folder, stream, tools):
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
-    modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "times", "files", "views", "dgram"}))
-    modules.append((command([stream, "--linux-loopback-tls"], net), {"ports", "slots", "waits", "times", "views", "steps"}))
+    modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows"}))
+    modules.append((command([stream, "--linux-loopback-tls"], net), {"ports", "slots", "waits", "times", "views", "steps", "peers"}))
     modules.append((views, {"views", "cells"}))
     modules.append((command([stream, "--c-api"], b"module x;pub void f(slice<u8> a){}"), {"range", "stage"}))
     modules.append((command([stream, "--c-api"], b"module x;pub i32 f(){return 42;}"), set()))
@@ -1229,7 +1273,7 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1253,7 +1297,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == present, (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1280,11 +1324,11 @@ def checked_policy(folder, stream, tools):
                        (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
                        (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295"),
                        (43, b"115"), (44, b"1152921504606846975"), (45, b"264"), (46, b"65537"),
-                       (48, b"60000"), (49, b"65507")):
+                       (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1364,7 +1408,7 @@ def checked_policy(folder, stream, tools):
         invalid = starting_at(b"line") + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
-    for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack")):
+    for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
