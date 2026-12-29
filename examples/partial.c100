@@ -57,6 +57,28 @@ i64 no_peer(i64 peer,i64 until,i64 timer){#check(false);return -5;}
 i64 no_accept(i64 key){#check(false);return -5;}
 i64 exhausted(i64 key){return -24;}
 
+// The scripted client exercises the same cleanup and error precedence
+// as a connected peer without granting network access to this example.
+i64 dial(i64 until,i64 timer) {
+    #check(until==20 && timer==0);
+    return 12;
+}
+i64 denied_dial(i64 until,i64 timer) {return -13;}
+
+void peer_lifetime(net.Budget budget) {
+    auto client=net.Client{clock:clock,wait:wait,dial:dial,close:close_key,handle:handle};
+    #check(net.with_peer(client,budget)==0);
+    client.close=close_failure;
+    #check(net.with_peer(client,budget)==-4);
+    client.handle=reject_peer;
+    #check(net.with_peer(client,budget)==-32);
+    client.dial=denied_dial;
+    client.handle=no_peer;
+    client.close=no_close;
+    #check(net.with_peer(client,budget)==-13);
+    #check(net.with_peer(client,net.Budget{until:-110,timer:0})==-110);
+}
+
 void server_lifetime(net.Budget budget) {
     auto server=net.Server{clock:clock,wait:wait,accept:open_peer,close:close_key,handle:handle};
     auto ok=net.serve(server,4,3,budget);
@@ -152,6 +174,7 @@ i32 main() {
     auto budget=net.deadline(driver,13,0);
     #check(budget.until==20);
     lifetime(budget);
+    peer_lifetime(budget);
     server_lifetime(budget);
     file_lifetime(budget);
     datagram_lifetime();
