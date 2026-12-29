@@ -79,6 +79,13 @@ Open only the canonical absolute file URI for `DIR/main.c100`. Use the
 physical directory path and uppercase percent escapes for UTF-8 bytes
 outside letters, digits, slash and `-._~`.
 
+The checked C100 `entryOpen` policy records each attempted open for the
+snapshot, including a missing file, then verifies that the descriptor
+refers to a regular file. The Linux adapter enforces the directory and
+symlink restrictions during the open. The `entryChild` policy publishes
+the source and requested pin together. If either check fails, it closes
+the descriptors acquired for that attempt before reporting failure.
+
 The unsaved text replaces the root, including its import list. Each
 accepted edit, diagnostic pull and navigation query checks the entry
 signature, mandatory proofs and current on-disk dependencies. Locked
