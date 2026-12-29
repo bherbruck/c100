@@ -1259,6 +1259,18 @@ def trace(exe, source, tools):
     assert record.count('["live"], NULL, AT_EMPTY_PATH') == 3, record
 
 
+def replace_during_link(proc, log, path, data):
+    length = log.stat().st_size
+    print("reload 1", file=proc.stdin, flush=True)
+    deadline = time.monotonic()+10
+    while "-filetype=obj" not in log.read_text()[length:]:
+        assert time.monotonic()<deadline, log.read_text()[-1000:]
+        time.sleep(.005)
+    swap = path.with_suffix(".new")
+    swap.write_bytes(data)
+    swap.replace(path)
+
+
 def manual_race(exe, source, tools):
     """Replace detached inputs after the worker has checked its private copy."""
     text = (ROOT/'examples/midpoint.c100').read_text() + "i32 tick(i32 n){return n+1;}\n"
@@ -1282,15 +1294,7 @@ def manual_race(exe, source, tools):
             return json.loads(proc.stdout.readline())
 
         def raced(path, data):
-            length = log.stat().st_size
-            print("reload 1", file=proc.stdin, flush=True)
-            deadline = time.monotonic()+10
-            while "-filetype=obj" not in log.read_text()[length:]:
-                assert time.monotonic()<deadline, log.read_text()[-1000:]
-                time.sleep(.005)
-            swap = path.with_suffix(".new")
-            swap.write_bytes(data)
-            swap.replace(path)
+            replace_during_link(proc, log, path, data)
             rejected = ask()
             assert rejected["revision"] == 1 and rejected["error"] == "stale inputs", rejected
             assert rejected["activeCertificate"] == opened["activeCertificate"], rejected
@@ -1492,6 +1496,72 @@ i32 trap(i32 n) #requires(n>=0){return outer(n)/n;}
     assert dependencies == [[], [], ["4"], []], dependencies
     assert record.count("-filetype=obj") == 4
     assert record.count('"/proc/self/fd/3"') == 3
+
+
+def graph_race(exe, folder, tools):
+    """An entry, import or lock replacement during linking rejects a graph patch."""
+    root = folder / (exe.name + " graph race")
+    root.mkdir()
+    lock = root / "main.c100.lock"
+    entry = root / "main.c100"
+    leaf = root / "math.c100"
+    text = "module root; import math; i32 tick(i32 n){return math.plus(n);} i32 main(){return tick(40);}"
+    lib = "module math; pub i32 plus(i32 n){return n+1;}"
+    entry.write_text(text)
+    leaf.write_text(lib)
+    shell = ["/bin/sh", "-c"]
+    grants = [exe, root, folder, root, tools["C100_LLC"], tools["C100_LD"]]
+    pinned = command([*shell, 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                      "lock", *grants])
+    lock.write_bytes(pinned)
+    log = root / "patch.trace"
+    args = [shutil.which("strace"), "-f", "-qq", "-e", "trace=execveat",
+            "-e", "inject=execveat:delay_enter=150ms", "-o", log, *shell,
+            'printf "%s" "$$" > "$2/worker.pid" && '
+            'exec "$1" --live-project-native-locked "$5" "$6" 3< "$2" 4< "$3" 5< "$4"',
+            "manual", *grants]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            opened = ask()
+            assert opened["revision"] == 1 and opened["native"], opened
+            assert ask("step tick")["value"] == 1
+            pid = (root/"worker.pid").read_text()
+            parent = Path("/proc") / pid
+
+            def granted():
+                return {p.name:p.stat().st_ino for p in (parent/"fd").iterdir()}
+
+            def tables():
+                return [m for m in (parent/"maps").read_text().splitlines() if "rw-s" in m]
+
+            initial, mappings = granted(), tables()
+            changed = text.replace("math.plus(n)", "math.plus(n)+1")
+            for path in (leaf, lock, entry):
+                entry.write_text(changed)
+                good = path.read_bytes()
+                replace_during_link(proc, log, path, b"replaced")
+                refused = ask()
+                assert refused.get("error") == "stale inputs" and refused["revision"] == 1, refused
+                assert ask("status") == opened
+                assert ask("call tick 40")["value"] == 41
+                assert granted() == initial and tables() == mappings
+                path.write_bytes(good)
+            assert ask("reload 1")["revision"] == 2
+            assert ask("step tick")["value"] == 3
+            assert len(granted()) == len(initial)
+            assert len(tables()) == len(mappings)
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stdout.read() and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.stdin.close()
+                proc.wait(timeout=10)
 
 
 def project(exe, folder, tools):
@@ -4412,6 +4482,7 @@ def exercise(exe, folder, tools):
     launch_grants(exe, source, tools)
     trace(exe, source, tools)
     manual_race(exe, source, tools)
+    graph_race(exe, folder, tools)
     guarded(exe, source, tools)
     incremental(exe, source, tools)
     project(exe, folder, tools)

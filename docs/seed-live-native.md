@@ -772,4 +772,7 @@ previous image, certificate, handles and step state. A separate
 fault injection checks rejection on an unchanged VM reload when a
 metadata read fails. A project test compares edits against a fresh interpreter, checks
 rollback on a stale pin and changed import order, and traces patches
-when two callers share one imported dependency.
+when two callers share one imported dependency. A delayed native
+patch tests independent swaps of the entry, an import and the lock.
+The test compares open descriptors and shared mappings across each
+rejection and checks recovery on a fresh reload.
