@@ -2434,22 +2434,66 @@ bool suiteDiagnostic(i32 p,i32 end) {
     return found;
 }
 
+// Four digits distinguish early graph failures from a fully resolved
+// graph. Each file contributes fourteen 32-bit Linux stat words in hex.
+// The final sixteen hex digits cover the root and loaded import bytes.
+i32 suiteWidth(i32 mode) {
+    if (mode%2==1) { return 244; }
+    return 132;
+}
+
+bool suiteFields(i32 p,i32 end) {
+    i32 i=p;
+    while (i<p+4) {
+        if (!caseDigit(io_read(i))) { return false; }
+        i=i+1;
+    }
+    return scheduleHex(i,end);
+}
+
 // NUL Q mode name NUL worker bytes NUL exit status NUL. Verify the
 // echoed lock mode and name before using even a rejection. The byte
 // following the name selects successful JSON (1) or diagnostic (2).
 i32 suiteReceipt() {
     i32 mode=io_read(2);
     i32 stop=limit(3);
-    if ((mode!=44 && mode!=45) || !suiteName(3,stop) || !sameRange(2,stop,stop+1)) { return 2; }
+    if ((mode<40 || mode>45) || !suiteName(3,stop) || !sameRange(2,stop,stop+1)) { return 2; }
     i32 mark=stop+1+(stop-2);
     i32 p=mark+1;
     i32 end=limit(p);
     if (end<0 || io_read(end+2)!=0 || io_read(end+3)!= -1) { return 2; }
-    if (io_read(mark)==1 && io_read(end+1)==48 && checkSuccessEnd(checkRevision(p))==end) {
-        /* ok\n */ lit(177647);
+    bool ok=io_read(mark)==1;
+    if (ok) {
+        if (io_read(end+1)!=48) { return 2; }
+    } else {
+        if (io_read(mark)!=2 || io_read(end+1)!=49) { return 2; }
+    }
+    i32 start=p;
+    if (mode<44) {
+        p=start+suiteWidth(mode)-16;
+        if (!suiteFields(start,p)) { return 2; }
+        bool resolved=scheduleText(start,101455920)==start+4;
+        if ((ok && !resolved) || (mode<42 && resolved!=ok)) { return 2; }
+        // Probes never claim semantic success, even on a resolved graph.
+        if (mode<42) {
+            if (!scheduleHex(p,p+16) || io_read(p+16)!=10 || end!=p+17) { return 2; }
+            copyRange(start,p+16); put(10);
+            return io_finish();
+        }
+    }
+    if (ok) {
+        i32 revision=checkRevision(p);
+        if (checkSuccessEnd(revision)!=end) { return 2; }
+        if (mode<44) { copyRange(start,p); copyRange(revision,revision+16); put(10); }
+        else { /* ok\n */ lit(177647); }
         return io_finish();
     }
-    if (io_read(mark)!=2 || io_read(end+1)!=49 || !suiteDiagnostic(p,end)) { return 2; }
+    if (mode<44) {
+        if (!scheduleHex(p,p+16)) { return 2; }
+        p=p+16;
+    }
+    if (!suiteDiagnostic(p,end)) { return 2; }
+    if (mode<44) { copyRange(start,p); put(10); }
     copyRange(p,end);
     /* FAIL tests/ */ lit(8423868350220886214); lit(6131);
     copyRange(3,stop);
@@ -2458,19 +2502,27 @@ i32 suiteReceipt() {
     return 1;
 }
 
-// NUL C count NUL, one status byte and a terminated name per root,
-// then an empty name and a fresh LF-separated catalogue with final NUL.
+// NUL C mode count NUL, then one snapshot, status and terminated
+// name per root. Compare an equally ordered probe pass and a fresh
+// LF-separated catalogue, each followed by NUL. At most 1001 bytes
+// per root including both snapshots, fitting 4096 roots in 4 MiB.
 // A broken producer must never leave a successful prefix on the screen.
 i32 suiteResults() {
-    i32 p=endDigits(2);
-    i32 n=natural(2,p);
+    i32 mode=io_read(2);
+    if (mode!=42 && mode!=43) { return 2; }
+    i32 width=suiteWidth(mode);
+    i32 p=endDigits(3);
+    i32 n=natural(3,p);
     if (n<1 || n>4096 || io_read(p)!=0) { return 2; }
     p=p+1;
     i32 i=0;
     i32 failures=0;
     i32 last=0;
     while (i<n) {
+        if (!suiteFields(p,p+width)) { return 2; }
+        p=p+width;
         i32 status=io_read(p);
+        if (status==48 && scheduleText(p-width,101455920)!=p-width+4) { return 2; }
         if (status!=48 && status!=49) { return 2; }
         if (status==49) { failures=failures+1; }
         p=p+1;
@@ -2479,6 +2531,15 @@ i32 suiteResults() {
         i32 saved=io_set(0,i,p);
         last=p;
         p=end+1;
+        i=i+1;
+    }
+    if (io_read(p)!=0) { return 2; }
+    p=p+1;
+    i=0;
+    while (i<n) {
+        i32 stop=io_get(0,i)-1;
+        if (!sameRange(stop-width,stop,p)) { return 2; }
+        p=p+width;
         i=i+1;
     }
     if (io_read(p)!=0) { return 2; }

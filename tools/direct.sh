@@ -2950,31 +2950,15 @@ check_root() {
     compile --check-json "$kind" "$source" "$root" "$bin/.." || code=$?
     printf '\000%s\000' "$code"
 }
-check_roots() {
-    exec 7< "$root" 8< "$base"
-    if [ -n "$pins" ]; then exec 9< "$pins"; fi
-    case $actions in
-        1) kind=, ;;
-        2) kind=- ;;
-        *) exit 2 ;;
-    esac
-    printf '\000C%s\000' "$total" || exit 2
-    while IFS= read -r name; do
-        source=$base/$name
-        if [ -n "$pins" ]; then pin=$pins/$name.lock; fi
-        status=0
-        receipt=$(check_root | "$bin/c100-plan" --interpret) || status=$?
-        case $status in
-            0) [ "$receipt" = ok ] || fail 'missing check receipt' ;;
-            1) [ -n "$receipt" ] || fail 'missing check diagnostic'
-               printf '%s\n' "$receipt" >&2 ;;
-            *) fail "cannot check tests/$name (tool or input failure, source limit 4 MiB)" ;;
-        esac
-        printf '%s%s\000' "$status" "$name" || exit 2
-    done <<EOF
-$names
-EOF
-    printf '\000' || exit 2
+check_inputs() {
+    source=$base/$name
+    [ -f "$source" ] && [ ! -L "$source" ] && [ -r "$source" ] || fail 'project input changed'
+    if [ -n "$pins" ]; then
+        pin=$pins/$name.lock
+        [ -f "$pin" ] && [ ! -L "$pin" ] && [ -r "$pin" ] || fail 'project lock changed'
+    fi
+}
+check_directories() {
     # The canonical listing is checked against every reported root.
     # Check permits extra lock directory entries, unlike lock --verify.
     directory "$root"
@@ -2984,12 +2968,50 @@ EOF
         directory "$pins"
         [ "$pins" -ef /proc/self/fd/9 ] || fail 'lock directory changed'
     fi
+}
+check_roots() {
+    exec 7< "$root" 8< "$base"
+    if [ -n "$pins" ]; then exec 9< "$pins"; fi
+    case $actions in
+        1) kind='*'; probe='(' ;;
+        2) kind='+'; probe=')' ;;
+        *) exit 2 ;;
+    esac
+    line='
+'
+    printf '\000C%s%s\000' "$kind" "$total" || exit 2
     while IFS= read -r name; do
-        [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] || fail 'project input changed'
-        if [ -n "$pins" ]; then
-            [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] && [ -r "$pins/$name.lock" ] ||
-                fail 'project lock changed'
-        fi
+        check_inputs
+        status=0
+        receipt=$(check_root | "$bin/c100-plan" --interpret) || status=$?
+        case $status in
+            0) [ -n "$receipt" ] || fail 'missing check receipt' ;;
+            1) case $receipt in
+                   *"$line"*) printf '%s\n' "${receipt#*"$line"}" >&2 ;;
+                   *) fail 'missing check diagnostic' ;;
+               esac ;;
+            *) fail "cannot check tests/$name (tool or input failure, source limit 4 MiB)" ;;
+        esac
+        printf '%s%s%s\000' "${receipt%%"$line"*}" "$status" "$name" || exit 2
+    done <<EOF
+$names
+EOF
+    printf '\000' || exit 2
+    # Resolve the graph and lock again without a second semantic pass.
+    # C100 verifies each response before comparing both snapshot sets.
+    check_directories
+    kind=$probe
+    while IFS= read -r name; do
+        check_inputs
+        receipt=$(check_root | "$bin/c100-plan" --interpret) || fail 'cannot refresh project snapshot'
+        [ -n "$receipt" ] && printf '%s' "$receipt" || fail 'missing project snapshot'
+    done <<EOF
+$names
+EOF
+    printf '\000' || exit 2
+    check_directories
+    while IFS= read -r name; do
+        check_inputs
     done <<EOF
 $names
 EOF
@@ -2999,7 +3021,7 @@ EOF
 if [ "$project" = 62 ] && [ "$1" = check ]; then
     check_roots | "$bin/c100-plan" --interpret || {
         if [ "$?" = 1 ]; then exit 1; fi
-        fail 'incomplete check results or changed test inventory'
+        fail 'incomplete check results or changed project inputs'
     }
     exit 0
 fi
