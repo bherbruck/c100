@@ -2561,9 +2561,22 @@ u64 standardName(i32 index) {
     return 0;
 }
 
-i32 standardWord(i32 p,u64 text,bool verify) {
+i32 manifestWord(i32 p,u64 text,bool verify) {
     if (verify) { return scheduleText(p,text); }
     lit(text);
+    return p;
+}
+
+i32 standardPaths(i32 p) {
+    i32 i=0;
+    while (i<STANDARD_COUNT) {
+        /* std/ */ p=scheduleText(p,100219507);
+        p=scheduleText(p,standardName(i));
+        /* .c100 */ p=scheduleText(p,12986380718);
+        if (p<0 || io_read(p)!=0) { return -1; }
+        p=p+1;
+        i=i+1;
+    }
     return p;
 }
 
@@ -2573,27 +2586,18 @@ i32 standardWord(i32 p,u64 text,bool verify) {
 i32 standardCatalog() {
     bool verify=io_read(2)==49;
     if (!verify && io_read(2)!=48) { return 2; }
-    i32 p=3;
+    i32 p=standardPaths(3);
+    if (p<0 || io_read(p)!=0 || (!verify && io_read(p+1)!= -1)) { return 2; }
+    /* module catalog;\n */
+    p=manifestWord(p+1,144237059979245,verify);
+    p=manifestWord(p,754246829549105379,verify);
     i32 i=0;
     while (i<STANDARD_COUNT) {
-        /* std/ */ p=scheduleText(p,100219507);
-        p=scheduleText(p,standardName(i));
-        /* .c100 */ p=scheduleText(p,12986380718);
-        if (p<0 || io_read(p)!=0) { return 2; }
-        p=p+1;
-        i=i+1;
-    }
-    if (io_read(p)!=0 || (!verify && io_read(p+1)!= -1)) { return 2; }
-    /* module catalog;\n */
-    p=standardWord(p+1,144237059979245,verify);
-    p=standardWord(p,754246829549105379,verify);
-    i=0;
-    while (i<STANDARD_COUNT) {
         /* import std. */
-        p=standardWord(p,144754054280937,verify);
-        p=standardWord(p,98122355,verify);
-        p=standardWord(p,standardName(i),verify);
-        /* ;\n */ p=standardWord(p,1339,verify);
+        p=manifestWord(p,144754054280937,verify);
+        p=manifestWord(p,98122355,verify);
+        p=manifestWord(p,standardName(i),verify);
+        /* ;\n */ p=manifestWord(p,1339,verify);
         i=i+1;
     }
     if (verify) {
@@ -2635,6 +2639,159 @@ bool installedCase(i32 p,i32 end) {
     /* zero_div */ if (scheduleText(p,66893351097250554)==end) { return true; }
     /* zero_rem */ if (scheduleText(p,61809690366751482)==end) { return true; }
     return false;
+}
+
+// The staged planner owns the publication set and tar modes. Check
+// every name independently of the cold adapter's source copy list.
+// ASCII fragments are packed in the same order as scheduleText().
+/* bin/ */ const u64 DIST_BIN=100381922;
+/* compiler/ */ const u64 DIST_COMPILER=3451331156444411875;
+/* docs/ */ const u64 DIST_DOCS=12859275236;
+/* examples/ */ const u64 DIST_EXAMPLES=3451894108270394469;
+/* tools/ */ const u64 DIST_TOOLS=1646006106100;
+/* tests/ */ const u64 DIST_TESTS=1646022947572;
+/* .c100 */ const u64 DIST_MODULE=12986380718;
+/* .md */ const u64 DIST_DOC=1652398;
+/* .sh */ const u64 DIST_SCRIPT=1718702;
+/* .json */ const u64 DIST_JSON=29762581806;
+/* .lock */ const u64 DIST_LOCK=28932044334;
+
+i32 artifact(i32 p,u64 folder,u64 first,u64 rest,u64 suffix) {
+    p=scheduleText(p,folder);
+    p=scheduleText(p,first);
+    p=scheduleText(p,rest);
+    p=scheduleText(p,suffix);
+    if (p<0 || io_read(p)!=0) { return -1; }
+    return p+1;
+}
+
+// The acceptance suite may run in any order. The archive requires all
+// of the same cases exactly once, sorted by complete relative path.
+i32 publishedCases(i32 p) {
+    i32 previous=0;
+    i32 i=0;
+    while (i<INSTALLED_COUNT) {
+        /* tests/cases/ */
+        p=scheduleText(p,DIST_TESTS);
+        p=scheduleText(p,1645991489763);
+        if (p<0) { return -1; }
+        i32 end=limit(p);
+        if (end-p<=5 || scheduleText(end-5,DIST_MODULE)!=end || !installedCase(p,end-5)) { return -1; }
+        if (i>0) {
+            i32 n=0;
+            while (p+n<end && io_read(previous+n)==io_read(p+n)) { n=n+1; }
+            if (io_read(previous+n)>=io_read(p+n)) { return -1; }
+        }
+        previous=p;
+        p=end+1;
+        i=i+1;
+    }
+    return p;
+}
+
+i32 publishedNames() {
+    i32 p=3;
+    /* bin/c100 */ p=artifact(p,DIST_BIN,101456099,0,0);
+    /* bin/c100-fmt */ p=artifact(p,DIST_BIN,65785098540947683,0,0);
+    /* bin/c100-ir */ p=artifact(p,DIST_BIN,504997255846115,0,0);
+    /* bin/c100-lsp */ p=artifact(p,DIST_BIN,63559893164759267,0,0);
+    /* bin/c100-plan */ p=artifact(p,DIST_BIN,7981420339148888291,0,0);
+    if (p<0 || io_read(p)!=0) { return -1; }
+    p=p+1;
+    /* compiler/seed.c100 */ p=artifact(p,DIST_COMPILER,211383027,0,DIST_MODULE);
+    /* docs/direct-dist.md */ p=artifact(p,DIST_DOCS,7622544293936018660,14963,DIST_DOC);
+    /* docs/seed-certificates.md */ p=artifact(p,DIST_DOCS,8423304819692368627,65187459318313833,DIST_DOC);
+    /* docs/seed-editor.md */ p=artifact(p,DIST_DOCS,8418233940784542451,14703,DIST_DOC);
+    /* docs/seed-format.md */ p=artifact(p,DIST_DOCS,7918945744971199219,14945,DIST_DOC);
+    /* docs/seed-live-native.md */ p=artifact(p,DIST_DOCS,7344710610360824563,448285577344813,DIST_DOC);
+    /* docs/seed-mcp.md */ p=artifact(p,DIST_DOCS,63489558890246899,0,DIST_DOC);
+    /* docs/seed-platform.md */ p=artifact(p,DIST_DOCS,8413765903486382835,230471654,DIST_DOC);
+    /* docs/seed-tls.md */ p=artifact(p,DIST_DOCS,65218231687279347,0,DIST_DOC);
+    /* examples/base64.c100 */ p=artifact(p,DIST_EXAMPLES,1801415618786,0,DIST_MODULE);
+    /* examples/binary.c100 */ p=artifact(p,DIST_EXAMPLES,4188335224034,0,DIST_MODULE);
+    /* examples/channels.c100 */ p=artifact(p,DIST_EXAMPLES,65217733760414819,0,DIST_MODULE);
+    /* examples/chunked.c100 */ p=artifact(p,DIST_EXAMPLES,443303939896419,0,DIST_MODULE);
+    /* examples/clock.c100 */ p=artifact(p,DIST_EXAMPLES,28932044387,0,DIST_MODULE);
+    /* examples/compress.c100 */ p=artifact(p,DIST_EXAMPLES,65248521164126179,0,DIST_MODULE);
+    /* examples/csv_fields.c100 */ p=artifact(p,DIST_EXAMPLES,7267005836814039523,115,DIST_MODULE);
+    /* examples/fuzz.c100 */ p=artifact(p,DIST_EXAMPLES,257866470,0,DIST_MODULE);
+    /* examples/gunzip.c100 */ p=artifact(p,DIST_EXAMPLES,3876734089959,0,DIST_MODULE);
+    /* examples/http.c100 */ p=artifact(p,DIST_EXAMPLES,236796520,0,DIST_MODULE);
+    /* examples/json_encode.c100 */ p=artifact(p,DIST_EXAMPLES,8054612264782395882,13028,DIST_MODULE);
+    /* examples/json_members.c100 */ p=artifact(p,DIST_EXAMPLES,7123453734282852842,1898853,DIST_MODULE);
+    /* examples/json_pointer.c100 */ p=artifact(p,DIST_EXAMPLES,7985937146468628970,1880820,DIST_MODULE);
+    /* examples/json_tokens.c100 */ p=artifact(p,DIST_EXAMPLES,7338544837473073642,14830,DIST_MODULE);
+    /* examples/memory.c100 */ p=artifact(p,DIST_EXAMPLES,4188364567277,0,DIST_MODULE);
+    /* examples/message.c100 */ p=artifact(p,DIST_EXAMPLES,447768031982317,0,DIST_MODULE);
+    /* examples/midpoint.c100 */ p=artifact(p,DIST_EXAMPLES,65789617518490861,0,DIST_MODULE);
+    /* examples/modules.c100 */ p=artifact(p,DIST_EXAMPLES,509274920400877,0,DIST_MODULE);
+    /* examples/modules.lock */ p=artifact(p,DIST_EXAMPLES,509274920400877,0,DIST_LOCK);
+    /* examples/network/datagrams.c100 */ p=artifact(p,DIST_EXAMPLES,7232692589638267630,65221995427035745,DIST_MODULE);
+    /* examples/network/frames.c100 */ p=artifact(p,DIST_EXAMPLES,7376807777714123502,31083688178,DIST_MODULE);
+    /* examples/network/loopback.c100 */ p=artifact(p,DIST_EXAMPLES,7809153341941691118,474018836396015,DIST_MODULE);
+    /* examples/network/resolver.c100 */ p=artifact(p,DIST_EXAMPLES,8241498906169258734,504879539550693,DIST_MODULE);
+    /* examples/network/secure.c100 */ p=artifact(p,DIST_EXAMPLES,8313556500207186670,27352986085,DIST_MODULE);
+    /* examples/packet.c100 */ p=artifact(p,DIST_EXAMPLES,4013067661552,0,DIST_MODULE);
+    /* examples/packets.c100 */ p=artifact(p,DIST_EXAMPLES,509788416438512,0,DIST_MODULE);
+    /* examples/partial.c100 */ p=artifact(p,DIST_EXAMPLES,478350348693744,0,DIST_MODULE);
+    /* examples/positions.c100 */ p=artifact(p,DIST_EXAMPLES,8349039631533930480,0,DIST_MODULE);
+    /* examples/quarter.c100 */ p=artifact(p,DIST_EXAMPLES,504879015033585,0,DIST_MODULE);
+    /* examples/radical.c100 */ p=artifact(p,DIST_EXAMPLES,478348714782962,0,DIST_MODULE);
+    /* examples/ratios.c100 */ p=artifact(p,DIST_EXAMPLES,3981388361970,0,DIST_MODULE);
+    /* examples/retry.c100 */ p=artifact(p,DIST_EXAMPLES,32721679090,0,DIST_MODULE);
+    /* examples/seed_library.c100 */ p=artifact(p,DIST_EXAMPLES,8270200347207234291,1997153,DIST_MODULE);
+    /* examples/seed_tags.c100 */ p=artifact(p,DIST_EXAMPLES,8345037781518086899,0,DIST_MODULE);
+    /* examples/unicode.c100 */ p=artifact(p,DIST_EXAMPLES,447668677146485,0,DIST_MODULE);
+    /* examples/url.c100 */ p=artifact(p,DIST_EXAMPLES,1784181,0,DIST_MODULE);
+    /* examples/wire.c100 */ p=artifact(p,DIST_EXAMPLES,213693687,0,DIST_MODULE);
+    /* examples/ws.c100 */ p=artifact(p,DIST_EXAMPLES,14839,0,DIST_MODULE);
+    p=standardPaths(p);
+    p=publishedCases(p);
+    /* tests/manifest.json */ p=artifact(p,DIST_TESTS,65811467881656557,0,DIST_JSON);
+    /* tools/direct.c100 */ p=artifact(p,DIST_TOOLS,4012518454500,0,DIST_MODULE);
+    /* tools/editor.c100 */ p=artifact(p,DIST_TOOLS,3947051512421,0,DIST_MODULE);
+    /* tools/format.c100 */ p=artifact(p,DIST_TOOLS,4011998361574,0,DIST_MODULE);
+    /* tools/gzip.c100 */ p=artifact(p,DIST_TOOLS,236617063,0,DIST_MODULE);
+    /* tools/ieee.c100 */ p=artifact(p,DIST_TOOLS,213480169,0,DIST_MODULE);
+    /* tools/pack-ir.c100 */ p=artifact(p,DIST_TOOLS,504997380419824,0,DIST_MODULE);
+    /* tools/package-ir.sh */ p=artifact(p,DIST_TOOLS,7591827889901334768,114,DIST_SCRIPT);
+    /* tools/package.c100 */ p=artifact(p,DIST_TOOLS,447768014942448,0,DIST_MODULE);
+    /* tools/rounding.c100 */ p=artifact(p,DIST_TOOLS,58471265167308786,0,DIST_MODULE);
+    return p;
+}
+
+// NUL D 0, two ordered lists (programs then data), NUL-terminated
+// names and an extra NUL per list. Mode 1 appends the exact generated
+// manifest to check. Neither mode writes anything for a partial frame.
+i32 packageManifest() {
+    bool verify=io_read(2)==49;
+    if (!verify && io_read(2)!=48) { return 2; }
+    i32 end=publishedNames();
+    if (end<0 || io_read(end)!=0 || (!verify && io_read(end+1)!= -1)) { return 2; }
+    i32 p=end+1;
+    i32 start=3;
+    u64 mode=43;
+    while (start<end) {
+        if (io_read(start)==0) { mode=45; start=start+1; }
+        i32 stop=limit(start);
+        if (stop<0) { return 2; }
+        p=manifestWord(p,mode,verify);
+        /*  c100-ir-linux-x86_64/ */
+        p=manifestWord(p,3307231380455059872,verify);
+        p=manifestWord(p,3923164619668698348,verify);
+        p=manifestWord(p,99425119,verify);
+        if (verify) {
+            if (p<0 || !sameRange(start,stop,p)) { return 2; }
+            p=p+stop-start;
+        } else { copyRange(start,stop); }
+        p=manifestWord(p,10,verify);
+        start=stop+1;
+    }
+    if (verify) {
+        if (p<0 || io_read(p)!= -1) { return 2; }
+        /* ok\n */ lit(177647);
+    }
+    return io_finish();
 }
 
 // Verify each actual .c100 entry against the manifest's name table,
@@ -5254,6 +5411,7 @@ i32 main() {
     if (io_mode()==50) {
         if (io_read(0)==0 && io_read(1)==70) { return fuzzSave(); }
         if (io_read(0)==0 && io_read(1)==80) { return scheduleReplay(); }
+        if (io_read(0)==0 && io_read(1)==68) { return packageManifest(); }
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }
         if (io_read(0)==0 && io_read(1)==88) { return exampleOutcome(); }
         if (io_read(0)==0 && io_read(1)==89) { return exampleSummary(); }

@@ -17,6 +17,50 @@ def inventory(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def publication_manifest(install, original):
+    """Derive the exact tar manifest independently from extracted paths and modes."""
+    planner = install / "bin/c100-plan"
+    programs = sorted(str(p) for p, (_, executable) in original.items() if executable)
+    data = sorted(str(p) for p, (_, executable) in original.items() if not executable)
+    assert programs == ["bin/c100", "bin/c100-fmt", "bin/c100-ir", "bin/c100-lsp", "bin/c100-plan"]
+    assert len(data) == 108 and programs + data == sorted(programs + data)
+    expected = b"".join(f"{mode} {NAME}/{name}\n".encode()
+                        for mode, entries in (("+", programs), ("-", data)) for name in entries)
+
+    def frame(commands, files):
+        return ("\0".join(commands)+"\0\0"+"\0".join(files)+"\0\0").encode()
+
+    def invoke(payload, output=None):
+        proc = subprocess.run([planner, "--interpret"], input=payload, env={"PATH": ""},
+                              capture_output=True, timeout=5)
+        assert proc.returncode == (2 if output is None else 0), (payload[:90], proc)
+        assert not proc.stderr and proc.stdout == (output or b""), (payload[:90], proc)
+
+    raw = frame(programs, data)
+    invoke(b"\0D0"+raw, expected)
+    invoke(b"\0D1"+raw+expected, b"ok\n")
+    for name in programs + data:
+        invoke(b"\0D0"+raw.replace(name.encode()+b"\0", b"", 1))
+    for bad in (raw[:-1], raw+b"\0", raw+b"extra", frame(programs[:-1], programs[-1:]+data),
+                frame(programs+data[:1], data[1:]), frame(programs+["bin/.extra"], data),
+                frame(programs[::-1], data), raw.replace(b"bin/c100-ir", b"bin/c100 ir"),
+                raw.replace(b"docs/seed-mcp.md", b"docs/../private"),
+                raw.replace(b"tests/cases/add_overflow.c100", b"tests/cases/and_skip.c100"),
+                raw.replace(b"cases/lex.c100", b"cases/other.c100"),
+                raw.replace(b"cases/and_skip.c100", b"cases/zero.c100"),
+                raw.replace(b"std/math.c100", b"std/.math.c100")):
+        invoke(b"\0D0"+bad)
+        invoke(b"\0D1"+bad+expected)
+    for bad in (b"", expected[:-1], expected+b"\0", expected+expected,
+                expected.replace(b"+ ", b"- ", 1), expected.replace(b"- ", b"+ ", 1),
+                expected.replace(NAME.encode(), b"other", 1),
+                expected.replace(b"tools/direct.c100", b"tools/editor.c100")):
+        invoke(b"\0D1"+raw+bad)
+    invoke(b"\0D2"+raw)
+    invoke(b"\0D0"+raw+expected)
+    print("Direct package membership, order, program modes and byte verification passed")
+
+
 def standard_catalog(install):
     """The staged planner must accept exactly the ordered library and its generated source."""
     planner = install / "bin/c100-plan"
@@ -270,6 +314,7 @@ def exercise(folder, archive):
             target.chmod(entry.mode)
     original = inventory(install)
     standard_catalog(install)
+    publication_manifest(install, original)
     tools = folder / "unix tools"
     tools.mkdir()
     for name in ("mkdir", "mktemp", "rm", "cp", "mv", "cmp", "cat", "wc"):

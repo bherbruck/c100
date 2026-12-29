@@ -2541,9 +2541,22 @@ later write.
 The full distribution generates `examples/modules.lock`. A repack
 requires the original pin to match. The compiler builds and runs both
 examples, including the locked import graph, then compiles
-`tools/package.c100` with its stream services. This C100 writer receives
-an ordered list of names and length-prefixed bytes, validates the names,
-and emits a deterministic ustar archive with zero timestamps. Its input
+`tools/package.c100` with its stream services.
+
+The newly compiled C100 planner checks the observed programs in the
+staged `bin/` and the adapter's list of data files. It requires five
+programs and 108 data files in byte order, including all standard
+modules and acceptance cases. Private object files and LLVM IR stay
+outside the package. The planner emits the manifest with executable
+modes for the programs, then verifies every byte against a second
+inventory before the adapter supplies member contents. The same
+approved paths govern directory publication. During an upgrade, the
+previous planner only needs to understand the original rebuild request.
+Its compiler must still accept the stage 1 sources.
+
+The C100 archive writer receives the ordered manifest and length-prefixed
+bytes, validates the names and emits a deterministic ustar archive with
+zero timestamps. Its input
 limit with `--archive` is 8 MiB including the manifest and framing. Each
 member is limited to 4 MiB. Compiler source and project inputs keep
 their separate 4 MiB limit.

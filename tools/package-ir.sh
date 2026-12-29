@@ -448,13 +448,42 @@ link_module "$work/gzip"
 printf 'E123456789' | "$work/gzip" --archive > "$work/vector"
 printf '\037\213\010\000\000\000\000\000\000\377\063\064\062\066\061\065\063\267\260\004\000\046\071\364\313\011\000\000\000' | cmp - "$work/vector" >&2 || fail 'gzip vector mismatch'
 
-# Supply a sorted manifest, a NUL separator and length-prefixed bytes.
+# List the actual staged launchers and generated programs separately
+# from data. Object files and textual IR are private build products.
+# The shell adapter may be non-executable in a source checkout; its
+# executable archive mode comes from the freshly compiled planner.
+publication_inputs() {
+    printf '\000D%s' "$1"
+    programs=
+    for path in "$work"/bin/* "$work"/bin/.[!.]* "$work"/bin/..?*; do
+        if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
+        case $path in *.ll|*.o) continue ;; esac
+        [ -f "$path" ] && [ ! -L "$path" ] && [ -s "$path" ] || fail 'invalid staged program'
+        file=bin/${path##*/}
+        printf '%s\000' "$file"
+        programs="$programs $file"
+    done
+    printf '\000'
+    for file in $files; do printf '%s\000' "$file"; done
+    printf '\000'
+}
+
+# The old installed planner need only understand the rebuild request.
+# Check the exact manifest bytes against a fresh inventory before using
+# the validated path words for the archive or directory publication.
+publication_inputs 0 > "$work/members"
+"$work/bin/c100-plan" --interpret < "$work/members" > "$work/manifest" ||
+    fail 'invalid publication inventory'
+[ -s "$work/manifest" ] || fail 'missing package manifest'
+{ publication_inputs 1; cat "$work/manifest"; } > "$work/members"
+"$work/bin/c100-plan" --interpret < "$work/members" > "$work/receipt" ||
+    fail 'invalid package manifest'
+printf 'ok\n' | cmp - "$work/receipt" >&2 || fail 'missing package manifest verification'
+
 # Use a regular temporary file so a failed read cannot end a pipeline
 # with an apparently successful consumer.
 {
-    programs='bin/c100 bin/c100-fmt bin/c100-ir bin/c100-lsp bin/c100-plan'
-    for file in $programs; do printf '+ %s/%s\n' "$name" "$file"; done
-    for file in $files; do printf '%s\n' "- $name/$file"; done
+    cat "$work/manifest"
     printf '\000'
     for file in $programs $files; do
         size=$(wc -c < "$work/$file")
