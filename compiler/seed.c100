@@ -2741,10 +2741,19 @@ i32 commonType(i32 t, i32 a, i32 z) {
 // Pass one discovers every signature before binding any predicates. Stop
 // at the matching delimiter and never consume a following body on an error.
 void skipGroup() {
+    i32 opening = at();
     expect(40);
     i32 depth = 1;
     while (depth > 0) {
         i32 k = peek();
+        // A misplaced ')' inside an index can appear to close the
+        // whole contract. Check its grammar before skipping ahead to
+        // the body. This walk never resolves names or checks types.
+        if (k == 91 && (kind(opening-1) == REQUIRES || kind(opening-1) == ENSURES)) {
+            save(CURSOR,opening);
+            syntaxPredicate();
+            return;
+        }
         // Inside a body a rejected borrow_fn argument can itself be
         // a discovered lambda. Diagnose the entire contextual call.
         if (k == FN && io_get(LEFT, at()) != 0) {
@@ -3254,17 +3263,10 @@ void rejectClause(i32 t) {
             continue;
         }
         if (kind(next) == 91) {
-            i32 brackets = 1;
-            next = next + 1;
-            while (brackets > 0) {
-                i32 k = kind(next);
-                if (k == 0 || k == 59 || k == 123 || k == 125) {
-                    fail(400,start(t),finish(last));
-                }
-                if (k == 91) { brackets = brackets + 1; }
-                if (k == 93) { brackets = brackets - 1; }
-                next = next + 1;
-            }
+            save(CURSOR,next+1);
+            syntaxExpr();
+            expect(93);
+            next = at();
             last = next - 1;
             continue;
         }
@@ -3273,6 +3275,16 @@ void rejectClause(i32 t) {
         next = next + 1;
     }
     fail(400, start(t), finish(last));
+}
+
+// An indexed name or grouped expression can itself be ill typed.
+// Reject the outer subscript before binding either of its operands.
+void checkClauseIndex(i32 first, i32 next) {
+    while (kind(next) == 46 && kind(next+1) == ID) { next = next+2; }
+    if (kind(next) == 91) {
+        save(CURSOR,next);
+        rejectClause(first);
+    }
 }
 
 i32 variant(i32 t) {
@@ -3949,6 +3961,9 @@ i32 primary() {
             if (name-t+reg(DEPTH) >= 128) { reject(100,name+1); }
             name = name+1;
         }
+        if (reg(CLAUSE) == REQUIRES || reg(CLAUSE) == ENSURES) {
+            checkClauseIndex(name, recoverGroup(t,40,41));
+        }
         i32 selected=groupedInstance(t,name);
         if (selected!=0) { return selected; }
         if (kind(name) == ID && kind(name+1) == 41 &&
@@ -4009,8 +4024,14 @@ i32 primary() {
         } else {
             i32 child = tree(7);
             set(RIGHT, t, child);
-            if (k == 33) { set(VALUE, t, BOOL); }
-            else {
+            if (k == 33) {
+                // A contract's ! operand must already be boolean.
+                // Deferring this check to emission hides its type
+                // error behind a forbidden expression on the right.
+                if ((reg(CLAUSE) == REQUIRES || reg(CLAUSE) == ENSURES) &&
+                    valueType(child) != BOOL) { reject(400, child); }
+                set(VALUE, t, BOOL);
+            } else {
                 if (reg(CLAUSE) != CONST && valueType(child) != INT && valueType(child) != PENDING_TRY &&
                     !numberType(valueType(child)) && !floatHint(valueType(child))) {
                     fail(400, start(t), finish(at() - 1));
@@ -4024,6 +4045,7 @@ i32 primary() {
     // A qualified call through std.slice is distinct from slice<T>.
     if (k == SLICE && kind(t + 1) == 46) { set(KIND, t, ID); }
     expect(ID);
+    if (reg(CLAUSE) != 0) { checkClauseIndex(t, at()); }
     if (resultName(t)) {
         i32 ty = io_get(SYMBOL, reg(CURRENT));
         if (reg(CLAUSE) != ENSURES || ty == VOID) { reject(400, t); }
@@ -4412,6 +4434,9 @@ i32 tree(i32 min) {
             continue;
         }
         if (peek() == 91) {
+            // The subscript itself is forbidden. Validate its syntax
+            // without looking up or evaluating the index operand.
+            if (reg(CLAUSE) != 0) { rejectClause(a); }
             i32 t = at();
             advance();
             i32 outer = reg(HELD);
@@ -4421,7 +4446,6 @@ i32 tree(i32 min) {
             expect(93);
             set(START, t, start(a));
             set(END, t, finish(at() - 1));
-            if (reg(CLAUSE) != 0) { rejectClause(t); }
             if (!sequence(valueType(a))) { reject(400, t); }
             if (owner != 0 && !liveOwner(owner)) { reject(500, t); }
             if (mutableSlice(valueType(a))) { includeEffects(reg(CURRENT), EXTERNAL); }
@@ -30275,8 +30299,9 @@ void collectTypes() {
             if (exported) { set(PUBLIC, reg(SCOPE), 1); }
         } else {
             if (peek() == 123) {
-                // An opening brace cannot start a parameter list.
-                if (kind(at()-1)==40) { reject(100,at()); }
+                // An opening brace cannot start a parameter list
+                // or index. Skipping it as a body could blame EOF.
+                if (kind(at()-1)==40 || kind(at()-1)==91) { reject(100,at()); }
                 skipDeclarationBlock();
             }
             else { nextTypeAction(); }

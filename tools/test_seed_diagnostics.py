@@ -1321,6 +1321,41 @@ def aggregate_clauses(cli, zero):
                 diag = result["diagnostics"][0]
                 assert diag["code"] == "E0400" and source[diag["start"]:diag["end"]] == span, diag
 
+        # The parser sees malformed operands before the checker visits
+        # the contract. A well-formed forbidden index precedes lookup of
+        # its operands, but must not hide a prior name or type error.
+        for code, before, span, after in (
+            ("E0100", "#ensures(x.bytes[0", ")", ""),
+            ("E0100", "#ensures(x.bytes[0", ")", "]==2)"),
+            ("E0100", "#ensures(a[0]", "]", "==2)"),
+            ("E0100", "#ensures(a[", "]", "==2)"),
+            ("E0100", "#ensures(a[", "{", "]==2)"),
+            ("E0100", "#requires(a[1+", "]", "==2)"),
+            ("E0100", "#requires(a[foo(", ",", "1)]==2)"),
+            ("E0100", "#ensures(a[missing]==2 && ", ")", ""),
+            ("E0400", "#requires(", "a[undefined]", "==2)"),
+            ("E0400", "#ensures(", "a[foo()]", "==2)"),
+            ("E0400", "#ensures(", "a[false+1]", "==2)"),
+            ("E0400", "#ensures(", "missing.bytes[0]", "==2)"),
+            ("E0400", "#ensures((", "missing.bytes)[0]", "==2)"),
+            ("E0400", "#ensures((", "a.len+bad)[0]", "==2)"),
+            ("E0400", "#ensures((", "a[bad]+2)[1]", "==2)"),
+            ("E0301", "#requires(", "absent", "+a[missing]==2)"),
+            ("E0400", "#requires(", "1", ") #ensures(a[missing]==2)"),
+            ("E0400", "#ensures(!", "a", " && a[missing]==2)"),
+        ):
+            prefix = header + "i32 f(Packet x,u8[2] a) " + before
+            source = prefix + span + after + "{return 0;}"
+            path.write_text(source)
+            expected = (code, len(prefix), len(prefix)+len(span))
+            for compiler in (zero, cli):
+                result = json.loads(run(compiler, "check", path, "--json", status=1))
+                diag = result["diagnostics"][0]
+                assert (diag["code"], diag["start"], diag["end"]) == expected, (source, diag)
+        path.write_text(header + "u8 f(u8[2] a) #requires(!(a.len!=2)){return a[1];}")
+        for compiler in (zero, cli):
+            assert json.loads(run(compiler, "check", path, "--json"))["ok"]
+
 
 def compare(cli, zero):
     def check(*args, status=0):
