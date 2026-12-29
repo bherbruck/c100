@@ -778,6 +778,9 @@ def diagnostic_details(launch, folder, reference=False):
     shared = [
         ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
          "Name 'input' is reserved or already visible"),
+        ("i32 f(i32 x){return x;} i32 g(){return f();}", "E0400", "f()", "Too few arguments"),
+        ("i32 f(){return 0;} i32 g(){return f(123);}", "E0400", "123", "Too many arguments"),
+        ("i32 f(i32 x){return x;} i32 g(){return f(1,456);}", "E0400", "456", "Too many arguments"),
         ("const i32 f=0; i32 call(){return f();}", "E0400", "f()", "Expected a callable value"),
         ("bool f(i32[2] x) #requires(x[unknown]==1){return true;}", "E0400", "x[unknown]",
          "Forbidden expression in specification or constant"),

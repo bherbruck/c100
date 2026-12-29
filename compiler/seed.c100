@@ -4836,7 +4836,7 @@ i32 invocation(i32 target) {
         i32 param = 0;
         if (io_get(ARITY, s) > 0) { param = firstType(s); }
         i32 arg = argument(param);
-        if (io_get(ARITY, s) == 0) { reject(400, arg); }
+        if (io_get(ARITY, s) == 0) { typeReason(NEED_FEWER_ARGUMENTS); reject(400, arg); }
         borrowArgument(arg, param);
         set(RIGHT, t, arg);
         count = 1;
@@ -4845,7 +4845,7 @@ i32 invocation(i32 target) {
             if (count < io_get(ARITY, s)) { param = nextType(param); }
             else { param = 0; }
             i32 nextArg = argument(param);
-            if (count >= io_get(ARITY, s)) { reject(400, nextArg); }
+            if (count >= io_get(ARITY, s)) { typeReason(NEED_FEWER_ARGUMENTS); reject(400, nextArg); }
             borrowArgument(nextArg, param);
             set(NEXT, arg, nextArg);
             arg = nextArg;
@@ -4854,7 +4854,7 @@ i32 invocation(i32 target) {
     }
     expect(41);
     set(END, t, finish(at() - 1));
-    if (count != io_get(ARITY, s)) { reject(400, t); }
+    if (count != io_get(ARITY, s)) { typeReason(NEED_MORE_ARGUMENTS); reject(400, t); }
     save(HELD, outer);
     save(PENDING_OWNER, pending);
     // A valid cold task must execute once in this same function.
@@ -24981,6 +24981,8 @@ const i32 CLAUSE_UNARY=21;
 const i32 CLAUSE_SOME=22;
 const i32 CLAUSE_NONE=23;
 const i32 CLAUSE_OK=24;
+const i32 NEED_MORE_ARGUMENTS=30;
+const i32 NEED_FEWER_ARGUMENTS=31;
 const i32 CLAUSE_ERR=25;
 
 // Share the reason ordinal with the editor. Names and other source
@@ -24998,6 +25000,8 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_FEWER_ARGUMENTS) { /* Too many arguments */ irText3(8750038247350955860,7954884667833999648,29556); return; }
+    if (reason==NEED_MORE_ARGUMENTS) { /* Too few arguments */ irText3(2339450020747505492,8389754676633367137,115); return; }
     if (reason==CLAUSE_EXPRESSION) {
         /* Forbidden expression in specification or constant */ irText6(7983636558485698502,7631295895146738336,7341374297222952815,8058016216406144227,8349039402845720686,245084404); return;
     }
