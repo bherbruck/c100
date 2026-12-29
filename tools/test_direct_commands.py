@@ -2647,7 +2647,7 @@ exit "$rc"
     refuse("5", "success", "--locked", pin)
     # Exercise both one past the installed capacity and twice the limit.
     # test_seed_parity checks each original diagnostic against both tools.
-    for cells in (8193, 16384):
+    for cells in (16385, 32768):
         src.write_text(f"module app; void f(u8[{cells}] a){{}}")
         refuse("4", "note")
     src.write_text(good)

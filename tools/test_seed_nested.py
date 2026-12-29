@@ -262,12 +262,12 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     oversized = []
     for n, width in ((129, 65), (256, 128), (257, 129), (512, 256), (513, 257),
                      (1024, 512), (1025, 513), (2048, 1024), (2049, 1025),
-                     (4096, 2048), (4097, 2049)):
+                     (4096, 2048), (4097, 2049), (8192, 4096), (8193, 4097)):
         forward = (f"struct Outer{{Rows values;}};type Rows=Row[{n}];"
                    "struct Row{i32 a;i32 b;};")
         nested = f"struct Row{{u8[{width}] data;}};type Rows=Row[4];"
         for decl, cells in ((forward, 2 * n), (nested, 4 * width)):
-            if cells > 8192:
+            if cells > 16384:
                 oversized.append((decl, "E0200"))
             else:
                 path.write_text("module demo;" + decl + "i32 main(){return 0;}")

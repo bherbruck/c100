@@ -9,6 +9,27 @@ import tempfile
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, tool_env
 
 
+# A codec can handle both a complete frame and a window into a frame.
+# Keep their types distinct even when a build only needs the view path.
+WIDE_READERS = """module frame;
+type Frame=u8[16384];
+type Fixed=fn(Frame*,usize)->u8;
+type Window=fn(slice<u8>,usize)->u8;
+struct Reader {Fixed fixed; Window window;};
+u8 fixed(Frame* frame,usize i){return (*frame)[i];}
+u8 window(slice<u8> bytes,usize i){return bytes[i];}
+Reader reader(){return Reader{fixed:fixed,window:window};}
+"""
+
+WIDE_PROGRAM = WIDE_READERS + """
+i32 main() {
+    auto codec=reader();
+    u8[3] bytes=[0,41,42];
+    return cast<i32>(codec.window(view(bytes,1,3),1));
+}
+"""
+
+
 COPY = """module copy;
 type Pair = i32[2];
 type Count = i32;
@@ -576,13 +597,13 @@ i32 main(){{return run([{values}]);}}
     yield "full_width_value", source, 42
     yield "full_width_guard", source.replace("x[4095]=42", "x[4096]=1/0"), ("T0006", "x[4096]")
 
-    # Keep the five high bits distinct when the low byte is identical.
+    # Keep all six high bits distinct when the low byte is identical.
     # The last partial group still consumes one whole storage word.
-    ranks = "".join(f"type R{i}=u8[{1+i*256}];usize n{i}(R{i}* p){{return (*p).len;}}" for i in range(32))
+    ranks = "".join(f"type R{i}=u8[{1+i*256}];usize n{i}(R{i}* p){{return (*p).len;}}" for i in range(64))
     values = ",".join(str(i % 256) for i in range(7937))
     source = f"""module upper;
 {ranks}
-type Full=u8[8192];
+type Full=u8[16384];
 type Limit=Option<Full>;
 void accept(Result<Limit,Full> value){{}}
 i32 run(R31 a){{
@@ -598,6 +619,8 @@ i32 main(){{return run([{values}]);}}
 
 
 def cases():
+    yield "frame_reader", WIDE_PROGRAM, 42
+    yield "frame_trap", WIDE_PROGRAM.replace("1,3),1", "1,3),2"), ("T0006", "bytes[i]")
     yield from scoped_arrays()
     yield from wide_arrays()
     yield "dispatch", "module example;i32 f(){return 42;} i32 main(){auto a=[f];return a[0]();}", 42
@@ -713,11 +736,13 @@ def rejection(folder, env):
         ("E0400", "type A=u8[769];type B=u8[1793];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0400", "type A=u8[257];type B=u8[4353];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0400", "type A=u8[257];type B=u8[2305];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
-        ("E0200", "void f(u8[8193] x){} i32 main(){return 42;}"),
+        ("E0400", "type A=u8[257];type B=u8[8449];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
+        ("E0400", "type A=u8[8192];type B=u8[16384];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
+        ("E0200", "void f(u8[16385] x){} i32 main(){return 42;}"),
         # Include every discriminant and the wider alternative. A large
         # declaration may still be checked without materializing a row.
-        ("E0200", "void f(Option<i32>[4097] x){}i32 main(){return 42;}"),
-        ("E0200", "type T=Result<u8,Option<u8>>;void f(T[2731] x){}i32 main(){return 42;}"),
+        ("E0200", "void f(Option<i32>[8193] x){}i32 main(){return 42;}"),
+        ("E0200", "type T=Result<u8,Option<u8>>;void f(T[5462] x){}i32 main(){return 42;}"),
         ("E0400", "type T=Option<i32>[576460752303423488];i32 main(){return 42;}"),
         ("E0400", "type T=Option<i32>[0];i32 main(){return 42;}"),
         ("E0400", "type T=Option<i32>[2];type U=Option<u32>[2];void f(T t){U u=t;}i32 main(){return 42;}"),

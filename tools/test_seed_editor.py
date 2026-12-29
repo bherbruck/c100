@@ -1213,8 +1213,8 @@ def dependency_details(launch, folder, reference=False):
          "E0400", "sizes.Size.Big", "Expected Hue, got Size"),
     ]
     if not reference:
-        cases.append(("pub i32 get(){return 42;} void f(u8[8193] a){}", "E0200", "u8",
-                      "Exceeded cells per array (limit 8192, requested 8193)"))
+        cases.append(("pub i32 get(){return 42;} void f(u8[16385] a){}", "E0200", "u8",
+                      "Exceeded cells per array (limit 16384, requested 16385)"))
     entry = folder / "main.c100"
     source = "module app; import helper; i32 main(){return helper.get();}"
     entry.write_text(source)
@@ -1457,16 +1457,16 @@ def graph_session(driver, folder, zero, trace):
                 other = {"uri": (workspace / "limit.c100").as_uri()}
                 regression = "module demo; void f(u8[257] a){}"
                 c.open(other["uri"], regression)
-                for version, count in enumerate((512, 513, 768, 769, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 257), 2):
+                for version, count in enumerate((512, 513, 768, 769, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 257), 2):
                     text = regression.replace("257", str(count))
                     c.change(other["uri"], version, text)
                     issues = c.diagnostics(other["uri"], version)
                     if direct:
                         assert c.request("textDocument/diagnostic", textDocument=other)["items"] == issues
                     symbols = c.request("textDocument/documentSymbol", textDocument=other)
-                    if direct and count > 8192:
+                    if direct and count > 16384:
                         assert issues == [dict(code="E0200", severity=1, source="c100", range=span(text, "u8"),
-                                              message=f"Exceeded cells per array (limit 8192, requested {count})")]
+                                              message=f"Exceeded cells per array (limit 16384, requested {count})")]
                         assert not symbols
                     else:
                         # Known gap: stage zero accepts the larger arrays too.

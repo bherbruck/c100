@@ -52,7 +52,7 @@ Arrays and views whose tagged element contains a record, array or
 callback remain outside this subset. A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. Each stored record or fixed array can
-use up to 8,192 logical cells. A record also needs to fit in 1,023
+use up to 16,384 logical cells. A record also needs to fit in 1,023
 storage words. An unused record or tag declaration can contain larger
 scalar, scalar-leaf tagged and thin callback arrays
 up to the target address limit. The checker validates every field and

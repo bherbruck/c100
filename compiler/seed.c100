@@ -1357,7 +1357,7 @@ bool objectPointer(i32 k) { return pointer(k) && (objectTypeID(pointee(k)) || po
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
 
-// Nested sequences and arrays of length 257..8192 carry an interned
+// Nested sequences and arrays of length 257..16384 carry an interned
 // element rank. Both bands lie above primitives and below task IDs.
 // Pointer payloads use these same ranks shifted past the record band.
 // This table follows tag origins in path scratch and outlives block-local
@@ -1372,10 +1372,10 @@ const i32 ROW_COUNT = 303104;
 // must never establish checked signature equality.
 const i32 TAG_LAYOUTS = ROW_COUNT + 1;
 const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
-// Row metadata packs a 14-bit chain link, five high length bits
-// (8192-1)/256, and the stored element rank (0..256). The maximum
-// packed value is below 2^28. No new row or path storage is needed.
-const i32 ARRAY_CELLS = 8192;
+// Row metadata packs a 14-bit chain link, six high length bits
+// (16384-1)/256, and the stored element rank (0..256). The maximum
+// packed value is below 2^29. No new row or path storage is needed.
+const i32 ARRAY_CELLS = 16384;
 const i32 ROW_LENGTHS = ARRAY_CELLS / 256;
 const i32 ROW_DEPTH_UNIT = 16384 * ROW_LENGTHS;
 const i32 TYPE_EDGES = 256;
@@ -1476,7 +1476,12 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
         if (kind(t)==ARRAY) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(t)); }
         typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(payloadEnd(t)+3));
     }
-    if (count > ARRAY_CELLS / cells(elem)) { exhausted(t,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,count*cells(elem)); }
+    // A literal can have far more items than a materializable row.
+    // Preserve the full requested width even across the signed i32 edge.
+    i32 stride=cells(elem);
+    if (count>ARRAY_CELLS/stride) {
+        diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,cast<u64>(count)*cast<u64>(stride));
+    }
     if (count>256) {
         i32 rank=8192+rowRank(elem,(count-1)/256);
         return ARRAY_BASE + rank*256 + (count-1)%256;
@@ -1603,7 +1608,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     return k;
 }
 
-// A materializable payload costs at most 8192 array cells plus
+// A materializable payload costs at most 16384 array cells plus
 // 32 discriminants. The two larger codes store the heavier alternative
 // of a declaration-only tag. Follow that edge alone on a cache hit, so
 // a shared binary DAG costs at most one depth-bounded walk per edge.
@@ -69198,7 +69203,7 @@ void nativeRuntime4() {
 
 // A descriptor stores a checked stack index in the high half and
 // an element count in the low half. Views only narrow a borrowed
-// array. The type checker caps each array at 8192 cells, so offsets
+// array. The type checker caps each array at 16384 cells, so offsets
 // after the full unsigned comparison fit in the guest index type.
 // Forward copies permit extraction from a temporary into its prefix.
 void nativeStorage0() {

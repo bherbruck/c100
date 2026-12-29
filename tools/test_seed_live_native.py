@@ -961,7 +961,7 @@ i32 main(){return tick(41);}
     # already consumes the last edge before a by-value function call.
     rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(255))
     for decl, code in (("type L=u8[1152921504606846974];struct Box{Result<i32,L> value;};", "E0200"),
-                       (rank + "struct Box{A129[8193] value;};", "E0200"),
+                       (rank + "struct Box{A129[16385] value;};", "E0200"),
                        (rank + "struct Box{A255 value;};", "E0400")):
         text = "module sizes;" + decl + "i32 main(){return 42;}"
         edited = text + "void take(Box x){}"
@@ -3227,6 +3227,41 @@ i32 twice(i32 n){return run(run(n));}
             assert ask("step twice")["value"] == 10
 
 
+def frame_reader_reload(exe, source, tools):
+    from test_seed_array_native import WIDE_PROGRAM
+    from test_seed_native import ZERO
+
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(WIDE_PROGRAM)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            # The smaller row shares the low length byte with Frame.
+            wrong = WIDE_PROGRAM.replace("Frame* frame", "Small* frame").replace(
+                "type Frame", "type Small=u8[8192];type Frame")
+            source.write_text(wrong)
+            error = ask("reload 1")
+            assert not error["ok"] and error["revision"] == 1, error
+            assert error["diagnostics"][0]["code"] == "E0400", error
+            assert ask("call main")["value"] == 42
+            if args[0] == exe:
+                # Stage zero accepts a 16,385-byte parameter.
+                source.write_text(WIDE_PROGRAM.replace("16384", "16385"))
+                error = ask("reload 1")
+                assert not error["ok"] and error["revision"] == 1, error
+                d, = error["diagnostics"]
+                assert (d["code"], d["resource"], d["limit"], d["requested"]) == (
+                    "E0200", "cells-per-array", 16384, 16385), error
+                assert ask("call main")["value"] == 42
+            broken = WIDE_PROGRAM.replace("1,3),1", "1,3),2")
+            source.write_text(broken)
+            assert ask("reload 1")["revision"] == 2
+            trap = ask("call main")
+            assert trap["trap"] == "T0006" and broken[trap["start"]:trap["end"]] == "bytes[i]", trap
+            source.write_text(WIDE_PROGRAM.replace("41,42", "41,43"))
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main")["value"] == 43
+
+
 def tag_row_reload(exe, source, tools):
     from test_seed_native import ZERO
     from test_seed_record_native import TAG_ROWS
@@ -3292,6 +3327,7 @@ def loan_reload(exe, source, tools):
 
     owner_callback_reload(exe, source, tools)
     tag_row_reload(exe, source, tools)
+    frame_reader_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]
     compiled = native(exe, source, tools)
