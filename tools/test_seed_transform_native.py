@@ -1004,6 +1004,50 @@ def tagged_slot_budget(frames):
     return loan_runner(2 + frames["transform_main"] + peak, (0,4,4,2,6))
 
 
+# An async signature can name an absent branch. The program contains
+# no async implementation and never converts a payload into a task.
+INACTIVE_SLOTS = """module passive;
+type Work=async fn(i32)->i32;
+type Answer=Result<i32,Work>;
+struct Pending {i32 before; Option<Work> task; i32 after;};
+Result<u8,async fn(i32)->i32> narrow(Answer* p) {
+    return Ok(cast<u8>((*p)?));
+}
+i32 recover(Result<Work,i32> r) {
+    match(r) {
+        Ok(noTask)=>{return -1;}
+        Err(code)=>{return code;}
+    }
+}
+void reset(mut Option<Work>* p) { *p=None; }
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=17;
+    auto state=Pending{before:1,task:None,after:2};
+    reset(&mut state.task);
+    Option<async fn(i32)->i32> copy=*(&state.task);
+    match(copy) {
+        Some(noTask)=>{return -1;}
+        None=>{#check(state.before==1 && state.after==2);}
+    }
+    Answer reply=Ok(42);
+    match(narrow(&reply)) {
+        Ok(n)=>{dst[0]=n;}
+        Err(noTask)=>{return -2;}
+    }
+    if (src[0]==1) { reply=Ok(256);auto ignored=narrow(&reply); }
+    if (src[0]==2) { #check(false); }
+    if (src[0]==3) { return cast<i32>(src[1]); }
+    return recover(Err(42));
+}
+"""
+
+
+def inactive_slot_budget(frames):
+    # The slot for each pattern is charged even in an unreachable arm.
+    peak = max(frames["reset"], frames["narrow"], frames["recover"])
+    return loan_runner(2 + frames["transform_main"] + peak, (0,9,3,6))
+
+
 ROW_LOANS = """module rows;
 type Row=u8[9];
 type Table=Row[2];
@@ -2127,7 +2171,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
-                                            "slot_dispatch", "tag_loans", "rows", "tag_slots"):
+                                            "slot_dispatch", "tag_loans", "rows", "tag_slots", "inactive"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2313,7 +2357,8 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
     # Check both inhabited and absent alternatives, including an unused
     # branch, through each raw stream.
     for mode in ("--transform", "--transform-aarch64"):
-        for body in ("type A=i32[2];struct T { A[2] n; }; i32 f(T a){return a.n[0][0];}",
+        for body in ("type F=async fn(i32)->i32;Option<F> missing(){return None;}",
+                     "type A=i32[2];struct T { A[2] n; }; i32 f(T a){return a.n[0][0];}",
                      "type A=i32[2];Option<A[2]> f(){return Some([[1,2],[3,4]]);}",
                      "type A=i32[2];struct T { Option<A[2]> o; }; Option<T> f(){return None;}",
                      "type A=u8[2];Result<i32,Option<A[2]>> f(){return Ok(42);}",
@@ -2478,7 +2523,18 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0400", "type A=fn(i32)->i32;type B=fn(u32)->i32;"
                   "type F=fn(Option<A>)->i32;i32 get(Option<B> v){return 0;}void bad(){F f=get;}"),
         ("E0400", "type A=fn()->i32 #terminates;Option<fn()->i32> bad(Option<A> x){return x;}"),
-        ("E0200", "type F=async fn(i32)->i32;Option<F> bad(){return None;}"),
+        ("E0400", "type F=async fn(i32)->i32;i32 sync(i32 x){return x;}Option<F> bad(){return Some(sync);}"),
+        ("E0400", "type F=async fn(i32)->i32;i32 bad(Option<F> x){"
+                  "match(x){Some(f)=>{return f(42);}None=>{return 0;}}}"),
+        ("E0400", "type F=async fn(i32)->i32;Option<fn(i32)->i32> bad(Option<F> x){return x;}"),
+        ("E0400", "type F=async fn(i32)->i32;type G=async fn(u32)->i32;"
+                  "Result<i32,G> bad(Result<i32,F> x){return Ok(x?);}"),
+        ("E0600", "type F=async fn(i32)->i32;async i32 work(i32 x){return x;}"
+                  "Option<F> bad(){return Some(work);}"),
+        ("E0700", "type F=async fn(i32)->i32;Option<F> bad(F f){return Some(f);}"),
+        ("E0700", "type F=async fn(i32)->i32;Option<F> bad(Option<F> x){"
+                  "match(x){Some(f)=>{return Some(f);}None=>{return None;}}}"),
+        ("E0700", "type F=async fn(i32)->i32;Option<F[2]> bad(){return None;}"),
         ("E0200", "void bad(mut Option<f32>* p){*p=None;}"),
         ("E0400", "void bad(Option<u8>* p){*p=None;}"),
         ("E0401", "void bad(mut Option<u8>* p){*p=Some(256);}"),
@@ -2586,6 +2642,7 @@ def main():
         probe(tmp, args, "places", PROJECTED_LOANS, projected_budget)
         probe(tmp, args, "records", RECORD_LOANS, record_budget)
         probe(tmp, args, "tag_loans", TAG_LOANS, tag_loan_budget)
+        probe(tmp, args, "inactive", INACTIVE_SLOTS, inactive_slot_budget)
         probe(tmp, args, "tag_slots", TAGGED_SLOTS, tagged_slot_budget)
         probe(tmp, args, "nested_slots", TAG_NESTED, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "rows", ROW_LOANS, row_loan_budget)

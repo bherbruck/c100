@@ -1391,7 +1391,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
         // IDs are private to this generation. liveInterfaces compares
         // declaration tokens and nativePlan groups dispatch with its sites.
         if (exportMode() || writingC() || importStream()) { reject(200,t); }
-        if (irTransform() && ((a < 0 && !irCoreThin(a)) || (b < 0 && !irCoreThin(b)))) { reject(200,t); }
+        if (irTransform() && ((a < 0 && !irCoreTagSlot(a)) || (b < 0 && !irCoreTagSlot(b)))) { reject(200,t); }
     }
     // Check each edge once, including context-inferred constructors.
     // Walking both alternatives recursively would expand shared DAGs.
@@ -32987,6 +32987,20 @@ void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
 bool irCoreFloat() { return io_get(TYPE_BINDING,1)==F64; }
 
 bool irCoreThin(i32 k) { return irThin(k) && !asyncDecl(-k); }
+
+// An async signature can describe an uninhabited alternative, e.g.
+// Result<i32,Async> carrying Ok(42). Only a type declaration can
+// supply this layout. taskSignature rejects async implementations,
+// irCoreWidth rejects standalone async values and irCoreExpr checks
+// every call against the synchronous profile.
+bool irCoreTagSlot(i32 k) {
+    return irCoreThin(k) || (irThin(k) && asyncDecl(-k) &&
+        (alias(-k) || kind(-k)==ASYNC_SIG));
+}
+bool irCoreAlternative(i32 k) {
+    if (k<0) { return irCoreTagSlot(k); }
+    return irCoreMember(k);
+}
 bool irCoreScalar(i32 k) {
     return k == BOOL || enumType(k) || integerWidth(k) != 0 || irCoreThin(k);
 }
@@ -33024,8 +33038,8 @@ bool irCorePayload(i32 k) {
         i32 tagState=link/TAG_LINK_RADIX;
         if (tagState!=0) { return tagState==2; }
         set(PATH_BYTES,tagStateIndex,link+TAG_LINK_RADIX);
-        if (!irCoreMember(successType(k)) ||
-            (errorType(k)!=0 && !irCoreMember(errorType(k)))) { return false; }
+        if (!irCoreAlternative(successType(k)) ||
+            (errorType(k)!=0 && !irCoreAlternative(errorType(k)))) { return false; }
         set(PATH_BYTES,tagStateIndex,link+2*TAG_LINK_RADIX);
         return true;
     }
@@ -37641,7 +37655,12 @@ void irTagBranch(i32 source, bool positive, i32 alternate) {
 // A mutable binder can take over the storage of a temporary. For a
 // projected value copy just the active payload into its charged slot.
 void irTagBinding(i32 root, i32 source, i32 name, i32 ty) {
-    if (irTransform()) { irCoreCharge(irCoreWidth(ty,name)); }
+    if (irTransform()) {
+        // Charge the binder even in an unreachable alternative. A
+        // reference to it must still pass normal expression checks.
+        if (irCoreTagSlot(ty)) { irCoreCharge(1); }
+        else { irCoreCharge(irCoreWidth(ty,name)); }
+    }
     i32 payload = irOffset(source,1);
     if (irAggregate(ty)) {
         if (irNeedsCopy(root)) {
