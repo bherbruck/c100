@@ -33,7 +33,15 @@ def finish(child):
     raise subprocess.TimeoutExpired(child.args, 5)
 
 
-def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal"):
+def session_ticks(pid):
+    """Linux user + system ticks of the live server and its reaped workers."""
+    # The parent is idle at a reply boundary. Include cutime and cstime
+    # because the checked candidate and query each run in a child.
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    return sum(map(int, fields[11:15]))
+
+
+def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal", cpu=False):
     plain = original.read_bytes()
     if edit == "literal":
         changed = plain.replace(b"48 <= c", b"49 <= c", 1)
@@ -48,6 +56,7 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
     usage = {}
     rejected = {}
     samples = {key: [] for key in path}
+    ticks = {}
     order = list(path)
     shuffle = random.Random(75)
     with tempfile.TemporaryDirectory() as tmp:
@@ -84,6 +93,10 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
                     else:
                         assert checks==(count,0)
                     assert result["value"] == 1-rev%2
+                    if cpu and rev==2:
+                        ticks[key] = session_ticks(child.pid)
+                    if cpu and rev==rounds+2:
+                        ticks[key] = session_ticks(child.pid)-ticks[key]
                     if rev>2:
                         samples[key].append(elapsed/1e6)
             source.write_bytes(plain.replace(b"48 <= c",b"xx <= c",1))
@@ -111,6 +124,11 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
                      median_ms=statistics.median(v),p95_ms=sorted(v)[(95*rounds-1)//100],
                      sha256=hashlib.sha256(path[key].read_bytes()).hexdigest(),samples_ms=v)
             for key,v in samples.items()}
+    if cpu:
+        for key,row in rows.items():
+            row["measured_ticks"] = ticks[key]
+            row["ticks_per_second"] = os.sysconf("SC_CLK_TCK")
+            row["mean_edit_cpu_ms"] = 1000*ticks[key]/(rounds*row["ticks_per_second"])
     return dict(functions=count,source_bytes=len(plain),sha256=hashlib.sha256(plain).hexdigest(),
                 rounds=rounds,edit=edit,results=rows)
 
@@ -122,6 +140,8 @@ if __name__ == "__main__":
     parser.add_argument("source",type=Path)
     parser.add_argument("--rounds",type=int,default=21)
     parser.add_argument("--edit", choices=("literal", "longer", "parentheses", "signature"), default="literal")
+    parser.add_argument("--edit-cpu", action="store_true",
+                        help="measure Linux server and worker CPU over accepted edits after warmup")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--reuse-both", action="store_true", help="require semantic reuse from both builds")
     modes.add_argument("--reuse",action="store_true",help="require body reuse in the second compiler")
@@ -129,4 +149,4 @@ if __name__ == "__main__":
     if args.rounds<1:
         parser.error("positive rounds required")
     print(json.dumps(measure(dict(before=args.before.resolve(),after=args.after.resolve()),
-                             args.source,args.rounds,args.reuse,args.reuse_both,args.edit),indent=2))
+                             args.source,args.rounds,args.reuse,args.reuse_both,args.edit,args.edit_cpu),indent=2))

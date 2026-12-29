@@ -15068,6 +15068,36 @@ void liveValidate(i32 prefix,i32 suffix,i32 length) {
     validateSpan(0,first,suffix);
 }
 
+// A successful file already proved the nesting of every concrete
+// function body. Restore a skip marker only when the entire block lies
+// in one run of raw tokens copied by liveLexEdit. Relocate suffix tokens
+// by the exact difference of the old and new EOF indices. Do not infer
+// anything about signatures, bindings, proofs or eligibility for reuse.
+void liveRestoreBlocks(i32 prior,LiveWindow edited) {
+    if (liveOld(0,TEMPLATES)!=0 ||
+        (liveOld(VM_FRAME,LIVE_SIMPLE)==0 && liveOld(VM_FRAME,LIVE_MIXED)==0)) { return; }
+    i32 count=liveOld(VM_FRAME,LIVE_TOTAL);
+    if (count<=0 || count!=liveOld(VM_FRAME,LIVE_COUNT)) { return; }
+    i32 eof=reg(LEX_NEXT)-1;
+    i32 shift=eof-prior;
+    i32 i=0;
+    while (i<count) {
+        i32 s=liveOld(VM_FRAME,LIVE_NAMES+i);
+        i32 open=liveOld(VM_FRAME,LIVE_OPEN+i);
+        i32 close=liveOld(VALUE,s+1);
+        if (s<=0 || open<=s || close<=open || close>=prior) { return; }
+        if (close>=edited.first) {
+            open=open+shift;
+            close=close+shift;
+            if (open<edited.stop) { i=i+1; continue; }
+        }
+        if (close<eof && kind(open)==123 && kind(close)==125) {
+            set(VM_SITE,open,0-(close+1));
+        }
+        i=i+1;
+    }
+}
+
 LiveWindow liveLex(i32 rev,bool guarded) {
     LiveWindow all=LiveWindow{first:1,stop:TOKEN_CELLS};
     if (liveProject() || guarded || io_read(16383)<0) { i32 initial=lex(0); return all; }
@@ -15101,6 +15131,7 @@ LiveWindow liveLex(i32 rev,bool guarded) {
         if (suffix>=length || !liveBytes(suffix,length,suffix-delta)) { suffix=length+1; }
         liveValidate(prefix,suffix,length);
         all=liveLexEdit(prior,prefix,suffix,delta);
+        liveRestoreBlocks(prior,all);
     } else { i32 first=lex(0); }
     i32 saved=io_lock(43,1,reg(LEX_NEXT)-1);
     return all;
@@ -17580,8 +17611,8 @@ void constants() {
 }
 
 // The declaration passes repeatedly skip complete blocks in one
-// immutable candidate. Record only balanced blocks, keyed by opening
-// token, never by a byte offset or by a token from the old generation.
+// immutable candidate. Record only balanced blocks keyed by the current
+// opening token, including complete runs restored by liveRestoreBlocks.
 // Live workers start with empty instruction columns. Emission writes
 // nonnegative sites, superseding any temporary negative end marker.
 // The interpreter heap uses VM_OP and VM_ARG, not VM_SITE.

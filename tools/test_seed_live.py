@@ -423,6 +423,32 @@ i32 main(){return choose(0)+2;}
                 src.write_text(base.replace("if(n==0){return 40;}",""))
                 assert ask("reload 2")["revision"] == 3
                 assert ask("call main")["value"] == 9
+            # Keep large, balanced bodies on each side of the edit.
+            # Both braces of the changed body match, but one of its
+            # nested closing tokens is in the uncertain lexical window.
+            pad = "/*" + "}" * 8200 + "*/"
+            head = "module balanced; i32 left(){if(true){return 1;}return 0;}" + pad
+            middle = "i32 middle(){if(true){return 40;}return 0;}"
+            tail = pad + "i32 offset(){return 1;} i32 right(){if(true){return offset();}return 0;}"
+            tail += "i32 main(){return left()+middle()+right();}"
+            src.write_text(head+middle+tail)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                widened = middle.replace("40", "(2+39)")
+                src.write_text(head+widened+tail)
+                assert ask("reload 1")["revision"] == 2
+                assert ask("call main")["value"] == 43
+                for invalid in (widened.replace(";}", "; ", 1),
+                                widened.replace(";}", ";}}", 1),
+                                widened.replace("(2+39)", "missing"),
+                                widened.replace("if(true){", "if(true)/*{*/")):
+                    src.write_text(head+invalid+tail)
+                    failed = ask("reload 2", False)
+                    assert failed["revision"] == 2 and failed["diagnostics"], failed
+                    assert ask("call main")["value"] == 43
+                src.write_text(head+middle+tail)
+                assert ask("reload 2")["revision"] == 3
+                assert ask("call main")["value"] == 42
     print("Recomputed balanced blocks and rolled back failed edits in both engines")
 
 
