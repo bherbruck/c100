@@ -3451,7 +3451,14 @@ selects the full sequence before the launcher starts the first job.
 5. Replay it, compare the reports and require the ordered quotient rule.
 6. Check the installed acceptance manifest with native application
    optimization levels 0 and 2. Each run also uses the interpreter.
-7. Run `self-rebuild --verify` and compare the compiler and rebuilt tools
+7. Run the channels and virtual clock tasks at O2. They exercise
+   ordered joins, suspension, queue closure and 64-bit tick arithmetic.
+8. Lock and check the packet reader and gzip transform separately for
+   x86-64 and AArch64. Build both x86-64 objects at O2. The AArch64
+   checks lower the same programs without requiring a cross backend.
+   The release suite separately executes both targets against ABI
+   consumers, including QEMU for AArch64.
+9. Run `self-rebuild --verify` and compare the compiler and rebuilt tools
    with the installed bytes.
 
 For an installation built by `self-rebuild --opt 2`, use `ci --opt 2`.

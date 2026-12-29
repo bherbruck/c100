@@ -122,7 +122,7 @@ case $actions in
         request=${actions%% *}
         jobs=${actions#* }
         case $jobs in
-            '222 223 224 225 226 227 228 229'|'222 223 224 225 226 227 228 230') ;;
+            '222 223 224 225 226 227 228 254 255 256 229'|'222 223 224 225 226 227 228 254 255 256 230') ;;
             *) fail 'incomplete installed validation plan' ;;
         esac
         if [ "$request" = 220 ]; then
@@ -130,7 +130,8 @@ case $actions in
             trap 'rm -rf -- "$work"' EXIT
             trap 'exit 2' HUP INT TERM PIPE
         fi
-        sample=$bin/../examples/midpoint.c100
+        examples=$bin/../examples
+        sample=$examples/midpoint.c100
         for job in $jobs; do
             case $job in
                 222) label=check-lock ;;
@@ -140,6 +141,9 @@ case $actions in
                 226) label=replay ;;
                 227) label=acceptance-O0 ;;
                 228) label=acceptance-O2 ;;
+                254) label=async-O2 ;;
+                255) label=core-x86_64 ;;
+                256) label=core-aarch64 ;;
                 229) label=self-rebuild ;;
                 230) label=self-rebuild-O2 ;;
             esac
@@ -161,6 +165,23 @@ case $actions in
                     "$bin/c100" check "$sample" --require-cert midpoint@ordered-quotient-v1 "$work/mid.cert" ;;
                 227) "$bin/c100" test --opt 0 ;;
                 228) "$bin/c100" test --opt 2 ;;
+                254)
+                    "$bin/c100" test --async example --opt 2 "$examples/channels.c100" "$examples/clock.c100" ;;
+                255|256)
+                    target=x86_64-pc-linux-gnu
+                    if [ "$job" = 256 ]; then target=aarch64-linux-gnu; fi
+                    for entry in packet gunzip; do
+                        src=$examples/$entry.c100
+                        pin=$work/$entry.$target.lock
+                        "$bin/c100" lock "$src" --freestanding --target "$target" -o "$pin"
+                        "$bin/c100" check "$src" --freestanding --target "$target" --locked "$pin"
+                        # A native-only LLVM installation can still lower
+                        # and check AArch64 without a cross code generator.
+                        if [ "$job" = 255 ]; then
+                            "$bin/c100" build "$src" --freestanding --target "$target" --locked "$pin" \
+                                --opt 2 -o "$work/$entry.o"
+                        fi
+                    done ;;
                 229) "$bin/c100" self-rebuild --verify ;;
                 230) "$bin/c100" self-rebuild --opt 2 --verify ;;
             esac

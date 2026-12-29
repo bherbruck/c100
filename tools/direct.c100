@@ -5278,6 +5278,9 @@ const i32 CI_DEBUG=227;
 const i32 CI_OPT=228;
 const i32 CI_VERIFY=229;
 const i32 CI_VERIFY_OPT=230;
+const i32 CI_TASKS=254;
+const i32 CI_CORE=255;
+const i32 CI_CORE_ARM=256;
 
 i32 ciPlan(i32 cursor) {
     bool preview=false;
@@ -5304,6 +5307,7 @@ i32 ciPlan(i32 cursor) {
     send(CI_LOCK); send(CI_EXAMPLES); send(CI_TRIALS);
     send(CI_ISSUE); send(CI_REPLAY);
     send(CI_DEBUG); send(CI_OPT);
+    send(CI_TASKS); send(CI_CORE); send(CI_CORE_ARM);
     if (full) { send(CI_VERIFY_OPT); } else { send(CI_VERIFY); }
     return io_finish();
 }
