@@ -85,7 +85,14 @@ FNR==1 {
 }
 /^execve/ {
     if ($1!="execve(" || $0 !~ / = 0$/) reject()
-    if ($2 ~ /^\/bin\/(mktemp|mkdir|mv|cp|cmp|cat|rm|wc|chmod|stat|id)$/) next
+    if ($2=="/bin/stat" && $8=="%s") {
+        if (NF!=13 || $4!="stat" || $6!="-c" || $10!="--" || role !~ /-(miss|hit)$/) reject()
+        if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/key$/) keySizes[role]++
+        else if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) productSizes[role]++
+        else reject()
+        next
+    }
+    if ($2 ~ /^\/bin\/(mktemp|mkdir|mv|cp|cmp|cat|rm|chmod|stat|id)$/) next
     if ($2=="/bin/flock" && NF==9 && $4=="flock" && $6=="-x" && $8=="7") { locks[role]++; next }
     if ($2=="/bin/dd") {
         if ($4!="dd" || role !~ /-(hit|miss)$/) reject()
@@ -164,6 +171,7 @@ END {
             checked(key, "--project-locked-print-result")
             checked(key, "--check-project-locked")
             if (locks[key]!=1 || runs[key "-run"]!=1) bad=1
+            if (keySizes[key]!=1 || productSizes[key]!=1-j) bad=1
             if (j) {
                 if (cacheReads[key]!=1 || observed[key]!=1 || products[key]!=1 ||
                     staged[key] || committed[key] || cachePlans[key]!=10) bad=1

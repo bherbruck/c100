@@ -282,7 +282,7 @@ cp tools/direct.sh "$base/source/tools/direct.sh"
 cp "$archive" "$root/work/"
 cp -L "${C100_LLC:-$(command -v llc)}" "$base/bin/llc"
 cp -L "${C100_LD:-$(command -v ld)}" "$base/bin/ld"
-for tool in sh mkdir mktemp rm cp mv cmp cat wc ln chmod flock stat id dd strace; do
+for tool in sh mkdir mktemp rm cp mv cmp cat ln chmod flock stat id dd strace; do
     cp -L "$(command -v "$tool")" "$base/bin/$tool"
 done
 cp -L /lib64/ld-linux-x86-64.so.2 "$base/lib64/"
@@ -785,6 +785,12 @@ exercise_cli() {
             next
         }
         if ($2=="/bin/stat" && NF==13 && $4=="stat" && $6=="-c" && $10=="--") {
+            if ($8=="%s") {
+                if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/key$/) keySizes++
+                else if ($12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) productSizes++
+                else reject()
+                next
+            }
             if ($8=="%u %d %i %f %h %s %.9Y %.9Z" && $12 ~ /^\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
                 cacheSlots++
                 next
@@ -821,13 +827,12 @@ exercise_cli() {
             saved++
             next
         }
-        if ($2=="/bin/wc" && NF==7 && $4=="wc" && $6=="-c") next
         if ($2=="/bin/flock" && NF==9 && $4=="flock" && $6=="-x" && $8=="7") { cacheLocks++; next }
         if ($2=="/bin/chmod" && NF==9 && $4=="chmod" && $6=="700" &&
             $8 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) { cacheHits++; next }
         if ($2=="/bin/id" && NF==7 && $4=="id" && $6=="-u") next
         if ($2=="/bin/stat" && $4=="stat" && ($6=="-Lc" || $6=="-c") && $10=="--" &&
-            ($8=="%u:%a" || $8=="%d %i %s %y %z" || $8=="%h:%s" || $8=="%s")) next
+            ($8=="%u:%a" || $8=="%d %i %s %y %z" || $8=="%h:%s")) next
         if ($2=="/install/bin/c100-fmt") {
             formatter=1
             if ($4!=$2) reject()
@@ -851,6 +856,7 @@ exercise_cli() {
             else if ($6=="--project" && NF==7 && $4==$2) verdicts++
             else if ($6=="--check-project" && NF==7 && $4==$2) translations++
             else if ($6=="--check-project-locked" && NF==7 && $4==$2) summaries++
+            else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="S") apiInputs++
             else if ($6=="--editor-buffer" && NF==7 && $4==$2) measures++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
@@ -1065,6 +1071,7 @@ exercise_cli() {
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||
+            keySizes!=2 || productSizes!=1 || apiInputs!=4 ||
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||

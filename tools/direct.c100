@@ -4267,6 +4267,24 @@ i32 manifestPlan(i32 start) {
     return suiteRequest(count,action);
 }
 
+// The wide stream counts every byte including embedded NULs. Admit
+// a C100 source (S), reviewed header (H) or binary adapter (A) before
+// copying it. An empty source still belongs to the parser. Only the
+// ELF verifier or the generated-header comparison can accept a copy.
+i32 abiSize() {
+    if (io_async(-2,-2)!=2) { return 2; }
+    i32 kind=io_async(-2,0);
+    i32 bytes=io_read(-2);
+    if (bytes<0 || bytes>8388608) { return 2; }
+    if (kind==83) {
+        if (bytes>4194304) { return 2; }
+    } else {
+        if ((kind!=72 && kind!=65) || bytes==0) { return 2; }
+    }
+    put(kind); put(43);
+    return io_finish();
+}
+
 // Before copying the manifest or a case, bound its original raw bytes.
 // A NUL is data here. Only the parser or UTF-8 validator of the private
 // copy can accept it for execution and must confirm the same length.
@@ -8606,6 +8624,7 @@ i32 main() {
         if (io_read(0)==67) { return scheduleWords(); }
         return witnessWords();
     }
+    if (io_mode()==127) { return abiSize(); }
     if (io_mode()==149) { return suiteSize(); }
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {

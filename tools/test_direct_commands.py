@@ -1166,6 +1166,24 @@ def export_projects(folder):
         assert not list(folder.rglob(".c100.*")) and not absent.exists()
         return result.stderr
 
+    # A silent or incorrectly tagged preflight must fail before the
+    # API snapshot can reach compilation, even with a valid source.
+    planner = cli.with_name("c100-plan")
+    actual = planner.with_suffix(".original")
+    planner.rename(actual)
+    try:
+        planner.write_text("""#!/bin/sh
+if [ "${1-}" = --scan-graph ]; then printf '%s' "$REPLY"; exit 0; fi
+exec "${0%/*}/c100-plan.original" "$@"
+""")
+        planner.chmod(0o700)
+        for reply in ("", "H+", "A+", "S", "S++"):
+            err = run("build", entry, "--c-api", "-o", absent, status=2,
+                      C100_LLC="/missing", REPLY=reply)
+            assert b"invalid ABI size receipt" in err
+    finally:
+        actual.replace(planner)
+
     lock = ("lock", "--project", root, "--c-api", "--entry")
     build = ("build", "--project", root, "--c-api")
     run(*lock, "-o", pins)
@@ -5270,6 +5288,12 @@ exec "$REAL_LLC" "$@"
     # 0700. Shell command substitution formerly stripped the embedded NUL.
     stat = root/"stat"
     stat.write_text(r"""#!/bin/sh
+if [ "$2" = '%s' ] && [ "${4##*/}" = key ]; then
+    case "$MODE" in
+        nul_key) printf '1\0002\n'; exit 0 ;;
+        failed_key) "$REAL_STAT" "$@"; exit 1 ;;
+    esac
+fi
 if [ "$2" = '%u:%a' ]; then
     case "$MODE" in
         nul) printf '%s:7\00000\n' "$(id -u)" ;;
@@ -5299,6 +5323,11 @@ exec "$REAL_STAT" "$@"
         assert b"expected a private cache" in p.stderr and not p.stdout
         assert out.read_bytes() == original and record.read_bytes() == saved
     inject = dict(PATH=str(root)+os.pathsep+os.environ["PATH"], REAL_STAT=shutil.which("stat"))
+    for mode in ("nul_key", "failed_key"):
+        p = invoke("build", src, "--cache", cache, "-o", out, **inject, MODE=mode, status=2)
+        assert b"invalid native cache key" in p.stderr and not p.stdout
+        assert out.read_bytes()==original and list(cache.iterdir())==[record]
+        assert record.read_bytes()==saved and not list(root.glob(".c100.*"))
     for mode in ("empty_tools", "partial_tools", "swapped_tools", "nul_tools", "failed_tools"):
         p = invoke("build", "--project", root, "--cache", cache, "-o", out,
                    **inject, MODE=mode, status=2)
@@ -5409,6 +5438,20 @@ dd if=/dev/zero bs=512001 count=1 status=none >> "$2"
 
 def source_limits(folder):
     cli = folder / "bin/c100"
+    planner = folder / "bin/c100-plan"
+    # ABI preflight counts embedded NULs. Empty source diagnostics
+    # remain with the compiler. Headers and binary adapters must exist.
+    for kind, limit in (("S", 4194304), ("A", 8388608), ("H", 8388608)):
+        for n in (0, 1, limit, limit+1):
+            ok = n<=limit and (n>0 or kind=="S")
+            p = subprocess.run([planner, "--scan-graph", kind], input=b"\0"*n,
+                               env={"PATH":""}, capture_output=True, timeout=20)
+            assert p.returncode == (0 if ok else 2) and not p.stderr, (kind,n,p)
+            assert p.stdout == ((kind+"+").encode() if ok else b"")
+    for args in [(), ("Z",), ("SA",), ("S","A")]:
+        p = subprocess.run([planner, "--scan-graph", *args], input=b"raw",
+                           env={"PATH":""}, capture_output=True, timeout=10)
+        assert p.returncode == 2 and not p.stdout
     with tempfile.TemporaryDirectory(dir=folder) as name:
         src = Path(name) / "big.c100"
         good = b"module app; i32 main(){return 42;}".rjust(4194304)
