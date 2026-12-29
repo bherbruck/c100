@@ -110,12 +110,15 @@ FNR==1 {
     if ($2=="/project/bin/c100-plan") {
         closed=1
         if (NF==5) plans[role]++
+        else if (NF==7 && $6=="--interpret" && role=="lock") pinPlans++
         else if (NF==7 && $6=="--compiler" && role ~ /-(miss|hit)$/) cachePlans[role]++
         else reject()
         next
     }
     if ($2=="/project/bin/c100-ir") {
-        if (NF!=7 || $6 !~ /^--(lock-project|project(-locked)?-print-result|check-project-locked)$/) reject()
+        if ($6=="--check-json") {
+            if (role!="lock" || NF!=15 || $8!="1" || $10!="entry" || $12!="." || $14!=".") reject()
+        } else if (NF!=7 || $6 !~ /^--(lock-project|project(-locked)?-print-result|check-project-locked)$/) reject()
         compiler=$6
         calls[role,compiler]++
         next
@@ -147,6 +150,8 @@ compiler && /^(open|creat)/ {
 }
 END {
     checked("lock", "--lock-project")
+    checked("lock", "--check-json")
+    if (pinPlans!=2) bad=1
     checked("stale-ir", "--project-print-result")
     checked("stale", "--project-locked-print-result")
     split("original compiler planner", stages, " ")

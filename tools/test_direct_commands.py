@@ -3368,6 +3368,104 @@ def async_project_commands(folder):
     print("Async project scripts, fresh input, locks, traps and full results passed")
 
 
+def file_lock_publication(folder):
+    """A staged dependency pin must survive a fresh locked check and commit."""
+    import shutil
+
+    root = folder / "pin checks"
+    proxy = root / "bin"
+    proxy.mkdir(parents=True)
+    cli = proxy / "c100"
+    shutil.copy2(folder / "bin/c100", cli)
+    (proxy / "c100-plan").symlink_to(folder / "bin/c100-plan")
+    writer = proxy / "c100-ir"
+    writer.write_text(r'''#!/bin/sh
+set -eu
+case "$1:$CHANGE" in
+    --lock-project:other) exec cat unrelated ;;
+    --lock-project:noise) printf 'unexpected\n' >&2 ;;
+    --check-json:silent) exit 0 ;;
+    --check-json:partial) printf '{"schema":1'; exit 0 ;;
+esac
+"$REAL" "$@"
+case "$1:$CHANGE" in
+    --lock-project:dependency) printf ' ' >> dep.c100 ;;
+    --lock-project:trailing) printf '\000' ;;
+    --check-json:truncated) exit 1 ;;
+    --check-json:nul) printf '\000' ;;
+    --check-json:diagnostic) printf 'unexpected\n' >&2 ;;
+    --check-json:candidate) printf ' ' >> /proc/self/fd/5 ;;
+    --check-json:source) printf ' ' >> "$SOURCE" ;;
+    --check-json:destination) printf competing > "$DEST" ;;
+    --check-json:parent) "$MOVE" output old; mkdir output ;;
+esac
+''')
+    writer.chmod(0o700)
+    # Force a lost race after the complete publication decision.
+    move = proxy / "mv"
+    move.write_text('''#!/bin/sh
+if [ "$CHANGE" = late ]; then printf competing > "$DEST"; fi
+exec "$MOVE" "$@"
+''')
+    move.chmod(0o700)
+    source = root / "root $ \nfile.c100"
+    dep = root / "dep.c100"
+    output = root / "output"
+    output.mkdir()
+    dest = output / "dependency pin"
+    source.write_text("module app; import dep; i32 main(){return dep.answer();}")
+    dep.write_text("module dep; pub i32 answer(){return 0;}")
+    engine = folder / "bin/c100-ir"
+    base = dict(os.environ, REAL=engine, MOVE=shutil.which("mv"), SOURCE=source, DEST=dest,
+                PATH=str(proxy) + os.pathsep + os.environ["PATH"])
+
+    def request(change="", status=2):
+        result = subprocess.run([cli, "lock", source, "--root", root, "-o", dest],
+                                env=dict(base, CHANGE=change), cwd=root, capture_output=True, timeout=15)
+        assert result.returncode == status and not result.stdout, (change, result)
+        assert bool(result.stderr) == bool(status) and not list(root.rglob(".c100.*")), (change, result)
+        return result
+
+    src, helper = source.read_bytes(), dep.read_bytes()
+    source.write_text("module unrelated;")
+    request(status=0)
+    dest.rename(root / "unrelated")
+    source.write_bytes(src)
+    request(status=0)
+    good = dest.read_bytes()
+    assert good == subprocess.check_output(["/bin/sh", "-c",
+        'exec "$0" --lock-project < "$1" 3< "$2" 4< "$3"', engine, source, root, folder])
+    dest.write_bytes(b"previous")
+    for edit in ("other", "noise", "trailing", "dependency", "source", "silent", "partial",
+                 "truncated", "nul", "diagnostic", "candidate", "parent"):
+        request(edit)
+        if edit == "parent":
+            assert not list(output.iterdir())
+            output.rmdir()
+            (root / "old").rename(output)
+        assert dest.read_bytes() == b"previous"
+        assert (source.read_bytes() != src) == (edit == "source")
+        assert (dep.read_bytes() != helper) == (edit == "dependency")
+        source.write_bytes(src)
+        dep.write_bytes(helper)
+    source.write_text("module app; i32 main(){return false;}")
+    assert b"E0400" in request(status=1).stderr and dest.read_bytes() == b"previous"
+    source.write_bytes(src)
+    alias = output / "also a pin"
+    os.link(dest, alias)
+    request()
+    assert dest.read_bytes() == alias.read_bytes() == b"previous"
+    alias.unlink()
+    request("destination")
+    assert dest.read_bytes() == b"competing"
+    dest.unlink()
+    request("late")
+    assert dest.read_bytes() == b"competing"
+    request(status=0)
+    assert dest.read_bytes() == good
+    print("File locks rejected malformed receipts, stale pins, changed inputs and competing writers")
+
+
 def project_lock_edits(folder):
     """Edit a previous root or its only dependency during the last lock write."""
     from concurrent.futures import ThreadPoolExecutor
@@ -6302,6 +6400,7 @@ if __name__ == "__main__":
         project_backend_matrix(folder)
         project_eval(folder)
         freestanding_projects(folder)
+        file_lock_publication(folder)
         project_lock_edits(folder)
         async_project_commands(folder)
         schedule_commands(folder)
