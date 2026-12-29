@@ -644,6 +644,14 @@ keys leave every field untouched and exit with status 2. Only
 `--compiler` grants host stubs. `--test-interpret` arms the fixture
 limits before reading input, and `--version` skips input entirely.
 
+The compiler-only `//+mopt` block recognizes watch and manual file
+requests, eval, reports and C API filters before passing unrelated
+commands to the remaining services. It bounds startup argc at 76 for
+watch commands, 69 for eval and 67 otherwise. The project task form
+stages its exact five-word suffix, then restores the project reader.
+Other reports and calls keep the checked argument copier’s 32 KiB
+limit including terminating NULs.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
