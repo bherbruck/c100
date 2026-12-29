@@ -342,6 +342,8 @@ const i32 API_CREATE_PIN = 140;
 const i32 API_COPY_PIN = 141;
 const i32 API_VALIDATE = 142;
 const i32 API_PRINT_HEADER = 269;
+const i32 API_PRINT_MODULE = 270;
+const i32 FOREIGN_MODULE = 271;
 const i32 API_LOCK_SET = 143;
 const i32 API_VERIFY_SET = 144;
 // Prefix the translation actions with three numbers. Keep the entry,
@@ -1321,6 +1323,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 task=0;
     i32 dataArg=0;
     i32 exports=0;
+    i32 guards=0;
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
@@ -1533,6 +1536,17 @@ i32 streamPlan(i32 command, i32 cursor) {
             exports=exports+1;
             continue;
         }
+        if (key==REQUIRE_CERT) {
+            start=end+1;
+            end=limit(start);
+            count=count+1;
+            if (end<0 || !addRequirement(guards,count,start,end)) { return 2; }
+            guards=guards+1;
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=count+1;
+            continue;
+        }
         if (action!=LLVM) { return 2; }
         if (key == IMPORTS) { action = LLVM_IMPORTS; }
         if (key == TRANSFORM) { action = LLVM_TRANSFORM; }
@@ -1542,7 +1556,15 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (action == LLVM) { return 2; }
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
-    if (exports!=0 && action!=LLVM_EXPORTS) { return 2; }
+    if ((exports!=0 || guards!=0) && action!=LLVM_EXPORTS) { return 2; }
+    // Preserve raw local-stream emission without graph options.
+    if (command==EMIT_LLVM && (root!=0 || pin!=0 || guards!=0) &&
+        (action==LLVM_IMPORTS || action==LLVM_EXPORTS)) {
+        if (task!=0 || dataArg!=0) { return 2; }
+        send(count); send(root); send(pin); send(0); emitExports(exports);
+        if (action==LLVM_IMPORTS) { send(FOREIGN_LOCK); }
+        return apiPlan(command,0,pin,guards,action==LLVM_IMPORTS);
+    }
     if (dataArg!=0 && task==0) { return 2; }
     if (command==EMIT_LLVM && (root!=0 || pin!=0 || task!=0)) {
         if (action==LLVM) { action=PROJECT_LLVM; }
@@ -2362,23 +2384,27 @@ bool distinctRequirements(i32 guards) {
 
 // The root header, module and final validation all consume the same
 // dependency lock, even if the caller did not provide one.
-i32 apiPlan(i32 opt,i32 pin,i32 guards,bool headerOnly) {
+i32 apiPlan(i32 command,i32 opt,i32 pin,i32 guards,bool imports) {
     // Match the C API limit of 16 distinct root functions. Guard names
     // and export names are independent. Compare the base names only.
     if (guards>16 || !distinctRequirements(guards)) { return 2; }
     send(API_SNAPSHOT);
     if (pin==0) { send(API_CREATE_PIN); } else { send(API_COPY_PIN); }
-    // Proofs and both emission passes consume this same private graph.
-    emitRequirements(guards);
-    send(API_HEADER);
-    if (headerOnly) {
-        // Recheck both the graph and the replayed evidence before
-        // printing any declarations, even without a native product.
+    // A foreign-call module needs no export declarations. Its own lock
+    // writer and lowering pass validate the hosted entry and imports.
+    if (imports) { send(FOREIGN_MODULE); }
+    else {
+        emitRequirements(guards);
+        send(API_HEADER);
+        if (command!=C_HEADER) { send(API_MODULE); }
+    }
+    if (command!=BUILD) {
+        // Do not expose a partial module or stale evidence.
         send(API_VALIDATE);
-        send(API_PRINT_HEADER);
+        if (command==C_HEADER) { send(API_PRINT_HEADER); }
+        else { send(API_PRINT_MODULE); }
         return io_finish();
     }
-    send(API_MODULE);
     if (opt==2) { send(API_OPT); } else { send(API_DEBUG); }
     send(API_LINK);
     send(API_INSPECT);
@@ -2480,11 +2506,11 @@ i32 projectPlan(i32 command,i32 start) {
             checkFormat=true;
             continue;
         }
-        if (key==C_API && !api && (command==BUILD || command==LOCK || command==C_HEADER)) {
+        if (key==C_API && !api && (command==BUILD || command==LOCK || command==C_HEADER || command==EMIT_LLVM)) {
             api=true;
             continue;
         }
-        if (key==IMPORTS && command==LOCK && !adapterLock) {
+        if (key==IMPORTS && (command==LOCK || command==EMIT_LLVM) && !adapterLock) {
             adapterLock=true;
             continue;
         }
@@ -2565,7 +2591,7 @@ i32 projectPlan(i32 command,i32 start) {
             if (opt!=0 && opt!=2) { return 2; }
             continue;
         }
-        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK || command==C_HEADER ||
+        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK || command==C_HEADER || command==EMIT_LLVM ||
             ((command==LIVE || command==SERVE) && guards==0))) {
             if (!addRequirement(guards,index,start,end)) { return 2; }
             guards=guards+1;
@@ -2583,6 +2609,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
+    if (command==EMIT_LLVM && guards!=0 && !api) { return 2; }
     if (task!=0 && (api || backend!=0 || (!entry && command!=TEST))) { return 2; }
     if ((credentials!=0)!=(secure && command==RUN) || (secure && input!=0)) { return 2; }
     if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0 ||
@@ -2631,6 +2658,7 @@ i32 projectPlan(i32 command,i32 start) {
     }
     if (entry) { send(APP); } else { send(SUITE); }
     if (command==C_HEADER && !api) { send(FOREIGN_HEADER); return io_finish(); }
+    if (api || (command==EMIT_LLVM && imports)) { return apiPlan(command,opt,pin,guards,imports); }
     if (imports) { return importPlan(object,adapter,opt,command==BUILD); }
     if (command==INDEX) {
         taskArguments(task,0,0);
@@ -2651,7 +2679,6 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
-    if (api) { return apiPlan(opt,pin,guards,command==C_HEADER); }
     if (command==LIVE) {
         if (backend!=0) {
             if (pin==0) { send(PROJECT_NATIVE); } else { send(PROJECT_NATIVE_PIN); }
@@ -5712,7 +5739,7 @@ i32 filePlan(i32 command, i32 end) {
     if (object!=0 || adapter!=0) { return importPlan(object,adapter,opt,publish); }
     if (api) {
         if (print) { return 2; }
-        return apiPlan(opt,pin,guards,command==C_HEADER);
+        return apiPlan(command,opt,pin,guards,false);
     }
     if (command == CHECK) {
         if (reportCheck) { send(REPORT_CHECK); return io_finish(); }

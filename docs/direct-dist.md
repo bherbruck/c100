@@ -804,8 +804,7 @@ unsupported selection fails the entire build. Omitting a function from
 the interface permits it to use supported internal types, including
 tagged values. It cannot bypass type checking, mandatory proofs, graph locks
 or backend restrictions. The same selectors are available to
-`emit-llvm FILE --c-api` for a single module and to the project commands
-below. A dependency pin identifies imports, so it can be reused for
+`emit-llvm --c-api` on files and projects and to the commands below. A dependency pin identifies imports, so it can be reused for
 different export lists. Supply the desired names on each invocation.
 
 For file builds use `--root DIR` to select a local import directory
@@ -1062,12 +1061,27 @@ bin/c100 emit-llvm --project demo --locked app-pins > main.ll
 ```
 
 These modes emit the same application module that `build` passes to LLVM.
-A stale pin fails before any IR reaches stdout. Use a single input for
-the other emitter profiles. Choose
-`--c-api` for an export module, `--transform` or `--transform-aarch64`
-for the freestanding ABI, or `--c-imports` for a hosted object with
-foreign calls. Use `bin/c100 c-header FILE` for the adapter declarations.
-The two import commands accept a single source or a local module stream.
+A stale pin fails before any IR reaches stdout. Use a single input with
+`--transform` or `--transform-aarch64` for the freestanding ABI.
+
+For C interoperability, choose `--c-api` for exported symbols or
+`--c-imports` for a hosted entry with foreign calls. No adapter source
+or object is needed to inspect the module. For example, reuse the
+[export project](#build-a-c-library) above.
+
+```sh
+bin/c100 emit-llvm --project build/exports --locked build/api-pins --c-api --export answer > api.ll
+bin/c100 llvm build/exports/main.c100 --root build/exports --c-api --export answer > file.ll
+cmp api.ll file.ll
+```
+
+With `--project`, `--root` or `--locked`, these commands snapshot the
+entry and lock, then recheck the graph before printing the unoptimized
+module. They use the same filesystem utilities as `c-header --c-api`.
+Exports also accept `--require-cert` and recheck the supplied evidence.
+A certificate request always selects graph inspection. Without a graph
+option or certificate, the file forms retain raw stream behavior.
+Use `c-header` with the same paths and export options for declarations.
 
 ## Own a loopback connection
 
@@ -3048,6 +3062,7 @@ adapter that implements the declarations in that entry, run
 bin/c100 lock --project app --entry --c-imports -o pins
 bin/c100 lock --project app --entry --c-imports --verify pins
 bin/c100 c-header --project app --locked pins > imports.h
+bin/c100 emit-llvm --project app --locked pins --c-imports > imports.ll
 cc -std=c11 -include imports.h -c adapter.c -o adapter.o
 bin/c100 run --project app --locked pins --c-object adapter.o --c-declarations imports.h
 bin/c100 build --project app --locked pins --c-imports adapter.c --opt 2 -o program
