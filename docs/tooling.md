@@ -61,10 +61,17 @@ python3 tools/test_seed_parity.py --zero build/c100 --stream "$direct/c100-ir" \
     --cli "$direct/c100" --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" \
     --baseline docs/check-parity.json --report build/check-parity.json
 python3 tools/test_seed_parity.py --imports --zero build/c100 --cli "$direct/c100" \
-    --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" --report build/import-parity.json
+    --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" --baseline docs/import-parity.json --report build/import-parity.json
 ```
 
-The second command checks imported graphs. It probes every installed
+The second command checks imported graphs. Its baseline keeps separate
+counts for standard modules, examples and literal graphs. More accepted
+examples cannot offset a lost rejection in the literal corpus. The gate
+also checks verified emissions, explicit adapters, interpreter and native
+results, traps and revision mismatches. The corpus hash records the
+specific inputs, so review changes to it even when counts are unchanged.
+
+The import runner probes every installed
 standard module, stages examples with local dependencies, then pairs
 static module literals with each possible dependency from the same
 Python test file. Some combinations are intentionally invalid or

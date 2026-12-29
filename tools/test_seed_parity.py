@@ -642,6 +642,51 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     return report
 
 
+def enforce_baseline(previous, report):
+    """Check coverage separately for imported graphs and isolated literals."""
+    if (previous["schema"] != 1 or report["schema"] != 1 or
+            previous.get("mode") != report.get("mode") or
+            previous["installedCLI"] and not report["installedCLI"]):
+        raise SystemExit("Parity baseline requires matching comparison modes")
+
+    def require(label, earlier, current, keys):
+        if current is None:
+            raise SystemExit("Missing " + label + " comparison")
+        for key in keys:
+            if current.get(key, 0) < earlier.get(key, 0):
+                raise SystemExit(f"Reduced {label} coverage for {key}")
+
+    imported = report.get("mode") == "imports"
+    if imported:
+        for group in ("std", "example", "literal"):
+            require("imported " + group, previous["groups"][group],
+                    report["groups"].get(group), ("accepted", "rejected"))
+        if report["revisionMismatches"] > previous["revisionMismatches"]:
+            raise SystemExit("More import revision mismatches")
+    metrics = {
+        "bindings": previous.get("bindings", {}).keys(),
+        "llvm": ("verified", "explicitAdapter") if imported else ("verified",),
+        "vm": ("matchedResult", "matchedTrap", "infiniteLoopDirectOnly",
+               "matchedResultWithExplicitFuel"),
+        "async": ("verified", "matchedResult", "matchedTrap", "nativeResult", "nativeTrap"),
+        "nativeO2": ("matchedResult", "matchedTrap"),
+    }
+    for section, keys in metrics.items():
+        if section in previous:
+            require(section, previous[section], report.get(section), keys)
+
+    # Compare exact input digests and observations independently of line numbers.
+    def identity(row):
+        return (row["sha256"], row["kind"], tuple(row["reference"] or ()),
+                tuple(row["standalone"] or ()), row.get("referenceRevision"),
+                row.get("standaloneRevision"))
+
+    old = {identity(row) for row in previous["gaps"]}
+    for row in report["gaps"]:
+        if identity(row) not in old:
+            raise SystemExit("New check parity difference in " + row["origin"])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", required=True, type=Path)
@@ -661,8 +706,6 @@ if __name__ == "__main__":
     if args.imports:
         if not args.cli or not __debug__:
             parser.error("--imports requires --cli and enabled assertions")
-        if args.baseline:
-            parser.error("--imports is a separate corpus without a baseline")
     elif not args.stream:
         parser.error("isolated literals require --stream")
     if args.compare_native and not (args.compare_vm and args.cli):
@@ -700,35 +743,4 @@ if __name__ == "__main__":
     if args.require_parity and report["gaps"]:
         raise SystemExit("Standalone check parity incomplete")
     if previous is not None:
-        if previous["schema"] != 1 or previous.get("mode") == "imports" or (previous["installedCLI"] and not args.cli):
-            raise SystemExit("Parity baseline requires matching comparison modes")
-        if "bindings" in previous:
-            if not args.cli or any(report["bindings"][key] < value
-                                   for key, value in previous["bindings"].items()):
-                raise SystemExit("Missing or reduced index comparison coverage")
-        if "llvm" in previous:
-            if not args.verify_llvm or report["llvm"]["verified"] < previous["llvm"]["verified"]:
-                raise SystemExit("Missing or reduced direct LLVM coverage")
-        if "vm" in previous:
-            if not args.compare_vm or any(report["vm"].get(key, 0) < previous["vm"].get(key, 0)
-                                          for key in ("matchedResult", "matchedTrap", "infiniteLoopDirectOnly",
-                                                      "matchedResultWithExplicitFuel")):
-                raise SystemExit("Missing or reduced interpreter comparison coverage")
-        if "async" in previous:
-            if not args.compare_vm or any(report["async"][key] < previous["async"].get(key, 0)
-                                          for key in ("verified", "matchedResult", "matchedTrap",
-                                                      "nativeResult", "nativeTrap")):
-                raise SystemExit("Missing or reduced async comparison coverage")
-        if "nativeO2" in previous:
-            if not args.compare_native or any(report["nativeO2"][key] < previous["nativeO2"][key]
-                                              for key in ("matchedResult", "matchedTrap")):
-                raise SystemExit("Missing or reduced optimized native coverage")
-        # Identify cases by exact input bytes, independent of line numbers.
-        # A resolved gap is welcome. Replacing it with a new one is not.
-        def identity(row):
-            return (row["sha256"], row["kind"], tuple(row["reference"] or ()),
-                    tuple(row["standalone"] or ()))
-        old = {identity(row) for row in previous["gaps"]}
-        for row in report["gaps"]:
-            if identity(row) not in old:
-                raise SystemExit("New check parity difference in " + row["origin"])
+        enforce_baseline(previous, report)

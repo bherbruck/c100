@@ -1,0 +1,65 @@
+"""Exercise both parity gates without building a compiler."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import unittest
+
+from test_seed_parity import enforce_baseline
+
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+LITERALS = json.loads((DOCS / "check-parity.json").read_bytes())
+IMPORTS = json.loads((DOCS / "import-parity.json").read_bytes())
+
+
+class ParityGate(unittest.TestCase):
+    def test_modes(self):
+        for baseline, other in ((IMPORTS, LITERALS), (LITERALS, IMPORTS)):
+            enforce_baseline(baseline, deepcopy(baseline))
+            with self.assertRaises(SystemExit):
+                enforce_baseline(baseline, other)
+            for field in ("llvm", "vm", "nativeO2"):
+                report = deepcopy(baseline)
+                del report[field]
+                with self.assertRaises(SystemExit):
+                    enforce_baseline(baseline, report)
+
+    def test_groups(self):
+        for group, key in (("literal", "rejected"), ("literal", "accepted"),
+                           ("std", "accepted"), ("example", "accepted")):
+            with self.subTest(group=group, key=key):
+                report = deepcopy(IMPORTS)
+                report["groups"][group][key] -= 1
+                other = "example" if group == "literal" else "literal"
+                report["groups"][other]["accepted"] += 1
+                with self.assertRaisesRegex(SystemExit, "imported " + group):
+                    enforce_baseline(IMPORTS, report)
+
+    def test_outcomes(self):
+        for baseline, section, key in (
+                (LITERALS, "bindings", "modules"), (LITERALS, "async", "nativeTrap"),
+                (IMPORTS, "llvm", "explicitAdapter"), (IMPORTS, "llvm", "verified"),
+                (IMPORTS, "vm", "matchedTrap"), (IMPORTS, "nativeO2", "matchedResult")):
+            report = deepcopy(baseline)
+            report[section][key] -= 1
+            with self.assertRaisesRegex(SystemExit, key):
+                enforce_baseline(baseline, report)
+
+    def test_revisions(self):
+        old = deepcopy(IMPORTS)
+        old["revisionMismatches"] = 1
+        old["gaps"].append(dict(origin="test:1", sha256="0" * 64, kind="different revision",
+                                reference=None, standalone=None,
+                                referenceRevision="a", standaloneRevision="b"))
+        enforce_baseline(old, IMPORTS)
+        with self.assertRaisesRegex(SystemExit, "revision mismatches"):
+            enforce_baseline(IMPORTS, old)
+        moved = deepcopy(old)
+        moved["gaps"][-1]["origin"] = "test:2"
+        enforce_baseline(old, moved)
+        moved["gaps"][-1]["standaloneRevision"] = "c"
+        with self.assertRaisesRegex(SystemExit, "New check parity difference"):
+            enforce_baseline(old, moved)
+
+
+if __name__ == "__main__":
+    unittest.main()
