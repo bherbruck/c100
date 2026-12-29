@@ -109,6 +109,7 @@ i32 main(){return read();}
     live_maps(folder)
     live_generics(folder)
     live_generic_trivia(folder)
+    live_source_words(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -221,6 +222,32 @@ def live_session(cli, *args):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def live_source_words(folder):
+    """Exercise every byte of a word and every length of trailing fragment."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp) / "unaligned.c100"
+        for case in range(16):
+            prefix = "module words; i32 f(){" + " " * (case % 8) + "return "
+            # Keep the digit inside a full word, then move it to the tail.
+            suffix = ";" + (" " * 8 if case < 8 else "") + "} i32 main(){return f();}"
+            src.write_text(prefix + "1" + suffix)
+            with live_session(cli, src) as ask:
+                assert ask("call main")["value"] == 1
+                src.write_text(prefix + "2" + suffix)
+                row = ask("reload 1")
+                assert (row["semantic_checked"], row["semantic_reused"]) == (1, 1), row
+                assert ask("call main")["value"] == 2
+                src.write_text(prefix + "x" + suffix)
+                failure = ask("reload 2", False)
+                assert failure["revision"] == 2 and failure["diagnostics"][0]["code"] == "E0301", failure
+                assert ask("call main")["value"] == 2
+                # Shift the unchanged caller relative to the published snapshot.
+                src.write_text(" " + prefix + "3" + suffix)
+                assert ask("reload 2")["revision"] == 3
+                assert ask("call main")["value"] == 3
 
 
 def live_generic_trivia(folder):

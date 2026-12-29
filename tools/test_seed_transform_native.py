@@ -1079,6 +1079,46 @@ def reject(stream):
             assert re.fullmatch(code.encode()+rb" at \[[0-9]+,[0-9]+\)\n", p.stderr), p.stderr
 
 
+def large_checks(tmp, args, combined):
+    # Use stage zero's logical frame size for issue 4. The installed
+    # checker has a separate counter for compiler expression storage.
+    marker = "    i32 op ="
+    assert combined.count(marker) == 1
+    for slots in (1023, 1024, 1025, 1152, 2400):
+        src = combined.replace(marker, "    #check(true);\n" * (slots - 353) + marker)
+        def caller_for_size(frames):
+            assert frames["transform_main"] == slots+1, frames
+            return workloads(combined_cases()[3:4])
+        probe(tmp, args, f"combined-{slots}", src, caller_for_size)
+
+    # A late false assertion follows an output write. One cell short
+    # must fail before the body runs, even when the condition is false.
+    source = ("module checks;i32 transform_main(slice<u8> input,slice_mut<u8> output){"
+              + "#check(true);" * 2400 +
+              "output[0]=8;#check(input[0]!=0);return 42;}")
+    def limits(frames):
+        assert frames["transform_main"] > 2400
+        return """
+int test_runner(void) {
+    for (uint8_t tag=0; tag<2; ++tag) {
+        for (unsigned step=0; step<2; ++step) {
+            size_t cells=EXACT-1+step;
+            uint8_t out[3]={1,2,3};
+            int32_t result=-1;
+            scratch[cells]=1234;
+            int trap=checked_run(scratch,cells,&tag,1,out+1,1,&result);
+            CHECK(trap==(!step ? 7 : tag ? 0 : 3));
+            CHECK(result==(trap ? -1 : 42));
+            CHECK(out[0]==1 && out[1]==(trap ? 2 : 8) && out[2]==3);
+            CHECK(scratch[cells]==1234);
+        }
+    }
+    return 0;
+}
+""".replace("EXACT", str(frames["transform_main"]+2))
+    probe(tmp, args, "large-checks", source, limits)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", type=Path, default=ROOT/"build/c100")
@@ -1123,6 +1163,7 @@ def main():
         probe(tmp, args, "kernels", (ROOT/"bench/kernels.c100").read_text(), workloads(kernel_cases()))
         tests = workloads(combined_cases())
         probe(tmp, args, "combined", combined, tests)
+        large_checks(tmp, args, combined)
         probe(tmp, args, "split", split_program(combined), tests)
 
 

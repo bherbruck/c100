@@ -341,7 +341,8 @@ def trace_rollback(folder, app):
     log = folder / "rollback.log"
     for call, code, count in (("socket", "EMFILE", 0), ("bind", "EADDRINUSE", 1),
                               ("listen", "EACCES", 1), ("connect", "ECONNREFUSED", 2),
-                              ("accept4", "EMFILE", 2), ("sendto", "EPIPE", 4)):
+                              ("accept4", "EMFILE", 2), ("timerfd_create", "EMFILE", 3),
+                              ("timerfd_settime", "EINVAL", 4), ("sendto", "EPIPE", 4)):
         run(shutil.which("strace"), "-qq", "-o", log, "-e", f"inject={call}:error={code}:when=1",
             app, status=1)
         calls = log.read_text()

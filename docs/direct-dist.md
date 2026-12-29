@@ -125,12 +125,17 @@ python3 tools/test_extension_flow.py --standalone "$C100_HOME/bin/c100"
 ### Identify an exhausted compiler resource
 
 The standalone checker reports `E0200` when a function needs more than
-1,024 temporary slots. A generated fixture with many inline `#check`
-assertions can hit this limit. Array setup and the subexpressions of
-each assertion also consume slots, so the number of assertions that
-fits varies. Split large groups of assertions into helper functions
-and pass each helper a view of the same data. Each function has its own
-budget and all checks still execute.
+1,024 temporary slots. A synchronous `#check` opens a temporary scope.
+After the condition has run and the guard has consumed its Boolean,
+the next statement can reuse the expression slots. Locals and other
+previously reserved storage stay charged. Async bodies keep the existing
+accounting because a suspension can extend the lifetime of a temporary.
+
+The [issue 4 tests](../tools/test_seed_transform_native.py) pad the
+combined byte-sum workload up to 2,400 logical frame slots. The
+standalone checker can compile all these shapes while retaining the
+entire ABI scratch charge. One cell too few still traps before the
+first write. A late failed assertion discards staged output.
 
 A direct call to a synchronous named function can reuse argument
 slots after the call. This applies when the parameters and result are
@@ -144,7 +149,7 @@ A plain diagnostic retains the original half-open byte span and adds a
 second line. For example,
 
 ~~~text
-E0200 at [5965,5966)
+E0200 at [6461,6462)
 Exceeded temporary slots per function (limit 1024, requested 1025)
 ~~~
 
@@ -457,9 +462,10 @@ Use individual file commands for live input descriptors.
 
 A successful suite lock operation prints the number of locks and
 their directory after publication or verification. The installed
-launcher returns 1 if the dependency check finds a stale lock during
-publication. It returns 2 for a changed test inventory or a competing
-destination. Neither case replaces the destination.
+launcher returns 1 for a stale lock in the ordinary dependency check.
+A change detected during the final recheck, an incomplete report or a
+competing destination returns 2. These failures leave the destination
+untouched.
 
 From a checkout, run the shared project suite against the installed CLI.
 
@@ -477,16 +483,21 @@ result lines count as errors and make the command exit 2.
 
 Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. The planner
-orders separate write and verification passes. The launcher copies each
-root into private storage and writes its lock, then verifies every graph
-against the completed set. Before publishing, it compares the source bytes
-and repeats suite discovery. Competing writers to the same new directory
-can publish only one complete set. Verification rejects extra files.
+orders separate write, verification and final recheck passes. The launcher
+copies each root into private storage, writes its lock and verifies every
+graph against the completed set. It compares the source bytes and exact
+lock names, including hidden entries, around the final graph check. The
+planner requires one complete successful check per root. Use a destination
+parent without symlinks. The launcher holds the parent and staging
+directory open and checks their identities before a no-replace rename.
+Only one competing writer can publish the new set.
 
-A lock pins imports. Editing a root after publication is allowed. Use
-trusted, stable directories throughout. These per-file checks cannot
-exclude a write after the last check of that file. The source-bootstrap
-package uses its own locks.
+Verification with `--verify` reads the checked revisions before and after
+the ordinary locked pass to detect edits during verification. Every pass
+checks the canonical lock bytes. A root edit between commands remains
+valid if its import graph still matches. Keep the directories trusted and
+stable throughout a command. A write after the last check of an individual
+file can escape detection. The source-bootstrap package uses its own locks.
 
 ## Build or run an application
 
@@ -1135,6 +1146,9 @@ body pass, including fresh checks, setup and reuse eligibility checks.
 The benchmark reads the clock twice per relocated function. Clock
 overhead and any descheduling are included. Microsecond resolution
 can round short intervals to zero. Interactive sessions skip this timing.
+
+The [compiler edit comparison](../bench/live-words.md) measures exact
+source comparisons and lists the remaining costs of unchanged bodies.
 
 The raw two-file protocol may receive identical sources. In that case
 an exact hit skips compilation and charges the full reload to `publish`.

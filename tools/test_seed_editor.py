@@ -81,7 +81,8 @@ def session(args, folder, direct):
                 assert c.stats["diagnostic_reused"]
                 # A structured capacity rejection must remain a source
                 # diagnostic across a pull and an identical edit.
-                large = original.replace("return 42;", "#check(true);" * 1025 + "return 42;")
+                retained = "".join(f"bool v{i}=true;" for i in range(1024))
+                large = original.replace("return 42;", retained + "return 42;")
                 update(5, [{"text": large}])
                 item, = c.diagnostics(uri, 5)
                 assert item["code"] == "E0200" and "temporary slots per function (limit 1024" in item["message"]

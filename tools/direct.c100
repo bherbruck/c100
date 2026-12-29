@@ -1743,20 +1743,41 @@ i32 suiteResults() {
     return 0;
 }
 
+// A lock directory contains precisely one NAME.lock for each selected
+// source. Order by NAME alone (a.c100 sorts before a.c100!.c100).
+bool catalogueEarlier(i32 a,i32 b,i32 suffix) {
+    if (suffix==0) { return earlier(a,b); }
+    i32 last=limit(a)-suffix;
+    i32 end=limit(b)-suffix;
+    while (a<last && b<end) {
+        if (io_read(a)!=io_read(b)) { return io_read(a)<io_read(b); }
+        a=a+1;
+        b=b+1;
+    }
+    return b<end;
+}
+
 i32 catalogue() {
     i32 n=0;
     i32 seen=0;
     i32 p=0;
+    i32 suffix=0;
+    if (io_read(0)==0 && io_read(1)==76) { suffix=5; p=2; }
     while (io_read(p)!=0) {
         i32 end=limit(p);
         if (end<0 || end-p>255 || seen==16384) { return 2; }
+        if (suffix!=0) {
+            // NUL L frames cover every entry, including hidden files.
+            if (end-p<=10 || triple(end-5,end)!=46108111 || triple(end-2,end)!=99107000) { return 2; }
+            end=end-suffix;
+        }
         seen=seen+1;
         if (end-p>=5 && triple(end-5,end)==46099049 && triple(end-2,end)==48048000) {
             if (n==4096 || !suiteName(p,end)) { return 2; }
             i32 slot=io_set(0,n,p);
             n=n+1;
-        }
-        p=end+1;
+        } else { if (suffix!=0) { return 2; } }
+        p=end+suffix+1;
     }
     if (n==0 || io_read(p+1)!= -1) { return 2; }
 
@@ -1774,7 +1795,7 @@ i32 catalogue() {
             if (end>n) { end=n; }
             while (start<end) {
                 i32 cur=0;
-                if (right>=end || (left<mid && earlier(io_get(bank,left),io_get(bank,right)))) {
+                if (right>=end || (left<mid && catalogueEarlier(io_get(bank,left),io_get(bank,right),suffix))) {
                     cur=io_get(bank,left);
                     left=left+1;
                 } else {
@@ -1791,8 +1812,8 @@ i32 catalogue() {
     i32 i=0;
     while (i<n) {
         p=io_get(bank,i);
-        if (i>0 && !earlier(io_get(bank,i-1),p)) { return 2; }
-        while (io_read(p)>0) { put(io_read(p)); p=p+1; }
+        if (i>0 && !catalogueEarlier(io_get(bank,i-1),p,suffix)) { return 2; }
+        copyRange(p,limit(p)-suffix);
         put(10);
         i=i+1;
     }
@@ -1808,6 +1829,7 @@ const i32 APP_LOCK = 66;
 const i32 SUITE_LOCK = 67;
 const i32 APP_VERIFY = 68;
 const i32 SUITE_VERIFY = 69;
+const i32 RECHECK_SET = 237;
 const i32 PROJECT_LIVE = 96;
 const i32 PROJECT_LIVE_PIN = 97;
 const i32 PROJECT_NATIVE = 114;
@@ -1985,19 +2007,19 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
         // Finish writing every private lock before checking any member
-        // of the set for publication. Existing sets skip the write pass.
+        // of the set for publication. Revisit the complete graph after
+        // the last member. Existing sets skip only the write pass.
         if (api) {
             if (pin==0) { send(API_LOCK_SET); }
             send(API_VERIFY_SET);
-            return io_finish();
-        }
-        if (entry) {
+        } else { if (entry) {
             if (pin==0) { send(APP_LOCK); }
             send(APP_VERIFY);
         } else {
             if (pin==0) { send(SUITE_LOCK); }
             send(SUITE_VERIFY);
-        }
+        } }
+        send(RECHECK_SET);
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
@@ -4209,6 +4231,45 @@ i32 filePlan(i32 command, i32 end) {
     return io_finish();
 }
 
+// NUL V count NUL, byte 1 and a successful locked check per root,
+// then NUL. The reports bind the recheck to successful compiler
+// output. Revisions can detect edits to an otherwise valid root
+// during --verify. They never substitute for checking the lock bytes.
+i32 lockReceipts() {
+    i32 p=endDigits(2);
+    i32 n=natural(2,p);
+    if (n<1 || n>4096 || io_read(p)!=0) { return 2; }
+    p=p+1;
+    i32 i=0;
+    while (i<n) {
+        if (io_read(p)!=1) { return 2; }
+        p=p+1;
+        /* {"schema":1,"revision":"r */
+        p=scheduleText(p,2505047228301496699);
+        p=scheduleText(p,8346255529966508218);
+        p=scheduleText(p,502561175746537);
+        if (p<0 || !scheduleHex(p,p+16)) { return 2; }
+        i32 saved=io_set(0,i,p);
+        p=p+16;
+        /* ","ok":true,"diagnostics":[]}\n */
+        p=scheduleText(p,8280124198805345826);
+        p=scheduleText(p,7984749434574156533);
+        p=scheduleText(p,6590045666498394607);
+        p=scheduleText(p,179933);
+        if (p<0) { return 2; }
+        i=i+1;
+    }
+    if (io_read(p)!=0 || io_read(p+1)!= -1) { return 2; }
+    i=0;
+    while (i<n) {
+        p=io_get(0,i);
+        copyRange(p,p+16);
+        i=i+1;
+    }
+    put(10);
+    return io_finish();
+}
+
 // Strict certificate rejection before issuer or scanner selection.
 // The inventory compiler emitted its own diagnostics and returned 1.
 // Retain the schema, revision and exact diagnostic array, including
@@ -4300,6 +4361,7 @@ i32 main() {
         return caseList();
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
