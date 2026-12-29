@@ -63,36 +63,18 @@ bool both(Step step, i64 client, i64 server, net.Budget budget) {
     return true;
 }
 
-// Always try buffered TLS operations before waiting on the kernel socket.
-// Retry only an unfinished step, with the same write bytes or read length.
+net.Tls transport() {
+    return net.Tls{clock:linux_clock,wait:linux_wait,pull:linux_pull,push:linux_push};
+}
+
 bool send(i64 stream, slice<u8> payload, net.Budget budget) {
-    usize i=0;
-    while (i<payload.len) {
-        usize end=payload.len;
-        if (end-i>2) { end=i+2; }
-        i64 n=linux_push(stream,view(payload,i,end));
-        if (pending(n)) {
-            if (net.ready_with(linux_clock,linux_wait,stream,budget,want_direction(n))!=0) { return false; }
-            continue;
-        }
-        if (n<=0 || cast<usize>(n)>end-i) { return false; }
-        i=i+cast<usize>(n);
-    }
-    return true;
+    auto outcome=net.tls_write_all(transport(),stream,payload,2,budget);
+    return outcome.error==0 && outcome.count==payload.len;
 }
 
 bool receive(i64 stream, slice_mut<u8> payload, net.Budget budget) {
-    usize i=0;
-    while (i<payload.len) {
-        i64 n=linux_pull(stream,view_mut(payload,i,payload.len));
-        if (pending(n)) {
-            if (net.ready_with(linux_clock,linux_wait,stream,budget,want_direction(n))!=0) { return false; }
-            continue;
-        }
-        if (n<=0 || cast<usize>(n)>payload.len-i) { return false; }
-        i=i+cast<usize>(n);
-    }
-    return true;
+    auto outcome=net.tls_read_exact(transport(),stream,payload,budget);
+    return outcome.error==0 && !outcome.eof && outcome.count==payload.len;
 }
 
 bool exchange(i64 client, i64 server) {

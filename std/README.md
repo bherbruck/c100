@@ -45,6 +45,9 @@ Its `with_connection` helper owns a listener and both ends of a
 local exchange until the handler returns. `with_datagrams` owns a pair
 of bound UDP endpoints and releases them even on a failed exchange.
 Applications supply clock, readiness and I/O callbacks.
+The [TLS transfer helpers](../docs/seed-tls.md#transfer-a-complete-buffer)
+use a separate `net.Tls` record and retain the committed byte count
+when the operation times out or is cancelled.
 [std.dns](dns.c100)
 encodes and checks bounded DNS A queries and authoritative replies.
 See [driver contracts and examples](../docs/seed-platform.md#library-operations)

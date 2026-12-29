@@ -149,6 +149,50 @@ buffer. Program exit, including a checked trap, releases remaining live
 handles and provider contexts. The single-threaded process blocks SIGPIPE
 so a failed socket write can be handled as a provider error.
 
+## Transfer a complete buffer
+
+The [example](../examples/network/secure.c100) constructs a
+`net.Tls` value with `linux_clock`, `linux_wait`, `linux_pull` and
+`linux_push`. A plaintext `net.Driver` cannot be passed in its place.
+The type separates the two retry protocols. The explicit provider grant,
+credential validation and successful handshake establish the security of
+the actual connection. A caller supplying test callbacks still controls
+their behavior.
+
+After the handshake, use the same absolute `net.Budget` for the whole
+exchange. Both operations borrow the stream. The caller retains the key
+and must close it on failure.
+
+```c100
+auto io=net.Tls{clock:linux_clock,wait:linux_wait,pull:linux_pull,push:linux_push};
+auto sent=net.tls_write_all(io,client,view(request,0,5),2,budget);
+if (sent.error!=0) { return false; }
+auto got=net.tls_read_exact(io,server,view_mut(input,0,5),budget);
+if (got.error!=0 || got.eof) { return false; }
+```
+
+The returned `net.Transfer.count` includes every byte already committed,
+even on a later timeout or cancellation. A clean alert before the read
+finishes sets `eof`. A truncated TLS connection sets `error` to `-71`.
+Neither response is a complete message. A write chunk must be 1 through
+16,384 bytes. A zero write or an impossible positive count gives `-5`.
+Empty valid transfers make no provider calls.
+
+Each iteration checks the clock. With a timer, a zero-time poll also
+checks cancellation before a buffered transfer, including when decrypted
+data is already available. A timer firing after that poll is observed at
+the next wait boundary. The helper tries the provider before any blocking
+wait. A pending read may need write readiness and a pending write may
+need read readiness. The retry keeps the same view and deadline. On a
+failed wait the provider may still require exactly that operation and
+buffer. The example abandons the exchange and closes both streams.
+
+The [offline suite](../tools/test_seed_tls.py) uses a scripted driver to
+force short transfers, opposite-direction waits, invalid counts and
+partial failures through the interpreter and both native optimization
+levels. With OpenSSL it cancels a write and a buffered read, then uses
+a fresh budget to finish consuming the original data.
+
 ## Checked operation state
 
 Six functions in [the C100 runtime source](../tools/pack-ir.c100)

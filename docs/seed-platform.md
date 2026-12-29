@@ -469,8 +469,9 @@ search domains, DNSSEC, retries over TCP, caching or arbitrary name servers.
 ## Limits and verification
 
 Loopback confines addresses but does not authenticate peers. Other local
-processes can connect to the listener. This mode has no arbitrary remote
-connections, system resolver, TLS or filesystem writes. Use a trusted launch path.
+processes can connect to the listener. The plaintext grant has no arbitrary remote
+connections, system resolver, TLS or filesystem writes. The
+[separate TLS grant](seed-tls.md) also restricts peers to loopback. Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
 nonblocking regular file read may block on storage. The deadline does
