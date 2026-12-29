@@ -501,7 +501,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 ||
-            measures!=1+26 || fixtures!=26 || caseLists!=1 || verdicts!=26 || summaries!=1 || suite!=26) bad=1
+            measures!=1+26 || fixtures!=26 || caseLists!=1 || verdicts!=(self ? 27 : 26) || summaries!=1 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
@@ -523,7 +523,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 37+replays : 19)+89+1+26) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 38+replays : 19)+89+1+26) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }

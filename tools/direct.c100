@@ -3864,7 +3864,10 @@ i32 publishedNames() {
     /* bin/c100-lsp */ p=artifact(p,DIST_BIN,63559893164759267,0,0);
     /* bin/c100-plan */ p=artifact(p,DIST_BIN,7981420339148888291,0,0);
     if (p<0 || io_read(p)!=0) { return -1; }
-    p=p+1;
+    return publishedData(p+1);
+}
+
+i32 publishedData(i32 p) {
     /* compiler/seed.c100 */ p=artifact(p,DIST_COMPILER,211383027,0,DIST_MODULE);
     /* docs/direct-dist.md */ p=artifact(p,DIST_DOCS,7622544293936018660,14963,DIST_DOC);
     /* docs/seed-certificates.md */ p=artifact(p,DIST_DOCS,8423304819692368627,65187459318313833,DIST_DOC);
@@ -3961,6 +3964,22 @@ i32 packageManifest() {
     return io_finish();
 }
 
+i32 manifestRow(i32 p,i32 end) {
+    i32 bucket=0;
+    i32 i=p;
+    while (i<end) {
+        bucket=(bucket*131+io_read(i))%8191;
+        i=i+1;
+    }
+    i32 row=io_get(0,bucket);
+    while (row!=0) {
+        i32 begin=io_get(1,row);
+        if (io_get(2,row)-begin==end-p && sameRange(p,end,begin)) { break; }
+        row=io_get(3,row);
+    }
+    return row;
+}
+
 // Verify each actual .c100 entry against the manifest's name table,
 // including hidden entries. An unexpected name cannot stand in for
 // an omitted case even when the two inventories have identical sizes.
@@ -3972,18 +3991,7 @@ i32 manifestFiles(i32 p,i32 rows,bool installed) {
         if (end<0 || end-p>255) { return -1; }
         if (end-p>=5 && triple(end-5,end)==46099049 && triple(end-2,end)==48048000) {
             if (installed && !installedCase(p,end-5)) { return -1; }
-            i32 bucket=0;
-            i32 i=p;
-            while (i<end) {
-                bucket=(bucket*131+io_read(i))%8191;
-                i=i+1;
-            }
-            i32 row=io_get(0,bucket);
-            while (row!=0) {
-                i32 begin=io_get(1,row);
-                if (io_get(2,row)-begin==end-p && sameRange(p,end,begin)) { break; }
-                row=io_get(3,row);
-            }
+            i32 row=manifestRow(p,end);
             if (row==0 || io_get(5,row)!=0) { return -1; }
             i32 saved=io_set(5,row,1);
             found=found+1;
@@ -3992,6 +4000,85 @@ i32 manifestFiles(i32 p,i32 rows,bool installed) {
     }
     if (found!=rows) { return -1; }
     return p+1;
+}
+
+// A replay pair carries the mode and the two independent exit codes,
+// each followed by stdout/stderr presence bits. The adapter compares
+// the bytes separately, without loading large LLVM or token streams.
+i32 replayPair(i32 p,i32 mode,i32 status) {
+    if (p<0 || io_read(p)!=mode) { return -1; }
+    p=p+1;
+    i32 output=45;
+    i32 error=45;
+    if (status==0) {
+        if (mode!=67) { output=43; }
+    } else { error=43; }
+    i32 stage=2;
+    while (stage<=3) {
+        if (status==101) {
+            if (io_read(p)!=49 || io_read(p+1)!=48 || io_read(p+2)!=49) { return -1; }
+            p=p+3;
+        } else {
+            if (io_read(p)!=48+status) { return -1; }
+            p=p+1;
+        }
+        if (io_read(p)!=output || io_read(p+1)!=error) { return -1; }
+        p=p+2;
+        stage=stage+1;
+    }
+    return p;
+}
+
+// Match the observed case by exact basename, independently of manifest
+// order. Require one replay per installed case. The other source paths
+// must exactly match the published data inventory in archive order.
+i32 rebuildReplay() {
+    i32 size=io_read(-2);
+    if (size<2 || size>65536) { return 2; }
+    i32 start=plannerFile(3);
+    if (start!=size+1 || caseRows(start,io_read(-2))!=INSTALLED_COUNT) { return 2; }
+    i32 last=publishedData(2);
+    if (last<0 || last>=size || io_read(last)!=0) { return 2; }
+    i32 p=last+1;
+    i32 file=2;
+    while (file<last) {
+        i32 next=limit(file);
+        if (next<=file+5 || next>=last) { return 2; }
+        if (scheduleText(next-5,DIST_MODULE)==next && scheduleText(file,DIST_TESTS)<0) {
+            if (p+next-file>=size || !sameRange(file,next+1,p)) { return 2; }
+            p=replayPair(p+next-file+1,84,0);
+            if (p<0) { return 2; }
+        }
+        file=next+1;
+    }
+    i32 count=0;
+    while (count<INSTALLED_COUNT) {
+        i32 end=limit(p);
+        if (end<=p+5 || end>=size || end-p>255 || !installedCase(p,end-5)) { return 2; }
+        i32 row=manifestRow(p,end);
+        if (row==0 || io_get(5,row)!=0) { return 2; }
+        remember(5,row,1);
+        i32 want=io_get(4,row);
+        i32 lexical=0;
+        i32 checked=0;
+        i32 interpreted=0;
+        if (want>=REJECT_CODE) {
+            if (want==REJECT_CODE+1) { lexical=1; }
+            checked=1;
+            interpreted=1;
+        } else {
+            if (want>=TRAP_CODE) { interpreted=101; }
+        }
+        p=replayPair(end+1,84,lexical);
+        p=replayPair(p,67,checked);
+        p=replayPair(p,73,interpreted);
+        p=replayPair(p,76,checked);
+        if (p<0 || p>size) { return 2; }
+        count=count+1;
+    }
+    if (p!=size) { return 2; }
+    /* ok\n */ lit(177647);
+    return io_finish();
 }
 
 // One checked process observation. I is interpreter, N is native,
@@ -8722,6 +8809,7 @@ i32 main() {
     if (io_mode()==18 || io_mode()==19) { return manifestFrame(io_mode()==19); }
     if (io_mode()==15 || io_mode()==16) {
         if (io_read(0)!=0) { return 2; }
+        if (io_mode()==15 && io_read(1)==66) { return rebuildReplay(); }
         if (io_mode()==15 && io_read(1)==79) { return caseOutcome(); }
         if (io_mode()==16 && io_read(1)==65) { return caseTranslation(); }
         return 2;

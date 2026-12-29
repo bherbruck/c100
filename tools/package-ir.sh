@@ -231,9 +231,11 @@ compare_module() {
 }
 # Use the same private input snapshots for both generations. Keep the
 # streams separate, including the diagnostics of expected rejections.
-# The installed test planner checks the expected observations below.
-# Both stages read the private copy that the package will contain.
+# Send both statuses and output presence to the rebuilt planner.
+# The adapter still compares complete streams, including diagnostics.
 compare_replay() {
+    mode=$2
+    printf '%s' "$1" >> "$work/replay"
     for generation in stage2 stage3; do
         status=0
         "$work/$generation" "$mode" < "$work/$fixture" \
@@ -242,47 +244,54 @@ compare_replay() {
             */0|*/1|--test-interpret/101) ;;
             *) fail "failed $generation $mode $fixture (status $status)" ;;
         esac
-        printf '%s\n' "$status" > "$work/$generation.status"
+        # The planner needs both presence bits, even for a silent check.
+        # Compare every nonempty stream. Two readable empty regular files
+        # already agree, without a separate process.
+        printf '%s' "$status" >> "$work/replay"
+        for part in out err; do
+            stream=$work/$generation.$part
+            [ -f "$stream" ] && [ ! -L "$stream" ] && [ -r "$stream" ] ||
+                fail "self-rebuild mismatch $fixture $mode $part"
+            present=-
+            if [ -s "$stream" ]; then present=+; fi
+            printf '%s' "$present" >> "$work/replay"
+            if [ "$generation" = stage3 ] &&
+                { [ "$present" = + ] || [ -s "$work/stage2.$part" ]; }; then
+                cmp "$work/stage2.$part" "$stream" >&2 ||
+                    fail "self-rebuild mismatch $fixture $mode $part"
+            fi
+        done
     done
-    for part in status out err; do
-        cmp "$work/stage2.$part" "$work/stage3.$part" >&2 ||
-            fail "self-rebuild mismatch $fixture $mode $part"
-    done
-}
-compare_tokens() {
-    mode=--tokens
-    compare_replay
-    if [ "$status" = 0 ]; then
-        [ -s "$work/stage3.out" ] && [ ! -s "$work/stage3.err" ] ||
-            fail "incomplete token stream $fixture"
-    else
-        [ -s "$work/stage3.err" ] && [ ! -s "$work/stage3.out" ] ||
-            fail "incomplete lexical rejection $fixture"
-    fi
 }
 compare_cases() {
+    {
+        printf '\000B'
+        for source in $files; do printf '%s\000' "$source"; done
+        printf '\000'
+    } > "$work/replay"
     for fixture in $files; do
         case "$fixture" in
             tests/cases/*) continue ;;
             *.c100)
-                compare_tokens
-                [ "$status" = 0 ] || fail "unexpected lexical rejection $fixture" ;;
+                printf '%s\000' "$fixture" >> "$work/replay"
+                compare_replay T --tokens ;;
         esac
     done
     for fixture in $corpus; do
-        compare_tokens
+        printf '%s\000' "${fixture##*/}" >> "$work/replay"
+        compare_replay T --tokens
         scanned=$status
         if [ "$scanned" = 1 ]; then cp "$work/stage3.err" "$work/lexical"; fi
-        mode=--check
-        compare_replay
+        compare_replay C --check
         checked=$status
         if [ "$scanned" = 1 ]; then
             [ "$checked" = 1 ] && cmp "$work/lexical" "$work/stage3.err" >&2 ||
                 fail "self-rebuild mismatch $fixture lexical rejection"
         fi
         if [ "$checked" = 1 ]; then cp "$work/stage3.err" "$work/rejection"; fi
-        for mode in --test-interpret --test-print-result; do
-            compare_replay
+        for operation in I L; do
+            if [ "$operation" = I ]; then compare_replay I --test-interpret
+            else compare_replay L --test-print-result; fi
             # A trap means the program passed checking. A rejected input
             # must give exactly the same primary diagnostic in every mode.
             if [ "$checked" = 1 ]; then
@@ -394,7 +403,6 @@ if [ -n "$self" ]; then
                     cmp "$previous.opt.ll" "$current.opt.ll" >&2 || fail 'self-rebuild mismatch optimized IR'
                 fi
                 compare_module "$previous" "$current"
-                compare_cases
                 stage2=$previous
                 cp -P "$current" "$compiler"
                 state=compare ;;
@@ -441,6 +449,12 @@ printf '%s\000' run main.c100 --locked pin --print-result --opt 2 '' |
 printf '7 0 4 0 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
 
 if [ -n "$self" ]; then
+    # Both rebuilds of the new planner have already matched. Require a
+    # complete stage transcript tied to this private manifest.
+    compare_cases
+    "$work/bin/c100-plan" --project < "$work/replay" 3< "$work/tests/manifest.json" \
+        > "$work/verdict" || fail 'self-rebuild mismatch stage transcript'
+    printf 'ok\n' | cmp - "$work/verdict" >&2 || fail 'missing stage verdict'
     if [ "$finish" = 84 ]; then set -- --verify; header='2 0 0 0'
     else set -- -o NEW_DIR; header='3 0 0 3'; fi
     if [ -n "$optimizer" ]; then

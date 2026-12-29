@@ -3114,10 +3114,25 @@ compiler itself. The offline audit expects 97 scans per stage. Both
 stages check, interpret and translate the same 26 acceptance cases.
 A lexical error must match the checker diagnostic. Both execution
 modes must reproduce each rejection. A runtime trap requires an
-accepted check. The adapter compares exit status, standard output
-and standard error byte for byte, including LLVM text, rejection
-diagnostics and trap locations. The installed test planner checks
-the interpreter observations against the manifest separately.
+accepted check. The adapter compares standard output and standard
+error byte for byte, including LLVM text, rejection diagnostics and
+trap locations. The newly built C100 planner checks both stages'
+exit codes and output presence against the private manifest. It
+matches the source paths to the ordered package inventory and requires
+each installed case exactly once. Even two identical stages
+fail if a trap returns normally, a rejected program produces LLVM,
+or a successful translation emits nothing. The installed test command
+also checks the interpreter's actual values, diagnostic codes and spans.
+
+On the 97-source package, the replay phase went from 899 successful
+process launches to 532. This count includes the shell and 350 stage
+invocations. A single C100 verdict replaces 175 status comparisons.
+The adapter skips `cmp` for pairs of empty, readable regular files.
+Every nonempty pair still goes through `cmp`. To check the count, trace
+`execve` with `strace -f` for the `compare_cases` block and its verdict
+in [package-ir.sh](../tools/package-ir.sh). Count successful launches,
+including the shell, and exclude later packaging and linking.
+
 Both compilers independently build every packaged
 C100 tool, including the archive writer. The adapter compares those
 artifacts byte for byte, runs both writers on the same manifest, checks
