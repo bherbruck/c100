@@ -471,8 +471,20 @@ checks for stale encodings and never rewrites sources. For changes to
 the checked runtime functions, follow the [two-input regeneration
 procedure](seed-parallel-map.md#regenerate-the-checked-functions).
 
-The first pass maps common pairs to codes 128 through 255. The
-second pass copies repeated sequences within a single run. Control
+The packer first replaces an `x` or `b` followed by three to five
+decimal digits without a leading zero. A longer number keeps its
+remaining digits as ordinary text. Each replacement starts with byte
+127, which cannot occur in an ASCII template or dictionary pair.
+The previous number starts at zero in each block. For a change of
+−55 through 54, the next byte is 87 plus the change for `x`, or
+197 plus the change for `b`. Otherwise the next byte is 252 for
+`x` or 254 for `b`, plus the high digit of a three-digit number
+in base 224. The middle and low digits follow, each biased by 32.
+For example, `x100b154` becomes `127 252 32 132 127 251`.
+
+The next pass maps common pairs to codes 128 through 255. It leaves
+the numbered operands intact. The final pass copies repeated sequences
+within a single run. Control
 byte 1 starts a fresh history. Bytes 11 through 31 copy 4 through
 24 pair codes from an earlier position. The next two bytes encode
 the distance as `255 * (high - 1) + low`, with both bytes in 1..255.
@@ -481,14 +493,16 @@ the packer omits the high digit when it is one. The single remaining
 byte gives the distance directly in the range 1 through 255.
 A copy may overlap its source. The decoder copies forward and never
 reads before the start of the run. The largest distance is 65,025.
-Line feed and codes 32 through 255 are literals.
+Line feed and codes 32 through 255 are literal symbols for this pass.
+After restoring copies, decode the numbered operands in sequence.
+A repeated change can produce a different number at each use.
 
 Each generated call carries twelve little-endian 64-bit words. Commands
 can cross call boundaries. Zero padding fills the end of the last call.
-During LLVM emission the decoder uses a 65,536-cell ring and three
+During LLVM emission the decoder uses a 65,536-cell ring and four
 state cells after the root lookup table in compiler scratch storage.
 The C backend uses this region for its file-wide array wrappers in a
-separate mode. Neither encoding changes the LLVM template text.
+separate mode. The decoder reproduces the exact LLVM template text.
 The [packer tests](../tools/test_seed_parallel_native.py) independently
 expand every generated call and compare the bytes with the comments.
 

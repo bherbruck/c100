@@ -5649,12 +5649,56 @@ def pair_equivalence(pack, source):
             else:
                 assert code == 10 or code >= 32
                 window.append(code)
-        return b"".join(raw[c] for c in window)
+        decoded = bytearray()
+        prior = 0
+        symbols = iter(window)
+        for code in symbols:
+            if code != 127:
+                decoded.extend(raw[code])
+                continue
+            op = next(symbols) - 32
+            assert 0 <= op < 224
+            if op < 220:
+                kind, delta = divmod(op, 110)
+                value = prior + delta - 55
+            else:
+                kind, high = divmod(op - 220, 2)
+                mid, low = next(symbols) - 32, next(symbols) - 32
+                assert min(mid, low) >= 0
+                value = (high * 224 + mid) * 224 + low
+            assert 100 <= value <= 99999
+            decoded.extend((b"x", b"b")[kind] + str(value).encode())
+            prior = value
+        return bytes(decoded)
+
+    def substitute(data):
+        for code, pair in enumerate(pairs, 128):
+            assert 127 not in pair
+            data = data.replace(pair, bytes([code]))
+        return data
+
+    def labels(data):
+        # Substitute pairs independently in each gap between operands.
+        out = bytearray()
+        prior = cursor = 0
+        for item in re.finditer(rb"([xb])([1-9][0-9]{2,4})", data):
+            out.extend(substitute(data[cursor:item.start()]))
+            kind = int(item[1] == b"b")
+            value = int(item[2])
+            diff = value - prior
+            if -55 <= diff <= 54:
+                out.extend((127, 32 + kind*110 + diff + 55))
+            else:
+                top, lower = divmod(value, 224*224)
+                mid, low = divmod(lower, 224)
+                out.extend((127, 252 + kind*2 + top, mid+32, low+32))
+            cursor, prior = item.end(), value
+        out.extend(substitute(data[cursor:]))
+        return bytes(out)
 
     def canonical(data):
         result = block(data)
-        for code, pair in enumerate(pairs, 128):
-            data = data.replace(pair, bytes([code]))
+        data = labels(data)
         data = matches(data)
         assert block(expand(data)) == result
         data += bytes(-len(data) % 96)
@@ -5667,10 +5711,26 @@ def pair_equivalence(pack, source):
     sep = b"// next block\n"
     inputs = [b"\n", b"~"*95+b"\n", b"~"*96+b"\n", b"\n".join(samples)+b"\n",
               b"i32 "*65535 + b"   \n", b"end\n"]
+    # Largest short deltas in both directions, the adjacent escapes,
+    # absolute high-digit transition and resets across output records.
+    labels_case = b"%x100 b154 x099 b0999 b209 x154 x098 x98 x100000 b99999 x50175 b50176 b50120 x50065\n"
+    assert labels(b"x100b154b209x154x098") == (
+        bytes([127, 252, 32, 132, 127, 251, 127, 254, 32, 241, 127, 32])
+        + substitute(b"x098"))
+    for offset in range(92, 97):
+        lead = bytes(range(33, 33+offset))[:94] + b"!"*max(0, offset-94)
+        inputs.append(lead + labels_case*7)
     # The longest representable back-reference and the first
     # disallowed distance. Repetition crosses a complete ring wrap.
     for distance in (255, 256, 65025, 65026):
         inputs.append(b"~|{}" + b"!"*(distance-4) + b"~|{}\n")
+    # Force the escape and all three operands across the call boundary.
+    for count in (93, 94, 95):
+        for target in (b"x99999", b"b50176"):
+            prefix_bytes = b"".join(b"!" + bytes([i]) for i in range(33, 81))[:count]
+            labels_encoded = matches(labels(prefix_bytes + target + b"\n"))
+            assert labels_encoded[count+1] == 127, labels_encoded
+            inputs.append(prefix_bytes + target + b"\n")
     # All eight short opcodes, both distance forms at the boundary,
     # the transition back to a long length and overlapping copies.
     for n in range(4, 13):

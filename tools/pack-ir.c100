@@ -4016,7 +4016,7 @@ i32 pairPasses() {
         i32 right=pair/256;
         // Raw templates are ASCII. Every other input must be created
         // by an earlier rule. Untouched entries in this bank are zero.
-        if (left>=code || right>=code || io_get(1,4+pair)!=0) { return 0; }
+        if (left==127 || right==127 || left>=code || right>=code || io_get(1,4+pair)!=0) { return 0; }
         i32 pass=1;
         i32 prior=128;
         while (prior<code) {
@@ -4034,9 +4034,56 @@ i32 pairPasses() {
     return passes;
 }
 
+// A generated register or label often repeats the previous number or
+// moves by one. Reserve DEL, outside the template alphabet, and tag its
+// payload above 255 during substitution. No pair may join across it.
+// Four bytes suffice even for absolute spellings. Consume at least four
+// so the write cursor never overtakes unread text.
+i32 labelDeltas(i32 size) {
+    i32 last=0;
+    i32 i=0;
+    i32 n=0;
+    while (i<size) {
+        i32 c=io_get(0,i);
+        if ((c==120 || c==98) && i+4<=size && io_get(0,i+1)!=48) {
+            i32 j=i+1;
+            i32 value=0;
+            while (j<size && j<=i+5) {
+                i32 d=io_get(0,j)-48;
+                if (d<0 || d>9) { break; }
+                value=value*10+d;
+                j=j+1;
+            }
+            if (j>=i+4) {
+                i32 kind=0;
+                if (c==98) { kind=1; }
+                i32 delta=value-last;
+                i32 ignored=io_set(0,n,127);
+                if (delta>= -55 && delta<=54) {
+                    ignored=io_set(0,n+1,288+kind*110+55+delta);
+                    n=n+2;
+                } else {
+                    ignored=io_set(0,n+1,508+kind*2+value/50176);
+                    ignored=io_set(0,n+2,288+value/224%224);
+                    ignored=io_set(0,n+3,288+value%224);
+                    n=n+4;
+                }
+                last=value;
+                i=j;
+                continue;
+            }
+        }
+        if (n<i) { i32 ignored=io_set(0,n,c); }
+        n=n+1;
+        i=i+1;
+    }
+    return n;
+}
+
 // The write cursor never overtakes the read cursor. An unchanged
 // prefix is already in place. A missing pair has pass zero.
 i32 encode(i32 size,i32 passes) {
+    size=labelDeltas(size);
     i32 pass=1;
     while (pass<=passes && size>1) {
         i32 i=0;
@@ -4044,7 +4091,7 @@ i32 encode(i32 size,i32 passes) {
         while (i<size) {
             i32 value=io_get(0,i);
             i=i+1;
-            if (i<size) {
+            if (value<256 && i<size && io_get(0,i)<256) {
                 i32 rule=io_get(1,4+value+256*io_get(0,i));
                 if (rule/256==pass) {
                     i=i+1;
@@ -4052,7 +4099,8 @@ i32 encode(i32 size,i32 passes) {
                 }
             }
             n=n+1;
-            if (n<i) { i32 ignored=io_set(0,n-1,value); }
+            if (pass==passes && value>=256) { value=value-256; i32 ignored=io_set(0,n-1,value); }
+            else { if (n<i) { i32 ignored=io_set(0,n-1,value); } }
         }
         size=n;
         pass=pass+1;
