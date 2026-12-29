@@ -101,6 +101,14 @@ callback parameters and results. For example, given equivalent `A` and
 and result types, async convention, effect bounds, termination flags
 and positional contracts. Parameter names may differ.
 
+The same comparison covers fixed rows and borrowed views of tags.
+For example, `Option<A>[2]` can initialize `Option<B>[2]` when the
+two callback aliases agree. Every dimension and the access mode must
+match. A row can also be a payload, as in `Option<A[2]>[2]`.
+An empty slot does not bypass the signature check. A reload that
+introduces an incompatible conversion between stored rows leaves the
+previous revision callable.
+
 The C backend shares compatible wrapper typedefs so indirect calls
 use matching C function types. Copying evaluates the source once and
 reads only the active alternative. The direct backend uses the same

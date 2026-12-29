@@ -180,6 +180,9 @@ def resources(cli, zero):
                        b"slots", 16385)
         arrays_ok("type T=Option<i32>[2];type Both=Result<T,T>[3276];")
         arrays_refused("type T=Option<i32>[2];void f(Result<T,T>[3277] rows){}", b"Result", 16385)
+        arrays_ok("type Op=fn(i32)->i32;void f(Option<Op>[8192] rows){}")
+        arrays_refused("type Op=fn(i32)->i32;void f(Option<Op>[8193] rows){}", b"Option", 16386)
+        arrays_refused("type Op=fn(i32)->i32;void f(Option<Op[2]>[5462] rows){}", b"Option", 16386)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -925,6 +928,8 @@ def layout_cycles(cli, zero):
                 ("type P=F[2];type F=fn(P)->void;", "type P=F[2];"),
                 ("type P=Option<F>;type F=fn(P)->void;", "type P=Option<F>;"),
                 ("type P=own R*;" + f + "struct R{F f;};", "type P=own R*;"),
+                ("type Op=fn(U)->i32;type U=Option<Op>[2];", "type Op=fn(U)->i32;"),
+                ("type Op=fn()->U;type U=Option<Op>[2];", "type Op=fn()->U;"),
                 ("type A=Option<Option<R>[1]>[2];struct R{A a;};", "type A=Option<Option<R>[1]>[2];"),
                 ("struct R{Option<Option<T>[1]>[2] x;};struct T{Option<Option<R>[2]>[1] y;};",
                  "struct R{Option<Option<T>[1]>[2] x;};"),

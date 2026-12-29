@@ -43,7 +43,8 @@ verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums, records or tagged
-values with scalar, record or fixed-array leaves, and borrowed views.
+values with scalar, record, thin callback or fixed-array leaves, and
+borrowed views.
 For example, `Option<i32>[2]` and
 `slice_mut<Result<Option<u8>,u8>>` use the same element layout as a
 standalone tagged value. Each array element reserves one discriminant
@@ -62,9 +63,12 @@ Fixed arrays may also separate tagged layers. For example,
 outer slot has one discriminant and space for two 11-cell options.
 For aggregate elements the 32-level tag depth limit counts through
 intervening arrays, even across aliases. A scalar-only chain still
-allows 48 consecutive tags. A callback can be a record field. Direct
-callback payloads and arrays of callbacks inside a tagged element
-remain outside this subset.
+allows 48 consecutive tags. Thin callbacks can appear directly in
+a tag or in a fixed row carried by a tag. For example, an array of
+two `Option<fn(i32)->i32>` values occupies four logical cells.
+[Callback signature checks](seed-callable-fields.md#tagged-payloads)
+apply even to inactive alternatives. Borrowed callbacks and capturing
+closures cannot be stored in these slots.
 
 A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records

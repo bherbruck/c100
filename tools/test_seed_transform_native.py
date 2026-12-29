@@ -17,7 +17,7 @@ import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
 from test_seed_ownership import MATRIX_ALIASES, THIN_SLOTS, deep_rows
-from test_seed_record_native import INBOX_TYPES, PACKET_TYPES, READING_TYPES, TAG_NESTED
+from test_seed_record_native import CALLBACK_ROW_TYPES, INBOX_TYPES, PACKET_TYPES, READING_TYPES, TAG_NESTED
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -1397,6 +1397,31 @@ int test_runner(void) {
 """.replace("NEED", str(need))
 
 
+CALLBACK_TABLE = CALLBACK_ROW_TYPES + """
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=17;
+    Left row=[Some(dec),None];
+    auto p=&mut row;
+    Right before=*p;
+    fill(view_mut(*p,0,2));
+    Relay send=echo;
+    Right copy=send(row);
+    #check(apply(before[1],1)== -1 && apply(copy[0],43)==42);
+    dst[0]=cast<u8>(apply(copy[1],41));
+    if (src[0]==1) {return apply(row[1],0);}
+    if (src[0]==2) {return apply(row[2],1/0);}
+    if (src[0]==3) {#check(false);}
+    if (src[0]==4) {return apply(row[0],0);}
+    return cast<i32>(dst[0]);
+}
+"""
+
+
+def callback_table_budget(frames):
+    peak = max(frames["fill"], frames["echo"], frames["apply"] + max(frames["inc"], frames["dec"]))
+    return loan_runner(2 + frames["transform_main"] + peak, (0,4,6,3,4))
+
+
 INBOX_LOANS = INBOX_TYPES + """
 i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
     dst[0]=13;
@@ -2357,7 +2382,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                                             "shift", "fill", "local", "places", "records", "sequences",
                                             "slot_dispatch", "inline_dispatch", "tag_loans", "rows", "tag_slots",
                                             "matrix_alias", "inactive", "tag_rows", "packet_loans", "reading_loans",
-                                            "inbox_loans", "frame_windows"):
+                                            "inbox_loans", "callback_table", "frame_windows"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2913,6 +2938,7 @@ def main():
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "frame_windows", FRAME_WINDOWS, frame_budget)
+        probe(tmp, args, "callback_table", CALLBACK_TABLE, callback_table_budget)
         probe(tmp, args, "inbox_loans", INBOX_LOANS, reading_budget)
         probe(tmp, args, "reading_loans", READING_LOANS, reading_budget)
         probe(tmp, args, "packet_loans", PACKET_LOANS, packet_loan_budget)
