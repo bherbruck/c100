@@ -1228,10 +1228,8 @@ cache_directory() {
     admission=$(cache_admit D "$cache") || fail 'expected a private cache'
     case $admission in D?*) owner=${admission#D} ;; *) fail 'missing cache owner' ;; esac
     [ ! "$parent" -ef "$cache" ] || fail 'write the output outside the cache'
-    if [ -z "$native_cache" ]; then
-        cache_staging
-        printf 'C100-LEMMA 1' > "$work/magic"
-    fi
+    flock -x 7 || fail 'cannot lock cache'
+    if [ -z "$native_cache" ]; then cache_staging; fi
 }
 cache_staging() {
     staging=$(mktemp -d "$cache/.c100.XXXXXXXX") || fail 'cannot stage cache record'
@@ -1260,7 +1258,7 @@ build_request() {
 # Reopen the supplied path one component at a time, independently of
 # the descriptor locked by this build. Only the C100 planner validates
 # both directory identities and the original slot state.
-build_slot_facts() (
+cache_slot_facts() (
     case $cache_path in */*) container=${cache_path%/*}; container=${container:-/} ;; *) container=. ;; esac
     open_parent "$container"
     current=/proc/self/fd/6/${cache_path##*/}
@@ -1283,7 +1281,7 @@ build_decision() {
             miss) printf UM || exit 2 ;;
             *) exit 2 ;;
         esac
-        printf '%s\000' "$slot_before" && build_slot_facts || exit 2
+        printf '%s\000' "$slot_before" && cache_slot_facts || exit 2
         printf '%s\n' "$key_size" && cat "$work/key" || exit 2
         [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 2
         dd if="$candidate" iflag=nofollow,nonblock,fullblock bs=1536011 count=1 status=none || exit 2
@@ -1311,7 +1309,6 @@ build_lookup() {
         if [ -n "$tool" ] && [ "$out" -ef "$tool" ]; then fail 'output aliases a build tool'; fi
     done
     cache_directory
-    flock -x 7 || fail 'cannot lock build cache'
     { printf IB && build_facts; } | "$bin/c100-plan" --compiler > "$work/identity" ||
         fail 'cannot identify build tools'
     [ -s "$work/identity" ] || fail 'missing native cache identity'
@@ -1327,7 +1324,7 @@ build_lookup() {
     case $number in ''|*[!0-9]*) fail 'invalid native slot' ;; esac
     slot=$cache/c100-native-$number
     cache_result=miss
-    slot_before=$({ printf UB && build_slot_facts; } | "$bin/c100-plan" --compiler) ||
+    slot_before=$({ printf UB && cache_slot_facts; } | "$bin/c100-plan" --compiler) ||
         fail 'unsafe native cache entry'
     case $slot_before in 0*+) return 0 ;; 1*+) ;; *) fail 'missing native slot snapshot' ;; esac
     for input in "$out" "$cache_source" "$cache_pin" "$codegen" "$optimizer" "$cache_ld" \
@@ -1404,7 +1401,6 @@ cache_read() {
     done
     dd if="$slot" of="$2" iflag=nofollow,nonblock,fullblock bs=8193 count=1 status=none ||
         fail 'cannot read proof slot'
-    cmp -s -n 12 -- "$work/magic" "$2" || fail 'unrecognized file in proof slot'
 }
 # A private copy is not an installed module. Hold its original
 # descriptor for every compiler invocation, including cached replay.
@@ -1491,6 +1487,9 @@ cache_inputs() {
         lemmas=$((lemmas+1))
         record=$work/record.$lemmas
         cache_read "$number" "$record"
+        { printf P && cache_slot_facts && cat "$record" && printf +; } |
+            "$bin/c100-plan" --compiler > "$work/before.$lemmas" || fail 'unsafe proof slot'
+        [ -s "$work/before.$lemmas" ] || fail 'missing proof slot snapshot'
         wc -c < "$record" >> "$work/lookup"
         cat "$record" >> "$work/lookup"
     done
@@ -1530,27 +1529,51 @@ cache_transaction() {
     done
     printf +
 }
+# Recheck every original slot, current destination and staged row
+# against the validated transaction before moving even the first file.
+cache_preflight() {
+    printf Q && cat "$work/transaction" && printf '%s\000' "$updates" &&
+        cat "$work/product" && printf '\000' || exit 2
+    index=0
+    for number in $slots; do
+        index=$((index+1))
+        cache_read "$number" "$work/latest"
+        cat "$work/before.$index" && cache_slot_facts &&
+            wc -c < "$work/latest" && cat "$work/latest" || exit 2
+        if [ "$fresh" = 1 ]; then
+            candidate=$staging/$index
+            [ -f "$candidate" ] && [ ! -L "$candidate" ] &&
+                admission=$(cache_admit P "$candidate") && [ "$admission" = P ] || exit 2
+            dd if="$candidate" iflag=nofollow,nonblock,fullblock bs=8193 count=1 status=none &&
+                printf '\000' || exit 2
+        fi
+    done
+    printf +
+}
 cache_save() {
     cache_transaction > "$work/transaction"
     "$bin/c100-plan" --compiler < "$work/transaction" > "$work/decision" ||
         fail 'invalid proof cache transaction'
+    IFS= read -r updates < "$work/decision" || fail 'missing proof cache plan'
+    certificate_current publish
+    cache_preflight | "$bin/c100-plan" --compiler > "$work/commit" ||
+        fail 'invalid proof cache publication'
     {
-        IFS= read -r updates || fail 'missing proof cache plan'
+        IFS= read -r updates || fail 'missing proof cache publication'
         cat > "$work/report"
-    } < "$work/decision"
+    } < "$work/commit"
     [ -s "$work/report" ] && [ "${#updates}" = "$lemmas" ] || fail 'incomplete proof cache plan'
     case $updates in
-        *[!W-]*) fail 'invalid proof cache plan' ;;
-        *W*) [ "$fresh" = 1 ] || fail 'unexpected proof cache update' ;;
+        *[!NR-]*) fail 'invalid proof cache plan' ;;
+        *[NR]*) [ "$fresh" = 1 ] || fail 'unexpected proof cache update' ;;
     esac
-    certificate_current publish
     index=0
     for number in $slots; do
         index=$((index+1))
+        slot=$cache/c100-proof-$number
         case $updates in
-            W*)
-                cache_read "$number" "$work/latest"
-                mv -T -- "$staging/$index" "$slot" || fail 'cannot install checked lemma' ;;
+            N*) mv -Tn -- "$staging/$index" "$slot" || fail 'cannot create checked lemma' ;;
+            R*) mv -T -- "$staging/$index" "$slot" || fail 'cannot replace checked lemma' ;;
         esac
         updates=${updates#?}
     done

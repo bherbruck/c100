@@ -1649,24 +1649,30 @@ exec "${0%/*}/real-ir" "$@"
 set -eu
 tool=${0%/*}/c100-plan.original
 if [ "${1:-}" != --compiler ]; then exec "$tool" "$@"; fi
-cat > plan.frame
-case $(head -c1 plan.frame) in
+cat > plan.frame.$$
+case $(head -c1 plan.frame.$$) in
     S)
         echo row >> splits
         if [ "$(wc -l < splits)" = 4 ]; then
             case $(cat fault) in
                 fail) exit 2 ;;
-                corrupt) "$tool" --compiler < plan.frame; echo x; exit 0 ;;
+                corrupt) "$tool" --compiler < plan.frame.$$; echo x; exit 0 ;;
             esac
         fi ;;
     T)
-        cp plan.frame captured
+        cp plan.frame.$$ captured
+        if [ "$(cat fault)" = late ]; then
+            "$tool" --compiler < plan.frame.$$
+            set -- graph/.c100.*/4
+            printf x >> "$1"
+            exit 0
+        fi
         if [ "$(cat fault)" = truncate ]; then echo W; echo '{}'; exit 0; fi ;;
 esac
-exec "$tool" --compiler < plan.frame
+exec "$tool" --compiler < plan.frame.$$
 """)
         planner.chmod(0o700)
-        for fault in ("fail","corrupt","truncate"):
+        for fault in ("fail","corrupt","late","truncate"):
             (folder/"fault").write_text(fault)
             (folder/"splits").write_text("")
             run("prove",source,"--certify","range","--proof-cache",graph,"-o",target,"--json",status=2)
@@ -1762,6 +1768,111 @@ exec "$tool" --compiler < plan.frame
     assert target.read_bytes() == last
 
     print("Direct lemma rebinding, replay on hits, tampering, slot safety and collisions passed")
+
+
+def proof_publication_races(folder):
+    """Mutate cache inputs after transaction validation and before rename."""
+    import json
+    import shutil
+
+    root = folder / "proof publication"
+    proxy = root / "bin"
+    proxy.mkdir(parents=True)
+    cli = proxy / "c100"
+    shutil.copy2(folder / "bin/c100", cli)
+    worker = proxy / "c100-ir"
+    worker.write_text('#!/bin/sh\n[ "$1" != --certify-project-locked ] || touch constructed\n'
+                      'exec "${REAL%/*}/c100-ir" "$@"\n')
+    worker.chmod(0o700)
+    shim = proxy / "c100-plan"
+    real = folder / "bin/c100-plan"
+    shim.write_text(r'''#!/bin/sh
+set -eu
+if [ "${1:-}" != --compiler ]; then exec "$REAL" "$@"; fi
+cat > frame.$$
+case $(head -c1 frame.$$) in
+    T)
+        "$REAL" "$@" < frame.$$
+        case $EDIT in
+            early) cp rival "$SLOT" ;;
+            replace) cp "$SLOT" twin; mv -T twin "$SLOT" ;;
+            bytes) cp rival "$SLOT" ;;
+            unrelated) printf unrelated > "$SLOT" ;;
+            staged) set -- cache/.c100.*/1; printf extra >> "$1" ;;
+            linked) ln cache/.c100.*/1 linked ;;
+            product) set -- .c100.*/product; printf extra >> "$1" ;;
+            directory) mv cache old; mkdir -m 700 cache ;;
+        esac
+        exit 0 ;;
+    Q)
+        cp frame.$$ captured
+        "$REAL" "$@" < frame.$$
+        if [ "$EDIT" = late ]; then cp rival "$SLOT"; fi
+        exit 0 ;;
+esac
+exec "$REAL" "$@" < frame.$$
+''')
+    shim.chmod(0o700)
+    src, out, cache = root / "main.c100", root / "artifact", root / "cache"
+    slot = cache / "c100-proof-34"
+    text = (folder / "examples/midpoint.c100").read_text()
+
+    def issue(change, divisor=2, status=0):
+        src.write_text(text.replace("/ 2", f"/ {divisor}"))
+        out.write_bytes(b"previous")
+        result = subprocess.run([cli, "prove", src, "--json", "--proof-cache", cache,
+                                 "--certify", "midpoint", "-o", out], cwd=root, timeout=15,
+                                env=dict(os.environ, EDIT=change, REAL=str(real), SLOT=str(slot)),
+                                capture_output=True)
+        assert result.returncode == status, (change, result)
+        if status:
+            assert not result.stdout and out.read_bytes() == b"previous"
+        else:
+            assert not json.loads(result.stdout)["cacheHit"]
+            subprocess.run([cli, "replay-proof", src, "midpoint", out], cwd=root, check=True,
+                           timeout=15, env=dict(os.environ, REAL=str(real), EDIT=""),
+                           capture_output=True)
+
+    # All three valid goals collide. Preserve a newly created slot,
+    # even after the final decision, and an inode replaced in place
+    # with exactly the original bytes.
+    issue("", 130)
+    rival = slot.read_bytes()
+    slot.rename(root / "rival")
+    for change in ("early", "late"):
+        issue(change)
+        assert slot.read_bytes() == rival
+        slot.unlink()
+    issue("", 66)
+    prior = slot.read_bytes()
+    issue("replace")
+    assert slot.read_bytes() == prior
+    issue("bytes")
+    assert slot.read_bytes() == rival
+    for change in ("staged", "linked", "product", "directory"):
+        issue(change, status=2)
+        if change == "linked":
+            assert (root / "linked").is_file()
+        if change == "directory":
+            cache.rmdir()
+            (root / "old").rename(cache)
+        assert list(cache.iterdir()) == [slot] and slot.read_bytes() == rival
+    issue("unrelated", status=2)
+    assert slot.read_bytes() == b"unrelated"
+    (root / "constructed").unlink()
+    issue("", status=2)
+    assert not (root / "constructed").exists()
+    slot.unlink()
+    issue("")
+    receipt = (root / "captured").read_bytes()
+    assert receipt.startswith(b"QT")
+    for bad in (receipt[:-1], receipt+b"+", receipt[:-3]+b"Z\0+",
+                receipt.replace(b"+W\0C100", b"+-\0C100", 1),
+                receipt.replace(b"\n+034\n", b"\n+033\n", 1)):
+        assert bad != receipt
+        checked = subprocess.run([real, "--compiler"], input=bad, capture_output=True, timeout=10)
+        assert checked.returncode == 2 and not checked.stdout, checked
+    print("Proof publication preserved competing records and rejected stale staging and receipts")
 
 
 def rule_pins(folder):
@@ -5957,6 +6068,7 @@ if __name__ == "__main__":
         loopback_commands(folder)
         project_loopback(folder)
         certificate_cache(folder)
+        proof_publication_races(folder)
         certificates(folder)
         rule_pins(folder)
         exact_pins(folder)
