@@ -499,6 +499,12 @@ uses one callback for the kernel request. Opening uses ten callbacks
 to build the address, create and attach the socket, check the peer,
 close on failure and publish on success. Tests cover missing credentials,
 malformed lengths, different user IDs and descriptor cleanup.
+The compiler-only `//+swap` block controls [live candidate
+publication](direct-dist.md#running-the-raw-file-session). It takes
+a mode, the previous image and ten callbacks to create, resize, fork,
+map, prepare, abort, wait, publish, unmap and close. Tests exercise real
+shared and private mappings, rejected edits, interrupted waits and
+cleanup after failed replacements.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
