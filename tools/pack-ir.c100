@@ -3597,6 +3597,34 @@ isize sessionReport(isize op,usize product,usize size,usize report,usize saved,
     return cast<isize>(count);
 }
 
+// A parent and a forked scheduler consume the same mailbox buffer.
+// Refill only at the exact end of a valid window. A shared page has
+// 4,088 bytes after two cursor words. Retry only an interrupted read.
+// Publish an empty window on EOF or error so a later poll can refill.
+type PublishCursor = fn(usize index,usize end,usize cursor,usize count)->void;
+isize protocolRefill(usize buffer,usize index,usize end,usize cursor,usize count,usize capacity,
+                     FetchBytes read,PublishCursor publish) {
+    if (buffer==0 || index==0 || end==0 || cursor!=count || count>capacity ||
+        (capacity!=4088 && capacity!=4096)) { return -2; }
+    isize got=-4;
+    while (got== -4) { got=read(0,buffer,0,4088); }
+    if (got<=0) {
+        publish(index,end,0,0);
+        return -1;
+    }
+    if (got>4088) { return -2; }
+    publish(index,end,0,cast<usize>(got));
+    return 0;
+}
+
+// Do not expose a byte until it has been staged within the command.
+isize protocolPut(isize byte,isize index,StageByte stage,TaskAction publish) {
+    if (index<0 || index>=32768 || byte<0 || byte>255) { return -1; }
+    stage(cast<usize>(index),cast<usize>(byte));
+    publish(cast<usize>(index)+1);
+    return 0;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -3874,6 +3902,7 @@ void emit(i32 size) {
 // @tools129..130 pin native tools and select individual build operations.
 // @clock131 gates benchmark reporting and finite enumeration CPU timing.
 // @notes132..133 mediate session metadata probes and saved watch reports.
+// @pulls134..135 refill live and editor input and stage command bytes.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -4017,6 +4046,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+tool\n */ 751097762345070383)) { return 103; }
     if (bytesAt(p+4,/* //+tick\n */ 750803067459022639)) { return 104; }
     if (bytesAt(p+4,/* //+rept\n */ 753350618687156015)) { return 105; }
+    if (bytesAt(p+4,/* //+pull\n */ 751094489512881967)) { return 106; }
     return 0;
 }
 
@@ -4166,6 +4196,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==131) { ints=6; limit=11; }
     if (index==132) { ints=4; limit=6; }
     if (index==133) { ints=5; limit=8; }
+    if (index==134) { ints=6; limit=8; }
+    if (index==135) { ints=2; limit=4; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -4387,6 +4419,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==103) { first=129; limit=131; prefix=495740481396; }
     if (policy==104) { first=131; limit=132; prefix=461229747299; }
     if (policy==105) { first=132; limit=134; prefix=495623368558; }
+    if (policy==106) { first=134; limit=136; prefix=495740286320; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -4427,14 +4460,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=133))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=135))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=133) {
+        if (index>=36 && index<=135) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -4565,9 +4598,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[105] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[106] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[135] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[137] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -4607,7 +4640,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,135));
+            n=policyBytes(p,policy,view_mut(starts,0,137));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -4642,7 +4675,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=105)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=106)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
