@@ -3017,6 +3017,7 @@ i32 commonType(i32 t, i32 a, i32 z) {
 // at the matching delimiter and never consume a following body on an error.
 void skipGroup() {
     i32 opening = at();
+    bool contract = kind(opening-1) == REQUIRES || kind(opening-1) == ENSURES;
     expect(40);
     i32 depth = 1;
     while (depth > 0) {
@@ -3024,10 +3025,17 @@ void skipGroup() {
         // A misplaced ')' inside an index can appear to close the
         // whole contract. Check its grammar before skipping ahead to
         // the body. This walk never resolves names or checks types.
-        if (k == 91 && (kind(opening-1) == REQUIRES || kind(opening-1) == ENSURES)) {
+        if (k == 91 && contract) {
             save(CURSOR,opening);
             syntaxPredicate();
             return;
+        }
+        // The body of a forbidden lambda belongs to the expression,
+        // even before ordinary function bodies have been discovered.
+        if (k == FN && contract) {
+            i32 first = at();
+            syntaxPrimary();
+            rejectClause(first,CLAUSE_EXPRESSION);
         }
         // Inside a body a rejected borrow_fn argument can itself be
         // a discovered lambda. Diagnose the entire contextual call.
@@ -3041,6 +3049,7 @@ void skipGroup() {
             i32 first = at() - 1;
             if (kind(first - 1) == 46) { first = first - 2; }
             skipBlock();
+            if (contract) { rejectClause(first,CLAUSE_EXPRESSION); }
             fail(400, start(first), finish(at() - 1));
         }
         if (k == 0 || k == 123 || k == 125 || k == 59) {
@@ -3063,6 +3072,7 @@ i32 construct(i32 t, i32 s) {
     i32 ty = io_get(TYPE_BINDING, s);
     if (s == 0 || !recordType(ty) || reg(CLAUSE) != 0) {
         skipBlock();
+        if (reg(CLAUSE) != 0) { rejectClause(t,CLAUSE_EXPRESSION); }
         if (s == 0) { fail(301, start(t), finish(at() - 1)); }
         fail(400, start(t), finish(at() - 1));
     }
@@ -3752,7 +3762,7 @@ bool compatibleTag(i32 k, i32 ty) {
 // Stage zero rejects an outer index or propagation before checking
 // its operand. A field alone still ends at its first forbidden member.
 // Scan only on the error path, without binding any index expressions.
-void rejectClause(i32 t) {
+void rejectClause(i32 t,i32 reason) {
     i32 last = at() - 1;
     i32 next = at();
     while (true) {
@@ -3767,13 +3777,15 @@ void rejectClause(i32 t) {
             expect(93);
             next = at();
             last = next - 1;
+            reason = CLAUSE_EXPRESSION;
             continue;
         }
         if (kind(next) != 63) { break; }
         last = next;
         next = next + 1;
+        reason = CLAUSE_PROPAGATION;
     }
-    fail(400, start(t), finish(last));
+    typeFailure(reason,start(t),finish(last));
 }
 
 // An indexed name or grouped expression can itself be ill typed.
@@ -3782,7 +3794,7 @@ void checkClauseIndex(i32 first, i32 next) {
     while (kind(next) == 46 && kind(next+1) == ID) { next = next+2; }
     if (kind(next) == 91) {
         save(CURSOR,next);
-        rejectClause(first);
+        rejectClause(first,CLAUSE_EXPRESSION);
     }
 }
 
@@ -3804,7 +3816,7 @@ i32 variant(i32 t) {
         set(RIGHT, t, payload);
         set(END, t, finish(at() - 1));
     }
-    if (reg(CLAUSE) != 0) { rejectClause(t); }
+    if (reg(CLAUSE) != 0) { rejectClause(t,CLAUSE_NONE); }
     set(KIND, t, k);
     set(VALUE, t, PENDING_TAG);
     return t;
@@ -4047,7 +4059,11 @@ void invalidBorrowPlace(i32 t) {
 }
 
 i32 pointerExpr(i32 t) {
-    if (reg(CLAUSE) != 0) { reject(400, t); }
+    if (reg(CLAUSE) != 0) {
+        i32 height = syntaxTree(7);
+        if (kind(t)==ALLOC || kind(t)==FREE) { rejectClause(t,CLAUSE_CALL); }
+        rejectClause(t,CLAUSE_UNARY);
+    }
     pointerMode(t);
     i32 k = kind(t);
     if (k == ALLOC || k == FREE) { return allocation(t); }
@@ -4369,9 +4385,8 @@ i32 floatCall(i32 t, i32 k) {
     }
     expect(41);
     set(END,t,finish(at()-1));
-    if ((k == FUSED && count != 3) || (k != FUSED && count != 1) || reg(CLAUSE) == CONST) {
-        reject(400,t);
-    }
+    if ((k == FUSED && count != 3) || (k != FUSED && count != 1)) { reject(400,t); }
+    if (reg(CLAUSE) == CONST) { rejectClause(t,CLAUSE_INTRINSIC); }
     set(KIND,t,k);
     if (k == FINITE || k == FUSED || k == ABS) {
         if (!floatType(chosen) && chosen != PENDING_FMA) { reject(400,t); }
@@ -4492,6 +4507,13 @@ i32 groupedInstance(i32 first,i32 name) {
 i32 primary() {
     i32 t = at();
     i32 k = peek();
+    // Specifications forbid these primary forms before typing their
+    // children. Check syntax and any outer subscript or propagation
+    // first, without resolving names or publishing a lambda body.
+    if (reg(CLAUSE)!=0 && (k==91 || k==FN || (k==CAST && reg(CLAUSE)!=CONST))) {
+        syntaxPrimary();
+        rejectClause(t,CLAUSE_EXPRESSION);
+    }
     if (k == FN) { return lambdaValue(t); }
     if (taskPrefix(t)) { return taskExpr(t); }
     if (k == 91) { return arrayLiteral(); }
@@ -4537,9 +4559,16 @@ i32 primary() {
         if (candidate != 0 && lookup(t) == 0) { return floatCall(t,candidate); }
     }
     if (reg(CLAUSE) != 0 && (k == ID || viewKeyword(k)) && kind(t + 1) == 40) {
+        i32 reason = CLAUSE_CALL;
+        i32 tag = variantName(t);
+        if (tag != 0 && tag != NONE && lookup(t) == 0) {
+            if (tag == SOME) { reason = CLAUSE_SOME; }
+            if (tag == OK) { reason = CLAUSE_OK; }
+            if (tag == ERR) { reason = CLAUSE_ERR; }
+        }
         advance();
         skipGroup();
-        rejectClause(t);
+        rejectClause(t,reason);
     }
     if (k == 38 || k == 42 || k == MOVE || k == ALLOC || k == FREE) { return pointerExpr(t); }
     if (viewKeyword(k)) { return makeView(); }
@@ -4548,10 +4577,6 @@ i32 primary() {
         expect(60);
         i32 dest = readType();
         expect(62);
-        if (reg(CLAUSE) != 0 && reg(CLAUSE) != CONST) {
-            skipGroup();
-            rejectClause(t);
-        }
         expect(40);
         i32 child = tree(1);
         expect(41);
@@ -4597,7 +4622,7 @@ i32 primary() {
     if (reg(CLAUSE) != 0) { checkClauseIndex(t, at()); }
     if (resultName(t)) {
         i32 ty = io_get(SYMBOL, reg(CURRENT));
-        if (reg(CLAUSE) != ENSURES || ty == VOID) { reject(400, t); }
+        if (reg(CLAUSE) != ENSURES || ty == VOID) { typeFailure(CLAUSE_RESULT,start(t),finish(t)); }
         set(KIND, t, RESULT);
         set(VALUE, t, ty);
         return t;
@@ -4740,6 +4765,7 @@ i32 argument(i32 param) {
 i32 invocation(i32 target) {
     if (valueType(target) >= 0 || reg(CLAUSE) != 0) {
         skipGroup();
+        if (reg(CLAUSE) != 0) { rejectClause(target,CLAUSE_CALL); }
         if (valueType(target)>=0) { typeReason(NEED_CALLABLE); }
         fail(400, start(target), finish(at() - 1));
     }
@@ -5022,7 +5048,7 @@ i32 tree(i32 min) {
             set(LEFT, t, a);
             i32 ret = io_get(SYMBOL, reg(CURRENT));
             i32 ty = valueType(a);
-            if (reg(CLAUSE) != 0) { rejectClause(t); }
+            if (reg(CLAUSE) != 0) { rejectClause(t,CLAUSE_PROPAGATION); }
             if (!tagged(ret)) { reject(400, t); }
             if (ty == PENDING_TAG) {
                 // Context can provide T to a direct Some(x)? or Ok(x)?.
@@ -5040,7 +5066,7 @@ i32 tree(i32 min) {
         if (peek() == 91) {
             // The subscript itself is forbidden. Validate its syntax
             // without looking up or evaluating the index operand.
-            if (reg(CLAUSE) != 0) { rejectClause(a); }
+            if (reg(CLAUSE) != 0) { rejectClause(a,CLAUSE_EXPRESSION); }
             i32 t = at();
             advance();
             i32 outer = reg(HELD);
@@ -5085,7 +5111,7 @@ i32 tree(i32 min) {
                 pointerMode(a);
                 ty = dereference(a);
             }
-            if (reg(CLAUSE) != 0) { rejectClause(dot); }
+            if (reg(CLAUSE) != 0) { rejectClause(dot,CLAUSE_MEMBER); }
             if (!recordType(ty)) { reject(400, dot); }
             i32 field = lookupIn(name, io_get(ARITY, ty - STRUCT_BASE));
             if (field == 0) { reject(301, dot); }
@@ -24890,6 +24916,17 @@ const i32 NEED_ROOT_IMPORT=10;
 const i32 NEED_COMPATIBLE_FN=11;
 const i32 NEED_COMPATIBLE_BORROW=12;
 const i32 NEED_APPLICATION=13;
+const i32 CLAUSE_EXPRESSION=15;
+const i32 CLAUSE_CALL=16;
+const i32 CLAUSE_MEMBER=17;
+const i32 CLAUSE_PROPAGATION=18;
+const i32 CLAUSE_RESULT=19;
+const i32 CLAUSE_INTRINSIC=20;
+const i32 CLAUSE_UNARY=21;
+const i32 CLAUSE_SOME=22;
+const i32 CLAUSE_NONE=23;
+const i32 CLAUSE_OK=24;
+const i32 CLAUSE_ERR=25;
 
 // Share the reason ordinal with the editor. Names and other source
 // details stay local to each diagnostic consumer.
@@ -24906,6 +24943,39 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==CLAUSE_EXPRESSION) {
+        /* Forbidden expression in specification or constant */ irText6(7983636558485698502,7631295895146738336,7341374297222952815,8058016216406144227,8349039402845720686,245084404); return;
+    }
+    if (reason==CLAUSE_CALL) {
+        /* Calls are forbidden in specifications and constants */ irText6(7342421033642307779,7334555432144073504,7191056296451919982,7989288595862745961,7989259322193891443,3982740716147); return;
+    }
+    if (reason==CLAUSE_MEMBER) {
+        /* Only .len or enum members are permitted in specifications */ irText6(7983669867884263247,2367722932330608544,7008110739866743533,8418273984936162034,8135334322205438708,7631779609106346469); irText(1898351); return;
+    }
+    if (reason==CLAUSE_PROPAGATION) {
+        /* Propagation is forbidden in specifications and constants */ irText6(7631779744418888016,8277502896500127599,7985589633664234722,7193263790169536928,7981086208274627169,7981455644181450852); irText(14836); return;
+    }
+    if (reason==CLAUSE_RESULT) {
+        /* result requires a non-void postcondition */ irText5(7342138044977050354,2360593870906620657,2362603645142022126,7622829995192023024,232518900); return;
+    }
+    if (reason==CLAUSE_INTRINSIC) {
+        /* Floating intrinsic in constant */ irText4(2364314278648608326,7193321138210813801,8423907778734306464,1914721); return;
+    }
+    if (reason==CLAUSE_UNARY) {
+        /* Forbidden operation in a specification or constant */ irText6(7983636558485698502,8058016220424452000,8135333856096702574,7631779609106346469,7989259325953029999,31370803827); return;
+    }
+    if (reason==CLAUSE_SOME) {
+        /* Expected an Option or Result type for 'Some' */ irText5(2362586219771870277,7989288599846139745,7848594568409560992,8055958071601336436,22403026063577202); return;
+    }
+    if (reason==CLAUSE_NONE) {
+        /* Expected an Option or Result type for 'None' */ irText5(2362586219771870277,7989288599846139745,7848594568409560992,8055958071601336436,22403060412829810); return;
+    }
+    if (reason==CLAUSE_OK) {
+        /* Expected an Option or Result type for 'Ok' */ irText5(2362586219771870277,7989288599846139745,7848594568409560992,8055958071601336436,1368918708338); return;
+    }
+    if (reason==CLAUSE_ERR) {
+        /* Expected an Option or Result type for 'Err' */ irText5(2362586219771870277,7989288599846139745,7848594568409560992,8055958071601336436,175471571095666); return;
+    }
     if (reason==NEED_CALLABLE) {
         /* Expected a callable value */ irText3(2362586219771870277,7837819602090905697,448251983401061); return;
     }

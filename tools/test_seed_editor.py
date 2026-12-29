@@ -271,9 +271,10 @@ def specialized_types(exe, stream, folder, level, tools):
               "void note(i32 i,i32 v){i32 n=io_set(0,4096+i,v);}"
               "i32 main(){"
               # Forge a private E0400 note in the same bounded SPILLS buffer
-              # as the real checker. The second source byte selects R13 or R15.
+              # as the real checker. The second source byte selects R13 or R26.
               "if(io_mode()==149 && io_read(0)==95){"
-              "note(0,4);note(1,82);note(2,49);note(3,io_read(1));note(4,10);"
+              "note(0,4);note(1,82);if(io_read(1)==51){note(2,49);}else{note(2,50);}"
+              "note(3,io_read(1));note(4,10);"
               "i32 end=2;while(io_read(end)>=0){end=end+1;}return io_error(400,2,end);}"
               # Mirror a synthetic graph diagnostic for protocol tests.
               "if(io_mode()==81 && io_read(0)==95){"
@@ -340,7 +341,7 @@ def specialized_types(exe, stream, folder, level, tools):
             c.change(uri, 109, "_3x." + boundary)
             issue, = c.diagnostics(uri, 109)
             assert issue["message"] == f"Generic function '{boundary}' requires explicit type arguments", issue
-            c.change(uri, 110, "_5name")
+            c.change(uri, 110, "_6name")
             issue, = c.diagnostics(uri, 110)
             assert issue["message"] == "Compiler unavailable", issue
             c.request("shutdown")
@@ -358,7 +359,7 @@ def specialized_types(exe, stream, folder, level, tools):
     invalid = [header + issue, valid.replace(b"GRF\2", b"GRF\1"), valid.replace(b"GRF\2", b"GRF\3"),
                valid.replace(b"E0400", b"E5400"), valid.replace(b"E0400", b"E0401"),
                valid.replace(b"120,", b"119,"), valid.replace(b"124)", b"125)"),
-               valid.replace(b"R13", b"R15"), valid + b"trailing", valid.replace(b"leaf", b"../x")]
+               valid.replace(b"R13", b"R26"), valid + b"trailing", valid.replace(b"leaf", b"../x")]
     with subprocess.Popen([exe, "--stdio", fake, folder, ROOT, "--graph"], env={"PATH": ""},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
@@ -775,6 +776,23 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("bool f(i32[2] x) #requires(x[unknown]==1){return true;}", "E0400", "x[unknown]",
+         "Forbidden expression in specification or constant"),
+        ("const i32 K=missing();", "E0400", "missing()",
+         "Calls are forbidden in specifications and constants"),
+        ("struct R{i32 n;};void f(R x) #requires(x.n>0){}", "E0400", "x.n",
+         "Only .len or enum members are permitted in specifications"),
+        ("void f() #requires(missing()?){}", "E0400", "missing()?",
+         "Propagation is forbidden in specifications and constants"),
+        ("void f() #ensures(result){}", "E0400", "result", "result requires a non-void postcondition"),
+        ("const bool K=finite(0.5);", "E0400", "finite(0.5)", "Floating intrinsic in constant"),
+        ("const i32 K=*ptr;", "E0400", "*ptr", "Forbidden operation in a specification or constant"),
+        ("const i32 K=Some(1);", "E0400", "Some(1)", "Expected an Option or Result type for 'Some'"),
+        ("i32 Some(i32 x){return x;}const i32 K=Some(1);", "E0400", "Some(1)",
+         "Calls are forbidden in specifications and constants"),
+        ("const i32 K=None;", "E0400", "None", "Expected an Option or Result type for 'None'"),
+        ("const i32 K=Ok(1);", "E0400", "Ok(1)", "Expected an Option or Result type for 'Ok'"),
+        ("const i32 K=Err(1);", "E0400", "Err(1)", "Expected an Option or Result type for 'Err'"),
         ("i32 f(){i32 n=2;return n();}", "E0400", "n()", "Expected a callable value"),
         ("i32 f(){return g::<i32>();} i32 g(){return 1;}", "E0400", "g::<i32>()",
          "Expected a named generic function"),
@@ -841,6 +859,10 @@ def diagnostic_details(launch, folder, reference=False):
 def dependency_details(launch, folder, reference=False):
     """Compare transitive push and pull reports with a fixed root buffer."""
     cases = [
+        ("pub i32 get() #ensures(result[bad]>0){return 1;}", "E0400", "result[bad]",
+         "Forbidden expression in specification or constant"),
+        ("pub i32 get(){return 1;} const i32 K=Err(2);", "E0400", "Err(2)",
+         "Expected an Option or Result type for 'Err'"),
         ("pub i32 get(){return true;}", "E0400", "true", "Expected i32, got bool"),
         ("pub i32 get(){return 2147483648;}", "E0401", "2147483648", "Literal is outside i32 range"),
         ("pub i32 get(){return id_2(42);} T id_2<T>(T x){return x;}", "E0400", "id_2",

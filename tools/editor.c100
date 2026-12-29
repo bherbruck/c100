@@ -1016,7 +1016,7 @@ i32 scalarEnd(i32 first,bool integerOnly) {
 const i32 RULE_MARK=255;
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
-    if (code==400) { limit=14; }
+    if (code==400) { limit=25; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1219,6 +1219,17 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
             }
         }
         if (reason==14) { /* Resolved type nesting limit exceeded */ lit(2362586290928284370); lit(8423868144115530996); lit(8418273677410957161); lit(7263060651394609824); return; }
+        if (reason==15) { /* Forbidden expression in specification or constant */ lit(7983636558485698502); lit(7631295895146738336); lit(7341374297222952815); lit(8058016216406144227); lit(8349039402845720686); lit(245084404); return; }
+        if (reason==16) { /* Calls are forbidden in specifications and constants */ lit(7342421033642307779); lit(7334555432144073504); lit(7191056296451919982); lit(7989288595862745961); lit(7989259322193891443); lit(3982740716147); return; }
+        if (reason==17) { /* Only .len or enum members are permitted in specifications */ lit(7983669867884263247); lit(2367722932330608544); lit(7008110739866743533); lit(8418273984936162034); lit(8135334322205438708); lit(7631779609106346469); lit(1898351); return; }
+        if (reason==18) { /* Propagation is forbidden in specifications and constants */ lit(7631779744418888016); lit(8277502896500127599); lit(7985589633664234722); lit(7193263790169536928); lit(7981086208274627169); lit(7981455644181450852); lit(14836); return; }
+        if (reason==19) { /* result requires a non-void postcondition */ lit(7342138044977050354); lit(2360593870906620657); lit(2362603645142022126); lit(7622829995192023024); lit(232518900); return; }
+        if (reason==20) { /* Floating intrinsic in constant */ lit(2364314278648608326); lit(7193321138210813801); lit(8423907778734306464); lit(1914721); return; }
+        if (reason==21) { /* Forbidden operation in a specification or constant */ lit(7983636558485698502); lit(8058016220424452000); lit(8135333856096702574); lit(7631779609106346469); lit(7989259325953029999); lit(31370803827); return; }
+        if (reason==22) { /* Expected an Option or Result type for 'Some' */ lit(2362586219771870277); lit(7989288599846139745); lit(7848594568409560992); lit(8055958071601336436); lit(22403026063577202); return; }
+        if (reason==23) { /* Expected an Option or Result type for 'None' */ lit(2362586219771870277); lit(7989288599846139745); lit(7848594568409560992); lit(8055958071601336436); lit(22403060412829810); return; }
+        if (reason==24) { /* Expected an Option or Result type for 'Ok' */ lit(2362586219771870277); lit(7989288599846139745); lit(7848594568409560992); lit(8055958071601336436); lit(1368918708338); return; }
+        if (reason==25) { /* Expected an Option or Result type for 'Err' */ lit(2362586219771870277); lit(7989288599846139745); lit(7848594568409560992); lit(8055958071601336436); lit(175471571095666); return; }
     }
     if (code==500) {
         if (reason==1) { /* Access conflicts with a live loan */ lit(8054269703540502977); lit(8593377876898427758); lit(8562381956226628201); lit(3805844017253); return; }
