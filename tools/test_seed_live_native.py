@@ -1028,13 +1028,18 @@ i32 main(){return tick(41);}
             with limit_fds(proc.pid, 7):
                 assert query("step tick")["error"] == "worker failed"
             source.write_text(base.replace("n+1", "n+2"))
-            # Exhaust the second reservation, the snapshot and patch object
-            # independently. The next edit still needs both prior artifacts.
-            for cap in (8, 9, 11):
+            # Exhaust the image, object, snapshot and patch reservations
+            # independently. A failed attempt must retain both active files,
+            # including their identities, and release its temporary files.
+            def files():
+                return {f.name: (f.stat().st_dev, f.stat().st_ino) for f in descriptors.iterdir()}
+
+            active = files()
+            for cap in (7, 8, 9, 11):
                 with limit_fds(proc.pid, cap):
                     assert query("reload 1")["error"] == "worker failed"
                 assert query("status") == opened
-                assert len(list(descriptors.iterdir())) == 7
+                assert files() == active
             assert query("call main")["value"] == 42
             source.write_text(base.replace("n+1", "9/(n-1)"))
             edit = query("reload 1")

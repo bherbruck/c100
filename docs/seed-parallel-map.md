@@ -677,6 +677,14 @@ span with the entire NUL-terminated task name. An early terminator
 stops the scan. The adapter supplies the current pointers and counts
 and retains the platform floating-point environment probe.
 
+The compiler-only `//+imgs` block owns native live generation changes.
+It reserves a trial executable and object as a pair, rejecting a second
+reservation or any alias with the active pair. On commit it replaces
+both descriptors. On failure or an unchanged image it keeps both prior
+descriptors and closes the trial pair. Close errors never trigger a
+retry. The adapter supplies the four slots, temporary file creation and
+close primitives, and one callback to publish the complete state.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
