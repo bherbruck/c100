@@ -105,8 +105,10 @@ both optimization settings. Keep timing separate from CI correctness.
   The [serial mesh fixture](../bench/mesh.md) validates indexed inputs,
   normals, areas, bounds and invalid indices. It includes a public file
   adapter and [edit timings](../bench/mesh.md#an-edit-through-the-first-validated-result).
-  Larger buffers, parallel runs, compute timings and strict square root
-  remain open in the [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
+  [Public borrowed views](../bench/mesh-views.md) now cover complete
+  8,192-face meshes and serial call timings across six builds. Parallel
+  meshes and a comparison with strict square root remain open in the
+  [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
   [Arena and collection growth](../bench/alloc.md) and
   [UTF-8 and JSON](../bench/text.md) compare six builds with full output
   checks. The [bounded owner pool](../bench/alloc.md#bounded-owner-storage) brought

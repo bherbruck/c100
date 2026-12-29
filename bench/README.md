@@ -14,7 +14,9 @@ including per-workload combined/split ratios, object size and build cost.
 For [standalone release pipelines](pipeline-results.md) compare the six
 integer kernels and their combined and split layouts. For [3D point
 transforms and bounding boxes](geometry.md) see the strict floating-point
-oracle and per-tool measurements. The [process pool study](pool.md)
+oracle and per-tool measurements. The [indexed mesh study](mesh-views.md)
+uses the installed compiler's public borrowed views to process 8,192
+triangles and verify every output word. The [process pool study](pool.md)
 compares warm and cold calls with serial and isolated execution.
 The [UTF-8 and JSON tests](text.md) compare every output word on both
 valid and malformed input. The [allocator tests](alloc.md) measure arena
@@ -25,6 +27,7 @@ results without imposing a speed threshold.
 cli=build/c100-ir-linux-x86_64/bin/c100
 python3 bench/pipeline.py --cli "$cli" --zero build/c100 --check
 python3 bench/geometry.py --standalone "$cli" --stage0 build/c100 --check --points 128
+python3 bench/mesh_views.py --standalone "$cli" --standalone-only --check
 python3 bench/alloc.py --standalone "$cli" --standalone-only --check
 python3 bench/text.py --standalone "$cli" --standalone-only --check
 ```

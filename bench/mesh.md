@@ -19,7 +19,9 @@ Missing controls are reported. A failed build or check fails the command.
 Use `--output FILE` for JSON and optionally identify the installation
 with `--compiler-revision REV`. The [recorded run](mesh-results.json)
 includes input and source hashes, flags, statuses and worst errors.
-Timing, an edit trial and parallel execution remain open.
+[Serial measurements over borrowed views](mesh-views.md) cover larger
+meshes. The [edit trial](#an-edit-through-the-first-validated-result)
+uses this file adapter. Parallel execution remains open.
 
 ## Public buffer path
 
@@ -79,9 +81,10 @@ The measured contiguous driver uses arrays of up to 256 cells. It fits
 [current compiler limit](../compiler/README.md) is 1,024 cells per array.
 The driver and these measurements still use the original sizes.
 The complete flat grid8192 packet contains 4,225 vertices and 8,192
-triangles. C100 rejects it with status 3. The three controls use dynamic
-buffers and check its additional 32,775 words. No smaller replacement
-is counted as a large C100 run.
+triangles. This C100 file adapter returns status 3. The three controls
+use dynamic buffers and check its additional 32,775 words. The
+[public ABI 2 comparison](mesh-views.md) supplies contiguous borrowed
+buffers to the same C100 kernel and verifies the full grid8192 packet.
 
 ## An edit through the first validated result
 

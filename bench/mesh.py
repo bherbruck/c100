@@ -124,19 +124,24 @@ def oracle(name, vertices, triangles):
     return strict, dict(words=len(strict), total=area, bounds=strict[-6:], worst=worst)
 
 
+def packet(name, vertices, triangles, rc):
+    raw = struct.pack("<II", len(vertices), len(triangles))
+    raw += b"".join(struct.pack("<3d", *v) for v in vertices)
+    raw += b"".join(struct.pack("<3I", *tri) for tri in triangles)
+    entry = dict(vertices=len(vertices), faces=len(triangles), expected_exit=rc)
+    if rc in (0, 3):
+        with localcontext() as context:
+            context.prec = 80
+            strict, entry["oracle"] = oracle(name, vertices, triangles)
+        raw += struct.pack(f"<{len(strict)}d", *strict)
+    entry["sha256"] = sha256(raw).hexdigest()
+    return raw, entry
+
+
 def generate(folder, report):
     cases = {}
     for name, vertices, triangles, rc in examples():
-        raw = struct.pack("<II", len(vertices), len(triangles))
-        raw += b"".join(struct.pack("<3d", *v) for v in vertices)
-        raw += b"".join(struct.pack("<3I", *tri) for tri in triangles)
-        entry = dict(vertices=len(vertices), faces=len(triangles), expected_exit=rc)
-        if rc in (0, 3):
-            with localcontext() as context:
-                context.prec = 80
-                strict, entry["oracle"] = oracle(name, vertices, triangles)
-            raw += struct.pack(f"<{len(strict)}d", *strict)
-        entry["sha256"] = sha256(raw).hexdigest()
+        raw, entry = packet(name, vertices, triangles, rc)
         path = folder / (name + ".mesh")
         path.write_bytes(raw)
         cases[name] = path, rc

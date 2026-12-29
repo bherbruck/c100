@@ -53,6 +53,19 @@ static int solve(const double *xyz, size_t vertices, const uint32_t *idx,
     return 0;
 }
 
+#ifdef MESH_VIEWS
+/* Same scalar counts and result slot as the C100 export. The host
+   supplies initialized, aligned, non-overlapping storage. */
+#ifdef __cplusplus
+extern "C"
+#endif
+int mesh_views(const double *xyz, size_t nx, const uint32_t *idx, size_t ni,
+               double *faces, size_t nf, double *summary, size_t ns, int32_t *result) {
+    if (nx % 3 || ni % 3 || nf % 4 || nf / 4 != ni / 3 || ns != 7) *result = 5;
+    else *result = solve(xyz, nx / 3, idx, ni / 3, faces, summary);
+    return 0;
+}
+#else
 static int same(FILE *f, const double *values, size_t n) {
     for (size_t i = 0; i < n; ++i) {
         uint64_t word;
@@ -98,3 +111,4 @@ int main(int argc, char **argv) {
     int rc = check(f);
     return fclose(f) ? 1 : rc;
 }
+#endif
