@@ -300,13 +300,16 @@ name. In a synchronous lambda, `await(missing::<i32>(5))` first resolves
 the ordinary callee named `await`. If any unresolved target survives
 body checking, the compiler rejects it before completing the program.
 
-A task returned where a scalar, array, `Option` or `Result` is required
-identifies the actual value as a cold task or a join handle. In a direct
-numeric return such as `return work()+1;`, the checker uses the function
-result type and highlights `work()`. Some rejected expressions still have
-different diagnostics. For record destinations, chained arithmetic and
-comparisons where a task sets the expected operand type, the installed
-compiler can give a generic mismatch or highlight a larger expression.
+A task returned where a scalar, array, record, `Option` or `Result` is
+required identifies the actual value as a cold task or a join handle.
+In a direct numeric return such as `return work()+1+2;`, the checker
+uses the result type and highlights `work()`. In `work()==1` and
+`1==work()`, the task sets the expected type and the diagnostic
+highlights `1`. Two calls to the same function produce distinct tasks.
+Comparing a single handle with itself instead reports an incompatible
+operator over the full comparison. Numeric hints in this diagnostic
+are limited to simple direct returns. A nested argument or initializer
+can still yield a different first mismatch.
 
 Explicit type arguments on `alloc`, `free`, `view` or `view_mut` bypass
 the contextual builtin. In ordinary code, `alloc::<i32>(42)` reports an
@@ -345,11 +348,14 @@ an invalid member of `palette.Shade`, an alias of `palette.Color`, can
 produce `Unknown member 'Blue' of Color`. The private `M@offset length`
 and `Vlength` notes identify the final member or non-value identifier
 within the diagnostic span. A `Texpected actual` note names a fixed
-scalar, `void`, `function` or an enum by `@offset`. The actual label alone
+scalar, `void`, `function` or an enum by `@offset`. The actual label
 can also be exactly `cold task` or `join handle`. Only with those two
 actual labels can the expected label be `Option`, `Result` or `array`.
-Two `void` labels cannot describe a conversion failure. Each enum offset
-points to the `enum` keyword in the same checked source snapshot. The editor
+An inferred task expectation in a binary expression uses the explicit
+marker `!`, as in `T!cold task i32`. A record name is encoded as
+`%offset` only when paired with a task label. Two `void` labels cannot
+describe a conversion failure. Enum and record offsets point to the
+`enum` and `struct` keywords in the checked snapshot. The editor
 validates the keyword, scanner trivia, name and opening brace within one
 file. It quotes only ASCII identifiers up to 4,096 bytes. Notes carry
 no user identifier text. Older project modes without the necessary
@@ -522,7 +528,7 @@ and relative module paths from the same snapshot. The private GRF1
 format carries navigation snapshots or a dependency error without a
 note. GRF2 carries exactly one dependency, the original error code and a
 required, code-specific note. GRF3 carries a typed diagnostic requiring
-an imported enum declaration. It includes the dependency containing the
+an imported enum or record declaration. It includes the dependency containing the
 error, if any, and the dependencies declaring the named types, at most
 three distinct files in graph order. Unreferenced files and offsets
 in the gaps between files invalidate the reply. A root error keeps

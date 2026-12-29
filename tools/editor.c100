@@ -1072,7 +1072,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
 }
 
 // Type notes contain only fixed labels or decimal offsets. Resolve
-// enum offsets against exactly the source checked by this worker.
+// enum and struct offsets against exactly the source checked by this worker.
 // Copy the two validated spellings per open slot into the remaining
 // NOTES bank. 64 * 8192 + 16384 bytes fit below BASELINE.
 const i32 TYPE_MARK=253;
@@ -1134,7 +1134,16 @@ i32 taskLabelLength(i32 pos) {
 
 Label readLabel(NoteSource src,i32 note,i32 index,i32 pos) {
     auto bad=Label{next: -1,file:0,scalar:false};
-    if (io_read(pos)!=64) {
+    bool record=io_read(pos)==37;
+    if (!record && io_read(pos)!=64) {
+        // An explicit ! marks an inferred task expectation in a binary
+        // expression. A bare task label still cannot be a destination.
+        if (index==0 && io_read(pos)==33) {
+            i32 width=taskLabelLength(pos+1);
+            if (width==0) { return bad; }
+            saveLabel(note,index,pos+1,width,true);
+            return Label{next:pos+1+width,file:0,scalar:false};
+        }
         // Only a task value can take an aggregate destination label.
         i32 size=0;
         if (index==1) { size=taskLabelLength(pos); }
@@ -1158,14 +1167,17 @@ Label readLabel(NoteSource src,i32 note,i32 index,i32 pos) {
     }
     i32 off=noteDecimal(pos+1);
     if (off<0 || src.base==0 || !src.declarations) { return bad; }
-    i32 file=noteFile(src,off,off+4);
+    i32 keyword=4;
+    u64 word=230520677; // enum
+    if (record) { keyword=6; word=4012552010355; } // struct
+    i32 file=noteFile(src,off,off+keyword);
     if (file<0) { return bad; }
     i32 start=src.base+off;
     i32 end=src.base+src.root;
     if (file>0) { end=src.base+graphLast(file); }
-    if ((off>0 && labelByte(byte(start-1))) || packed(start,start+4)!=230520677) { return bad; }
-    i32 name=triviaEnd(start+4,end);
-    if (name<=start+4) { return bad; }
+    if ((off>0 && labelByte(byte(start-1))) || packed(start,start+keyword)!=word) { return bad; }
+    i32 name=triviaEnd(start+keyword,end);
+    if (name<=start+keyword) { return bad; }
     i32 last=name;
     while (last<end && labelByte(byte(last))) { last=last+1; }
     if (!identifier(name,last-name,4096)) { return bad; }
@@ -1186,6 +1198,8 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
     i32 item=noteFile(src,low,high);
     if (item<0 || high==low) { return false; }
     pos=pos+1;
+    bool task=kind==84 && io_read(pos)==33;
+    bool record=kind==84 && io_read(pos)==37;
     bool expectedVoid=kind==84 && noteWord(pos,211449846);
     auto x=Label{next:0,file:0,scalar:false};
     auto y=x;
@@ -1200,6 +1214,9 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
         // A void expression in a void return uses the value-required
         // rule. There is no valid void-to-void conversion failure.
         if (expectedVoid && noteWord(pos,211449846)) { return false; }
+        // Record offsets are valid only when paired with a task.
+        if (record && taskLabelLength(pos)==0) { return false; }
+        if (io_read(pos)==37 && !task) { return false; }
         y=readLabel(src,note,1,pos);
         if (y.next<0 || (x.scalar && y.scalar)) { return false; }
         pos=y.next;

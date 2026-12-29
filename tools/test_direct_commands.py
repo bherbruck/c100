@@ -4498,12 +4498,22 @@ def project_bindings(folder):
                    b"E0400 at [0,1)\nTarray cold task!",
                    b"E0400 at [0,1)\nTOptionX join handle",
                    b"E0400 at [0,1)\nTi32 Option",
+                   b"E0400 at [0,1)\nT!cold task! i32",
+                   b"E0400 at [0,1)\nT!i32 bool",
+                   b"E0400 at [0,1)\nT!join handle task",
+                   b"E0400 at [0,1)\nT!cold task %01",
+                   b"E0400 at [0,1)\nT%0 i32",
+                   b"E0400 at [0,1)\nT%00 cold task",
+                   b"E0400 at [0,1)\nT%0 join handle!",
+                   b"E0400 at [0,1)\nTi32 %0",
                    b"E0400 at [0,1)\nT"+b"a"*127):
         result = diagnostic(reason)
         assert result.returncode == 2 and not result.stdout, result
     for code, note in (("0301", "R1"), ("0301", "N0 7"), ("0302", "N1 4"), ("0302", "D3 4"),
                        ("0400", "Ti32 join handle"), ("0400", "Tbool cold task"), ("0400", "Tvoid cold task"),
                        ("0400", "TOption join handle"), ("0400", "TResult cold task"), ("0400", "Tarray cold task"),
+                       ("0400", "T!cold task i32"), ("0400", "T!join handle cold task"),
+                       ("0400", "T%100 join handle"), ("0400", "T!cold task %100"),
                        ("0400", "Tbool i32"), ("0400", "R2"), ("0400", "R67"), ("0400", "R68"),
                        ("0400", "R69"), ("0400", "R70"), ("0400", "R71"), ("0400", "R72"), ("0701", "R1")):
         line = f"E{code} at [0,9)".encode()

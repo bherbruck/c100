@@ -397,6 +397,14 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Tarray cold task!\n",
         header + issue + b"TOptionX join handle\n",
         header + issue + b"Ti32 Option\n",
+        header + issue + b"T!cold task! i32\n",
+        header + issue + b"T!i32 bool\n",
+        header + issue + b"T!join handle task\n",
+        header + issue + b"T!cold task %01\n",
+        header + issue + b"T%0 i32\n",
+        header + issue + b"T%00 cold task\n",
+        header + issue + b"T%0 join handle!\n",
+        header + issue + b"Ti32 %0\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
         header + issue + b"Ti32 void!\n", header + issue + b"R73\n", header + issue + b"R034\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
@@ -404,18 +412,31 @@ def specialized_types(exe, stream, folder, level, tools):
         header + b"E0100 at [120,124)\nR22\n", header + b"E0100 at [120,124)\nR01\n",
         header + b"E0100 at [120,124)\nR0\n", header + b"E0100 at [120,124)\nR1\ntrailing",
     ]
+    # A struct offset must refer to a whole, named declaration in the
+    # supplied snapshot. Even a valid offset requires a task as peer.
+    record = b"struct Box{i32 n;};"
+    record_item = offset(100) + offset(100+len(record)) + b"\3leaf\0" + record
+    task = b"GRF\3" + offset(1) + record_item + b"E0400 at [0,1)\nT%100 cold task\n"
+    invalid += [task.replace(b"%100", word) for word in
+                (b"%101", b"%0100", b"%117", b"@100", b"%0", b"%99", b"%", b"%99999999999")]
+    invalid += [task.replace(record, text) for text in
+                (b"strucx Box{i32 n;};", b"struct 0ox{i32 n;};", b'struct B"x{i32 n;};', b"struct Box;i32 n;};")]
+    invalid += [task.replace(b"cold task", b"i32"), task.replace(b"T%100 cold task", b"Ti32 %100"),
+                typed.replace(b"Ti32 @100", b"T!cold task %100")]
     with subprocess.Popen([exe, "--stdio", fake, folder, ROOT, "--graph"], env={"PATH": ""},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             c = Client(proc)
             c.request("initialize")
             c.open(uri, "ok")
-            for version, data in enumerate([typed, *invalid, valid], 2):
+            for version, data in enumerate([typed, task, *invalid, valid], 2):
                 c.change(uri, version, "_" + data.decode("ascii"))
                 row, = c.diagnostics(uri, version)
                 if data == typed:
                     assert row["code"] == "E0400" and row["message"] == "Expected i32, got Color", row
                     assert "relatedInformation" not in row
+                elif data == task:
+                    assert row["code"] == "E0400" and row["message"] == "Expected Box, got cold task", row
                 elif data == valid:
                     related, = row["relatedInformation"]
                     assert row["message"] == related["message"] == "Generic function 'name' requires explicit type arguments"
@@ -873,6 +894,16 @@ def diagnostic_details(launch, folder, reference=False):
         ("i32 f(){return alloc::<i32>(42);}", "E0301", "alloc", "Unknown name 'alloc'"),
         ("void f() #requires(missing::<i32>(true)){}", "E0400", "missing::<i32>(true)",
          "Calls are forbidden in specifications and constants"),
+        ("async i32 f (){return f()+1+2;}", "E0400", "f()", "Expected i32, got cold task"),
+        ("async bool f(){return 7==f();}", "E0400", "7", "Expected cold task, got i32"),
+        ("async bool f(){scope{auto h=spawn f();return h==false;}}", "E0400", "false",
+         "Expected join handle, got bool"),
+        ("async bool f(){scope{auto h=spawn f();return h==h;}}", "E0400", "h==h",
+         "Incompatible operands for '=='"),
+        ("struct /* 🌙 */ Item{i32 n;};type Box=Item;async Box f (){return f();}",
+         "E0400", "f()", "Expected Item, got cold task"),
+        ("struct Item{i32 n;};async bool f(){return f()==Item{n:1};}", "E0400", "Item{n:1}",
+         "Expected cold task, got Item"),
         ("async i32 f(){return await (missing()?);}", "E0400", "missing()?",
          "To propagate after suspension, write (await task)?"),
         ("async i32 f(){return await 42;}", "E0400", "42", "Expected a named handle or a cold call"),
@@ -1046,6 +1077,7 @@ def qualified_reports(launch, folder):
     """Keep imported labels canonical across aliases, groups and document versions."""
     lib = folder / "palette.c100"
     definitions = ("module palette; pub type Num=i32; pub enum /* 🌙 */ Color {Red,Green};"
+                   "pub struct /* α */ Packet{i32 id;};pub type Box=Packet;"
                    "pub type Shade=Color; pub const Color GOOD=Color.Green;"
                    "pub const Num K=40; pub Num add(Num x){return x+K;}")
     lib.write_text(definitions)
@@ -1071,6 +1103,10 @@ def qualified_reports(launch, folder):
     for expr in ("palette.K?", "palette.GOOD?", "(palette.GOOD)?"):
         cases.append((f"i32 main(){{return {expr};}}", "E0400",
                       "Propagation requires an Option or Result return type"))
+    cases.append(("async palette.Box f(){scope{return spawn f();}}" + main,
+                  "E0400", "Expected Packet, got join handle"))
+    cases.append(("async bool f(palette.Box x){return f(x)==x;}" + main,
+                  "E0400", "Expected cold task, got Packet"))
     cases.append(("i32 main(){return palette.K[bad];}", "E0400", "Expected array or slice"))
 
     reports = []
@@ -1128,6 +1164,10 @@ def dependency_details(launch, folder, reference=False):
          "Forbidden expression in specification or constant"),
         ("pub i32 get(){return 1;} const i32 K=Err(2);", "E0400", "Err(2)",
          "Expected an Option or Result type for 'Err'"),
+        ("pub i32 get(){return 1;} struct Box{i32 x;};async Box run(){scope{return spawn run();}}",
+         "E0400", "spawn run()", "Expected Box, got join handle"),
+        ("pub i32 get(){return 1;} async bool run(){return run()==false;}",
+         "E0400", "false", "Expected cold task, got bool"),
         ("pub i32 get(){return true;}", "E0400", "true", "Expected i32, got bool"),
         ("pub i32 get(){return;}", "E0400", "return;", "Return value required"),
         ("pub i32 get(){return Some(missing);}", "E0400", "Some(missing)",

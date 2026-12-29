@@ -585,6 +585,23 @@ def async_contexts(cli, zero):
         compare(work + "async f32 run(){return 1+work();}", "work()")
         compare(work + "async i32 run(){scope{return spawn work()+1;}}", "spawn work()")
         compare(work + "async i32 run(){scope{auto h=spawn work();return h+1;}}", "h")
+        # The outer numeric result constrains a whole arithmetic chain.
+        # For comparisons a typed task instead sets its peer's type.
+        for ty in ("i32", "u64", "f32"):
+            compare(work + "async " + ty + " run(){return work()+1+2;}", "work()")
+            compare(work + "async " + ty + " run(){return 1+work()*2;}", "work()")
+            compare(work + "async " + ty + " run(){return work()+1+2<5;}", "1")
+        for expr, site in (("work()==1", "1"), ("1==work()", "1"), ("work()<n", "n"),
+                           ("work()+1.0", "1.0"), ("work()+1*n", "1*n"), ("work()+true", "true"),
+                           ("work()+work()", "work()"), ("n+work()", "work()")):
+            compare(work + "async bool run(i32 n){return " + expr + ";}", site)
+        compare(work + "async bool run(){scope{auto h=spawn work();return h==h;}}", "h==h")
+        compare(work + "async bool run(){scope{auto h=spawn work();return h==work();}}", "work()")
+        compare(work + "async i32 run(){scope{auto h=spawn work();return (await h)+1+2;}}")
+        row = "struct Row{i32 x;};type Item=Row;"
+        compare(row + work + "async Item run(){return work();}", "work()")
+        compare(row + work + "async Item run(){scope{return spawn work();}}", "spawn work()")
+        compare(row + work + "async bool run(Item x){return work()==x;}", "x")
         compare(work + "async i32 run(){return (await work())+1;}")
         compare("async i32 f(){return await missing::<i32>(5);}", "missing", "E0301")
 
