@@ -4010,6 +4010,16 @@ requirement, either `--derive-cert FUNCTION[@RULE]` or
 `--require-cert FUNCTION[@RULE] CERT`. These same two forms go last
 in the raw server argv, after any tools or project task selection.
 
+A successful startup, `status` or reload reports `activeCertificate`
+with the guarded function, optional `requiredRule`, active revision,
+scope `typed-ast` and status `checked`. A derived proof also reports
+`"evidence":"derived"`. A rejected replay names `failedCertificate`.
+If a previous generation is active, the same response retains its
+`activeCertificate`. The server never returns the artifact path or
+certificate bytes. It omits these fields for selectors longer than
+14,336 bytes to leave room for two copies of the name, diagnostics
+and task progress within a single 32,768-byte response.
+
 The checked C100 `startServer` policy validates the raw argument count
 before reading any optional slots. It checks a trailing proof request
 before opening either tool. Only a project server can use `--async NAME`

@@ -3739,8 +3739,12 @@ def named_file_graph(folder):
         lock()
         with serve(cli,"serve",entry,"--session",name,"--locked",pin,"--require-cert","midpoint",proof):
             evidence=proof.read_bytes()
+            descriptor=dict(function="midpoint",revision=1,scope="typed-ast",status="checked")
+            assert ask("status")["activeCertificate"]==descriptor
             proof.write_bytes(evidence[:-1])
-            assert reload(False,1,False)["diagnostics"][0]["code"]=="E0700"
+            rejected=reload(False,1,False)
+            assert rejected["diagnostics"][0]["code"]=="E0700"
+            assert rejected["failedCertificate"]=="midpoint" and rejected["activeCertificate"]==descriptor
             assert ask("call","midpoint","40","44")["value"]==42
             proof.write_bytes(evidence)
             reload(False,1,True)
