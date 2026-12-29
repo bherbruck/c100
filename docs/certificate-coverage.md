@@ -48,7 +48,7 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations in stage zero. Of 209 named functions across 26 standard modules,
-44 have replayable claims and 165 remain unsupported, including the eight
+46 have replayable claims and 163 remain unsupported, including the eight
 TLS control, transfer and budget helpers,
 `std.real.sqrt` and the `std.net` functions `with_connection`, `with_peer` and
 `with_datagrams`. The [status rule](#status-selection) covers only
@@ -75,9 +75,9 @@ python3 tools/test_certificate_matrix.py build/c100
 ```
 
 The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
-For each of the 30 current issuance rules it compares individual issuance,
+For each of the 31 current issuance rules it compares individual issuance,
 module coverage and independent replay. The remaining rule, `slice-scan-v1`,
-only replays [frozen evidence](../tests/replay/scan-v1.json). For all 31
+only replays [frozen evidence](../tests/replay/scan-v1.json). For all 32
 it compares the bound goals with the reported claims and checks the
 profile, evidence format and rule pin. It rejects a wrong pin, an
 extra goal and a modified proof row in separate trials. The linked suites
@@ -91,6 +91,7 @@ exercise additional source mutations and boundary cases separately.
 | `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. | [least](../tests/replay/scalars.c100) |
 | `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. | [greatest](../tests/replay/scalars.c100) |
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. | [select_u32](../std/core.c100) |
+| `unsigned-field-v1` | [Packed fields](certificate-coverage.md#packed-fields) of a wider unsigned integer. Check the exact source of every result bit, cast safety and full range. | [All 190 placements](../tools/test_seed_certificates.py) and [stale cache and forged constants](../tools/test_selection_certificate.py). | [job_kind](../std/workers.c100) |
 | `guarded-share-v1` | [Guarded division](certificate-coverage.md#guarded-division) over two `usize` inputs. Prove division safety, exact quotient selection and both result bounds. | [Guard combinations](../tools/test_seed_certificates.py) and [replay and cache tests](../tools/test_selection_certificate.py) reject swapped operands, a missing zero exit and forged ranks. | [share](../std/workers.c100) |
 | `status-selection-v1` | [Status selection](certificate-coverage.md#status-selection) for two signed 64-bit inputs. Preserve the primary failure, fall back to close status on success and map positive codes to −5. | [Sign and exit combinations](../tools/test_seed_certificates.py) and [stale and forged evidence](../tools/test_selection_certificate.py). | [after_close](../std/net.c100) |
 | `slice-scan-v2` | [Shared slice scan](scan-certificate.md) over a stable integer slice. Check the cursor invariant, read, arithmetic, termination and both result bounds. Prove the first index satisfying the actual comparison or length on absence. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject changed predicates, skipped indices, forged rank cases, false exhaustion or stale evidence. | [find_byte](../std/mem.c100) |
@@ -201,6 +202,45 @@ tests C or its negation. The `checked-boolean-v1` profile uses
 exit and binder. The checker takes C in order 0, 1 and derives the actual
 test and exit. It checks binder identity for arbitrary X and Y. Sampling
 equal payload values would miss a swapped return.
+
+## Packed fields
+
+The `unsigned-field-v1` rule covers a single `#pure #terminates` return
+with no contract clauses. An unsigned input X has width N of 16, 32 or
+64 bits. The expression is `cast<uM>((X / D) % R)`, optionally omitting
+division. M is 8, 16 or 32 and strictly smaller than N. D and R are
+positive integer literals in the input type. Only the original input
+binder may supply X. The extractor records both literals in full and
+distinguishes absent division from explicit division by one.
+
+Replay requires D = 2^S (or S = 0 when division is absent), R = 2^M
+and 0 ≤ S ≤ N − M. Under `natural-division-v1` and `radix-expansion-v1`,
+floor division removes the lowest S binary digits. Remainder retains
+the next M digits, so the cast is exact. Numbering from the least
+significant bit at zero, output bit I equals input bit S + I. Every
+M-bit value V is reachable by choosing X = V × 2^S, which fits because
+S + M ≤ N. The all-zero input yields zero.
+
+The `checked-unsigned-v1` artifact has 2 + M/2 rows, each tagged
+`bit`. The checker verifies every 16-bit limb of both source constants
+against the proposed offset and the result type.
+
+| Rows in order | Four fields |
+| --- | --- |
+| Widths | Offset S, result width M, quotient width N − S, unused high bits N − S − M |
+| Mapping | For each even I from 0 to M − 2, the entries I, S + I, I + 1 and S + I + 1 |
+| Maximum witness | Four least-significant-first 16-bit limbs of the input with exactly bits S through S + M − 1 set |
+
+Successful reports include `inputWidth`, `bitOffset` and `width`.
+For [the worker helpers](../std/workers.c100), `job_kind` selects
+bits 32 through 39 and `job_data` selects bits 0 through 31. These
+are payload field claims. No assertion covers the message phase,
+ordinal, packing function or worker scheduler.
+
+```sh
+build/c100 prove std/workers.c100 --certify job_data -o build/data.cert --json
+build/c100 replay-proof std/workers.c100 job_data build/data.cert --json
+```
 
 ## Guarded division
 

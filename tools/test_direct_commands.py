@@ -2947,6 +2947,12 @@ def rule_pins(folder):
     table = (BUILD.parent/"bootstrap/certificate.c").read_text()
     rules = re.findall(r'^    \[\w+\]=\{"([a-z0-9-]+-v[12])",', table, re.M)
     assert len(set(rules)) == len(rules) >= 29
+    for layout in ("64:0:32","16:8:8","32:13:16","64:56:8","64:032:8","64:57:8",
+                   "64:32","64:8:8:","16:0:16","64:-1:8","64:0:0","65536:0:32"):
+        selector = ("f@unsigned-field-v1="+layout).encode()
+        frame = b"check\0src\0--require-cert\0"+selector+b"\0cert\0\0"
+        valid_layout = layout in ("64:0:32","16:8:8","32:13:16","64:56:8")
+        invoke(folder/"bin/c100-plan",frame,0 if valid_layout else 2)
     for rule in rules:
         request = b"check\0src\0--require-cert\0f@" + rule.encode() + b"\0cert\0\0"
         invoke(folder/"bin/c100-plan", request, 0)
