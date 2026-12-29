@@ -1962,6 +1962,82 @@ def rule_pins(folder):
     print("Standalone rule pins passed replay, live, campaign, cache and snapshot checks")
 
 
+def proof_failure_protocol(folder):
+    """A matching graph prefix alone cannot authorize retry output."""
+    import json
+    import shutil
+
+    root = folder / "proof refusal"
+    proxy = root / "bin"
+    proxy.mkdir(parents=True)
+    cli = proxy / "c100"
+    shutil.copy2(folder / "bin/c100", cli)
+    (proxy / "c100-plan").symlink_to(folder / "bin/c100-plan")
+    raw = proxy / "c100-ir"
+    raw.write_text(r'''#!/bin/sh
+if [ "$1" = --lock-project ] && [ "$CHANGE" = extra ]; then
+    "$REAL" "$@"
+    printf 'unexpected\n' >&2
+    exit 1
+fi
+if [ "$1" != --check-json ]; then exec "$REAL" "$@"; fi
+printf '%s' "$2" > mode
+"$REAL" "$@" > retry
+rc=$?
+case "$CHANGE" in
+    success) sed 's/"ok":false/"ok":true/' retry ;;
+    status) cat retry; rc=2 ;;
+    selector) sed 's/"function":"main"/"function":"else"/' retry ;;
+    hit) sed 's/"cacheHit":false/"cacheHit":true/' retry ;;
+    span) sed 's/"end":[0-9]*/"end":0/' retry ;;
+    code) sed 's/E0400/E0700/' retry ;;
+    truncate) head -c -2 retry ;;
+    extra) cat retry ;;
+    duplicate) cat retry retry ;;
+    nul) cat retry; printf '\000' ;;
+    note) sed 's/Exceeded/Exceeded other/' retry ;;
+    limit) sed 's/"limitBytes":8192/"limitBytes":1/' retry ;;
+    *) exit 2 ;;
+esac
+exit "$rc"
+''')
+    raw.chmod(0o700)
+    src, out, pin = root / "m.c100", root / "artifact", root / "lock"
+    good = "module app; i32 main(){return 42;}"
+    src.write_text(good)
+    out.write_bytes(b"kept")
+    subprocess.run([folder / "bin/c100", "lock", src, "-o", pin], check=True, timeout=15)
+    frozen = pin.read_bytes()
+
+    def refuse(kind, change, *extra):
+        marker = root / "mode"
+        marker.unlink(missing_ok=True)
+        process = subprocess.run([cli, "prove", src, "--json", *extra], cwd=root,
+                                 env=dict(os.environ, CHANGE=change, REAL=str(folder / "bin/c100-ir")),
+                                 capture_output=True, timeout=15)
+        assert process.returncode == 1 and marker.read_text() == kind, (change, process)
+        assert json.loads(process.stdout) == {
+            "schema": 1, "revision": None, "ok": False, "diagnostics": []
+        }, (change, process)
+        assert out.read_bytes() == b"kept" and pin.read_bytes() == frozen
+
+    src.write_text(good.replace("42", "false"))
+    for change in ("success", "status", "code", "span", "truncate", "duplicate", "extra", "nul"):
+        refuse("4", change)
+    refuse("5", "success", "--locked", pin)
+    src.write_text("module app; void f(u8[2049] a){}")
+    refuse("4", "note")
+    src.write_text(good)
+    named = ("--certify", "main", "-o", out)
+    refuse("7", "selector", *named)
+    refuse("7", "status", *named)
+    refuse("9", "hit", *named, "--proof-cache", root / "cache")
+    huge = "f"*8192
+    src.write_text((folder / "examples/midpoint.c100").read_text().replace("midpoint", huge))
+    refuse("7", "limit", "--certify", huge, "-o", out)
+    print("Standalone proof retries rejected malformed, unrelated and contradictory reports")
+
+
 def exact_pins(folder):
     """Pin every parameter group independently of the generated JSON."""
     import json
@@ -5884,6 +5960,7 @@ if __name__ == "__main__":
         certificates(folder)
         rule_pins(folder)
         exact_pins(folder)
+        proof_failure_protocol(folder)
         schedule_parser(folder / "bin/c100-plan")
         verify(folder / "bin/c100-plan")
         test_batch_protocol(folder / "bin/c100-plan")

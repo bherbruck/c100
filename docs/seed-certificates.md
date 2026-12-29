@@ -768,12 +768,23 @@ An artifact over 8192 bytes reports `tool failure` with
 `failure: "artifact-size-limit"` and exits 2. A cached refusal never
 claims a hit. Timings and lemma counts apply to successful issuance.
 
-The launcher diagnoses a compiler rejection against the private entry
-and the dependency lock available for that pass. It compares the
-original error code and graph span before forwarding a diagnostic.
-If an edit during diagnosis changes the rejection, the response keeps
-`ok: false`, a null revision and an empty diagnostic list. The original
-failure still blocks publication.
+When a file proof or named certificate request fails, the launcher
+can ask the compiler for diagnostic detail against the private entry
+and the dependency lock available for that pass. The C100 planner
+matches the original error code and graph byte span against the retry,
+then checks the complete JSON failure before forwarding it. A diagnostic
+in an import can have a smaller file-relative offset but must preserve
+the span length. Capacity failures must match the original resource
+message. An issuer refusal must match the requested function or report
+a missing target. Only a matching artifact-size report can raise the
+exit status from 1 to 2.
+
+A changed error, passing retry or malformed report leaves the original
+rejection in effect. In that case the response has `ok: false`, a null
+revision and an empty diagnostic list. This comparison cannot detect
+an unlocked edit that preserves the same error code and graph span.
+Use a lock to bind the dependency bytes. A completed strict inventory
+with unresolved obligations retains its original report without a retry.
 
 The named [increment example](../examples/numerical/increment_delta.c100)
 also has a checked refutation for binary32 and binary64. The checker
