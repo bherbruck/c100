@@ -400,6 +400,8 @@ const i32 TLS_COMPILE = 42;
 const i32 TLS_PINNED = 43;
 const i32 TLS_LOCK = 44;
 const i32 TLS_GRANT = 45;
+const i32 TLS_CHAIN = 282;
+const i32 TLS_KEY = 283;
 const i32 TLS_LINK = 46;
 const i32 REQUIRE_GUARD = 47;
 const i32 SAMPLE_VM = 49;
@@ -446,6 +448,18 @@ const i32 MANIFEST_MATRIX = 279;
 void send(i32 value) {
     i32 status = io_number(value);
     status = io_write(32);
+}
+
+// Bind optional inputs before the first executable action. A selector
+// is one role:slot token. Only original argv positions cross the boundary.
+// Slot zero explicitly denotes a profile or a launch mode without data.
+void planSelector(i32 role,i32 slot) {
+    i32 status=io_number(role);
+    status=io_write(58);
+    send(slot);
+}
+void bindArgument(i32 role,i32 slot) {
+    if (slot!=0) { planSelector(role,slot); }
 }
 
 // Stage 1 incorporates source edits. Require a fixed point at stages 2
@@ -519,7 +533,8 @@ i32 rebuildPlan(i32 end) {
 
 void taskArguments(i32 task,i32 input,i32 argument) {
     if (task!=0) {
-        send(TASK_ARGS); send(task); send(input); send(argument);
+        planSelector(TASK_ARGS,task);
+        if (input!=0) { planSelector(input,argument); }
     }
 }
 
@@ -587,8 +602,8 @@ i32 testPlan(i32 end) {
     send(root);
     send(0);
     send(0);
-    send(TEST_BATCH);
     scriptedTask(task,dataArg);
+    send(TEST_BATCH);
     send(TRANSLATE_PRINT);
     if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     send(LINK);
@@ -1337,14 +1352,11 @@ bool addExport(i32 count,i32 index,i32 start,i32 end) {
     return true;
 }
 void emitExports(i32 count) {
-    if (count==0) { return; }
-    send(API_SELECT);
     i32 i=0;
     while (i<count) {
-        send(io_get(3,i));
+        planSelector(API_SELECT,io_get(3,i));
         i=i+1;
     }
-    send(0);
 }
 
 // Stream-only commands have exactly one source, no writable output,
@@ -1636,7 +1648,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         (action==LLVM_IMPORTS || action==LLVM_EXPORTS)) {
         if (task!=0 || dataArg!=0) { return 2; }
         send(count); send(root); send(pin); send(0); emitExports(exports);
-        if (action==LLVM_IMPORTS) { send(FOREIGN_LOCK); }
+        if (action==LLVM_IMPORTS) { planSelector(FOREIGN_LOCK,0); }
         return apiPlan(command,0,pin,guards,action==LLVM_IMPORTS);
     }
     if (dataArg!=0 && task==0) { return 2; }
@@ -1648,8 +1660,8 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
     }
     send(count); send(root); send(pin); send(0); emitExports(exports);
-    if (project) { send(APP); }
     scriptedTask(task,dataArg);
+    if (project) { send(APP); }
     send(action);
     if (action==VM_EVAL || action==VM_EVAL_NAME_FIRST) { send(prefix); }
     return io_finish();
@@ -2205,10 +2217,9 @@ i32 projectProofPlan(i32 cursor,bool issue) {
     if (!issue || target!=0 || output!=0 || cache!=0) {
         if (target==0 || (issue && output==0) || expired) { return 2; }
         send(count); send(3); send(pin); send(output);
-        send(APP);
         taskArguments(task,0,0);
-        if (issue) { certificateActions(strict,cache,target,report); }
-        else { send(VERIFY_CERT); send(target); send(evidence); }
+        if (issue) { certificateActions(strict,cache,target,report,true); }
+        else { replayActions(target,evidence,true); }
         return io_finish();
     }
     send(count); send(3); send(pin); send(0);
@@ -2219,8 +2230,8 @@ i32 projectProofPlan(i32 cursor,bool issue) {
         if (!report) { options=options+4; }
         // Keep the output selector last so early input failures
         // retain the same JSON or text diagnostic convention.
+        bindArgument(ENTRY_PROOF,task);
         send(ENTRY_PROOF);
-        if (task!=0) { send(task); }
         send(options);
     } else { send(PROJECT_COVERAGE); }
     return io_finish();
@@ -2228,11 +2239,19 @@ i32 projectProofPlan(i32 cursor,bool issue) {
 
 // File and project requests use the same independent replay and
 // publication sequence. Strict verification precedes cache lookup.
-void certificateActions(bool strict,i32 cache,i32 name,bool report) {
-    if (strict) { send(STRICT_CERTIFICATE); }
-    if (cache!=0) { send(USE_CACHE); send(cache); }
-    send(ISSUE_CERT); send(name); send(PUBLISH);
+void certificateActions(bool strict,i32 cache,i32 name,bool report,bool project) {
+    if (strict) { planSelector(STRICT_CERTIFICATE,0); }
+    bindArgument(USE_CACHE,cache);
+    planSelector(ISSUE_CERT,name);
+    if (project) { send(APP); }
+    send(ISSUE_CERT); send(PUBLISH);
     if (report) { send(PRINT_CERT); }
+}
+void replayActions(i32 target,i32 evidence,bool project) {
+    planSelector(ISSUE_CERT,target);
+    planSelector(VERIFY_CERT,evidence);
+    if (project) { send(APP); }
+    send(VERIFY_CERT);
 }
 
 // Issuance snapshots the source, emits evidence and replays it before
@@ -2319,14 +2338,14 @@ i32 certificatePlan(i32 command, i32 cursor) {
     if (scan) {
         if (!report || name != 0 || output != 0 || cache != 0) { return 2; }
         send(count); send(root); send(pin); send(0);
-        if (inventory==STRICT_INVENTORY) { send(STRICT_CERTIFICATE); }
+        if (inventory==STRICT_INVENTORY) { planSelector(STRICT_CERTIFICATE,0); }
         send(COVERAGE_REPORT);
         return io_finish();
     }
     if (issue && (name == 0 || output == 0)) { return 2; }
     send(count); send(root); send(pin); send(output);
-    if (issue) { certificateActions(inventory==STRICT_INVENTORY,cache,name,report); }
-    else { send(VERIFY_CERT); }
+    if (issue) { certificateActions(inventory==STRICT_INVENTORY,cache,name,report,false); }
+    else { replayActions(3,4,false); }
     return io_finish();
 }
 
@@ -3002,23 +3021,36 @@ i32 tlsEnd(i32 end) {
     return end;
 }
 
-void loopbackPlan(bool secure,bool pinned,i32 credentials,i32 input,i32 argument) {
+// An async file or TCP slot belongs to the resumed program. Loopback
+// files and the three TLS inputs are independent provider grants.
+void launchArguments(i32 task,i32 input,i32 argument,i32 credentials) {
+    taskArguments(task,input,argument);
+    if (task==0 && input==FILE_INPUT) { planSelector(NET_GRANT,argument); }
+    if (credentials!=0) {
+        planSelector(TLS_GRANT,credentials);
+        planSelector(TLS_CHAIN,credentials+1);
+        planSelector(TLS_KEY,credentials+2);
+    }
+}
+
+void loopbackPlan(bool secure,bool pinned) {
     if (secure) {
-        if (credentials!=0) {
-            send(TLS_GRANT); send(credentials); send(credentials+1); send(credentials+2);
-        }
         if (pinned) { send(TLS_PINNED); } else { send(TLS_COMPILE); }
     } else {
-        if (input==FILE_INPUT) { send(NET_GRANT); send(argument); }
         if (pinned) { send(NET_PINNED); } else { send(NET_COMPILE); }
     }
+}
+
+void adapterArguments(i32 declarations,i32 object,i32 adapter) {
+    bindArgument(DECLARATIONS,declarations);
+    bindArgument(FOREIGN_OBJECT,object);
+    bindArgument(FOREIGN_LOWER,adapter);
 }
 
 // Parse --project DIR as an explicit authority. There is no implicit
 // search of parent directories or execution of project configuration.
 // File and project adapters use identical validation and link actions.
-i32 importPlan(i32 object,i32 adapter,i32 opt,bool publish) {
-    send(FOREIGN_OBJECT); send(object); send(adapter);
+i32 importPlan(i32 opt,bool publish) {
     send(FOREIGN_LOWER);
     if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     send(FOREIGN_LINK);
@@ -3251,13 +3283,13 @@ i32 projectPlan(i32 command,i32 start) {
     // Select the platform lock writer independently of the entry action.
     // Both run and build translate the private locked graph.
     if (core) {
-        if (target==ARM_TARGET) { send(PROJECT_CORE_ARM); } else { send(PROJECT_CORE); }
+        if (target==ARM_TARGET) { planSelector(PROJECT_CORE_ARM,0); } else { planSelector(PROJECT_CORE,0); }
     }
-    if (secure) { send(TLS_LOCK); }
-    else { if (local) { send(NET_LOCK); } }
+    if (secure) { planSelector(TLS_LOCK,0); }
+    else { if (local) { planSelector(NET_LOCK,0); } }
     emitExports(exports);
-    if (declarations!=0) { send(DECLARATIONS); send(declarations); }
-    if (imports) { send(FOREIGN_LOCK); }
+    adapterArguments(declarations,object,adapter);
+    if (imports) { planSelector(FOREIGN_LOCK,0); }
     if (command==SERVE) {
         i32 service=PROJECT_SERVE;
         if (watching) { service=PROJECT_SERVE_WATCH; }
@@ -3266,6 +3298,9 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
+        // Only lowering selects a task. Both inventory passes still
+        // validate the complete graph and the original entry bytes.
+        bindArgument(APP_VERIFY,task);
         // Finish writing every private lock before checking any member
         // of the set for publication. Revisit the complete graph after
         // the last member. Existing sets skip only the write pass.
@@ -3280,25 +3315,23 @@ i32 projectPlan(i32 command,i32 start) {
             send(SUITE_VERIFY);
         } }
         send(RECHECK_SET);
-        // Only the lowering pass selects the task. Both inventory passes
-        // still validate the complete graph and the original entry bytes.
-        if (task!=0) { send(task); }
         return io_finish();
     }
+    launchArguments(task,input,dataArg,credentials);
+    bindArgument(BUILD_CACHE,nativeCache);
     if (entry) { send(APP); } else { send(SUITE); }
     if (core) { return corePlan(command,target,pin,opt,reportCheck); }
     if (command==C_HEADER && !api) { send(FOREIGN_HEADER); return io_finish(); }
     if (api || (imports && (command==EMIT_LLVM || command==CHECK))) {
         return apiPlan(command,opt,pin,guards,imports);
     }
-    if (imports) { return importPlan(object,adapter,opt,command==BUILD); }
+    if (imports) { return importPlan(opt,command==BUILD); }
     if (command==INDEX) {
-        taskArguments(task,0,0);
         send(BINDINGS);
         return io_finish();
     }
     if (local) {
-        loopbackPlan(secure,true,credentials,input,dataArg);
+        loopbackPlan(secure,true);
         if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
         if (secure) { send(TLS_LINK); } else { send(LINK); }
         if (command==BUILD) { send(PUBLISH); } else { send(EXECUTE); }
@@ -3306,17 +3339,14 @@ i32 projectPlan(i32 command,i32 start) {
     }
     if (command==CHECKED_IR) { send(CHECKED_IR); return io_finish(); }
     if (command==EMIT_LLVM) {
-        scriptedTask(task,dataArg);
         if (print) { send(PROJECT_LLVM_PRINT); } else { send(PROJECT_LLVM); }
         return io_finish();
     }
-    if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     if (command==LIVE) {
         i32 service=PROJECT_LIVE;
         if (backend!=0) { service=PROJECT_NATIVE; }
         return servicePlan(service,grow,backend,0,guards,0,0,index);
     }
-    taskArguments(task,input,dataArg);
     if (matrix) {
         // Each child gets its own bounded test process. Pin the same
         // graph for both translations even without a caller lock set.
@@ -6872,8 +6902,10 @@ i32 filePlan(i32 command, i32 end) {
     send(pin);
     send(output);
     emitExports(exports);
-    if (declarations!=0) { send(DECLARATIONS); send(declarations); }
-    if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
+    adapterArguments(declarations,object,adapter);
+    bindArgument(BUILD_CACHE,nativeCache);
+    launchArguments(task,input,argument,credentials);
+    if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
     if (!api) { emitRequirements(guards); }
     if (command==C_HEADER && !api) {
         if (root!=0 || pin!=0) { send(FOREIGN_HEADER); }
@@ -6882,12 +6914,12 @@ i32 filePlan(i32 command, i32 end) {
     }
     if (core) { return corePlan(command,target,pin,opt,reportCheck); }
     if (importProfile) {
-        send(FOREIGN_LOCK);
         if (command==CHECK) { return apiPlan(command,opt,pin,guards,true); }
+        send(FOREIGN_LOCK);
         send(PUBLISH);
         return io_finish();
     }
-    if (object!=0 || adapter!=0) { return importPlan(object,adapter,opt,publish); }
+    if (object!=0 || adapter!=0) { return importPlan(opt,publish); }
     if (api) {
         if (print) { return 2; }
         return apiPlan(command,opt,pin,guards,false);
@@ -6903,9 +6935,8 @@ i32 filePlan(i32 command, i32 end) {
         send(PUBLISH);
         return io_finish();
     }
-    taskArguments(task,input,argument);
     if (local) {
-        loopbackPlan(secure,pin!=0,credentials,input,argument);
+        loopbackPlan(secure,pin!=0);
     } else {
         if (pin != 0 || guards > 0 || nativeCache!=0) {
             if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }

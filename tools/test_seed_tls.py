@@ -410,7 +410,7 @@ def cli_cases(cli, folder, tools, audit):
         assert out.split() == expected.split(), (argv, out)
 
     plan(["run", source, *credentials, "--root", root, *pin, MODE, "--opt", "2"],
-         b"13 8 10 0 45 4 5 6 43 9 46 12")
+         b"13 8 10 0 45:4 282:5 283:6 43 9 46 12")
     plan(["build", source, MODE, *pin, "-o", product], b"7 0 5 7 43 8 46 11")
     plan(["lock", source, MODE, "-o", lock], b"5 0 0 5 44 11")
     for args in [
@@ -432,10 +432,10 @@ def cli_cases(cli, folder, tools, audit):
     pins = folder / "project pins"
     graph = ("--locked", pins)
     plan(["run", *project, *credentials, *graph, MODE, "--opt", "2"],
-         b"12 3 9 0 44 61 45 5 6 7 43 9 46 12")
-    plan(["build", *project, MODE, *graph, "-o", product], b"8 3 6 8 44 61 43 8 46 11")
-    plan(["lock", *project, "--entry", MODE, "-o", pins], b"7 3 0 7 44 66 68 237")
-    plan(["lock", *project, MODE, "--entry", "--verify", pins], b"7 3 7 0 44 68 237")
+         b"12 3 9 0 44:0 45:5 282:6 283:7 61 43 9 46 12")
+    plan(["build", *project, MODE, *graph, "-o", product], b"8 3 6 8 44:0 61 43 8 46 11")
+    plan(["lock", *project, "--entry", MODE, "-o", pins], b"7 3 0 7 44:0 66 68 237")
+    plan(["lock", *project, MODE, "--entry", "--verify", pins], b"7 3 7 0 44:0 68 237")
     for length in (1, 2, 3):
         plan(["run", source, MODE, *credentials[:length]], b"")
         plan(["run", *project, MODE, *credentials[:length]], b"")

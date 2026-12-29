@@ -6,6 +6,17 @@ archive writer, shell adapters, and examples. Install LLVM llc and
 GNU ld to build executables. The compiler and planner themselves do
 not need dynamic libraries.
 
+The C100 planner selects the project lock writer and assigns optional
+inputs to their roles before listing executable actions. Each private
+`role:slot` field refers to an original argument. Slot zero is reserved
+for fixed profiles and modes that need no argument. For example, a
+script for an async task goes to the compiler, while a file supplied
+to `run --input-file` goes to the executable. The launcher resolves the
+positions without interpreting names as shell text. Appending C exports
+cannot make another position valid. Filesystem checks, proof replay and
+publication checks still apply to the selected inputs. Keep the installed
+launcher and planner together when updating the package.
+
 ## Check a file or project entry as JSON
 
 ~~~sh
