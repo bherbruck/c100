@@ -293,8 +293,17 @@ void increment(mut i32* p) {
 }
 ```
 
-An immediate read such as `*(&x)` or `*(&mut x)` copies the value before
-the next operand. To write through a loan, bind it to a name first.
+An immediate read such as `*(&row)` or `*(&mut bytes)` copies the value
+before the next operand. The expressions `(&row).field` and
+`(*(&row)).field` both read the selected field. To write through a loan,
+bind it to a name first.
+
+For a one-dimensional array of scalars, enums or records, `auto p = &mut a;`
+borrows the entire array. Use `(*p)[i]` to access one element and
+`view_mut(*p, lo, hi)` to narrow the loan. As with a record, `auto copy = *p;`
+takes an independent snapshot and `*p = copy;` replaces the full array.
+An indexed read computes the address before evaluating the index, then
+checks the bound and loads the element from the original storage.
 
 A synchronous thin `fn` can name a function or a capture-free lambda.
 Programs can pass and return these values, store them in record fields,
@@ -323,9 +332,8 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, loans of whole arrays or tagged values,
-floating point, workers and tasks. Use a named loan to dereference a
-record. An immediate record read such as `*(&row)` remains unsupported.
+arrays of arrays, allocation, loans of tagged values, floating point,
+workers and tasks.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
@@ -333,10 +341,12 @@ A loan occupies one cell. Taking an address charges one cell for the
 unary expression plus the cost of locating the place. A field or indexed
 element uses the same path as for an assignment. A reborrow loads the
 parent pointer from its binding. A field access through a pointer pays
-for that load and the field offset. Reading a whole record with `*p`
-charges the record’s full logical width, including every byte of a
+for that load and the field offset. Reading a whole record or array
+with `*p` charges its full logical width, including every byte of a
 packed array. An immediate scalar read adds one cell for the loaded value.
-A slice descriptor costs two scratch cells regardless of element width.
+Indexing a borrowed array uses the checked pointer and a slice
+descriptor. Each descriptor costs two scratch cells regardless of
+element width.
 An array costs its length times the logical width of its element.
 A thin function occupies one cell. An indirect call evaluates its target
 once before its arguments. It reserves an empty environment cell and

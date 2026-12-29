@@ -950,6 +950,81 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
 """
 
 
+ARRAY_LOANS = """module immediate;
+struct Row { i32 x; u8[9] data; };
+usize next(mut i32* calls) { *calls=*calls+1; return 1; }
+usize change(mut Row* row) { row.data[8]=42; return 8; }
+i32 old(Row before, mut Row* target) { target.x=0; return before.x; }
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0]=13;
+    auto row=Row{x:41,data:[0,255,2,3,4,5,6,7,8]};
+    auto rows=[row,row];
+    i32 calls=0;
+    auto copy=*(&rows[next(&mut calls)]);
+    #check((*(&mut rows[next(&mut calls)])).x==41 && calls==2);
+    #check((&rows[next(&mut calls)]).data[8]==8 && calls==3);
+    #check(old(*(&row),&mut row)==41 && row.x==0);
+    #check((*(&row)).data[change(&mut row)]==42);
+    row.data[8]=7;
+    #check((&row).data[change(&mut row)]==42);
+    #check((*(&row.data)).len==9 && (*(&mut row.data))[8]==42);
+    auto table=&mut rows;
+    auto snapshot=*table;
+    auto item=&mut (*table)[1];
+    auto raw=&mut item.data;
+    auto bytes=&mut *raw;
+    auto saved=*(&*bytes);
+    *bytes=[0,255,2,3,4,5,6,7,42];
+    auto end=view_mut(*bytes,7,9);
+    end[0]=40;
+    auto last=&mut (*bytes)[8];
+    *last=*last-1;
+    #check((*bytes).len==9 && saved[8]==8 && (*bytes)[7]==40);
+    (*bytes)[8]=(*bytes)[8]+1;
+    #check((*table)[0].data[8]==8 && (*table)[1].data[8]==42);
+    auto checkrows=*(&rows);
+    #check(copy.data[8]==8 && snapshot[1].data[8]==8);
+    #check((*(&checkrows))[1].data[7]==40);
+    auto field=&mut rows[1].data;
+    dst[0]=(*field)[8];
+    if (src[0]==1) { return cast<i32>((*field)[9]); }
+    if (src[0]==2) { (*field)[1]=(*field)[1]+1; }
+    if (src[0]==3) { #check((*field)[8]==0); }
+    if (src[0]==4) { return rows[0].x/0; }
+    if (src[0]==5) { return cast<i32>((*(&rows[2])).data[1/0]); }
+    if (src[0]==6) { return cast<i32>(view(*field,3,2)[1/0]); }
+    return cast<i32>((*field)[8]);
+}
+"""
+
+
+# One byte beyond the short array length encoding. Loan types in a
+# function signature and in a capture must preserve the complete size.
+WIDE_LOANS = """module wide;
+type Bytes=u8[257];
+type Read=Bytes*;
+type Write=mut Bytes*;
+u8 last(Read p){return (*p)[256];}
+void set(Write p,u8 n){(*p)[256]=n;}
+i32 main(){
+    Bytes data=[VALUES];
+    auto p=&mut data;
+    auto old=*p;
+    set(&mut *p,42);
+    auto shared=&*p;
+    auto get=fn[shared]()->u8{return (*shared)[256];};
+    #check(old[256]==0 && (*p).len==257 && get()==42);
+    return cast<i32>(last(&*p));
+}
+""".replace("VALUES", ",".join(["0"] * 257))
+
+
+def array_loan_budget(frames):
+    # All three helpers run to completion before selecting a trap.
+    peak = max(frames["next"], frames["change"], frames["old"])
+    return loan_runner(2 + frames["transform_main"] + peak, (0,6,1,3,2,6,6))
+
+
 def projected_budget(frames):
     # index and store run before all mode-specific traps. The check
     # includes the input and staged output, each one byte long.
@@ -1813,7 +1888,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         caller(tmp, tests, arm, symbol)
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
-                                            "shift", "fill", "local", "places", "records", "slot_dispatch"):
+                                            "shift", "fill", "local", "places", "records", "sequences",
+                                            "slot_dispatch"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2051,8 +2127,19 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0500", "struct R{i32 x;};void both(mut R* p,i32* q){}void bad(mut R* p){both(&mut *p,&p.x);}"),
         ("E0500", "struct R{i32 x;};void bad(){auto a=[R{x:1},R{x:2}];auto p=&mut a[0];a[1].x=0;p.x=0;}"),
         ("E0500", "struct R{i32 x;};R* bad(){auto r=R{x:1};return &r;}"),
-        ("E0700", "struct R{i32[2] a;};void bad(mut R* p){auto q=&mut p.a;(*q)[0]=1;}"),
-        ("E0700", "i32 f(){auto x=[1,2];auto p=&x;return (*p)[0];}"),
+        ("E0400", "struct R{i32 x;};void bad(){auto r=R{x:1};(*(&mut r)).x=0;}"),
+        ("E0400", "void bad(){auto a=[1,2];(*(&mut a))[1]=3;}"),
+        ("E0400", "void bad(){auto a=[1,2];auto p=&a;(*p)[0]=0;}"),
+        ("E0400", "void bad(){auto a=[1,2];auto p=&mut a;*p=[0];}"),
+        ("E0500", "struct R{i32 x;};void bad(){auto r=R{x:1};auto p=&mut r;auto n=(&r).x;p.x=n;}"),
+        ("E0500", "struct R{i32 x;};void bad(){auto r=R{x:1};auto p=&(*(&r)).x;auto n=*p;}"),
+        ("E0500", "struct R{i32[2] a;};void bad(mut R* p){auto q=&mut p.a;p.a[1]=0;(*q)[0]=1;}"),
+        ("E0500", "void bad(){auto a=[1,2];auto p=&a;auto q=&mut (*p)[1];*q=0;}"),
+        ("E0500", "void bad(){auto a=[1,2];auto p=&mut a;auto q=&(*p)[0];*p=[2,3];auto n=*q;}"),
+        ("E0500", "void bad(){auto a=[1,2];auto p=&mut a;auto q=view_mut(*p,0,2);(*p)[1]=3;q[0]=0;}"),
+        ("E0500", "void bad(){auto a=[1,2];auto p=&mut a;auto q=*(&a);(*p)[1]=0;}"),
+        ("E0500", "type A=i32[2];A* bad(){auto a=[1,2];return &a;}"),
+        ("E0600", "struct R{i32 x;};#pure i32 bad(R r){return (&mut r).x;}"),
         ("E0600", "#pure i32 f(mut i32* p){auto q=&*p;return *q;}"),
         ("E0500", "i32* f(i32* p){return &*p;}"),
         ("E0500", "i32 f(){i32 x=1;auto p=&x;auto q=&mut *p;return *q;}"),
@@ -2189,6 +2276,8 @@ def main():
         probe(tmp, args, "local", LOCAL_LOANS, local_budget)
         probe(tmp, args, "places", PROJECTED_LOANS, projected_budget)
         probe(tmp, args, "records", RECORD_LOANS, record_budget)
+        probe(tmp, args, "sequences", ARRAY_LOANS, array_loan_budget)
+        probe(tmp, args, "wide_loans", WIDE_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "mixed", SCALAR_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "capture", CAPTURE, capture_budget)
         probe(tmp, args, "borrow", BORROW, borrow_budget)

@@ -299,6 +299,12 @@ P_BAD = {
         P_ITEM+"free(p);auto v=p.i;",
         P_ITEM+"auto q=move p;(*p).i=0;free(q);",
         P_ITEM+"auto x=p.data[release(move p)];",
+        P_ITEM+"auto x=(&*p).data[release(move p)];",
+        P_ITEM+"auto x=(*(&*p)).data[release(move p)];",
+        P_ITEM+"auto x=(*(&p.data))[release(move p)];",
+        P_ITEM+"auto q=&*p;auto x=(&*q).data[release(move p)];",
+        P_ITEM+"auto q=&*p;auto x=(*(&*q)).data[release(move p)];",
+        P_ITEM+"auto q=&*p;auto x=(*(&q.data))[release(move p)];",
         P_ITEM+"(*p).data[release(move p)]=0;",
         P_ITEM+"p.i=release(move p);",
         P_ITEM+"p.i=where(p);free(p);",
@@ -322,6 +328,8 @@ P_BATCH = "auto a=Item{data:[0,1],i:0};own Batch* p=alloc([a,a]);"
 P_TRAPS = [
     (P_BATCH+"(*p)[2].data[dead()]=fail();free(p);", b"T0006"),
     (P_BATCH+"auto n=(*p)[2].data.len;free(p);", b"T0006"),
+    (P_BATCH+"auto x=(*(&(*p)[2])).data[dead()];free(p);", b"T0006"),
+    (P_BATCH+"auto x=(&(*p)[2]).data.len;free(p);", b"T0006"),
     (P_ARRAY+"(*p)[2]=fail();free(p);", b"T0006"),
     (P_ITEM+"auto x=(*p).data[18446744073709551615];free(p);", b"T0006"),
     (P_ITEM+"p.data[dead()]=fail();free(p);", b"T0003"),
@@ -329,9 +337,35 @@ P_TRAPS = [
     (P_ARRAY+"auto q=&mut *p;(*q)[0]=(*q)[1]+255;free(p);", b"T0001"),
 ]
 
-UNSUPPORTED = [
-    HEAP+"auto x=(&*p).x;free(p);",
-]
+IMMEDIATE = """module reads;
+struct Row { i32 x; u8[2] data; };
+usize advance(mut i32* count) { *count = *count + 1; return 0; }
+usize set(mut Row* p) { p.data[1] = 42; return 1; }
+i32 save(Row prior, mut Row* p) { p.x = 0; return prior.x; }
+i32 main() {
+    auto row = Row{x:41, data:[0,1]};
+    auto p = alloc(row);
+    auto x = (&*p).x;
+    auto bytes = *(&p.data);
+    auto snapshot = *(&*p);
+    #check(x == 41 && (*(&*p)).data[set(&mut *p)] == 42);
+    p.data[1] = 1;
+    #check((&*p).data[set(&mut *p)] == 42);
+    p.data[1] = 1;
+    #check((*(&p.data))[set(&mut *p)] == 42);
+    #check(save(*(&*p), &mut *p) == 41 && p.x == 0);
+    free(p);
+    #check(bytes[1] == 1 && snapshot.x == 41 && snapshot.data[1] == 1);
+    i32 calls = 0;
+    auto rows = [row,row];
+    #check((*(&rows[advance(&mut calls)])).x == 41 && calls == 1);
+    #check((&mut rows[advance(&mut calls)]).data[1] == 1 && calls == 2);
+    #check((*(&rows[advance(&mut calls)].data)).len == 2 && calls == 3);
+    auto ref = &mut rows;
+    #check((*(&mut *ref))[advance(&mut calls)].x == 41 && calls == 4);
+    return x + cast<i32>(bytes[1]);
+}
+"""
 
 
 def main():
@@ -339,7 +373,7 @@ def main():
         work = Path(tmp)
         src, out = work / "demo.c100", work / "app"
         src.with_name("objects.c100").write_text(LIB)
-        for text in (RECORDS, ARRAYS, ORDER, CLIENT, PROJECTIONS):
+        for text in (RECORDS, ARRAYS, ORDER, CLIENT, PROJECTIONS, IMMEDIATE):
             compare(src, out, text)
         # Trigger the exact one-byte length boundary in the pointer key.
         table = ",".join(["0"]*255+["42"])
@@ -374,10 +408,6 @@ def main():
         src.write_text(PREFIX+"i32 main(){Row a=[1,2];auto p=&a;"
                        "auto get=fn[p]()->Row{return *p;};auto b=get();return 0;}")
         check(src)
-        for text in UNSUPPORTED:
-            src.write_text(PREFIX+"i32 main(){"+text+"return 0;}")
-            check(src, stages=STAGES[:1])
-            check(src, "E0200", STAGES[1:])
         src.write_text(PREFIX+"i32 main(){"+HEAP+"*p=consume(move p);return 0;}")
         out.write_bytes(b"old")
         for cc in STAGES:

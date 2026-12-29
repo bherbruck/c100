@@ -3639,9 +3639,9 @@ i32 allocationType(i32 t, i32 hint) {
     return valueType(t);
 }
 
-// Named loans were checked at the ID. An immediate *(&place)
-// loads a scalar or synchronous thin function before the next operand.
-// Owners still need a named live slot. Aggregate roots remain named.
+// Named loans were checked at the ID. An immediate address must
+// still designate a checked place. Only reads can use a temporary
+// pointer. Owners and the roots of further loans must stay named.
 i32 dereference(i32 a) {
     i32 ty = valueType(a);
     if (!pointer(ty)) { reject(400, a); }
@@ -3652,7 +3652,8 @@ i32 dereference(i32 a) {
     if (kind(a) != ID) {
         if (kind(a) != ADDRESS || !loan(ty)) { reject(200, a); }
         i32 item = pointee(ty);
-        if (!scalar(item) && !irCoreThin(item)) { reject(200, a); }
+        if (!scalar(item) && !irCoreThin(item) && !recordType(item) &&
+            !(arrayType(item) && !arrayType(arrayElement(item)))) { reject(200, a); }
     }
     if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
     return pointee(ty);
@@ -4409,9 +4410,12 @@ i32 holdIndexedBase(i32 base) {
     if (sliceType(valueType(base)) && kind(base) != ID) {
         base = projectedRoot(io_get(LEFT, base), false);
     }
-    if (kind(base) == ID) {
-        i32 ty = valueType(base);
-        if (ownedPtr(ty)) { return io_get(LEFT, base); }
+    if (kind(base) == ID || kind(base) == ADDRESS) {
+        // A projected immediate address retains the named root in
+        // LEFT. Its storage must survive evaluation of every index.
+        i32 source = io_get(LEFT, base);
+        i32 ty = bindingType(source);
+        if (ownedPtr(ty)) { return source; }
         if (loan(ty) || sliceType(ty)) { hold(base, KEEP); }
     }
     return 0;
@@ -5270,7 +5274,12 @@ i32 firstProjection(i32 t) {
 // Loads, stores and address-taking all use these same checked indices.
 i32 checkPath(i32 base, i32 first, i32 last) {
     i32 place = 0;
-    if (kind(base) != ID && kind(base) != DEREF) { place = emit(base, valueType(base)); }
+    if (kind(base) == DEREF) {
+        // Evaluate an immediate pointer once, before the outer indices.
+        // Keep the address so an index can update the underlying array.
+        i32 ptr = io_get(LEFT, base);
+        if (kind(ptr) == ADDRESS) { place = pointerValue(ptr); }
+    } else { if (kind(base) != ID) { place = emit(base, valueType(base)); } }
     i32 t = first;
     while (t != 0) {
         if (kind(t) == INDEX) { set(OPERAND, t, checkedIndex(t, place)); }
@@ -5290,7 +5299,12 @@ i32 placePointer(i32 base, i32 first) {
 
 void emitPlace(i32 base, i32 place, i32 first, i32 last) {
     i32 ptr = placePointer(base, first);
-    if (ptr != 0) { put(40); put(42); variable(io_get(LEFT, ptr)); put(41); }
+    if (ptr != 0) {
+        put(40); put(42);
+        if (kind(ptr) == ADDRESS) { temp(place); }
+        else { variable(io_get(LEFT, ptr)); }
+        put(41);
+    }
     else {
         if (place != 0) { temp(place); }
         else { variable(io_get(LEFT, base)); }
@@ -5466,7 +5480,7 @@ i32 pointerValue(i32 t) {
     }
     if (k == DEREF && kind(a) == ADDRESS) {
         // Evaluate a projected address (including its indices) exactly
-        // once and load the scalar before any subsequent argument.
+        // once and copy the value before any subsequent argument.
         i32 address = pointerValue(a);
         i32 value = newTemp(valueType(t));
         put(42); temp(address); line();
@@ -10697,7 +10711,8 @@ i32 vmLocation(i32 t) {
 // Never turn a projected field of a temporary into a borrowed address.
 bool vmStable(i32 t) {
     while (kind(t) == 46 || kind(t) == INDEX) { t = io_get(LEFT,t); }
-    return kind(t) == ID || kind(t) == RESULT || kind(t) == DEREF || viewKeyword(kind(t));
+    return kind(t) == ID || kind(t) == RESULT || kind(t) == DEREF ||
+           kind(t) == ADDRESS || viewKeyword(kind(t));
 }
 
 i32 vmField(i32 t) { return io_get(VM_ADDR,io_get(RIGHT,t)); }
@@ -32339,8 +32354,9 @@ bool irCoreLoan(i32 k) {
     // address names the slot, never code. samePointer checks signature,
     // contracts and effects before any conversion between aliases.
     i32 item = pointee(k);
-    // A record loan occupies a single pointer slot. Its storage
-    // must still satisfy every field restriction of a by-value record.
+    // An aggregate loan occupies a single pointer slot. Its storage
+    // must still meet the restrictions of the corresponding value.
+    if (arrayType(item)) { return irCorePayload(arrayElement(item)); }
     if (recordType(item)) { return irCorePayload(item); }
     return irCoreScalar(item);
 }
@@ -36797,6 +36813,13 @@ i32 irSequenceBase(i32 base, i32 depth) {
             return irFieldAddress(base,depth);
         }
         irCoreCharge(2);
+        if (kind(base) == DEREF) {
+            // The array's descriptor uses the checked pointer itself.
+            // No full array read or extra address slot is needed.
+            i32 ref = io_get(LEFT,base);
+            if (!irCoreLoan(valueType(ref)) || pointee(valueType(ref))!=valueType(base)) { reject(700,base); }
+            return irExpr(ref,depth+1);
+        }
         if (kind(base) == ID) {
             irCorePlace(io_get(LEFT,base));
             return irBufferAddress(io_get(LEFT,base));
@@ -36889,7 +36912,7 @@ i32 irFieldAddress(i32 t, i32 depth) {
         if (pointer(valueType(base)) || kind(base)==DEREF) {
             i32 ref = base;
             if (kind(base)==DEREF) { ref = io_get(LEFT,base); }
-            if (kind(ref)!=ID || !irCoreLoan(valueType(ref)) ||
+            if ((kind(ref)!=ID && kind(ref)!=ADDRESS) || !irCoreLoan(valueType(ref)) ||
                 pointee(valueType(ref))!=k) { reject(700,t); }
             irCoreCharge(1);
             return irOffset(irExpr(ref,depth+1),offset);
