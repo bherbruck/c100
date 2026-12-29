@@ -169,7 +169,7 @@ f32 separate(f32 x, f32 y, f32 z)
     #requires(finite(x) && finite(y) && finite(z))
     #requires(abs(x) <= 1.0 && abs(y) <= 1.0 && abs(z) <= 1.0)
     #ensures(finite(result))
-    #ensures(abs(real(result) - (real(x)*real(y) + real(z))) <= rational(3,16777216))
+    #ensures(abs(real(result) - (real(x)*real(y) + real(z))) <= rational(3,33554432))
 {
     return x*y + z;
 }
@@ -191,9 +191,17 @@ take it outside that interval because either endpoint is representable
 and closer than any point beyond it. Consequently S bounds the input
 to the last rounding in either mode. The [half-gap argument](multiply-add-proofs.md)
 bounds the fused error with a single term. The separate case adds the
-product half-gap. For the example these two half-gaps are respectively
-2/16777216 and 1/16777216. The seed compares the exact aligned sum with
-the requested ratio using quotient and remainder arithmetic within `u64`.
+product half-gap. For the example both endpoints are powers of two.
+The last intervals end at 2 and 1, so their half-gaps are 1/16777216
+and 1/33554432. Their sum gives the stated bound. A fused expression
+with the same inputs admits 1/16777216.
+
+The seed compares the exact aligned sum with the requested ratio using
+quotient and remainder arithmetic within `u64`. At the smallest product
+radius in binary64, alignment can require 1025 units of 2^−54. A direct
+product of the 54-bit remainder and 1025 could overflow. Splitting off
+the remainder’s low bit before multiplication keeps the partial products
+in range. The comparison retains this bit when testing exact equality.
 
 The product may instead be a direct call to a verified, effect-free,
 local or imported two-parameter product of the same type. The seed

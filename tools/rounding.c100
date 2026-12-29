@@ -337,7 +337,7 @@ pub #pure i32 replay_increment(u32 width, u64 x, u64 sum, u64 delta) {
 // interval if the endpoints are representable. No outward adjustment
 // of an exact integer endpoint is needed, even at a power of two.
 #pure bool enclosure(Profile fmt, u64 limit, u64 binade, u64 half) {
-    if (binade > 19 || half < 1 || half > 53) { return false; }
+    if (binade > 19 || half < 1 || half > 54) { return false; }
     u64 edge = 1;
     u64 i = 0;
     while (i < binade) {
@@ -346,9 +346,15 @@ pub #pure i32 replay_increment(u32 width, u64 x, u64 sum, u64 delta) {
     }
     if (edge > limit || limit >= edge * 2 || !stored_integer(fmt, limit)) { return false; }
     i32 last = fmt.bias + cast<i32>(binade);
+    // A power of two is the exact join at the end of the preceding
+    // field. That smaller grid also covers the closed interval. Only
+    // accept its tighter spacing after checking the join below.
+    if (limit == edge && half == cast<u64>(fmt.scale - last + 3)) {
+        last = last - 1;
+    } else { edge = edge * 2; }
     if (!covers(fmt, last, 1 - cast<i32>(half))) { return false; }
     u64 upper = cast<u64>(last + 1) * fmt.unit;
-    return compare(value_at(fmt, upper, 0), shifted(edge * 2, fmt.scale)) == 0;
+    return compare(value_at(fmt, upper, 0), shifted(edge, fmt.scale)) == 0;
 }
 
 // Each supplied row is checked independently of the C constructor.

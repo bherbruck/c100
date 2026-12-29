@@ -215,6 +215,39 @@ def changes():
     issue()
 
 
+def closed_box():
+    # The child has a wider domain and a looser bound. Apply the
+    # tighter grid only to the verified caller with unit input radii.
+    cap = 1 << 54
+    narrow = CALLER.replace("800.0", "1.0").replace("12.0", "1.0").replace(
+        "1, 8589934592", f"3, {cap}")
+    pin = f"blend@{RULE}=64:1:1:1:3:{cap}:1:1000000000"
+    library = work / "endpoint"
+    src.write_text(narrow)
+    assert issue(library=library)["errorEnclosure"] == f"3/{cap}"
+    assert issue(library=library)["lemmaHits"] == 2
+    prior = cert.read_bytes()
+    assert b"prd 52 1023 33 34" in prior and b"pad 54 53 3 54" in prior
+    run("check", src, "--require-cert", pin, cert)
+    # Expanding the sum domain by one crosses a spacing boundary.
+    # The stale proof, warm cache and matching leaf must not help.
+    src.write_text(narrow.replace("abs(z) <= 1.0", "abs(z) <= 2.0"))
+    assert issue(library=library, status=1)["certificate"] == "unknown"
+    assert cert.read_bytes() == prior
+    run("check", src, "--require-cert", pin, cert, status=1)
+    # A checked certificate keeps the stricter runtime guards.
+    src.write_text(narrow + "i32 main(){auto q=blend(1,1,2);return 0;}")
+    vm = run("run", src, "--require-cert", pin, cert, status=101)
+    assert vm.stderr.startswith("T0004")
+    for opt in ("0", "2"):
+        binary = work / "narrow"
+        run("build", src, "--require-cert", pin, cert, "--opt", opt, "-o", binary, env=os.environ)
+        result = subprocess.run([binary], text=True, capture_output=True, timeout=15)
+        assert result.returncode == 101 and result.stderr == vm.stderr
+    src.write_text(CALLER)
+    issue()
+
+
 def execution():
     dest = work / "binary"
     for body, status in [("#check(blend(2.0,3.0,1.0)==7.0);", 0),
@@ -285,6 +318,7 @@ if __name__ == "__main__":
         library()
         forged()
         changes()
+        closed_box()
         execution()
         stale()
         missing_checker()

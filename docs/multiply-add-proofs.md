@@ -75,26 +75,36 @@ fused exact sum and the sum of the rounded product with z lie in [−S, S].
 These intervals include cancellation and require no outward padding
 because all endpoints are exactly representable.
 
-For a positive radius R define the half-gap bound
+For a positive integer radius R let k be the largest integer with
+2^k < R. The half-gap h(R) on the closed interval is
 
 ```text
-h(R) = 2^(floor(log2(R)) − precision)
+k = ceil(log2(R)) − 1
+h(R) = 2^(k − precision)
 precision = 24 for binary32, 53 for binary64
 ```
 
-For each radius the checker validates the top binade and every exponent
-field up to it, including the boundary joins and the subnormal region.
-The [grid argument](rounding.md) bounds nearest rounding by h(R). Using
-the whole top binade may overestimate the error when the radius is a power
-of two. A fused computation has error at most h(S). The triangle inequality
+The checker walks every exponent field through k, including the
+subnormal region and the join to the next field. When R is a power of
+two, the last checked join is exactly R. The spacing doubles beyond
+the join, where no legal exact value lies. The endpoint itself rounds
+exactly. In particular k is −1 at R = 1. This argument applies also
+to −R by symmetry. A radius just above a power of two requires the
+larger spacing.
+
+The [grid argument](rounding.md) bounds nearest rounding by h(R).
+A fused computation has error at most h(S). The triangle inequality
 gives h(P) + h(S) for two roundings. An absolute bound remains meaningful
-even when the mathematical result is zero.
+even when the mathematical result is zero. These are sufficient bounds.
+The two rounding errors need not simultaneously reach their maxima.
 
 | Input limits | Width | Fused enclosure | Separate enclosure |
 | --- | ---: | ---: | ---: |
 | 1000, 1000, 1000 | 64 | 1/17179869184 | 2/17179869184 |
 | 1000, 1000, 1000 | 32 | 1/32 | 2/32 |
-| 8, 7, 8 | 64 | 1/140737488355328 | 3/281474976710656 |
+| 8, 7, 8 | 64 | 1/281474976710656 | 2/281474976710656 |
+| 1, 1, 1 | 32 | 1/16777216 | 3/33554432 |
+| 1, 1, 1000 | 64 | 1/17592186044416 | 1025/18014398509481984 |
 
 ### Evidence
 
@@ -108,11 +118,34 @@ mad 34 34 2 34
 ```
 
 1. The first row binds A, B, C and the number of roundings.
-2. The second records P, S and their top binades.
-3. The last gives p and s with h(P) = 2^−p and h(S) = 2^−s, followed by
-   the numerator and denominator exponent of the combined bound.
+2. The second records P, S and the exponents of their endpoints,
+   floor(log2(P)) and floor(log2(S)).
+3. The last gives p and s for the chosen product and sum half-gaps
+   2^−p and 2^−s, followed by the numerator and denominator exponent
+   of the combined bound.
    For two roundings those integers are 1 + 2^(p−s) and p. For a single
    rounding they are 1 and s. The fused artifact uses the row tag `fma`.
+
+Earlier v1 proofs cover the entire fields containing P and S. Issuers
+preserve these rows whenever that enclosure meets the requested ratio.
+Otherwise both issuers derive the closed-interval half-gaps above.
+This keeps existing artifacts byte-compatible. When the smaller bound
+is needed, replay checks the same endpoint exponents and the extra bit
+of precision at each exact join. A stale row from a different box or
+a smaller spacing at any other point is rejected.
+
+The following command checks the refined two-round enclosure
+in the final row of the table. With P = 1 and S = 1001, the two gaps
+contribute 1 and 1024 units of 2^−54.
+
+```sh
+build/c100 eval tools/rounding.c100 multiply_add_bound --root . \
+  64 2 1 1 1000 1025 18014398509481984 1 1001 0 9 54 44 1025 54
+```
+
+It prints 1. Changing the denominator to 18014398509481985 gives 0.
+The tool checks a candidate enclosure. The certificate replay paths
+additionally require the canonical rows for the exact source contract.
 
 C100 checks the proposed field values, aligns the half-gaps and compares
 the exact enclosure with the required fraction using wide integer digits

@@ -307,6 +307,30 @@ static unsigned binade(unsigned radius) {
     return top;
 }
 
+/* Compare n/d with one half-gap or their sum by splitting the
+ * denominator before scaling. 2^54 * 1025 would overflow u64. Each
+ * aligned remainder is smaller than scale <= 2^54. The integral
+ * terms together are at most d/16. All exponents come from the
+ * checked source box or a byte-for-byte match with its derivation. */
+static bool allows(const ProductGoal *g,const unsigned *e) {
+    uint64_t d=g->denominator,scale=UINT64_C(1)<<e[3];
+    uint64_t least=d/scale,tail=d%scale;
+    if (e[2]>1) {
+        uint64_t weight=e[2]-1,other=scale/weight;
+        least+=d/other;
+        tail+=(d%other)*weight;
+    }
+    least+=tail/scale+(tail%scale!=0);
+    return g->numerator>=least;
+}
+
+static void align_gaps(unsigned *error,unsigned rounds,unsigned p,unsigned s) {
+    error[0]=p;
+    error[1]=s;
+    error[2]=rounds==1 ? 1 : 1+(1u<<(p-s));
+    error[3]=rounds==1 ? s : p;
+}
+
 static void enclose(const ProductGoal *g,unsigned steps[][4]) {
     unsigned *box=steps[0],*bounds=steps[1],*error=steps[2];
     for (unsigned i=0;i<3;i++) box[i]=g->limit[i];
@@ -316,10 +340,16 @@ static void enclose(const ProductGoal *g,unsigned steps[][4]) {
     bounds[2]=binade(bounds[0]);
     bounds[3]=binade(bounds[1]);
     unsigned precision=g->width==64 ? 53 : 24;
-    error[0]=precision-bounds[2];
-    error[1]=precision-bounds[3];
-    error[2]=box[3]==1 ? 1 : 1+(1u<<(error[0]-error[1]));
-    error[3]=box[3]==1 ? error[1] : error[0];
+    unsigned p=precision-bounds[2],s=precision-bounds[3];
+    align_gaps(error,box[3],p,s);
+    /* Preserve every successful v1 artifact. At an exactly represented
+     * power of two the preceding field already covers the closed box.
+     * The following field has no interior point in the box. */
+    if (!allows(g,error)) {
+        if (bounds[0]==(1u<<bounds[2])) ++p;
+        if (bounds[1]==(1u<<bounds[3])) ++s;
+        align_gaps(error,box[3],p,s);
+    }
     if (g->call) {
         /* One child, ordered arguments and addend. */
         steps[3][0]=1;
@@ -342,14 +372,7 @@ static int multiply_add(Context *kernel,const ProductGoal *g,unsigned steps[][4]
     uint64_t args[]={g->width,box[3],box[0],box[1],box[2],g->numerator,g->denominator,
                      r[0],r[1],r[2],r[3],e[0],e[1],e[2],e[3]};
     int checked=query(kernel,"multiply_add_bound",args,15);
-    /* Cross-check ceil(d * units / 2^exponent) without a wide product.
-     * Adding at most 1000 changes the binade by at most ten. Thus
-     * units <= 1025, scale <= 2^53 and the fractional product fits u64.
-     * The bound is at most 1/16, so the integral part fits as well. */
-    uint64_t scale=UINT64_C(1)<<e[3];
-    uint64_t tail=(g->denominator%scale)*e[2];
-    uint64_t least=(g->denominator/scale)*e[2]+tail/scale+(tail%scale!=0);
-    return checked==(g->numerator>=least) ? checked : -1;
+    return checked==allows(g,e) ? checked : -1;
 }
 
 /* Workers borrow the exact checked kernel selected by the candidate. */
