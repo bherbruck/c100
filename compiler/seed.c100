@@ -32203,7 +32203,16 @@ i32 ivExpr(i32 t,i32 depth) {
         }
         if (op==45) { ivGuard(t,IV_ADD,test); }
         else { ivGuard(t,IV_CAST,test); }
-        if (ivLiteral(test)==0) { return 0; }
+        if (ivLiteral(test)==0) {
+            // The failed conversion keeps its refutation. No
+            // impossible predicate enters the path. For subsequent
+            // ordinary checks use only the full destination domain,
+            // with a fresh expression term on each evaluation.
+            if (op==CAST && iv(IV_OWNER)==iv(IV_CONTEXT)) {
+                return ivNew(IV_VAR,-12,t,ty,t);
+            }
+            return 0;
+        }
         return x;
     }
     if (precedence(op)==0) { return 0; }

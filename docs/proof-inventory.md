@@ -677,10 +677,12 @@ A failed literal cast cannot justify an unrelated assertion. For example,
 both compilers reject `u8 d=cast<u8>(-1); #prove(t==0);` for arbitrary
 `i32 t` with E0700. Previously stage zero used the impossible guard
 as a premise and accepted the theorem. The inventory now records the
-failed conversion and continues without that premise. The result in
-stage zero is a fresh destination-typed value. Standalone leaves the
-value opaque. A conditional cast still supplies its guard after successful
-evaluation. Runtime conversion failures retain T0009 and their source span.
+failed conversion and continues without that premise. At that revision
+stage zero used a fresh value of the destination type. Standalone
+initially left the value opaque. See the later section on destination
+domains after refuted casts. A conditional cast still supplies its
+guard after successful evaluation. Runtime conversion failures retain
+T0009 and their source span.
 
 For a fixed input, save `git show 5585acfd:compiler/seed.c100` to a
 regular file and run `prove FILE --json` on each build. All four runs
@@ -1203,6 +1205,50 @@ obligations. Standalone gains 25 proofs from 5,296 to 5,321 on
 identical input, all confirmed by both independent queries. Stage
 zero proves 5,254. Seven stage-zero-only and 74 standalone-only
 decisions remain on that input.
+
+### Destination domains after refuted casts
+
+A statically refuted integer conversion keeps its refutation. Its
+false predicate cannot become a premise. When analyzing a conversion
+in the current function, standalone now uses a fresh, arbitrary
+value of the destination type for each such result. Stage zero
+uses the same abstraction. The source span on this expression
+identifies the failed conversion. The analysis assumes no equality
+to the source operand or to a separate evaluation.
+
+For example, after `u8 d=cast<u8>(-1);` the expression `255-d` fits
+for **every** possible `u8`. In contrast, `254-d` would underflow at
+255. No continuation assumption about the failed conversion is
+necessary. The original cast traps with T0009 in both interpreters
+and in optimized and unoptimized native runs. Strict mode blocks
+the cast. The `failed_cast_results` tests also require E0700 for a
+mandatory equality between two separately failed conversions.
+
+On ordinary source `8ba14685`, the input byte placeholder returns
+−1, so conversion of the computed digit into `u64` is refuted.
+The full destination range suffices to prove `MAX_DECIMAL-digitValue`
+in `resolveTypeIn` and `ratioDigits`. The fixed inventory now has
+5,268 proved, 5 refuted and 4,744 unknown of 10,017 visits.
+All 26 gains over `32e3d91c` and all 72 standalone-only decisions
+have satisfiable premises with unsatisfiable negated goals under
+those premises in the independent Z3 experiment.
+
+The remaining three stage-zero-only checks have inconsistent
+standalone premises. In `signatureType`, the induction bound
+keeps the counter at most zero while the loop test requires it
+to be positive. In `certPredicateValue`, the lower bound is one
+and the upper bound is zero. In `navArguments`, the counter starts
+nonnegative while the test requires it to be negative. Stage zero
+did not retain these same induction bounds. Standalone keeps the
+three checks unresolved. These source comparisons do not certify
+the behavior of actual platform inputs.
+
+On the revision introducing `failed_cast_results`, both checkers
+visit 10,192 obligations in the compiler analyzed as ordinary source.
+Stage zero proves 5,254. Standalone proves 5,323, up from 5,296 with
+the baseline checker on identical input. All 27 gains pass both
+queries. Five stage-zero-only and 74 standalone-only decisions
+remain in this comparison.
 
 ### Running the inventory comparisons
 
