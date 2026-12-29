@@ -662,6 +662,18 @@ def array_fixtures():
         yield f"guard{i}", GUARDS.replace("BODY", body), (code, span)
 
 
+def layout_widths(module):
+    # --print-result links a separate checked decimal formatter. Verify
+    # its two scratch cells separately so an extra user alloca of the
+    # same size still fails the aggregate layout assertion.
+    helper = rb"^define internal i64 @print156\([^\n]*\{\n.*?^}\n"
+    matches = re.findall(helper, module, re.M | re.S)
+    assert len(matches) == 1, "expected one result formatter"
+    slot = rb"alloca i64, i64 (\d+)"
+    assert re.findall(slot, matches[0]) == [b"2"]
+    return set(re.findall(slot, module.replace(matches[0], b"", 1)))
+
+
 def small_stack():
     _, hard = resource.getrlimit(resource.RLIMIT_STACK)
     resource.setrlimit(resource.RLIMIT_STACK, (512 * 1024, hard))
@@ -681,7 +693,7 @@ def compare(folder, env):
             # The outer copy and each element must use exactly the
             # charged physical widths, including per-row padding.
             widths = {b"258", b"86" if name == "packed_grid" else b"129"}
-            assert set(re.findall(rb"alloca i64, i64 (\d+)", module)) == widths
+            assert layout_widths(module) == widths
             assert set(re.findall(rb"call void @copy_cells\(.*?, i64 (\d+)\)", module)) == widths
         for level in ("0", "2"):
             cc = SEEDS[(i + int(level)) % len(SEEDS)]
