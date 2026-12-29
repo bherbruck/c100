@@ -246,6 +246,15 @@ now distinguish a live owner at scope exit from an owner that has
 already been consumed. Project root checks use the same protocol.
 The public `--check` stream keeps its existing output format.
 
+For syntax errors (`E0100`), the worker can identify a missing expression,
+identifier, delimiter, arrow or array length. It also distinguishes an
+unclosed block, a duplicate function flag and a malformed C import
+prototype. The editor accepts 21 fixed syntax reasons, each tied to the
+offending byte position. It reads no punctuation from worker text.
+A rejected body that ends mid-expression can report the missing token
+at the original EOF position. Without a matching expectation the editor
+keeps its generic syntax or depth error.
+
 A declaration collision or missing public member can include a private
 `N<offset> <length>` line. Both numbers are canonical decimal byte
 counts relative to the primary diagnostic span. The editor accepts only

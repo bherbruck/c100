@@ -502,6 +502,9 @@ def installed_diagnostics(driver, project):
             "enum Hue{Red}; type Shade=Hue; i32 main(){return Shade.Red;}",
             "enum Hue{Red}; i32 main(){return Hue.Blue;}",
             "i32 main(){return 1?;}",
+            "i32 main(){return 1+;}",
+            "i32 main(){return 1}",
+            "i32 main(){i32[bad] a=[1];return 0;}",
             "i32 main(){return true;}",
             "isize f(){return false;} i32 main(){return 0;}",
             "f32 f(){return false;} i32 main(){return 0;}",
@@ -601,6 +604,8 @@ i32 main(){
                               b"1E0302 at [0,1)\nN01 1\n", b"1E0301 at [0,1)\nN0 01\n",
                               b"1E0302 at [0,1)\nN0 1\nextra", b"1E0302 at [0,1)\nN-1 1\n",
                               b"1E0302 at [0,1)\nN1234567899999 1\n", b"1E0302 at [0,1)\nN0 1",
+                              b"1E0100 at [0,1)\nR22\n", b"1E0100 at [0,1)\nR-1\n",
+                              b"1E0100 at [0,1)\nR1\nextra", b"1E0100 at [0,1)\nR01\n",
                               b"1E0301 at [0,0)\nR1\n", b"1E0301 at [0,1)\nR1\n",
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
@@ -613,6 +618,23 @@ i32 main(){
         assert "result" not in reply and reply["error"]["code"] == -32603, reply
     issue, = report(results[-1])["diagnostics"]
     assert issue["message"] == "Unsupported construct or compiler limit" and "resource" not in issue
+
+    # Exercise every accepted syntax ordinal separately from the parser,
+    # including delimiters that rarely become the first source failure.
+    labels = ["Expected expression", "Expected identifier", "Unclosed block", "Duplicate function flag",
+              "Expected a private synchronous C import prototype", "Expected positive array length",
+              "Expected '=>'", "Expected '->'"]
+    labels.extend(f"Expected '{ch}'" for ch in "()*,:;<=>[]{}")
+    requests = []
+    for ordinal, label in enumerate(labels, 1):
+        path = folder / f"syntax{ordinal}.c100"
+        path.write_bytes(f"1E0100 at [0,1)\nR{ordinal}\n".encode())
+        requests.append(call("check", ordinal, file=path.name))
+    results = query([exe, "--mcp", fake, folder], requests)
+    assert len(results) == len(labels) == 21
+    for reply, label in zip(results, labels):
+        issue, = report(reply)["diagnostics"]
+        assert (issue["code"], issue["message"], issue["start"], issue["end"]) == ("E0100", label, 0, 1), reply
 
 
 def installed_library(driver, project, locked):

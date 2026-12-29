@@ -2172,6 +2172,13 @@ def incomplete_files(cli, zero):
             src.write_text(f"module entry; {flag} {flag} i32 f(){{return 1;}}")
             assert compare(src)["message"] == "Duplicate function flag"
 
+        # Type resolution sees the array suffix before the declaration
+        # cursor reaches its length. Preserve that token's own span.
+        for suffix, message in (("[size] a", "Expected positive array length"), ("[2 a", "Expected ']'")):
+            src.write_text("module entry; /* λ */ i32 f(){i32" + suffix + "=[1,2];return a[0];}")
+            row = compare(src)
+            assert row["code"] == "E0100" and row["message"] == message, row
+
         # No file lookup may supersede an incomplete importer's error.
         for tail in ("i32 ", "pub i32 ", "i32 f", "i32 f()", "i32 f(i32 n) ",
                      "bool k(", "i32 f(i32 n,", "pub i32 f<T>(T ", "i32 f(i32 n"):

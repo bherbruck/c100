@@ -286,6 +286,12 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
 
 bool diagnosticNote(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     if ((code==301 || code==400) && editorDetails() && editorTypeNote(code)) { return true; }
+    if (code==100) {
+        // Always clear the reused stack, including public checks.
+        save(SPILLS,0);
+        if (editorDetails() && io_get(CERT_STATE,EDITOR_TOKEN_START)==begin) { editorRuleNote(code); }
+        return reg(SPILLS)>0;
+    }
     if (code==301 && editorEntry() && io_get(CERT_STATE,EDITOR_RULE)==NEED_MAIN) {
         save(SPILLS,0);
         editorRuleNote(code);
@@ -840,15 +846,22 @@ const i32 DUPLICATE_FLAG= -4;
 const i32 PRIVATE_PROTOTYPE= -5;
 const i32 MISPLACED_DIRECTIVE= -6;
 
-void expectedSyntax(i32 k) {
-    if (!sourceDetail()) { return; }
+void expectedSyntax(i32 k) { expectedAt(k,at()); }
+
+void expectedAt(i32 k,i32 token) {
+    if (!sourceDetail() && !editorDetails()) { return; }
     if (reg(RETRY_SYNTAX)<0 && reg(DIAGNOSTIC_SITE)!=0) { return; }
     if (k==ID) { k=NEED_IDENTIFIER; }
     if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || k==NEED_BLOCK_END ||
         k==DUPLICATE_FLAG || k==PRIVATE_PROTOTYPE || k==MISPLACED_DIRECTIVE || k==INT || k==ARM_ARROW || k==45062 ||
         (k>0 && k<128 && punctuation(k)!=0)) {
-        set(VM_FRAME,jsonTable()+JSON_TOKEN,k);
-        set(VM_FRAME,jsonTable()+JSON_TOKEN_START,start(at()));
+        if (editorDetails()) {
+            set(CERT_STATE,EDITOR_TOKEN,k);
+            set(CERT_STATE,EDITOR_TOKEN_START,start(token));
+        } else {
+            set(VM_FRAME,jsonTable()+JSON_TOKEN,k);
+            set(VM_FRAME,jsonTable()+JSON_TOKEN_START,start(token));
+        }
     }
 }
 
@@ -1953,8 +1966,8 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
     i32 elem = resolveBase(t, scope, depth, payload);
     i32 last = baseEnd(t);
     if (kind(last + 1) != 91) { return elem; }
-    if (kind(last + 2) != INT) { reject(100, last + 2); }
-    if (kind(last + 3) != 93) { reject(100, last + 3); }
+    if (kind(last + 2) != INT) { expectedAt(INT,last+2); reject(100, last + 2); }
+    if (kind(last + 3) != 93) { expectedAt(93,last+3); reject(100, last + 3); }
     if (pointer(elem) || sliceType(elem) || callbackRef(elem)) { ownershipFailure(RES_STORAGE, start(t), finish(last + 3)); }
     i32 i = start(last + 2);
     u64 n = 0;
@@ -17993,7 +18006,20 @@ void skipBlock() {
     i32 pos = at();
     while (depth > 0) {
         i32 k = kind(pos);
-        if (k == 0) { save(CURSOR,pos); reject(100,pos); }
+        if (k == 0) {
+            // A skipped function body can end inside an expression.
+            // Probe its grammar on this failure path only, retaining
+            // the original EOF span even if the probe stops earlier.
+            if (editorDetails() && reg(DEPTH)<=8 && reg(RETRY_SYNTAX)>=0 && kind(at()-2)==41) {
+                save(CURSOR,at()-1);
+                save(RETRY_SYNTAX,-pos);
+                save(DIAGNOSTIC_SITE,0);
+                syntaxBlock();
+                save(RETRY_SYNTAX,0);
+            }
+            save(CURSOR,pos);
+            reject(100,pos);
+        }
         if (k == 123) { depth = depth + 1; }
         if (k == 125) { depth = depth - 1; }
         pos = pos+1;
@@ -32147,6 +32173,7 @@ void bodyDirectives(i32 first,i32 limit) {
     save(RETRY_SYNTAX,retry); save(DIAGNOSTIC_SITE,0);
     if (site>0 && site<limit && (kind(site)==PUB || io_read(start(site))==35)) { reject(code,site); }
     if (site!=0 && sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TOKEN,0); }
+    if (site!=0 && editorDetails()) { set(CERT_STATE,EDITOR_TOKEN,0); }
 }
 
 // At this point the input ends with this module's own EOF. An
@@ -67499,7 +67526,9 @@ void irStream15() {
     //|  %other = or i1 %basic, %obligation
     //|  %namekind = sub i32 %code, 301
     //|  %identifier = icmp ult i32 %namekind, 2
-    //|  %supported = or i1 %other, %identifier
+    //|  %typed_names = or i1 %other, %identifier
+    //|  %syntax = icmp eq i32 %code, 100
+    //|  %supported = or i1 %typed_names, %syntax
     //|  %detail = and i1 %source, %supported
     //|  br i1 %detail, label %length, label %done
     //|length:
@@ -67527,10 +67556,11 @@ void irStream15() {
     irBlob(7594476314441415363,6873453546838058849,13516851198469893998,2317598366443533173,7165919078639929979,9399986295782238565,11811174277815502839,9788345308613406563,7179690489642522219,8396916632294966127,7756171457355477113,8606245890795136150);
     irBlob(11811095095782125678,9788345321498308451,8026439185456326245,8054837291848729283,8498507380024108655,3474389413438661474,15615218436803168215,7160554561345201012,8462975127649436527,7959953593606960063,7378495362344448944,7596554902613707878);
     irBlob(8259222976506477415,7381241221994495861,12072289582346045194,8751812083020557470,12711537970609042032,12566003750497331081,12928070258168455791,10838868448657704714,14082584113193545828,7625345719547736962,7972344239469128038,3639582046078463329);
-    irBlob(11288114619336591114,12711537971005196644,770231424863349678,13225220980617340039,7305808869231664740,7249853601524577198,11199442241873823498,12926627703392018540,9773207515534748916,7606736727874432867,3184080725287001967,3907207154874724546);
-    irBlob(7094841189460248488,9797442952844239779,8419678181658685282,4049353451401090723,11352318358866528010,8655980272043057507,7268650793636093395,12926627778520128434,9901594383356158964,7831249972705716336,2691888539980031904,6735681227651862126);
-    irBlob(7249257684157040394,736119943300540835,6876831225609216903,3513419244518553318,9899624088494502884,15265268024264089477,8458506479546894090,7097906044951192678,9904768454601915302,7388145853214712986,12570899434489605336,15593369607541321571);
-    irBlob(17465974636363881324,7964511919588706937,16100196746563320457,18421010049273503860,11975670499610554999,2358101073616860514,11629898858937672857,714973,0,0,0,0);
+    irBlob(7953271663103346442,8043050193318669665,7379661099235305588,8389776692931637353,9422497319131641953,8102104868700237873,8751794418289515687,8315172552240509552,754460090282111918,13225220980617340039,7305808869231664740,7249853601524577198);
+    irBlob(11199442241873823498,12926627703392018540,9773207515534748916,7606736727874432867,3184080725287001967,3907207154874724546,7094841189460248488,9797442952844239779,8419678181658685282,4049353451401090723,11352318358866528010,8655980272043057507);
+    irBlob(7268650793636093395,12926627778520128434,9901594383356158964,7831249972705716336,2691888539980031904,6735681227651862126,7249257684157040394,736119943300540835,6876831225609216903,3513419244518553318,9899624088494502884,15265268024264089477);
+    irBlob(8458506479546894090,7097906044951192678,9904768454601915302,7388145853214712986,12570899434489605336,15593369607541321571,17465974636363881324,7964511919588706937,16100196746563320457,18421010049273503860,11975670499610554999,2358101073616860514);
+    irBlob(11629898858937672857,714973,0,0,0,0,0,0,0,0,0,0);
     /* }\n */ irChars(125010000);
     //|define internal i32 @io_error(i32 %d, i32 %code, i32 %a, i32 %b) {
     //|%usage = icmp eq i32 %code, 0
@@ -68851,6 +68881,24 @@ const i32 EDITOR_NAME=445075;
 const i32 EDITOR_EXPECTED=445076;
 const i32 EDITOR_ACTUAL=445077;
 const i32 EDITOR_VALUE=445078;
+const i32 EDITOR_TOKEN=445079;
+const i32 EDITOR_TOKEN_START=445080;
+
+// A closed E0100 grammar shared with tools/editor.c100. Never copy
+// punctuation or literal bytes from the rejected source into a note.
+i32 editorSyntaxRule(i32 k) {
+    if (k<=NEED_EXPRESSION && k>=PRIVATE_PROTOTYPE) { return -k; }
+    if (k==INT) { return 6; }
+    if (k==ARM_ARROW) { return 7; }
+    if (k==45062) { return 8; }
+    i32[13] marks=[40,41,42,44,58,59,60,61,62,91,93,123,125];
+    usize i=0;
+    while (i<marks.len) {
+        if (k==marks[i]) { return 9+cast<i32>(i); }
+        i=i+1;
+    }
+    return 0;
+}
 
 // Labels are fixed scalars, functions or the byte offset of an enum
 // keyword in the checked snapshot. Never interpolate an identifier.
@@ -68930,6 +68978,7 @@ i32 effectRule(i32 s) {
 // NEED_* and RES_* directly. Never send raw source text in a note.
 i32 editorRule(i32 code) {
     i32 reason=io_get(CERT_STATE,EDITOR_RULE);
+    if (code==100) { return editorSyntaxRule(io_get(CERT_STATE,EDITOR_TOKEN)); }
     if (code==301 && reason==NEED_MAIN) { return 1; }
     if (code==400 || code==500) { return reason; }
     if (code==600) { return effectRule(reason); }

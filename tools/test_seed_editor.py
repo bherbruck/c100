@@ -9,7 +9,7 @@ import signal
 import subprocess
 import tempfile
 
-from test_lsp import Client, document_limits, span, unicode_batches
+from test_lsp import Client, document_limits, position, span, unicode_batches
 from test_seed_stream import ROOT, command, compile_module, tool_env
 
 SOURCE = ROOT / "tools/editor.c100"
@@ -386,6 +386,8 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Ti32 @1\n", header + issue + b"Ti32 @120\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
+        header + b"E0100 at [120,124)\nR22\n", header + b"E0100 at [120,124)\nR01\n",
+        header + b"E0100 at [120,124)\nR0\n", header + b"E0100 at [120,124)\nR1\ntrailing",
     ]
     with subprocess.Popen([exe, "--stdio", fake, folder, ROOT, "--graph"], env={"PATH": ""},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -899,6 +901,72 @@ def diagnostic_details(launch, folder, reference=False):
                 proc.kill()
 
 
+def syntax_reports(launch, folder, reference=False):
+    """Use explicit UTF-16 ranges including empty EOF tokens and repeated delimiters."""
+    cases = [
+        ("i32 f(){return 1+|;|}", "Expected expression"),
+        ("i32 f(){return (1+2|;|}", "Expected ')'"),
+        ("i32 f(){return 1|}|", "Expected ';'"),
+        ("i32 f(){return 1;||", "Unclosed block"),
+        ("i32 f(){||", "Unclosed block"),
+        ("i32 f(){if |true| {return 1;}return 2;}", "Expected '('"),
+        ("i32 f(){if(true)|return| 1;return 2;}", "Expected '{'"),
+        ("i32 f(i32|)|{return 1;}", "Expected identifier"),
+        ("i32 f(i32 a |i32| b){return 1;}", "Expected ')'"),
+        ("i32 f( |{|", "Expected identifier"),
+        ("i32 f(){i32 x |42|;return x;}", "Expected '='"),
+        ("i32 f(){i32 x=[1,2|;|return x;}", "Expected ']'"),
+        ("i32 f(){i32[2] x=[1,2];return x[1|;|}", "Expected ']'"),
+        ("i32 f(){i32[|abc|] x=[1];return 1;}", "Expected positive array length"),
+        ("i32 f(){return 1.2.|3|;}", "Expected identifier"),
+        ("i32 f(){match(1){Some(x) |->|{return x;}None=>{return 0;}}}", "Expected '=>'"),
+        ("void f(){auto g=fn(i32 x)|=>|i32{return x;};}", "Expected '->'"),
+        ("struct S{i32 x;}; i32 f(){return S{x |=|1}.x;}", "Expected ':'"),
+        ("#pure |#pure| i32 f(){return 1;}", "Duplicate function flag"),
+        ("pub #extern_c i32 c()|;|", "Expected a private synchronous C import prototype"),
+        ("type X=fn(i32)|=>|i32;", "Expected '->'"),
+        ("type X=Option<i32|;|", "Expected '>'"),
+        ("enum X{Red,|}|;", "Expected identifier"),
+        ("const i32 K=|;|", "Expected expression"),
+        ("i32 f(){i32 x|;|return 1;}", "Expected '='"),
+        ("const i32 X=1+|;|", "Expected expression"),
+        ("i32 f(){return 1||", "Expected ';'"),
+        ("i32 f(){return (||", "Expected expression"),
+        ("i32 f(){i32[2 |a|=[1,2];return a[0];}", "Expected ']'"),
+        ("i32 f(){i32[|abc|] a=[1,2];return a[0];}", "Expected positive array length"),
+    ]
+    uri = (folder / "incomplete.c100").as_uri()
+    with subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"PATH": ""}, cwd=folder) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            prefix = "module demo;\r\n/*🌙α*/ "
+            c.open(uri, prefix + "i32 f(){return 1;}")
+            for version, (marked, message) in enumerate(cases, 2):
+                before, token, after = marked.split("|")
+                first = prefix + before
+                text = first + token + after
+                c.change(uri, version, text)
+                issue, = c.diagnostics(uri, version)
+                assert issue["code"] == "E0100" and issue["message"] == message, (marked, issue)
+                assert issue["range"] == dict(start=position(first), end=position(first + token)), (marked, issue)
+                if not reference:
+                    doc = dict(uri=uri, version=version)
+                    assert c.request("textDocument/diagnostic", textDocument=doc)["items"] == [issue]
+                    start = len(first.encode())
+                    public = f"E0100 at [{start},{start+len(token.encode())})\n".encode()
+                    assert command([launch[-1], "--check"], text.encode(), status=1) == public
+            c.change(uri, 100, prefix + "i32 f(){return 2;}")
+            assert not c.diagnostics(uri, 100)
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def qualified_reports(launch, folder):
     """Keep imported labels canonical across aliases, groups and document versions."""
     lib = folder / "palette.c100"
@@ -991,6 +1059,8 @@ def dependency_details(launch, folder, reference=False):
         ("pub i32 get(){#prove(false);return 3;}", "E0701", "#prove(false);", "prove refuted"),
         ("pub i32 get(){return 3;} void f(bool b){#prove(b);}", "E0700", "#prove(b);", "prove unknown"),
         ("pub i32 get(){return missing;}", "E0301", "missing", "Unknown name 'missing'"),
+        ("pub i32 get(){return 1}", "E0100", "}", "Expected ';'"),
+        ("pub i32 get(){return 1 + ];}", "E0100", "]", "Expected expression"),
         ("import tones; pub i32 get(){return tones.GOOD;}", "E0400", "tones.GOOD", "Expected i32, got Hue"),
         ("import tones; pub i32 get(){return tones.Shade.Blue;}",
          "E0301", "tones.Shade.Blue", "Unknown member 'Blue' of Hue"),
@@ -1860,6 +1930,7 @@ def main():
             outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
             diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
+            syntax_reports([args.zero.resolve(), "lsp"], folder, reference=True)
             dependency_details([args.zero.resolve(), "lsp", "--project", imports], imports, reference=True)
             qualified = qualified_reports([args.zero.resolve(), "lsp", "--project", imports], imports)
         for level in (0, 2):
@@ -1869,6 +1940,7 @@ def main():
             symbols = navigation_session(launch, folder, True)
             rename_session(launch, folder)
             diagnostic_details(launch, folder)
+            syntax_reports(launch, folder)
             dependency_details([*launch, imports, ROOT, "--graph"], imports)
             dependency_details([*launch, imports, ROOT, "--entry"], imports)
             for mode in ("--graph", "--entry"):
