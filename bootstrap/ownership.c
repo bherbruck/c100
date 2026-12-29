@@ -223,6 +223,12 @@ static void expression(Flow *f, Node *n) {
         break;
     case N_PARALLEL: {
         Node *in=n->args, *out=n->type->kind==TY_ARRAY ? NULL : in->next;
+        if (n->flags & F_PARALLEL_BLOCK) {
+            /* Only bare scalar bindings, no intervening user expressions. */
+            for (Node *a=in->args;a;a=a->next) expression(f,a);
+            for (Node *a=out->args;a;a=a->next) access(f,a,WRITE);
+            break;
+        }
         /* In-place indexed updates snapshot the read before taking the
          * exclusive loan. No second descriptor aliases the destination. */
         bool snapshot=indexed_update(n);

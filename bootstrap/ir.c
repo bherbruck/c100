@@ -350,7 +350,9 @@ static unsigned expr(Builder *b, Node *n) {
         Node *in=n->args, *out=in->next, *job=fresh ? in->next : out->next;
         /* Keep ordinary slice arguments and the explicit count in
          * source order. Distinct arrays need only addresses and extents. */
-        if (indexed_update(n)) {
+        bool pair=n->flags & F_PARALLEL_BLOCK;
+        unsigned results=0;
+        if (indexed_update(n) || pair) {
             /* The ordinary value load charges a full fixed-array copy.
              * Use its private address through the mandatory join. */
             a=expr(b,in);
@@ -360,7 +362,11 @@ static unsigned expr(Builder *b, Node *n) {
             a=view(b,in);
             emit(b,in,K_COPY,params,a,0,2);
         }
-        if (fresh) {
+        if (pair) {
+            results=slots(b,2);
+            emit(b,n,K_ADDR,params+2,results,0,0);
+            emit(b,n,K_CONST,params+3,0,0,2);
+        } else if (fresh) {
             /* The map commits directly to the new local's frame slots. */
             emit(b,n,K_ADDR,params+2,r,0,0);
             emit(b,n,K_CONST,params+3,0,0,n->type->length);
@@ -372,13 +378,17 @@ static unsigned expr(Builder *b, Node *n) {
         if (job->next) {
             a=expr(b,job->next);
             emit(b,job->next,K_COPY,params+4,a,0,1);
-        } else emit(b,n,K_CONST,params+4,0,0,1);
+        } else emit(b,n,K_CONST,params+4,0,0,pair ? 2 : 1);
         if (n->type->kind==TY_RESULT) {
             /* Return the first cancelled index, or count if committed.
              * Form the Result tag in ordinary checked IR for both engines. */
             emit(b,n,K_PARALLEL,r+1,fn,params,1);
             emit(b,n,K_OP,r,r+1,params+1,(EQ<<16)|encoding(n->type->elem));
         } else emit(b,n,K_PARALLEL,0,fn,params,0);
+        /* These two stores cannot fail or invoke user code. */
+        if (pair)
+            for (Node *a=out->args;a;a=a->next)
+                emit(b,a,K_STORE,place(b,a),results++,0,1);
         break;
     }
     case N_FLOAT_BUILTIN:

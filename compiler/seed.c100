@@ -5641,6 +5641,12 @@ i32 batchJobSite(i32 t) {
     return io_get(NEXT,batchOutput(t));
 }
 
+// A pair is the only checked batch with a synthetic array argument.
+i32 batchDefaultWorkers(i32 t) {
+    if (kind(io_get(RIGHT,t))==ARRAY) { return 2; }
+    return 1;
+}
+
 // Acquire both complete loans in source order, before checking the
 // width expression. Neither view may be invalidated by a later argument.
 i32 parallelBatch(i32 t) {
@@ -6639,19 +6645,25 @@ bool indexedUpdate(i32 t,i32 input,i32 output) {
         batchArray(input) && batchArray(output) && io_get(LEFT,input)==io_get(LEFT,output);
 }
 
-// Only the in-place input gets a snapshot. The output descriptor must
-// always point to the original binding so successful writes persist.
+// An in-place update snapshots its input and retains the original
+// destination. A pair constructs two private arrays for the same ABI.
 i32 emitBatchView(i32 t, bool output, bool snapshot) {
-    if (kind(t)!=BATCH && !batchArray(t)) { return emit(t,valueType(t)); }
+    if (kind(t)!=BATCH && kind(t)!=ARRAY && !batchArray(t)) { return emit(t,valueType(t)); }
     i32 copy=0;
-    if (snapshot) { copy=emit(t,valueType(t)); }
+    if (kind(t)==ARRAY && output) {
+        ensureSlot(valueType(t));
+        copy=declareTemp(valueType(t)); line();
+        set(OPERAND,t,copy);
+    } else {
+        if (snapshot || kind(t)==ARRAY) { copy=emit(t,valueType(t)); }
+    }
     i32 base=SLICE_BASE;
     if (output) { base=MUT_BASE; }
     i32 ty=base+packElement(element(valueType(t)));
     ensureSequence(ty);
     i32 dest=newTemp(ty);
     put(123);
-    if (snapshot) { temp(copy); }
+    if (snapshot || kind(t)==ARRAY) { temp(copy); }
     else {
         if (kind(t)==BATCH) { variable(batchBinding(t)); }
         else { variable(io_get(LEFT,t)); }
@@ -6676,7 +6688,7 @@ i32 emitBatch(i32 t) {
     i32 b = emitBatchView(output,true,false);
     i32 w = 0;
     if (width!=0) { w = emit(width,USIZE); }
-    else { w = newTemp(USIZE); put(49); line(); }
+    else { w = newTemp(USIZE); num(batchDefaultWorkers(t)); line(); }
     i32 v = 0;
     if (tagged(valueType(t))) {
         ensureSequence(valueType(t));
@@ -6690,6 +6702,16 @@ i32 emitBatch(i32 t) {
     put(44); position(start(t)); put(44); position(finish(t));
     if (v != 0) { put(44); temp(v); }
     put(41); line();
+    if (kind(output)==ARRAY) {
+        i32 dest=io_get(LEFT,output);
+        i32 i=0;
+        while (dest!=0) {
+            variable(io_get(LEFT,dest)); put(61); temp(io_get(OPERAND,output));
+            /* .d[ */ chars(46100091); put(48+i); put(93); line();
+            i=i+1;
+            dest=io_get(NEXT,dest);
+        }
+    }
     set(OPERAND,t,reg(ADAPTERS));
     save(ADAPTERS,t);
     return v;
@@ -12018,6 +12040,80 @@ void indexedName(i32 name) {
     i32 ignored=namedValue(name,s);
 }
 
+// The two internal array nodes occupy the two assignment tokens. Only
+// this statement can create an ARRAY as a batch argument. No generated
+// declarations, closures or implicit reads of the old destinations.
+void pairArray(i32 t,i32 node,i32 first,bool output) {
+    indexedName(first);
+    indexedName(first+7);
+    i32 ty=valueType(first);
+    if (!batchScalar(ty)) { typeFailure(MAP_SCALAR,start(t),finish(t+16)); }
+    if (valueType(first+7)!=ty) { rejectConversion(first+7,ty,valueType(first+7)); }
+    i32 name=first;
+    while (name<=first+7) {
+        i32 s=io_get(LEFT,name);
+        if (output) {
+            if (io_get(SYMBOL,s)!=ID) { sourceTypeError(name,NEED_WRITABLE); }
+            if ((name!=first && s==io_get(LEFT,first)) || s==io_get(LEFT,t+6) ||
+                s==io_get(LEFT,t+13)) { sourceTypeError(name,PAIR_OUTPUT); }
+            checkShared(s,name);
+            if (reg(POINTERS)==1) { checkAccess(s,name,EXCLUSIVE,t+16); }
+        } else {
+            if (s<=io_get(ARITY,reg(CURRENT)+1) || s>=name) { sourceTypeError(name,PAIR_INPUT); }
+            i32 cap=firstCapture(reg(CURRENT));
+            while (cap!=0) {
+                if (s==cap) { sourceTypeError(name,PAIR_INPUT); }
+                cap=nextCapture(cap);
+            }
+        }
+        name=name+7;
+    }
+    set(KIND,node,ARRAY);
+    set(VALUE,node,packedArray(ty,2));
+    set(LEFT,node,first);
+    set(NEXT,first,first+7);
+}
+
+// A successful batch changes both destinations. Forget their old values
+// even inside a branch or loop. The opaque result array carries no facts
+// about individual elements in the proof inventory.
+void pairWrite(i32 dest,i32 output) {
+    i32 s=io_get(LEFT,dest);
+    if (inventoryMode()) { ivNote(-7,s,output,dest); }
+    if (reg(POLLING)!=0) { save(WRITES,-1); }
+    if (provingLoop() && tracked(valueType(dest))) {
+        freshBinding(s);
+        i32 semi=dest+6;
+        set(LEFT,semi,s);
+        set(RIGHT,semi,reg(WRITES));
+        set(ARITY,semi,reg(LOOPS));
+        save(WRITES,semi);
+    }
+}
+
+void pairBatch(i32 t) {
+    syntaxPair();
+    i32 end=at();
+    i32 input=t+3;
+    i32 output=t+10;
+    pairArray(t,input,t+6,false);
+    pairArray(t,output,t+2,true);
+    indexedName(t+4);
+    i32 confirmed=batchWorker(t+4,valueType(input),valueType(output),false);
+    indexedName(t+11);
+    if (!directName(t+11) || valueType(t+11)!=valueType(t+4)) { sourceTypeError(t+11,PAIR_WORKER); }
+    save(CURSOR,end);
+    set(RIGHT,t,input);
+    set(NEXT,input,output);
+    set(NEXT,output,t+4);
+    set(END,t,finish(end-1));
+    i32 target=finishBatch(t,VOID,NAV_PAIR);
+    voidStatement(target,end-2);
+    pairWrite(t+2,output);
+    pairWrite(t+9,output);
+    line();
+}
+
 // parallel for (i in source[, width]) { dest[i] = job(source[i]); }
 // The single assignment proves the entire read and write sets. Resolve
 // all names in the outer scope, reserving the index for exactly its two
@@ -12085,6 +12181,7 @@ void indexedBatch(i32 t) {
 i32 statement() {
     i32 t = at();
     i32 k = peek();
+    if (pairHead(t)) { pairBatch(t); return 0; }
     if (indexedBatchHead(t)) { indexedBatch(t); return 0; }
     // A branch or loop needs a join analysis. Stop carrying scalar
     // snapshots across it. A later proof must fail closed.
@@ -13403,16 +13500,22 @@ void vmExpr(i32 t, i32 depth) {
     if (op == BATCH) {
         i32 output = batchOutput(t);
         i32 worker = batchJobSite(t);
-        if (indexedUpdate(t,b,output)) {
+        if (kind(b)==ARRAY || indexedUpdate(t,b,output)) {
             i32 copy=vmLocal(b,valueType(b));
             vmExpr(b,depth+1);
             vmEmit(VM_STORE,copy,b);
             vmEmit(VM_REF,copy,b);
         } else { if (vmStorage(b,depth)!=0) { reject(700,t); } }
-        if (output==t) {
-            i32 local=batchBinding(t);
-            vmEmit(VM_REF,io_get(VM_ADDR,local),local);
-        } else { if (vmStorage(output,depth)!=0) { reject(700,t); } }
+        i32 results=0;
+        if (kind(output)==ARRAY) {
+            results=vmLocal(output,valueType(output));
+            vmEmit(VM_REF,results,output);
+        } else {
+            if (output==t) {
+                i32 local=batchBinding(t);
+                vmEmit(VM_REF,io_get(VM_ADDR,local),local);
+            } else { if (vmStorage(output,depth)!=0) { reject(700,t); } }
+        }
         i32 width=io_get(NEXT,worker);
         if (width!=0) { vmExpr(width,depth+1); }
         else { vmEmit(VM_LITERAL,0,t); }
@@ -13421,6 +13524,15 @@ void vmExpr(i32 t, i32 depth) {
         vmEmit(VM_MAP,0,t);
         vmEmit(VM_CALL,-valueType(worker),t);
         vmEmit(VM_STAGE,0,t);
+        if (kind(output)==ARRAY) {
+            i32 dest=io_get(LEFT,output);
+            while (dest!=0) {
+                vmEmit(VM_LOAD,results,dest);
+                vmEmit(VM_STORE,vmLocation(dest),dest);
+                results=results+1;
+                dest=io_get(NEXT,dest);
+            }
+        }
         return;
     }
     if (op == WAIT || op == SPAWN) {
@@ -13890,7 +14002,7 @@ i32 vmLiteralType(i32 t) {
 }
 
 Number vmLiteral(i32 t) {
-    if (kind(t)==BATCH) { return vmBits(1); }
+    if (kind(t)==BATCH) { return vmBits(cast<u64>(batchDefaultWorkers(t))); }
     if (!floatType(valueType(t)) || !floatLeaf(t)) { return foldedLeafValue(t); }
     u64 upper = cast<u64>(io_get(VM_SIZE,t))*RADIX+cast<u64>(io_get(VM_END,t));
     return vmBits(upper*RADIX+cast<u64>(io_get(VM_ADDR,t)));
@@ -16435,7 +16547,16 @@ void nativeSequence(i32 op,i32 arg,i32 t) {
         if (kind(t)==ADDRESS) {
             if (!loan(ty) || pointer(bindingType(io_get(LEFT,t)))) { reject(700,t); }
         } else {
-            if ((kind(t)!=ID && kind(t)!=RESULT) || (!arrayType(ty) && !recordType(ty))) { reject(700,t); }
+            if (kind(t)==ARRAY) {
+                // Only a pair's private input or result buffer may
+                // lend a synthetic array slot to a live worker batch.
+                bool input=t>=3 && kind(t-3)==BATCH && io_get(RIGHT,t-3)==t;
+                bool output=t>=10 && kind(t-10)==BATCH && batchOutput(t-10)==t;
+                if ((!input && !output) || !arrayType(ty) || arrayLength(ty)!=2 ||
+                    !batchScalar(element(ty)) || arg!=io_get(VM_ADDR,t)) { reject(700,t); }
+            } else {
+                if ((kind(t)!=ID && kind(t)!=RESULT) || (!arrayType(ty) && !recordType(ty))) { reject(700,t); }
+            }
         }
         if (arg<0) { reject(700,t); }
         nativeReference(arg,ty,t);
@@ -27726,6 +27847,9 @@ const i32 MAP_RESULT=98;
 const i32 FOR_ARRAYS=99;
 const i32 FOR_INDEX=100;
 const i32 FOR_INPUT=101;
+const i32 PAIR_INPUT=102;
+const i32 PAIR_OUTPUT=103;
+const i32 PAIR_WORKER=104;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -27767,6 +27891,9 @@ void typeFailureMessage(i32 reason) {
     if (reason==FOR_ARRAYS) { /* Expected fixed arrays of equal length in parallel for */ irText6(2362586219771870277,8279169752094356710,8199510343628422369,8417152038111752437,7054193383993659496,64667991364171372); return; }
     if (reason==FOR_INDEX) { /* Expected the parallel for index */ irText4(2362586219771870277,7837331041908520052,7584566991174447852,253325934); return; }
     if (reason==FOR_INPUT) { /* Expected the parallel for input */ irText4(2362586219771870277,7837331041908520052,7584566991174447852,245201006); return; }
+    if (reason==PAIR_INPUT) { /* Expected a local parallel input */ irText4(2362586219771870277,8088943279484899425,7584540261067815265,245201006); return; }
+    if (reason==PAIR_OUTPUT) { /* Expected independent parallel outputs */ irText5(2362586219771870277,7334599278900885353,7843449304861129326,8425042651529098853,115); return; }
+    if (reason==PAIR_WORKER) { /* Expected the same parallel worker */ irText4(2362586219771870277,2363183705412433012,2367089546928894192,3944348432375); return; }
     if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,3222267460029512608,6766600366770092960); irText(41); return; }
     if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7774831137403631973); irText(11202787685); return; }
     if (reason==MAP_SCALAR) { /* parallel_map requires scalar elements */ irText5(6906717971318354160,7632412998792655085,7050815259713270514,8421053378525220978,115); return; }
@@ -34126,6 +34253,7 @@ const i32 NAV_CAPTURE=28;
 const i32 NAV_MAP=30;
 const i32 NAV_TRY_MAP=31;
 const i32 NAV_FOR=32;
+const i32 NAV_PAIR=33;
 void navInferred(i32 s,i32 k) {
     if (s>=navLimit()) { return; }
     set(VM_ARG,s,NAV_INFERRED);
@@ -34975,7 +35103,7 @@ void bindingMapRecord(i32 t) {
     /* ,"output": */ irText2(65820645715071276,7458); bindingMapType(output);
     /* ,"result": */ irText2(65781234793222444,7458); bindingMapType(t);
     /* ,"defaultWorkers": */ irText3(61316526899794220,65244121242790900,7458);
-    if (io_get(NEXT,worker)==0) { irByte(49); }
+    if (io_get(NEXT,worker)==0) { irNum(batchDefaultWorkers(t)); }
     else { /* null */ irText(228276974); }
     /* ,"operationEffects": */ irText3(65732749467308332,56179780306581481,122206708); bindingApiEffects(23);
     irByte(125);
@@ -35095,7 +35223,7 @@ i32 navScalars(i32 initial) {
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
         i32 tag=io_get(VM_ARG,t);
-        if (tag==NAV_MAP || tag==NAV_TRY_MAP || tag==NAV_FOR) { version=7; }
+        if (tag==NAV_MAP || tag==NAV_TRY_MAP || tag==NAV_FOR || tag==NAV_PAIR) { version=7; }
         if ((tag==8 || tag==14 || tag==26 || (tag==13 && io_get(SYMBOL,t)!=ARENA)) &&
             io_get(VM_LOW,t)<io_get(VM_SITE,t)) {
             i32 ty=bindingDisplayType(t,tag);
@@ -38455,6 +38583,23 @@ void syntaxArm() {
 
 // The same narrow grammar drives normal checks, syntax recovery and
 // unused templates. None of these words is reserved elsewhere.
+// Preserve expressions using a record or binding named parallel.
+bool pairHead(i32 t) {
+    return kind(t)==ID && kind(t+1)==123 && kind(t+2)==ID && kind(t+3)==61 &&
+        longWord(t, /* parallel */ 112097114,97108108,101108000)==1;
+}
+
+void syntaxPair() {
+    advance(); syntaxNeed(123);
+    i32 i=0;
+    while (i<2) {
+        syntaxId(); syntaxNeed(61); syntaxId(); syntaxNeed(40);
+        syntaxId(); syntaxNeed(41); syntaxNeed(59);
+        i=i+1;
+    }
+    syntaxNeed(125);
+}
+
 bool indexedBatchHead(i32 t) {
     return kind(t)==ID && kind(t+1)==ID && kind(t+2)==40 &&
         longWord(t, /* parallel */ 112097114,97108108,101108000)==1 &&
@@ -38475,6 +38620,7 @@ void syntaxIndexedBatch() {
 }
 
 void syntaxStatement() {
+    if (pairHead(at())) { syntaxPair(); return; }
     if (indexedBatchHead(at())) { syntaxIndexedBatch(); return; }
     if (scopeHead(at())) { advance(); syntaxRegion(FAIL_SCOPE); return; }
     if (peek()==123) { syntaxBlock(); return; }
@@ -45151,7 +45297,7 @@ void irFinishFrame() {
 }
 
 i32 irBatchElement(i32 t) {
-    if (kind(t)==BATCH || batchArray(t)) { return irItem(valueType(t)); }
+    if (kind(t)==BATCH || kind(t)==ARRAY || batchArray(t)) { return irItem(valueType(t)); }
     return irSliceItem(valueType(t));
 }
 
@@ -45225,19 +45371,19 @@ i32 irBatch(i32 t, i32 depth) {
     if (indexedUpdate(t,input,output)) { src=irOwned(input,depth+1); }
     else { src=irExpr(input,depth+1); }
     i32 dst=0;
-    if (output==t) { dst=irBuffer(valueType(t)); }
+    if (output==t || kind(output)==ARRAY) { dst=irBuffer(valueType(output)); }
     else { dst=irExpr(output,depth+1); }
     i32 width = io_get(NEXT,worker);
     if (width!=0) { width = irExpr(width,depth+1); }
     else {
         width = irFresh();
-        irDef(width); /* add i64 0, 1 */ irText2(3477009494428955233,4140); irNum(1); irByte(10);
+        irDef(width); /* add i64 0,  */ irText2(3477009494428955233,4140); irNum(batchDefaultWorkers(t)); irByte(10);
     }
     i32 a = src;
-    if (!batchArray(input)) { a = irSlicePart(src,0); }
+    if (kind(input)!=ARRAY && !batchArray(input)) { a = irSlicePart(src,0); }
     i32 n = irExtent(valueType(input),src);
     i32 b = dst;
-    if (output!=t && !batchArray(output)) { b = irSlicePart(dst,0); }
+    if (output!=t && kind(output)!=ARRAY && !batchArray(output)) { b = irSlicePart(dst,0); }
     i32 m = irExtent(valueType(output),dst);
     i32 outcome = irFresh();
     irDef(outcome); /* call i64 @batch(i32 %next, ptr @job */ irText4(2335357517893939427,3734226563136778560,2331127131071402034,55660937979148912); irNum(t);
@@ -45250,6 +45396,19 @@ i32 irBatch(i32 t, i32 depth) {
     /* , i32  */ irText(1113042079788); irNum(start(t)-reg(SOURCE_BASE));
     /* , i32  */ irText(1113042079788); irNum(finish(t)-reg(SOURCE_BASE)); /* )\n */ irChars(41010000);
     if (output==t) { return dst; }
+    if (kind(output)==ARRAY) {
+        i32 dest=io_get(LEFT,output);
+        i32 i=0;
+        while (dest!=0) {
+            i32 ty=valueType(dest);
+            i32 index=irFresh();
+            irDef(index); /* add i64 0,  */ irText2(3477009494428955233,4140); irNum(i); irByte(10);
+            i32 value=irReadItem(irElementAddress(dst,index,ty),ty);
+            /* store  */ irText(1126864517747); irValue(ty,value); irSlot(io_get(LEFT,dest));
+            dest=io_get(NEXT,dest);
+            i=i+1;
+        }
+    }
     if (!tagged(valueType(t))) { return 0; }
     // Success returns the length. A cancellation index is strictly
     // smaller. Both Result alternatives carry one usize payload.

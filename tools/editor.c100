@@ -1151,7 +1151,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=23; }
     if (code==301 || code==401) { limit=1; }
-    if (code==400) { limit=101; }
+    if (code==400) { limit=104; }
     if (code==500) { limit=33; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1588,6 +1588,9 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==99) { /* Expected fixed arrays of equal length in parallel for */ lit(2362586219771870277); lit(8279169752094356710); lit(8199510343628422369); lit(8417152038111752437); lit(7054193383993659496); lit(64667991364171372); return; }
         if (reason==100) { /* Expected the parallel for index */ lit(2362586219771870277); lit(7837331041908520052); lit(7584566991174447852); lit(253325934); return; }
         if (reason==101) { /* Expected the parallel for input */ lit(2362586219771870277); lit(7837331041908520052); lit(7584566991174447852); lit(245201006); return; }
+        if (reason==102) { /* Expected a local parallel input */ lit(2362586219771870277); lit(8088943279484899425); lit(7584540261067815265); lit(245201006); return; }
+        if (reason==103) { /* Expected independent parallel outputs */ lit(2362586219771870277); lit(7334599278900885353); lit(7843449304861129326); lit(8425042651529098853); lit(115); return; }
+        if (reason==104) { /* Expected the same parallel worker */ lit(2362586219771870277); lit(2363183705412433012); lit(2367089546928894192); lit(3944348432375); return; }
         if (reason==85) { /* Expected parallel_map(input, output, worker[, workers]) */ lit(2362586219771870277); lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(3222267460029512608); lit(6766600366770092960); lit(41); return; }
         if (reason==86) { /* Expected parallel_try_map(input, output, worker[, workers]) */ lit(2362586219771870277); lit(6906717971318354160); lit(7589061315683842420); lit(8425035347680655470); lit(7774831137404041968); lit(7774831137403631973); lit(11202787685); return; }
         if (reason==87) { /* parallel_map requires scalar elements */ lit(6906717971318354160); lit(7632412998792655085); lit(7050815259713270514); lit(8421053378525220978); lit(115); return; }
@@ -2047,12 +2050,13 @@ const i32 NAV_SCALAR=29;
 const i32 NAV_MAP=30;
 const i32 NAV_TRY_MAP=31;
 const i32 NAV_FOR=32;
-bool batchTag(i32 tag) { return tag==NAV_FOR || tag==NAV_MAP || tag==NAV_TRY_MAP; }
+const i32 NAV_PAIR=33;
+bool batchTag(i32 tag) { return tag==NAV_PAIR || tag==NAV_FOR || tag==NAV_MAP || tag==NAV_TRY_MAP; }
 
 // Validate a checked intrinsic record against the exact saved token.
 // No name matching takes place during a hover request.
 bool batchToken(i32 tag,i32 start,i32 last) {
-    if (tag==NAV_FOR) { return last-start==8 && packed(start,last)==61246537715200240; }
+    if (tag==NAV_FOR || tag==NAV_PAIR) { return last-start==8 && packed(start,last)==61246537715200240; }
     if (packed(start,last)!=6906717971318354160) { return false; }
     if (tag==NAV_MAP) { return last-start==12 && packed(start+9,last)==1847533; }
     return last-start==16 && packed(start+9,last)==495943564556660;
@@ -2060,6 +2064,10 @@ bool batchToken(i32 tag,i32 start,i32 last) {
 
 void batchHover(i32 tag) {
     emit(34);
+    if (tag==NAV_PAIR) {
+        /* parallel { x = job(a); y = job(b); } | Same #pure #terminates worker, independent scalar outputs. Two workers, one join. */ lit(2367089546928894192); lit(7124598969432150139); lit(2340327860103442600); lit(9025474573136082922); lit(2540478163958906400); lit(8271935050409097968); lit(8593377366049010925); lit(7985587369413376367); lit(8421053071689003748); lit(8016912076112460192); lit(6071058590590581365); lit(8271898203652634615); lit(8058209870855804531); lit(767849);
+        emit(34); return;
+    }
     if (tag==NAV_FOR) {
         /* parallel for (i in input[, workers]) { output[i] = worker(input[i]); } | Equal fixed arrays or one in-place array, #pure #terminates worker. Default 1 worker, range 1-16. */ lit(2367089546928894192); lit(7985589445348603878); lit(2331017046770037920); lit(3007225420920436727); lit(8425042651529100704); lit(8277577648643208411); lit(8425042442001887979); lit(8953706930463274203); lit(7623612743856972448); lit(8774080344490586872); lit(2363188562387259507); lit(2363139723235129193); lit(8090296062620514657); lit(7918902242715466101); lit(8065528698882258793); lit(7407032716427359730); lit(8065526412617661153); lit(7981443978519737842); lit(26134888179053287);
         emit(34); return;
