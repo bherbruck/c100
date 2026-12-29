@@ -2333,7 +2333,14 @@ type WatchRead = fn(isize table,isize index,isize word)->isize;
 isize watchControl(isize table,isize index,isize word,isize source,isize kind,
                    WatchValue count,SessionValue clear,PollInput wait,
                    WatchStatus previous,WatchOpen open,WatchValue inspect,
-                   SessionClose close,WatchRead saved,WatchValue current,SessionAbort abort) {
+                   SessionClose close,WatchRead saved,WatchValue current,SessionAbort abort,
+                   StageProof allocate) {
+    // Manual sessions acquire their first and only list in the checking
+    // child. Never replace an inherited watch table or an editor grant.
+    if (table==0 && index== -5 && word==0 && (source==3 || source==6) && kind==0) {
+        if (allocate()) { return 0; }
+        return -1;
+    }
     if (table<=0) { return -1; }
     isize rows=count(table);
     if (rows<0 || rows>2052 || index< -4 || index>=rows ||
@@ -4160,7 +4167,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==95) { ints=1; limit=2; }
     if (index==96) { ints=4; limit=11; }
     if (index==97) { ints=5; limit=17; }
-    if (index==98) { ints=5; limit=15; }
+    if (index==98) { ints=5; limit=16; }
     if (index==99) { ints=4; limit=10; }
     if (index==100) { ints=2; limit=7; }
     if (index==101) { ints=3; limit=7; }

@@ -533,9 +533,12 @@ completed copy is readable. Reporting a failed proof leaves the
 original action bytes intact across polls.
 The compiler-only `//+prob` block controls watch table queries.
 Five scalars identify the table, row, field, source directory and
-editor mode. Ten callbacks read and clear the count, wait, read
+editor mode. Eleven callbacks read and clear the count, wait, read
 the saved status, open, inspect and close a descriptor, read saved
-and current fields and abort on invalid queries. Tests inject
+and current fields, abort on invalid queries and allocate the table.
+Operation `-5` lets a manual graph worker initialize a missing table
+only for a standard project or file grant. It cannot overwrite an
+inherited table. Tests inject
 interrupted and failed waits, failed opens and failed stat calls.
 The compiler-only `//+rows` block stages the matching watch records.
 Four scalars provide the table, directory, name and open result. Six

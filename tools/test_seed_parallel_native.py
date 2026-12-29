@@ -1727,6 +1727,7 @@ def watch_probe(folder, module, tools):
     probe = adapter_probe(module, (
         b"exit", b"live_sys", b"session_close", b"session_abort", b"watch_slot",
         b"watch_info", b"probe98", b"watch_control", b"watch_count", b"watch_clear",
+        b"server_observe", b"watch_init",
         b"watch_wait", b"watch_previous", b"watch_open", b"watch_inspect",
         b"watch_saved", b"watch_current"))
     probe += b"".join(s for s in module.splitlines(keepends=True)
@@ -3162,24 +3163,28 @@ isize oldProbe(isize table,isize row,isize word){#check(table==7 && row==2051 &&
 isize newProbe(isize word){#check(word==35);return -2147483648;}
 isize changedProbe(isize word){#check(word==35);return 1;}
 void probePolicy(){
-    #check(watchControl(0,-1,0,3,0,noClient,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==-1);
-    #check(watchControl(7,-1,0,3,0,corruptCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort)==-1);
-    #check(watchControl(7,-5,0,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort)==-1);
-    #check(watchControl(7,2052,-1,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort)==-1);
-    #check(watchControl(7,2051,36,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort)==-1);
-    #check(watchControl(7,0,-2,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort)==-1);
-    #check(watchControl(7,-1,0,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==2052);
-    #check(watchControl(7,-2,0,3,0,probeCount,clearRows,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==0);
-    #check(watchControl(7,-3,0,3,0,probeCount,noCloseTask,probeTimeout,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==0);
-    #check(watchControl(7,-3,0,3,0,probeCount,noCloseTask,probeInterrupted,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==0);
-    #check(watchControl(7,-3,0,3,0,probeCount,noCloseTask,probeFailure,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==-1);
-    #check(watchControl(7,-4,0,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==0);
-    #check(watchControl(7,-4,0,6,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask)==1);
-    #check(watchControl(7,2051,-1,3,1,probeCount,noCloseTask,noClient,probeMissing,missingProbe,noClient,noCloseTask,noImage,noClient,noCloseTask)==-2);
-    #check(watchControl(7,0,-1,3,0,probeCount,noCloseTask,noClient,probeReady,availableProbe,statOk,closeProbe,noImage,noClient,noCloseTask)==0);
-    #check(watchControl(7,0,-1,3,0,probeCount,noCloseTask,noClient,probeReady,availableProbe,statFailed,closeProbe,noImage,noClient,noCloseTask)==1);
-    #check(watchControl(7,2051,35,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,oldProbe,newProbe,noCloseTask)==0);
-    #check(watchControl(7,2051,35,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,oldProbe,changedProbe,noCloseTask)==1);
+    #check(watchControl(0,-1,0,3,0,noClient,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==-1);
+    #check(watchControl(0,-5,0,3,0,noClient,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,validSelector)==0);
+    #check(watchControl(0,-5,0,6,0,noClient,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,badSelector)==-1);
+    #check(watchControl(0,-5,0,3,1,noClient,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==-1);
+    #check(watchControl(0,-5,1,3,0,noClient,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==-1);
+    #check(watchControl(7,-1,0,3,0,corruptCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort,noSelector)==-1);
+    #check(watchControl(7,-5,0,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort,noSelector)==-1);
+    #check(watchControl(7,2052,-1,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort,noSelector)==-1);
+    #check(watchControl(7,2051,36,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort,noSelector)==-1);
+    #check(watchControl(7,0,-2,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,probeAbort,noSelector)==-1);
+    #check(watchControl(7,-1,0,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==2052);
+    #check(watchControl(7,-2,0,3,0,probeCount,clearRows,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==0);
+    #check(watchControl(7,-3,0,3,0,probeCount,noCloseTask,probeTimeout,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==0);
+    #check(watchControl(7,-3,0,3,0,probeCount,noCloseTask,probeInterrupted,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==0);
+    #check(watchControl(7,-3,0,3,0,probeCount,noCloseTask,probeFailure,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==-1);
+    #check(watchControl(7,-4,0,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==0);
+    #check(watchControl(7,-4,0,6,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==1);
+    #check(watchControl(7,2051,-1,3,1,probeCount,noCloseTask,noClient,probeMissing,missingProbe,noClient,noCloseTask,noImage,noClient,noCloseTask,noSelector)==-2);
+    #check(watchControl(7,0,-1,3,0,probeCount,noCloseTask,noClient,probeReady,availableProbe,statOk,closeProbe,noImage,noClient,noCloseTask,noSelector)==0);
+    #check(watchControl(7,0,-1,3,0,probeCount,noCloseTask,noClient,probeReady,availableProbe,statFailed,closeProbe,noImage,noClient,noCloseTask,noSelector)==1);
+    #check(watchControl(7,2051,35,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,oldProbe,newProbe,noCloseTask,noSelector)==0);
+    #check(watchControl(7,2051,35,3,0,probeCount,noCloseTask,noClient,noAttach,noProbeOpen,noClient,noCloseTask,oldProbe,changedProbe,noCloseTask,noSelector)==1);
 }
 isize lastWatchRow(isize table){#check(table==7);return 2051;}
 isize negativeRows(isize table){return -1;}

@@ -2521,6 +2521,17 @@ loads, stale pins, invalid code and interface changes keep the previous
 snapshot, revision, handles and step state. Calls use that snapshot
 without reopening sources.
 
+For manual `live` and `serve` requests, the checking child records
+the entry, dependencies and lock in a temporary table. This also
+applies to files selected by `--root` or `--locked`. After checking
+and any native link, it reopens those paths beneath the same directory
+grants. Changes in identity, size, modification time or other
+tracked metadata reject publication with `stale inputs`. The worker
+closes the probe descriptors and releases the table on exit. The
+session retains only its original grants and published image. This
+check covers observed changes through the final probe. Keep using a
+lock to pin expected dependency content.
+
 Raw clients can use `bin/c100-ir --live-project 3< live-demo 4< .`.
 The locked form uses `--live-project-locked` and additionally takes a
 **directory** on descriptor 5, for example `5< live-pins`. Keep all
@@ -3803,7 +3814,7 @@ excluding slashes and the special components `.` and `..`. The same
 check applies to a rooted benchmark entry. The `watchArgs` policy keeps
 these names, tools and proof arguments separate from the action so the
 full 64 scalar arguments remain available. It also handles manual file
-sessions, which stage no action and allocate no watch table.
+sessions, which stage no action and retain no watch table between reloads.
 
 Add one `--require-cert NAME[@RULE] CERT` to check a function in the
 watched file against the current graph. For example, from a writable
