@@ -114,6 +114,20 @@ and cache record in place.
 The C100 planner checks the requested directory against the held grant
 and records the selected slot's original state. It requires an existing
 slot to be a regular file with one link and the same owner as the cache.
+
+Each observation uses one GNU `stat` call. The adapter passes the cache
+name under its independently reopened parent, `/proc/self/fd/7/.` and
+the slot path if occupied. The final dot makes the held descriptor an
+intermediate directory component. This lets the other two names retain
+no-follow checks, even if a symlink points back to the expected inode.
+The planner compares each NUL-terminated path with its requested name
+and checks every record before accepting the observation. Both directory
+records must agree on owner, device, inode and mode 0700. Directory link
+counts, sizes and timestamps can change during staging, so they are
+validated but excluded from identity. The file stamp retains all fields.
+The [proof cache](seed-certificates.md#reusing-checked-lemmas) uses the
+same checks.
+
 Before publishing a cache hit or miss, it checks those observations
 again, recomputes the slot from the complete key, and compares both
 copies of the executable in the record with the proposed output.
@@ -146,6 +160,15 @@ no-clobber rename to preserve a competing record. If this final step
 fails, the command warns and leaves the completed executable in place.
 An existing slot uses an ordinary rename under the lock. A writer
 ignoring the lock can still race that rename after the last check.
+
+Batching the cache checks reduced successful `execve` calls on the
+[locked two-module build](direct-dist.md#use-a-project-directory)
+with an existing output. Compared with `70bb21ad`, a hit went from 46
+to 42 calls and an empty-slot miss from 52 to 49.
+In 12 alternating Linux x86-64 runs per version with LLVM 19 and
+`--opt 0`, medians on a busy shared CPU were 540 and 424 ms for hits
+and 815 and 805 ms for misses. Both versions produced identical bytes.
+Treat the process counts as the more reliable comparison under load.
 
 The [C100 planner](../tools/direct.c100) selects one of 65,521 slots.
 For selection, lookup and staging, it reads the key from descriptor 3

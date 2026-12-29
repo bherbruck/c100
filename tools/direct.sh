@@ -1152,14 +1152,14 @@ cache_slot_facts() (
     case $cache_path in */*) container=${cache_path%/*}; container=${container:-/} ;; *) container=. ;; esac
     open_parent "$container"
     current=/proc/self/fd/6/${cache_path##*/}
+    # Resolve the held descriptor as an intermediate component. GNU
+    # stat must not follow a replacement link at either caller path.
+    set -- "$current" "$cache/."
     exists=0
-    if [ -e "$slot" ] || [ -L "$slot" ]; then exists=1; fi
-    printf '%s%s\n%s\n' "$exists" "$number" "$owner" || exit 2
-    LC_ALL=C stat -c '%u %d %i %f' -- "$current" || exit 2
-    LC_ALL=C stat -Lc '%u %d %i %f' -- "$cache" || exit 2
-    if [ "$exists" = 1 ]; then
-        LC_ALL=C stat -c '%u %d %i %f %h %s %.9Y %.9Z' -- "$slot" || exit 2
-    fi
+    if [ -e "$slot" ] || [ -L "$slot" ]; then exists=1; set -- "$@" "$slot"; fi
+    printf '@%s%s\n%s\n' "$exists" "$number" "$owner" || exit 2
+    printf '%s\000' "$@" || exit 2
+    LC_ALL=C stat --printf='%n\0%u %d %i %f %h %s %.9Y %.9Z\n' -- "$@" || exit 2
     printf +
 )
 # Verify the staged bytes against the selected key and executable, even

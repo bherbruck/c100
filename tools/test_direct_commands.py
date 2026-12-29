@@ -2048,6 +2048,32 @@ int main(void) {
     print("Standalone ABI selection passed C callers, exact symbols, graph checks and selector bounds")
 
 
+def slot_batch(stamp):
+    """Expand a compact test receipt into the adapter's named stat records."""
+    prefix, tail = stamp.split(b"42 7 81 41c0\n"*2,1)
+    names = [b"/proc/self/fd/6/cache\nroot\0",b"/proc/self/fd/7/.\0"]
+    directory = b"42 7 81 41c0 "
+    rows = (names[0]+directory+b"2 0 1.000000000 2.000000000\n"+
+            names[1]+directory+b"3 40 3.000000000 4.000000000\n")
+    if stamp.startswith(b"1"):
+        names.append(b"/proc/self/fd/7/slot\0")
+        rows += names[-1]
+    return b"@"+prefix+b"".join(names)+rows+tail
+
+
+def bad_slot_batches(stamp):
+    raw = slot_batch(stamp)
+    assert stamp.startswith(b"1")
+    for bad in (raw[:-1], raw+b"+", raw.replace(b"cache\nroot",b"cache",1),
+                raw.replace(b"/7/.\0",b"/7\0",1), raw.replace(b"/slot\0",b"/other\0",1),
+                raw.replace(b"7 81",b"7 83",1), raw.replace(b"42 7",b"43 7",1),
+                raw.replace(b"41c0",b"41ed"), raw.replace(b"41c0",b"a1ff"),
+                raw.replace(b"3 40 ",b"0 40 "),raw.replace(b"4.000000000",b"4.00000000"),
+                raw.replace(b"8180",b"a1ff"), raw.replace(b"8180 1 ",b"8180 2 ")):
+        assert bad!=raw
+        yield bad
+
+
 def proof_slots(planner):
     """Validate binary observations and all slot headers before a miss."""
     def check(raw,rc=2,expected=b""):
@@ -2075,6 +2101,9 @@ def proof_slots(planner):
     last=slot(9,payload)
     for valid in (empty,first,last,slot(34,large),slot(34,large,9000)):
         check(b"P"+valid,0,valid)
+        check(b"P"+slot_batch(valid),0,valid)
+    for bad in bad_slot_batches(first):
+        check(b"P"+bad)
     for bad in (empty[:-1],first[:-1],last+b"+",slot(64),slot(34,b"unrelated"),
                 slot(34,large[:-1],9000),slot(34,large+b"+"),slot(34,payload,len(payload)-1),
                 first.replace(b"8180 1 ",b"8180 2 "),first.replace(b"41c0",b"41ed")):
@@ -5930,6 +5959,7 @@ def native_publication(planner, slot, image):
     for op,before,verdict in ((b"m",empty,b"N"),(b"m",existing,b"R"),(b"h",existing,b"H")):
         request = b"\0"+op+before+b"\0"+before+packed
         native_compare(planner, request, raw, verdict)
+        native_compare(planner, b"\0"+op+before+b"\0"+slot_batch(before)+packed, raw, verdict)
         for wrong in (None, "/dev/null", raw[:-1], raw+b"\0", bytes([raw[0]^1])+raw[1:]):
             native_compare(planner, request, wrong)
         for wrong in (request[:-1], request+b"+", request[:-2]+bytes([request[-2]^1])+b"+",
@@ -5938,6 +5968,8 @@ def native_publication(planner, slot, image):
     native_compare(planner, b"\0h"+empty+b"\0"+empty+packed, raw)
     for before, verdict in ((empty,b"N"),(existing,b"R")):
         check(b"B"+before,before)
+        check(b"B"+slot_batch(before),before)
+        check(b"M"+before+b"\0"+slot_batch(before)+payload,verdict)
         check(b"M"+before+b"\0"+before+payload,verdict)
         check(b"H"+before+b"\0"+before+payload,b"H" if verdict==b"R" else b"")
         for invalid in (before[:-1], before+b"\0", before.replace(b"41c0",b"41ed"),
@@ -5945,6 +5977,13 @@ def native_publication(planner, slot, image):
                         before[:1]+b"65521"+before[1+len(number):]):
             check(b"B"+invalid)
             check(b"M"+invalid+b"\0"+invalid+payload)
+    for broken in bad_slot_batches(existing):
+        check(b"B"+broken)
+        check(b"M"+existing+b"\0"+broken+payload)
+    fresh_batch = slot_batch(existing)
+    for changed in (fresh_batch.replace(b"7 81",b"7 83"),fresh_batch.replace(b"7 82",b"7 84"),
+                    fresh_batch.replace(b"456789",b"456788"),slot_batch(empty)):
+        check(b"H"+existing+b"\0"+changed+payload)
     for changed in (existing.replace(b"8180",b"a1ff"),existing.replace(b"8180 1 ",b"8180 2 "),
                     existing.replace(b"42 7 82",b"99 7 82")):
         check(b"B"+changed)
@@ -6161,7 +6200,7 @@ esac
     out.write_bytes(b"previous")
     assert b"changed before publication" in run("hit",2)
     assert out.read_bytes()==b"previous" and slot.read_bytes()==b"winner"
-    for conflict in ("absent","replaced","directory"):
+    for conflict in ("absent","replaced","symlink","directory"):
         slot.unlink()
         if conflict!="absent":
             slot.write_bytes(b"stale")
@@ -6176,13 +6215,24 @@ esac
                     shutil.copytree(root/"old",cache)
                 if conflict=="replaced":
                     slot.rename(root/"old slot")
-                slot.write_bytes(b"winner")
+                if conflict=="symlink":
+                    # Same underlying inode and unchanged slot. The cache
+                    # name itself became indirect after the initial probe.
+                    cache.rename(root/"held")
+                    cache.symlink_to(root/"held",target_is_directory=True)
+                else:
+                    slot.write_bytes(b"winner")
             finally:
                 go.touch()
                 stdout,stderr = proc.communicate(timeout=30)
             assert proc.returncode==2 and not stdout and b"changed before publication" in stderr,(conflict,stderr)
-        assert out.read_bytes()==b"previous" and slot.read_bytes()==b"winner"
-        assert not list(root.rglob(".c100.*"))
+        if conflict=="symlink":
+            assert cache.is_symlink() and slot.read_bytes()==b"stale"
+            cache.unlink()
+            (root/"held").rename(cache)
+        else:
+            assert slot.read_bytes()==b"winner"
+        assert out.read_bytes()==b"previous" and not list(root.rglob(".c100.*"))
         ready.unlink()
         go.unlink()
     slot.unlink()
@@ -6274,6 +6324,16 @@ if [ "$2" = '%u:%a' ]; then
         failed) printf '%s:700\n' "$(id -u)"; exit 1 ;;
     esac
     case "$MODE" in nul|failed) exit 0 ;; esac
+fi
+if [ "$1" = '--printf=%n\0%u %d %i %f %h %s %.9Y %.9Z\n' ]; then
+    case "$MODE" in
+        swapped_cache) exec "$REAL_STAT" "$1" -- "$4" "$3" "$5" ;;
+        failed_cache) "$REAL_STAT" "$@"; exit 1 ;;
+        short_cache) exec "$REAL_STAT" "$1" -- "$3" "$4" ;;
+        late_cache)
+            if [ -e "$SEEN" ]; then "$REAL_STAT" "$@"; exit 1; fi
+            : > "$SEEN" ;;
+    esac
 fi
 if [ "$1" = -L ] && [ "$#" -ge 8 ]; then
     case "$MODE" in
@@ -6398,6 +6458,17 @@ dd if=/dev/zero bs=512001 count=1 status=none >> "$2"
     build("miss", entry=("--project", root), **inject, MODE="normal", C100_CACHE_TOOLCHAIN="")
     snapshot = {p:p.read_bytes() for p in cache.iterdir()}
     assert b"c100-direct-v2 " in saved
+    # The cache key includes PATH. Target the warm entry created
+    # with the stat wrapper installed and distrust either observation.
+    for mode in ("swapped_cache","failed_cache","short_cache","late_cache"):
+        before = log.read_bytes()
+        out.write_bytes(b"unchanged")
+        p = invoke("build", "--project", root, "--cache", cache, "-o", out, **inject,
+                   MODE=mode, SEEN=str(root/"probe"), C100_CACHE_TOOLCHAIN="", status=2)
+        reason = b"changed before publication" if mode=="late_cache" else b"unsafe native cache entry"
+        assert reason in p.stderr and not p.stdout, p
+        assert out.read_bytes()==b"unchanged" and {p:p.read_bytes() for p in cache.iterdir()}==snapshot
+        assert log.read_bytes()==before and not list(root.glob(".c100.*"))
     for label in ("", "fresh"):
         seen = root/"seen"
         before = log.read_bytes()

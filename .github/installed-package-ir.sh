@@ -851,17 +851,17 @@ exercise_cli() {
             cacheIdentities++
             next
         }
-        if ($2=="/bin/stat" && NF==13 && $4=="stat" && $10=="--" && $8=="%u %d %i %f") {
-            if ($6=="-c" && $12=="/proc/self/fd/6/compiled code") cachePaths++
-            else if ($6=="-Lc" && $12=="/proc/self/fd/7") cacheDirs++
-            else reject()
+        if ($2=="/bin/stat" && $4=="stat" && $6=="--printf=%n\\\\0%u %d %i %f %h %s %.9Y %.9Z\\\\n") {
+            if ($8!="--" || $10!="/proc/self/fd/6/compiled code" || $12!="/proc/self/fd/7/.") reject()
+            if (NF==13) cacheAbsent++
+            else if (NF==15 && $14 ~ /^\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
+                if (cacheSlot!="" && cacheSlot!=$14) reject()
+                cacheSlot=$14
+                cacheSlots++
+            } else reject()
             next
         }
         if ($2=="/bin/stat" && NF==13 && $4=="stat" && $6=="-c" && $10=="--") {
-            if ($8=="%u %d %i %f %h %s %.9Y %.9Z" && $12 ~ /^\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
-                cacheSlots++
-                next
-            }
             if ($8=="%u:%h" && ($12 ~ /^\/proc\/self\/fd\/7\/[.]c100[.][A-Za-z0-9]+\/record$/ ||
                                $12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/observed$/)) {
                 cacheOwners++
@@ -1206,7 +1206,7 @@ exercise_cli() {
             nativeChecks!=2 || nativeGraphs!=nativeChecks ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5+5+1 || benchmarks!=1 ||
             keySizes!=2 || productSizes!=1 || apiInputs!=4 || lockInventories!=2*5 ||
-            cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
+            cacheIdentities!=4 || cacheAbsent!=3 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
             boundedVM!=78 || boundedNative!=52 || measures!=3*(1+26) || fixtures!=78 || caseLists!=3 || summaries!=3 ||
