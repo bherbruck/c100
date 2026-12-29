@@ -734,6 +734,81 @@ def async_templates(cli, zero):
         assert [row["id"] for row in checked["api"]] == ["pending.main"]
 
 
+def callback_syntax(cli, zero):
+    """Callback results are base types. Diagnose against the enclosing grammar."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "main.c100"
+
+        def compare(marked, *messages):
+            parts = ("module demo; /* λ */\r\n" + marked).split("|")
+            assert len(parts) == 2 * len(messages) + 1
+            src.write_text("".join(parts))
+            reports = [json.loads(run(tool, "check", src, "--json", "--root", root,
+                                      status=int(bool(messages)))) for tool in (zero, cli)]
+            assert reports[0] == reports[1], (marked, reports)
+            issues = reports[0]["diagnostics"]
+            assert len(issues) == len(messages), (marked, issues)
+            start = len(parts[0].encode())
+            for i, (issue, message) in enumerate(zip(issues, messages)):
+                end = start + len(parts[i*2+1].encode())
+                assert (issue["code"], issue["start"], issue["end"], issue["message"]) == (
+                    "E0100", start, end, message), (marked, issue)
+                start = end + len(parts[i*2+2].encode())
+
+        name = "Expected identifier"
+        for result in ("|fn|(i32)->i32", "fn_ref|(|i32)->i32", "async |fn|(i32)->i32"):
+            cb = "fn(i32)->" + result
+            compare("void f(" + cb + " x){}", name)
+            compare("struct R{" + cb + " field;};", name)
+            compare(cb + " f<T>(){return missing;}", name)
+            compare("void f<T>(" + cb + " x){}void g(" + cb + " x){f::<i32>(x);}", name, name)
+            compare("void f(){auto g=fn(" + cb + " x)->i32{return 1;};}", name)
+            compare("import absent; void f(" + cb + " x){}", name)
+            raw = result.startswith("|fn|")
+            compare("type A=" + cb + ";", name if raw else "Expected ';'")
+            compare("void f(fn(" + cb + ")->i32 x){}", name if raw else "Expected ')'")
+            compare("void f(Option<" + cb + "> x){}", name if raw else "Expected '>'")
+            compare("void f<T>(){}void g(){f::<" + cb + ">();}", name if raw else "Expected '>'")
+        compare("void f<T>(){fn(T|)|->T[2] x=missing;}", name)
+        compare("void f<T>(){fn_ref(T)|->|T[2] x=missing;}", "Expected ';'")
+        compare("void f<T>(){}void g(){f::<fn(i32)->i32|[|2]>();}", "Expected '>'")
+        compare("slice<|fn|(T)->T> f<T>(){return missing;}", name)
+        compare("void f<T>(){}void g(){f::<slice<fn_ref|(|i32)->i32>>();}", "Expected '>'")
+        for alias in ("async", "fn_ref"):
+            compare("type " + alias + "=i32;type A=fn(i32)->" + alias + ";")
+            compare("type " + alias + "=i32;struct R{fn(i32)->" + alias + " f;};")
+        compare("type Step=fn(i32)->i32;type Pick=fn(bool)->Step;void f(Pick p){}")
+        compare("void f(){auto pair=fn(i32 n)->i32[2]{return [n,n];};}")
+
+        # Force incremental lexing. An arrow can survive in the reused
+        # prefix or appear only in changed tokens. Neither failed edit
+        # may disturb the callable result of the previous generation.
+        prefix = "module demo; /*" + "x" * 17000 + "*/ "
+        main = "i32 main(){return 42;}"
+        stream = cli.with_name("c100-ir")
+        good = "void f(fn(i32)->" + " " * 24 + "i32 x){}"
+        for old in (good, "void f(i32 x){}"):
+            src.write_text(prefix + old + main)
+            with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env={"PATH": ""}) as child:
+                try:
+                    assert json.loads(child.stdout.readline())["ok"]
+                    edit = prefix + good.replace("i32 x", "fn_ref(i32)->i32 x") + main
+                    src.write_text(edit)
+                    start = edit.index("fn_ref") + len("fn_ref")
+                    out, _ = child.communicate("reload 1\ncall main\nquit\n", timeout=10)
+                    failed, called = map(json.loads, out.splitlines())
+                    assert child.returncode == 0 and not failed["ok"] and failed["revision"] == 1
+                    issue, = failed["diagnostics"]
+                    assert (issue["code"], issue["start"], issue["end"]) == (
+                        "E0100", start, start + 1), failed
+                    assert called["ok"] and called["revision"] == 1 and called["value"] == 42
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+
 def inline_results(cli, zero):
     """Bind concrete callback results in their declaration's scope."""
     with tempfile.TemporaryDirectory() as directory:
@@ -3545,6 +3620,7 @@ if __name__ == "__main__":
     async_contexts(args.cli.resolve(), args.zero.resolve())
     numeric_contexts(args.cli.resolve(), args.zero.resolve())
     async_templates(args.cli.resolve(), args.zero.resolve())
+    callback_syntax(args.cli.resolve(), args.zero.resolve())
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())

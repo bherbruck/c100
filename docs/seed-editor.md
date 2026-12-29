@@ -271,6 +271,14 @@ A rejected body that ends mid-expression can report the missing token
 at the original EOF position. Without a matching expectation the editor
 keeps its generic syntax or depth error.
 
+The result after a callback arrow must be a base type. For example,
+`fn(i32)->fn_ref(i32)->i32` parses `fn_ref` as a possible type name.
+The unexpected token is the opening parenthesis. In a parameter list
+the editor can report a missing identifier there. In a type alias
+it reports a missing semicolon instead. The compiler checks the
+enclosing declaration before attempting to resolve that name or visit
+a missing import. A named alias for a returned thin callback is valid.
+
 A declaration collision or missing public member can include a private
 `N<offset> <length>` line. Both numbers are canonical decimal byte
 counts relative to the primary diagnostic span. The editor accepts only
