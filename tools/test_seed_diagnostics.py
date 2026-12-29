@@ -1673,6 +1673,17 @@ def grouped_constructors(cli, zero):
                     "E0400", literal)
         compare("Option<i32> f(){return Some(fn()->i32{return true;});return +;}", "E0100", "+")
 
+        # The checked initializer precedes the ownership restriction
+        # on storing a capture. A valid return still fails at the literal.
+        for wrapper in ("alloc({})", "[{}]"):
+            for term, code, note in (("bad", "E0301", b""), ("true", "E0400", b"Ti32 bool\n"),
+                                     ("x", "E0500", None)):
+                literal = "fn[x]()->i32{return " + term + ";}"
+                compare("void f(){i32 x=1;auto a=" + wrapper.format(literal) + ";}",
+                        code, literal if term == "x" else term, editor_note=note)
+        call = "free(fn[x]()->i32{return bad;},other)"
+        compare("void f(){i32 x=1;" + call + ";}", "E0500", call)
+
         for body in (
                 "Option<i32> f(){return (((Some)))(42);}",
                 "Option<i32> f(){Option<i32> x=(((Some))(42));return x;}",

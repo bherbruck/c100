@@ -224,36 +224,37 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
 }
 
 void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
+    if ((code==400 || code==500) && id==0 && reg(RETRY_SYNTAX)==1 &&
+        reg(DEPTH)<=8 && reg(LAMBDA_TAIL)!=0) {
+        auto earlier=lambdaReturnFailure(begin,end,code==500);
+        if (earlier.first!=0) {
+            code=earlier.code;
+            begin=start(earlier.first);
+            end=finish(earlier.last);
+            limit=0;
+            requested=0;
+            typeReason(earlier.rule);
+            // Discard both parts of the consumer's failed conversion.
+            // A literal mismatch has its own destination and type.
+            i32 actual=0;
+            if (earlier.expected!=0) { actual=BOOL; }
+            if (sourceDetail()) {
+                set(VM_FRAME,jsonTable()+JSON_EXPECTED,earlier.expected);
+                set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
+            }
+            if (editorDetails()) {
+                set(CERT_STATE,EDITOR_EXPECTED,earlier.expected);
+                set(CERT_STATE,EDITOR_ACTUAL,actual);
+                set(CERT_STATE,EDITOR_VALUE,0);
+            }
+        }
+    }
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
     // Array widths can exceed the materialization budget before the
     // declaration reaches its initializer. Keep a syntax failure first.
     if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH ||
          id==CAP_CELLS_PER_ARRAY) && reg(RETRY_SYNTAX)==1) {
-        if (code==400 && id==0 && reg(DEPTH)<=8 && reg(LAMBDA_TAIL)!=0) {
-            auto earlier=lambdaReturnFailure(begin,end);
-            if (earlier.first!=0) {
-                code=earlier.code;
-                begin=start(earlier.first);
-                end=finish(earlier.last);
-                limit=0;
-                requested=0;
-                typeReason(earlier.rule);
-                // Discard both parts of the consumer's failed conversion.
-                // A literal mismatch has its own destination and type.
-                i32 actual=0;
-                if (earlier.expected!=0) { actual=BOOL; }
-                if (sourceDetail()) {
-                    set(VM_FRAME,jsonTable()+JSON_EXPECTED,earlier.expected);
-                    set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
-                }
-                if (editorDetails()) {
-                    set(CERT_STATE,EDITOR_EXPECTED,earlier.expected);
-                    set(CERT_STATE,EDITOR_ACTUAL,actual);
-                    set(CERT_STATE,EDITOR_VALUE,0);
-                }
-            }
-        }
         // A syntax retry resets DEPTH. Keep room for a recovery walk
         // only when the original checker is near the top of its stack.
         if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }
@@ -4752,11 +4753,15 @@ struct ReturnFailure { i32 first; i32 last; i32 code; i32 rule; i32 expected; };
 
 // Diagnostic-only walk. Never check the deferred body in the caller's
 // mutable scope, emit code or change the specialization queue.
-ReturnFailure lambdaReturnFailure(i32 begin,i32 end) {
+ReturnFailure lambdaReturnFailure(i32 begin,i32 end,bool storage) {
     auto keep=ReturnFailure{first:0,last:0,code:0,rule:0,expected:0};
     i32 s=reg(LAMBDA_TAIL);
     if (s==0 || kind(s)!=FN || io_get(PUBLIC,s)!=reg(MODULE_ID) ||
         start(s)<begin || finish(s)>end || s==reg(CURRENT)) { return keep; }
+    // Allocation and aggregate storage reject a capturing literal before
+    // its queued body runs. Never replace an enclosing ownership failure
+    // (for example free with the wrong arity) or a capture-list error.
+    if (storage && (start(s)!=begin || finish(s)!=end || firstCapture(s)==0)) { return keep; }
     i32 parent=io_get(PUBLIC,s-1);
     if (parent!=0 && parent!=reg(CURRENT)) { return keep; }
     i32 t=io_get(PUBLIC,s+1)+1;

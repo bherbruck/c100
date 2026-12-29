@@ -77,9 +77,12 @@ first `return` can take precedence. For example, in
 diagnostic is `E0301` at `absent`. The recovery walk recognizes missing
 leading names, misplaced `result`, constructor alternatives and boolean
 literals returned to numeric slots. It uses the lambda's parameters,
-captures and module bindings. It does not execute the body or mutate
-the caller's loans. Other forms, including an error after a prior local
-statement, can still report the enclosing conversion first.
+captures and module bindings. For a capturing lambda in an allocation
+or array, the initializer's error also precedes the storage restriction.
+A valid body still produces an ownership error at the stored literal.
+The walk does not execute the body or mutate the caller's loans.
+Other forms, including an error after a prior local statement, can still
+report the enclosing conversion first.
 
 After rejecting a plain JSON check during declaration processing,
 the checker can also report syntax failures in other declarations
