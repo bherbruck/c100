@@ -1819,6 +1819,98 @@ i32 rewritten(i32 p,i32 q,i32 a,i32 b,i32 t){
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def nested_casts(path, compare, cli, zero, traps):
+    # Specialization stops before the body of atom. Its result is
+    # fresh, typed and attributed to a call site in the helper file.
+    helper = path.with_name("castlib.c100")
+    helper.write_text("""module castlib;
+i32 atom(i32 v){i32 x=v;return x;}
+pub u64 pack(i32 a,i32 b){return cast<u64>(atom(a))*4294967296+cast<u64>(atom(b));}
+pub i64 upper(u64 x){return -1-cast<i64>(x);}
+pub u64 bad(i32 a,i32 b){return cast<u64>(atom(a))*8589934596+cast<u64>(atom(b));}
+pub i64 lower(u64 x){return -2-cast<i64>(x);}
+pub i32 same(i32 a,i32 b){return atom(a)+atom(b);}
+""")
+    source = """module castcheck;
+import castlib;
+u64 packed(i32 a,i32 b){return castlib.pack(a,b);}
+u64 large(i32 a,i32 b){return castlib.bad(a,b);}
+i64 upperCall(u64 x){return castlib.upper(x);}
+i64 lowerCall(u64 x){return castlib.lower(x);}
+i32 independent(i32 a,i32 b){return castlib.same(a,b);}
+u64 plus(i32 x){return 9223372036854775807+cast<u64>(x);}
+i32 different(i32 x,i32 y){u64 a=cast<u64>(x);return y-1;}
+i64 skip(u64 x,bool run){if(run){i64 a=cast<i64>(x);}return -2-cast<i64>(x);}
+i64 narrow(u64 x){i64 v=cast<i64>(x);return -1-v;}
+i32 leak(i64 x){u32 a=cast<u32>(x);return cast<i32>(x);}
+u64 huge(i32 x){return cast<u64>(x)*8589934597;}
+i32 saved(i32 a,i32 b,i32 n){
+ i32 total=castlib.same(a,b);
+ if(n<0 || n>total){return 0;}
+ return total-n;
+}
+i32 stale(i32 a,i32 b,i32 n){
+ i32 total=castlib.same(a,b);
+ if(n<0 || n>total){return 0;}
+ total= -2147483648;
+ return total-n;
+}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            first, product, second, total = rows(data, "packed")
+            assert first["enforcement"] == second["enforcement"] == mode
+            assert product["kind"] == total["kind"] == "overflow"
+            assert product["status"] == "proved"
+            assert [g["status"] for g in rows(data, "saved")] == ["unknown", "proved"]
+            assert total["status"] == "proved"
+            assert all(row["origin"] == "castlib" for row in rows(data, "packed"))
+            calls = [t for t in data["inventory"]["formulas"]["terms"]
+                     if t["functionId"] == first["functionId"] and t.get("role") == "call-result"]
+            assert len(calls) == 2 and calls[0]["id"] != calls[1]["id"]
+            for term, expr in zip(calls, (b"atom(a)", b"atom(b)")):
+                site = term["source"]
+                assert site["module"] == "castlib"
+                assert helper.read_bytes()[site["start"]:site["end"]] == expr
+            for fn in ("upperCall", "plus", "narrow"):
+                cast, op = rows(data, fn)
+                assert cast["enforcement"] == mode and op["status"] == "proved"
+            for fn in ("large", "lowerCall", "independent", "different", "skip", "leak", "huge", "stale"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    # 2147483647 * 8589934596 is UINT64_MAX - 3. Both casts
+    # succeed but a low part of 4 still overflows.
+    for call in ("packed -1 0", "packed 1 -1", "large 2147483647 4", "lowerCall 9223372036854775807",
+                 "upperCall 9223372036854775808", "independent 2147483647 1", "plus -1",
+                 "different 0 -2147483648", "skip 9223372036854775807 false", "leak 2147483648",
+                 "huge 2147483647", "saved 2147483647 1 0", "stale 1 1 1"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        trap = re.fullmatch(rb"(T0001|T0009) at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == (int(trap[2]), int(trap[3]))
+                       and g["kind"] == ("cast" if trap[1] == b"T0009" else "overflow")
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, code, site in (("packed(-1,1)", b"T0009", "cast<u64>(atom(a))"),
+                             ("large(2147483647,4)", b"T0001", "cast<u64>(atom(a))*8589934596+cast<u64>(atom(b))")):
+        start = helper.read_text().index(site)
+        result = traps(source + "i32 main(){u64 x=" + expr + ";return 0;}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+    helper.unlink()
+
+
 def guarded_offsets(path, compare, cli, zero, traps):
     # A guard can cross a pure helper boundary in either direction, but
     # needs the same range and operands on every path reaching its use.
@@ -2691,6 +2783,7 @@ def exercise(folder, cli, zero):
 
     guarded_paths(path, compare, cli, zero, traps)
     guarded_offsets(path, compare, cli, zero, traps)
+    nested_casts(path, compare, cli, zero, traps)
 
     # An exact array extent, the lengths of its projected views and
     # fresh payloads from each read are distinct pieces of evidence.

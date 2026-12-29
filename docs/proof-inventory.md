@@ -765,6 +765,35 @@ all 256 inputs for 64 pairs of signed `i8` shifts, including the
 asymmetric minimum. It also checks strict diagnostics and the trap span
 of the earlier guard when that guard fails.
 
+### Cast ranges on nested calls
+
+An opaque integer result from a nested direct call now gets a fresh
+typed term. The term belongs to the analyzed caller. Its source names
+the file and span of the actual call expression, even inside an imported
+helper. No additional helper body or postcondition is assumed. Selected
+comparisons can also supply lower bounds on an exact sum or product,
+so a caller can still reason about a helper result that exposes a sum.
+
+For example, after a successful conversion from `i32` to `u64` the
+value lies in [0, 2147483647]. Packing two such values as
+`high*4294967296+low` fits in `u64`. Each conversion can still fail.
+The standalone checker searches up to 24 preceding facts for the same
+operand and a successful cast to the opposite signedness. For an
+unsigned source converted to a signed type, both zero and the signed
+upper bound apply. Independently, stage zero can establish the zero
+lower bound of a product from the earlier nonnegative operand guards.
+Its upper bound remains a separate obligation.
+
+On the same `8ba14685` file, merging the larger-offset rule into
+`5891a448` reproduced the preceding counts. With the cast rules,
+standalone proofs rise from 4,985 to 5,053 and unsupported results drop
+from 223 to 25. Stage zero rises from 5,068 to 5,092 proofs. Neither
+loses a proof, visit or refutation. Of 10,017 checks, 154 are now proved
+only by stage zero and 115 only by the standalone checker. The
+`nested_casts` tests exercise both cast directions, distinct calls,
+guarded overflow of the product and final sum, and byte spans across
+modules in both interpreters and optimized and unoptimized native code.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
