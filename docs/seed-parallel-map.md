@@ -493,6 +493,12 @@ policies take three scalars. The server uses six callbacks to poll,
 accept, check the user, receive, publish and close. The client uses
 four to send, poll, receive and publish. The tests distinguish a full
 32,768-byte packet from an oversized packet in both directions.
+The compiler-only `//+cred` block opens named session endpoints and
+checks peer credentials. Both policies take two scalars. The peer check
+uses one callback for the kernel request. Opening uses ten callbacks
+to build the address, create and attach the socket, check the peer,
+close on failure and publish on success. Tests cover missing credentials,
+malformed lengths, different user IDs and descriptor cleanup.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.

@@ -2003,6 +2003,45 @@ bool sessionClient(isize socket,isize offset,isize size,SessionRequest send,
     return true;
 }
 
+// Linux SO_PEERCRED returns three 32-bit fields. The adapter supplies
+// the returned byte count and zero-extended UID. Reject an absent UID
+// even if the call reports success and the size is unchanged.
+type ReadCredential = fn(isize fd,slice_mut<isize> details)->isize;
+bool sessionPeer(isize fd,isize uid,ReadCredential read) {
+    if (fd<0 || uid<0 || uid>=4294967295) { return false; }
+    isize[2] details=[-1,-1];
+    return read(fd,view_mut(details,0,2))==0 && details[0]==12 && details[1]==uid;
+}
+
+// The abstract address has a fixed 16-byte family, prefix and UID,
+// followed by the session name. Both server modes share one listener
+// path. A failed bind, listen, connect or credential check owns exactly
+// one descriptor until close. Only a ready endpoint is published.
+type SessionValue = fn(isize value)->void;
+type SessionAttach = fn(isize fd,isize size)->isize;
+bool sessionOpen(isize length,isize mode,SessionStatus identity,
+                 SessionValue setUser,SessionValue copyName,SessionStatus create,
+                 SessionAttach connect,SessionAttach bind,SessionAttach listen,
+                 SessionReady trusted,SessionClose close,SessionValue publish) {
+    if (length<=0 || length>64 || mode<0 || mode>2) { return false; }
+    isize uid=identity();
+    if (uid<0 || uid>=4294967295) { return false; }
+    setUser(uid);
+    isize i=0;
+    while (i<length) { copyName(i); i=i+1; }
+    isize fd=create();
+    if (fd<0) { return false; }
+    bool ready=false;
+    if (mode==1) {
+        ready=connect(fd,length+16)==0 && trusted(fd);
+    } else {
+        ready=bind(fd,length+16)==0 && listen(fd,32)==0;
+    }
+    if (!ready) { close(fd); return false; }
+    publish(fd);
+    return true;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -2152,6 +2191,7 @@ void emit(i32 size) {
 // @lives84 and @lives85 launch and collect the private session worker.
 // @flush86 delivers buffered products, results and diagnostics.
 // @frame87 and @frame88 receive client requests and exchange one reply.
+// @local89 and @local90 check peer credentials and open named endpoints.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -2257,6 +2297,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+life\n */ 749117515999424303)) { return 65; }
     if (bytesAt(p+4,/* //+flow\n */ 754193973969104687)) { return 66; }
     if (bytesAt(p+4,/* //+chan\n */ 751645288785719087)) { return 67; }
+    if (bytesAt(p+4,/* //+cred\n */ 748834980014796591)) { return 68; }
     return 0;
 }
 
@@ -2362,6 +2403,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==86) { ints=3; limit=4; }
     if (index==87) { ints=3; limit=9; }
     if (index==88) { ints=3; limit=7; }
+    if (index==89) { ints=2; limit=3; }
+    if (index==90) { ints=2; limit=12; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -2545,6 +2588,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==65) { first=84; limit=86; prefix=495623498092; }
     if (policy==66) { first=86; limit=87; prefix=448613674086; }
     if (policy==67) { first=87; limit=89; prefix=435626799718; }
+    if (policy==68) { first=89; limit=91; prefix=465490374508; }
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
@@ -2586,7 +2630,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=88) {
+        if (index>=36 && index<=90) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -2718,9 +2762,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[67] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[68] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[90] starts=[0,0,0,
+    i32[92] starts=[0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -2758,7 +2802,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,90));
+            n=policyBytes(p,policy,view_mut(starts,0,92));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -2793,7 +2837,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=67)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=68)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
