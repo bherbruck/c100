@@ -2864,6 +2864,11 @@ isize proofOptions(usize stack,usize argc,usize editor,TaskOption matches,
 // including the child's separate proof bytes on action 21. The caller
 // exits on a negative result rather than falling through to that path.
 #pure isize editorRoute(isize service,isize action,isize offset,isize value) {
+    // The proof planner has no live image or mailbox.
+    if (action==65) {
+        if (service==0 && offset>=0 && offset<=3 && value==0) { return 65; }
+        return -1;
+    }
     if (service!=57 && service!=70 && service!=80) {
         // Both live workers operate on a private candidate image.
         // Lexical and checked ranges use the same bounded copier.
@@ -3515,6 +3520,16 @@ isize timingRequest(isize action,isize query,isize role,isize entry,usize argv,u
                     ServerSlot restore) {
     isize clock=2;
     isize error=0;
+    // One planner process per event. Return three base-10^9 limbs
+    // from the same sample, including a legitimate all-zero reading.
+    if (action==65) {
+        if (role!=0 || query<0 || query>3 || started>9223372036854775807) { return -2; }
+        if (query==1) { return cast<isize>(started/1000000000000000000); }
+        if (query==2) { return cast<isize>((started/1000000000)%1000000000); }
+        if (query==3) { return cast<isize>(started%1000000000); }
+        clock=1;
+        error=-2;
+    }
     if (action==40) {
         if (query==5 && (role==1 || role==3 || role==4)) {
             if (entry==6) { return 1; }
@@ -3538,13 +3553,18 @@ isize timingRequest(isize action,isize query,isize role,isize entry,usize argv,u
         clock=1;
         error=-2;
     } else {
-        if (action!=63) { return -2; }
+        if (action!=63 && action!=65) { return -2; }
     }
     isize[2] parts=[-1,-1];
     if (read(clock,view_mut(parts,0,2))!=0 || parts[0]<0 || parts[1]<0 ||
         parts[1]>=1000000000 || parts[0]>18446744073 ||
         (parts[0]==18446744073 && parts[1]>709551615)) { return error; }
     usize now=cast<usize>(parts[0])*1000000000+cast<usize>(parts[1]);
+    if (action==65) {
+        if (now>9223372036854775807) { return -2; }
+        save(now);
+        return 1;
+    }
     if (query==0) {
         save(now);
         if (clock==2) { return 1; }
@@ -4306,7 +4326,7 @@ void emit(i32 size) {
 // @paths127 stages project filenames and selects granted file operations.
 // @spawn128 supervises pinned compiler, linker and live image processes.
 // @tools129..130 pin native tools and select individual build operations.
-// @clock131 gates benchmark reporting and finite enumeration CPU timing.
+// @clock131 gates benchmark, proof cache and enumeration timing.
 // @notes132..133 mediate session metadata probes and saved watch reports.
 // @pulls134..135 refill live and editor input and stage command bytes.
 // @certs136..137 protect live proof selectors and bound evidence reads.

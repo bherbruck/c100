@@ -4331,7 +4331,30 @@ isize timeTest(isize op,isize query,usize start,ClockRead read){
 isize timeGate(isize query,isize role,isize dir){
     return timingRequest(40,query,role,dir,0,0,neverClock,noSwapTime,noSaveTime,noPeakTime,noRestoreTime);
 }
+isize proofMax(isize id,slice_mut<isize> parts){
+    #check(id==1 && parts.len==2);
+    parts[0]=9223372036; parts[1]=854775807; return 0;
+}
+isize proofOverflow(isize id,slice_mut<isize> parts){
+    parts[0]=9223372036; parts[1]=854775808; return 0;
+}
+void saveProofTime(usize stamp){#check(stamp==9223372036854775807);}
+isize proofReading(isize query,usize start,ClockRead sample,TaskAction save){
+    return timingRequest(65,query,0,0,0,start,sample,noSwapTime,save,noPeakTime,noRestoreTime);
+}
 void clockPolicy(){
+    #check(editorRoute(0,65,0,0)==65 && editorRoute(0,65,3,0)==65);
+    #check(editorRoute(0,65,4,0)==-1 && editorRoute(70,65,1,0)==-1);
+    #check(proofReading(0,0,proofMax,saveProofTime)==1);
+    #check(proofReading(0,0,proofOverflow,noSaveTime)==-2);
+    #check(proofReading(0,0,brokenClock,noSaveTime)==-2);
+    #check(proofReading(0,0,missingClock,noSaveTime)==-2);
+    #check(proofReading(1,9223372036854775807,neverClock,noSaveTime)==9);
+    #check(proofReading(2,9223372036854775807,neverClock,noSaveTime)==223372036);
+    #check(proofReading(3,9223372036854775807,neverClock,noSaveTime)==854775807);
+    #check(proofReading(3,0,neverClock,noSaveTime)==0);
+    #check(proofReading(4,0,neverClock,noSaveTime)==-2);
+    #check(timeTest(65,0,0,neverClock)==-2);
     #check(timeGate(5,1,6)==1 && timeGate(5,3,5)==0 && timeGate(5,4,6)==1);
     #check(timeGate(5,2,6)==-2 && timeGate(0,1,6)==-2 && timeGate(2,3,6)==-2);
     #check(timeGate(4,4,6)==-2 && timeTest(40,4,0,neverClock)==1);
@@ -5910,6 +5933,7 @@ def checked_policy(folder, stream, tools):
         ("input-byte", POLICY_CASE.replace("protocolPut(256,32767", "protocolPut(254,32767")),
         ("report-slot", POLICY_CASE.replace("sessionStat(0,36,7,8", "sessionStat(0,34,7,8")),
         ("report-clear", POLICY_CASE.replace("sessionReport(2,11,3,12", "sessionReport(1,11,3,12")),
+        ("clock-proof", POLICY_CASE.replace("proofReading(0,0,proofOverflow", "proofReading(0,0,proofMax")),
         ("clock-role", POLICY_CASE.replace("timeGate(2,3,6)", "timeGate(2,4,6)")),
         ("clock-range", POLICY_CASE.replace("timeTest(63,1,1000000,cpuReading)", "timeTest(63,1,1000001,cpuReading)")),
         ("tool-path", POLICY_CASE.replace("toolArg,relativeHead,noToolPin", "toolArg,toolHead,noToolPin")),

@@ -4,6 +4,7 @@ module direct;
 // Paths stay in the caller. The plan contains only positional indices
 // and fixed actions. An invalid invocation never exposes a partial plan.
 i32 io_host() { return 0; }
+i32 io_lock(i32 action, i32 a, i32 b) { return -1; }
 i32 io_mode() { return 0; }
 i32 io_async(i32 offset, i32 index) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
@@ -2001,7 +2002,7 @@ i32 nativeRecord(i32 op) {
 // S starts the request, A starts candidate replay, H or R records
 // its decision, D starts fresh derivation, P starts independent replay,
 // C ends replay and E ends staging. The legal traces are SAHE, SDPCE
-// and SARDPCE. Timestamps are decimal nanoseconds from GNU date.
+// and SARDPCE. Timestamps are decimal CLOCK_MONOTONIC nanoseconds.
 i32 cacheEvent(i32 p,i32 event,i32 previous) {
     if (p<0 || io_read(p)!=event) { return -1; }
     i32 end=scheduleNumber(p+1,9223372036854775807);
@@ -2227,12 +2228,26 @@ i32 cacheTransaction(i32 base,i32 bound,i32 count,i32 p) {
     return io_finish();
 }
 
+i32 cacheClock() {
+    if (io_read(1)!= -1 || io_lock(65,0,0)!=1) { return 2; }
+    i32 top=io_lock(65,1,0);
+    i32 mid=io_lock(65,2,0);
+    i32 low=io_lock(65,3,0);
+    if (top<0 || top>9 || mid<0 || mid>=1000000000 || low<0 || low>=1000000000) { return 2; }
+    u64 ns=(cast<u64>(top)*1000000000+cast<u64>(mid))*1000000000+cast<u64>(low);
+    if (ns>9223372036854775807) { return 2; }
+    cacheNanos(ns);
+    put(10);
+    return io_finish();
+}
+
 i32 cachePlan() {
     i32 op=io_read(0);
     if (op==73) { return cacheIdentity(); }
     if (op==85) { return cachePublication(); }
     if (op==78) { return cacheAdmission(); }
     if (op==80) { return proofObservation(); }
+    if (op==67) { return cacheClock(); }
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     i32 base=1;
     if (op==81 && io_read(1)==84) { op=84; base=2; }

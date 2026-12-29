@@ -2012,6 +2012,20 @@ def proof_slots(planner):
         assert (result.returncode,result.stdout,result.stderr)==(rc,expected,b""),(
             raw[:100],result.returncode,result.stdout[:100],result.stderr[:100])
 
+    # A clock request is exactly one byte. Read the monotonic sample
+    # with no fallback helper available and bound the planner receipt.
+    check(b"C\n")
+    check(b"C\x00")
+    check(b"CC")
+    import time
+    before = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    result = subprocess.run([planner,"--compiler"],input=b"C",capture_output=True,
+                            timeout=8,env={"PATH":""},check=True)
+    after = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    stamp = int(result.stdout)
+    assert before <= stamp <= after and result.stdout == f"{stamp}\n".encode()
+    assert not result.stderr
+
     def slot(number,payload=None,size=None):
         prefix=f"{number:02}\n42\n".encode()+b"42 7 81 41c0\n"*2
         if payload is None:

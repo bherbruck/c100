@@ -1409,7 +1409,7 @@ cache_inputs() {
 # A partial split must never publish an earlier row.
 cache_event() {
     printf '%s' "$1" >> "$work/events"
-    date +%s%N >> "$work/events" || fail 'cannot read proof clock'
+    printf C | "$bin/c100-plan" --compiler >> "$work/events" || fail 'cannot read proof clock'
 }
 cache_stage() {
     index=0
