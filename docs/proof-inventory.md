@@ -1266,7 +1266,7 @@ compilers with different analysis reasons.
 
 ### Standard library coverage
 
-Stage zero and the standalone compiler both prove all 2,034 obligations
+Stage zero and the standalone compiler both prove all 2,035 obligations
 for an entry importing all 26 standard modules. The test compares each
 source occurrence. The worker module contributes 114 obligations, 57 for
 CPU planning and 57 for checked job dispatch and publication.
@@ -1281,7 +1281,7 @@ The TLS preflight now uses this same function. This replaces the former
 four polling sites and three separate sites in `tls_budget`.
 
 Checking each module in its own importer also passes all 26 strict
-runs. That counts 2,272 obligations because imported dependencies recur
+runs. That counts 2,273 obligations because imported dependencies recur
 in different reports. To check a single module, import it in a fresh
 local entry file.
 
