@@ -712,6 +712,8 @@ exercise_cli() {
         # Each cached build checks the directory and key size, finds a
         # slot, admits a record or product, then reads or writes it.
         # The compiler edit benchmark makes one separate --compiler call.
+        # Include the cache hit and the two rejected true/false optimizer
+        # selections. Each consults llc before resolving an optimizer.
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
@@ -720,7 +722,7 @@ exercise_cli() {
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=33+synchronous+asynchronous+1 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=2*5+1 || benchmarks!=1 ||
-            llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
+            llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
             boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136+boundedNative || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
