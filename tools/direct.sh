@@ -64,7 +64,7 @@ help_text() {
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
-        'c100 serve FILE --session NAME [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT]' \
+        'c100 serve FILE --session NAME [--root DIR] [--locked PIN] [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--extend] [--locked DIR] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
@@ -556,6 +556,8 @@ EOF
             59) option=--live-native; scope=file ;;
             52) option=--serve; scope=file ;;
             55) option=--serve-watch; scope=file ;;
+            287) option=--serve-file; scope=graph ;;
+            288) option=--serve-file-watch; scope=graph ;;
             210) option=--live-file; scope=graph ;;
             135) option=--watch-file; scope=graph ;;
             136) option=--watch-project; scope=project ;;
@@ -600,7 +602,7 @@ EOF
         done
         shift "$argc"
         if [ "$scope" != file ]; then
-            case $op in 136|135|172|173) exec < /dev/null ;; esac
+            case $op in 136|135|172|173|287|288) exec < /dev/null ;; esac
             exec 3< "$root" 4< "$bin/.."
             if [ -n "$pins" ]; then exec 5< "$pins"; option=$option-locked; fi
             if [ "$scope" = graph ]; then

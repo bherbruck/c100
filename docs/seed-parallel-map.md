@@ -660,8 +660,11 @@ The compiler-only `//+srvc` block selects LSP, MCP and checker sessions
 before ordinary compiler requests. A denied checker or proof request
 cannot fall through to another command. Its second function distinguishes
 manual file reload, named file sessions and project servers, including
-watch and lock selection. Client arguments must be staged before the
-client role becomes visible.
+watch and lock selection. Rooted named files pass their entry and
+optional pin through the manual file-watch basename checks before
+staging a session name, tools or certificate. Only project servers can
+select an async task at startup. Client arguments must be staged before
+the client role becomes visible.
 
 The compiler-only `//+sget` block reads up to 4 MiB, or 8 MiB for the
 archive, documentation, graph formatter, proof scan and entry proof
