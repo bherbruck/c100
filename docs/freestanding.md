@@ -388,6 +388,31 @@ i32 apply(Option<Op> choice, i32 value) {
 }
 ```
 
+A tag can also describe an **absent** async callback. For example,
+a shared type can represent an immediate answer or work deferred to
+a hosted program. Freestanding code can return the immediate answer.
+
+```c100
+type Work = async fn(i32) -> i32;
+type Answer = Result<i32, Work>;
+
+Answer ready() { return Ok(42); }
+
+i32 read(Answer answer) {
+    match (answer) {
+        Ok(n) => { return n; }
+        Err(unused) => { return -1; }
+    }
+}
+```
+
+The inactive alternative still counts toward the tag's size and the
+match binding still costs one scratch cell. An enclosing tag can be
+copied, borrowed, matched or propagated with `?`. The direct compiler
+rejects a use of the async binding as a standalone value, including
+a call. It also rejects async implementations, async function
+parameters and arrays of async functions. No task runtime is linked.
+
 The direct profile excludes allocation, floating point, workers and tasks.
 A tag cannot store a borrowed callback or a capturing lambda.
 Unsupported operations in unused concrete functions also cause rejection.

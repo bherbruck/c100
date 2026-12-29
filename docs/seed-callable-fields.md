@@ -83,8 +83,11 @@ Live sessions accept named and inline thin signatures inside tags.
 An interactive VM task can retain a tagged async callback across a
 suspension. [Native live execution](seed-live-native.md#thin-functions)
 and [freestanding transforms](freestanding.md) require synchronous
-callbacks. Freestanding functions can pass tagged callbacks internally.
-The embedding boundary and C interfaces exclude callback payloads.
+callbacks for execution. Freestanding functions can pass tagged
+callbacks internally. An async signature is allowed in an inactive
+alternative such as `None` in `Option<async fn(i32) -> i32>`. It cannot
+supply an async implementation or a callable value. The embedding
+boundary and C interfaces exclude callback payloads.
 
 ## Seed limits
 
