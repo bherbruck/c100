@@ -99,6 +99,7 @@ const i32 FOREIGN_LOWER = 128;
 const i32 FOREIGN_LINK = 129;
 const i32 FOREIGN_LOCK = 130;
 const i32 FOREIGN_HEADER = 131;
+const i32 DECLARATIONS = 268;
 const i32 PROJECT = 48;
 const i32 ENTRY_FLAG = 49;
 const i32 VERIFY_SET = 50;
@@ -247,6 +248,8 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     // llvm and emit-llvm share the same checked emission plan.
     if (size == 4 && a == 108108118 && b == 109000000) { return EMIT_LLVM; }
     if (size == 9 && a == 101109105 && b == 116045108 && c == 108118109) { return EMIT_LLVM; }
+    // --c-declarations
+    if (size == 16 && a == 45045099 && b == 45100101 && c == 99108097 && triple(start+9,end) == 114097116 && triple(start+12,end) == 105111110 && triple(start+15,end) == 115000000) { return DECLARATIONS; }
     // --c-object
     if (size == 10 && a == 45045099 && b == 45111098 && c == 106101099 && triple(start+9,end) == 116000000) { return OBJECT_FILE; }
     // --c-imports
@@ -2413,6 +2416,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (end<0) { return 2; }
     i32 index=3;
     i32 pin=0;
+    i32 declarations=0;
     bool native=command==RUN || command==BUILD;
     bool scripted=native || command==TEST || command==EMIT_LLVM || command==INTERPRET;
     bool local=false;
@@ -2517,6 +2521,10 @@ i32 projectPlan(i32 command,i32 start) {
             pin=index;
             continue;
         }
+        if (key==DECLARATIONS && command==BUILD && declarations==0) {
+            declarations=index;
+            continue;
+        }
         if (key==EXPORT_NAME) {
             if (!addExport(exports,index,start,end)) { return 2; }
             exports=exports+1;
@@ -2557,13 +2565,14 @@ i32 projectPlan(i32 command,i32 start) {
     if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0 ||
         (input!=0 && (command!=RUN || input!=FILE_INPUT)))) { return 2; }
     if ((input!=0 && task==0 && !local) || (print && input>=STDIN)) { return 2; }
-    if (!api && exports!=0) { return 2; }
+    if (!api && (exports!=0 || declarations!=0)) { return 2; }
     send(index); send(3); send(pin); send(output);
     // Select the platform lock writer independently of the entry action.
     // Both run and build translate the private locked graph.
     if (secure) { send(TLS_LOCK); }
     else { if (local) { send(NET_LOCK); } }
     emitExports(exports);
+    if (declarations!=0) { send(DECLARATIONS); send(declarations); }
     if (grow) { send(EXTEND); send(0); }
     if (command==SERVE) {
         if (watching) { send(PROJECT_SERVE_WATCH); } else { send(PROJECT_SERVE); }
@@ -5502,6 +5511,7 @@ i32 filePlan(i32 command, i32 end) {
     bool adapterLock = false;
     i32 object = 0;
     i32 adapter = 0;
+    i32 declarations = 0;
     i32 credentials = 0;
     i32 task = 0;
     i32 input = 0;
@@ -5584,6 +5594,10 @@ i32 filePlan(i32 command, i32 end) {
             adapter = index;
             continue;
         }
+        if (key == DECLARATIONS && native && declarations == 0) {
+            declarations = index;
+            continue;
+        }
         if (key == OBJECT_FILE && native && object == 0) {
             object = index;
             continue;
@@ -5626,12 +5640,14 @@ i32 filePlan(i32 command, i32 end) {
                  object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && exports!=0) { return 2; }
     if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
+    if (declarations!=0 && !api && adapter==0 && object==0) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
     send(index);
     send(root);
     send(pin);
     send(output);
     emitExports(exports);
+    if (declarations!=0) { send(DECLARATIONS); send(declarations); }
     if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     if (!api) { emitRequirements(guards); }
     if (core) {

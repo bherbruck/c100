@@ -2953,6 +2953,28 @@ with a separate tar reader. The full distribution remains unchanged.
 
 ## Foreign application objects
 
+### Pin a reviewed C header
+
+On Linux x86-64, pass `--c-declarations HEADER` once with an installed
+`build` or `run` that imports a C adapter. For an export library, use the
+same option with `build --c-api` on a file or a project. Keep the header
+from an approved build under version control. For imports use the exact
+output of `c-header`. For exports keep `c100.h` for the same selection of
+`--export` names.
+
+The planner rejects this option without a foreign adapter or an export
+build. The driver accepts a nonempty regular file up to 8 MiB, rejects
+symlinks and output aliases, and snapshots it privately. It compares
+all bytes with the generated header from the locked translation before
+lowering and checks the reviewed file again after linking. A mismatch
+returns status 2 before execution or publication. Even a whitespace
+change requires a new review. The reviewed header never becomes a
+compiler or linker input.
+
+This checks a declaration contract. It cannot tell whether a prebuilt
+object implemented that contract. Keep source adapters and object
+providers trusted. The driver does not parse arbitrary C headers.
+
 ### Installed builds with imports
 
 With the standalone installation on Linux x86-64, provide a trusted
@@ -2964,7 +2986,7 @@ app=examples/c-imports/samples.c100
 bin/c100 lock "$app" --c-imports -o build/app.pin
 bin/c100 c-header "$app" --locked build/app.pin > build/imports.h
 cc -std=c11 -include build/imports.h -c examples/c-imports/adapter.c -o build/adapter.o
-bin/c100 run "$app" --c-object build/adapter.o --locked build/app.pin
+bin/c100 run "$app" --c-object build/adapter.o --locked build/app.pin --c-declarations build/imports.h
 bin/c100 build "$app" --c-imports examples/c-imports/adapter.c --opt 2 -o build/samples
 build/samples
 ~~~

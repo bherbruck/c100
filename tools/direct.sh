@@ -74,8 +74,8 @@ help_text() {
         'c100 tokens FILE [--root DIR]' \
         'c100 c-header FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE --c-imports [--root DIR] -o PIN' \
-        'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
-        'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
+        'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--c-declarations HEADER] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
+        'c100 build|run FILE --c-object ADAPTER.o [--c-declarations HEADER] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 llvm accepts the same options as emit-llvm' \
         'c100 emit-llvm FILE [--root DIR] [--locked PIN] [--async NAME [--input-hex HEX]] [--print-result]' \
         'c100 emit-llvm --project DIR [--locked PINS] [--async NAME [--input-hex HEX]] [--print-result]' \
@@ -83,8 +83,8 @@ help_text() {
         'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (check accepts --json, lock and build require -o FILE, build accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT]...' \
         'c100 lock FILE [--root DIR] -o PIN' \
-        'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
-        'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
+        'c100 build --project DIR --c-api [--c-declarations HEADER] [--locked PINS] [--opt 0|2] -o NEW_DIR' \
+        'c100 build FILE --c-api [--c-declarations HEADER] [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'each --c-api command accepts repeated --export NAME selectors' \
         'C library builds accept up to 16 --require-cert NAME[@RULE] CERT pairs with distinct names' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
@@ -375,6 +375,15 @@ case $actions in
             actions=${actions#* }
         done
         actions=${actions#0 } ;;
+esac
+declarations=
+case $actions in
+    '268 '*)
+        read -r prefix headerarg actions <<EOF
+$actions
+EOF
+        pick "$headerarg" "$@"; declarations=$selected
+        [ -f "$declarations" ] && [ ! -L "$declarations" ] || fail 'invalid C declarations' ;;
 esac
 resolve_source() {
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'expected a regular source'
@@ -802,7 +811,7 @@ if [ "$outarg" != 0 ]; then
             '80 '*) fail 'self-rebuild requires a new directory' ;;
         esac
         [ -f "$out" ] || fail 'expected a regular output'
-        for input in "$source" "$pin" "$adapter" "$foreign_source" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" "$bin/c100-fmt" "$bin/c100-lsp"; do
+        for input in "$source" "$pin" "$adapter" "$foreign_source" "$declarations" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" "$bin/c100-fmt" "$bin/c100-lsp"; do
             if [ -n "$input" ] && [ "$out" -ef "$input" ]; then fail 'output aliases an input'; fi
         done
     fi
@@ -1611,6 +1620,24 @@ api_file() {
     src=/proc/self/fd/6/${1##*/}
     [ -f "$src" ] && [ ! -L "$src" ] || fail 'invalid API input'
 }
+# Match a reviewed ABI to the exact locked translation. Never include
+# the reviewed file in C source or use it as a linker input.
+snapshot_declarations() {
+    [ -n "$declarations" ] || return 0
+    bytes=$(wc -c < "$declarations") || fail 'cannot inspect C declarations'
+    [ "$bytes" -gt 0 ] && [ "$bytes" -le 8388608 ] || fail 'invalid C declarations size'
+    cp -P -- "$declarations" "$work/reviewed.h" || fail 'cannot snapshot C declarations'
+    [ -f "$work/reviewed.h" ] && [ ! -L "$work/reviewed.h" ] || fail 'invalid C declarations snapshot'
+}
+check_declarations() {
+    [ -n "$declarations" ] || return 0
+    cmp -s -- "$work/reviewed.h" "$1" || fail 'C declarations differ from generated header'
+}
+recheck_declarations() {
+    [ -n "$declarations" ] || return 0
+    [ -f "$declarations" ] && [ ! -L "$declarations" ] &&
+        cmp -s -- "$declarations" "$work/reviewed.h" || fail 'C declarations changed'
+}
 api_snapshot() {
     reserve_directory
     api_source=$source
@@ -2063,7 +2090,7 @@ perform() {
                     cat "$work/result" >&2
                     exit 3
                 } ;;
-            15) api_snapshot ;;
+            15) api_snapshot; snapshot_declarations ;;
             140)
                 compile --lock-project > "$work/pin"
                 pin=$work/pin ;;
@@ -2076,6 +2103,7 @@ perform() {
             16)
                 api_evidence replay "$@"
                 api_compile --c-api-header-project-locked "$@" > "$work/api/c100.h"
+                check_declarations "$work/api/c100.h"
                 "$bin/c100-plan" --tokens < "$work/api/c100.h" > "$work/map" ||
                     fail 'invalid ABI header' ;;
             17) api_compile --c-api-project-locked "$@" > "$work/module.ll" ;;
@@ -2086,7 +2114,7 @@ perform() {
                     --build-id=none --version-script "$work/map" -o "$work/api/libc100.so" \
                     "$work/module.o" || fail 'library link failed' ;;
             21) api_inspect ;;
-            142) api_validate; api_evidence compare "$@" ;;
+            142) api_validate; api_evidence compare "$@"; recheck_declarations ;;
             22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
@@ -2123,7 +2151,8 @@ perform() {
                     [ -f "$work/adapter.o" ] && [ ! -L "$work/adapter.o" ] || fail 'invalid adapter snapshot'
                     "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'invalid x86-64 ELF adapter or import function'
                 fi
-                if [ -n "$foreign_source" ]; then
+                snapshot_declarations
+                if [ -n "$foreign_source" ] || [ -n "$declarations" ]; then
                     # Bind the two passes to one root and identical dependencies.
                     cp -P -- "$source" "$work/root" || fail 'cannot snapshot root'
                     source=$work/root
@@ -2136,6 +2165,7 @@ perform() {
                     fi
                     pin=$work/pin
                     compile --c-header-project-locked > "$work/imports.h"
+                    check_declarations "$work/imports.h"
                 fi
                 if [ -n "$pin" ]; then compile --c-imports-project-locked > "$work/module.ll"
                 else compile --c-imports-project > "$work/module.ll"; fi ;;
@@ -2155,6 +2185,7 @@ perform() {
                     --build-id=none --fatal-warnings -o "$work/product" \
                     "$crt/crt1.o" "$crt/crti.o" "$work/module.o" "$@" \
                     -lc "$crt/crtn.o" || fail 'adapter link failed'
+                recheck_declarations
                 [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
             27) "$bin/c100-ir" --emit-llvm < "$source" ;;
             28) "$bin/c100-ir" --c-imports < "$source" ;;
