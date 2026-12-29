@@ -1971,6 +1971,31 @@ def checked_policy(folder, stream, tools):
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
+    # The parser can reuse validated boundaries, never rendered bytes.
+    # Check every group in reverse order and then alternate between
+    # both ends. The proof of identity is the original ordered expansion.
+    sections = re.split(rb"(?m)(?=^    //\+[a-z]{4}\n)", stale)[1:]
+    assert len(sections) == len(markers)
+    for group, section in zip(groups, sections):
+        assert section.startswith(b"    //+" + group + b"\n")
+    reverse = list(reversed(range(len(groups))))
+    mixed = [i for pair in zip(reverse, range(len(groups))) for i in pair][:len(groups)]
+    for order in (reverse, mixed):
+        shuffled = b"".join(markers[i] for i in order)
+        expected = b"".join(sections[i] for i in order)
+        assert command([pack, "--modules"], shuffled + b"\0" + pack_ir) == expected
+        assert command([pack, "--archive"], b"PKC1" + expected + b"\0" + pack_ir + b"\0END1") == b""
+    # Late groups force an initial pass across both large functions.
+    # Each fits on its own, but together they must still fail the group
+    # output limit when revisited. Never publish a partial expansion.
+    enlarged = pack_ir
+    for entry in definitions[:2]:
+        enlarged = enlarged.replace(entry, entry.replace(b"\n", b"\n" + b" " * 135000 + b"\n", 1), 1)
+    late_first = b"".join(reversed(markers))
+    assert command([pack, "--modules"], late_first + b"\0" + enlarged, 2) == b""
+    assert command([pack, "--archive"], b"PKE1" + late_first + b"\0" + enlarged + b"\0END1", 2) == b""
+    # Even a second separator beyond the checked definitions is invalid.
+    assert command([pack, "--modules"], late_first + b"\0" + pack_ir + b"\0junk", 2) == b""
     pair = compact + b"\0" + pack_ir + b"\0END1"
     assert command([pack, "--archive"], b"PKE1"+pair) == stale
     assert command([pack, "--archive"], b"PKC1"+pair, 1) == b""
