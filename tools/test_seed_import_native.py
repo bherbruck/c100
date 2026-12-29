@@ -1031,9 +1031,20 @@ pub i32 packed(slice_mut<f64> cells, slice<u8> bytes) {
     cells[0]=5.0;
     return cast<i32>(bytes[0]);
 }
+pub i32 words(slice<f64> left, slice<f64> right, slice_mut<f64> dst,
+              slice_mut<i64> a, slice_mut<u64> b, slice_mut<isize> c,
+              slice_mut<usize> d, bool reject) {
+    dst[0]=left[0];
+    dst[2]=right[1];
+    a[0]=a[1]; b[0]=b[1]; c[0]=c[1]; d[0]=d[1];
+    #check(!reject);
+    return 17;
+}
 """
     (work/"c100.h").write_bytes(clean(stream, "--c-api-header", data=source, isolated=True))
     unit = clean(stream, "--c-api", data=source, isolated=True)
+    # Two shared and seven mutable 64-bit views. No bulk copy for u8.
+    assert unit.count(b'asm sideeffect "rep movsq"') == 16
     observed, maps = re.subn(
         rb'%handle = call i64 asm sideeffect "syscall"[^\n]+i64 %flags, i64 -1, i64 0\)',
         b'%handle = call i64 @reserve_pages(i64 %size, i64 %flags)', unit)
@@ -1045,6 +1056,7 @@ pub i32 packed(slice_mut<f64> cells, slice<u8> bytes) {
     host, obj, exe = work/"pages.c", work/"pages.o", work/"pages"
     host.write_text("""#include "c100.h"
 #include <assert.h>
+#include <string.h>
 static double values[1048576];
 #ifdef OBSERVE
 static uint64_t storage[1048576], expected_size, expected_flags;
@@ -1081,6 +1093,44 @@ int main(void) {
 #endif
         }
     }
+    /* Shared ranges overlap. Each must have its own staged copy. Keep
+       an untouched payload in the middle of the writable view. */
+    const uint64_t bits[]={UINT64_C(0x7ff0000000000042),0,UINT64_C(0x8000000000000000)};
+    const uint64_t guard[]={1,2,UINT64_C(0xfff8000000000031),4,5};
+    double src[3], dst[5];
+    memcpy(src,bits,sizeof bits);
+    for(int reject=1;reject>=0;reject--) {
+        int64_t a[]={3,INT64_MIN};
+        uint64_t b[]={4,UINT64_MAX};
+        ptrdiff_t c[]={5,PTRDIFF_MIN};
+        size_t d[]={6,SIZE_MAX};
+        out=7;
+        memcpy(dst,guard,sizeof guard);
+#ifdef OBSERVE
+        acquired=released=0;expected_size=15*8;expected_flags=34;
+#endif
+        assert(c100_pages_words(src,2,src+1,2,dst+1,3,a,2,b,2,c,2,d,2,reject,&out)==(reject?3:0));
+        assert(!memcmp(src,bits,sizeof bits) && out==(reject?7:17));
+        assert(a[0]==(reject?3:INT64_MIN) && b[0]==(reject?4:UINT64_MAX));
+        assert(c[0]==(reject?5:PTRDIFF_MIN) && d[0]==(reject?6:SIZE_MAX));
+        assert(a[1]==INT64_MIN && b[1]==UINT64_MAX && c[1]==PTRDIFF_MIN && d[1]==SIZE_MAX);
+        uint64_t expected[5];
+        memcpy(expected,guard,sizeof guard);
+        if(!reject){ expected[1]=bits[0]; expected[3]=bits[2]; }
+        assert(!memcmp(dst,expected,sizeof expected));
+#ifdef OBSERVE
+        assert(acquired==1 && released==1);
+        assert(!memcmp(storage,bits,16) && !memcmp(storage+2,bits+1,16));
+        assert(storage[4]==bits[0] && storage[5]==guard[2] && storage[6]==bits[2]);
+#endif
+    }
+#ifdef OBSERVE
+    acquired=released=0;expected_size=8;expected_flags=34;
+#endif
+    assert(!c100_pages_write_cells(NULL,0,0,&out) && out==42);
+#ifdef OBSERVE
+    assert(acquired==1 && released==1);
+#endif
     uint8_t bytes[]={12,13};
 #ifdef OBSERVE
     acquired=released=0;expected_size=515*8;expected_flags=34;
