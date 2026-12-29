@@ -377,7 +377,7 @@ def entry(cli, zero, trace):
         assert stale["diagnostics"][0]["code"] == "E0304" and "inventory" not in stale
     for bad in (("--root", project), ("--entry",), ("--timeout", "1"), ("--strict", "--strict"),
                 ("--timeout", "0", "--timeout", "0"), ("--json",), ("--locked", pins, "--locked", pins),
-                ("--certify", "main", "-o", "proof"), ("--certificate-coverage",)):
+                ("--certify", "main"), ("--certificate-coverage",)):
         assert not run(cli, *command, *bad, "--json", status=2)
     assert run(cli, *command, trace=trace) == run(zero, *command)
     assert run(cli, *command, "--timeout", "0") == run(zero, *command, "--timeout", "0")
@@ -481,6 +481,120 @@ i32 plain(){return 3;}
                               env=dict(OFFLINE, ENTRY=source, ROOT=root, STD=cli.parent.parent),
                               capture_output=True, timeout=10)
         assert proc.returncode == 2 and not proc.stdout, (mode, fields, proc)
+
+
+def project_certificates(cli):
+    """Bind entry selection, dependency pins and evidence to one checked snapshot."""
+    root = work / "signed $ project"
+    root.mkdir()
+    src, dep = root / "main.c100", root / "accuracy.c100"
+    proofs = ROOT / "examples/numerical"
+    caller = (proofs / "product_add.c100").read_text()
+    helper = (proofs / "accuracy.c100").read_text()
+    app = caller + "\nasync i32 job(){await yield_now(); return 1;}\n"
+    dep.write_text(helper)
+    src.write_text(app)
+    pins, cache = work / "app pins", work / "proof cache"
+    art, reference = work / "blend evidence", work / "reference"
+    project = ("--project", root, "--entry")
+    task = ("--async", "job")
+    locked = ("--locked", pins)
+    target = ("--certify", "blend", "-o", art)
+    issue = ("prove", *project, *target)
+    replay = ("replay-proof", *project)
+    options = (*locked, *task)
+    cached = (*issue, *options, "--strict", "--proof-cache", cache, "--json")
+    missing = report(cli, *cached, status=2, offline=False)
+    assert missing["revision"] == "r0000000000000000" and not art.exists()
+    run(cli, "lock", *project, *task, "-o", pins, offline=False)
+    original = report(cli, "prove", src, "--certify", "blend", "-o", reference, "--json", offline=False)
+    assert report(cli, *issue, *task, "--json", offline=False) == original
+    good = art.read_bytes()
+    assert good == reference.read_bytes()
+    assert original["dependencies"][0]["module"] == "accuracy"
+    assert report(cli, *replay, "blend", art, *options, offline=False) == original
+    pinned = "blend@ieee-product-add-v1"
+    result = report(cli, *replay, *task, pinned, art, "--json", *locked, offline=False)
+    assert result == dict(original, requiredRule="ieee-product-add-v1")
+    guarded = report(cli, "check", *project, *options, "--require-cert", pinned, art, "--json", offline=False)
+    assert guarded["certificate"] == "checked"
+    assert not run(cli, *replay, *options, "blend@ieee-product-v1", art, status=1, offline=False)
+    assert not run(cli, *replay, "catalogue", art, *task, status=1, offline=False)
+    assert not run(cli, "prove", *project, "--certify", "product", "-o", art, *task,
+                   status=1, offline=False)
+    cold = report(cli, *cached, offline=False)
+    warm = report(cli, *cached, offline=False)
+    assert not cold["cacheHit"] and warm["cacheHit"] and warm["lemmaHits"] == warm["lemmas"] == 2
+    assert art.read_bytes() == good
+    records = {path: path.read_bytes() for path in cache.iterdir()}
+    art.write_bytes(b"keep")
+    # A valid warm hit cannot bypass a missing entry or an unrelated guard.
+    for flags, code in (((), "E0301"), (("--async", "other"), "E0400")):
+        failed = report(cli, *issue, *flags, *locked, "--proof-cache", cache, "--json", status=1, offline=False)
+        assert failed["diagnostics"][0]["code"] == code
+        assert not run(cli, *replay, *flags, "blend", reference, status=1, offline=False)
+    src.write_text(app + "i32 unrelated(){#check(false);return 0;}")
+    assert report(cli, *cached, status=1, offline=False)["diagnostics"]
+    src.write_text(app)
+    dep.write_text(helper + "// edit")
+    assert report(cli, *cached, status=1, offline=False)["diagnostics"][0]["code"] == "E0304"
+    assert not run(cli, *replay, *options, "blend", reference, status=1, offline=False)
+    dep.write_text(helper.replace("1000000000)", "999999999)"))
+    assert not run(cli, *replay, *task, "blend", reference, status=1, offline=False)
+    assert art.read_bytes() == b"keep" and {path: path.read_bytes() for path in cache.iterdir()} == records
+    dep.write_text(helper)
+    src.write_text(caller + "i32 main(){return 0;}")
+    assert not run(cli, *issue, *locked, offline=False)
+    assert art.read_bytes() == good and report(cli, *replay, "blend", art, offline=False) == original
+    art.write_bytes(good[:-1])
+    assert not run(cli, *replay, *locked, "blend", art, status=1, offline=False)
+    src.write_text(app)
+
+    for bad in ((*issue, *task, "--timeout", "0"), (*issue, "--certify", "blend"),
+                (*issue, *task, *task), (*replay, *options, pinned), (*replay, *task, pinned, art, "--strict"),
+                (*replay, "blend@unknown", art), (*replay, "blend", art, "--proof-cache", cache),
+                ("prove", *project, *options, "--certify", "blend", "-o", pins / "elsewhere"),
+                ("prove", *project, *task, "--certify", "blend", "-o", src)):
+        assert not run(cli, *bad, status=2, offline=False)
+    art.unlink()
+    os.link(dep, art)
+    assert not run(cli, *issue, *task, status=2, offline=False)
+    assert dep.read_text() == helper
+    art.unlink()
+
+    # A test-only checker adapter mutates an input after successful
+    # independent replay. Neither the destination nor a success report
+    # can change when a final comparison fails.
+    proxy = work / "proxy" / "bin"
+    proxy.mkdir(parents=True)
+    for name in ("c100", "c100-plan"):
+        shutil.copy2(cli.with_name(name), proxy / name)
+    engine = proxy / "c100-ir"
+    engine.write_text("""#!/bin/sh
+set -eu
+"$ENGINE" "$@"
+if [ "$1" = --replay-proof-project-locked ]; then printf ' ' >>"$EDIT"; fi
+""")
+    engine.chmod(0o700)
+    for request, changed, status in ((cached, src, 2), ((*issue, *options), pins / "main.c100.lock", 2),
+                                     ((*issue, *options), dep, 1),
+                                     ((*replay, *options, "blend", reference), reference, 2)):
+        art.write_bytes(b"previous")
+        before = changed.read_bytes()
+        env = dict(os.environ, ENGINE=cli.with_name("c100-ir"), EDIT=changed)
+        got = subprocess.run([proxy / "c100", *request], env=env, cwd=work, capture_output=True, timeout=15)
+        assert got.returncode == status and not got.stdout, got
+        assert changed.read_bytes() == before + b" " and art.read_bytes() == b"previous"
+        changed.write_bytes(before)
+    # A successful exit with no replay result cannot authorize publication.
+    engine.write_text("""#!/bin/sh
+[ "$1" != --replay-proof-project-locked ] || exit 0
+exec "$ENGINE" "$@"
+""")
+    for request in ((*issue, *options), cached, (*replay, *options, "blend", reference)):
+        got = subprocess.run([proxy / "c100", *request], env=env, cwd=work, capture_output=True, timeout=15)
+        assert got.returncode == 2 and not got.stdout, got
+        assert art.read_bytes() == b"previous"
 
 
 def foreign_entry(cli, zero, trace):
@@ -638,6 +752,7 @@ if __name__ == "__main__":
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         async_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
+        project_certificates(opts.cli.resolve())
         foreign_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         coverage(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         assert not (work / "proof").exists() and not (work / "invoked").exists()
