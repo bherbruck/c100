@@ -23,6 +23,16 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     enforce_baseline(baseline, report)
 
+    def test_token_coverage(self):
+        for original in (LITERALS, IMPORTS):
+            baseline = deepcopy(original)
+            baseline["tokens"] = {"accepted": 2, "rejected": 1, "spans": 10}
+            for key in baseline["tokens"]:
+                report = deepcopy(baseline)
+                report["tokens"][key] -= 1
+                with self.assertRaisesRegex(SystemExit, "tokens coverage for " + key):
+                    enforce_baseline(baseline, report)
+
     def test_library_coverage(self):
         for original in (LITERALS, IMPORTS):
             baseline = deepcopy(original)
