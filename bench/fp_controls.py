@@ -151,6 +151,31 @@ def body_study(folder, compilers, inputs, control, rounds):
     return report
 
 
+def chain_study(args, folder):
+    """Compare immediate and delayed NaN packing at both geometry boundaries."""
+    before = args.chains.resolve(strict=True)
+    compilers = {"before": before, "after": args.stream}
+    cc = os.getenv("CC", "cc")
+    inputs = geometry.cases(512)
+    lib, _, _ = geometry.build(folder/"C17", "C17", {"C17": cc})
+    control = geometry.validate(lib, "geometry", inputs)
+    report = dict(cpu=args.cpu, compilers={k: geometry.digest(p) for k, p in compilers.items()},
+                  versions={t: geometry.run(t, "--version").decode().splitlines()[0]
+                            for t in ("llc", "opt", "ld", cc)},
+                  canonicalizations={}, thread_ns={})
+    report["body"] = body_study(folder, compilers, inputs, control, args.rounds)
+    functions = {"C17": (control, None)}
+    for label, compiler in compilers.items():
+        subdir = folder/label
+        subdir.mkdir()
+        lib, _ = build(subdir, compiler, "geometry", "original", True)
+        functions[label] = (geometry.validate(lib, geometry.ABI, inputs), None)
+        module = geometry.run(compiler, "--c-api", data=(HERE/"geometry.c100").read_bytes())
+        report["canonicalizations"][label] = module.count(b"fcmp uno")
+    measure(functions, inputs, {}, [("singleton", 8), ("cloud", 8)], args.rounds, report)
+    return report
+
+
 def reuse_study(args, folder):
     """Checked geometry and mesh calls with unmodified production modules."""
     old, zero_old, zero_new = (p.resolve(strict=True) for p in args.reuse)
@@ -214,7 +239,10 @@ def reuse_study(args, folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
-    parser.add_argument("--reuse", type=Path, nargs=3,
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chains", type=Path, metavar="OLD_STREAM",
+                      help="measure NaN packing in the checked and public geometry calls")
+    mode.add_argument("--reuse", type=Path, nargs=3,
                         metavar=("OLD_STREAM", "OLD_STAGE0", "NEW_STAGE0"),
                         help="compare unmodified compiler pairs and C17 on both workloads")
     parser.add_argument("--rounds", type=int, default=31)
@@ -226,5 +254,5 @@ if __name__ == "__main__":
     os.sched_setaffinity(0, {args.cpu})
     args.stream = args.stream.resolve(strict=True)
     with TemporaryDirectory() as tmp:
-        run_study = reuse_study if args.reuse else study
+        run_study = chain_study if args.chains else reuse_study if args.reuse else study
         args.json.write_text(json.dumps(run_study(args, Path(tmp)), indent=2) + "\n")

@@ -40768,13 +40768,18 @@ i32 irUnpack(i32 k, i32 v) {
     return x;
 }
 
-// Canonicalize arithmetic NaNs immediately, including format changes.
+i32 irFloatBits(i32 k, i32 x) {
+    i32 bits = irFresh();
+    irDef(bits); /* bitcast  */ irText(18528549522453730); irFormat(k); irByte(32); irRef(x); /*  to  */ irText(68942368); irType(k); irByte(10);
+    return bits;
+}
+
+// Canonicalize before any use that could distinguish NaN encodings.
 // No fast-math flags, implicit FMA or change to the operand precision.
 i32 irPack(i32 k, i32 x) {
     i32 unordered = irFresh();
     irDef(unordered); /* fcmp uno  */ irText(2368818268075684326); irFormat(k); irByte(32); irPair(x,x); irByte(10);
-    i32 bits = irFresh();
-    irDef(bits); /* bitcast  */ irText(18528549522453730); irFormat(k); irByte(32); irRef(x); /*  to  */ irText(68942368); irType(k); irByte(10);
+    i32 bits = irFloatBits(k,x);
     i32 v = irFresh();
     irDef(v); /* select i1  */ irText2(3590076602974417651,32); irRef(unordered);
     if (k == F32) { /* , i32 2143289344,  */ irText2(3774800453057531948,2330843306099874099); }
@@ -40783,7 +40788,7 @@ i32 irPack(i32 k, i32 x) {
     return v;
 }
 
-i32 irFloatBinary(i32 t, i32 k, i32 a, i32 b) {
+i32 irFloatBinary(i32 t, i32 k, i32 a, i32 b, bool intermediate) {
     irFloatEnv(t);
     i32 v = irFresh();
     i32 op = kind(t);
@@ -40808,7 +40813,23 @@ i32 irFloatBinary(i32 t, i32 k, i32 a, i32 b) {
     if (op == 62) { /* fcmp ogt  */ irText(2371602025358782950); }
     irFormat(k); irByte(32); irPair(x,y); irByte(10);
     if (valueType(t) == BOOL) { return v; }
+    if (intermediate) { return irFloatBits(k,v); }
     return irPack(k,v);
+}
+
+// An immediate input of same-format arithmetic or comparison cannot
+// expose a NaN payload. Arithmetic propagates NaNs and comparisons are
+// unordered. Keep the original rounding, order and control check on every
+// operation. Stop at signs, conversions, calls and all other expressions.
+i32 irFloatInput(i32 t, i32 depth, i32 k) {
+    if (depth > 128) { reject(700,t); }
+    i32 op = kind(t);
+    if ((op == 43 || op == 45 || op == 42 || op == 47) && io_get(LEFT,t) != 0 && valueType(t) == k) {
+        i32 x = irFloatInput(io_get(LEFT,t),depth+1,k);
+        i32 y = irFloatInput(io_get(RIGHT,t),depth+1,k);
+        return irFloatBinary(t,k,x,y,true);
+    }
+    return irExpr(t,depth);
 }
 
 i32 irFloatCall(i32 t, i32 op, i32 a, i32 depth) {
@@ -41177,7 +41198,7 @@ void irFusedHelpers() {
 }
 
 i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
-    if (floatType(ty)) { return irFloatBinary(t,ty,a,b); }
+    if (floatType(ty)) { return irFloatBinary(t,ty,a,b,false); }
     i32 op = kind(t);
     i32 bits = cast<i32>(integerWidth(ty));
     bool signedOp = bits < 0;
@@ -42254,6 +42275,12 @@ i32 irExpr(i32 t, i32 depth) {
     if (op == CAST) { return irCast(t,b,depth); }
     if (viewKeyword(op)) { return irView(t,depth); }
     if (precedence(op) > 0 && a != 0) {
+        if (floatType(valueType(a)) && !irTransform() && !liveMode()) {
+            i32 ty = valueType(a);
+            i32 left = irFloatInput(a,depth+1,ty);
+            i32 right = irFloatInput(b,depth+1,ty);
+            return irFloatBinary(t,ty,left,right,false);
+        }
         i32 x = irExpr(a,depth+1);
         if (op == AND || op == OR) { return irLogic(t,x,depth); }
         i32 y = irExpr(b,depth+1);
