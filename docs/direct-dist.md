@@ -765,6 +765,12 @@ The three passes are the installed interpreter (`VM`), native `--opt 0`
 (`O0`) and native `--opt 2` (`O2`). Each test gets a fresh process and
 the same input script in each pass. Stderr identifies the backend for
 each result. Totals count executions, so two tests give six results.
+The C100 planner checks the complete sequence before the first test.
+Each pass records its backend label and the actions sent to its children.
+The planner checks both fields and the number of statuses in each pass
+before reporting totals. A missing, repeated or reordered pass fails
+with exit 2 and no summary. These checks cover the launcher protocol.
+They assume trusted tools and do not attest the generated machine code.
 This option excludes a separate `--opt`. The hosted `--stage all`
 command requires the source-bootstrap installation and exercises four
 compiler generations.
