@@ -1576,6 +1576,11 @@ numeric endpoint. Use `run FILE --linux-loopback --tcp-peer PIN` or
 no peer. This option excludes file input, tasks, caches and TLS.
 No foreign adapter or C compiler is needed. For TLS, use the separate
 [OpenSSL 3 profile](seed-tls.md#use-a-project-entry) and explicit certificate grants.
+For an [outbound TLS client](seed-tls.md#outbound-tls-client), use
+`--linux-loopback-tls --tls-peer CA HOST PIN` on a file or project
+`run`. This grants one numeric destination under the specified trust
+file and DNS identity. The same executable grant also works after
+`build` when launching the program directly.
 
 ## Replay a numerical counterexample
 
@@ -3636,16 +3641,16 @@ fail if a trap returns normally, a rejected program produces LLVM,
 or a successful translation emits nothing. The installed test command
 also checks the interpreter's actual values, diagnostic codes and spans.
 
-Both stages generate locks for all 39 packaged examples. Each stage
+Both stages generate locks for all 41 packaged examples. Each stage
 uses its own lock to generate LLVM, including for libraries without an
 entry point. The adapter compares the complete locks and the emitted
 modules before either stage can publish. The planner requires both
-outputs in the right order under the same profile. The 35 ordinary
-examples include the shared frames library. Three examples use the
-Linux loopback profile and one uses loopback TLS. This step opens no
+outputs in the right order under the same profile. The 36 ordinary
+examples include the shared frames library. Four examples use the
+Linux plaintext profile and one uses loopback TLS. This step opens no
 sockets and loads no TLS provider.
 
-For each stage the offline audit expects 59 standard module reads and
+For each stage the offline audit expects 61 standard module reads and
 three local frames imports during locking. Lowering must repeat those
 reads under the same profiles. The separate library compilation must
 read all 26 standard modules in one process. The audit rejects extra

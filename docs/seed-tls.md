@@ -1,7 +1,8 @@
-# Direct loopback TLS 1.3
+# Direct TLS 1.3
 
 The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
-separate explicit provider grant. The [example](../examples/network/secure.c100)
+separate explicit provider grant. Choose a loopback pair or an
+[outbound client](#outbound-tls-client). The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
@@ -15,7 +16,7 @@ The ordinary [loopback profile](seed-platform.md) has no provider
 dependency. It rejects TLS operations. Conversely, the TLS profile
 rejects plaintext read, write and shutdown, file grants, datagrams and
 arbitrary imports. Both use process-local checked handles with a 16-slot
-limit, a kernel-chosen loopback port, timers and explicit close. Async
+limit, timers and explicit close. Async
 tasks and parallel workers are outside both profiles.
 
 The example uses `net.with_connection` to own the listener, client and
@@ -49,8 +50,8 @@ build/secure --tls "$CA" "$CHAIN" "$KEY"
 bin/c100 run "$src" --linux-loopback-tls --locked build/secure.lock --tls "$CA" "$CHAIN" "$KEY"
 ```
 
-Select `--linux-loopback-tls` explicitly for each command. Only `run`
-accepts the three launch paths, and it requires all three. It checks they
+Select `--linux-loopback-tls` explicitly for each command. For a loopback
+pair, only `run` accepts the three launch paths and it requires all three. It checks they
 name readable regular files. Pass `--root DIR` to override the import
 directory. The lock covers the source graph. Credentials and provider
 libraries remain separate host responsibilities. Neither a lock file nor
@@ -108,25 +109,137 @@ environment and appropriate permissions. OpenSSL opens these files itself
 and can follow symlinks. Certificate loading and verification can block.
 The network wait budget does not bound startup or provider CPU time.
 
-The executable requires exactly the three paths after `--tls`. It disables
+The loopback executable requires exactly the three paths after `--tls`. It disables
 provider configuration loading and passphrase prompts. Missing files,
 bad arguments and a mismatched key fail before application entry with
 exit status 2. The example exits 0 on success, 1 on a network, verification
 or protocol failure and 101 on a checked trap.
 
+## Outbound TLS client
+
+A client-only program uses the same OpenSSL 3 link profile and a
+separate executable grant. The private `linux_dial` declaration selects
+this profile. It excludes `linux_listen`, `linux_listen6`, `linux_connect`,
+`linux_connected`, `linux_accept`, `linux_paired` and all plaintext I/O.
+It also excludes the local server's `--tls CA CHAIN KEY` argument list.
+
+Choose `--linux-loopback-tls` for this client. Give `--tls-peer CA HOST PIN`
+to the installed `run` command or directly to a built executable.
+`CA` names the only trusted PEM file. The launcher requires a readable
+regular file. Prefix paths beginning with a dash with `./`. The client
+needs no server certificate or private key.
+
+The planner validates the hostname and numeric endpoint and keeps the
+argument position of this three-word grant. For file and project runs,
+the launcher snapshots the source and lock, generating a private lock
+when needed. After linking it checks the source and locked graph before
+passing the original arguments to the product. Keep tools, files and
+directories stable throughout. The trust file is opened at runtime and
+is outside the graph lock. The grant stays out of compiler and linker
+arguments. Users who can inspect process arguments may see the CA path,
+hostname and endpoint.
+
+A missing grant, mixed grant types or repeated `--tls-peer` flags fail
+with exit status 2. The grant cannot accompany `build`, `lock`, file or
+descriptor input, plaintext networking, async tasks, worker selection
+or executable caching. Environment variables never grant a peer.
+
+The [numeric TCP pin](seed-platform.md#one-outbound-tcp-peer) selects
+one IPv4 or IPv6 address and port. `HOST` supplies the **expected server
+identity** for both SNI and certificate verification. There is no
+resolver, proxy, redirect or automatic retry. The trusted launcher must
+authorize both the destination and the identity. Use a lowercase ASCII
+DNS name, 1 through 253 bytes, with labels of 1 through 63 letters,
+digits or hyphens separated by dots. Each label must start and end with
+a letter or digit. The final label must contain a letter. Wildcards,
+IP literals and trailing dots are rejected. The server certificate needs
+a matching DNS SAN. Common Name fallback is disabled.
+
+`linux_dial(until,timer)` consumes the grant on its first attempt. It
+uses the same absolute deadline, cancellation and exact connected-peer
+check as the plaintext dialer. A later call returns `-13`. The returned
+key starts in the **handshake** state. Only a completed, verified TLS
+handshake authorizes application bytes. Calling `linux_push` or
+`linux_pull` earlier gives `-71` and permanently fails the session.
+Keep one budget through setup, handshake, transfers and shutdown.
+`net.with_peer` closes the stream on ordinary return, including timeout,
+cancellation and authentication failure. There is no plaintext fallback.
+
+Save the following as `build/client.c100`. The test service accepts
+`ping`, replies `PING` and exchanges authenticated shutdown alerts.
+
+```c100
+module client;
+import std.net;
+#extern_c i64 linux_clock();
+#extern_c i64 linux_wait(i64 key,i64 timer,i32 direction,i32 ms);
+#extern_c i64 linux_dial(i64 until,i64 timer);
+#extern_c i64 linux_close(i64 key);
+#extern_c i64 linux_handshake(i64 key);
+#extern_c i64 linux_pull(i64 key,slice_mut<u8> data);
+#extern_c i64 linux_push(i64 key,slice<u8> data);
+#extern_c i64 linux_finish(i64 key);
+
+i64 exchange(i64 key,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto start=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_handshake};
+    i64 status=net.tls_complete(start,key,budget);
+    if (status!=0) { return status; }
+    auto io=net.Tls{clock:linux_clock,wait:linux_wait,pull:linux_pull,push:linux_push};
+    u8[4] request=[112,105,110,103];
+    auto sent=net.tls_write_all(io,key,view(request,0,4),2,budget);
+    if (sent.error!=0) { return sent.error; }
+    u8[4] reply=[0,0,0,0];
+    auto got=net.tls_read_exact(io,key,view_mut(reply,0,4),budget);
+    if (got.error!=0) { return got.error; }
+    if (got.count!=4 || reply[0]!=80 || reply[1]!=73 || reply[2]!=78 || reply[3]!=71) { return -5; }
+    auto finish=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_finish};
+    return net.tls_complete(finish,key,budget);
+}
+
+i32 main() {
+    auto io=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_dial,
+                       close:linux_close,handle:exchange};
+    auto budget=net.deadline_with(linux_clock,3000,0);
+    if (net.with_peer(io,budget)==0) { return 0; }
+    return 1;
+}
+```
+
+From the installed directory, set `CA` to the test root and `PORT` to
+your controlled listener's port on 127.0.0.2. This example requires a
+test certificate with the DNS SAN `other.test`.
+
+```sh
+bin/c100 lock build/client.c100 --linux-loopback-tls -o build/client.lock
+bin/c100 build build/client.c100 --linux-loopback-tls --locked build/client.lock --opt 2 -o build/client
+build/client --tls-peer "${CA:?set test CA}" other.test "4:7f000002:${PORT:?set test port}"
+```
+
+To use `run`, have the listener ready for each invocation. Both locked
+and unlocked graphs are supported.
+
+```sh
+peer="4:7f000002:${PORT:?set test port}"
+bin/c100 run build/client.c100 --linux-loopback-tls --locked build/client.lock --tls-peer "$CA" other.test "$peer"
+mkdir -p build/client-project
+cp build/client.c100 build/client-project/main.c100
+bin/c100 run --project build/client-project --linux-loopback-tls --tls-peer "$CA" other.test "$peer"
+```
+
 ## Operation contract
 
-Use the exact private prototypes in the example. The compiler binds
+Use the exact private prototypes in the examples. For a loopback pair, the compiler binds
 `linux_connect` to a client session and `linux_accept` to a server session.
 The program never receives the provider pointer, descriptor, paths or key
 material. The client sends SNI and verifies the chain against the supplied
-CA file and the fixed hostname. Wildcards and Common Name fallback are
+CA file and the authorized hostname (`localhost` for the loopback pair). Wildcards and Common Name fallback are
 disabled. The server does not require a client certificate. This profile
-does not offer arbitrary hosts, client authentication, certificate
+does not offer application-selected hosts, client authentication, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
-After write readiness and `linux_connected`, drive the following operations
-on each side. Try buffered operations before waiting on a socket.
+After `linux_dial`, or after loopback write readiness and `linux_connected`,
+drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
 | --- | --- |
@@ -231,16 +344,18 @@ a fresh budget to finish consuming the original data.
 
 ## Checked operation state
 
-Nine functions in [the C100 runtime source](../tools/pack-ir.c100)
+Eleven functions in [the C100 runtime source](../tools/pack-ir.c100)
 control startup, session setup, each synchronous TLS step and cleanup.
 The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
-compares the nine embedded functions with a fresh compilation. Plaintext
+compares the embedded functions with a fresh compilation. Plaintext
 programs omit them.
 
 | Function | Generated symbol | Responsibility |
 | --- | --- | --- |
-| `authorizeTls` | `@grant72` | Require the launch flag and three paths, block SIGPIPE and initialize the provider without automatic configuration. |
+| `authorizeTls` | `@grant72` | Require the profile flag and three arguments, block SIGPIPE and initialize the provider without automatic configuration. |
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
+| `tlsPeerName` | `@clien183` | Check the numeric grant result, DNS identity and explicit CA argument. |
+| `tlsPeerTrust` | `@clien184` | Require a single client context with TLS 1.3 and explicit trust. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `advanceTls` | `@txfer150` | Validate the stream key, authorize staging, save the retry size and dispatch one step. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
@@ -250,10 +365,9 @@ programs omit them.
 | `retireProvider` | `@purge149` | Disarm the provider, drain keys, release contexts and finish cleanup once. |
 
 The startup policy checks the argument count before the adapter reads
-the flag. Only a successful grant lets the adapter read path pointers
-or create contexts. The policy passes the TLS 1.3 version for both
+the flag. Only a successful grant lets the adapter create contexts. The policy passes the TLS 1.3 version for both
 protocol bounds and disables the session cache on each context.
-It requires success on both contexts before reading the trust file.
+It requires success on all requested contexts before reading the trust file.
 A startup failure exits through provider cleanup before application
 entry. The adapter owns the raw argument pointers, signal mask and
 OpenSSL calls. Contexts and paths remain opaque in C100.
@@ -313,6 +427,13 @@ From the source checkout set `C100_BIN` to the direct installation's
 python3 tools/test_seed_tls.py --stream "$C100_BIN/c100-ir" --cli "$C100_BIN/c100" --trace
 ```
 
+The suite compiles the outbound example above and connects only to
+controlled listeners on 127.0.0.2 and ::1. It checks SNI, authentication,
+shutdown, cancellation and timeout. It rejects a wildcard SAN, TLS 1.2,
+invalid grants and attempts to exchange bytes before verification.
+Instrumentation checks the order of session, context and provider
+release on both success and failure.
+
 The suite uses the local OpenSSL 3 command to create two temporary roots
 and signed leaves. At LLC levels 0 and 2, it exercises cancelled
 handshakes, retries, short reads, authenticated EOF and truncated
@@ -339,5 +460,7 @@ The [scripted policy tests](../tools/test_seed_parallel_native.py) also
 compare stage zero, the standalone interpreter and native execution for
 retry decisions, verifier errors and exact prefix lengths. The
 `--cli` option checks locked builds, launch grants and failed publication.
+For outbound clients it also checks file and project runs, failed SAN
+verification and suppressed launch after changes during linking.
 The optional `--trace` requires strace and audits process arguments and
 descriptor cleanup. Add `--zero build/c100` to cross-check the C100 source.

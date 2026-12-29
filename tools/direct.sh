@@ -12,11 +12,11 @@ help_text() {
         'c100 --help | --version' \
         'c100 ci [--plan] [--opt 2]' \
         'c100 build --project DIR --linux-loopback-tls [--locked DIR] [--opt 0|2] -o FILE' \
-        'c100 run --project DIR --linux-loopback-tls --tls CA CHAIN KEY [--locked DIR] [--opt 0|2]' \
+        'c100 run --project DIR --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN) [--locked DIR] [--opt 0|2]' \
         'c100 build|run --project DIR --linux-loopback [--locked DIR] [--opt 0|2] (build requires -o FILE, run accepts --input-file PATH or --tcp-peer PIN)' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH or --tcp-peer PIN)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
-        'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
+        'c100 run FILE --linux-loopback-tls (--tls CA CHAIN KEY | --tls-peer CA HOST PIN) [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
@@ -395,7 +395,7 @@ directory_names() {
 project= pins= entries= proof_task= proof_ms= manifest_route= lock_task=
 lock_writer=--lock-project project_lowering= core_receipt=
 trace_seed=0 trace_steps=10000
-task= inputmode=0 script= runtime_arg= grant= peer_slot= tls_ca= tls_chain= tls_key=
+task= inputmode=0 script= runtime_arg= grant= peer_slot= tls_peer_slot= tls_ca= tls_chain= tls_key=
 adapter= foreign_source= declarations= strict_certificate=
 native_cache= cache_result= cache_path= proof_target= certificate=
 # C100 assigns each optional argument a role before executable actions.
@@ -419,6 +419,12 @@ while :; do
     case $slot in ''|0*|*[!0-9]*) fail 'invalid argument slot' ;; esac
     [ "$slot" -le "$argc" ] || fail 'invalid argument slot'
     # Keep only the argument position until the final launch review.
+    if [ "$role" = 313 ]; then
+        [ "$((slot+2))" -le "$argc" ] || fail 'incomplete TLS peer grant'
+        tls_peer_slot=$slot
+        lock_writer=--linux-loopback-tls-lock
+        continue
+    fi
     if [ "$role" = 312 ]; then
         peer_slot=$slot
         lock_writer=--linux-loopback-lock
@@ -642,6 +648,11 @@ EOF
         fi
         exec "$bin/c100-ir" ${pool:+"$pool"} ${growth:+"$growth"} "$option" "$@" ;;
 esac
+check_peer_ca() {
+    shift "$((tls_peer_slot-1))"
+    [ -f "$1" ] && [ -r "$1" ] || fail 'expected a readable TLS file'
+}
+if [ -n "$tls_peer_slot" ]; then check_peer_ca "$@"; fi
 if [ -n "$tls_ca$tls_chain$tls_key" ]; then
     for credential in "$tls_ca" "$tls_chain" "$tls_key"; do
         [ -f "$credential" ] && [ -r "$credential" ] || fail 'expected a readable TLS file'
@@ -2323,6 +2334,9 @@ perform() {
                 validate_guards "$@"
                 launch_review
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
+                elif [ -n "$tls_peer_slot" ]; then
+                    shift "$((tls_peer_slot-1))"
+                    "$work/product" --tls-peer "$1" "$2" "$3"
                 elif [ -n "$peer_slot" ]; then
                     shift "$((peer_slot-1))"
                     "$work/product" --tcp-peer "$1"
@@ -3129,7 +3143,7 @@ esac
 if [ -z "$entries" ]; then
     case $guard_actions in
         '15 '*|31|'47 '*) perform "$@" ;;
-        '35 '*) if [ -n "$peer_slot" ]; then perform "$@"; else perform; fi ;;
+        '35 '*|'43 '*) if [ -n "$peer_slot$tls_peer_slot" ]; then perform "$@"; else perform; fi ;;
         *) perform ;;
     esac
     exit 0
