@@ -191,15 +191,30 @@ reversed ranges before clamping, including two positions past the end
 of the same line. An empty insertion still counts toward the change
 and work limits. Stale versions are ignored.
 
-In single-document mode the server retains current diagnostics and
-one previous clean text for exact undo or repair. The
-`params.c100.diagnostic_reused` field in a diagnostic notification
-reports byte-identical reuse. Repeated requests for current diagnostics
-do not recheck source. On any other edit the checker runs a full
-`--check` in a new child. It returns the first error with its code and
-byte span. The server maps that span to UTF-16 and supplies a short
-message. A checker execution failure yields an infrastructure diagnostic
-and cannot populate the success cache.
+In disk-free mode the server retains current diagnostics and one
+previous clean text for exact undo or repair. The
+`params.c100.diagnostic_reused` field reports whether the editor
+answered without a new check. Repeated requests for current diagnostics
+can reuse errors as well as successful results.
+
+A changed buffer can also reuse its current **clean** diagnostic when
+only whitespace or comments changed. The editor walks the two complete
+UTF-8 snapshots, comparing code bytes exactly and skipping only spaces,
+tabs, LF, CRLF, line comments and non-nesting block comments. It permits
+inserting or deleting an entire gap at a file boundary or next to
+`( ) [ ] { } , ;`. Elsewhere an existing gap must remain nonempty. This
+keeps names, numeric literals and compound operators from joining or
+splitting. An unterminated comment, NUL or lone CR forces a fresh check.
+No hashes or client-supplied change summaries establish equivalence.
+
+This path commits the new text and version together. It discards the
+document's navigation table because byte positions can change. It never
+reuses a diagnostic at shifted error locations. Project and import
+modes still check the dependency graph. A changed token or uncertain
+boundary runs a full `--check` in a new child. It returns the first
+error with its code and byte span. The server maps that span to UTF-16
+and supplies a short message. A checker execution failure yields an
+infrastructure diagnostic and cannot populate the success cache.
 
 An unresolved identifier of at most 4,096 bytes appears in the
 `E0301` message in both the editor and `check --json`. The complete
@@ -381,9 +396,13 @@ entries needed by their fixtures. The project suite creates its lock
 before removing `PATH` for the server. It compares unsaved diagnostics
 with a fresh entry check and uses Linux file leases to change captured
 inputs during navigation and edits. Single-file compiler edits exercise
-the exact undo cache. The standalone server still checks changed text
-as a whole and reports `diagnostic_reused`. Function-level semantic and
-IR reuse counters belong to the hosted server.
+the exact undo cache. The standalone server reports `diagnostic_reused`.
+Function-level semantic and IR reuse counters belong to the hosted server.
+The standalone tests compare edits at every byte boundary of a small
+program against freshly opened documents, including malformed comments
+and ambiguous division signs. The trace checks that two successive
+comment changes require no new checker process and that navigation
+refreshes after a line shift.
 
 The seed-specific suite builds at LLC levels 0 and 2. The optional `--zero` compares
 diagnostics and shared navigation cases with the stage-zero server.
@@ -399,3 +418,28 @@ It verifies that each child still opens the entry, lock and transitive
 dependency and repeats the file probes.
 The optional `--large` runs all four navigation requests on the compiler's
 actual source, introduces an unresolved name and repairs it.
+
+## Editing comments in the compiler
+
+We compared the disk-free editor at `84cd828` with the trivia reuse
+change on the same 3,000,717-byte `compiler/seed.c100` from that revision.
+Both editors used LLVM 19 `llc -O=2` and the same 0.136 direct checker.
+The original executable was byte-identical to the packaged editor.
+
+| Editor | Fresh checks per edit | Median ms | P95 ms |
+| --- | ---: | ---: | ---: |
+| Original | 1 | 3,378.7 | 7,456.1 |
+| With trivia reuse | 0 | 757.6 | 2,106.1 |
+
+The client kept one server per build open with `--stdio`, replacing
+`48 <= c` in `digit` with `48 <= c /* v00 */`, then changing the
+two digits in place through `22`. Each request replaced the whole
+annotated expression by UTF-16 range. Every version was unique.
+The client checked the absence of errors and the reuse flag on each
+notification. Timing covered sending the change through receiving the
+diagnostics. Two warmups preceded 21 measured edits. Server order was
+shuffled for each pair with Python's `random.Random(43).sample`.
+The table reports wall times and nearest-rank P95 from a shared
+four-CPU Linux x86-64 host with concurrent builds and lowered scheduling
+priority. The timings include buffer movement and scanning both
+documents. Edits to code still need a fresh semantic check.
