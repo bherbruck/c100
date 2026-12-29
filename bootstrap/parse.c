@@ -834,6 +834,12 @@ static Node *statement(Parser *p) {
     Node *n = node(p, N_EXPR);
     if (is(t,"parallel") && is(ahead(t,1),"for") && is(ahead(t,2),"(")) {
         n->left=parallel_for(p);
+    } else if (is(t,"await") && is(ahead(t,1),"parallel") && is(ahead(t,2),"{") &&
+               kind(ahead(t,3))==ID && is(ahead(t,4),"=")) {
+        advance(p);
+        n->left=parallel_block(p);
+        n->left->span.start=t->span.start;
+        n->left->flags |= F_PAIR_WAIT;
     } else if (is(t,"parallel") && is(ahead(t,1),"{") &&
                kind(ahead(t,2))==ID && is(ahead(t,3),"=")) {
         n->left=parallel_block(p);

@@ -24,7 +24,11 @@ READ = "void read(i32* p,i32 n){}"
 FUN = "auto x=1; auto f=fn[&x](i32 k)->i32 {return x+k;}; "
 ASYNC = "type Step = async fn(i32)->i32; "
 ERROR = "async Option<i32> fail(){return None;} "
+PAIR = "await parallel { x=f(a); y=g(b); }"
 CASES = [
+    ("E0600", "async void run(){" + PAIR + "}"),
+    ("E0400", "void run(){" + PAIR + "}"),
+    ("E0100", "async void run(){" + PAIR.replace("g(b)", "g(b+1)") + "}"),
     # Handles can move into spawn or be awaited once on each path. Other
     # cold handles and joins may cross suspension.
     ("", body(JOB + YIELD + "auto n=await task;")),

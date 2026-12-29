@@ -857,6 +857,12 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
 }
 
 static Type *call(Checker *c, Node *n, Type *expected) {
+    /* The raw Linux thread scheduler is the only implementation with
+     * a pair continuation. Never lower a wait as a synchronous join. */
+    if (n->flags & F_PAIR_WAIT) {
+        require_async(c,n);
+        FAIL(n,"E0600","Effect restriction violated");
+    }
     if (n->flags & (F_PARALLEL_FOR|F_PARALLEL_BLOCK)) return parallel_map(c,n,false);
     if (!node_extra(n)->type_args && n->left->kind == N_ID) {
         Type *t = float_builtin(c,n,expected);

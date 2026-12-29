@@ -38,7 +38,7 @@ enum {
     F_PUB = 1, F_PURE = 2, F_NOALLOC = 4, F_TERMINATES = 8,
     F_MUT = 16, F_OWN = 32, F_CONST = 64, F_REF = 128,
     F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048, F_C_IMPORT = 4096,
-    F_PARALLEL_FOR = 8192, F_PARALLEL_BLOCK = 16384
+    F_PARALLEL_FOR = 8192, F_PARALLEL_BLOCK = 16384, F_PAIR_WAIT = 32768
 };
 
 /* Rare syntax and specialization links share the owning node's arena.
@@ -70,7 +70,7 @@ typedef struct {
 
 struct Node {
     NodeKind kind;
-    /* Parser height is capped at 512. Flags occupy bits 0 through 13. */
+    /* Parser height is capped at 512. Flags occupy all 16 bits. */
     uint16_t flags, height;
     Span span;
     char *name; /* identifier, dotted path, operator, literal spelling or array length */
