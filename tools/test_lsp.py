@@ -305,6 +305,47 @@ def incremental(client, folder):
     assert not client.diagnostics(uri, None)
 
 
+def signed_versions(client, folder):
+    """Document versions are signed. Positions and range lengths are unsigned."""
+    uri = (folder / "versions.c100").as_uri()
+    doc = dict(uri=uri)
+    source = "module signed_versions; i32 f(){return 42;}"
+    first, last = -(2**31), 2**31 - 1
+    client.notify("textDocument/didOpen", textDocument=dict(doc, version=first, text=source))
+    assert not client.diagnostics(uri, first)
+
+    def symbols(rev):
+        rows = client.request("textDocument/documentSymbol", textDocument=dict(doc, version=rev))
+        assert [row["name"] for row in rows] == ["f"], rows
+
+    symbols(first)
+    client.change(uri, -10, source)
+    assert not client.diagnostics(uri, -10)
+    symbols(-10)
+    client.change(uri, -1, source.replace("42", "missing"))
+    error, = client.diagnostics(uri, -1)
+    assert error["code"] == "E0301", error
+    for bad in (first-1, last+1, -(10**40), -1.5, "-1"):
+        client.change(uri, bad, source)
+        warning = client.receive()
+        assert warning.get("method") == "window/logMessage", warning
+    # Neither a stale version nor an invalid edit may replace the buffer.
+    client.change(uri, first, source)
+    client.change(uri, -1, source)
+    client.notify("textDocument/didChange", textDocument=dict(doc, version=0),
+                  contentChanges=[dict(range=span(source, "42"), rangeLength=-1, text="42")])
+    assert client.receive()["method"] == "window/logMessage"
+    client.notify("textDocument/didChange", textDocument=dict(doc, version=0),
+                  contentChanges=[dict(range=error["range"], rangeLength=7, text="42")])
+    assert not client.diagnostics(uri, 0)
+    client.change(uri, last, source)
+    assert not client.diagnostics(uri, last)
+    client.change(uri, last, "broken")
+    symbols(last)
+    client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+
+
 def unicode_batches(client, folder):
     """Generate valid successive ranges from independent Python text snapshots."""
     rng = random.Random(1024)
@@ -632,6 +673,7 @@ def session(folder, shutdown):
                 assert reply["id"] == "unsupported" and reply["error"]["code"] == -32601, reply
                 documents(client, folder)
                 incremental(client, folder)
+                signed_versions(client, folder)
                 unicode_batches(client, folder)
                 if STANDALONE:
                     # The full compiler is an import-free source. Exercise
@@ -641,6 +683,7 @@ def session(folder, shutdown):
                         try:
                             local = Client(single)
                             local.request("initialize")
+                            signed_versions(local, folder)
                             compiler_edits(local, folder)
                             assert local.request("shutdown") is None
                             local.notify("exit")

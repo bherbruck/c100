@@ -189,7 +189,15 @@ Invalid ranges, positions splitting a surrogate pair, mismatched
 beyond the line or document clamp to its end. The server rejects
 reversed ranges before clamping, including two positions past the end
 of the same line. An empty insertion still counts toward the change
-and work limits. Stale versions are ignored.
+and work limits.
+
+Document versions accept signed decimal integers from `-2147483648` to
+`2147483647`. Each edit must advance the version, including when crossing
+zero. Older and equal versions are ignored. A malformed or out-of-range
+version rejects the update and leaves the previous document available.
+Queries may omit the version. A malformed query version returns
+`-32602`, while a valid but stale version in project mode returns
+`-32801`. Line, character and range length values remain nonnegative.
 
 In disk-free mode the server retains current diagnostics and one
 previous clean text for exact undo or repair. The

@@ -157,6 +157,14 @@ void lit(u64 v) {
 }
 
 void number(i32 n) {
+    // Divide first so printing the smallest document version never
+    // attempts to represent its magnitude as a signed 32-bit integer.
+    if (n<0) {
+        emit(45);
+        if (n<= -10) { number(-(n/10)); }
+        emit(48-(n%10));
+        return;
+    }
     if (n>=10) { number(n/10); }
     emit(48+n%10);
 }
@@ -475,6 +483,29 @@ i32 integer(i32 t) {
         pos=pos+1;
     }
     return value;
+}
+
+// Versions use the full signed range. In particular, -1 is a valid
+// version, so malformed input needs a separate result. Coordinates and
+// range lengths continue to use the unsigned integer parser.
+Option<i32> documentVersion(i32 t) {
+    if (t<=0 || io_get(TAG,t)!=NUMBER) { return None; }
+    i32 pos=io_get(BASE,t);
+    if (byte(pos)!=45) {
+        i32 n=integer(t);
+        if (n<0) { return None; }
+        return Some(n);
+    }
+    i32 end=pos+io_get(SIZE,t);
+    pos=pos+1;
+    i32 value=0;
+    while (pos<end) {
+        i32 c=byte(pos);
+        if (!digit(c) || value< -214748364 || (value== -214748364 && c>56)) { return None; }
+        value=value*10-(c-48);
+        pos=pos+1;
+    }
+    return Some(value);
 }
 
 // Echo validated string and number tokens by their original JSON spelling.
@@ -1129,6 +1160,17 @@ const i32 CHANGE=2;
 const i32 CLOSE=3;
 const i32 PULL=4;
 
+bool queryVersion(i32 id,i32 slot,i32 version) {
+    if (version==0) { return true; }
+    match (documentVersion(version)) {
+        None => { invalid(id); return false; }
+        Some(rev) => {
+            if (rev!=meta(slot,REV)) { stale(id); return false; }
+            return true;
+        }
+    }
+}
+
 void document(i32 params, i32 kind, i32 id) {
     i32 doc=field(params,DOCUMENT);
     i32 uri=field(doc,URI);
@@ -1154,9 +1196,8 @@ void document(i32 params, i32 kind, i32 id) {
         return;
     }
     i32 version=field(doc,VERSION);
-    i32 rev=integer(version);
     if (kind==PULL) {
-        if (version!=0 && rev!=meta(slot,REV)) { stale(id); return; }
+        if (!queryVersion(id,slot,version)) { return; }
         // A successful navigation check also proves a clean diagnostic.
         // Revalidate the graph even when the client version is unchanged.
         if (io_mode()==80) {
@@ -1172,7 +1213,11 @@ void document(i32 params, i32 kind, i32 id) {
         publish(uri,slot,base,id,io_mode()==57);
         return;
     }
-    if (rev<0) { invalid(id); return; }
+    i32 rev=0;
+    match (documentVersion(version)) {
+        None => { invalid(id); return; }
+        Some(n) => { rev=n; }
+    }
     bool exists=meta(slot,NAME)>0;
     if (exists && rev<=meta(slot,REV)) { return; }
     i32 buffer=0;
@@ -1618,8 +1663,7 @@ void navigate(i32 id,i32 kind,i32 params) {
     if (!fileUri(uri)) { invalid(id); return; }
     i32 slot=lookup(uri,false);
     if (slot<0) { invalid(id); return; }
-    i32 version=field(doc,VERSION);
-    if (version!=0 && integer(version)!=meta(slot,REV)) { stale(id); return; }
+    if (!queryVersion(id,slot,field(doc,VERSION))) { return; }
     i32 base=baseOf(slot);
     i32 size=meta(slot,BYTES);
     i32 pos=0;
