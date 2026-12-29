@@ -594,6 +594,14 @@ and size, read bytes and close the descriptor. C100 checks for a
 regular file of at most 4 MiB. The read has one extra byte of capacity
 to detect growth. Its result must equal the observed size and the close
 must succeed before the snapshot length becomes available.
+The compiler-only `//+eopn` block takes the checker path and callbacks
+to open, inspect and close its descriptor. Only a regular executable
+file qualifies. The `//+estr` block takes the argument stack, count,
+editor flag and library flag. Seven callbacks read an installation
+frame, fetch an argument, pin the checker, pin a directory, grant
+an entry, close a descriptor and publish the service. Startup consumes
+and closes the library frame on descriptor 9 before pinning any paths.
+A failed selection releases staged descriptors in reverse order.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
