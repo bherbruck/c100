@@ -924,6 +924,57 @@ def local_graph(tmp, stream):
     project_ir(stream, "--transform-project", root, error=b"E0301")
 
 
+TYPED_VIEWS = """module typed;
+enum Kind { Debit, Credit };
+struct Row { Kind op; bool used; i32 amount; };
+i32 update(slice_mut<Row> rows, slice_mut<i32> nums, u8 mode) {
+    if (mode == 1) { rows[rows.len].amount = 1/0; }
+    if (mode == 2) { return nums[18446744073709551615]; }
+    rows[0].amount = rows[0].amount + nums[1];
+    if (mode == 3) { nums[1] = 2147483647; nums[1] = nums[1] + 1; }
+    if (mode == 4) { return cast<i32>(view(rows, 0, 2).len); }
+    if (mode == 5) { #check(false); }
+    rows[0].used = true;
+    nums[0] = -17;
+    return rows[0].amount;
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 23;
+    auto rows = [Row{op: Kind.Debit, used: true, amount: 17},
+                 Row{op: Kind.Credit, used: false, amount: 10}];
+    auto nums = [1, 2, 32];
+    auto answer = update(view_mut(rows,1,2), view_mut(nums,1,3), src[0]);
+    #check(rows[0].amount == 17 && rows[1].used && rows[1].op == Kind.Credit);
+    #check(nums[0] == 1 && nums[1] == -17 && nums[2] == 32);
+    dst[0] = cast<u8>(answer);
+    return rows[1].amount;
+}
+"""
+
+
+def typed_view_budget(frames):
+    # Both paths touch the destination before calling the helper. A
+    # short frame or any later trap must leave both publications intact.
+    return """
+int test_runner(void) {
+    const int traps[] = {0, 6, 6, 1, 6, 3};
+    for (uint8_t tag = 0; tag < sizeof traps / sizeof *traps; ++tag) {
+        for (size_t cells = NEED-1; cells <= NEED; ++cells) {
+            uint8_t out[3] = {23, 24, 25};
+            int32_t result[3] = {83, 84, 85};
+            scratch[cells] = 123456;
+            int trap = checked_run(scratch,cells,&tag,1,out+1,1,result+1);
+            CHECK(trap == (cells == NEED ? traps[tag] : 7));
+            CHECK(out[0] == 23 && out[1] == (trap ? 24 : 42) && out[2] == 25);
+            CHECK(result[0] == 83 && result[1] == (trap ? 84 : 42) && result[2] == 85);
+            CHECK(scratch[cells] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("NEED", str(2 + frames["transform_main"] + frames["update"]))
+
+
 SCALAR = """module scalar;
 i32 add(i32 x) { return x + 1; }
 i32 main() { return add(-18); }
@@ -980,7 +1031,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1025,7 +1076,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
             if args.cli and name in ("scalar", "gunzip", "arrays", "transform", "bytes", "recovery",
-                                     "packet", "kernels", "combined", "split"):
+                                     "packet", "kernels", "combined", "split", "typed"):
                 flags = ("--freestanding", "--target",
                          "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
                 env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")
@@ -1105,7 +1156,8 @@ def reject(stream):
     for text in (reader+entry, reader+main, main+reader, main+entry,
                  "async "+main, "i32 main(i32 x){return x;}", "u32 main(){return 0;}",
                  "i32 main<T>(){return 0;}", "i32 main(){auto p=alloc(1);free(p);return 0;}",
-                 reader.replace("u8", "i8"), reader.replace("slice", "slice_mut"),
+                 reader.replace("u8", "i8"), reader.replace("u8", "i32"),
+                 reader.replace("slice", "slice_mut"),
                  reader.replace("i32", "usize"), reader.replace("slice<u8> b",""),
                  reader.replace(" b)", " b,i32 n)"), reader.replace("_main(", "_main<T>("),
                  reader+"Option<Option<i32>> nested(){return None;}", "async "+reader,
@@ -1125,14 +1177,18 @@ def reject(stream):
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
     for code, function in (
-        ("E0700", "struct T { i32 n; }; i32 f(T[2] a){return a[0].n;}"),
+        ("E0700", "struct T { i32[2] n; }; i32 f(T[2] a){return a[0].n[0];}"),
         ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
         ("E0700", "struct T { u8[3] b; }; i32 f(T x){return cast<i32>(x.b[0]);}"),
         ("E0700", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){return x.t.n;}"),
         ("E0700", "struct T { Option<i32> o; }; Option<T> f(){return None;}"),
         ("E0400", "Option<i32> f(Result<i32,u8> x){return Some(x?);}"),
         ("E0400", "Result<i32,u8> f(Result<i32,u16> x){return Ok(x?);}"),
-        ("E0700", "i32 f(){auto a=[1,2];auto x=view(a,0,2);return x[0];}"),
+        ("E0500", "i32 f(){auto a=[1,2];auto x=view(a,0,2);a[0]=0;return x[0];}"),
+        ("E0500", "struct R { i32 n; }; i32 f(){auto a=[R{n:1},R{n:2}];"
+                  "auto x=view(a,0,2);a[1].n=7;return x[1].n;}"),
+        ("E0500", "struct R { i32 n; }; i32 f(){auto a=[R{n:1},R{n:2}];"
+                  "auto x=view_mut(a,0,2);a[1].n=7;return x[1].n;}"),
         ("E0400", "i32 f(){auto a=[1,2];a=[1];return a[0];}"),
         ("E0400", "i32 f(){auto a=[1,2];return a[false];}"),
         ("E0500", "i32 f(){u8[2] a=[1,2];auto x=view(a,0,2);a[0]=0;return cast<i32>(x[0]);}"),
@@ -1207,6 +1263,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "typed", TYPED_VIEWS, typed_view_budget)
+        probe(tmp, args, "ledger", (ROOT/"examples/ledger.c100").read_text(),
+              cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "scalar", SCALAR, scalar_budget, "c100_run")
         probe(tmp, args, "maindepth", MAIN_DEPTH, CHECK_MAIN_DEPTH, "c100_run")
         probe(tmp, args, "arraycopy", ARRAY_BYTES, array_bytes_budget, "c100_run")

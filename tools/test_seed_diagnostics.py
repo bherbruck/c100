@@ -1370,7 +1370,8 @@ def freestanding(cli, zero):
         assert reports[0] == reports[1], (args, reports)
         return reports[0]
 
-    compare(ROOT / "examples/packet.c100", "--json", "--freestanding")
+    for example in ("packet", "modules", "ledger", "seed_slices", "seed_mutable"):
+        compare(ROOT / "examples" / (example + ".c100"), "--json", "--freestanding")
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
         source = tmp / "unit.c100"
@@ -1428,7 +1429,8 @@ def freestanding(cli, zero):
 
         # A hosted check accepts this helper. The direct transform
         # emitter rejects its layout while charging the function frame.
-        data = ("module sample; i32 helper(slice<i32> words){return 0;}"
+        data = ("module sample; struct Pair { i32 n; }; struct Outer { Pair p; };"
+                "i32 helper(slice<Outer> words){return 0;}"
                 "i32 bytes_main(slice<u8> a){return 1;}")
         source.write_text(data)
         assert json.loads(run(cli, "check", source, "--json"))["ok"]
