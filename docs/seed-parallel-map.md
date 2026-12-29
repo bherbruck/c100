@@ -542,6 +542,10 @@ a directory, a file name and five callbacks to open, record, inspect,
 read the mode and close. The second takes the pin flag, two names and
 four callbacks to initialize tracking, open validated files, close a
 rejected set and publish the complete descriptor set.
+The compiler-only `//+perm` block selects editor and MCP project
+grants from a stack address, argument count and service flag. Five
+callbacks match an option, stage arguments, read a path, pin the
+optional directory and publish the selected mode and paths.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function

@@ -853,6 +853,18 @@ def entries(exe, stream, folder, level, tools, trace):
     pin.write_bytes(expected)
     base = [driver, "mcp", "--project", project]
     locked = [*base, "--locked", pins]
+    # Check the actual compiler stack independently of planner validation.
+    # Only the editor supports graph mode, without a pin directory.
+    alias = folder / "pins link"
+    alias.symlink_to(pins)
+    for mode in ("--stdio", "--mcp"):
+        raw = [exe, mode, stream, project, package]
+        for options in ([], ["--entry"], ["--entry", pins]):
+            assert command([*raw, *options]) == b""
+        assert command([*raw, "--graph"], status=0 if mode == "--stdio" else 2) == b""
+        for options in (["--locked"], ["--graph", pins], ["--entry", pin],
+                        ["--entry", alias], ["--entry", pins, "extra"]):
+            assert command([*raw, *options], status=2) == b""
     editor_grants(driver, folder, project, pins)
     installed_library(driver, project, locked)
     installed_diagnostics(driver, project)
