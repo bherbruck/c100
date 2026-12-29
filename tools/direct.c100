@@ -857,8 +857,61 @@ i32 matrixStep(i32 step) {
     return TEST_RESULT;
 }
 
+i32 installedToolNames(i32 base) {
+    // Require the same installation prefix on all three paths.
+    i32 last=limit(base);
+    i32 prefix=last-4;
+    /* c100 */
+    if (prefix<=base || io_read(prefix-1)!=47 || scheduleText(prefix,101456099)!=last) { return -1; }
+    i32 p=last+1;
+    if (!sameRange(base,prefix,p)) { return -1; }
+    /* c100-ir */
+    p=scheduleText(p+prefix-base,504997255846115);
+    if (p<0 || io_read(p)!=0 || !sameRange(base,prefix,p+1)) { return -1; }
+    /* c100-plan */
+    p=scheduleText(p+1+prefix-base,7981420339148888291);
+    if (p<0 || io_read(p)!=0) { return -1; }
+    return p+1;
+}
+
+// Every stat row repeats a literal path from the requested list.
+// Initial admission saves just the three numeric records. Later checks
+// require the exact receipt, including mode, links and nanosecond times.
+i32 matrixTools(i32 p,i32 saved) {
+    i32 name=p;
+    p=installedToolNames(name);
+    if (p<0) { return -1; }
+    i32 i=0;
+    while (i<3) {
+        i32 next=limit(name)+1;
+        if (!sameRange(name,next,p)) { return -1; }
+        i32 first=p+next-name;
+        p=entryFields(first,false,false);
+        if (p<0) { return -1; }
+        if (saved==0) {
+            remember(0,i,first);
+            remember(1,i,p);
+        } else {
+            if (!sameRange(first,p,saved)) { return -1; }
+            saved=saved+p-first;
+        }
+        name=next;
+        i=i+1;
+    }
+    if (saved!=0 && (io_read(saved)!=43 || io_read(saved+1)!=0)) { return -1; }
+    if (io_read(p)!=43) { return -1; }
+    return p+1;
+}
+
+i32 matrixReview(i32 p) {
+    i32 end=limit(p);
+    if (end<0) { return -1; }
+    return matrixTools(end+1,p);
+}
+
 // NUL n, exact actions after ALL_BACKENDS, NUL. Validate the whole
 // stream before opening a graph or starting the first test process.
+// The installed NUL m variant additionally requires named tool records.
 i32 matrixSchedule() {
     i32 p=2;
     i32 step=0;
@@ -869,11 +922,23 @@ i32 matrixSchedule() {
         p=stop+1;
         step=step+1;
     }
-    if (io_read(p-1)!=0 || io_read(p)!= -1) { return 2; }
+    if (io_read(p-1)!=0) { return 2; }
+    bool tools=io_read(1)==109;
+    if (tools) { p=matrixTools(p,0); }
+    if (p<0 || io_read(p)!= -1) { return 2; }
     /* VM O0 O2 */
     put(86); put(77); put(32);
     put(79); put(48); put(32);
     put(79); put(50);
+    if (tools) {
+        put(124);
+        i32 i=0;
+        while (i<3) {
+            copyRange(io_get(0,i),io_get(1,i));
+            i=i+1;
+        }
+        put(43);
+    }
     return io_finish();
 }
 
@@ -904,9 +969,15 @@ i32 matrixPass(i32 p,i32 pass) {
 
 // NUL J count NUL, one decimal status and space per entry, NUL.
 // NUL N requires that many statuses in each tagged pass, VM, O0, O2.
+// NUL M also requires a final tool observation after the byte checks.
 i32 batchSummary(bool matrix) {
-    i32 p=endDigits(2);
-    i32 count=natural(2,p);
+    i32 start=2;
+    if (io_read(1)==77) {
+        start=matrixReview(start);
+        if (start<0) { return 3; }
+    }
+    i32 p=endDigits(start);
+    i32 count=natural(start,p);
     if (count<1 || count>4096 || io_read(p)!=0) { return 2; }
     if (matrix) { return executionOutcomes(count*3,p,0,count); }
     return batchOutcomes(count,p,0);
@@ -3363,7 +3434,7 @@ i32 projectInventory(i32 role) {
     i32 stop=limit(expected);
     if (stop<0 || stop-expected>4096*256) { return 2; }
     i32 p=stop+1;
-    if (action==SUITE_VERIFY) {
+    if (action==SUITE_VERIFY || action==ALL_BACKENDS) {
         p=matchRoots(p,0,expected);
         if (p<0) { return 2; }
     } else {
@@ -3376,7 +3447,13 @@ i32 projectInventory(i32 role) {
         p=p+1;
     }
     if (role==75) { p=matchRoots(p,5,expected); }
-    if (p<0 || io_read(p)!= -1) { return 2; }
+    if (p<0) { return 2; }
+    // Matrix checks bind the original tool receipt to this same pass.
+    if (action==ALL_BACKENDS) {
+        p=matrixReview(p);
+        if (p<0) { return 3; }
+    }
+    if (io_read(p)!= -1) { return 2; }
     put(49); put(10);
     return io_finish();
 }
@@ -8474,21 +8551,9 @@ i32 cacheSnapshot(i32 start) {
         /* codegen-O0 */
         if (scheduleText(scheduleText(profile,5718369960212379619),48)!=stop) { return -1; }
     }
-    // Require the same installation prefix on all three paths.
     i32 base=p;
-    i32 last=limit(p);
-    i32 prefix=last-4;
-    /* c100 */
-    if (prefix<=base || io_read(prefix-1)!=47 || scheduleText(prefix,101456099)!=last) { return -1; }
-    p=last+1;
-    if (!sameRange(base,prefix,p)) { return -1; }
-    /* c100-ir */
-    p=scheduleText(p+prefix-base,504997255846115);
-    if (p<0 || io_read(p)!=0 || !sameRange(base,prefix,p+1)) { return -1; }
-    /* c100-plan */
-    p=scheduleText(p+1+prefix-base,7981420339148888291);
-    if (p<0 || io_read(p)!=0) { return -1; }
-    i32 compiler=p+1;
+    i32 compiler=installedToolNames(base);
+    if (compiler<0) { return -1; }
     /* llc, ld */
     i32 linker=cacheTool(compiler,llc,1635948);
     p=cacheTool(linker,ld,12908);
@@ -9570,8 +9635,8 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==106) { return pinnedTestOutcome(); }
-        if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
-        if (io_read(0)==0 && io_read(1)==110) { return matrixSchedule(); }
+        if (io_read(0)==0 && (io_read(1)==78 || io_read(1)==77)) { return batchSummary(true); }
+        if (io_read(0)==0 && (io_read(1)==110 || io_read(1)==109)) { return matrixSchedule(); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
         if (io_read(0)==0 && io_read(1)==114) { return runTrace(); }
         if (io_read(0)==0 && io_read(1)==116) { return scheduleStream(); }

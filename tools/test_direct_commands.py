@@ -4969,6 +4969,7 @@ fi
 
 def project_backend_matrix(folder):
     """Pin one source set across VM, native debug and native optimized runs."""
+    import shutil
     cli = folder/"bin/c100"
     root, pins = folder/"matrix $(false)", folder/"reviewed pins"
     base = root/"tests"
@@ -5008,7 +5009,7 @@ def project_backend_matrix(folder):
         result = subprocess.run([cli.with_name("c100-plan"), "--interpret"],
                                 input=data, capture_output=True, env={"PATH": ""}, timeout=10)
         assert (result.returncode, result.stderr) == (status, b""), (data, result)
-        if status == 2:
+        if status >= 2:
             assert not result.stdout, (data, result)
         return result.stdout
 
@@ -5031,6 +5032,58 @@ def project_backend_matrix(folder):
     for cut in range(len(receipt)):
         frame(receipt[:cut])
     frame(receipt + b"\0")
+
+    # Installed schedule, inventory and summary requests carry exact
+    # named stat rows. Only their checked numeric stamps enter the shell.
+    names = [b"/tools\nroot/"+leaf+b"\0" for leaf in (b"c100",b"c100-ir",b"c100-plan")]
+    stats = [f"42 {n} 81c0 1 9 1.000000000 2.111111111\n".encode() for n in (7,8,9)]
+    facts = b"".join(names)+b"".join(a+b for a,b in zip(names,stats))+b"+"
+    before = b"".join(stats)+b"+"
+    initial = b"\0m"+schedule[2:]
+    assert frame(initial+facts,0)==b"VM O0 O2|"+before
+    summary = b"\0M"+before+b"\0"
+    assert frame(summary+facts+receipt[2:],0)==b"6 passed, 0 failed, 0 errors\n"
+    inventory = b"\0K277\0a.c100\n\0a.c100\0\0a.c100.lock\0\0"+before+b"\0"
+    def review(raw, status):
+        result = subprocess.run([cli.with_name("c100-plan"), "--scan-graph", "K"],
+                                input=inventory+raw,capture_output=True,env={"PATH":""},timeout=10)
+        expected = b"1\n" if status==0 else b""
+        assert (result.returncode,result.stdout,result.stderr)==(status,expected,b""),result
+    review(facts,0)
+    for bad in (b"",facts[:-1],facts+b"x",facts.replace(b"81c0",b"a1ff"),
+                facts.replace(b"1 9 ",b"1 0 "),facts.replace(b"111111111",b"11111111"),
+                facts.replace(b"c100-ir",b"c100-plan"),facts.replace(names[0],names[1],1),
+                facts.replace(b"42 8",b"42 \x008"),facts.replace(names[1]+stats[1],b"")):
+        frame(initial+bad)
+    for stale in (facts[:-1],facts.replace(b"42 7",b"42 8"),facts.replace(b"81c0",b"81ed"),
+                  facts.replace(b"1 9 ",b"2 9 "),facts.replace(b"111111111",b"111111112")):
+        frame(summary+stale+receipt[2:],3)
+        review(stale,3)
+
+    # An empty successful stat used to authorize all passes. Refuse
+    # before any execution, even on failure after printing all records.
+    tools = folder/"matrix probes"
+    tools.mkdir()
+    stat = tools/"stat"
+    stat.write_text(r"""#!/bin/sh
+set -eu
+case $MODE in
+    empty) exit 0 ;;
+    failed) "$STAT" "$@"; exit 1 ;;
+    nul) "$STAT" "$@"; printf '\000'; exit 0 ;;
+    swapped) exec "$STAT" "$1" "$2" -- "$5" "$4" "$6" ;;
+    second)
+        if [ -e marker ]; then exit 0; fi
+        : > marker ;;
+esac
+exec "$STAT" "$@"
+""")
+    stat.chmod(0o700)
+    inject = dict(PATH=str(tools)+os.pathsep+os.environ["PATH"],STAT=shutil.which("stat"))
+    for mode in ("empty","failed","nul","swapped","second"):
+        bad = run(*locked,status=2,MODE=mode,**inject)
+        assert not bad.stdout and b"TEST " not in bad.stderr and b"tool" in bad.stderr, bad
+    stat.unlink()
 
     # Incomplete action streams must not run the VM three times.
     planner = cli.with_name("c100-plan")
@@ -5080,6 +5133,21 @@ def project_backend_matrix(folder):
     wrapper.write_text('#!/bin/sh\nset -eu\n"$REAL" "$@"\ntouch "$EDIT"\n')
     p = run(*locked, status=2, C100_LD=wrapper, EDIT=cli.with_name("c100-ir"), REAL=os.environ.get("C100_LD", "ld"))
     assert not p.stdout and b"project test tools changed" in p.stderr
+    # The last pin comparison follows the last inventory. A changed
+    # compiler in that interval must invalidate the complete summary.
+    cmp = tools/"cmp"
+    cmp.write_text("""#!/bin/sh
+set -eu
+"$CMP" "$@"
+if [ "$3" = "$PIN" ]; then
+    echo x >> compared
+    if [ "$(wc -l < compared)" = 3 ]; then touch "$EDIT"; fi
+fi
+""")
+    cmp.chmod(0o700)
+    p = run(*locked,status=2,CMP=shutil.which("cmp"),PIN=pin,EDIT=cli.with_name("c100-ir"),**inject)
+    assert (folder/"compared").read_bytes()==b"x\n"*3
+    assert not p.stdout and b"PASS [O2]" in p.stderr and b"project test tools changed" in p.stderr
     assert run(*locked).stdout == expected
     print("Project backend matrix passed ordered runs, results, trap separation and final graph validation")
 
