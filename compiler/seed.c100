@@ -29545,6 +29545,21 @@ bool ivEarlierGuard(i32 ty,i32 ref) {
     return false;
 }
 
+// After checking k*x in an unsigned type, the largest representable
+// product is MAX - MAX%k. Do not infer anything about that first guard
+// or use a product checked in another width.
+bool ivUnsignedRemainderSpace(i32 ty,i32 sum) {
+    if (integerWidth(ty)<=0 || ivTerm(sum,0)!=43) { return false; }
+    i32 product=ivTerm(sum,1);
+    i32 offset=ivTerm(sum,2);
+    if (ivTerm(offset,0)==42) { i32 tmp=product; product=offset; offset=tmp; }
+    if (ivTerm(product,0)!=42 || !ivExactPositive(offset)) { return false; }
+    i32 factor=ivTerm(product,2);
+    if (!ivExactPositive(factor)) { factor=ivTerm(product,1); }
+    return ivExactPositive(factor) && ivUnsigned(factor)>0 &&
+        ivUnsigned(offset)<=literalLimit(ty,0)%ivUnsigned(factor) && ivEarlierGuard(ty,product);
+}
+
 // This decision applies only to the paired inequalities from ivBound.
 // Keep those inequalities in the published graph, including on success.
 bool ivFits(i32 t,i32 predicate) {
@@ -29576,7 +29591,7 @@ bool ivFits(i32 t,i32 predicate) {
     }
     if (op==43 && ivTerm(ref,0)==43 && ivLiteral(ivTerm(ref,2))==0 &&
         ivEarlierGuard(ty,ivTerm(ref,1))) { return true; }
-    if (op==43 && ivSpace(ty,ref,0)) { return true; }
+    if (op==43 && (ivSpace(ty,ref,0) || ivUnsignedRemainderSpace(ty,ref))) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
     if (op==CAST && ivNarrow(ref,ty)) { return true; }
     i64 hi=ivSmallUpper(ref,0);
@@ -30684,6 +30699,7 @@ bool ivSpaceFact(i32 test,bool yes,i32 x,i32 y,i32 ty,i32 extent,i32 depth) {
     if (!((a==x && other==y) || (a==y && other==x))) { return false; }
     i32 limit=ivTerm(b,1);
     if (extent==0 && ivExactPositive(limit)) { return ivUnsigned(limit)<=literalLimit(ty,0); }
+    if (extent==0 && integerWidth(ty)>0 && ivTerm(limit,0)==IV_VAR && ivTerm(limit,4)==ty) { return true; }
     IvLine endpoint=ivLine(limit,0);
     if (extent!=0) {
         IvLine bound=ivLine(extent,0);
@@ -30789,6 +30805,47 @@ bool ivMidpoint(i32 sum,i32 ty,bool next) {
     return ivOrder(a.atom,need,b.atom,1);
 }
 
+// A subtraction requires the mathematical right operand to be at
+// most the left. A selected comparison may occur inside a condition.
+// Match immutable terms or identical nonnegative literals, including
+// wide constants represented by different source tokens.
+bool ivUnsignedSame(i32 x,i32 y) {
+    return x!=0 && y!=0 && (x==y ||
+        (ivExactPositive(x) && ivExactPositive(y) && ivUnsigned(x)==ivUnsigned(y)));
+}
+
+bool ivUnsignedOrder(i32 a,i32 b,i32 test,bool yes,i32 depth) {
+    if (depth>12 || test==0 || iv(IV_RELATIONS)<=0) { return false; }
+    ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 x=ivTerm(test,1);
+    i32 y=ivTerm(test,2);
+    if (op==33) { return ivUnsignedOrder(a,b,x,!yes,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        return ivUnsignedOrder(a,b,x,yes,depth+1) || ivUnsignedOrder(a,b,y,yes,depth+1);
+    }
+    if (op!=60 && op!=LE) { return false; }
+    if (!yes) { i32 tmp=x; x=y; y=tmp; }
+    return ivUnsignedSame(a,x) && ivUnsignedSame(b,y);
+}
+
+bool ivUnsignedDifference(i32 ty,i32 test) {
+    if (ivTerm(test,0)!=LE || integerWidth(ty)<=0) { return false; }
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (ivKnown(a)==1 && ivLower(b,1)) { return true; }
+    if (ivExactPositive(b) && ivUnsigned(b)==literalLimit(ty,0) && ivCastRange(a,false)==ty) { return true; }
+    ivSet(IV_RELATIONS,96);
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0 && iv(IV_RELATIONS)>0) {
+        ivTick();
+        if (ivFact(f,0)==IV_SOURCE && ivUnsignedOrder(a,b,ivFact(f,1),ivFact(f,7)!=0,0)) { return true; }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return false;
+}
+
 bool ivArithmetic(i32 t,i32 test) {
     // The difference of two nonnegative signed operands lies within
     // [-MAX,MAX]. Higher and lower limits remain independent checks.
@@ -30800,7 +30857,7 @@ bool ivArithmetic(i32 t,i32 test) {
     }
     if (integerWidth(valueType(t))<=0 && kind(t)!=CAST) { return false; }
     if (kind(t)==45) {
-        if (ivOrdered(test) || ivCompared(test,false)) { return true; }
+        if (ivOrdered(test) || ivCompared(test,false) || ivUnsignedDifference(valueType(t),test)) { return true; }
         i32 sum=ivTerm(test,2);
         if (ivTerm(test,0)!=LE || ivKnown(ivTerm(test,1))!=1 || ivTerm(sum,0)!=43) { return false; }
         i32 a=ivTerm(sum,1);

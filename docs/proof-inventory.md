@@ -977,6 +977,37 @@ Every stage-zero proof has a standalone match. The two inputs that
 require explicit foreign adapters still produce the expected refusal.
 The frozen compiler input retains the preceding counts.
 
+### Matched unsigned subtraction and product bounds
+
+The paired `624dc6c1` compilers on the same `8ba14685` input reproduce
+the preceding 75 stage-zero-only decisions. Checking the corresponding
+**standalone** formulas against Z3 gives 65 satisfiable paths that
+imply the predicate. Five paths admit a counterexample, three have
+inconsistent premises and two have no predicate. The two compilers
+can retain different facts about the same visit. Matching stage zero
+requires evidence in the standalone path itself.
+
+On the continuing path of `if (v<=lo || hi<=v) { return 0; }`, both
+`v-lo` and `hi-v` fit their unsigned type. The checker follows selected
+conjunctions, negated disjunctions and negations for up to 96 visits
+and 12 levels of nesting. It matches the exact snapshots or equal
+unsigned literals. A successful cast into an unsigned type also bounds
+its result by that type's maximum. A successful `n-a` followed by
+`b<=n-a` bounds the sum `a+b` by `n`.
+
+For an unsigned product `k*x` already checked in the destination
+type and a positive constant `k`, the largest possible product is
+`MAX - MAX%k`. In `u8`, adding three after multiplying by twelve is
+safe. Adding four traps for `x=21`. The `unsigned_paths` cases exhaust
+all byte inputs at both offsets around each of 18 multiplier boundaries.
+They also test changed operands, skipped comparisons, wide literals,
+strict diagnostics and the trap span of the original multiplication.
+
+This adds ten independently checked standalone proofs with no losses.
+All match stage zero. The inventory now has 5,186 proved, five refuted
+and 4,826 unknown over the same 10,017 visits. The remaining differences
+are 65 stage-zero-only and 52 standalone-only proofs.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
