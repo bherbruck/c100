@@ -10143,7 +10143,37 @@ void loopStart(i32 s) {
     }
 }
 
+// Only exact branch inputs can prove an arm unreachable. Use current
+// snapshots after loop framing and before adding facts for either arm.
+// The regular range stack discards the marker at a two-way join, an
+// alternate arm, a break and the loop exit.
+bool excludedArm(i32 t,bool yes) {
+    i32 k=kind(t);
+    if (k==TRUE || k==FALSE) { return yes!=(k==TRUE); }
+    if (k!=EQ && k!=NE && k!=60 && k!=62 && k!=GE && k!=LE) { return false; }
+    if (integerWidth(io_get(OPERAND,t))<=0) { return false; }
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    if ((kind(a)!=ID && kind(a)!=INT) || (kind(b)!=ID && kind(b)!=INT)) { return false; }
+    i32 x=rangeAtom(a);
+    i32 y=rangeAtom(b);
+    if (!literalKey(x) || !literalKey(y)) { return false; }
+    u64 u=keyNumber(x);
+    u64 v=keyNumber(y);
+    bool truth=(k==EQ && u==v) || (k==NE && u!=v) || (k==60 && u<v) ||
+        (k==62 && u>v) || (k==LE && u<=v) || (k==GE && u>=v);
+    return truth!=yes;
+}
+
+void branchFacts(i32 t,bool yes) {
+    if (reg(LOOP_TOKEN)!=0 && terminating(reg(CURRENT)) && excludedArm(t,yes)) {
+        rangeEdge(DEAD_ARM,0,0);
+    }
+    rangePredicate(t,yes,true,0);
+}
+
 void loopReturn(i32 root) {
+    if (reg(LOOP_TOKEN)!=0 && terminating(reg(CURRENT)) && prunedAssertion()) { return; }
     save(RETURNED, rangeExpr(root, 0));
     if (reg(POST)!=0 && entryPosts()) { return; }
     i32 clause = io_get(ARITY, reg(CURRENT) - 1);
@@ -10280,7 +10310,7 @@ void loopHeader(i32 test) {
     variantBounds(true);
     i32 ignored = rangeExpr(test, 0);
     save(LOOP_HEADER, reg(RANGE_HEAD));
-    rangePredicate(test, true, true, 0);
+    branchFacts(test,true);
 }
 
 void loopExit(i32 test, i32 leaves, i32 framed) {
@@ -10934,7 +10964,7 @@ i32 statement() {
                 set(VM_FRAME,base+JSON_TRIAL_THEN,at());
                 set(VM_FRAME,base+JSON_TRIAL_PREDICATE,root);
             }
-            rangePredicate(root, true, true, 0);
+            branchFacts(root,true);
         }
         if (proving) { premise(t + 1, root); }
         i32 incoming = reg(OWNED);
@@ -10958,7 +10988,7 @@ i32 statement() {
         save(FACTS, prior);
         if (provingLoop()) {
             save(RANGE_HEAD, before);
-            rangePredicate(root, false, true, 0);
+            branchFacts(root,false);
         }
         if (proving) { premise(opposite, -root); }
         if (inventoryMode()) { ivNote(-1,t,root,0); }

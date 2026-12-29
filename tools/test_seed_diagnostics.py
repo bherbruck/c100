@@ -1972,6 +1972,41 @@ def secondary_proof_messages(cli, zero):
                        "while(i>0)#decreases(i){a=a+1;i=i-1;}return a;}")
         for exe in (zero, cli):
             run(exe, "check", src, "--json", status=1)
+        # A literal comparison after loop framing can exclude a return.
+        # Try both arms, all three orderings and every unsigned comparison.
+        for op in ("<", "<=", ">", ">=", "==", "!="):
+            for value in (0, 1, 2):
+                truth = {"<": value < 1, "<=": value <= 1, ">": value > 1,
+                         ">=": value >= 1, "==": value == 1, "!=": value != 1}[op]
+                for first in (False, True):
+                    yes, no = ("a+1", "0") if first else ("0", "a+1")
+                    src.write_text("module app; #terminates u8 f(){u8 i=1;u8 a=255;"
+                                   f"u8 v={value};while(i>0)#decreases(i){{if(v{op}1){{"
+                                   f"return {yes};}}return {no};}}return 0;}}")
+                    for exe in (zero, cli):
+                        run(exe, "check", src, "--json", status=int(truth == first))
+        for body in (
+            "while(false)#decreases(i){return a+1;}return 0;",
+            "i=0;while(i>0)#decreases(i){return a+1;}return 0;",
+            "while(i>0)#decreases(i){if(true){return 0;}return a+1;}return 0;",
+        ):
+            src.write_text("module app; #terminates u8 f(){u8 a=255;u8 i=1;" + body + "}")
+            for exe in (zero, cli):
+                run(exe, "check", src, "--json")
+        # The excluded path must not survive an alternate branch, join,
+        # break, enclosing loop exit, write or backedge.
+        for body in (
+            "while(i>0)#decreases(i){if(false){return 0;}return a+1;}return 0;",
+            "while(i>0)#decreases(i){if(false){a=0;}return a+1;}return 0;",
+            "while(i>0)#decreases(i){if(true){break;}return 0;}return a+1;",
+            "while(false)#decreases(i){return 0;}return a+1;",
+            "if(change){i=0;}while(i>0)#decreases(i){return a+1;}return 0;",
+            "while(i>0)#decreases(i){if(i==1){return a+1;}i=i-1;}return 0;",
+            "while(i>0)#decreases(i){if(false){return 0;}#check(false);return 0;}return 0;",
+        ):
+            src.write_text("module app; #terminates u8 f(bool change){u8 a=255;u8 i=2;" + body + "}")
+            for exe in (zero, cli):
+                run(exe, "check", src, "--json", status=1)
     print("Matched ordered termination summaries, checked sites and eager counterexamples")
 
 
