@@ -147,15 +147,26 @@ so a failed socket write can be handled as a provider error.
 
 ## Checked operation state
 
-Two functions in [the C100 runtime source](../tools/pack-ir.c100)
-control each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
-compares both embedded functions with a fresh compilation. Plaintext
+Three functions in [the C100 runtime source](../tools/pack-ir.c100)
+control setup and each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
+compares the three embedded functions with a fresh compilation. Plaintext
 programs omit them.
 
 | Function | Generated symbol | Responsibility |
 | --- | --- | --- |
+| `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
 | `tlsOutcome` | `@steps32` | Check the provider result, choose the next state and authorize any read prefix. |
+
+The slot table consumes the descriptor on reservation, including a
+failed reservation. After a successful reservation the new key owns
+the descriptor and any OpenSSL object. C100 borrows the opaque session
+handle only for setup. A client requires both an exact DNS SAN match
+during verification and successful SNI configuration. A server selects
+the accept state. Setup returns the key only on success. If allocation,
+attachment or identity configuration fails, the policy revokes the key
+once and reports -71 even if closing the descriptor fails. OpenSSL
+owns the protocol, trust store, certificate validation and session memory.
 
 An invalid key fails before the provider sees a request. Switching
 operations while one is pending is a fatal protocol error, even for an
@@ -190,7 +201,10 @@ and signed leaves. At LLC levels 0 and 2, it exercises cancelled
 handshakes, retries, short reads, authenticated EOF and truncated
 connections. It rejects an untrusted CA, a wrong DNS name, a Common
 Name without a SAN and encrypted or mismatched keys. It also checks
-the separation of TLS and plaintext imports.
+the separation of TLS and plaintext imports. Four fault probes force
+allocation, descriptor attachment, DNS name setup and SNI setup to fail
+individually in the provider adapter. Each requires -71. The trace checks
+for one close per socket, client first, without accepting a peer.
 The [scripted policy tests](../tools/test_seed_parallel_native.py) also
 compare stage zero, the standalone interpreter and native execution for
 retry decisions, verifier errors and exact prefix lengths. The

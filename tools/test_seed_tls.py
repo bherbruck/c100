@@ -183,6 +183,32 @@ def run(exe, args=LAUNCH, status=0, trace=False):
             assert "ping" not in rest and "PING" not in rest
 
 
+def setup_failures(folder, module, level, tools, trace):
+    # Keep the real connect, slot table, session policy and teardown.
+    # Simulate one provider failure at a time at its ABI boundary.
+    for fault, original, failed in [
+            ("new", b"%ssl = call ptr @SSL_new(ptr %context)", b"%ssl = inttoptr i64 0 to ptr"),
+            ("attach", b"%r = call i32 @SSL_set_fd(ptr %ssl, i32 %raw)", b"%r = add i32 0, 0"),
+            ("host", b"%name = call i32 @SSL_set1_host(ptr %ssl, ptr @tls_host)", b"%name = add i32 0, 0"),
+            ("sni", b"%sni = call i64 @SSL_ctrl(ptr %ssl, i32 55, i64 0, ptr @tls_host)", b"%sni = add i64 0, 0")]:
+        assert module.count(original) == 1
+        exe = build(folder, "setup-" + fault, module.replace(original, failed), level, tools)
+        run(exe)
+        if trace:
+            log = folder / (exe.name + ".trace")
+            p = subprocess.run([shutil.which("strace"), "-qq", "-o", log, exe, *LAUNCH],
+                               input=b"", cwd=folder, capture_output=True, timeout=10, env={"PATH": ""})
+            assert (p.returncode, p.stdout, p.stderr) == (0, b"", b""), (fault, p)
+            calls = log.read_text()
+            sockets = re.findall(r"^socket\(AF_INET, .*\) += (\d+)$", calls, re.M)
+            assert len(sockets) == 2 and len(set(sockets)) == 2
+            after = calls[calls.index("connect("):]
+            assert "accept4(" not in after and "sendto(" not in after
+            closes = re.findall(r"^close\((\d+)\) += 0$", after, re.M)
+            assert [fd for fd in closes if fd in sockets] == sockets[::-1], (fault, after[-480:])
+            assert "EBADF" not in after
+
+
 def cli_cases(cli, folder, tools, audit):
     # The planner consumes argv as NUL-separated fields. It emits fixed
     # actions and indices only, even for names containing shell syntax.
@@ -361,6 +387,10 @@ def main():
     cases = {"secure": APP, "stalled": variant(STALLED), "pending": variant(PENDING),
              "prefix": variant(PREFIX), "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
     cases["secure6"] = APP.replace(b"linux_listen(", b"linux_listen6(")
+    setup = APP.replace(b"if (client<0) { #check(linux_close(listener)==0); return 1; }",
+                        b"#check(client==-71); #check(linux_close(listener)==0); return 0;")
+    setup = setup[:setup.index(b"    bool ok=serve(listener,client);")] + b"}\n"
+    setup_module = project(args.stream, MODE+"-project", setup)
     modules = {name: project(args.stream, MODE+"-project", source) for name, source in cases.items()}
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
@@ -368,6 +398,7 @@ def main():
         if args.cli:
             cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):
+            setup_failures(folder, setup_module, level, tools, args.trace)
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
             app = apps["secure"]
             run(app, trace=args.trace)
