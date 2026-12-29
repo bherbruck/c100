@@ -3846,7 +3846,7 @@ examples, including the locked import graph, then compiles
 
 The newly compiled C100 planner checks the observed programs in the
 staged `bin/` and the adapter's list of data files. It requires five
-programs and 110 data files in byte order, including all standard
+programs and 112 data files in byte order, including all standard
 modules and acceptance cases. Private object files and LLVM IR stay
 outside the package. The planner emits the manifest with executable
 modes for the programs, then verifies every byte against a second
