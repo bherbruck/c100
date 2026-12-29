@@ -7,12 +7,20 @@ fail() {
     exit 1
 }
 
+install=0
 debug=-g
 if [ "$#" -eq 1 ] && [ "$1" = --release ]; then
     # Release files must be independent of the absolute staging path.
     debug=-g0
+elif [ "$#" -eq 1 ] && [ "$1" = --install ]; then
+    # Keep cold bootstrapping explicit. Only the standalone programs
+    # and their sources enter the installation.
+    install=1
+    debug=-g0
+    dest=build/c100-ir-linux-x86_64
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "refusing to replace $dest"
 elif [ "$#" -ne 0 ]; then
-    fail 'usage: sh bootstrap/stage0.sh [--release]'
+    fail 'usage: sh bootstrap/stage0.sh [--release | --install]'
 fi
 [ -f bootstrap/main.c ] && [ -f runtime/trap.c ] || fail 'run from the checkout root'
 [ ! -L build ] || fail 'build must be a real directory'
@@ -59,3 +67,8 @@ for file in $outputs; do
 done
 [ -x "$stage/c100" ] || fail 'compiler output is not executable'
 for file in $outputs; do mv -f "$stage/$file" "build/$file"; done
+
+if [ "$install" = 1 ]; then
+    build/c100 bootstrap --verify
+    sh tools/package-ir.sh --install-tree
+fi
