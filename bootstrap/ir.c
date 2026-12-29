@@ -130,7 +130,13 @@ static unsigned emit(Builder *b, Node *n, Op op, unsigned dst, unsigned a, unsig
         f->code = b->scratch = code;
         b->capacity = f->capacity;
     }
-    f->code[f->count] = (Ins){op, dst, a, v, imm, n->span};
+    /* Check provenance before dropping the redundant source pointer. */
+    if (!n->span.source || n->span.source!=f->origin.source) {
+        b->ctx->failed=true;
+        fprintf(stderr,"c100: invalid IR source in function %u at instruction %u\n",f->id,f->count);
+        longjmp(b->stop,1);
+    }
+    f->code[f->count] = (Ins){op, dst, a, v, imm, {n->span.start,n->span.end}};
     return f->count++;
 }
 
@@ -621,8 +627,7 @@ static bool reuse(Context *ctx, Function *f, Function *old) {
     f->code = arena_alloc(ctx, f->count * sizeof(Ins));
     memcpy(f->code, old->code, f->count * sizeof(Ins));
     for (unsigned i=0; i<f->count; i++) {
-        Span *s = &f->code[i].span;
-        s->source = a.source;
+        InsRange *s = &f->code[i].span;
         s->start = s->start - b.start + a.start;
         s->end = s->end - b.start + a.start;
     }
@@ -641,7 +646,7 @@ static bool numeric(uint64_t encoding) {
 /* Validate frame accesses and branch targets before handing a checked
    generation to either executor, including instructions copied on reload. */
 static bool valid(Function *f, Ins x) {
-    if (x.dst >= f->slots || x.a >= f->slots || x.span.source != f->origin.source ||
+    if (x.dst >= f->slots || x.a >= f->slots || !f->origin.source ||
         x.span.start > x.span.end || x.span.end > f->origin.source->length) return false;
     switch (x.op) {
     case K_COPY: return range(f,x.a,x.imm) && range(f,x.dst,x.imm);

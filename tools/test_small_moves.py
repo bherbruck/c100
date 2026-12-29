@@ -29,7 +29,7 @@ static Function f = {.id=1, .decl=&decl, .slots=SLOTS, .input=1, .result=1, .cod
 
 static void ins(Op op, unsigned d, unsigned a, unsigned b, uint64_t n) {
     assert(f.count < sizeof code / sizeof *code);
-    Ins x = {.op=op,.dst=d,.a=a,.b=b,.imm=n,.span={&src,0,0}};
+    Ins x = {.op=op,.dst=d,.a=a,.b=b,.imm=n,.span={0,0}};
     assert(valid(&f,x));
     code[f.count++] = x;
 }

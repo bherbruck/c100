@@ -152,6 +152,10 @@ standard blocks, and is emptied on document close and server exit. One
 server owns the pool. Recycled blocks contain no saved syntax or bindings.
 The parser releases token links after each parse. The syntax tree keeps
 its own spellings, and IR bodies keep only their completed instructions.
+Each instruction keeps both 32-bit byte offsets. Lowering checks the
+source against the owning function before discarding the redundant
+pointer. A reused body rebases its offsets into the new function's file,
+and the verifier checks the result against the current source length.
 Clean diagnostic updates skip the UTF-16 position table. Requests that
 need ranges still compute it from the current text.
 Subsequent edits and symbol queries for the retained URI

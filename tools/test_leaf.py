@@ -26,7 +26,7 @@ static Function f = {.id=1,.slots=16,.input=1,.result=1,.decl=&decl,.code=code,
 
 static void put(Op op, unsigned d, unsigned a, unsigned b, uint64_t n) {
     assert(f.count < sizeof code/sizeof *code);
-    code[f.count++]=(Ins){op,d,a,b,n,{&source,0,0}};
+    code[f.count++]=(Ins){op,d,a,b,n,{0,0}};
 }
 
 static void chosen(bool expected) {
@@ -43,6 +43,17 @@ static void finish_case(bool expected) {
 }
 
 int main(void) {
+    /* Ranges are file-relative. The function owns the file pointer. */
+    source.length=70000;
+    Ins site={.op=K_CONST,.span={65537,70000}};
+    assert(valid(&f,site));
+    Span loc=instruction_span(&f,&site);
+    assert(loc.source==&source && loc.start==65537 && loc.end==70000);
+    site.span.end=70001;
+    assert(!valid(&f,site));
+    site.span.end=65536;
+    assert(!valid(&f,site));
+    source.length=0;
     /* An address must never appear inside a multi-cell read or write.
        The same addresses can safely serve as direct load/store operands. */
     for (unsigned ptr=1;ptr<=9;ptr++)
