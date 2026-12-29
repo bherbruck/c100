@@ -61,7 +61,7 @@ help_text() {
         'c100 serve FILE --session NAME [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
-        'c100 watch --project DIR [--extend] [--locked DIR] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
+        'c100 watch --project DIR [--extend] [--locked DIR] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--extend] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 live FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
@@ -524,7 +524,14 @@ EOF
         if [ -n "$growth" ]; then prefix=$((prefix+1)); fi
         # Resolve paths while their original argv positions are available.
         backend=
+        watch_task=
         case $options in
+            '23 '*)
+                read -r start taskarg inputmode inputarg options <<EOF
+$options
+EOF
+                pick "$taskarg" "$@"; watch_task=$selected
+                prefix=$((prefix+2)) ;;
             '59 '*)
                 read -r start llcarg options <<EOF
 $options
@@ -545,6 +552,7 @@ EOF
         esac
         if [ -n "$options" ]; then set -- --require-cert "$selector" "$evidence" "$@"; fi
         if [ -n "$backend" ]; then set -- --native "$backend" "$linker" "$@"; fi
+        if [ -n "$watch_task" ]; then set -- --async "$watch_task" "$@"; fi
         case $op in
             210)
                 if [ "$pinarg" != 0 ]; then

@@ -30,7 +30,10 @@ The [standalone package](direct-dist.md#watch-a-project-in-the-interpreter)
 also supports `bin/c100 watch --project DIR [--locked LOCKDIR]` with
 optional `--call` or `--step`. It polls metadata on the files attempted
 by the latest check, including missing dependencies. It requires existing
-project and lock directories. For either standalone command, you can
+project and lock directories. The installed interpreter accepts
+`watch --project DIR --async NAME` to check a zero-argument task returning
+`i32` or `u32` on each revision. It executes only a requested synchronous
+action. For a synchronous file or project you can
 [select native execution](direct-dist.md#native-foreground-watches)
 with `--native LLC LD` and supply one `--require-cert NAME[@RULE] CERT`
 before the action. The development driver uses the inotify and backend
@@ -39,9 +42,9 @@ options described below.
 To compare both drivers on edits, lock renewal, traps and step rollback,
 run `python3 tools/test_seed_project_watch.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace`.
 
-Use `watch --project DIR` to follow the [application entry](acceptance.md#checking-building-and-running-a-project-entry)
-and its reachable imports. The installed C100 planner selects
-`DIR/main.c100` again on each attempt. The application must have a valid
+Use `build/c100 watch --project DIR` in the development tree to follow the [application entry](acceptance.md#checking-building-and-running-a-project-entry)
+and its reachable imports. The development driver checks
+`DIR/main.c100` again on each attempt. This driver requires a valid
 synchronous `main`. The watcher executes only the requested action.
 Without `--call` or `--step`, it reports publications without running
 the application. It never searches for tests or project hooks.

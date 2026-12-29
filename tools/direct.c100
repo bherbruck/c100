@@ -3389,7 +3389,7 @@ i32 watchPlan(i32 cursor,bool manual) {
     i32 count=2;
     i32 root=0;
     if (project) {
-        end=limit(end+1);
+        end=editorDirectory(end+1);
         if (end<0) { return 2; }
         count=3;
         root=3;
@@ -3398,6 +3398,7 @@ i32 watchPlan(i32 cursor,bool manual) {
     }
     i32 pin=0;
     i32 action=WATCH_STATUS;
+    i32 task=0;
     i32 guards=0;
     i32 backend=0;
     bool grow=false;
@@ -3408,7 +3409,17 @@ i32 watchPlan(i32 cursor,bool manual) {
         count=count+1;
         i32 flag=keyword(start,end);
         if (flag==EXTEND && !grow) { grow=true; continue; }
-        if (flag==NATIVE_FLAG && backend==0) {
+        // Native live sessions reject async declarations. The entry
+        // selector is independent of the synchronous watch action.
+        if (flag==TASK && project && task==0 && backend==0) {
+            i32 target=end+1;
+            end=limit(target);
+            if (end<0 || !taskName(target,end)) { return 2; }
+            count=count+1;
+            task=count;
+            continue;
+        }
+        if (flag==NATIVE_FLAG && backend==0 && task==0) {
             if (io_read(end+1)!=47) { return 2; }
             end=limit(end+1);
             if (end<0 || io_read(end+1)!=47) { return 2; }
@@ -3429,7 +3440,8 @@ i32 watchPlan(i32 cursor,bool manual) {
             continue;
         }
         if ((flag==PIN && pin==0) || (flag==ROOT && root==0)) {
-            end=limit(end+1);
+            if (project) { end=editorDirectory(end+1); }
+            else { end=limit(end+1); }
             if (end<0) { return 2; }
             count=count+1;
             if (flag==PIN) { pin=count; } else { root=count; }
@@ -3471,6 +3483,7 @@ i32 watchPlan(i32 cursor,bool manual) {
     if (grow) { send(EXTEND); send(0); }
     send(action);
     if (backend!=0) { send(START_NATIVE); send(backend); }
+    taskArguments(task,0,0);
     emitRequirements(guards);
     return io_finish();
 }
