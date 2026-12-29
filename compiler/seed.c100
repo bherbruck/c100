@@ -13305,16 +13305,28 @@ bool liveReuse(i32 s) {
         i32 dst=pc+offset;
         if (copied) {
             op=io_get(VM_OP,dst);
+            // Branches depend on instruction displacement. Returns,
+            // guards and postconditions depend on token displacement.
+            // If neither operand nor site moved, both columns are ready.
+            if (tokens==0 && (op==VM_RETURN || op==VM_POST || op>=VM_GUARD ||
+                (offset==0 && (op==VM_LOGIC || op==VM_JUMP || op==VM_FALSE)))) {
+                pc=pc+1;
+                continue;
+            }
             site=io_get(VM_SITE,dst);
-            // The bulk copy already placed literal bits and local slot
-            // numbers. Only the token and its checked type move. Named
-            // constants still need binding relocation, and moving record
-            // declarations may change the type itself.
-            if (!moveRecords && (op==VM_LOAD || op==VM_STORE ||
-                (op==VM_LITERAL && kind(site+tokens)!=ID))) {
+            // The copied argument is already final for these scalar
+            // operations. Restore the type and only the child pointers
+            // consumed by the interpreter. Named constants and shifted
+            // records still need binding relocation below.
+            if (!moveRecords && (op==VM_LOAD || op==VM_STORE || op==VM_BINARY ||
+                op==VM_UNARY || (op==VM_LITERAL && kind(site+tokens)!=ID))) {
                 i32 targetSite=site+tokens;
                 i32 targetType=liveOld(VALUE,site);
                 set(VALUE,targetSite,targetType);
+                if (op==VM_BINARY) { set(LEFT,targetSite,liveOld(LEFT,site)+tokens); }
+                if (op==VM_UNARY && kind(targetSite)==CAST) {
+                    set(RIGHT,targetSite,liveOld(RIGHT,site)+tokens);
+                }
                 if (op==VM_LITERAL && floatType(targetType)) {
                     liveLiteralBits(site,targetSite);
                     vmObserve(op,targetSite);

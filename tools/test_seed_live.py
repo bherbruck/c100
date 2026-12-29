@@ -732,6 +732,39 @@ i32 main(){return test(false)-213;}
                     assert ask(f"reload {rev+1}", False)["revision"] == rev+1
                     assert ask(f"call {handle} false")["value"] == 255
 
+            # The same number of tokens can add a branch displacement,
+            # while a byte-only shift must still preserve checked spans.
+            # Casts read the right child, binary operations the left.
+            scalar = """module scalar;
+i32 pad(){return 1;}
+i32 route(i32 n){
+    #check(n>=0 && n<=255);
+    u8 small=cast<u8>(n);
+    if (!(n==0 || 84/n>1)) {return -n;}
+    return cast<i32>(small)+pad();
+}
+i32 main(){return route(41);}
+"""
+            src.write_text(scalar)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                handle = ask("handle route")["handle"]
+                for rev, (expr, value) in enumerate((
+                    ("2", 2), ("   3", 3), ("(4)", 4), ("1+4", 5), ("(6)", 6), ("1", 1)
+                ), 1):
+                    text = scalar.replace("return 1;", f"return {expr};")
+                    src.write_text(text)
+                    edit = ask(f"reload {rev}")
+                    assert edit["semantic_reused"] == 2, edit
+                    assert ask(f"call {handle} 0")["value"] == value
+                    assert ask(f"call {handle} 42")["value"] == 42 + value
+                    assert ask(f"call {handle} 255")["value"] == -255
+                    trap = ask(f"call {handle} 256", False)
+                    assert trap["trap"] == "T0003", trap
+                    assert text[trap["start"]:trap["end"]] == "#check(n>=0 && n<=255);", trap
+                    src.write_text(text.replace("84/n", "84/unknown"))
+                    assert ask(f"reload {rev+1}", False)["revision"] == rev+1
+                    assert ask("call main")["value"] == 41 + value
+
             # Empty blocks and a unary minus displace all later bodies
             # by 4095 rows, then 4096. Exercise both directions of the
             # packed copy and the checked fallback. Keep a raw token tail.
