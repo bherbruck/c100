@@ -31938,9 +31938,13 @@ void irStore(i32 name, i32 ty, i32 root, bool fresh) {
 
 void irLabel(i32 n) { irByte(98); irNum(n); /* :\n */ irChars(58010000); }
 void irJump(i32 n) { /* br label %b */ irText2(2367089200400447842,12581); irNum(n); irByte(10); }
-void irBranch(i32 v, i32 yes, i32 no) {
-    /* br i1  */ irText(1112885705058); irRef(v); /* , label %b */ irText2(2684623863781462060,98); irNum(yes); /* , label %b */ irText2(2684623863781462060,98); irNum(no); irByte(10);
+void irBranchHint(i32 v, i32 yes, i32 no, i32 hint) {
+    /* br i1  */ irText(1112885705058); irRef(v); /* , label %b */ irText2(2684623863781462060,98); irNum(yes); /* , label %b */ irText2(2684623863781462060,98); irNum(no);
+    if (hint==1 && irTransform()) { /* , !prof !23 */ irText2(2396367447273263148,6578); }
+    if (hint==2 && irTransform() && !coreArm()) { /* , !llvm.loop !24 */ irText2(7808599324690501676,230425332824047); }
+    irByte(10);
 }
+void irBranch(i32 v, i32 yes, i32 no) { irBranchHint(v,yes,no,0); }
 // The library has no process entry or process-global machine. Thread a
 // private status and fuel pair through the entire checked call graph.
 void irApiContext() {
@@ -31979,7 +31983,9 @@ i32 irApiCheck() {
     i32 pass = irFresh();
     irDef(status); /* load i32, ptr %api\n */ irText3(3198909552285743084,7629525659418441760,10);
     irDef(ok); /* icmp eq i32  */ irText2(7584562230907859433,530739); irRef(status); /* , 0\n */ irText(21762092);
-    /* br i1  */ irText(1112885705058); irRef(ok); /* , label %b */ irText2(2684623863781462060,98); irNum(pass); /* , label %fault\n */ irText2(2684623863781462060,374964318438);
+    /* br i1  */ irText(1112885705058); irRef(ok); /* , label %b */ irText2(2684623863781462060,98); irNum(pass); /* , label %fault */ irText2(2684623863781462060,31366934758);
+    if (irTransform()) { /* , !prof !23 */ irText2(2396367447273263148,6578); }
+    irByte(10);
     irLabel(pass);
     return pass;
 }
@@ -34000,7 +34006,7 @@ void irGuard(i32 v, i32 code, i32 begin, i32 end) {
     // return on failure. Standalone programs and isolated workers exit.
     i32 pass = irFresh();
     i32 trap = irFresh();
-    irBranch(v,pass,trap);
+    irBranchHint(v,pass,trap,1);
     irLabel(trap);
     if (irApi() || irTransform()) {
         /* store i32  */ irText2(3632053071269067379,32); irNum(code); /* , ptr %api\nbr label %fault\n */ irText3(8125220535809085484,7333416423459947881,786357170341498988);
@@ -45471,8 +45477,9 @@ void irCoreTransfer() {
 // Charge one logical cell per input and output byte, including the
 // initial output. A normal return publishes both results in full.
 void irCoreTransform() {
-    // Treat the absent output as an empty range. @stage skips both
-    // address calculations and transfers for an empty range.
+    // Admission checks even the shortest calls. Copy one unaligned
+    // pair and/or the last byte for n < 4, without touching a null
+    // pointer at n == 0. Empty output needs no backup or publication.
     bool bytes = irBytesName(reg(ENTRY));
     if (bytes) {
         /* define i32 @c100_run(ptr %scratch, i64 %cells, ptr %src, i64 %n, ptr %out) "no-builtins" {\nentry:\n */ irText6(3734191278615278308,8268258734760792114,8307597148510893941,7584258886771177827,8347900395341224502,8279468823046524972); irText5(7947307031359657571,8493389805346623532,8486109353496548596,8881251979875923561,5888774606926474);
@@ -45486,38 +45493,72 @@ void irCoreTransform() {
     //|  %y = ptrtoint ptr %dst to i64
     //|  %budget = call i64 @admit44(i32 0, i64 %s, i64 %cells, i64 %x, i64 %n, i64 %y, i64 %m, i64 %r) alwaysinline
     //|  %valid = icmp ne i64 %budget, 0
-    //|  br i1 %valid, label %invoke, label %bad
+    //|  br i1 %valid, label %invoke, label %bad, !prof !23
     //|bad:
     //|  ret i32 7
     //|invoke:
     //|  %api = alloca i32
     //|  store i32 0, ptr %api
     //|  %output = getelementptr i8, ptr %scratch, i64 %n
+    //|  %tiny = icmp ult i64 %n, 4
+    //|  br i1 %tiny, label %short, label %ordinary
+    //|short:
+    //|  %haspair = icmp uge i64 %n, 2
+    //|  br i1 %haspair, label %pair, label %odd
+    //|pair:
+    //|  %head = load i16, ptr %src, align 1
+    //|  store i16 %head, ptr %scratch, align 1
+    //|  br label %odd
+    //|odd:
+    //|  %extra = trunc i64 %n to i1
+    //|  br i1 %extra, label %single, label %join
+    //|single:
+    //|  %index = sub i64 %n, 1
+    //|  %final = getelementptr i8, ptr %src, i64 %index
+    //|  %place = getelementptr i8, ptr %scratch, i64 %index
+    //|  %byte = load i8, ptr %final, align 1
+    //|  store i8 %byte, ptr %place, align 1
+    //|  br label %join
+    //|ordinary:
     //|  call void @stage(ptr %scratch, ptr %src, i64 %n)
+    //|  br label %join
+    //|join:
+    //|  %copyout = icmp ne i64 %m, 0
+    //|  br i1 %copyout, label %backup, label %run
+    //|backup:
     //|  call void @stage(ptr %output, ptr %dst, i64 %m)
+    //|  br label %run
+    //|run:
     //|  %in0 = insertvalue { ptr, i64 } poison, ptr %scratch, 0
     //|  %input = insertvalue { ptr, i64 } %in0, i64 %n, 1
     //|  %out0 = insertvalue { ptr, i64 } poison, ptr %output, 0
     //|  %dest = insertvalue { ptr, i64 } %out0, i64 %m, 1
     irBlob(14516393359964730247,15645741206051451776,10869869299548752518,15645633153215809908,10869869299649415814,15645614448700344692,10869869299666193030,9716833497036933492,9710014115751298826,10139349012108384912,7822017827514429472,14229621577203893619);
-    irBlob(7023235114158179693,18340896934393705337,7238800481528493227,10852456837842174694,7064628713788632026,15750787981383672218,9901568819940386155,14047020319380839819,8036403508039231024,12021228307987068021,751755713875960691,18187056339031663763);
-    irBlob(8247118783843558259,10808538584805459299,8103230753382688609,12136573816262784117,8408347423439623815,9052175306699666942,8333545468767203360,10846875184493458019,8408347423444071792,9052175306699666942,9797442926634112640,12714627850233476463);
-    irBlob(11513869301420785268,12012071527805624445,15529102512873567599,8408347423446254471,9052175306699666942,9398384809295048576,247,0,0,0,0,0);
+    irBlob(7023235114158179693,18340896934393705337,7238800481528493227,10852456837842174694,2414662098528594906,734986282050416584,10811515165537835618,7597679806530284506,17368851461841980297,9730705876282912962,15274930608903845231,7982022015150420902);
+    irBlob(8419677937677403914,10841509049632190127,12077375088084884345,12063018090741470820,7593474508607431028,9398642322431128690,7593474508611586610,8042147356532054898,11633476654663885924,11976923960012269703,7955443314682196595,7307231367324104480);
+    irBlob(9427928969915901594,2358187598568450443,7234028991888519065,16106430694310184865,14342439623587704675,13792157807117698510,7464279921723927195,8498425278287552959,10086523812564610914,10864199019318924283,7305840733989796035,15473086716229112827);
+    irBlob(8746701905352431301,10052751226901357212,9283029300644046697,7305840734519458146,13400214874817661826,7252777366134102304,10808538584688738710,13506967582244431713,12136855076722681558,7641085123061424313,8032717919683188335,9398360847575970933);
+    irBlob(8391736050223138775,8258317991335584411,11632926943248255711,18187056339031663763,7252612297673438575,8257667373527319957,3501134889635416799,7311029347235884714,8029953859525376800,13506967580806706025,8391737272501240534,7311029347235884714);
+    irBlob(3501127037367188256,8391736110438575813,8502361447721773616,8079595856736231525,8391736242440726895,10791618491786229104,7311029347235884714,8462123501892500256,272139559448692,0,0,0);
     /*   %result = call i32 @f */ irText3(8419998053532520480,7584540498613247648,27515164979); irNum(reg(ENTRY));
     /* (i32 0, ptr %api, i64 %budget, { ptr, i64 } %input */ irText6(8088660102766982312,2331078476454967668,7478745129944947561,8280361628726934117,2684696247311945772,31385728873);
     if (!bytes) { /* , { ptr, i64 } %dest */ irText3(2331118200330047532,7334275854027791209,14963); }
     /* )\n */ irChars(41010000);
     //|  %code = load i32, ptr %api
     //|  %success = icmp eq i32 %code, 0
-    //|  br i1 %success, label %publish, label %done
+    //|  br i1 %success, label %publish, label %done, !prof !23
     //|publish:
+    //|  br i1 %copyout, label %update, label %store
+    //|update:
     //|  call void @stage(ptr %dst, ptr %output, i64 %m)
+    //|  br label %store
+    //|store:
     //|  store i32 %result, ptr %out
     //|  br label %done
     //|done:
     //|  ret i32 %code
-    irBlob(7036468572405588871,7161696971496515952,14082584115458306917,7305792376629876610,7596554928007115635,8462532751153391731,11858999713781607522,10765006521778673151,14228126248620879782,8419606542662346861,11034022541612380070,15970157574799799140);
-    irBlob(46228530083,0,0,0,0,0,0,0,0,0,0,0);
+    irBlob(7036468572405588871,7161696971496515952,14082584115458306917,7305792376629876610,7596554928007115635,2414604171385464947,734986282050416584,11630672934311458160,11201707294825014215,8433800212478455925,10808538584696185968,8045282045307742049);
+    irBlob(12136573674810537077,17411443971713474745,8462165245630319267,17632547574927395444,8026439133195252580,2755,0,0,0,0,0,0);
     /* }\n */ irChars(125010000);
 }
 
@@ -45526,6 +45567,13 @@ void irCoreEntry() {
     irCoreAdmission();
     irCoreTransform();
     irCoreTransfer();
+    // Keep expected-success edges warm through chains of ABI checks.
+    // The loop alignment hint applies only to the x86 reduction latch.
+    // No edge becomes unreachable and no failure handler changes.
+    //|!23 = !{!"branch_weights", i32 2000, i32 1}
+    //|!24 = distinct !{!24, !25}
+    //|!25 = !{!"llvm.loop.align", i32 32}
+    irBlob(2459382255486972449,7451598621844617141,16515476278333371496,3612179908949847088,8386712499556485428,2414549740138733856,9886863674453079346,7887611009070889761,7955443313282293038,11534348725282,0,0);
 }
 
 void irLinuxLoopback0() {
@@ -49730,7 +49778,7 @@ void irReduce(i32 t, i32 head, bool dot) {
         first = tail.index;
         init = tail.initial;
         irJump(fast);
-    } else { irBranch(both,fast,head); }
+    } else { irBranchHint(both,fast,head,1); }
     irLabel(fast);
     i32 pos = irFresh();
     i32 sum = irFresh();
@@ -49754,7 +49802,7 @@ void irReduce(i32 t, i32 head, bool dot) {
     irDef(next); /* add i64  */ irText(18244980608414305); irRef(pos); /* , 1\n */ irText(21778476);
     i32 again = irFresh();
     irDef(again); /* icmp ult i64  */ irText2(2371624221749768681,67967849); irPair(next,n); irByte(10);
-    irBranch(again,fast,done);
+    irBranchHint(again,fast,done,2);
     irLabel(done);
     /* store i32  */ irText2(3632053071269067379,32); irRef(total); irSlot(io_get(LEFT,a));
     /* store i64  */ irText2(3777857109205187187,32); irRef(n); irSlot(io_get(LEFT,i));

@@ -684,6 +684,25 @@ def page_limits(fn):
         end = ct.addressof(ct.c_char.from_buffer(source)) + size
         limit = ct.addressof(ct.c_char.from_buffer(output)) + size
         assert protect(end, size, 0) == protect(limit, size, 0) == 0
+        # Cross both sides of the short transfer cutoff at the end of
+        # a page. An empty span can have a null or inaccessible address.
+        # A late check must roll back bytes and the separate result.
+        for n in range(5):
+            for m in range(5):
+                for fail in range(2 if n else 1):
+                    for nullable in (False, True):
+                        src = None if nullable and not n else end-n
+                        dst = None if nullable and not m else limit-m
+                        data = bytes([0 if fail else 7, 11, 13, 17][:n])
+                        source[size-n:size] = data
+                        output[size-m-1:size] = b"+" * (m+1)
+                        result = ct.c_int32(-1)
+                        trap = fn(scratch, 1024, src, n, dst, m, ct.byref(result))
+                        assert trap == (3 if fail else 0)
+                        assert result.value == (-1 if fail else sum(data))
+                        assert source[size-n:size] == data
+                        expected = b"+" * (m+1) if fail or not m else b"+" * m + b"\r"
+                        assert output[size-m-1:size] == expected
         for n in range(65):
             m = 64 - n
             ct.memset(end-n, 7, n)
@@ -935,6 +954,10 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
             assert ir.count(b"icmp ult i128") == 2
+            # Alignment is only a target-specific hint. Keep the original
+            # scalar checked path and its full i128 range proofs above.
+            assert (b", !llvm.loop !24" in ir) == (not arm)
+            assert b'!25 = !{!"llvm.loop.align", i32 32}' in ir
         if name == "staging":
             assert ir.count(b"call i32 @llvm.vector.reduce.add.v16i32") == 1
             assert b"store <16 x i8> %group, ptr %dst, align 1" in ir
