@@ -34844,7 +34844,7 @@ void projectLock() {
 
 // Keep the version and target in sync with the distribution header.
 // The native graph test compares the complete pin with the file driver.
-const i32 LOCK_MINOR = 180;
+const i32 LOCK_MINOR = 181;
 const i32 COMPILER_VERSION = 148;
 i32 versionReport() {
     /* c100 0. */ irText(203968098343139);
