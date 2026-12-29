@@ -9485,7 +9485,9 @@ void unitStep(i32 t, i32 x, bool up) {
         safe=belowLimit(x,literalLimit(valueType(t),0)-1);
     }
     if (!safe && !up && reg(VARIANT)!=0) {
-        if (x==0 && jsonDiscovery() && resetTrial(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+        if (x==0 && jsonDiscovery() && (trialArithmetic(t,false) || trialArithmetic(t,true))) {
+            set(VM_FRAME,JSON_REFUTATION,t);
+        }
         pendingProof(TERM_OVERFLOW,t,finish(t));
     }
     if (!safe && up) {
@@ -9812,32 +9814,19 @@ bool stalledTrial(i32 loop) {
     return trialGuard(test,loop,0,false)==1 || trialGuard(test,loop,0,true)==1;
 }
 
-// A product by zero followed immediately by a decrement traps on
-// the first iteration, provided an actual input reaches the body.
-// Match both assignments and refuse intervening control flow.
-bool resetTrial(i32 t) {
-    i32 loop=reg(LOOP_TOKEN);
-    i32 s=reg(CURRENT);
-    if (loop==0 || reg(LOOPS)!=1 || !terminating(s) || reg(INVARIANTS)!=0 ||
-        io_get(ARITY,s-1)!=0 || !trialPrefix(s,loop) || at()!=t+2 ||
-        kind(t+2)!=59 || reg(LAST_EXPR)!=t) { return false; }
-    i32 p=io_get(PUBLIC,loop)+1;
-    if (p!=reg(VARIANT)+5 || p+9!=t || kind(p-1)!=123 || kind(p-3)!=ID ||
-        kind(p+1)!=61 || kind(p+3)!=42 || kind(p+5)!=59 || kind(p+7)!=61 ||
-        kind(p)!=ID || kind(p+6)!=ID || kind(p+8)!=ID ||
-        equal(p,p-3)!=1 || equal(p,p+6)!=1 || equal(p,p+8)!=1) { return false; }
-    i32 factor=p+2;
-    i32 zero=p+4;
-    if (kind(factor)==INT) { zero=p+2; factor=p+4; }
-    if (kind(factor)!=ID || equal(p,factor)!=1 || kind(zero)!=INT ||
-        magnitude(zero,0)!=0) { return false; }
-    i32 test=io_get(VM_FRAME,jsonTable()+JSON_TRIAL_TEST);
-    return trialGuard(test,loop,0,false)==1 || trialGuard(test,loop,0,true)==1;
+// Accept a single literal write or an exact zero product. The
+// semicolon stores the resolved destination in the checked write log.
+// Replace both later operands only when they read that binding. The
+// guard and skipped branch were evaluated before the assignment.
+TrialValue trialRead(i32 t,i32 loop,bool low,i32 binding,u64 value) {
+    if (binding>0 && kind(t)==ID && io_get(LEFT,t)==binding) {
+        return TrialValue{known:true,n:value};
+    }
+    return trialOperand(t,loop,low);
 }
 
-// A direct division or remainder may occur in the first assignment
-// as well as a return. Evaluate guard, skipped branch and operands
-// with the same concrete input. A trapping guard supplies no witness.
+// Evaluate the path and operands with the same concrete input.
+// A trapping guard supplies no witness.
 bool trialArithmetic(i32 t,bool low) {
     i32 loop=reg(LOOP_TOKEN);
     i32 s=reg(CURRENT);
@@ -9873,9 +9862,25 @@ bool trialArithmetic(i32 t,bool low) {
         }
         if (nesting!=0) { return false; }
     }
-    if (p!=stmtAt) { return false; }
-    TrialValue x=trialOperand(t-1,loop,low);
-    TrialValue y=trialOperand(t+1,loop,low);
+    i32 binding=0;
+    u64 value=0;
+    if (p!=stmtAt) {
+        if ((!division && kind(t)!=45) || stmtAt-p<4 || kind(p)!=ID || kind(p+1)!=61 ||
+            kind(stmtAt-1)!=59 || reg(WRITES)!=stmtAt-1 || integerWidth(valueType(p))<=0) { return false; }
+        binding=io_get(LEFT,stmtAt-1);
+        if (binding<=s || binding>=loop || binding!=io_get(LEFT,p)) { return false; }
+        if (stmtAt-p==4 && kind(p+2)==INT) { value=magnitude(p+2,0); }
+        else {
+            if (stmtAt-p!=6 || kind(p+3)!=42) { return false; }
+            i32 factor=p+2;
+            i32 zero=p+4;
+            if (kind(factor)==INT) { zero=p+2; factor=p+4; }
+            if (kind(factor)!=ID || io_get(LEFT,factor)!=binding ||
+                kind(zero)!=INT || magnitude(zero,0)!=0) { return false; }
+        }
+    }
+    TrialValue x=trialRead(t-1,loop,low,binding,value);
+    TrialValue y=trialRead(t+1,loop,low,binding,value);
     if (division) { return x.known && y.known && y.n==0; }
     if (kind(t)==45) { return x.known && y.known && x.n<y.n; }
     return x.known && y.known && !fitsUnsigned(kind(t),x.n,y.n,literalLimit(valueType(t),0));

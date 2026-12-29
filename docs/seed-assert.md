@@ -215,11 +215,13 @@ subtracting zero, and multiplying by one preserve the measure. A
 Entry contracts, invariants, earlier control flow and additional writes
 exclude this replay. An unsuccessful trial cannot establish termination.
 
-The same first-guard trials also cover a counter multiplied by zero
-and immediately decremented by one. If a trial reaches both assignments,
-the subtraction gets an `overflow refuted` diagnostic. The order of the
-two factors does not affect this witness. Intervening statements, entry
-contracts or an unverified guard prevent this refutation.
+An unsigned subtraction, division or remainder may follow one assignment
+of a literal or a multiplication of the counter by zero. The trial uses
+the original values at the guard and the updated value at both operands
+that read the assigned binding. For example, `n = 0; return 1 / n;`
+gives a concrete division by zero if the guard admits a trial. A write
+to another binding leaves `n` unchanged. The trial stops on additional
+writes or an unverified path.
 
 Inside loops the forward checker can exclude a return, an unsigned
 scalar assignment or a backedge when a Boolean literal or an unsigned
