@@ -1844,6 +1844,7 @@ const i32 HIGHLIGHT=9;
 const i32 HINTS=10;
 const i32 PREPARE=11;
 const i32 RENAME=12;
+const i32 COMPLETION=13;
 const i32 CAN_RENAME=25;
 const i32 NAV_SLOT=9;
 const i32 NAV_REV=10;
@@ -2120,13 +2121,24 @@ bool functionHover(i32 base,i32 first,i32 end,i32 args) {
     return true;
 }
 
+// Convert the module outline's SymbolKind to CompletionItemKind.
+// Type aliases use Reference for the named target.
+i32 completionKind(i32 tag) {
+    if (tag==12) { return 3; }
+    if (tag==14) { return 21; }
+    if (tag==23) { return 22; }
+    if (tag==10) { return 13; }
+    if (tag==26) { return 18; }
+    return 0;
+}
+
 bool outline(i32 base,i32 size,i32 end) {
     emit(91);
     bool any=false;
     i32 i=get(NAV_START);
     while (i<end && coord(i+1)<size) {
         i32 tag=io_read(i);
-        if (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) {
+        if (completionKind(tag)!=0) {
             i32 name=coord(i+1);
             i32 last=coord(i+4);
             if (last-name>4096 || get(OUT)>900000) { return false; }
@@ -2184,7 +2196,62 @@ i32 symbolAt(i32 pos,i32 end) {
     return 0;
 }
 
+// Complete an existing checked reference in the open module. The
+// selected declaration sets the category. A local, field or imported
+// name must never fall back to root declarations with similar names.
+bool completion(i32 base,i32 size,i32 end,i32 pos) {
+    i32 use=symbolAt(pos,end);
+    if (use==0 && pos>0) { use=symbolAt(pos-1,end); }
+    if (use==0 || io_read(use)!=0 || coord(use+7)>=size) { /* [] */ lit(11995); return true; }
+    i32 start=coord(use+1);
+    i32 stop=coord(use+4);
+    i32 target=symbolAt(coord(use+7),end);
+    if (target==0 || io_read(target)==0 || coord(target+1)!=coord(use+7)) { return false; }
+    i32 tag=io_read(target);
+    i32 category=completionKind(tag);
+    if (category==0) { /* [] */ lit(11995); return true; }
+    if (!identifier(base+start,stop-start,4096) || stop>size) { return false; }
+
+    // Prefix comparisons are bounded by the nonoverlapping declaration
+    // names. Replace the full occurrence, including bytes after the cursor.
+    /* {"items":[ */ lit(4198990300533379451); lit(91);
+    i32 count=0;
+    bool more=false;
+    i32 i=get(NAV_START);
+    while (i<end && coord(i+1)<size) {
+        if (io_read(i)==tag) {
+            i32 name=coord(i+1);
+            i32 last=coord(i+4);
+            if (last-name>=pos-start && equal(base+name,base+start,pos-start)) {
+                if (count>=128 || get(OUT)>900000) { more=true; break; }
+                if (!identifier(base+name,last-name,4096)) { return false; }
+                if (count>0) { emit(44); }
+                /* {"label": */ lit(4198959238484791675); sourceText(base+name,base+last);
+                /* ,"kind": */ lit(32804096603509036); number(category);
+                if (tag==12) {
+                    i32 first=coord(i+7);
+                    i32 limit=coord(i+13);
+                    if (limit-first<=512) {
+                        while (limit>last && padding(byte(base+limit-1))) { limit=limit-1; }
+                        /* ,"detail": */ lit(2511221951389307180); lit(58); sourceText(base+first,base+limit);
+                    }
+                }
+                /* ,"textEdit":{"range": */ lit(7622649852689453356); lit(7484287217690382708); lit(954725); sourceRange(base,size,start,stop);
+                /* ,"newText": */ lit(8426682023883280684); lit(7458); sourceText(base+name,base+last);
+                emit(125); emit(125);
+                count=count+1;
+            }
+        }
+        i=navNext(i);
+    }
+    /* ],"isIncomplete": */ lit(8054611308066674269); lit(32804132565497965);
+    if (more) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
+    emit(125);
+    return true;
+}
+
 bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool include) {
+    if (kind==COMPLETION) { return completion(base,size,end,pos); }
     if (kind==SYMBOLS) { return outline(base,size,end); }
     i32 item=symbolAt(pos,end);
     if (item==0) {
@@ -2505,6 +2572,7 @@ i32 request(i32 size) {
     if (/* textDocument/didClose */ same(method,21,7920582133718856436,7820381242343110501,1669615)) { kind=CLOSE; }
     if (/* textDocument/diagnostic */ same(method,23,7920582133718856436,7984749434602600293,26797226479)) { kind=PULL; }
     if (/* textDocument/documentSymbol */ same(method,27,7920582133718856436,7920582142164023141,7845142387352221541)) { kind=SYMBOLS; }
+    if (/* textDocument/completion */ same(method,23,7920582133718856436,7845753778555664229,29762419301)) { kind=COMPLETION; }
     if (/* textDocument/hover */ same(method,18,7920582133718856436,8271946477056374629,0)) { kind=HOVER; }
     if (/* textDocument/definition */ same(method,23,7920582133718856436,7985897187303044965,29762419305)) { kind=DEFINITION; }
     if (/* textDocument/references */ same(method,23,7920582133718856436,8271875767399167845,31083525989)) { kind=REFERENCES; }
@@ -2527,6 +2595,7 @@ i32 request(i32 size) {
         if (id>0) {
             begin(id);
             /* ,"result":{"capabilities":{"textDocumentSync":2,"positionEncoding":"utf-16", */ lit(2515739432082772268); lit(7621646954466426298); lit(8895888676248958188); lit(8486961098843060770); lit(2506178207848051437); lit(8418300272925415738); lit(7622833983775815657); lit(3300526829689418734); lit(92838705);
+            /* "completionProvider":{}, */ lit(7631797512423862690); lit(7334577872542381935); lit(1545641824626);
             /* "documentSymbolProvider":true,"hoverProvider":true, */ lit(8421053382801486370); lit(8062924817476320467); lit(8280124200664511734); lit(8271946477027930869); lit(2514582159086057808); lit(1539187718714);
             /* "definitionProvider":true,"referencesProvider":true, */ lit(7631815171435491874); lit(7334577872542381935); lit(2475176248872964466); lit(7334036329484366578); lit(8271867109953022067); lit(197016027995426);
             /* "inlayHintProvider":true,"documentHighlightProvider":true, */ lit(7985765932425000098); lit(8271867109953022068); lit(7225096718237113634); lit(7607093750937776623); lit(8260115491276403815); lit(8391485483613059951); lit(93944562);

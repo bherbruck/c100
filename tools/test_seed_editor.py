@@ -699,6 +699,86 @@ def navigation_session(args, folder, direct):
                 proc.kill()
 
 
+def completion_session(args, folder, graph=False):
+    """Complete checked references without guessing at private or local scope."""
+    uri = (folder / "completions 🌙.c100").as_uri()
+    doc = dict(uri=uri)
+    imported = folder / "prefix.c100"
+    lib = "module prefix; i32 privateName(){return 0;} pub i32 provided(){return 1;}"
+    original = ("module demo; " + ("import prefix;" if graph else "") +
+                "\r\ntype Count=i32; const i32 PRICE=1;\r\n"
+                "pub Count plus(Count n){return n+PRICE;} i32 plane(i32 n){return n;}\r\n"
+                "i32 main(){/* 🌙 */ Count local=40; return plus(local)" +
+                ("+prefix.provided()" if graph else "") + ";}")
+    if graph:
+        imported.write_text(lib)
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            assert c.request("initialize")["capabilities"]["completionProvider"] == {}
+            c.notify("initialized")
+            c.open(uri, original)
+            method = "textDocument/completion"
+
+            def ask(point):
+                return c.request(method, textDocument=doc, position=point, context={"triggerKind": 1})
+
+            def denied(point, version, code):
+                c.send(dict(id=1000, method=method,
+                            params=dict(textDocument=dict(doc, version=version), position=point)))
+                reply = c.receive()
+                assert reply["id"] == 1000 and reply["error"]["code"] == code, reply
+
+            use = span(original, "plus", 1)
+            cursor = position(original[:original.rindex("plus")+2])
+            result = ask(cursor)
+            items = result["items"]
+            assert not result["isIncomplete"]
+            assert [(item["label"],item["kind"],item["detail"]) for item in items] == [
+                ("plus",3,"pub Count plus(Count n)"), ("plane",3,"i32 plane(i32 n)")]
+            assert all(item["textEdit"] == dict(range=use, newText=item["label"]) for item in items)
+            assert ask(use["end"])["items"] == items[:1]
+            assert ask(span(original, "PRICE", 1)["end"])["items"][0]["kind"] == 21
+            assert ask(span(original, "Count", 1)["end"])["items"][0]["kind"] == 18
+            assert ask(span(original, "local", 1)["end"]) == []
+            assert ask(span(original, "plus")["start"]) == []
+            assert ask(span(original, "🌙")["start"]) == []
+            denied(cursor, 0, -32801 if graph else -32602)
+            emoji = span(original, "🌙")["start"]
+            denied(dict(emoji, character=emoji["character"]+1), 1, -32602)
+            # Completion itself is read-only and never applies its candidate.
+            assert c.request("textDocument/hover", textDocument=doc, position=cursor) == dict(
+                range=use, contents=dict(kind="plaintext", value="pub Count plus(Count n)"))
+            if graph:
+                assert ask(span(original, "provided")["start"]) == []
+                imported.write_text(lib.replace("provided", "replaced"))
+                assert ask(cursor) == []
+                imported.write_text(lib)
+                assert ask(cursor) == result
+            c.notify("textDocument/didChange", textDocument=dict(doc,version=2),
+                     contentChanges=[dict(range=use,text=items[1]["textEdit"]["newText"])])
+            assert c.diagnostics(uri, 2) == []
+            edited = original.replace("plus(local)", "plane(local)")
+            assert ask(cursor)["items"][0]["textEdit"]["range"] == span(edited, "plane",1)
+            c.change(uri, 3, edited.replace("plane(local)", "broken(local)"))
+            assert c.diagnostics(uri,3)
+            assert ask(cursor) == []
+            many = ("module many;" + "".join(f"i32 fn{i}(){{return {i};}}" for i in range(130))
+                    + "i32 main(){return fn0();}")
+            c.change(uri, 4, many)
+            assert not c.diagnostics(uri,4)
+            page = ask(position(many[:many.rindex("fn0")+2]))
+            assert page["isIncomplete"] and [x["label"] for x in page["items"]] == [
+                f"fn{i}" for i in range(128)]
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def inferred_locals(args, folder, direct):
     # Same spelling in two functions, an astral prefix and alias
     # expansion. Compare scalar results and spans with the hosted server.
@@ -2083,6 +2163,8 @@ def main():
             launch = [exe, "--stdio", stream]
             actual = session(launch, folder, True)
             symbols = navigation_session(launch, folder, True)
+            completion_session(launch, folder)
+            completion_session([*launch, imports, ROOT, "--graph"], imports, graph=True)
             rename_session(launch, folder)
             diagnostic_details(launch, folder)
             syntax_reports(launch, folder)
