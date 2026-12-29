@@ -172,6 +172,7 @@ i32 main() {
     #check(linux_write(server,view(payload,0,3))==-9 && linux_shutdown(server)==-9);
     #check(linux_recv(server,peer,view_mut(buffer,0,3))==-11);
     #check(linux_send(other,server,view(payload,0,3))==3);
+    #check(linux_send(other,server,view(payload,0,3))==3);
     #check(linux_send(peer,server,view(payload,0,3))==3);
     #check(linux_send(peer,server,view(payload,1,2))==1);
     #check(linux_close(other)==0 && linux_close(other)==-9);
@@ -179,6 +180,9 @@ i32 main() {
     #check(replacement>other);
     #check(linux_recv(server,other,view_mut(buffer,0,3))==-9);
     #check(linux_send(peer,other,view(payload,0,3))==-9);
+    // A sender mismatch wins even when the message is also too long.
+    #check(linux_recv(server,peer,view_mut(buffer,0,2))==-13);
+    #check(buffer[0]==7 && buffer[1]==8 && buffer[2]==9);
     #check(linux_recv(server,peer,view_mut(buffer,0,3))==-13);
     #check(buffer[0]==7 && buffer[1]==8 && buffer[2]==9);
     #check(linux_recv(server,peer,view_mut(buffer,0,2))==-90);
@@ -195,6 +199,25 @@ i32 main() {
     return 0;
 }
 """
+
+# Fail or suppress the first receive or its peer lookup. The real
+# datagram must remain queued until the next complete operation.
+MISSING_ADDRESS = b"module missing;\n" + declarations(UDP) + b"""
+i32 main() {
+    i64 server=linux_datagram();
+    i64 peer=linux_datagram();
+    u8[1] payload=[42];
+    u8[2] saved=[7,8];
+    #check(linux_send(peer,server,view(payload,0,1))==1);
+    #check(linux_recv(server,peer,view_mut(saved,0,2))==-13);
+    #check(saved[0]==7 && saved[1]==8);
+    #check(linux_recv(server,peer,view_mut(saved,0,2))==1);
+    #check(saved[0]==42 && saved[1]==8);
+    #check(linux_close(server)==0 && linux_close(peer)==0);
+    return 0;
+}
+"""
+
 
 def ipv6(source):
     return source.replace(b"linux_datagram(", b"linux_datagram6(").replace(
@@ -352,6 +375,17 @@ def trace_rollback(folder, app):
         assert len(opened) == count and opened[::-1] == closed, (call, opened, closed)
 
 
+def trace_address_rollback(folder, app):
+    # Pretend success without filling the address. The first getsockname
+    # belongs to send, the second to the receive whose peer is unknown.
+    log = folder / "missing-address"
+    for fault, reads in (("getsockname:retval=0:when=2", 1), ("recvfrom:retval=1:when=1", 2)):
+        run(shutil.which("strace"), "-qq", "-o", log, "-e", "inject="+fault, app)
+        calls = log.read_text()
+        assert calls.count("INJECTED") == 1 and calls.count("recvfrom(") == reads, calls
+        assert calls.count("sendto(") == 1 and calls.count("close(") == 2, calls
+
+
 def trace_packets(folder, app, count, v6=False):
     log = folder / "packets"
     run(shutil.which("strace"), "-qq", "-f", "-o", log, app)
@@ -434,6 +468,8 @@ def main():
             for program in (udp6, dns6, messages6, resources6):
                 run(program)
             if args.trace:
+                for source in (MISSING_ADDRESS, ipv6(MISSING_ADDRESS)):
+                    trace_address_rollback(folder, build("address", command([args.stream, MODE], source)))
                 log = folder / "exhausted.log"
                 run(shutil.which("strace"), "-qq", "-o", log, "-e", "timerfd_create,close", capped)
                 calls = log.read_text()

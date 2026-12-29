@@ -244,6 +244,13 @@ kernel address length and exact loopback address before use.
 
 ## Datagram boundaries
 
+The plaintext loopback profile adds a checked C100 function,
+`transferPacket` (`@dgram49`). The Linux adapter owns the socket
+address storage, decodes IPv4 and IPv6 loopback addresses and issues
+the system calls. The policy receives opaque handles and the decoded
+family and port. It resolves both keys and checks the peer address
+before permitting one send or receive.
+
 The UDP operations require two live datagram keys, even for a zero-length
 view. Invalid keys return `-9` before touching the queue. The kernel supplies
 the peer address from its bound socket. The receiver checks the source
@@ -255,8 +262,10 @@ One send transmits one message. An empty message returns 0 and is distinct
 from an empty queue (`-11`). Each family rejects views over 65,507 bytes
 with `-90`. Language limits on array and view sizes still apply. A wrong
 sender (`-13`) or message too large for the receive view (`-90`) consumes
-one datagram and leaves the entire destination unchanged. The compiler
-discards the staged bytes on failure. On success only the received prefix
+one datagram and leaves the entire destination unchanged. The policy
+checks the sender first, so a message with both faults returns `-13`.
+A missing or invalid peer address from the initial lookup fails before
+reading from the socket. The compiler discards the staged bytes on failure. On success only the received prefix
 changes. The example uses the same absolute deadlines and timer checks
 as the stream helpers. Cancellation at the wait leaves queued data intact.
 
