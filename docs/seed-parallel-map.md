@@ -505,6 +505,11 @@ a mode, the previous image and ten callbacks to create, resize, fork,
 map, prepare, abort, wait, publish, unmap and close. Tests exercise real
 shared and private mappings, rejected edits, interrupted waits and
 cleanup after failed replacements.
+The compiler-only `//+load` block selects source, lock and proof
+snapshots for that private candidate. It takes five scalars for mapping
+readiness, interface, role and the two proof flags. Nine callbacks
+open, duplicate and close an entry, read its descriptor or a path,
+probe the pin, publish the length, stage the selector and read evidence.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
