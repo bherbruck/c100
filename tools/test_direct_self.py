@@ -216,9 +216,14 @@ set -eu
 if [ "$2" = std/math.c100 ]; then printf ' ' >> "$CHANGE"; fi
 """)
     cp.chmod(0o700)
-    for name, reason in ((".late.c100", b"unexpected hidden standard source"),
-                         ("math.c100", b"changed standard source std/math.c100")):
-        file = install / "std" / name
+    for name, reason in (("std/.late.c100", b"unexpected hidden standard source"),
+                         ("std/math.c100", b"changed standard source std/math.c100"),
+                         ("tests/cases/.late.c100", b"unexpected hidden test source"),
+                         ("tests/cases/zero.c100", b"changed package input tests/cases/zero.c100"),
+                         ("examples/partial.c100", b"changed package input examples/partial.c100"),
+                         ("compiler/seed.c100", b"changed package input compiler/seed.c100"),
+                         ("tools/direct.c100", b"changed package input tools/direct.c100")):
+        file = install / name
         saved = file.read_bytes() if file.exists() else None
         try:
             reject([cli, "self-rebuild", "-o", dest], folder, reason, REAL_CP=shutil.which("cp"),
@@ -313,6 +318,34 @@ def checkout_plans(folder, install, env):
     assert inventory(dest) == {Path("keep"): (b"existing", False)}
 
 
+def changed_before_publication(folder, install, env):
+    """Change a published example after both archive writers finish."""
+    path = install / "examples/partial.c100"
+    original = path.read_bytes()
+    shim = folder / "late probe"
+    shim.mkdir()
+    cmp = shim / "cmp"
+    cmp.write_text("""#!/bin/sh
+set -eu
+"$REAL_CMP" "$@"
+case "$2" in */decoded) printf ' ' >> "$CHANGE" ;; esac
+""")
+    cmp.chmod(0o700)
+    target = folder / "unexpected release.tar.gz"
+    try:
+        run = subprocess.run([install / "bin/c100", "dist", "-o", target],
+                             cwd=folder, capture_output=True, timeout=300,
+                             env=dict(env, PATH=str(shim)+os.pathsep+env["PATH"],
+                                      REAL_CMP=shutil.which("cmp"), CHANGE=str(path)))
+        assert path.read_bytes() == original+b" ", run
+        assert run.returncode == 2 and not run.stdout, run
+        assert b"changed package input examples/partial.c100" in run.stderr, run
+        assert not target.exists() and not list(folder.rglob(".c100.*"))
+    finally:
+        path.write_bytes(original)
+    print("A late example edit blocked publication after gzip verification")
+
+
 def distribution(folder, install, archive, env):
     # Keep checkout and installation separate. Running in a project
     # with a broken adapter must still package the installed snapshot.
@@ -323,6 +356,7 @@ def distribution(folder, install, archive, env):
     link = tools / "ln"
     real = shutil.which("ln")
     link.symlink_to(real)
+    changed_before_publication(folder, install, env)
 
     def dist(*args, status=2, **overrides):
         p = subprocess.run([cli, "dist", *args], env={**env, **overrides}, cwd=folder,

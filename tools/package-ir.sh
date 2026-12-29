@@ -160,17 +160,20 @@ tests/cases/unknown.c100
 tests/cases/zero.c100
 tests/cases/zero_div.c100
 tests/cases/zero_rem.c100'
-[ -d tests ] && [ ! -L tests ] && [ -d tests/cases ] && [ ! -L tests/cases ] ||
-    fail "invalid test directory"
-set -- tests/cases/*.c100
-for file in $corpus; do
-    if [ "$#" -eq 0 ] || [ "$1" != "$file" ]; then fail "expected $file"; fi
-    shift
-done
-[ "$#" -eq 0 ] || fail "unexpected test source"
-for file in tests/cases/.*.c100 tests/cases/.c100; do
-    if [ -e "$file" ] || [ -L "$file" ]; then fail "unexpected hidden test source"; fi
-done
+case_inventory() {
+    [ -d tests ] && [ ! -L tests ] && [ -d tests/cases ] && [ ! -L tests/cases ] ||
+        fail "invalid test directory"
+    set -- tests/cases/*.c100
+    for file in $corpus; do
+        if [ "$#" -eq 0 ] || [ "$1" != "$file" ]; then fail "expected $file"; fi
+        shift
+    done
+    [ "$#" -eq 0 ] || fail "unexpected test source"
+    for file in tests/cases/.*.c100 tests/cases/.c100; do
+        if [ -e "$file" ] || [ -L "$file" ]; then fail "unexpected hidden test source"; fi
+    done
+}
+case_inventory
 sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md'
 # Top-level examples referenced by the installed discovery catalogue,
 # ordered around the generated lock and the nested network examples.
@@ -214,13 +217,34 @@ pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/peer.c100 examples/network/resolver.c100 examples/network/secure.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
 files="$sources $samples $pin $network $more_samples $stdlib $corpus tests/manifest.json $tools"
-for file in $sources $samples $network $more_samples $stdlib $corpus tests/manifest.json $tools; do
+inputs="$sources $samples $network $more_samples $corpus tests/manifest.json $tools"
+# Bind staged data to the checkout through publication. A source upgrade
+# generates a pin. Only an installed repack consumes the existing pin.
+source_snapshot() {
+    standard_snapshot
+    case_inventory
+    [ -d examples ] && [ ! -L examples ] || fail 'invalid examples directory'
+    for file in $inputs; do
+        [ ! -L "${file%/*}" ] && [ ! -L "$file" ] && [ -f "$file" ] &&
+            cmp -s "$file" "$work/$file" || fail "changed package input $file"
+    done
+}
+release_snapshot() {
+    source_snapshot
+    [ ! -L "${adapter%/*}" ] && [ ! -L "$adapter" ] && [ -f "$adapter" ] &&
+        cmp -s "$adapter" "$work/bin/c100" || fail "changed package input $adapter"
+    if [ "$adapter" = bin/c100 ]; then
+        [ ! -L "$pin" ] && [ -f "$pin" ] &&
+            cmp -s "$pin" "$work/$pin" || fail "changed package input $pin"
+    fi
+}
+for file in $inputs $stdlib; do
     [ ! -L "${file%/*}" ] && [ ! -L "$file" ] && [ -f "$file" ] || fail "invalid input $file"
     cp -P "$file" "$work/$file"
     [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid copy $file"
 done
 # Detect a change during staging before running a compiler.
-standard_snapshot
+source_snapshot
 
 # Use stdin and a fixed target to avoid including a random temporary
 # source name in the ELF. Keep the complete IR for comparison.
@@ -724,7 +748,7 @@ if [ -n "$self" ]; then
     { printf D; cat "$work/output.gz"; } > "$work/decode"
     "$work/gzip" --bundle < "$work/decode" > "$work/decoded" || fail 'gzip verification failed'
     cmp "$work/output" "$work/decoded" >&2 || fail 'gzip content mismatch'
-    standard_snapshot
+    release_snapshot
     if [ -n "$dist" ]; then
         [ "$finish" = 85 ] || fail 'incomplete archive plan'
     elif [ -n "$installed" ] && [ -z "$upgrade" ]; then
@@ -737,13 +761,15 @@ if [ -n "$self" ]; then
         done
     else
         stage_installation /proc/self/fd/9/installation
+        release_snapshot
     fi
     exit 0
 fi
-standard_snapshot
+release_snapshot
 if [ -n "$install_tree" ]; then
     stage_installation "$work/installation"
     "$work/installation/bin/c100" test >&2 || fail 'installed manifest tests failed'
+    release_snapshot
     # A competing directory or link must survive. GNU mv -n may
     # return success when it skips the move.
     mv -nT "$work/installation" "build/$name"

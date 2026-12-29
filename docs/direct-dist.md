@@ -4018,9 +4018,13 @@ then runs llc on each copy and compares object bytes before publication.
 These are temporary library objects. Neither is linked into a program.
 Packaging and self-rebuild require the exact top-level list of
 `std/*.c100` sources in the adapter. Hidden names including `.c100`
-itself and symlinked inputs are rejected. The adapter checks the
-inventory and compares the staged library bytes with the selected
-tree after copying and again after building the archive. Keep the
+itself and symlinked inputs are rejected. The adapter checks the standard library and test case inventories
+after copying and again after building the archive. It compares every
+copied input with the selected tree at both points, including the
+compiler, tools, examples, tests and documentation. Before publication
+it also compares the launcher and, for installed repacks, the module
+lock. A source upgrade regenerates that lock. A changed input stops
+publication. Replacement with identical bytes passes this check. Keep the
 source tree stable through publication. The checks cannot prevent a
 later write.
 The full distribution generates `examples/modules.lock`. A repack
