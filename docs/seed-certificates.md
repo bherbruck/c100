@@ -698,6 +698,10 @@ requested directory against the open descriptor and compares each
 destination's identity, metadata and bounded contents with the original
 observation. It skips a slot if another writer has installed a recognized
 record there or removed the old one. New slots use a no-clobber rename.
+If that rename leaves the staged file in place, the adapter requires
+a fresh planner observation of a recognized competing record in that
+slot, regardless of the utility's exit status. The current certificate
+still comes from the checked private copy.
 Unrelated files, unsafe paths, a changed directory or damaged staging
 abort publication.
 
