@@ -260,6 +260,10 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Gate [one outbound plaintext TCP stream](seed-platform.md#one-outbound-tcp-peer)
   on an explicit numeric IPv4 or IPv6 address and port. Test the one-use
   grant, cancellation and peer mismatch on local fixtures only.
+- [x] Run [separate C100 TCP client and server processes](seed-platform.md#separate-c100-client-and-server-processes)
+  on IPv4 and IPv6 loopback. Verify client cancellation after a short
+  read, unchanged buffers beyond the prefix, a fresh client on the same
+  listener, interrupted transfers and descriptor cleanup.
 - [x] Verify an [outbound TLS 1.3 client](seed-tls.md#outbound-tls-client)
   against an exact numeric endpoint, DNS SAN and explicit trust file.
   Exercise both address families offline through the installed `run`

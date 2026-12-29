@@ -4068,7 +4068,19 @@ def peer_commands(folder):
             raise AssertionError("stale graph made an outbound connection")
         except BlockingIOError:
             pass
-    print("Direct TCP peer grants passed file and project parsing, launch isolation and stale graph rejection")
+    # Use the installed build path for both sides. The products receive
+    # separate launch grants after compilation, with no C host or proxy.
+    from test_seed_platform import process_pair, process_pair_sources
+    with tempfile.TemporaryDirectory(dir=folder, prefix="service pair ") as tmp:
+        apps = []
+        for i, source in enumerate(process_pair_sources()):
+            src = Path(tmp)/f"endpoint {i}.c100"
+            src.write_bytes(source)
+            exe = Path(tmp)/f"endpoint {i}"
+            call("build", src, local, "--opt", "2", "-o", exe)
+            apps.append(exe)
+        process_pair(apps, audit=bool(shutil.which("strace")))
+    print("Direct TCP peers passed separate C100 processes, launch isolation and stale graph rejection")
 
 
 def endpoint_commands(folder, flag):

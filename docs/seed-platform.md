@@ -195,6 +195,31 @@ confidentiality. Only authorize a known endpoint appropriate for the
 protocol. No listener, arbitrary destination selection, DNS, UDP or
 TLS privilege follows from this grant.
 
+### Separate C100 client and server processes
+
+The [platform suite](../tools/test_seed_platform.py) runs a C100 server
+using `net.serve_peers` and two C100 clients using `net.with_peer` on
+IPv4 and IPv6 loopback. Each client receives a separate `--tcp-peer`
+grant for the server's exact `--tcp-serve` endpoint. The harness chooses
+an available local port and launches the programs. The C100 processes
+own both sides of every exchange.
+
+Both client drivers transfer at most one byte per call. The first
+client sends `hold`. After sending `PI` the server waits for EOF. The
+client's timer cancels the pending read. The client checks the
+two-byte prefix, the untouched suffix and `-125`. Its stream closes
+before the borrowed timer. The same listener then accepts a fresh
+client, which sends `ping`, half-closes its write side and receives
+`PING` followed by EOF.
+
+Run `python3 tools/test_seed_platform.py --stream "$C100_IR" --trace`
+to exercise both optimization levels. On the second client the trace
+injects `EAGAIN` on the second send and `EINTR` on the second read.
+It checks the exact successful bytes, a single bind, two accepts
+and one close per acquired descriptor. The [installed command test](../tools/test_direct_commands.py)
+also builds the programs through the standalone CLI. See the
+[transfer tests](#transfer-tests) for real TCP send-queue saturation.
+
 ### One inbound TCP connection
 
 An installed plaintext program can import
