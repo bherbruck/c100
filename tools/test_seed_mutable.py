@@ -232,6 +232,8 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed mutable ") as tmp:
         ("auto y=view(p,0,1)[zero(p)];return 0;", 0),
         ("return view(p,0,1)[write_index(p)];", 42),
         ("return view_mut(p,0,1)[write_index(p)];", 42),
+        ("return view(a,0,1)[write_index(view_mut(a,0,1))];", 42),
+        ("auto q=&mut view_mut(a,0,2)[zero(view_mut(a,0,1))];*q=42;return a[0];", 42),
     ]:
         path.write_text("module demo;" + FUNCS + "i32 main(){" + BORROW + body + "}")
         compare(path, out, result)

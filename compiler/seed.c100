@@ -4317,16 +4317,15 @@ i32 holdIndexedBase(i32 base) {
     if (!sliceType(valueType(base))) { return 0; }
     if (kind(base) == ID) { hold(base, KEEP); }
     else {
-        // Computing an index can reborrow the named slice through
-        // which the temporary was formed. Its address and length are
-        // fixed, and the subscript call finishes before the access.
-        // Keep the parent live, blocking other paths to the root.
-        i32 source = projectedRoot(io_get(LEFT, base), false);
-        if (sliceType(valueType(source)) && source==io_get(LEFT,base)) {
-            hold(source,KEEP);
-            return 0;
-        }
+        // After checking the bounds, an index call can reborrow
+        // a named array or slice. The address and length are stable
+        // and the call finishes before the element access. A slice
+        // also needs its parent kept live to block competing aliases.
+        i32 place = io_get(LEFT, base);
+        i32 source = projectedRoot(place, false);
+        if (source == place && arrayType(valueType(source))) { return 0; }
         if (sliceType(valueType(source)) || loan(valueType(source))) { hold(source, KEEP); }
+        if (source == place && sliceType(valueType(source))) { return 0; }
         if (mutableSlice(valueType(base))) { hold(base, RESERVE); }
         else { hold(base, SHARE); }
     }
