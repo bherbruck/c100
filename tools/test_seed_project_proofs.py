@@ -401,7 +401,8 @@ def entry_inputs(cli, zero):
     selected = ("--project", root, "--entry", "--locked", pins)
     for command, flags in (("check", ("--require-cert", "main", work / "absent")),
                            ("prove", ("--strict",)), ("prove", ("--timeout", "0")),
-                           ("prove", ("--strict", "--timeout", "0"))):
+                           ("prove", ("--strict", "--timeout", "0")),
+                           ("prove", ("--strict", "--timeout", "5000"))):
         for tool in (cli, zero):
             assert report(tool, command, *selected, *flags, "--json", status=2) == failure
             assert not run(tool, command, *selected, *flags, status=2)
@@ -544,6 +545,30 @@ def zero_budget_queries(cli, zero):
         assert run(cli, *args, *options) == run(zero, *args, *options)
 
 
+def timed_edit(cli, target, command):
+    # Mutate a dependency or a pin after the checked first frame and before replay.
+    # Neither a changed graph nor a stale lock may publish the first result.
+    proxy_root = work / "proof relay"
+    bindir = proxy_root / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cli, bindir / "c100")
+    if not (bindir / "c100-plan").exists():
+        (bindir / "c100-plan").symlink_to(cli.with_name("c100-plan"))
+        (proxy_root / "std").symlink_to(cli.parent.parent / "std")
+    proxy = bindir / "c100-ir"
+    proxy.write_text("""#!/bin/sh
+case ${7-} in R*) printf '// changed' >> "$TARGET" || exit 2 ;; esac
+exec "$STREAM" "$@"
+""")
+    proxy.chmod(0o700)
+    original = target.read_bytes()
+    p = subprocess.run([bindir / "c100", *command], cwd=work, capture_output=True,
+                       env=dict(OFFLINE, STREAM=cli.with_name("c100-ir"), TARGET=target), timeout=20)
+    assert target.read_bytes() == original + b"// changed"
+    assert p.returncode == 2 and not p.stdout and b"incomplete" in p.stderr, p
+    target.write_bytes(original)
+
+
 def positive_budget_files(cli, zero, trace):
     """One timed symbolic traversal followed by exact cutoff and graph replay."""
     root = work / "timed files"
@@ -606,26 +631,8 @@ def positive_budget_files(cli, zero, trace):
     run(zero, "lock", path, "-o", pin)
     pinned = (*flags, "--root", root, "--locked", pin)
     assert run(cli, *pinned) == run(zero, *pinned)
-    # Mutate a dependency after the checked first frame and before replay.
-    # Neither a changed graph nor a stale lock may publish the first result.
-    bindir = root / "bin"
-    bindir.mkdir()
-    shutil.copy2(cli, bindir / "c100")
-    (bindir / "c100-plan").symlink_to(cli.with_name("c100-plan"))
-    (root / "std").symlink_to(cli.parent.parent / "std")
-    proxy = bindir / "c100-ir"
-    proxy.write_text("""#!/bin/sh
-case ${7-} in R*) printf '// changed' >> "$5/leaf.c100" || exit 2 ;; esac
-exec "$STREAM" "$@"
-""")
-    proxy.chmod(0o700)
-    original = leaf.read_bytes()
     for command in ((*flags, "--root", root, "--json"), pinned):
-        p = subprocess.run([bindir / "c100", *command], cwd=work, capture_output=True,
-                           env=dict(OFFLINE, STREAM=cli.with_name("c100-ir")), timeout=20)
-        assert leaf.read_bytes() == original + b"// changed"
-        assert p.returncode == 2 and not p.stdout and b"incomplete" in p.stderr, p
-        leaf.write_bytes(original)
+        timed_edit(cli, leaf, command)
     assert run(cli, *pinned) == run(zero, *pinned)
     leaf.write_text(leaf.read_text() + "// changed")
     for tool in (cli, zero):
@@ -710,6 +717,56 @@ def strict_expired_files(cli, zero, trace):
         assert proc.returncode == 1 and b"E0302" in proc.stdout, (mode, proc)
 
 
+def timed_entry(cli, zero, trace):
+    """Project deadlines cover the selected entry's entire checked graph."""
+    root = work / "timed project"
+    root.mkdir()
+    pins = work / "timed pins"
+    source = root / "main.c100"
+    leaf = root / "leaf.c100"
+    source.write_text("""module demo;
+import leaf;
+async i32 selected(){await yield_now(); #check(true); return leaf.value();}
+i32 main(){#check(true); return leaf.value();}
+""")
+    leaf.write_text("module leaf;pub i32 value(){#check(true);return 0;}")
+    run(zero, "lock", "--project", root, "--entry", "-o", pins)
+    command = ("prove", "--project", root, "--entry")
+    locked = ("--locked", pins)
+    budget = ("--timeout", "5000")
+    task = ("--async", "selected")
+    for selector in ((), task):
+        args = (*command, *locked, *selector, "--strict")
+        timed = report(cli, *args, *budget, "--json", quiet=True, trace=trace)
+        assert timed == report(cli, *args, "--json")
+        assert timed["proved"] == 3 and not timed["timeout"]
+        if trace:
+            # Failure just after checking the first predicate must keep
+            # the same prefix when the async selector is re-applied.
+            p = subprocess.run([shutil.which("strace"), "-f", "-qq", "-e", "trace=clock_gettime",
+                                "-e", "inject=clock_gettime:error=EIO:when=4",
+                                cli, *args, *budget, "--json"], cwd=work, env=OFFLINE,
+                               capture_output=True, timeout=20)
+            assert p.returncode == 1 and p.stderr.count(b"CLOCK_PROCESS_CPUTIME_ID") == 4, p
+            row = json.loads(p.stdout)
+            assert row["timeout"] and row["proved"] == 1 and row["unknown"] == 2
+            assert row["revision"] == timed["revision"]
+        # A comment-only edit leaves proof verdicts unchanged. The byte
+        # comparison or the supplied lock must still reject publication.
+        for flags in (("--json",), locked):
+            timed_edit(cli, leaf, (*command, *budget, *selector, *flags))
+        timed_edit(cli, pins / "main.c100.lock", (*args, *budget, "--json"))
+        assert report(cli, *args, *budget, "--json") == timed
+    for bad in (("01",), ("-1",), ("R0",), ("9223372036854775808",), ("2", "--timeout", "3")):
+        assert not run(cli, *command, "--timeout", *bad, "--json", status=2)
+    leaf.write_text("module leaf;pub i32 value(){" + "#check(true);" * 1100 + "return 0;}")
+    for selector in ((), task):
+        stale = report(cli, *command, *selector, *budget, *locked, "--json", status=1)
+        assert stale["diagnostics"][0]["code"] == "E0304" and "inventory" not in stale
+    row = report(cli, *command, *task, "--strict", "--timeout", "1", "--json", status=1)
+    assert row["timeout"] and row["unknown"] and row["proved"] + row["unknown"] == 1102
+
+
 def entry(cli, zero, trace):
     project = work / "entry $(touch invoked)"
     shutil.copytree(ROOT / "examples/project", project)
@@ -720,14 +777,18 @@ def entry(cli, zero, trace):
     run(zero, "lock", "--project", project, "--entry", "-o", pins)
     command = ("prove", "--project", project, "--entry")
     single = ("prove", entry, "--root", project)
-    for options, status in (((), 0), (("--timeout", "0"), 0), (("--strict", "--timeout", "0"), 1)):
+    for options, status in (((), 0), (("--timeout", "0"), 0), (("--strict", "--timeout", "0"), 1),
+                            (("--timeout", "5000"), 0), (("--strict", "--timeout", "5000"), 1)):
         direct = report(cli, *command, *options, "--json", status=status, trace=trace and not options)
         ref = report(zero, *command, *options, "--json", status=status)
         assert sites(direct) == sites(ref) and occurrences(direct) == occurrences(ref)
         assert direct == report(cli, *command, "--json", "--locked", pins, *options, status=status)
         assert direct == report(cli, *single, *options, "--json", status=status, offline=False)
         assert direct["strict"] == ("--strict" in options)
-        assert direct["timeout"] == ("--timeout" in options)
+        assert direct["timeout"] == ("0" in options)
+        if "5000" in options:
+            assert run(cli, *command, "--locked", pins, *options, status=status) == run(
+                zero, *command, "--locked", pins, *options, status=status)
     helper = project / "support/range.c100"
     # A trailing comment changes the revision but no proof row.
     # Simulate a revision collision too. The full source must still match.
@@ -764,7 +825,7 @@ def entry(cli, zero, trace):
     for tool in (cli, zero):
         stale = report(tool, *command, "--locked", pins, "--json", status=1)
         assert stale["diagnostics"][0]["code"] == "E0304" and "inventory" not in stale
-    for bad in (("--root", project), ("--entry",), ("--timeout", "1"), ("--strict", "--strict"),
+    for bad in (("--root", project), ("--entry",), ("--timeout", "00"), ("--strict", "--strict"),
                 ("--timeout", "0", "--timeout", "0"), ("--json",), ("--locked", pins, "--locked", pins),
                 ("--certify", "main"), ("--certificate-coverage",)):
         assert not run(cli, *command, *bad, "--json", status=2)
@@ -796,6 +857,7 @@ def entry(cli, zero, trace):
                          ("async i32 main(){return 1;}", "E0400")):
         entry.write_text("module demo;" + source)
         assert report(cli, *command, "--json", status=1)["diagnostics"][0]["code"] == code
+        assert report(cli, *command, "--timeout", "5000", "--json", status=1)["diagnostics"][0]["code"] == code
     entry.unlink()
     assert not report(cli, *command, "--json", status=2)["ok"]
     entry.symlink_to(helper)
@@ -827,7 +889,8 @@ i32 plain(){return 3;}
     run(cli, "lock", "--project", root, "--entry", *task, "-o", pins, offline=False)
     assert report(cli, *cmd, "--json", status=1)["diagnostics"][0]["code"] == "E0301"
     single = ("prove", source, "--root", root)
-    for flags in ((), ("--strict",), ("--timeout", "0"), ("--strict", "--timeout", "0")):
+    for flags in ((), ("--strict",), ("--timeout", "0"), ("--strict", "--timeout", "0"),
+                  ("--timeout", "5000"), ("--timeout", "5000", "--strict")):
         status = int("--strict" in flags)
         direct = report(cli, *cmd, *task, *flags, "--json", status=status, quiet=True,
                         trace=trace and not flags)
@@ -850,6 +913,8 @@ i32 plain(){return 3;}
     for name in ("absent", "hidden", "arg", "flag", "plain"):
         rejected = report(cli, *cmd, "--async", name, "--json", *locked, status=1)
         assert rejected["diagnostics"][0]["code"] == "E0400" and "inventory" not in rejected
+        assert report(cli, *cmd, "--timeout", "5000", "--async", name, *locked,
+                      "--json", status=1) == rejected
         assert not run(cli, *cmd, *locked, "--async", name, status=1)
     source.write_text(app)
     dep.write_text(helper.replace("return 9", "return missing"))
@@ -864,6 +929,9 @@ i32 plain(){return 3;}
     stream = cli.with_name("c100-ir")
     script = 'exec "$@" < "$ENTRY" 3< "$ROOT" 4< "$STD"'
     for mode, fields in (("@", ()), ("P", ("",)), ("A", ("0bad",)), ("S", ("a.b",)),
+                         ("(", ()), (")", ("5", "root_1")), ("h", ("R",)), ("i", ("0",)),
+                         (",", ("5",)), ("-", ("5", "0bad")), ("l", ("R0", "a.b")),
+                         ("m", ("-1", "root_1")), (",", ("5", "root_1", "other")),
                          ("@", ("root_1", "other")), ("0", ("root_1",)), ("D", ("root_1",))):
         proc = subprocess.run(["/bin/sh", "-c", script, "raw", stream, "--prove-entry",
                                "0", mode, source, root, cli.parent.parent, *fields],
@@ -939,7 +1007,8 @@ def project_certificates(cli):
     assert not run(cli, *replay, *locked, "blend", art, status=1, offline=False)
     src.write_text(app)
 
-    for bad in ((*issue, *task, "--timeout", "0"), (*issue, "--certify", "blend"),
+    for bad in ((*issue, *task, "--timeout", "0"), (*issue, *task, "--timeout", "5000"),
+                (*replay, *task, "blend", art, "--timeout", "5000"), (*issue, "--certify", "blend"),
                 (*issue, *task, *task), (*replay, *options, pinned), (*replay, *task, pinned, art, "--strict"),
                 (*replay, "blend@unknown", art), (*replay, "blend", art, "--proof-cache", cache),
                 ("prove", *project, *options, "--certify", "blend", "-o", pins / "elsewhere"),
@@ -1070,7 +1139,8 @@ def coverage(cli, zero, trace):
     assert generic["certificate"] == "unsupported" and private["dependencies"][0]["module"] == "leaf"
     for bad in ((), ("--json",), ("--certificate-coverage",), (*SCAN, "--entry"),
                 (*SCAN, "--locked", pins, "--locked", pins), (*SCAN, "--strict"),
-                (*SCAN, "--timeout", "0"), (*SCAN, "--json"), (*SCAN, "--certificate-coverage")):
+                (*SCAN, "--timeout", "0"), (*SCAN, "--timeout", "5000"),
+                (*SCAN, "--json"), (*SCAN, "--certificate-coverage")):
         assert not run(cli, *base, *bad, status=2)
     pin = pins / "b.c100.lock"
     before = pin.read_bytes()
@@ -1142,6 +1212,7 @@ if __name__ == "__main__":
         positive_budget_files(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         strict_expired_files(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
+        timed_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         async_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         project_certificates(opts.cli.resolve())

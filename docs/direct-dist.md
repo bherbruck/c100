@@ -1640,7 +1640,7 @@ to select a zero-argument async function returning `i32` or `u32` in
 mkdir task-proof
 cp examples/async.c100 task-proof/main.c100
 bin/c100 lock --project task-proof --entry --async answer -o proof-pins
-PATH='' bin/c100 prove --project task-proof --entry --async answer --locked proof-pins --json
+PATH='' bin/c100 prove --project task-proof --entry --async answer --locked proof-pins --timeout 5000 --json
 ```
 
 The compiler checks the selected declaration on each pass and inventories
@@ -1662,8 +1662,13 @@ allows five seconds of process CPU time for symbolic analysis. Use a
 canonical decimal number of milliseconds from 0 through 9223372036854775807.
 Parsing, mandatory checks, numerical verification, rendering and graph
 revalidation fall outside this budget. It does not bound wall time.
-Project entry inventories still accept only the zero budget. Certificate
-issuance, replay and coverage do not accept a time budget.
+Project entry inventories accept the same budgets with or without
+`--async NAME`. A single budget covers the complete entry graph, including
+imports and uncalled functions. Both passes validate the entry selector
+and any supplied `main.c100.lock`. If a dependency or pin changes and
+the replay no longer matches, the command suppresses the entire report
+and exits 2. An initially stale pin still returns `E0304` and exits 1.
+Certificate issuance, certificate replay and coverage reject time budgets.
 
 The first traversal samples Linux `CLOCK_PROCESS_CPUTIME_ID` before
 symbolic analysis and at decision points, including after checking

@@ -55,7 +55,7 @@ help_text() {
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
         'c100 eval FILE FUNCTION [--root DIR] [--locked PIN] [ARG ...] [--fuel N]' \
         'for async eval, pass [--trace] [--input-hex HEX] in place of scalar arguments and fuel' \
-        'c100 prove --project DIR --entry [--async NAME] [--locked PINS] [--strict] [--timeout 0] [--json]' \
+        'c100 prove --project DIR --entry [--async NAME] [--locked PINS] [--strict] [--timeout MS] [--json]' \
         'c100 prove --project DIR --entry [--async NAME] [--locked PINS] --certify NAME -o CERT [--strict] [--proof-cache DIR] [--json]' \
         'c100 replay-proof --project DIR --entry [--async NAME] [--locked PINS] NAME[@RULE] CERT [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
@@ -849,7 +849,7 @@ entry_proof_pass() {
         locked=1
     fi
     compile --prove-entry "$locked" "$proof_options" "$source" "$root" "$bin/.." \
-        ${proof_task:+"$proof_task"} || {
+        ${proof_ms:+"$proof_ms"} ${proof_task:+"$proof_task"} || {
         if [ "$?" = 1 ]; then printf '\003'; fi
         exit 2
     }
@@ -861,11 +861,11 @@ proof_passes() {
     fi
     # Time only the first traversal. Replay its decision cutoff over a
     # fresh graph, retaining the byte-exact report and input comparison.
-    (proof_task=$proof_ms; entry_proof_pass && printf '\005') | (
-        IFS= read -r proof_task || exit 2
-        case $proof_task in D|R[0-9]*) ;; *) exit 2 ;; esac
+    (entry_proof_pass && printf '\005') | (
+        IFS= read -r proof_ms || exit 2
+        case $proof_ms in D|R[0-9]*) ;; *) exit 2 ;; esac
         "$bin/c100-ir" --prove-entry R || exit 2
-        [ "$proof_task" != D ] || exit 2
+        [ "$proof_ms" != D ] || exit 2
         entry_proof_pass && printf '\002'
     )
 }
@@ -886,7 +886,15 @@ text_proof() {
 }
 case $actions in
     157)
-        case ${proof_task:+task}$proof_options in
+        case ${proof_ms:+timed}${proof_task:+task}$proof_options in
+            timed0) proof_options='('; joined_proof; exit 0 ;;
+            timed1) proof_options=')'; joined_proof; exit 0 ;;
+            timed4) proof_options=h ;;
+            timed5) proof_options=i ;;
+            timedtask0) proof_options=,; joined_proof; exit 0 ;;
+            timedtask1) proof_options=-; joined_proof; exit 0 ;;
+            timedtask4) proof_options=l ;;
+            timedtask5) proof_options=m ;;
             task0) proof_options=@; joined_proof; exit 0 ;;
             task1) proof_options=A; joined_proof; exit 0 ;;
             task2) proof_options=B; joined_proof; exit 0 ;;

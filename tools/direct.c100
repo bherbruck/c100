@@ -2666,9 +2666,8 @@ i32 projectProofPlan(i32 cursor,bool issue) {
         send(APP);
         return finiteActions(finite,timeoutArg,strict,report);
     }
-    if (timeoutArg!=0 && !expired) { return 2; }
     if (!issue || target!=0 || output!=0 || cache!=0) {
-        if (target==0 || (issue && output==0) || expired) { return 2; }
+        if (target==0 || (issue && output==0) || timeoutArg!=0) { return 2; }
         send(count); send(3); send(pin); send(output);
         taskArguments(task,0,0);
         if (issue) { certificateActions(strict,cache,target,report,true); }
@@ -2683,6 +2682,7 @@ i32 projectProofPlan(i32 cursor,bool issue) {
         if (!report) { options=options+4; }
         // Keep the output selector last so early input failures
         // retain the same JSON or text diagnostic convention.
+        if (!expired) { bindArgument(TIMED_INVENTORY,timeoutArg); }
         bindArgument(ENTRY_PROOF,task);
         send(ENTRY_PROOF);
         send(options);
