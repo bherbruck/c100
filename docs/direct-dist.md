@@ -3671,11 +3671,17 @@ same network namespace are trusted to call, edit or stop sessions.
 There is no filesystem socket or network listener. Use trusted paths.
 
 One client sends one NUL-delimited argument vector in a sequenced packet.
-The name and request together fit 32,768 bytes. The server waits up to
-one second for the packet after accepting a peer. The client waits up
-to 30 seconds for one reply. Exit 2 means transport or invocation failure.
-Inspect the JSON `ok` field for the command result. A lost reply does
-not roll back an executed command. Check status before retrying.
+The name and request together fit 32,768 bytes. The C100 `sessionAccept`
+policy checks the peer before waiting up to one second for a command.
+While watching files or supervising a worker, the server checks for
+work every 100 milliseconds even when no clients arrive. The C100
+`sessionClient` policy waits up to 30 seconds for one reply. A reply
+can contain up to 32,768 bytes. Both policies reject empty and oversized
+packets without publishing a prefix.
+
+Exit 2 means transport or invocation failure. Inspect the JSON `ok`
+field for the command result. A lost reply does not roll back an
+executed command. Check status before retrying.
 
 ### Resume a task from another client
 

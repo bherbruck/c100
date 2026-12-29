@@ -488,6 +488,11 @@ socket pair, process identity, fork, death signal, parent identity,
 close, registration and abort. Collection takes three callbacks for
 registration, close and wait. The adapter tests trace both sides of
 the fork and inject a failed death signal setup or changed parent.
+The compiler-only `//+chan` block handles public client packets. Both
+policies take three scalars. The server uses six callbacks to poll,
+accept, check the user, receive, publish and close. The client uses
+four to send, poll, receive and publish. The tests distinguish a full
+32,768-byte packet from an oversized packet in both directions.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.

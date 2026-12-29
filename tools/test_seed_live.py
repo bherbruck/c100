@@ -3342,8 +3342,20 @@ def shared_sessions(folder):
                 assert request("call",handle,"2147483647")["trap"]=="T0001"
                 for invalid in (("quit",),("stop","1"),("status\nstop",),("reload","0"),("call","nope")):
                     assert not request(*invalid)["ok"]
-                # A bad packet cannot be joined with a later request.
                 addr = b"\0c100.vm1."+struct.pack("<I",os.geteuid())+name.encode()
+                # A full packet reaches the command parser. A larger packet
+                # must be discarded before its truncated prefix is visible.
+                for count in (32768, 32769):
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+                        peer.settimeout(5)
+                        peer.connect(addr)
+                        peer.sendall(b"x" * count)
+                        reply = peer.recv(32768)
+                        if count == 32768:
+                            assert json.loads(reply)["error"] == "invalid command"
+                        else:
+                            assert not reply, reply[:200]
+                # A bad packet cannot be joined with a later request.
                 for data in (b"stop",b"stop\0\0",b"step\0tick\0extra",b"status\0"*5000,b""):
                     with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
                         sock.connect(addr)
@@ -3369,6 +3381,30 @@ def shared_sessions(folder):
                 if proc.poll() is None:
                     proc.kill()
         request("status",status=2)
+        # A client must not publish a truncated reply or retry a lost one.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+            listener.settimeout(5)
+            listener.bind(addr)
+            listener.listen(1)
+            for count in (32768, 32769, 0):
+                reply = b"{}" + b" " * (count - 3) + b"\n" if count else b""
+                with subprocess.Popen([cli, "client", name, "status"], env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+                    try:
+                        peer, _ = listener.accept()
+                        with peer:
+                            peer.settimeout(5)
+                            assert peer.recv(32768) == b"status\0"
+                            if reply:
+                                peer.sendall(reply)
+                        out, err = client.communicate(timeout=5)
+                        if count == 32768:
+                            assert client.returncode == 0 and out == reply and not err
+                        else:
+                            assert client.returncode == 2 and not out, (client.returncode, out[:200], err)
+                    finally:
+                        if client.poll() is None:
+                            client.kill()
         proof = Path(tmp)/"proof"
         src.write_bytes((Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_bytes())
         subprocess.run([cli,"prove",src,"--certify","midpoint","-o",proof],check=True)
