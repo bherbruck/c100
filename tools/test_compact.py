@@ -46,7 +46,13 @@ int main(int argc, char **argv) {
     Type byte={.kind=TY_INT,.bits=8}, slice={.kind=TY_SLICE,.elem=&byte};
     Type val={.kind=TY_INT,.bits=32,.is_signed=true}, fn={.kind=TY_FN,.elem=&val};
     Node out={.type=&slice}, data={.type=&slice,.next=&out};
-    Node entry={.type=&fn,.kind=N_FUNC,.params=&data}, helper={.type=&fn,.kind=N_FUNC};
+#ifdef BASELINE
+    Node entry={.type=&fn,.kind=N_FUNC,.params=&data};
+#else
+    NodeExtra meta={.params=&data};
+    Node entry={.type=&fn,.kind=N_FUNC,.extra=&meta};
+#endif
+    Node helper={.type=&fn,.kind=N_FUNC};
     /* The empty-input call reaches an acyclic helper. A jump bypasses
        the only definition of its scalar and the next read needs zero. */
     Ins extra[]={{K_JUMP,0,0,0,2,{&src,0,0}}, {K_CONST,2,0,0,1,{&src,0,0}},
