@@ -486,6 +486,8 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
             }
             putchar('}');
         }
+        if (n->flags & F_PARALLEL_FOR)
+            visit(node_extra(n)->detail.loop_names,caller,stream,first,refs);
         visit(n->type_ref,caller,stream,first,refs);
         if (!node_extra(n)->generic_origin) visit(node_extra(n)->type_args,caller,stream,first,refs);
         visit(node_extra(n)->params,caller,stream,first,refs);

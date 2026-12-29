@@ -13,6 +13,9 @@ SOURCE = ROOT / "tools/format.c100"
 
 
 def cases():
+    from test_seed_parallel_map import INDEXED
+    yield INDEXED.replace("{ output[position]", "{\noutput[position]").replace(
+        "input[position]); }", "input[position]);\n}").encode()
     yield from (
         b"", b" \t ", b"\r\n", b" \t\n\r\n  ", b"module m;\t",
         b"module m;\r\ni32 main(){  \n\treturn 0;\t\r\n}\r\n",

@@ -36,7 +36,8 @@ typedef enum {
 enum {
     F_PUB = 1, F_PURE = 2, F_NOALLOC = 4, F_TERMINATES = 8,
     F_MUT = 16, F_OWN = 32, F_CONST = 64, F_REF = 128,
-    F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048, F_C_IMPORT = 4096
+    F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048, F_C_IMPORT = 4096,
+    F_PARALLEL_FOR = 8192
 };
 
 /* Rare syntax and specialization links share the owning node's arena.
@@ -57,6 +58,7 @@ typedef struct {
      * separate: N_ACCURACY also retains its original call for cloning. */
     union {
         Node *variant_callee; /* N_VARIANT or N_ACCURACY */
+        Node *loop_names; /* parallel for index, write index, read base, read index */
         Node *pause_call; /* N_PAUSE or N_READ_BYTE */
         Module *imported; /* N_IMPORT */
         unsigned capture_byte_offset; /* N_CAPTURE */
@@ -66,7 +68,7 @@ typedef struct {
 
 struct Node {
     NodeKind kind;
-    /* Parser height is capped at 512. Flags occupy bits 0 through 12. */
+    /* Parser height is capped at 512. Flags occupy bits 0 through 13. */
     uint16_t flags, height;
     Span span;
     char *name; /* identifier, dotted path, operator, literal spelling or array length */

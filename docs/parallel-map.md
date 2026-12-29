@@ -16,6 +16,73 @@ parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);
 
 The [self-hosted stages](seed-parallel-map.md) can also check and build the example.
 
+## Indexed parallel loops
+
+For two distinct fixed arrays, write one checked assignment per index.
+Both compilers lower this statement to a whole-array `parallel_map`.
+For example, each step below adds five to a coordinate.
+
+```c100
+module positions;
+
+#pure #terminates
+u32 translate(u32 x) #requires(x <= 4294967290) {
+    return x + 5;
+}
+
+i32 main() {
+    u32[5] input = [5, 4, 1, 2, 3];
+    u32[5] output = [0, 0, 0, 0, 0];
+    parallel for (i in input, 3) {
+        output[i] = translate(input[i]);
+    }
+    #check(output[0] == 10 && output[1] == 9 && output[2] == 6);
+    #check(output[3] == 7 && output[4] == 8);
+    return 0;
+}
+```
+
+The optional count is a decimal literal or a `usize` name. Omit it
+for one worker. The count is read once when execution reaches the
+statement. An invalid count traps with T0006 over the full statement.
+A skipped branch never reads the count or launches jobs. The immutable
+`usize` index ranges from zero through the fixed length minus one.
+The length comes from the input type, with no runtime end expression.
+Fixed arrays are nonempty. A unit step to the exclusive bound cannot
+overflow because the [batch limit](#worker-and-batch-limits) fits in
+`usize`. For empty ranges use a map on views.
+
+The checker accepts exactly the [indexed grammar](../spec/grammar.md#indexed-loop-extension).
+The index has two uses within the assignment and cannot shadow another
+binding (E0302). Each job reads only its input element and produces one
+scalar for that same position. Separate positions cannot designate the
+same output cell. The input and writable output must be distinct arrays
+of equal length. Ordinary loans stay in force through the join. A live
+conflicting borrow or in-place update fails with E0500. A slice, unequal
+extent, wrong index, different input name or incompatible worker fails
+with E0400. Adjacent indexing such as `output[i+1]`, captures, shared
+counters, reductions, extra statements, `continue`, `break`, `return`
+and escaping borrows are outside this grammar (E0100). Use a named
+unqualified unary worker with the [ordinary guarantees](#worker-and-batch-limits).
+The enclosing operation still has allocation, external, blocking and
+spawn effects.
+
+All jobs join before the statement completes. Success publishes the
+staged output in order. On a worker trap the lowest failing index wins,
+with the original source span and no changes to the destination. Live
+execution holds the same generation for caller and worker. A rejected
+edit leaves the previous generation callable. The binding index reports
+the lowered operation as `parallel_map` in `parallelMaps`, with the span
+from `parallel` through the closing brace. Editor navigation resolves
+both index uses and the repeated array name. The formatter uses the
+ordinary block indentation rules.
+
+`tools/test_seed_parallel_native.py` aligns source spans in equivalent
+loop and map programs and compares their complete LLVM output byte for
+byte under default, isolated, threaded and forced-serial execution.
+This checks that the loop adds no extra traversal or index storage
+for that example.
+
 ## Whole arrays and slices
 
 Both map operations accept named fixed-size scalar arrays directly.

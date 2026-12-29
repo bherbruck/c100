@@ -1145,15 +1145,16 @@ bool nameNote(i32 first,i32 span,i32 note) {
 }
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
-    if (code==100) { limit=22; }
+    if (code==100) { limit=23; }
     if (code==301 || code==401) { limit=1; }
-    if (code==400) { limit=98; }
+    if (code==400) { limit=101; }
     if (code==500) { limit=33; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
     i32 n=io_read(first+1)-48;
     if (n<1 || n>9) { return false; }
     i32 end=first+2;
+    if (digit(io_read(end))) { n=n*10+io_read(end)-48; end=end+1; }
     if (digit(io_read(end))) { n=n*10+io_read(end)-48; end=end+1; }
     if (code==400 && (n==27 || n==32)) { return false; } // Name note or missing entry.
     if (n>limit || io_read(end)!=10 || io_read(end+1)!=-1) { return false; }
@@ -1290,6 +1291,7 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
     pos=pos+1;
     bool task=kind==84 && io_read(pos)==33;
     bool record=kind==84 && io_read(pos)==37;
+    bool expectedWidth=kind==84 && noteWord(pos,/* usize */ 27369568757);
     bool expectedVoid=kind==84 && noteWord(pos,211449846);
     auto x=Label{next:0,file:0,scalar:false};
     auto y=x;
@@ -1312,6 +1314,7 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
         i32 size=0;
         if (noteWord(pos,/* pointer */ 504879006775280)) { size=7; }
         if (noteWord(pos,/* slice */ 27321333363)) { size=5; }
+        if (expectedWidth && noteWord(pos,/* array */ 32685996385)) { size=5; }
         if (size>0) {
             if (!x.scalar) { return false; }
             saveLabel(note,1,pos,size,true);
@@ -1561,6 +1564,7 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==7) { /* Expected '=>' */ lit(2362586219771870277); lit(82812583); return; }
         if (reason==8) { /* Expected '->' */ lit(2362586219771870277); lit(82810535); return; }
         if (reason==22) { /* Parser nesting limit exceeded */ lit(7339886174560628944); lit(7913863611659483763); lit(7263064985824672361); lit(12901); return; }
+        if (reason==23) { /* Expected 'in' */ lit(2362586219771870277); lit(83604647); return; }
         // Punctuation uses ordinals 9..21. Keep this list in
         // lockstep with editorSyntaxRule in the compiler.
         i32[13] marks=[40,41,42,44,58,59,60,61,62,91,93,123,125];
@@ -1577,6 +1581,9 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==96) { /* Expected Option, got Result */ lit(2362586219771870277); lit(7440143908052219983); lit(8419998053465340527); return; }
         if (reason==97) { /* Returning parallel_map requires a named fixed array */ lit(7484322286086730450); lit(7839556827545630752); lit(8494799975708391135); lit(7051655195771107689); lit(7263148749891384045); lit(4183807537312); return; }
         if (reason==98) { /* Returning parallel_map requires a scalar worker result */ lit(7484322286086730450); lit(7839556827545630752); lit(8494799975708391135); lit(7198585133614070121); lit(7774831137550530145); lit(8419998053532449125); return; }
+        if (reason==99) { /* Expected fixed arrays of equal length in parallel for */ lit(2362586219771870277); lit(8279169752094356710); lit(8199510343628422369); lit(8417152038111752437); lit(7054193383993659496); lit(64667991364171372); return; }
+        if (reason==100) { /* Expected the parallel for index */ lit(2362586219771870277); lit(7837331041908520052); lit(7584566991174447852); lit(253325934); return; }
+        if (reason==101) { /* Expected the parallel for input */ lit(2362586219771870277); lit(7837331041908520052); lit(7584566991174447852); lit(245201006); return; }
         if (reason==85) { /* Expected parallel_map(input, output, worker[, workers]) */ lit(2362586219771870277); lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(3222267460029512608); lit(6766600366770092960); lit(41); return; }
         if (reason==86) { /* Expected parallel_try_map(input, output, worker[, workers]) */ lit(2362586219771870277); lit(6906717971318354160); lit(7589061315683842420); lit(8425035347680655470); lit(7774831137404041968); lit(7774831137403631973); lit(11202787685); return; }
         if (reason==87) { /* parallel_map requires scalar elements */ lit(6906717971318354160); lit(7632412998792655085); lit(7050815259713270514); lit(8421053378525220978); lit(115); return; }
@@ -2035,10 +2042,13 @@ const i32 NAV_INFERRED=27;
 const i32 NAV_SCALAR=29;
 const i32 NAV_MAP=30;
 const i32 NAV_TRY_MAP=31;
+const i32 NAV_FOR=32;
+bool batchTag(i32 tag) { return tag==NAV_FOR || tag==NAV_MAP || tag==NAV_TRY_MAP; }
 
 // Validate a checked intrinsic record against the exact saved token.
 // No name matching takes place during a hover request.
 bool batchToken(i32 tag,i32 start,i32 last) {
+    if (tag==NAV_FOR) { return last-start==8 && packed(start,last)==61246537715200240; }
     if (packed(start,last)!=6906717971318354160) { return false; }
     if (tag==NAV_MAP) { return last-start==12 && packed(start+9,last)==1847533; }
     return last-start==16 && packed(start+9,last)==495943564556660;
@@ -2046,6 +2056,10 @@ bool batchToken(i32 tag,i32 start,i32 last) {
 
 void batchHover(i32 tag) {
     emit(34);
+    if (tag==NAV_FOR) {
+        /* parallel for (i in input[, workers]) { output[i] = worker(input[i]); } | Distinct fixed arrays, #pure #terminates worker. Default 1 worker, range 1-16. */ lit(2367089546928894192); lit(7985589445348603878); lit(2331017046770037920); lit(3007225420920436727); lit(8425042651529100704); lit(8277577648643208411); lit(8425042442001887979); lit(8953706930463274203); lit(8414900378058514976); lit(8269316066633216800); lit(8493943940414599410); lit(7627913797753647858); lit(8277577663283802350); lit(7047454064776098539); lit(8277577645422360181); lit(7484287216988762859); lit(204178813898853);
+        emit(34); return;
+    }
     if (tag==NAV_MAP) {
         /* parallel_map(input, output, worker[, workers]) -> void */ lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(3222267460029512608); lit(6766600366770092960); lit(7265361395234590761);
         /*  | auto output = parallel_map(input, worker) for a named fixed array */ lit(8016899537222778400); lit(8088734342491945589); lit(7908236484285069665); lit(3236354781746968673); lit(2329428833903311776); lit(7909368806351091686); lit(2362586358822220389); lit(32685996385);
@@ -2209,7 +2223,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
             if (version<6 || !namedScalar(io_read(end)) || low==start) { return -1; }
             named=true;
         }
-        if (io_read(end)==NAV_MAP || io_read(end)==NAV_TRY_MAP) {
+        if (batchTag(io_read(end))) {
             if (version!=7 || start!=low || last!=high ||
                 !batchToken(io_read(end),base+start,base+last)) { return -1; }
             batch=true;
@@ -2405,7 +2419,7 @@ i32 symbolAt(i32 pos,i32 end) {
 void completionItem(i32 base,i32 size,i32 i,i32 start,i32 stop,i32 rangeBase) {
     i32 tag=navSymbol(i);
     i32 category=completionKind(tag);
-    bool batch=tag==NAV_MAP || tag==NAV_TRY_MAP;
+    bool batch=batchTag(tag);
     if (batch) { category=3; }
     if (tag==NAV_INFERRED || tag==13 || tag==NAV_SCALAR) { category=6; }
     i32 name=coord(i+1);
@@ -2582,7 +2596,7 @@ i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
                 if (localDeclaration(decl,end,LEFT,next)==0) { continue; }
             } else { if (localUse!=0) { continue; } }
         } else {
-            if (localUse!=0 || (io_read(use)!=NAV_MAP && io_read(use)!=NAV_TRY_MAP)) { continue; }
+            if (localUse!=0 || !batchTag(io_read(use))) { continue; }
         }
         if (count==0) { /* {"items":[ */ lit(4198990300533379451); lit(91); }
         else { emit(44); }
@@ -2744,7 +2758,7 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         if (kind==HOVER) { /* null */ lit(228276974); } else { /* [] */ lit(11995); }
         return true;
     }
-    bool batch=io_read(item)==NAV_MAP || io_read(item)==NAV_TRY_MAP;
+    bool batch=batchTag(io_read(item));
     if (batch && kind!=HOVER) { emit(91); emit(93); return true; }
     i32 decl=item;
     i32 args=0;
