@@ -2096,6 +2096,24 @@ def proof_slots(planner):
     assert before <= stamp <= after and result.stdout == f"{stamp}\n".encode()
     assert not result.stderr
 
+    # A clock sample and its event are inseparable. Lookup misses
+    # and rejected replays request fresh checked evidence. No other
+    # error, malformed response or empty success may signal a retry.
+    for raw,rc,event in ((b"JL100",0,b"A"),(b"JL003",3,b"D"),(b"JA100",0,b"H"),
+                         (b"JA011",3,b"R"),(b"JA101",3,b"R")):
+        before = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        result = subprocess.run([planner,"--compiler"],input=raw+b"\n",capture_output=True,
+                                timeout=8,env={"PATH":""})
+        after = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        assert result.returncode==rc and not result.stderr, result
+        stamp = int(result.stdout[1:])
+        assert before<=stamp<=after and result.stdout==event+f"{stamp}\n".encode()
+    for bad in (b"J",b"JL100",b"JL000\n",b"JL101\n",b"JL013\n",b"JA110\n",b"JA000\n",
+                b"JA001\n\0",b"JA011\n+",b"JL10-1\n",b"JA10256\n",b"JA1001\n",b"JX100\n"):
+        check(bad)
+    for code in (2,3,71,255):
+        check(f"JA11{code}\n".encode(),4)
+
     def slot(number,payload=None,size=None):
         prefix=f"{number:02}\n42\n".encode()+b"42 7 81 41c0\n"*2
         if payload is None:
@@ -2407,6 +2425,87 @@ exec "$tool" --compiler < plan.frame.$$
     assert target.read_bytes() == last
 
     print("Direct lemma rebinding, replay on hits, tampering, slot safety and collisions passed")
+
+
+def proof_issue_schedule(folder):
+    """Drive the checked scheduler through an actual locked project."""
+    import json
+    import shutil
+    root = folder/"scheduled proof"
+    project = root/"source"
+    proxy = root/"bin"
+    project.mkdir(parents=True)
+    proxy.mkdir()
+    original = folder/"bin"
+    cli = proxy/"c100"
+    shutil.copy2(original/"c100",cli)
+    worker = proxy/"c100-ir"
+    worker.write_text("""#!/bin/sh
+set -eu
+case $1 in
+    --certify-project-locked) printf D >> steps ;;
+    --replay-proof-project-locked)
+        printf A >> steps
+        case $FAULT in
+            fatal) printf 'worker stopped' >&2; exit 71 ;;
+            empty) exit 0 ;;
+            warning) printf 'unexpected' >&2 ;;
+            reject)
+                if [ ! -e retry ]; then touch retry; printf 'rejected' >&2; exit 1; fi ;;
+        esac ;;
+esac
+exec "$REAL/c100-ir" "$@"
+""")
+    planner = proxy/"c100-plan"
+    planner.write_text("""#!/bin/sh
+set -eu
+if [ "${1:-}" != --compiler ]; then exec "$REAL/c100-plan" "$@"; fi
+cat > request.$$
+case "$FAULT/$(head -c2 request.$$)" in
+    drop/JA) exit 0 ;;
+    dirty/B*) printf 'lookup failure' >&2; exit 3 ;;
+esac
+exec "$REAL/c100-plan" "$@" < request.$$
+""")
+    for path in (worker,planner):
+        path.chmod(0o700)
+    source = (folder/"examples/midpoint.c100").read_text().replace("module demo;","module demo; import other;")
+    (project/"main.c100").write_text(source)
+    (project/"other.c100").write_text("module other;")
+    env = dict(os.environ,REAL=str(original),FAULT="")
+    subprocess.run([cli,"lock","--project",project,"--entry","-o","pins"],
+                   cwd=root,env=env,check=True,capture_output=True,timeout=20)
+    cache, certificate, steps = root/"cache",root/"artifact",root/"steps"
+
+    def issue(fault, expected, status=0):
+        steps.write_bytes(b"")
+        certificate.write_bytes(b"previous")
+        prior = {p:p.read_bytes() for p in cache.glob("*")}
+        result = subprocess.run([cli,"prove","--project",project,"--entry","--locked","pins",
+                                 "--certify","midpoint","--proof-cache",cache,"--json","-o",certificate],
+                                cwd=root,env=dict(env,FAULT=fault),capture_output=True,timeout=20)
+        assert result.returncode==status and steps.read_text()==expected,(fault,steps.read_text(),result)
+        assert not list(root.rglob(".c100.*"))
+        if status:
+            assert not result.stdout and certificate.read_bytes()==b"previous"
+            assert {p:p.read_bytes() for p in cache.iterdir()}==prior
+            if fault=="fatal":
+                assert result.stderr==b"worker stopped"
+            return
+        report = json.loads(result.stdout)
+        assert not result.stderr and report["checked"] and report["cacheHit"]==(expected=="A")
+        assert (report["derive_ns"]==0)==(expected=="A")
+        return certificate.read_bytes()
+
+    issued = issue("", "DA")
+    assert issue("", "A")==issued
+    for fault in ("empty","warning","drop"):
+        issue(fault,"A",2)
+    issue("dirty","",2)
+    issue("fatal","A",71)
+    assert issue("reject","ADA")==issued
+    assert issue("", "A")==issued
+    print("Checked proof scheduling preserved replay, retry, worker status and rollback")
 
 
 def proof_publication_races(folder):
@@ -8143,6 +8242,7 @@ if __name__ == "__main__":
         loopback_commands(folder)
         project_loopback(folder)
         certificate_cache(folder)
+        proof_issue_schedule(folder)
         proof_publication_races(folder)
         certificate_publication(folder)
         certificates(folder)

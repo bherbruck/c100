@@ -683,12 +683,21 @@ uses atomic replacement. Corrupt recognized records can be replaced only
 after fresh checked issuance. A failed request leaves the previous public
 certificate untouched.
 
-The direct path rebuilds the bundle if any lemma misses or replay
-rejects a candidate. Before any slot replacement, the C100 planner
-requires a complete replay report for the requested function. It
-checks each slot number against the goal manifest and compares every
-staged record with its local header and the corresponding rows of the
-replayed certificate. A missing or corrupt final row stops the whole
+The C100 planner schedules replay or fresh issuance from the worker's
+exit status and whether it produced output or diagnostics. A clean lookup
+that returns a candidate starts independent replay. A missing lemma
+starts fresh issuance. If replay rejects the candidate with status 1,
+the planner schedules one fresh derivation and replay. A replay failure
+with status greater than 1 stops the command with that status and the
+worker's diagnostics. A successful lookup or replay with empty output
+or unexpected diagnostics fails with status 2.
+
+The planner records each scheduled action with a monotonic timestamp.
+Before accepting a hit or writing a slot, it independently requires a
+complete sequence of events and a valid replay report for the requested
+function. It checks each slot number against the goal manifest and
+compares every staged record with its local header and the corresponding
+rows of the replayed certificate. A missing or corrupt final row stops the whole
 plan before the first replacement. A hit requires an exact match for
 every existing row and authorizes no writes.
 
