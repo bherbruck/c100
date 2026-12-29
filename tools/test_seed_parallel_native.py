@@ -4678,7 +4678,16 @@ void nativeLaunchPolicy(){
     #check(nativeLaunch(4,17,7,8,1,9,inWorker,toolDup,failedFork,forbidTool,taskAbort,neverWait)==0);
 }
 usize toolArg(usize stack,usize index){#check(stack==5 && index==4);return 19;}
-usize toolHead(usize path,usize offset){#check(path==19 && offset==0);return 47;}
+usize toolHead(usize path,usize offset){
+    #check(path==19 && offset<=10);
+    usize[11] name=[47,108,100,46,108,108,100,47,108,100,0];
+    return name[offset];
+}
+usize lldHead(usize path,usize offset){
+    #check(path==19 && offset<=9);
+    usize[10] name=[47,97,47,108,100,46,108,108,100,0];
+    return name[offset];
+}
 usize relativeHead(usize path,usize offset){return 46;}
 isize toolPin(usize path){#check(path==19);return 8;}
 isize toolRejectPin(usize path){return -1;}
@@ -4702,6 +4711,7 @@ isize buildAction(isize op,isize src,isize dst,usize bytes){
 }
 void nativeToolPolicy(){
     #check(nativePin(5,4,31,toolArg,toolHead,toolPin,toolGrant)==1);
+    #check(nativePin(5,4,31,toolArg,lldHead,toolPin,toolGrant)==2);
     #check(nativePin(5,4,31,toolArg,relativeHead,noToolPin,noToolGrant)==0);
     #check(nativePin(5,4,31,toolArg,toolHead,toolRejectPin,noToolGrant)==0);
     #check(buildAction(48,0,0,0)==17 && buildAction(48,1,0,0)==7);

@@ -1,7 +1,7 @@
 # Standalone native live sessions
 
 On Linux x86-64, start the direct compiler with a regular source file and
-absolute paths to trusted LLVM llc and GNU ld executables. For example,
+absolute paths to trusted LLVM llc and GNU ld or ELF LLD executables. For example,
 with the compiler installed in `bin`, run
 
 ```sh
@@ -620,7 +620,7 @@ session allows 65,536 ordinary and private definitions combined, subject
 to the compiler's 1,024-instance limit.
 
 The compiler invokes llc at O0 for the patch and passes that object
-first to GNU ld with `-r -x`. The linker selects each replacement group
+first to the selected linker with `-r -x`. The linker selects each replacement group
 before its old copy and removes local symbols so file names do not
 accumulate. The merged object is sealed and statically linked into a
 new image. A startup probe checks a generation marker from the patch.
@@ -665,6 +665,28 @@ its function has reusable native code. These counts exclude the runtime,
 entry dispatcher and generation marker. Source comparison and both
 link steps still scale with module size. See the
 [paired measurements](../bench/direct-live-native.md).
+
+## Select ELF LLD for a session
+
+Pass an absolute linker path with exactly the basename `ld.lld`.
+For example, with LLVM installed in `/usr/bin`, run
+
+```sh
+bin/c100 live hot.c100 --native /usr/bin/llc /usr/bin/ld.lld
+```
+
+Use the same convention for native watch, server and benchmark sessions.
+A trusted symlink with that name works. Resolving it to a file named
+`lld`, or using a versioned suffix, selects the GNU ld arguments instead.
+The compiler never searches for or retries with another linker.
+This selection is independent of ordinary builds and package creation.
+
+The ELF driver receives `ld` as its invocation name, `--threads=1`
+and `-o -` to write directly to the anonymous output descriptor. GNU ld
+retains `-o /proc/self/fd/1`. Both use fatal warnings. Only the relocatable
+merge receives the sealed prior object on descriptor 3. The final static
+link reads the sealed merged object. Both paths require the same probe,
+certificate checks and rollback behavior.
 
 ## Tool and process boundary
 
