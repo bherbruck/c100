@@ -1969,10 +1969,11 @@ constants, effects and the final interface check still run on each edit.
 For unguarded scalar projects with imports, modules of at least 1,024
 tokens use a temporary name index while collecting declarations and
 checking bodies. During declarations only the current module's top-level
-prefix is visible through the index. During body checking all large
-modules share the same bounded table. Each indexed lookup checks the
-target module's token interval and exact spelling. Local scopes and
-small modules retain their original links, and qualified calls still
+prefix is visible through the index. When at least two modules meet
+the threshold, they share the bounded table during body checking.
+The shared lookup checks the target module's token interval and exact
+spelling. A single large module keeps its local index. Small modules
+and local scopes retain their original links, and qualified calls still
 require public visibility. The checker clears the table after the pass.
 
 For each match the checker relocates instruction addresses and source

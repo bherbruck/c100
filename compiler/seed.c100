@@ -11346,8 +11346,7 @@ i32 liveScopeBucket(i32 t,i32 m) {
 }
 
 i32 liveScopeLookup(i32 t,i32 m) {
-    i32 stop=TOKEN_CELLS;
-    if (m!=0) { stop=io_get(OPERAND,m); }
+    i32 stop=io_get(OPERAND,m);
     i32 p=io_get(VM_FRAME,liveScopeBucket(t,m));
     while (p!=0) {
         if (p>m && p<stop && equal(t,p)==1) { return p; }
@@ -11356,7 +11355,16 @@ i32 liveScopeLookup(i32 t,i32 m) {
     return 0;
 }
 
-i32 liveLookup(i32 t) { return liveScopeLookup(t,io_get(VM_FRAME,LIVE_MODULE)); }
+i32 liveLookup(i32 t) {
+    i32 m=io_get(VM_FRAME,LIVE_MODULE);
+    if (m!=0) { return liveScopeLookup(t,m); }
+    i32 p=io_get(VM_FRAME,liveBucket(t));
+    while (p!=0) {
+        if (equal(t,p)==1) { return p; }
+        p=io_get(VM_LOW,p);
+    }
+    return 0;
+}
 
 bool liveLargeScope(i32 m) { return io_get(OPERAND,m)-m>=1024; }
 
@@ -11583,6 +11591,22 @@ void liveReleaseScope(i32 s,i32 m) {
         set(VM_LOW,s,0);
         s=io_get(LINK,s);
     }
+}
+
+// A single large module already has a local index. Keep it when
+// callers are small to avoid a graph-wide table for sparse lookups.
+bool liveSharedScopes() {
+    if (reg(LEX_NEXT)<2049) { return false; }
+    bool found=false;
+    i32 m=reg(MODULE_HEAD);
+    while (m!=0) {
+        if (liveLargeScope(m)) {
+            if (found) { return true; }
+            found=true;
+        }
+        m=io_get(LINK,m);
+    }
+    return false;
 }
 
 // During body checking all signatures are final, including those in
@@ -31699,13 +31723,13 @@ void visitModules(Phase phase) {
         hit=before!=0 && projectMatch(before);
         if (hit) { m=1; }
     }
+    bool scalarGraph=(phase==Phase.Declarations || phase==Phase.Bodies) &&
+        liveProject() && m!=1 && !liveRequired() && io_get(VM_FRAME,LIVE_SIMPLE)!=0;
+    bool scopes=scalarGraph && phase==Phase.Bodies && liveSharedScopes();
+    if (scopes) { liveBodyScopes(true); }
     // All signatures are resolved before any body. For JSON checks
     // report the first failing body in source discovery order, like
     // the bootstrap. Preserve dependency order for lowering and replay.
-    bool scalarGraph=(phase==Phase.Declarations || phase==Phase.Bodies) &&
-        liveProject() && m!=1 && !liveRequired() && io_get(VM_FRAME,LIVE_SIMPLE)!=0;
-    bool scopes=scalarGraph && phase==Phase.Bodies && reg(LEX_NEXT)>=1024;
-    if (scopes) { liveBodyScopes(true); }
     bool diagnosticOrder=phase==Phase.Bodies && io_mode()==CHECK_JSON;
     i32 row=0;
     if (diagnosticOrder) { m=1; }
@@ -31724,7 +31748,7 @@ void visitModules(Phase phase) {
         save(CURSOR, io_get(ARITY, m));
         // Declarations see only this module's prefix. Bodies see every
         // complete indexed module but only through its own namespace.
-        bool projectIndex=scalarGraph && phase==Phase.Declarations && liveLargeScope(m);
+        bool projectIndex=scalarGraph && !scopes && liveLargeScope(m);
         if (projectIndex) { liveIndexScope(reg(SCOPE),0); }
         if (scopes) {
             set(VM_FRAME,LIVE_MODULE,m);

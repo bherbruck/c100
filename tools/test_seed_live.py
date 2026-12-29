@@ -1319,8 +1319,8 @@ i32 main(){return go(39);}
 def large_project_scopes(folder, backend=()):
     """Separate the current module index from sibling and private names."""
     cli = folder / "bin/c100"
-    # Each module exceeds 1,024 tokens. These names share bucket 11033
-    # under the live hash, and all three modules declare both of them.
+    # All three large modules declare both names. They share bucket
+    # 11033 under the live hash before adding the module ID.
     padding = "".join(f"i32 p{i}(i32 n){{return n+1;}}" for i in range(80))
     app = """module app; import left; import right;
 i32 f190(){return 1;}
@@ -1337,14 +1337,19 @@ pub i32 answer(){return f190()+f4601();}
         entry, left, right = (root/(name+".c100") for name in ("main", "left", "right"))
         entry.write_text(app)
         left.write_text(library)
-        right.write_text(library.replace("module left", "module right").replace("10;", "23;"))
+        # The right module sees both a large sibling whose body comes
+        # later in this pass and a small import with no scope index.
+        (root / "tiny.c100").write_text("module tiny; pub i32 answer(){return 0;}")
+        sibling = library.replace("module left;", "module right; import left; import tiny;")
+        sibling = sibling.replace("10;", "23;").replace("f4601();", "f4601()+tiny.answer()*left.answer();")
+        right.write_text(sibling)
         args = [cli, "live", "--project", root]
         with live_session(cli, "--project", root, *backend) as ask:
             assert ask("call main")["value"] == 42
             patch = library.replace("return 10", "return 10+1")
             left.write_text(patch)
             row = ask("reload 1")
-            assert row["semantic_checked"] == 1 and row["semantic_reused"] == 248, row
+            assert row["semantic_checked"] == 1 and row["semantic_reused"] == 249, row
             assert ask("call main")["value"] == 43
             for path, changed, code in (
                     (entry, app.replace("left.answer()", "left.f190()"), "E0301"),
