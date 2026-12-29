@@ -305,6 +305,25 @@ takes an independent snapshot and `*p = copy;` replaces the full array.
 An indexed read computes the address before evaluating the index, then
 checks the bound and loads the element from the original storage.
 
+Shared and exclusive loans of `Option` and `Result` refer to the entire
+tagged value. Both payload types must satisfy the same restrictions as
+a by-value argument. Matching `*p` gives the arm its own payload, so a
+write through an exclusive loan can change the variant without affecting
+the binding. The following function takes the previous value, leaving
+the caller's slot empty.
+
+```c100
+i32 take(mut Option<i32>* p) {
+    match (*p) {
+        Some(n) => { *p = None; return n; }
+        None => { return 0; }
+    }
+}
+```
+
+The same rule applies to a successful `(*p)?`. On failure, propagation
+returns the error without evaluating the following statement.
+
 A synchronous thin `fn` can name a function or a capture-free lambda.
 Programs can pass and return these values, store them in record fields,
 arrays and slices, and embed fixed [dispatch tables](../examples/seed_dispatch.c100)
@@ -332,8 +351,7 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, loans of tagged values, floating point,
-workers and tasks.
+arrays of arrays, allocation, floating point, workers and tasks.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 

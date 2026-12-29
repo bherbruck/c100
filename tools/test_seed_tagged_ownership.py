@@ -55,6 +55,40 @@ i32 main(){
 }
 """
 
+IMMEDIATE = """module reads;
+type Data=Option<u8[9]>;
+type Reply=Result<Data,u8>;
+struct Cell { Reply data; };
+usize next(mut i32* calls) { *calls=*calls+1; return 1; }
+Result<u8,u8> take(Reply* p) {
+    auto item=(*(&*p))?;
+    match(item) {
+        Some(bytes)=>{return Ok(bytes[8]);}
+        None=>{return Err(1);}
+    }
+}
+i32 prior(Reply value,mut Reply* p) {
+    *p=Err(17);
+    match(take(&value)) { Ok(n)=>{return cast<i32>(n);} Err(e)=>{return 0;} }
+}
+i32 main() {
+    auto row=Cell{data:Ok(Some([0,1,2,3,4,5,6,7,42]))};
+    auto rows=[row,row];
+    i32 calls=0;
+    auto copy=*(&rows[next(&mut calls)].data);
+    #check(calls==1 && prior(*(&mut row.data),&mut row.data)==42);
+    match(take(&row.data)) { Err(e)=>{#check(e==17);} Ok(v)=>{#check(false);} }
+    auto p=alloc(copy);
+    auto saved=*(&*p);
+    *p=Ok(None);
+    auto absent=*(&mut *p);
+    free(p);
+    match(take(&absent)) { Err(e)=>{#check(e==1);} Ok(v)=>{#check(false);} }
+    match(take(&saved)) { Ok(n)=>{return cast<i32>(n);} Err(e)=>{return 0;} }
+}
+"""
+
+
 BRANCHES = """module branches;
 type Variant=Result<Option<u64>,i64>;
 type Storage=own Variant*;
@@ -174,6 +208,7 @@ BAD = {
         "own T* p=alloc(Err(true));free(p);",
         "own T* p=alloc(Ok(42));free(p);",
         OWNER+"*p=Err(false);free(p);",
+        "T x=None;*(&mut x)=Some(1);",
         OWNER+"auto q=&*p;*q=None;free(p);",
         "T x=None;R* v=&x;",
         "T x=None;Option<i8>* v=&x;",
@@ -212,6 +247,9 @@ BAD = {
         "T x=Some(1);auto m=&mut x;match(x){Some(n)=>{} None=>{}}*m=None;",
         "T x=Some(1);auto m=&mut x;auto another=alloc(x);*m=None;free(another);",
         "T x=Some(1);tx(&mut x,x);",
+        "T x=Some(1);tx(&mut x,*(&x));",
+        "T x=Some(1);auto p=&mut x;auto y=*(&x);*p=None;",
+        "T x=Some(1);auto p=&x;auto y=*(&mut x);auto z=*p;",
         "T x=Some(1);auto p=&mut x;auto q=&*p;*p=None;auto val=*q;",
         "T x=Some(1);auto p=&x;auto q=&mut *p;",
         "T x=None;auto p=&x;auto q=alloc(p);free(q);",
@@ -244,7 +282,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed tagged owners ") as tmp:
         src, out = Path(tmp)/"main.c100", Path(tmp)/"app"
         src.with_name("packets.c100").write_text(LIB)
-        for text in (OWNERS, BRANCHES, FIELDS, GENERIC, CLIENT):
+        for text in (OWNERS, IMMEDIATE, BRANCHES, FIELDS, GENERIC, CLIENT):
             compare(src, out, text)
         # Overflow before allocating, a fault while evaluating a replacement
         # value and a failed projected borrow all keep their original spans.
