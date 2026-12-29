@@ -6,6 +6,9 @@ every bit of the final sum. This covers two simple scalar workloads,
 each at two widths. It does not establish a general bound or change
 the numerical profile's acceptance criteria.
 
+A [follow-up on the cold compiler](fp-cold.md) addresses the
+remaining stage-zero frame traffic on these workloads.
+
 ## What changed
 
 On [the original revision](https://github.com/bherbruck/c100/commit/bcc2c347),
