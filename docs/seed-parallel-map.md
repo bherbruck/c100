@@ -254,6 +254,55 @@ taskset -c 0-2 python3 bench/worker_limits.py --stream build/c100-ir \
   --backend threads --case geometry --limit 4 --request 8 --callers 2
 ```
 
+#### Standalone CPU observation probe
+
+Build [worker_sample.c100](../bench/worker_sample.c100) explicitly with
+its [Linux x86-64 syscall adapter](../bench/worker_sample.ll). The
+command below uses the installed compiler, LLVM and GNU ld. It produces
+a static executable without libc. Run from the source root and set
+`STREAM` to the installed `bin/c100-ir`.
+
+```sh
+set -eu
+mkdir -p build
+(cat bench/worker_sample.c100 && printf '\0' && cat bench/workers.c100) |
+  "$STREAM" --c-imports >build/sample.ll
+llc -O=2 -filetype=obj -o build/sample.o build/sample.ll
+llc -O=2 -filetype=obj -o build/sample-linux.o bench/worker_sample.ll
+ld -static -e _start --build-id=none --fatal-warnings -o build/sample \
+  build/sample.o build/sample-linux.o
+build/sample
+python3 tools/test_worker_sample.py --stream "$STREAM"
+```
+
+The probe prints five decimal fields in order. The first is the number
+of CPUs in the calling thread's effective mask. Next come quota, period
+and an unlimited flag. A zero period indicates a missing quota. The
+last field is the checked suggested width for 65,536 inputs, a request
+and user cap of 16, and one caller. For example, `3 400000 100000 0 3`
+indicates three available CPUs and a quota of four. Setting the third
+argument of `observe` to `true` forces serial replay without reading
+affinity or opening any files.
+
+The single-threaded probe owns at most one read-only descriptor. It
+uses `sched_getaffinity(0)` with room for 1,024 CPU IDs. The effective
+mask excludes offline CPUs, so its capacity is only an upper bound in
+the plan. A larger kernel mask, a failed query or an invalid length
+selects one lane. C100 reads the complete `/proc/self/cgroup` record
+before opening `/sys/fs/cgroup/cpu.max` and checks membership again
+afterward. Only the exact v2 namespace root qualifies. The two file
+types must match procfs and cgroup2 respectively. The probe refuses
+final symlinks, requires EOF within six and 43 bytes respectively,
+and allows at most eight interrupted open or read retries per file.
+Each successful open gets one close attempt. A failed read, filesystem
+check or close invalidates the observation.
+
+This explicit sampler assumes trusted procfs and cgroup mounts. It
+cannot detect tighter hidden ancestors, a move away and back between
+reads or changes after sampling. It issues no map calls. The foreign
+import profile and map backend remain separate. Ordinary programs
+keep their original worker requests and make no CPU discovery calls.
+
 ### Shared queue and worker lifetime
 
 The active width is the smaller of the requested count and input length.

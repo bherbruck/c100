@@ -35,7 +35,7 @@ the inventory, literal release paths and bounded byte access.
 
 - Include `Makefile`, `README.md` and the manifest itself. Generation can
   restore an absent manifest.
-- Recursively include `.c`, `.h`, `.sh`, `.c100`, `.py`, `.md`, `.json`, `.rs` and `.cpp` files
+- Recursively include `.c`, `.h`, `.sh`, `.c100`, `.py`, `.md`, `.json`, `.rs`, `.cpp` and `.ll` files
   under `bootstrap`, `compiler`, `runtime`, `tools`, `spec`, `std`, `docs`, `bench`,
   `examples` and `tests`. Extensions are case-sensitive.
 - Always list `build/c100`, `build/stage1`, `build/stage2`, `build/stage3`,

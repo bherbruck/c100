@@ -7621,8 +7621,10 @@ def main():
         joined_threads(folder, stream, tools)
         reusable_threads(folder, stream, tools)
         from test_worker_limits import exercise_limits
+        from test_worker_sample import exercise_sample
         with tempfile.TemporaryDirectory(dir=folder) as isolated:
             exercise_limits(Path(isolated), stream, tools)
+            exercise_sample(Path(isolated), stream, tools)
         inherited_links(folder, stream, tools)
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)

@@ -18,7 +18,7 @@ def main(clean=False):
                       "docs", "bench", "examples", "tests"):
         files.extend(f for f in (ROOT/directory).rglob("*")
                      if {"build", ".git", ".c100-cache", ".pytest_cache", "__pycache__"}.isdisjoint(
-                         f.relative_to(ROOT).parts[:-1]) and f.is_file() and f.suffix in {".c", ".h", ".sh", ".c100", ".py", ".md", ".json", ".rs", ".cpp"})
+                         f.relative_to(ROOT).parts[:-1]) and f.is_file() and f.suffix in {".c", ".h", ".sh", ".c100", ".py", ".md", ".json", ".rs", ".cpp", ".ll"})
     files.extend(BUILD / name for name in BINS)
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)

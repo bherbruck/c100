@@ -161,10 +161,11 @@ def exercise_limits(folder, stream, tools):
             module = command([stream, mode], maps())
             _, exe = compile_module(folder, "limited", module, opt, tools)
             trace = folder / "workers.log"
-            p = subprocess.run(["strace", "-qq", "-e", "trace=clone,clone3,fork,wait4",
+            p = subprocess.run(["strace", "-qq", "-e", "trace=clone,clone3,fork,wait4,open,openat,sched_getaffinity",
                                 "-o", trace, exe], capture_output=True, timeout=30)
             assert (p.returncode, p.stdout, p.stderr) == (0, b"42\n", b""), p
             calls = trace.read_text()
+            assert not re.search(r"^(open|openat|sched_getaffinity)\(", calls, re.M), calls
             threads = re.findall(r"^clone\(.*CLONE_VM.*CLONE_THREAD.* = [0-9]+$", calls, re.M)
             forks = re.findall(r"^fork\(\)\s+= [0-9]+$", calls, re.M)
             assert (len(threads), len(forks)) == ((expected, 0) if backend == "threads"
