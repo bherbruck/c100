@@ -1410,7 +1410,51 @@ bool rejectHost(usize h,usize flags){#check(h==41 && flags==34);return false;}
 bool skipHost(usize h,usize flags){#check(false);return false;}
 void startTls(usize h){#check(h==43);}
 void skipStart(usize h){#check(false);}
+bool hasTls(usize args){#check(args==101);return true;}
+bool denyFlag(usize args){#check(args==101);return false;}
+bool noFlag(usize args){#check(false);return false;}
+isize noMask(){#check(false);return -1;}
+isize denyMask(){return -1;}
+isize maskPipe(){return 0;}
+i32 noInit(usize flags){#check(false);return 0;}
+i32 initProvider(usize flags){#check(flags==128);return 1;}
+i32 denyProvider(usize flags){#check(flags==128);return 2;}
+bool versions(usize ctx,usize version,usize cache){
+    #check((ctx==7 || ctx==9) && version==772 && cache==0);
+    return true;
+}
+bool denyServer(usize ctx,usize version,usize cache){return ctx==7;}
+bool noLimits(usize ctx,usize version,usize cache){#check(false);return false;}
+i32 trustPath(usize ctx,usize path,usize mode){#check(ctx==7 && path==21 && mode==1);return 1;}
+i32 keyPath(usize ctx,usize path,usize mode){#check(ctx==9 && path==23 && mode==1);return 1;}
+i32 rejectFile(usize ctx,usize path,usize mode){return -1;}
+i32 noTlsFile(usize ctx,usize path,usize mode){#check(false);return 0;}
+i32 sendChain(usize ctx,usize path){#check(ctx==9 && path==22);return 1;}
+i32 rejectChain(usize ctx,usize path){return 2;}
+i32 ticketCount(usize ctx,usize n){#check(ctx==9 && n==0);return 1;}
+i32 rejectTickets(usize ctx,usize n){return 0;}
+i32 noTlsPair(usize ctx,usize n){#check(false);return 0;}
+i32 keyMatches(usize ctx){#check(ctx==9);return 1;}
+i32 wrongKey(usize ctx){return 0;}
 void endpointPolicy(){
+    #check(!authorizeTls(4,101,noFlag,noMask,noInit));
+    #check(!authorizeTls(6,101,noFlag,noMask,noInit));
+    #check(!authorizeTls(5,0,noFlag,noMask,noInit));
+    #check(!authorizeTls(5,101,denyFlag,noMask,noInit));
+    #check(!authorizeTls(5,101,hasTls,denyMask,noInit));
+    #check(!authorizeTls(5,101,hasTls,maskPipe,denyProvider));
+    #check(authorizeTls(5,101,hasTls,maskPipe,initProvider));
+    #check(!configureTls(0,9,21,22,23,noLimits,noTlsFile,noTlsPair,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,0,21,22,23,noLimits,noTlsFile,noTlsPair,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,7,21,22,23,noLimits,noTlsFile,noTlsPair,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,9,0,22,23,noLimits,noTlsFile,noTlsPair,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,9,21,22,23,denyServer,noTlsFile,noTlsPair,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,9,21,22,23,versions,rejectFile,noTlsPair,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,9,21,22,23,versions,trustPath,rejectChain,noTlsFile,noInit,noTlsPair));
+    #check(!configureTls(7,9,21,22,23,versions,trustPath,sendChain,rejectFile,noInit,noTlsPair));
+    #check(!configureTls(7,9,21,22,23,versions,trustPath,sendChain,keyPath,wrongKey,noTlsPair));
+    #check(!configureTls(7,9,21,22,23,versions,trustPath,sendChain,keyPath,keyMatches,rejectTickets));
+    #check(configureTls(7,9,21,22,23,versions,trustPath,sendChain,keyPath,keyMatches,ticketCount));
     #check(installSession(0,1,denyTls,skipTls,skipBind,skipHost,skipStart,forbiddenInput)==-24);
     #check(installSession(0,2,takeTls,skipTls,skipBind,skipHost,skipStart,dropTls)==-71);
     #check(installSession(0,1,takeTls,outOfTls,skipBind,skipHost,skipStart,dropTls)==-71);
@@ -1852,6 +1896,9 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("tls-no-grant", POLICY_CASE.replace("5,101,hasTls,maskPipe,initProvider", "5,101,noFlag,maskPipe,initProvider")),
+        ("tls-wrong-key", POLICY_CASE.replace("keyPath,keyMatches,ticketCount", "keyPath,wrongKey,ticketCount")),
+        ("tls-no-tickets", POLICY_CASE.replace("keyMatches,ticketCount", "keyMatches,noTlsPair")),
         ("tls-no-identity", POLICY_CASE.replace("bindTls,verifyHost", "bindTls,skipHost")),
         ("tls-no-accept", POLICY_CASE.replace("skipHost,startTls", "skipHost,skipStart")),
         ("tls-failed-name", POLICY_CASE.replace("rejectHost,skipStart,dropTls", "rejectHost,skipStart,forbiddenInput")),
@@ -1969,7 +2016,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 72
+    assert len(definitions) >= 74
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -1983,7 +2030,7 @@ def checked_policy(folder, stream, tools):
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
-    modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup"}))
+    modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -2006,7 +2053,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -2031,7 +2078,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2087,11 +2134,11 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2175,7 +2222,7 @@ def checked_policy(folder, stream, tools):
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
-                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init")):
+                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

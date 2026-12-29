@@ -183,6 +183,36 @@ def run(exe, args=LAUNCH, status=0, trace=False):
             assert "ping" not in rest and "PING" not in rest
 
 
+def startup_failures(folder, module, level, tools, trace):
+    # Keep the unmodified C100 policy, substituting one failing provider
+    # primitive per program. Startup errors must precede all application I/O.
+    for name, statement, result in [
+            ("init", "call i32 @OPENSSL_init_ssl(i64 %flags, ptr null)", "add i32 0, 0"),
+            ("client", "call ptr @SSL_CTX_new(ptr %cm)", "inttoptr i64 0 to ptr"),
+            ("server", "call ptr @SSL_CTX_new(ptr %sm)", "inttoptr i64 0 to ptr"),
+            ("min", "call i64 @SSL_CTX_ctrl(ptr %ctx, i32 123, i64 %version, ptr null)", "add i64 0, 0"),
+            ("max", "call i64 @SSL_CTX_ctrl(ptr %ctx, i32 124, i64 %version, ptr null)", "add i64 0, 0"),
+            ("match", "call i32 @SSL_CTX_check_private_key(ptr %server)", "add i32 0, -1"),
+            ("tickets", "call i32 @SSL_CTX_set_num_tickets(ptr %server, i64 %count)", "add i32 0, 2")]:
+        assert module.count(statement.encode()) == 1, name
+        ir = module.replace(statement.encode(), result.encode())
+        exe = build(folder, "startup-" + name, ir, level, tools)
+        if not trace:
+            run(exe, status=2)
+            continue
+        log = folder / (exe.name + ".trace")
+        cmd = [shutil.which("strace"), "-qq", "-o", log, exe, *LAUNCH]
+        p = subprocess.run(cmd, input=b"", capture_output=True, timeout=10, cwd=folder, env={"PATH": ""})
+        assert (p.returncode, p.stdout, p.stderr) == (2, b"", b""), (name, p)
+        calls = log.read_text()
+        assert "socket(" not in calls and "connect(" not in calls
+        # Even the first file operation requires two configured contexts.
+        if name in ("init", "client", "server", "min", "max"):
+            assert not re.search(r'^open(?:at)?\(.*"(?:root\.pem|local\.pem|leaf\.key)"', calls, re.M)
+        else:
+            assert re.search(r'^open(?:at)?\(.*"leaf\.key"', calls, re.M)
+
+
 def setup_failures(folder, module, level, tools, trace):
     # Keep the real connect, slot table, session policy and teardown.
     # Simulate one provider failure at a time at its ABI boundary.
@@ -398,6 +428,7 @@ def main():
         if args.cli:
             cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):
+            startup_failures(folder, modules["secure"], level, tools, args.trace)
             setup_failures(folder, setup_module, level, tools, args.trace)
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
             app = apps["secure"]

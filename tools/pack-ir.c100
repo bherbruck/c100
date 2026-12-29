@@ -1536,6 +1536,42 @@ isize installSession(isize fd,usize client,GiveEndpoint reserve,
     return -71;
 }
 
+// The explicit grant precedes all provider operations. Require exactly
+// the three launch paths and disable automatic configuration loading.
+type CheckTlsFlag = fn(usize args)->bool;
+type BlockPipe = fn()->isize;
+type StartTlsProvider = fn(usize flags)->i32;
+
+bool authorizeTls(usize argc,usize args,CheckTlsFlag granted,
+                  BlockPipe block,StartTlsProvider initialize) {
+    if (argc!=5 || args==0) { return false; }
+    if (!granted(args) || block()!=0) { return false; }
+    return initialize(128)==1;
+}
+
+// The provider owns both contexts until process cleanup. A partial
+// configuration can only be destroyed. File arguments are borrowed for
+// this call and never interpreted as paths by the compiler or launcher.
+type SetTlsLimits = fn(usize context,usize version,usize cache)->bool;
+type LoadTlsFile = fn(usize context,usize path,usize mode)->i32;
+type LoadTlsChain = fn(usize context,usize path)->i32;
+type CheckTlsKey = fn(usize context)->i32;
+type SetTlsTickets = fn(usize context,usize count)->i32;
+
+bool configureTls(usize client,usize server,usize ca,usize cert,usize key,
+                  SetTlsLimits restrictVersion,LoadTlsFile trust,
+                  LoadTlsChain chain,LoadTlsFile privateKey,
+                  CheckTlsKey matches,SetTlsTickets tickets) {
+    if (client==0 || server==0 || client==server) { return false; }
+    if (ca==0 || cert==0 || key==0) { return false; }
+    // TLS 1.3 only, no session caches. Require peer verification and
+    // load only the explicitly supplied trust store and PEM identity.
+    if (!restrictVersion(client,772,0) || !restrictVersion(server,772,0)) { return false; }
+    if (trust(client,ca,1)!=1 || chain(server,cert)!=1) { return false; }
+    if (privateKey(server,key,1)!=1 || matches(server)!=1) { return false; }
+    return tickets(server,0)==1;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1671,6 +1707,7 @@ void emit(i32 size) {
 // @opens68 for socket creation and @shuts69 for plaintext half-close.
 // @solos70 for ordered serial map dispatch.
 // @setup71 for TLS session ownership and role selection.
+// @grant72 and @grant73 authorize TLS and configure the two contexts.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1762,6 +1799,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+shut\n */ 753356129146973999)) { return 51; }
     if (bytesAt(p+4,/* //+solo\n */ 751938888723541807)) { return 52; }
     if (bytesAt(p+4,/* //+init\n */ 753342960609472303)) { return 53; }
+    if (bytesAt(p+4,/* //+auth\n */ 749977385447403311)) { return 54; }
     return 0;
 }
 
@@ -1850,6 +1888,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==69) { ints=1; limit=3; }
     if (index==70) { ints=2; limit=4; }
     if (index==71) { ints=2; limit=8; }
+    if (index==72) { ints=2; limit=5; }
+    if (index==73) { ints=5; limit=11; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -2014,6 +2054,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==51) { first=69; limit=70; prefix=495875090547; }
     if (policy==52) { first=70; limit=71; prefix=495790616435; }
     if (policy==53) { first=71; limit=72; prefix=483006899571; }
+    if (policy==54) { first=72; limit=74; prefix=500068086375; }
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
@@ -2055,7 +2096,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=71) {
+        if (index>=36 && index<=73) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -2184,10 +2225,10 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[53] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[54] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[73] starts=[
-        0,
+    i32[75] starts=[
+        0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -2224,7 +2265,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,73));
+            n=policyBytes(p,policy,view_mut(starts,0,75));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -2259,7 +2300,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=53)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=54)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
