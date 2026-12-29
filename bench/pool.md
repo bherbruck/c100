@@ -4,7 +4,9 @@ The [runner](pool.py) measures the direct backend's single-worker loop,
 reusable workers and explicit fresh processes at revision `af2a7ed`.
 The two process policies request three workers. All three policies check
 every output after every batch. See [runtime semantics](../docs/seed-parallel-map.md)
-for cancellation, traps, isolation, teardown and limits.
+for cancellation, traps, isolation, teardown and limits. The
+[uniform and skewed workloads](map-scaling.md) separately compare
+the standalone pool with reusable C17, C++20 and Rust threads.
 
 ## Three available CPUs
 

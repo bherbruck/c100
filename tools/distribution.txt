@@ -150,6 +150,11 @@
 - bench/live-words.json
 - bench/live-words.md
 - bench/llvm_edits.py
+- bench/map-scaling.json
+- bench/map-scaling.md
+- bench/map_scaling.c
+- bench/map_scaling.py
+- bench/map_scaling.rs
 - bench/mesh-edit.json
 - bench/mesh-results.json
 - bench/mesh-views.json
