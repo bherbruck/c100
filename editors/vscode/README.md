@@ -43,9 +43,10 @@ To run the same grammar through VS Code's TextMate engine and Oniguruma,
 from the repository root run
 
 ```sh
-npm install --prefix build/c100-grammar --no-save --ignore-scripts \
-  vscode-textmate@9.4.1 vscode-oniguruma@2.0.1
-NODE_PATH="$PWD/build/c100-grammar/node_modules" node editors/vscode/test.cjs
+mkdir -p build/c100-grammar
+cp editors/vscode/package.json editors/vscode/package-lock.json build/c100-grammar/
+npm ci --prefix build/c100-grammar --ignore-scripts --no-audit --no-fund
+NODE_PATH="$PWD/build/c100-grammar/node_modules" node editors/vscode/test.cjs --repository
 c100 check editors/vscode/example.c100
 ```
 
