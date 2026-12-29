@@ -828,6 +828,38 @@ def async_contexts(cli, zero):
         compare("i32 await(i32 x){return x;}i32 cancelled(){return 42;}i32 f(){return await(cancelled());}")
 
 
+def mixed_intrinsic_errors(compare):
+    """Compare literal ranges and nested call order with the independent checker."""
+    base = "const f32 A=1.0;const f64 B=1.0;const i32 I=1;"
+    for expr in ("abs(abs(-I))", "fma(1,abs(-I),0.5)", "fma(A,abs(-I),1.0)",
+                 "fma(abs(-I),A,0.0)", "fma(abs(-I),B,0.0)"):
+        compare(base + f"void f(){{f32 x={expr};}}", "I")
+        compare(base + f"void f(){{f64 x={expr};}}", "A" if expr.startswith("fma(A,") else "I")
+        compare(base + f"void f(){{#check(A=={expr});}}", "I")
+    compare(base + "void f(){auto x=fma(A,abs(-I),1.0);}", "I")
+    compare(base + "void f(){#check(fma(A,abs(-I),1.0)==A);}", "I")
+    for expr in ("abs(-B)", "fma(1,2,B)"):
+        compare(base + f"void f(){{#check(fma({expr},A,0.0)==A);}}", "A")
+    compare(base + "Option<i32> f(){f64 x=abs(A+abs(B)+Some(true)?);return Some(1);}", "A")
+
+    # A cast's untyped integer input is checked before a mismatched
+    # destination in a call, an array initializer or a comparison.
+    for body in ("f32 g(f32 x){return x;}void f(){auto v=g((((cast<i32>(2147483648)/"
+                 "(-0-2147483648))/abs(-(1)))*I));}",
+                 "void f(){f32[2] a=[(cast<i32>(2147483648)-(cast<i32>(1.0e50)*I)),A];}",
+                 "void f(){#check(A==(-1-(A+cast<i32>(2147483648))));}",
+                 "void f(){f32 x=cast<u64>(2147483648);}", "void f(){f32 x=cast<i32>(1+2147483648);}",
+                 "void f(){f32 x=cast<i32>(-(2147483648));}", "void f(){i32 x=cast<f32>(1+2147483648);}"):
+        compare(base + body, "2147483648", "E0401")
+    compare(base + "void f(){f32 x=cast<i32>(-2147483649);}", "-2147483649", "E0401")
+    # Direct float literals and decimal peers must retain their precision.
+    for expr in ("cast<f32>(2147483648)", "cast<f64>(-2147483649)"):
+        compare(base + f"void f(){{i32 x={expr};}}", expr)
+    compare(base + "void f(){f32 x=cast<i32>(0.0+2147483648);}", "cast<i32>(0.0+2147483648)")
+    compare(base + "void f(){f32 x=cast<f32>(2147483648);f64 y=cast<f64>(-2147483649);"
+            "f32 z=fma(A,abs(-1),1.0);#check(A==abs(fma(1,1,0)));}")
+
+
 def numeric_contexts(cli, zero):
     """A destination refines a rejection without changing the checked program."""
     with tempfile.TemporaryDirectory() as directory:
@@ -843,6 +875,7 @@ def numeric_contexts(cli, zero):
                 d, = b["diagnostics"]
                 assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
 
+        mixed_intrinsic_errors(compare)
         # Resolve names and types on both sides. The constant evaluator
         # can skip a floating operation only after these checks succeed.
         decl = "type Real=f32;const Real X=1.0;const Real N=-X;const i32 I=1;const bool K="
