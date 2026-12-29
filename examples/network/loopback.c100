@@ -21,9 +21,22 @@ bool cleanup(i64 key) {
     return linux_close(key)==0 && linux_close(key)==-9;
 }
 
+// Start the idle timer only once the receive queue is empty. A slow
+// reader can still consume the whole queued prefix before cancellation.
+i64 cancel_idle(i64 key, i64 timer, i32 direction, i32 remaining) {
+    if (timer!=0 || direction!=0) { return -22; }
+    i64 pending=linux_wait(key,0,0,0);
+    if (pending!=-11) { return pending; }
+    i64 idle=linux_timer(5);
+    if (idle<0) { return idle; }
+    i64 status=linux_wait(key,idle,0,remaining);
+    if (!cleanup(idle)) { return -5; }
+    return status;
+}
+
 bool exchange(net.Driver io, i64 client, i64 server) {
     u8[5] request=[4,112,105,110,103];
-    u8[5] input=[0,0,0,0,0];
+    u8[5] input=[99,91,92,93,94];
     u8[5] output=[0,0,0,0,0];
     // The optional read-only file supplies exactly one request.
     i64 file=linux_file();
@@ -39,17 +52,30 @@ bool exchange(net.Driver io, i64 client, i64 server) {
     i64 timer=linux_timer(5);
     if (timer<0) { return false; }
     auto cancelledRead=net.read_exact(io,server,view_mut(input,0,5),net.deadline(io,2000,timer));
-    auto sent=net.write_all(io,client,view(request,0,5),2,net.deadline(io,2000,0));
-    i64 queued=linux_wait(server,timer,0,0);
+    auto budget=net.deadline(io,2000,0);
+    auto header=net.write_all(io,client,view(request,0,1),1,budget);
+    i64 queued=-5;
+    if (header.count==1 && net.ready(io,server,budget,0)==0) {
+        queued=linux_wait(server,timer,0,0);
+    }
     if (!cleanup(timer)) { return false; }
     if (cancelledRead.error!=-125 || cancelledRead.count!=0 || queued!=-125) { return false; }
-    if (sent.count!=5 || linux_wait(server,timer,0,0)!=-9) { return false; }
-    if (linux_shutdown(client)!=0) { return false; }
+    if (linux_wait(server,timer,0,0)!=-9) { return false; }
 
-    // Wait for EOF even if the peer's FIN follows its final payload.
-    auto received=net.read_exact(io,server,view_mut(input,0,5),net.deadline(io,2000,0));
-    auto eof=net.read_exact(io,server,view_mut(output,0,1),net.deadline(io,2000,0));
-    if (received.count!=5 || !eof.eof || eof.count!=0) { return false; }
+    // Withhold the body. After reading the header the second wait must
+    // cancel, leaving the rest of the destination completely untouched.
+    auto reader=io;
+    reader.wait=cancel_idle;
+    auto prefix=net.read_exact(reader,server,view_mut(input,0,5),budget);
+    if (prefix.error!=-125 || prefix.eof || prefix.count!=1 || input[0]!=request[0]) { return false; }
+    if (input[1]!=91 || input[2]!=92 || input[3]!=93 || input[4]!=94) { return false; }
+
+    // Resume at the reported offset under the original absolute deadline.
+    auto body=net.write_all(io,client,view(request,1,5),2,budget);
+    if (body.count!=4 || linux_shutdown(client)!=0) { return false; }
+    auto rest=net.read_exact(io,server,view_mut(input,prefix.count,5),budget);
+    auto eof=net.read_exact(io,server,view_mut(output,0,1),budget);
+    if (rest.count!=4 || !eof.eof || eof.count!=0) { return false; }
     if (frames.respond(view(input,0,5),view_mut(output,0,5))!=5) { return false; }
     auto reply=net.write_all(io,server,view(output,0,5),2,net.deadline(io,2000,0));
     if (reply.count!=5 || linux_shutdown(server)!=0) { return false; }

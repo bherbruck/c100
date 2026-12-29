@@ -478,28 +478,50 @@ def trace(folder, app, v6=False):
     calls = log.read_text()
     assert calls.count("execve(") == 1 and not re.search(r"\b(?:clone3?|vfork|fork)\(", calls)
     verify_family(calls, v6, "STREAM", 3)
-    assert "timerfd_create(CLOCK_MONOTONIC" in calls
+    # Check real partial progress before the idle timer is armed. Body
+    # reads can fragment arbitrarily and must leave room for the header.
+    peer, = re.findall(r"\baccept4\(.*\) += (\d+)$", calls, re.M)
+    timers = list(re.finditer(r"\btimerfd_create\(CLOCK_MONOTONIC", calls))
+    reads = list(re.finditer(rf"\bread\({peer}, .*, (\d+)\) += (\d+)$", calls, re.M))
+    assert len(timers) == 2 and len(reads) >= 3, calls
+    assert reads[0].groups() == ("5", "1") and reads[-1].groups() == ("1", "0"), calls
+    assert timers[0].start() < reads[0].start() < timers[1].start() < reads[1].start(), calls
+    remaining = 4
+    for chunk in reads[1:-1]:
+        offered, received = map(int, chunk.groups())
+        assert offered == remaining and 0 < received <= remaining, calls
+        remaining -= received
+    assert remaining == 0
     assert calls.count("MSG_NOSIGNAL") == 6 and calls.count("SHUT_WR") == 2
     opened = re.findall(r"\b(?:open|socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
     closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
-    assert len(opened) == 5 and sorted(opened) == sorted(closed), (opened, closed)
+    assert len(opened) == 6 and sorted(opened) == sorted(closed), (opened, closed)
 
 
 def trace_rollback(folder, app):
     # Every failed acquisition releases the earlier handles. A failed
     # exchange still retires all three stream and listener resources.
     log = folder / "rollback.log"
-    for call, code, count in (("socket", "EMFILE", 0), ("bind", "EADDRINUSE", 1),
-                              ("listen", "EACCES", 1), ("connect", "ECONNREFUSED", 2),
-                              ("accept4", "EMFILE", 2), ("timerfd_create", "EMFILE", 3),
-                              ("timerfd_settime", "EINVAL", 4), ("sendto", "EPIPE", 4)):
-        run(shutil.which("strace"), "-qq", "-o", log, "-e", f"inject={call}:error={code}:when=1",
+    for call, code, count, when in (
+            ("socket", "EMFILE", 0, 1), ("bind", "EADDRINUSE", 1, 1),
+            ("listen", "EACCES", 1, 1), ("connect", "ECONNREFUSED", 2, 1),
+            ("accept4", "EMFILE", 2, 1), ("timerfd_create", "EMFILE", 3, 1),
+            ("timerfd_settime", "EINVAL", 4, 1), ("sendto", "EPIPE", 4, 1),
+            # Fail after the first byte, including both idle timer paths.
+            ("timerfd_create", "EMFILE", 4, 2), ("timerfd_settime", "EINVAL", 5, 2),
+            ("sendto", "EPIPE", 5, 2), ("read", "EIO", 5, 2)):
+        run(shutil.which("strace"), "-qq", "-o", log, "-e", f"inject={call}:error={code}:when={when}",
             app, status=1)
         calls = log.read_text()
         assert calls.count("INJECTED") == 1, calls[-600:]
         opened = re.findall(r"\b(?:socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
         closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
-        assert len(opened) == count and opened[::-1] == closed, (call, opened, closed)
+        assert len(opened) == count and opened[::-1] == closed, (call, when, opened, closed)
+
+    # A retryable error on the first body read must not lose the header.
+    for code in ("EINTR", "EAGAIN"):
+        run(shutil.which("strace"), "-qq", "-o", log, "-e", f"inject=read:error={code}:when=2", app)
+        assert log.read_text().count("INJECTED") == 1
 
 
 def trace_dial_rollback(folder, app):

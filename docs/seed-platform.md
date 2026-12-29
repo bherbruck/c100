@@ -290,10 +290,23 @@ keys in reverse order. It preserves the first failure, including a
 cleanup failure when the exchange succeeded. A trap terminates the
 program without resuming C100 callbacks. Linux reclaims open descriptors.
 
+The TCP example first cancels an empty read. It then sends just the
+one-byte frame header and checks that the expired timer still takes
+priority over queued data. After retiring that timer, the receiver
+calls `net.read_exact` for the entire frame. Its `cancel_idle` callback
+polls first and arms a five-millisecond timer only when the queue
+empties. The sender withholds the body until this second cancellation.
+The receiver checks the reported one-byte prefix and the untouched
+four-byte suffix. It resumes at `prefix.count` with the normal wait
+operation and the original absolute deadline.
+
 The [scripted example](../examples/partial.c100) exercises cancellation,
 duplicate keys and competing errors. The [platform tests](../tools/test_seed_platform.py)
 inject connection refusal, failed accept and a broken pipe, then check
 every acquired descriptor against the close trace on both address families.
+They also fail timer setup and body transfers after the header, and
+verify that interrupted or temporarily unavailable reads still complete
+the frame.
 
 A second loopback test keeps the receiver open without reading. It fills
 the real TCP send queue through a nonblocking write that returns
