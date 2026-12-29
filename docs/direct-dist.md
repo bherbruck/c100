@@ -2474,14 +2474,15 @@ standard streams. Project modes accept explicit directory descriptors. The compi
 and buffers up to 64 MiB of output. Use the trusted `--compiler` profile
 only when compiling the included tool sources.
 
-Use `bin/c100 build FILE --freestanding -o FILE.o` to build a byte reader
-or ABI 2 transform from a file and its imports. Use `lock FILE --freestanding
+Use `bin/c100 build FILE --freestanding -o FILE.o` to build a scalar
+program, byte reader or ABI 2 transform from a file and its imports. Use `lock FILE --freestanding
 -o PIN` and pass `--locked PIN` to check or build for the same target. Add `--target aarch64-linux-gnu` for cross-compilation.
 Use `bin/c100 check FILE --freestanding --json` for a structured
 diagnostic on either target. The check accepts `--root`, `--target`
 and `--locked` in any order. It runs the same entry, layout and scratch
 checks as plain freestanding checking and emits only the JSON report.
-As with a plain check, select a `bytes_main` or `transform_main` entry.
+Choose one root entry. The object exports `c100_run` for `i32 main()`
+or `bytes_main` and `c100_transform` for `transform_main`.
 For LLVM IR use
 `bin/c100-ir --transform` for x86-64 or `bin/c100-ir --transform-aarch64`
 for AArch64 Linux. See [direct stream transforms](freestanding.md#direct-stream-transforms)

@@ -31814,7 +31814,15 @@ bool irBytesName(i32 t) {
         triple(p+6,e) == 109097105 && triple(p+9,e) == 110000000);
 }
 void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
-    if (mainName(s)) { fail(400,start(first),finish(at()-1)); }
+    // Ordinary root checking validates and registers i32 main(). It
+    // must never overwrite a previously selected slice entry.
+    if (mainName(s)) {
+        i32 previous=reg(ENTRY);
+        if (previous!=0 && !mainName(previous)) {
+            fail(400,start(io_get(ARITY,previous+1)),finish(io_get(VALUE,previous+1)));
+        }
+        return;
+    }
     bool transform = irTransformName(s);
     if (!transform && !irBytesName(s)) { return; }
     if (reg(ENTRY) != 0 || ty != I32 || (transform && count != 2) || (!transform && count != 1)) {
@@ -47265,8 +47273,10 @@ void irCoreTransform() {
     // Admission checks even the shortest calls. Copy one unaligned
     // pair and/or the last byte for n < 4, without touching a null
     // pointer at n == 0. Empty output needs no backup or publication.
-    bool bytes = irBytesName(reg(ENTRY));
-    if (bytes) {
+    // main and bytes_main share c100_run. Even without a language
+    // parameter the input still goes through admission and staging.
+    bool transform = irTransformName(reg(ENTRY));
+    if (!transform) {
         /* define i32 @c100_run(ptr %scratch, i64 %cells, ptr %src, i64 %n, ptr %out) "no-builtins" {\nentry:\n */ irText6(3734191278615278308,8268258734760792114,8307597148510893941,7584258886771177827,8347900395341224502,8279468823046524972); irText5(7947307031359657571,8493389805346623532,8486109353496548596,8881251979875923561,5888774606926474);
         /*   %dst = inttoptr i64 0 to ptr\n  %m = add i64 0, 0\n */ irText6(2340327710670802976,2370533355631228777,2368841739903245161,2367368389981944432,3777857108907151421,356550121504);
     } else {
@@ -47326,8 +47336,9 @@ void irCoreTransform() {
     irBlob(8391736050223138775,8258317991335584411,11632926943248255711,18187056339031663763,7252612297673438575,8257667373527319957,3501134889635416799,7311029347235884714,8029953859525376800,13506967580806706025,8391737272501240534,7311029347235884714);
     irBlob(3501127037367188256,8391736110438575813,8502361447721773616,8079595856736231525,8391736242440726895,10791618491786229104,7311029347235884714,8462123501892500256,272139559448692,0,0,0);
     /*   %result = call i32 @f */ irText3(8419998053532520480,7584540498613247648,27515164979); irNum(reg(ENTRY));
-    /* (i32 0, ptr %api, i64 %budget, { ptr, i64 } %input */ irText6(8088660102766982312,2331078476454967668,7478745129944947561,8280361628726934117,2684696247311945772,31385728873);
-    if (!bytes) { /* , { ptr, i64 } %dest */ irText3(2331118200330047532,7334275854027791209,14963); }
+    /* (i32 0, ptr %api, i64 %budget */ irText4(8088660102766982312,2331078476454967668,7478745129944947561,14949);
+    if (!mainName(reg(ENTRY))) { /* , { ptr, i64 } %input */ irText3(2331118200330047532,7985608950136249193,1915632); }
+    if (transform) { /* , { ptr, i64 } %dest */ irText3(2331118200330047532,7334275854027791209,14963); }
     /* )\n */ irChars(41010000);
     //|  %code = load i32, ptr %api
     //|  %success = icmp eq i32 %code, 0
@@ -59843,7 +59854,7 @@ void irPrelude5() {
 
 void irPrelude() {
     if (irTransform()) {
-        if (irBytesName(reg(ENTRY))) { /* ; c100_run\n */ irChars(59032099); irChars(49048048); irChars(95114117); irChars(110010000); }
+        if (!irTransformName(reg(ENTRY))) { /* ; c100_run\n */ irChars(59032099); irChars(49048048); irChars(95114117); irChars(110010000); }
         else { /* ; c100_transform\n */ irChars(59032099); irChars(49048048); irChars(95116114); irChars(97110115); irChars(102111114); irChars(109010000); }
     }
     /* ; c100 direct u8 stride 1\n */ irText3(7622484769069649979,8304888032400044786,5846130648316276);

@@ -198,10 +198,14 @@ The optimization pass is optional. Check command status before using
 any redirected output. A source error exits with status 1 and writes
 a diagnostic with a byte interval to standard error.
 
-Use a single non-generic `bytes_main` or `transform_main` with the signature
-above. Both stream flags select the entry from the root declaration.
-A `bytes_main` object exports only `c100_run`. A plain `main` or a
-combination of entry declarations is rejected.
+Choose one non-generic root function with a signature from the
+[embedding contract](#embedding-contract). Both `i32 main()` and
+`bytes_main` export only `c100_run`. For `main`, callers can supply a null
+input pointer and zero length. If the caller supplies input, the wrapper
+still validates it, copies it and charges one scratch cell per byte.
+The language function receives no arguments. A `transform_main` object
+exports only `c100_transform`.
+
 The direct profile covers integer and Boolean calculations, enums,
 fixed scalar arrays, records with scalar fields, byte slices and views,
 direct calls, checked casts, contracts, loops and bounded call depth.
@@ -250,7 +254,7 @@ root body stays editable. The canonical target names in these pins match
 stage zero (`x86_64-pc-linux-gnu` and `aarch64-linux-gnu`). Swapping them
 fails with E0304. To compile without a pin, use `--transform-project` or
 `--transform-aarch64-project` and omit descriptor 5. All four translation
-modes support either slice entry. Pin generation checks the graph separately
+modes support all three root entries. Pin generation checks the graph separately
 and does not establish that the direct freestanding profile accepts it.
 
 The caller supplies the same scratch budget at every optimization level.

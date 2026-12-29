@@ -764,8 +764,8 @@ def cli_rejections(tmp, args, src, output):
                   ("--print-result",), ("--c-api",), ("--locked", src, "--locked", src)):
         run(*cmd, *flags, status=2)
     run(args.cli, "check", src, "--target", "aarch64-linux-gnu", status=2)
-    unsupported = tmp/"hosted.c100"
-    unsupported.write_text("module example;i32 main(){return 0;}")
+    unsupported = tmp/"ambiguous.c100"
+    unsupported.write_text("module example;i32 main(){return 0;}i32 bytes_main(slice<u8> b){return 1;}")
     run(args.cli, "build", unsupported, "--freestanding", "-o", output, status=1)
     fake = tmp/"substitute llc"
     fake.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "$IMAGE" "$2"\n')
@@ -924,6 +924,46 @@ def local_graph(tmp, stream):
     project_ir(stream, "--transform-project", root, error=b"E0301")
 
 
+SCALAR = """module scalar;
+i32 add(i32 x) { return x + 1; }
+i32 main() { return add(-18); }
+"""
+
+
+def scalar_budget(frames):
+    # Even main() must stage and charge any input supplied by the caller.
+    # Exactly the two checked frames plus n input cells must suffice.
+    return r"""
+int test_runner(void) {
+    const uint8_t data[] = {1, 2, 3, 4, 5, 6, 7};
+    const size_t needed = FRAMES;
+    CHECK(check(NULL, 0, needed, 0, -17));
+    CHECK(check(NULL, 1, CELLS, 7, 0));
+    for (size_t n = 0; n <= sizeof data; ++n) {
+        CHECK(check(data, n, needed + n - 1, 7, 0));
+        CHECK(check(data, n, needed + n, 0, -17));
+    }
+    return 0;
+}
+""".replace("FRAMES", str(frames["main"] + frames["add"]))
+
+
+MAIN_DEPTH = """module depth;
+i32 down(i32 n) { if (n == 0) { return 0; } return down(n - 1); }
+i32 main() { return down(511); }
+"""
+
+
+CHECK_MAIN_DEPTH = """
+int test_runner(void) {
+    CHECK(check(NULL, 0, CELLS, 11, 0));
+    CHECK(check(NULL, 0, 1, 7, 0));
+    CHECK(check(NULL, 0, CELLS, 11, 0));
+    return 0;
+}
+"""
+
+
 def packet_budget(frames):
     return cross.PACKET.replace("needed > 6", f"needed == {5+sum(frames.values())}")
 
@@ -984,12 +1024,12 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             obj, exe = tmp / "program.o", tmp / "runner"
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
-            if args.cli and name in ("gunzip", "arrays", "transform", "bytes", "recovery",
+            if args.cli and name in ("scalar", "gunzip", "arrays", "transform", "bytes", "recovery",
                                      "packet", "kernels", "combined", "split"):
                 flags = ("--freestanding", "--target",
                          "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
                 env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")
-                if name in ("packet", "gunzip"):
+                if name in ("scalar", "packet", "gunzip"):
                     pin = tmp/(name+" pin")
                     pin.unlink(missing_ok=True)
                     run(args.cli, "lock", src, *flags, "--root", tmp, "-o", pin, env=env)
@@ -1061,7 +1101,10 @@ def retain_checks(stream):
 def reject(stream):
     entry = "i32 transform_main(slice<u8> x,slice_mut<u8> y){return 0;}"
     reader = "i32 bytes_main(slice<u8> b){return 0;}"
-    for text in (reader+entry, reader+"i32 main(){return 0;}", "i32 main(){return 0;}",
+    main = "i32 main(){return 0;}"
+    for text in (reader+entry, reader+main, main+reader, main+entry,
+                 "async "+main, "i32 main(i32 x){return x;}", "u32 main(){return 0;}",
+                 "i32 main<T>(){return 0;}", "i32 main(){auto p=alloc(1);free(p);return 0;}",
                  reader.replace("u8", "i8"), reader.replace("slice", "slice_mut"),
                  reader.replace("i32", "usize"), reader.replace("slice<u8> b",""),
                  reader.replace(" b)", " b,i32 n)"), reader.replace("_main(", "_main<T>("),
@@ -1164,6 +1207,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "scalar", SCALAR, scalar_budget, "c100_run")
+        probe(tmp, args, "maindepth", MAIN_DEPTH, CHECK_MAIN_DEPTH, "c100_run")
         probe(tmp, args, "arraycopy", ARRAY_BYTES, array_bytes_budget, "c100_run")
         probe(tmp, args, "arraywidths", ARRAY_WIDTHS, array_bytes_budget, "c100_run")
         probe(tmp, args, "arrays", ARRAY_TRANSFORM, array_budget)
