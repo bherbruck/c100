@@ -570,8 +570,15 @@ def installed_diagnostics(driver, project):
             assert json.loads(result.stdout)["diagnostics"] == []
             issue = None
         else:
-            issue, = json.loads(result.stdout)["diagnostics"]
+            issue, *secondary = json.loads(result.stdout)["diagnostics"]
             assert issue["file"] == src.name and issue["severity"] == "error"
+            # MCP publishes the first source diagnostic. The CLI also
+            # reports the failed termination summary for this cycle.
+            if source.startswith("#pure #terminates i32 f(i32 n){return f(n);}"):
+                assert issue["code"] == "E0700" and issue["message"] == "acyclic call graph unknown"
+                assert secondary == [dict(issue, message="termination unknown")]
+            else:
+                assert not secondary, (source, secondary)
         if i < len(counts) and not valid:
             assert issue["code"] == "E0200" and issue["resource"] == "cells-per-array"
             assert issue["limit"] == 8192 and issue["requested"] == counts[i]
