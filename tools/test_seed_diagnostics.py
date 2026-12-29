@@ -1370,6 +1370,93 @@ def strict_certificates(cli, zero):
     print("Standalone strict certificates and coverage retained diagnostics, graph identity and cache isolation")
 
 
+def strict_receipts(cli):
+    """Only a complete successful strict check can authorize later workers."""
+    with tempfile.TemporaryDirectory(prefix="strict gate ") as temp:
+        folder = Path(temp)
+        package = folder / "bin"
+        package.mkdir()
+        for name in ("c100", "c100-plan"):
+            shutil.copy2(cli.with_name(name), package / name)
+        real = cli.with_name("c100-ir")
+        src = folder / "main.c100"
+        pin, cert, cache = folder / "pin", folder / "artifact", folder / "cache"
+        source = (ROOT / "examples/midpoint.c100").read_text()
+        src.write_text(source)
+        run(cli, "lock", src, "-o", pin)
+        issue = ("--certify", "midpoint", "-o", cert)
+        strict = "--inventory-strict-locked"
+
+        def inventory(option, mode=strict, status=0):
+            return run("/bin/sh", "-c",
+                       'exec 3<"$1" 4<"$2" 5<"$3" <"$4"; exec "$0" "$5" "$6" "$4" "$1" "$2"',
+                       real, folder, cli.parent.parent, pin, src, mode, option, status=status)
+
+        full = run(cli, "prove", src, "--strict", "--locked", pin, "--json")
+        assert full == inventory("0")
+        report = json.loads(full)
+        receipt = inventory("1")
+        summary = json.loads(receipt)
+        assert summary["revision"] == report["revision"]
+        assert summary["goals"] == len(report["obligations"]) > 0
+        assert summary["symbolic"] == report["inventory"]["symbolic"]
+        for mode in ("--inventory-locked", "--inventory-expired-locked"):
+            assert not inventory("1", mode, 2)
+        assert not inventory("2", status=2)
+        src.write_text(source + "// different revision\n")
+        old = inventory("1")
+        assert old != receipt
+        for assertion in ("x", "false"):
+            src.write_text(source + "void blocked(bool x){#check(" + assertion + ");}")
+            blocked = inventory("1", status=1)
+            assert blocked == inventory("0", status=1)
+            assert not json.loads(blocked)["ok"]
+        src.write_text(source)
+
+        # A worker returning a zero status with the wrong receipt used
+        # to admit issuance and coverage. Stop before even opening a cache.
+        worker = package / "c100-ir"
+        response = folder / "response"
+        called = folder / "called"
+        worker.write_text(f'''#!/bin/sh
+case "$1" in
+    --inventory-strict-locked) exec cat {shlex.quote(str(response))} ;;
+    --certify-*|--certificate-coverage-*|--proof-goals-*) : > {shlex.quote(str(called))} ;;
+esac
+exec {shlex.quote(str(real))} "$@"
+''')
+        worker.chmod(0o700)
+        cert.write_bytes(b"original")
+        edits = [(b'"ok":true', b'"ok":false'), (b'"strict":true', b'"strict":false'),
+                 (b'"timeout":false', b'"timeout":true'), (b'"obligationVersion":1', b'"obligationVersion":2')]
+        count = summary["goals"]
+        for key in ("goals", "proved", "total"):
+            edits.append((f'"{key}":{count}'.encode(), f'"{key}":{count - 1}'.encode()))
+        for key in ("refuted", "unknown", "unsupported", "timeout", "inconclusive", "guarded", "blocked"):
+            edits.append((f'"{key}":0'.encode(), f'"{key}":1'.encode()))
+        choices = (issue, (*issue, "--proof-cache", cache), ("--certificate-coverage",))
+        bad = [old, blocked, full, receipt[:-1], receipt + b"\0", receipt * 2]
+        bad.extend(receipt.replace(old, new) for old, new in edits)
+        for i, payload in enumerate(bad):
+            assert payload != receipt
+            response.write_bytes(payload)
+            result = subprocess.run([package / "c100", "prove", src, "--strict", "--json",
+                                     "--locked", pin, *choices[i % len(choices)]],
+                                    capture_output=True, timeout=15)
+            assert result.returncode == 2 and not result.stdout and result.stderr, (payload, result)
+            assert cert.read_bytes() == b"original" and not cache.exists() and not called.exists()
+
+        # A valid graph can have a formula report over the 4 MiB planner
+        # input limit. The private receipt is independent of its size.
+        src.write_text(source + "".join("void test%d(){" % i + "#check(true);" * 16 + "}\n"
+                                        for i in range(400)))
+        assert len(inventory("0")) > 4194304
+        assert json.loads(inventory("1"))["goals"] == 6400 + summary["goals"]
+        result = run(cli, "prove", src, "--strict", "--json", "--locked", pin, *issue)
+        assert json.loads(result)["certificate"] == "checked" and cert.read_bytes() != b"original"
+    print("Strict inventory receipts rejected stale, unproved and malformed approvals")
+
+
 def certificate_refusals(cli,zero):
     """Keep diagnostics, claims and checked counterexamples distinct."""
     from test_numerical_profile import Binary
@@ -2846,6 +2933,7 @@ if __name__ == "__main__":
     effect_obligation_messages(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
     strict_certificates(args.cli.resolve(), args.zero.resolve())
+    strict_receipts(args.cli.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())

@@ -600,6 +600,18 @@ the diagnostics and omit the certificate and coverage rows. Existing
 evidence and cache entries stay intact. Each certificate still requires
 independent replay. The strict check adds no claims to the artifact.
 
+The installed compiler can produce a formula inventory larger than
+the planner’s 4 MiB input limit. For these two commands the driver asks
+`--inventory-strict-locked 1` for a compact result on success. The compiler
+still analyzes every selected body. The planner checks the obligation
+version, strict and timeout flags, and a revision from a fresh locked
+graph check. The goal count must match both the symbolic total and the
+proved count, with every other verdict, guarded count and blocked count
+zero. A malformed or stale success exits 2 before any cache access, scan
+or issuance. The compiler remains responsible for verifying the claims.
+Mode 0 and public `prove FILE --strict --json` still return the full
+inventory. A blocked check produces the same diagnostics in both modes.
+
 Strict scans use the same temporary staging tools as issuance. A plain
 scan still runs with an empty PATH. For an installed `std.*` file the
 launcher holds the original file open and rechecks its identity. A copy

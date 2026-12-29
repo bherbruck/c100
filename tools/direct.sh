@@ -1506,8 +1506,10 @@ certificate_input() {
     [ -n "$strict_certificate" ] || return 0
     # Strict verification covers all obligations, including declarations
     # outside the certificate dependency graph. It precedes any cache use.
+    # Mode 1 returns compact totals on success and full diagnostics on
+    # refusal. Match a fresh locked check before allowing any consumer.
     result=0
-    compile --inventory-strict-locked 0 "$proof_source" "$root" "$bin/.." \
+    compile --inventory-strict-locked 1 "$proof_source" "$root" "$bin/.." \
         > "$work/inventory" 2> "$work/proof.err" || result=$?
     certificate_current
     if [ "$result" = 1 ] && [ ! -s "$work/proof.err" ]; then
@@ -1525,6 +1527,11 @@ certificate_input() {
         exit "$result"
     fi
     [ -s "$work/inventory" ] && [ ! -s "$work/proof.err" ] || fail 'missing strict inventory'
+    verified=$({
+        printf '\000s' && compile --check-json 1 "$proof_source" "$root" "$bin/.." 2>&1 &&
+            printf '\000' && cat "$work/inventory" && printf '\000+'
+    } | "$bin/c100-plan" --interpret) || fail 'invalid strict inventory'
+    [ "$verified" = ok ] || fail 'missing strict approval'
 }
 # Redirect only the compiler's candidate bytes. A failure report must
 # reach the caller, never the candidate, cache, or published artifact.

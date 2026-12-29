@@ -29647,6 +29647,19 @@ void ivReport() {
     if (textEntry()) { ivTextReport(); return; }
     /* {"schema":1,"revision": */ irChars(123034115); irChars(99104101); irChars(109097034); irChars(58049044); irChars(34114101); irChars(118105115); irChars(105111110); irChars(34058000); graphRevision(); /* ,"ok": */ irChars(44034111); irChars(107034058); ivBool(iv(IV_BLOCK)==0);
     /* ,"diagnostics":[ */ irText2(8349598109620834604,402224466949364); ivDiagnostics();
+    // Private mode 1 shortens only a successful strict inventory.
+    // Analysis and failure diagnostics match mode 0. The full formula
+    // report can exceed the command planner's input limit.
+    if (io_mode()==INV_STRICT && ivNamedReport() && io_async(-2,0)==49 && iv(IV_BLOCK)==0) {
+        /* ],"obligationVersion":1,"strict": */ irText4(7048035999156835933,7631291489579693300,8423571211728500591,2002236536050); ivBool(ivStrict());
+        /* ,"timeout": */ irText2(8425037735927812396,7458); ivBool(ivExpired());
+        /* ,"goals": */ irText(4198990265089380652); irNum(iv(IV_GOALS));
+        /* ,"symbolic": */ irText2(7627337548884136236,954723); ivCount(0);
+        /* ,"guarded": */ irText2(7263061097034928428,7458); irNum(iv(IV_GUARD));
+        /* ,"blocked": */ irText2(7263091371703570732,7458); irNum(iv(IV_BLOCK));
+        irByte(125); irByte(10);
+        return;
+    }
     /* ],"obligations":[ */ irText2(7048035999156835933,51484731792684276);
     i=1;
     while (i<=iv(IV_GOALS)) { ivSep(i); ivReportGoal(i); i=i+1; }
@@ -72046,7 +72059,10 @@ i32 main() {
     // Run the actual transform lowering, including profile, entry,
     // layout and scratch checks. Only the JSON writer may emit bytes.
     if (coreJson()) { set(VM_FRAME,JSON_LOWERING,1); }
-    if (ivNamedReport() && (io_async(-2,0)!=48 || !jsonArgs())) { return 2; }
+    if (ivNamedReport()) {
+        if (io_async(-2,0)!=48 && !(io_mode()==INV_STRICT && io_async(-2,0)==49)) { return 2; }
+        if (!jsonArgs()) { return 2; }
+    }
     if (io_mode()==CLI_BINDINGS && (io_async(-2,-2)!=2 || (io_async(-2,0)!=48 && io_async(-2,0)!=49))) { return 2; }
     // Only the archive writer and project joins may consume a wide binary stream.
     if (reportGraph() || io_mode()==PROVE_ENTRY) {

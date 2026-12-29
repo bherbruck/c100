@@ -7818,6 +7818,48 @@ i32 proofFailure() {
     return 0;
 }
 
+// NUL s fresh locked graph LF NUL strict summary LF NUL +.
+// Bind the receipt to the current graph before a cache lookup, issue
+// or coverage scan. The compiler still checks every concrete body.
+i32 strictReceipt() {
+    i32 revision=checkRevision(2);
+    i32 end=checkSuccessEnd(revision);
+    if (end<0 || io_read(end)!=0) { return 2; }
+    i32 proof=checkRevision(end+1);
+    if (proof<0 || !sameRange(revision,revision+16,proof)) { return 2; }
+    i32 p=proof+16;
+    /* ","ok":true,"diagnostics":[],"obligationVersion":1,"strict":true,"timeout":false,"goals": */
+    p=scheduleText(p,8280124198805345826); p=scheduleText(p,7984749434574156533);
+    p=scheduleText(p,6590045666498394607); p=scheduleText(p,7048035999156835933);
+    p=scheduleText(p,7631291489579693300); p=scheduleText(p,8423571211728500591);
+    p=scheduleText(p,8495426972759422194); p=scheduleText(p,8493673923605993061);
+    p=scheduleText(p,3227901595418005876); p=scheduleText(p,32804611446010786);
+    i32 goals=p;
+    p=scheduleNumber(p,21000);
+    if (p<0) { return 2; }
+    i32 count=natural(goals,p);
+    /* ,"symbolic":{"total": */
+    p=scheduleText(p,7627337548884136236); p=scheduleText(p,7055380994553975139);
+    p=scheduleText(p,954732);
+    i32 total=p;
+    p=scheduleNumber(p,21000);
+    if (p<0 || natural(total,p)!=count) { return 2; }
+    /* ,"proved": */ p=scheduleText(p,2506701479815680300); p=scheduleText(p,58);
+    i32 proved=p;
+    p=scheduleNumber(p,21000);
+    if (p<0 || natural(proved,p)!=count) { return 2; }
+    /* ,"refuted":0,"unknown":0,"unsupported":0,"timeout":0,"inconclusive":0},"guarded":0,"blocked":0}\n */
+    p=scheduleText(p,7263131570167124268); p=scheduleText(p,7987058803613637922);
+    p=scheduleText(p,8450073979810200559); p=scheduleText(p,7343624413962402286);
+    p=scheduleText(p,7913898848782553444); p=scheduleText(p,2474941103709452261);
+    p=scheduleText(p,8352966879311624041); p=scheduleText(p,2475279415963646825);
+    p=scheduleText(p,4198924054685055719); p=scheduleText(p,7338491892579472944);
+    p=scheduleText(p,377253433700);
+    if (p<0 || io_read(p)!=0 || io_read(p+1)!=43 || io_read(p+2)!= -1) { return 2; }
+    /* ok\n */ lit(177647);
+    return io_finish();
+}
+
 // Strict certificate rejection before issuer or scanner selection.
 // The inventory compiler emitted its own diagnostics and returned 1.
 // Retain the schema, revision and exact diagnostic array, including
@@ -7955,6 +7997,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }
         if (io_read(0)==0 && io_read(1)==87) { return lockReceipts(true); }
         if (io_read(0)==0 && io_read(1)==79) { return proofFailure(); }
+        if (io_read(0)==0 && io_read(1)==115) { return strictReceipt(); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==73) { return bindingFailure(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
