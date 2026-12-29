@@ -1041,6 +1041,43 @@ i32 batchSummary(bool matrix) {
     return batchOutcomes(count,p,0);
 }
 
+// Explicit file lists retain order and duplicates. Each entry contributes
+// a graph probe or ! for an unavailable file. K preflights all probes
+// before authorizing any execution. k repeats both lists and the statuses.
+i32 fileTestBatch(bool finish) {
+    i32 split=endDigits(2);
+    i32 count=natural(2,split);
+    if (count<1 || count>256 || io_read(split)!=0) { return 2; }
+    i32 start=split+1;
+    i32 p=start;
+    i32 width=suiteWidth(40);
+    i32 i=0;
+    while (i<count) {
+        i32 saved=0;
+        if (io_read(p)==33) {
+            p=p+1;
+            saved=io_set(2,i,0);
+        } else {
+            if (!suiteFields(p,p+width)) { return 2; }
+            p=p+width;
+            saved=io_set(2,i,p);
+        }
+        i=i+1;
+    }
+    if (io_read(p)!=0) { return 2; }
+    if (finish) {
+        if (!sameRange(start,p+1,p+1)) { return 2; }
+        return batchOutcomes(count,p+1+p-start,width);
+    }
+    if (io_read(p+1)!= -1) { return 2; }
+    i=0;
+    while (i<count) {
+        if (io_get(2,i)==0) { put(33); } else { put(43); }
+        i=i+1;
+    }
+    return io_finish();
+}
+
 // NUL j, two NUL-terminated locked snapshots and a single status.
 // Match the full snapshot, including the root and lock identities.
 // Bank 2 records the end of the first snapshot as for a project test.
@@ -1071,9 +1108,13 @@ i32 executionOutcomes(i32 count,i32 p,i32 width,i32 entries) {
         p=endDigits(start);
         i32 status=natural(start,p);
         if (status<0 || status>255 || io_read(p)!=32) { return 2; }
-        if (width>0 && status==0) {
+        if (width>0) {
             i32 root=io_get(2,i)-width;
-            if (scheduleText(root,101455920)!=root+4) { return 2; }
+            if (root<0) {
+                if (status!=2) { return 2; }
+            } else {
+                if (status==0 && scheduleText(root,101455920)!=root+4) { return 2; }
+            }
         }
         i32 kind=batchClass(status);
         if (kind==2) { errors=errors+1; }
@@ -10109,6 +10150,8 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==106) { return pinnedTestOutcome(); }
+        if (io_read(0)==0 && io_read(1)==75) { return fileTestBatch(false); }
+        if (io_read(0)==0 && io_read(1)==107) { return fileTestBatch(true); }
         if (io_read(0)==0 && (io_read(1)==78 || io_read(1)==77)) { return batchSummary(true); }
         if (io_read(0)==0 && (io_read(1)==110 || io_read(1)==109)) { return matrixSchedule(); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }

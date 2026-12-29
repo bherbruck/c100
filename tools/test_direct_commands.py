@@ -176,6 +176,21 @@ def test_batch_protocol(planner):
     check(b"B0\0", 0, b"PASS")
     check(b"B101\0", 0, b"FAIL (trap)")
     check(b"B255\0", 0, b"ERROR (tool or input)")
+    probe=b"0000"+b"a"*128
+    other=b"0000"+b"b"*128
+    check(b"K3\0"+probe+b"!"+probe+b"\0",0,b"+!+")
+    check(b"K256\0"+probe*256+b"\0",0,b"+"*256)
+    check(b"k256\0"+(probe*256+b"\0")*2+b"0 "*256+b"\0",0,b"256 passed, 0 failed, 0 errors\n")
+    check(b"k2\0"+(probe+b"!\0")*2+b"0 2 \0",2,b"1 passed, 0 failed, 1 errors\n")
+    check(b"k2\0"+(probe+other+b"\0")*2+b"1 0 \0",1,b"1 passed, 1 failed, 0 errors\n")
+    for bad in (b"K0\0\0", b"K1\0"+probe, b"K257\0"+probe*257+b"\0",
+                b"K1\0"+probe+b"\0x", b"K2\0"+probe+b"\0", b"K1\0"+probe[:-1]+b"g\0",
+                b"k1\0!\0!\x000 \0", b"k1\0!\0!\x001 \0",
+                b"k1\0"+(b"0304"+probe[4:]+b"\0")*2+b"0 \0",
+                b"k2\0"+probe+other+b"\0"+other+probe+b"\x000 0 \0",
+                b"k1\0"+(probe+b"\0")*2+b"0 0 \0",
+                b"k1\0"+(probe+b"\0")*2+b"0 \0x"):
+        check(bad)
     check(b"J4\0000 1 3 101 \0", 1, b"1 passed, 3 failed, 0 errors\n")
     check(b"J5\0000 1 3 101 2 \0", 2, b"1 passed, 3 failed, 1 errors\n")
     check(b"J4096\0" + b"0 " * 4096 + b"\0", 0, b"4096 passed, 0 failed, 0 errors\n")
@@ -923,6 +938,34 @@ def exercise_programs(folder):
     out, err = batch('trap', 'missing', good, status=2)
     assert out == b'1 passed, 1 failed, 1 errors\n'
     assert b'ERROR (tool or input) missing' in err
+    # A late edit to the first entry during the second link must
+    # invalidate the entire list. A replacement can keep every byte.
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        linker=Path(tmp)/"change"
+        linker.write_text("""#!/bin/sh
+set -eu
+"$REAL" "$@"
+if [ -e "$0.second" ]; then
+    if [ "$METHOD" = replace ]; then
+        cp -- "$EDIT" "$0.copy"
+        mv -- "$0.copy" "$EDIT"
+    else
+        printf ' ' >> "$EDIT"
+    fi
+    rm "$0.second"
+else
+    : > "$0.second"
+fi
+""")
+        linker.chmod(0o700)
+        for method, name in (("append","helper.c100"), ("append","test.c100"), ("replace","test.c100")):
+            target=folder/"left"/name
+            original=target.read_bytes()
+            out,err=batch('left/test.c100',good,status=2,C100_LD=linker,
+                          REAL=os.environ.get("C100_LD","ld"),METHOD=method,EDIT=target)
+            assert not out and err.count(b"PASS ")==2 and not Path(str(linker)+".second").exists(),err
+            assert b"changed file inputs" in err
+            target.write_bytes(original)
     for tool in ('C100_LLC', 'C100_LD'):
         out, err = batch(good, status=2, **{tool: 'false'})
         assert out == b'0 passed, 0 failed, 1 errors\n'

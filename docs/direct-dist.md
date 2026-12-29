@@ -1558,6 +1558,15 @@ all tests pass. A source rejection, nonzero result or trap gives exit 1.
 A missing input, usage error or tool failure gives exit 2 and takes
 precedence. Invalid options prevent the entire batch from starting.
 
+For an unpinned list, the planner compares ordered source identities
+and graph revisions before the first test and after the last. A file
+missing at preflight cannot run. It contributes an input error if it
+stays unavailable. A changed snapshot or an incomplete probe suppresses
+totals and exits 2. Individual verdicts already printed on standard
+error can refer to an earlier snapshot. Keep inputs stable throughout.
+As with project checks, these sequential reads cannot detect every
+transient edit or prevent changes after the final read.
+
 Unpinned batches use native `--opt 0` by default. Pass `--opt 2` to
 optimize the entire batch. By default each
 file gets its own parent as the import root. Use `--root DIR` to share

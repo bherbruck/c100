@@ -3357,6 +3357,7 @@ fi
 # Each child owns its cleanup trap. Collect its status before continuing
 # so a rejection can never run a previous test's executable.
 outcomes=
+file_state=
 test_label=
 test_one() {
     label_path=${test_label:-$source}
@@ -3365,7 +3366,9 @@ test_one() {
     set +e
     # A matrix holds private roots in the parent. Never share scratch
     # objects, executables or results between test processes.
-    (set -e; work=; bounded_case=1; resolve_source "$@"; perform)
+    (set -e; work=; bounded_case=1
+     if [ "$file_state" = '!' ]; then fail 'expected a regular source'; fi
+     resolve_source "$@"; perform)
     status=$?
     set -e
     label=$(printf '\000B%s\000' "$status" | "$bin/c100-plan" --interpret) ||
@@ -3484,11 +3487,41 @@ if [ -n "$pin" ]; then
         }
     exit 0
 fi
+# File lists can cross directories and repeat paths. Collect the entire
+# list before the first execution and refresh it after the last one.
+file_probes() {
+    kind='('
+    name=entry.c100
+    for index in $entries; do
+        pick "$index" "$@"
+        source=$selected
+        if [ ! -f "$source" ] || [ -L "$source" ] || [ ! -r "$source" ]; then
+            printf '!' || exit 2
+            continue
+        fi
+        resolve_source "$@"
+        snapshot_root "$name" || exit 2
+    done
+}
 total=0
 for index in $entries; do total=$((total+1)); done
+before=$(file_probes "$@") || fail 'cannot inspect test inputs'
+plan=$(printf '\000K%s\000%s\000' "$total" "$before" | "$bin/c100-plan" --interpret) ||
+    fail 'invalid test inputs'
+[ "${#plan}" = "$total" ] || fail 'incomplete test inputs'
 for index in $entries; do
     pick "$index" "$@"
     source=$selected
+    file_state=${plan%"${plan#?}"}
+    plan=${plan#?}
+    case $file_state in '+'|'!') ;; *) fail 'invalid test input' ;; esac
     test_one "$@"
 done
-printf '\000J%s\000%s\000' "$total" "$outcomes" | "$bin/c100-plan" --interpret
+after=$(file_probes "$@") || fail 'cannot refresh test inputs'
+status=0
+summary=$(printf '\000k%s\000%s\000%s\000%s\000' "$total" "$before" "$after" "$outcomes" |
+    "$bin/c100-plan" --interpret) || status=$?
+case $status in 0|1|2) ;; *) fail 'invalid test status' ;; esac
+[ -n "$summary" ] || fail 'incomplete test results or changed file inputs'
+printf '%s\n' "$summary"
+exit "$status"
