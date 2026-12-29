@@ -4,7 +4,8 @@ The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
 separate explicit provider grant. Choose a loopback pair, an
 [outbound client](#outbound-tls-client), a [mutual TLS client](#mutual-tls-client),
 a [single listener](#inbound-tls-listener),
-a [mutual TLS listener](#mutual-tls-listener) or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
+a [mutual TLS listener](#mutual-tls-listener) with an optional
+[client name](#named-client-authorization), or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
@@ -383,8 +384,8 @@ server and present its own certificate chain and proof of key possession.
 OpenSSL checks the client chain, validity and TLS client purpose against
 only the supplied trust file. Every client passing those checks can use
 the service. Choose roots accordingly. The application receives no
-client name, SAN, fingerprint or principal. Per-client authorization,
-revocation services and repeated mutual TLS accepts remain unsupported.
+client name, SAN, fingerprint or principal. To restrict the client to
+one DNS identity, use the separate grant below.
 
 Before binding, C100 requires the provider to load the CA file and
 report both `SSL_VERIFY_PEER` and `SSL_VERIFY_FAIL_IF_NO_PEER_CERT`.
@@ -394,6 +395,43 @@ verification result. Missing or invalid client credentials fail with
 The connecting client can finish its local TLS 1.3 handshake before
 receiving the rejection alert. Wait for the application reply before
 assuming the server accepted the request.
+
+## Named client authorization
+
+To authorize a client by its certificate's DNS subject alternative name
+(SAN), replace both uses of `linux_admit` in the
+[server example](#inbound-tls-listener) with `linux_mtls_name`. Declare
+`#extern_c i64 linux_mtls_name(i64 until,i64 timer);`. Use the same
+`net.with_peer` handler and absolute deadline. For a client with the
+DNS SAN `agent.service.test`, run one of these commands.
+
+```sh
+bin/c100 run main.c100 --linux-loopback-tls --mtls-name "$CHAIN" "$KEY" "$CLIENT_CA" agent.service.test 4:7f000002:9000
+bin/c100 run --project . --linux-loopback-tls --mtls-name "$CHAIN" "$KEY" "$CLIENT_CA" agent.service.test 4:7f000002:9000
+```
+
+The built executable takes `--mtls-name CHAIN KEY CA NAME PIN`. This
+grant authorizes one attempt. It cannot be replaced by `--mtls-listen`.
+`PIN` fixes the listener's numeric endpoint. `NAME` selects a client
+identity and never causes a DNS lookup. Use the same canonical lowercase
+DNS syntax as the [outbound client](#outbound-tls-client). The
+[mutual TLS client](#mutual-tls-client) still verifies the **server**
+name using its own independent grant.
+
+The provider must verify the client chain and TLS client purpose against
+`CA` and match at least one exact DNS SAN using DNS case rules.
+A matching Common Name alone, wildcard certificate or different DNS
+identity fails with `-71` before application I/O. A failed handshake
+consumes the attempt. C100 still closes the accepted stream on return
+from the handler. The client may see the rejection alert only after
+its own handshake completes.
+
+Any valid certificate meeting those requirements can authenticate.
+Choose a dedicated issuer and protect control of the authorized name.
+There is no key or certificate fingerprint pin, application-visible
+principal, URI identity, revocation service or repeated mutual TLS
+accept. Source locks exclude the credential files, name and pin. Keep
+the files stable at startup and protect the private key.
 
 ## Bounded TLS listener
 
@@ -466,11 +504,12 @@ Use the exact private prototypes in the examples. For a loopback pair, the compi
 The program never receives the provider pointer, descriptor, paths or key
 material. The client sends SNI and verifies the chain against the supplied
 CA file and the authorized hostname (`localhost` for the loopback pair). Wildcards and Common Name fallback are
-disabled. Only `linux_mtls` requires a client certificate. This profile
+disabled. Both `linux_mtls` and `linux_mtls_name` require client certificates. This profile
 does not offer application-selected hosts, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
-After `linux_dial`, `linux_mtls_dial`, `linux_admit`, `linux_mtls` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
+After `linux_dial`, `linux_mtls_dial`, `linux_admit`, `linux_mtls`,
+`linux_mtls_name` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
@@ -597,6 +636,7 @@ programs omit them.
 | `tlsListenerGrant` | `@servr195` | Require the numeric listener grant and two explicit credential paths. |
 | `tlsListenerContext` | `@servr196` | Require one TLS 1.3 server context with matching chain and private key. Disable tickets and caching. |
 | `tlsClientAuth` | `@authz201` | Validate the explicit client trust file argument and require loading that file and enforcing mandatory client verification before bind. |
+| `tlsClientName` | `@allow205` | Install the required client DNS SAN on the server's verification parameters and check the provider flags before bind. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `advanceTls` | `@txfer150` | Validate the stream key, authorize staging, save the retry size and dispatch one step. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
@@ -615,6 +655,14 @@ argument for the arity check. The grant callback checks that argument
 and the pin separately. `SSL_CTX_get_verify_mode` reports the configured
 mode. A null borrowed pointer from `SSL_get0_peer_certificate` overrides
 even a successful `SSL_get_verify_result` before application I/O.
+
+For `--mtls-name`, `tlsPeerName` also checks the name syntax. The adapter
+borrows the existing verification parameters with `SSL_CTX_get0_param`.
+C100 requires `X509_VERIFY_PARAM_set1_host` to succeed and the reported
+flags to match `X509_CHECK_FLAG_NO_WILDCARDS` and
+`X509_CHECK_FLAG_NEVER_CHECK_SUBJECT`. Any failure stops startup.
+The provider checks the name during certificate verification.
+
 For `--tls-serve` the adapter subtracts the extra count word
 from the arity checked by `authorizeTls`. The grant callback passes the
 flag, numeric pin and count to `serverGrant` and checks the credentials
@@ -689,6 +737,8 @@ and IPv6 clients with and without client certificates. The mutual TLS
 cases reject missing credentials, a wrong client issuer, a server-only
 certificate and simulated provider errors. They check failed reads keep
 the caller's buffer intact and each failed session is freed once.
+Named-client probes hold issuer, subject and key constant while varying
+the DNS SAN. They also simulate failure to install the name or flags.
 The tests also check file and
 project launches, credential isolation, stale source or lock rejection,
 plaintext and TLS 1.2 refusal, partial input and cancellation during

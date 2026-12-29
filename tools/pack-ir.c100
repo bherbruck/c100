@@ -5389,6 +5389,19 @@ bool threadTaskOptions(usize argc,usize argv,TaskOption matches,ArgumentWord wor
     return true;
 }
 
+// Install the checked client DNS identity on the trusted server context
+// before bind. Require NO_WILDCARDS (2) and NEVER_CHECK_SUBJECT (32).
+// OpenSSL enforces the SAN constraint during client chain verification.
+type ServerParams = fn(usize server)->usize;
+type BindClientName = fn(usize params,usize host,usize flags)->i32;
+bool tlsClientName(usize server,usize host,ServerParams params,
+                   BindClientName bindName,CheckTlsKey hostFlags) {
+    if (server==0 || host==0) { return false; }
+    usize settings=params(server);
+    if (settings==0 || bindName(settings,host,34)!=1) { return false; }
+    return hostFlags(settings)==34;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -5851,6 +5864,7 @@ void emit(i32 size) {
 // @creds202 requires a matching client key and chain on a verifying dialer.
 // @twait203 multiplexes reusable thread tickets and descriptor input.
 // @targs204 selects the raw single-module threaded task profile.
+// @allow205 restricts an authenticated TLS client by its DNS SAN.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -6042,6 +6056,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+mtld\n */ 748842685353897775)) { return 151; }
     if (bytesAt(p+4,/* //+twai\n */ 750237978611887919)) { return 152; }
     if (bytesAt(p+4,/* //+thop\n */ 752223632187141935)) { return 153; }
+    if (bytesAt(p+4,/* //+cnam\n */ 751363839578812207)) { return 154; }
     return 0;
 }
 
@@ -6261,6 +6276,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==202) { ints=5; limit=10; }
     if (index==203) { ints=4; limit=8; }
     if (index==204) { ints=2; limit=6; }
+    if (index==205) { ints=2; limit=5; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -6545,6 +6561,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==151) { first=202; limit=203; prefix=495605609059; }
     if (policy==152) { first=203; limit=204; prefix=499984201588; }
     if (policy==153) { first=204; limit=205; prefix=495656788340; }
+    if (policy==154) { first=205; limit=206; prefix=512970484833; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -6592,7 +6609,7 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79 || index==142 || index==172 || index==177;
         i32 calls=0;
-        if (index>=36 && index<=204) {
+        if (index>=36 && index<=205) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -6869,9 +6886,9 @@ i32 readShort(i32 p,i32 limit) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && io_mode()!=2 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[153] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[154] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[206] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[207] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -6919,7 +6936,7 @@ i32 main() {
             n=io_get(2,0);
         }
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,206));
+            n=policyBytes(p,policy,view_mut(starts,0,207));
             if (n<0 || !renderShort(n,blocks+1)) { return 2; }
             policy=0;
             if (compressed) { p=finish; }
@@ -6972,7 +6989,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=153)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=154)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

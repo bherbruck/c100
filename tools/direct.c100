@@ -81,6 +81,7 @@ const i32 TLS_LISTEN = 317;
 const i32 TLS_SERVE = 319;
 const i32 TLS_MUTUAL = 320;
 const i32 TLS_CLIENT = 321;
+const i32 TLS_NAMED = 322;
 const i32 REQUIRE_CERT = 33;
 
 const i32 FROM_FLAG = 146;
@@ -271,6 +272,9 @@ i32 tlsKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size == 20 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
         triple(start+15,end) == 107045116 && triple(start+18,end) == 108115000) { return LOOPBACK_TLS; }
+    // --mtls-name
+    if (size==11 && a==45045109 && b==116108115 && c==45110097 &&
+        triple(start+9,end)==109101000) { return TLS_NAMED; }
     // --mtls-listen
     if (size==13 && a==45045109 && b==116108115 && c==45108105 &&
         triple(start+9,end)==115116101 && io_read(start+12)==110) { return TLS_MUTUAL; }
@@ -3888,7 +3892,7 @@ i32 tlsEnd(i32 end,i32 endpoint) {
         i32 start=end+1;
         end=limit(start);
         if (end<0 || (io_read(start)==45 && io_read(start+1)==45)) { return -1; }
-        if (endpoint==TLS_MUTUAL && (end==start || io_read(start)==45)) { return -1; }
+        if ((endpoint==TLS_MUTUAL || endpoint==TLS_NAMED) && io_read(start)==45) { return -1; }
         if ((endpoint==TLS_LISTEN || endpoint==TLS_SERVE) && ((i<2 && io_read(start)==45) ||
                                      (i==2 && !peerPin(start,end)))) { return -1; }
         if ((endpoint==TLS_PEER || endpoint==TLS_CLIENT) && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
@@ -3906,7 +3910,12 @@ i32 tlsEnd(i32 end,i32 endpoint) {
         }
         return end;
     }
-    if (endpoint==TLS_MUTUAL) {
+    if (endpoint==TLS_NAMED) {
+        i32 host=end+1;
+        end=limit(host);
+        if (end<0 || !tlsHost(host,end)) { return -1; }
+    }
+    if (endpoint==TLS_MUTUAL || endpoint==TLS_NAMED) {
         i32 first=end+1;
         i32 stop=limit(first);
         if (stop<0 || !peerPin(first,stop)) { return -1; }
@@ -3917,11 +3926,12 @@ i32 tlsEnd(i32 end,i32 endpoint) {
 }
 
 bool tlsGrant(i32 key) {
-    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN || key==TLS_SERVE || key==TLS_MUTUAL || key==TLS_CLIENT;
+    return key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN ||
+           key==TLS_SERVE || key==TLS_MUTUAL || key==TLS_CLIENT || key==TLS_NAMED;
 }
 
 i32 tlsFields(i32 key) {
-    if (key==TLS_CLIENT) { return 5; }
+    if (key==TLS_CLIENT || key==TLS_NAMED) { return 5; }
     if (key==TLS_SERVE || key==TLS_MUTUAL) { return 4; }
     return 3;
 }

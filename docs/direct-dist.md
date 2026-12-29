@@ -1702,11 +1702,15 @@ server certificate chain and private key. For [mutual TLS](seed-tls.md#mutual-tl
 import `linux_mtls` and use
 `--linux-loopback-tls --mtls-listen CHAIN KEY CA PIN` with a dedicated
 file of trusted client issuers. This grants one connection to a client
-whose certificate verifies against those roots. For [up to 64 sequential
+whose certificate verifies against those roots. For
+[one named client](seed-tls.md#named-client-authorization), import
+`linux_mtls_name` and use
+`--linux-loopback-tls --mtls-name CHAIN KEY CA NAME PIN` to require an
+exact DNS SAN on the verified client certificate. For [up to 64 sequential
 sessions](seed-tls.md#bounded-tls-listener), use
 `--linux-loopback-tls --tls-serve CHAIN KEY PIN COUNT` and import
 `linux_tls_next` and `linux_tls_stop`. The client must verify the
-server identity. Only the mutual TLS grant authenticates clients. These
+server identity. Only the mutual TLS grants authenticate clients. These
 grants work after `build` when launching the matching program directly.
 
 ## Replay a numerical counterexample

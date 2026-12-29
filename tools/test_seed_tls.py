@@ -280,11 +280,17 @@ def credentials(folder):
     # Independent issuer and key for mTLS. A server-only leaf signed by
     # the same CA must still fail the provider's TLS client purpose check.
     issue("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-          "-subj", "/CN=client", "-keyout", "client.key", "-out", "client.csr")
-    for serial, usage in enumerate(("clientAuth", "serverAuth"), 6):
-        (folder/"extensions").write_text(f"basicConstraints=critical,CA:FALSE\nextendedKeyUsage={usage}\n")
+          "-subj", "/CN=agent.service.test", "-keyout", "client.key", "-out", "client.csr")
+    # Same trusted issuer, subject and key. Only the intended DNS SAN can
+    # satisfy the named client grant. Wildcards and CN fallback must fail.
+    variants = [("clientAuth", "clientAuth", ""), ("serverAuth", "serverAuth", "agent.service.test"),
+                ("named", "clientAuth", "agent.service.test"), ("another", "clientAuth", "other.service.test"),
+                ("pattern", "clientAuth", "*.service.test")]
+    for serial, (label, usage, dns) in enumerate(variants, 6):
+        san = f"subjectAltName=DNS:{dns}\n" if dns else ""
+        (folder/"extensions").write_text(f"basicConstraints=critical,CA:FALSE\nextendedKeyUsage={usage}\n"+san)
         issue("x509", "-req", "-in", "client.csr", "-CA", "other.pem", "-CAkey", "other.key",
-              "-set_serial", str(serial), "-days", "1", "-extfile", "extensions", "-out", usage+".pem")
+              "-set_serial", str(serial), "-days", "1", "-extfile", "extensions", "-out", label+".pem")
     issue("pkey", "-in", "leaf.key", "-aes-256-cbc", "-passout", "pass:fixture", "-out", "encrypted.key")
 
 
@@ -566,9 +572,12 @@ def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
     port = int(pin.rsplit(":", 1)[1])
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(str(folder/"root.pem"))
-    if "--mtls-listen" in args and case != "missing":
-        chain = "serverAuth.pem" if case == "purpose" else "clientAuth.pem"
-        context.load_cert_chain(folder/chain, folder/"client.key")
+    named = "--mtls-name" in args
+    if (named or "--mtls-listen" in args) and case != "missing":
+        chain = {"purpose":"serverAuth", "wrong-name":"another", "cn":"clientAuth", "wildcard":"pattern"}
+        leaf = chain.get(case, "named" if named else "clientAuth")
+        context.load_cert_chain(folder/(leaf+".pem"), folder/"client.key")
+    rejected = ("missing", "untrusted", "purpose", "wrong-name", "cn", "wildcard")
     clients = (case,) if clients is None else clients
     log = folder/"tls-server.log"
     launch = [pin if x == "PIN" else x for x in args]
@@ -602,12 +611,12 @@ def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
                             except ssl.SSLCertVerificationError:
                                 assert case == "identity"
                             except ssl.SSLError:
-                                assert case in ("legacy", "missing", "untrusted", "purpose")
+                                assert case=="legacy" or case in rejected
                             else:
                                 assert case not in ("identity", "legacy")
                                 with session:
                                     assert session.version() == "TLSv1.3" and not session.session_reused
-                                    if case in ("missing", "untrusted", "purpose", "provider"):
+                                    if case in rejected or case=="provider":
                                         # TLS 1.3 can report the client handshake complete
                                         # before a server rejection reaches the client.
                                         try:
@@ -640,8 +649,8 @@ def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
             passed = [line for line in calls.splitlines() if pin in line]
             assert len(passed) == 2 and '/product"' in passed[1], passed
             mutual = "--mtls-listen" in args
-            flag = "--mtls-listen" if mutual else "--tls-serve" if len(clients)>1 else "--tls-listen"
-            ca = ', "ca $file"' if mutual else ''
+            flag = "--mtls-name" if named else "--mtls-listen" if mutual else "--tls-serve" if len(clients)>1 else "--tls-listen"
+            ca = ', "ca $file", "agent.service.test"' if named else ', "ca $file"' if mutual else ''
             count = ', "2"' if len(clients)>1 else ''
             assert f'"{flag}", "chain $file", "key $file"{ca}, "{pin}"'+count in passed[1], passed
         else:
@@ -675,18 +684,18 @@ def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
     return pin
 
 
-def server_cli_cases(cli, folder, tools, example, trace, batch=False, mutual=False):
+def server_cli_cases(cli, folder, tools, example, trace, batch=False, mutual=False, named=False):
     planner = cli.with_name("c100-plan")
-    label = "mutual" if mutual else "batch" if batch else "server"
+    label = "named" if named else "mutual" if mutual else "batch" if batch else "server"
     root = folder/(label+" $root")
     root.mkdir()
     entry = root/"main.c100"
     entry.write_bytes(example)
     project = ("--project", root)
     lock, pins = folder/(label+".lock"), folder/(label+" pins")
-    flag = "--mtls-listen" if mutual else "--tls-serve" if batch else "--tls-listen"
+    flag = "--mtls-name" if named else "--mtls-listen" if mutual else "--tls-serve" if batch else "--tls-listen"
     cert, key = "chain $file", "key $file"
-    ca = ("ca $file",) if mutual else ()
+    ca = ("ca $file", "agent.service.test") if named else ("ca $file",) if mutual else ()
     if mutual:
         shutil.copyfile(folder/"other.pem", folder/ca[0])
     shutil.copyfile(folder/"local.pem", folder/cert)
@@ -706,12 +715,18 @@ def server_cli_cases(cli, folder, tools, example, trace, batch=False, mutual=Fal
         assert proc.returncode == status and not proc.stdout, (args, proc.returncode, proc.stderr[:300])
         return proc.stderr
 
-    role = b"320" if mutual else b"319"
-    plan(["run", entry, *grant, MODE], b"8 0 0 0 "+role+b":4 291 43 8 46 12"
-         if batch or mutual else b"7 0 0 0 317:4 291 43 8 46 12")
-    plan(["run", *project, MODE, *grant, "--locked", pins, "--opt", "2"],
-         b"13 3 11 0 44:0 "+role+b":6 61 290 43 9 46 12"
-         if batch or mutual else b"12 3 10 0 44:0 317:6 61 290 43 9 46 12")
+    if named:
+        file_plan = b"9 0 0 0 322:4 291 43 8 46 12"
+        graph_plan = b"14 3 12 0 44:0 322:6 61 290 43 9 46 12"
+    elif batch or mutual:
+        role = b"320" if mutual else b"319"
+        file_plan = b"8 0 0 0 "+role+b":4 291 43 8 46 12"
+        graph_plan = b"13 3 11 0 44:0 "+role+b":6 61 290 43 9 46 12"
+    else:
+        file_plan = b"7 0 0 0 317:4 291 43 8 46 12"
+        graph_plan = b"12 3 10 0 44:0 317:6 61 290 43 9 46 12"
+    plan(["run", entry, *grant, MODE], file_plan)
+    plan(["run", *project, MODE, *grant, "--locked", pins, "--opt", "2"], graph_plan)
     for selection in ((entry,), project):
         for args in (["build", *selection, MODE, *grant, "-o", "out"],
                      ["lock", *selection, MODE, *grant, "-o", "out"],
@@ -723,8 +738,13 @@ def server_cli_cases(cli, folder, tools, example, trace, batch=False, mutual=Fal
                 plan(["run", *selection, MODE, *grant[:-1], bad])
         if mutual:
             for bad in ("", "-o", "--tls", "--input-file"):
-                plan(["run", *selection, MODE, flag, cert, key, bad, pin])
-        for extra in (grant, LAUNCH, ("--mtls-listen", cert, key, "other.pem", pin), ("--tls-listen", cert, key, pin), ("--tls-serve", cert, key, pin, "2"),
+                plan(["run", *selection, MODE, flag, cert, key, bad, *ca[1:], pin])
+        if named:
+            for bad in BAD_CLIENT_NAMES:
+                plan(["run", *selection, MODE, flag, cert, key, ca[0], bad, pin])
+        for extra in (grant, LAUNCH, ("--mtls-name", cert, key, "other.pem", "agent.test", pin),
+                      ("--mtls-listen", cert, key, "other.pem", pin), ("--tls-listen", cert, key, pin), ("--tls-serve", cert, key, pin, "2"),
+                      ("--mtls-peer", "root.pem", "localhost", pin, "clientAuth.pem", "client.key"),
                       ("--tcp-serve", pin, "2"), ("--tls-peer", "root.pem", "localhost", pin),
                       ("--tcp-listen", pin), ("--udp-peer", pin), ("--input-file", cert),
                       ("--async", "task"), ("--cache", "cache"), ("--print-result",), ("--threads",)):
@@ -733,7 +753,7 @@ def server_cli_cases(cli, folder, tools, example, trace, batch=False, mutual=Fal
         for index, bad in ((1, ""), (1, "--tls"), (1, "-o"), (2, ""), (2, "--opt"), (2, "-x"),
                            (3, "--tls-peer"), (3, "4:00000000:1"), (3, "4:7f000002:0"), (3, "6:"+"0"*32+":1")):
             words = list(grant)
-            words[index+int(mutual and index==3)] = bad
+            words[index+len(ca) if index==3 else index] = bad
             plan(["run", *selection, MODE, *words])
     call("lock", entry, MODE, "-o", lock)
     call("lock", *project, MODE, "--entry", "-o", pins)
@@ -745,15 +765,17 @@ def server_cli_cases(cli, folder, tools, example, trace, batch=False, mutual=Fal
     linker.chmod(0o700)
     for selection, snapshot in (((entry,), lock), (project, pins)):
         base = ("run", *selection, MODE)
-        call(*base, "--locked", snapshot, status=2, tls_listen_slot="1", tls_batch="1", tls_mutual="1",
-             C100_TLS_LISTEN=pin, C100_TLS_SERVE=pin, C100_MTLS_LISTEN=pin)
+        call(*base, "--locked", snapshot, status=2, tls_listen_slot="1", tls_batch="1", tls_mutual="1", tls_named="1",
+             C100_TLS_LISTEN=pin, C100_TLS_SERVE=pin, C100_MTLS_LISTEN=pin, C100_MTLS_NAME=pin)
         call(*base, *LAUNCH, status=2)
         if mutual:
             call(*base, "--tls-listen", cert, key, pin, status=2)
-            err = call(*base, flag, cert, key, "missing", pin, C100_LLC="/absent", status=2)
+            if named:
+                call(*base, "--mtls-listen", cert, key, ca[0], pin, status=2)
+            err = call(*base, flag, cert, key, "missing", *ca[1:], pin, C100_LLC="/absent", status=2)
             assert b"expected a readable TLS file" in err
             inbound_session(folder, [cli, *base, flag, cert, key, *ca, "PIN"],
-                            env=env, cli=True, trace=trace, case="missing", status=1)
+                            env=env, cli=True, trace=trace, case="wrong-name" if named else "missing", status=1)
         for chain, private in (("missing", key), (cert, root), (root, key), (cert, "missing")):
             err = call(*base, flag, chain, private, *ca, pin, *count, C100_LLC="/absent", status=2)
             assert b"expected a readable TLS file" in err
@@ -947,10 +969,15 @@ attach:
     print("Bounded TLS listener passed independent sessions, grant limits, handshake errors, cancellation and cleanup", level)
 
 
-def server_only(folder, stream, tools, level, trace, cli=None, mutual=False):
+BAD_CLIENT_NAMES = ("", "*", "--tls", "a..test", "Agent.test", "*.service.test", "127.0.0.1",
+                    "::1", "name.", ".name", "a"*64, "a/b", "-name", ".".join(["x"*63]*4))
+
+
+def server_only(folder, stream, tools, level, trace, cli=None, mutual=False, named=False):
+    mutual = mutual or named
     text = (ROOT/"docs/seed-tls.md").read_bytes().split(b"## Inbound TLS listener", 1)[1]
     example = text.split(b"```c100\n", 1)[1].split(b"```", 1)[0]
-    entry = b"linux_mtls" if mutual else b"linux_admit"
+    entry = b"linux_mtls_name" if named else b"linux_mtls" if mutual else b"linux_admit"
     example = example.replace(b"linux_admit", entry)
     sig = entry+b"(i64 until,i64 timer)"
     empty = b"module inbound; #extern_c i64 "+sig+b"; i32 main(){return 0;}"
@@ -959,8 +986,9 @@ def server_only(folder, stream, tools, level, trace, cli=None, mutual=False):
         assert command([stream, MODE], bad, status=1).startswith(b"E0400")
     assert command([stream, "--linux-loopback"], empty, status=1).startswith(b"E0400")
     assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
-    opposite = b"linux_admit" if mutual else b"linux_mtls"
-    for other in (opposite+b"(i64 until,i64 timer)", b"linux_tls_next(i64 until,i64 timer)", b"linux_tls_stop()",
+    others = [op for op in (b"linux_admit", b"linux_mtls", b"linux_mtls_name", b"linux_mtls_dial") if op!=entry]
+    for other in (*(op+b"(i64 until,i64 timer)" for op in others),
+                  b"linux_tls_next(i64 until,i64 timer)", b"linux_tls_stop()",
                   b"linux_dial(i64 until,i64 timer)", b"linux_incoming(i64 until,i64 timer)",
                   b"linux_peer(i64 until,i64 timer)", b"linux_listen()", b"linux_listen6()",
                   b"linux_connect(i64 key)", b"linux_accept(i64 key)", b"linux_paired(i64 x,i64 y)",
@@ -977,12 +1005,13 @@ def server_only(folder, stream, tools, level, trace, cli=None, mutual=False):
     module = project(stream, MODE+"-project", source)
     assert b"@servr196" in module and b"@incom187" in module
     assert (b"@authz201" in module) == mutual
-    assert (b"--tls-listen" in module) != mutual and (b"--mtls-listen" in module) == mutual
-    assert b"@c100_import_"+opposite not in module
+    assert (b"--tls-listen" in module)!=mutual and (b"--mtls-listen" in module)==(mutual and not named)
+    assert (b"@allow205" in module)==named and (b"--mtls-name" in module)==named
+    assert all(b"@c100_import_"+op+b"(" not in module for op in others)
     assert b"call ptr @TLS_client_method(" not in module and b"--tls-peer" not in module
     assert b"@c100_import_linux_incoming" not in module and b"@c100_import_linux_write" not in module
-    ca = ("other.pem",) if mutual else ()
-    flag = "--mtls-listen" if mutual else "--tls-listen"
+    ca = ("other.pem", "agent.service.test") if named else ("other.pem",) if mutual else ()
+    flag = "--mtls-name" if named else "--mtls-listen" if mutual else "--tls-listen"
     cert, key = "local.pem", "leaf.key"
     launch = (flag, cert, key, *ca, "PIN")
     pin = "4:7f000002:9000"
@@ -991,7 +1020,12 @@ def server_only(folder, stream, tools, level, trace, cli=None, mutual=False):
     log = folder/"server-start.log"
     audit = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network"] if trace else []
     wrong_grant = ("--tls-listen", cert, key, pin) if mutual else ("--mtls-listen", cert, key, "other.pem", pin)
-    bad_ca = [(flag, cert, key, path, pin) for path in ("missing", "leaf.key", "", "-o")] if mutual else []
+    bad_ca = [(flag, cert, key, path, *ca[1:], pin) for path in ("missing", "leaf.key", "", "-o")] if mutual else []
+    if named:
+        bad_ca.extend((flag, cert, key, ca[0], bad, pin) for bad in BAD_CLIENT_NAMES)
+        bad_ca.append(("--mtls-listen", cert, key, ca[0], pin))
+    else:
+        bad_ca.append(("--mtls-name", cert, key, "other.pem", "agent.service.test", pin))
     for args in (*bad_ca, wrong_grant, (), LAUNCH, ("--tls-peer", "root.pem", "localhost", pin), ("--tcp-listen", pin),
                  ("--tls-serve", cert, key, pin, "2"),
                  (flag, cert, key, *ca), (flag, cert, key, *ca, pin, "extra"), (flag, cert, key, *ca, pin, *LAUNCH),
@@ -1025,9 +1059,25 @@ def server_only(folder, stream, tools, level, trace, cli=None, mutual=False):
     }""", 1).replace(b"if (outcome==0)", b"if (outcome==-71) {return 7;} if (outcome==0)")
         rejected = project(stream, MODE+"-project", denied)
         reject = build(folder, "client-denied", lifecycle(rejected), level, tools)
-        for fail in ("missing", "untrusted", "purpose"):
+        names = ("wrong-name", "cn", "wildcard") if named else ()
+        for fail in ("missing", "untrusted", "purpose", *names):
             roots = "root.pem" if fail == "untrusted" else "other.pem"
-            inbound_session(folder, [reject, flag, cert, key, roots, "PIN"], case=fail, status=7, trace=trace)
+            inbound_session(folder, [reject, flag, cert, key, roots, *ca[1:], "PIN"], case=fail, status=7, trace=trace)
+        if named:
+            # Fail closed before bind if the provider cannot install the
+            # DNS name or silently permits a wildcard or CN fallback.
+            for statement, result in [
+                (b"call ptr @SSL_CTX_get0_param(ptr %ctx)", b"inttoptr i64 0 to ptr"),
+                (b"call i32 @X509_VERIFY_PARAM_set1_host(ptr %params, ptr %name, i64 0)", b"add i32 0, 0"),
+                (b"call i32 @X509_VERIFY_PARAM_get_hostflags(ptr %params)", b"add i32 2, 0"),
+                (b"call i32 @X509_VERIFY_PARAM_get_hostflags(ptr %params)", b"add i32 32, 0")]:
+                assert module.count(statement)==1
+                fault = build(folder, "bad-san", lifecycle(module.replace(statement, result), 0), level, tools)
+                result = subprocess.run([*audit, fault, *launch[:-1], pin], cwd=folder, env={"PATH": ""},
+                                        capture_output=True, timeout=6)
+                assert (result.returncode,result.stdout,result.stderr)==(2,b"",b"")
+                if trace:
+                    assert "bind(" not in log.read_text()
         for statement, result in [(b"call ptr @SSL_get0_peer_certificate(ptr %ssl)", b"inttoptr i64 0 to ptr"),
                                   (b"call i64 @SSL_get_verify_result(ptr %ssl)", b"add i64 1, 0")]:
             assert rejected.count(statement) == 1
@@ -1061,17 +1111,19 @@ def server_only(folder, stream, tools, level, trace, cli=None, mutual=False):
     from test_seed_platform import local_pin
     run(before, (*launch[:-1], local_pin(socket.AF_INET, "127.0.0.2")), 5)
     if cli:
-        server_cli_cases(cli, folder, tools, example, trace, mutual=mutual)
+        server_cli_cases(cli, folder, tools, example, trace, mutual=mutual, named=named)
     print(flag, "passed credentials, exact bind, handshake, partial I/O, cancellation and cleanup", level)
 
 
-def mutual_pair(folder, stream, tools, source, level, trace):
+def mutual_pair(folder, stream, tools, source, level, trace, named=False):
     """Independent C100 processes sharing only a numeric pin and their public CAs."""
     import time
     from test_seed_platform import local_pin
 
     text = (ROOT/"docs/seed-tls.md").read_bytes().split(b"## Inbound TLS listener", 1)[1]
     server = text.split(b"```c100\n", 1)[1].split(b"```", 1)[0].replace(b"linux_admit", b"linux_mtls")
+    if named:
+        server = server.replace(b"linux_mtls", b"linux_mtls_name")
     client = source.replace(b"if (net.with_peer(io,budget)==0)", b"""
     i64 outcome=net.with_peer(io,budget);
     if (outcome==-111) {return 4;}
@@ -1089,15 +1141,24 @@ def mutual_pair(folder, stream, tools, source, level, trace):
         return [shutil.which("strace"), "-qq", "-e", "trace=network,close", "-o", log]
 
     env = dict(cwd=folder, env={"PATH": ""}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    for address, ca, host, chain, expected in (
+    flag = "--mtls-name" if named else "--mtls-listen"
+    name = ("agent.service.test",) if named else ()
+    if named:
+        cases = (("127.0.0.2", "other.pem", "localhost", "named.pem", 0),
+                 ("::1", "other.pem", "localhost", "named.pem", 0),
+                 ("::1", "other.pem", "localhost", "another.pem", 1),
+                 ("127.0.0.2", "other.pem", "localhost", "clientAuth.pem", 1))
+    else:
+        cases = (
             ("127.0.0.2", "other.pem", "localhost", "clientAuth.pem", 0),
             ("::1", "other.pem", "localhost", "clientAuth.pem", 0),
             ("::1", "root.pem", "localhost", "clientAuth.pem", 1),
             ("127.0.0.2", "other.pem", "other.test", "clientAuth.pem", 1),
-            ("127.0.0.2", "other.pem", "localhost", "serverAuth.pem", 1)):
+            ("127.0.0.2", "other.pem", "localhost", "serverAuth.pem", 1))
+    for address, ca, host, chain, expected in cases:
         family = socket.AF_INET6 if address=="::1" else socket.AF_INET
         pin = local_pin(family, address)
-        with subprocess.Popen([*observe(audit), serve, "--mtls-listen", "local.pem", "leaf.key", ca, pin], **env) as proc:
+        with subprocess.Popen([*observe(audit), serve, flag, "local.pem", "leaf.key", ca, *name, pin], **env) as proc:
             try:
                 end = time.monotonic()+3
                 if trace:
@@ -1125,7 +1186,7 @@ def mutual_pair(folder, stream, tools, source, level, trace):
             finally:
                 if proc.poll() is None:
                     proc.kill()
-    print("C100 mutual TLS peers passed IPv4, IPv6, wrong issuer, SAN and client purpose checks", level)
+    print("C100 mutual TLS peers passed IPv4, IPv6 and certificate rejection checks", flag, level)
 
 
 def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
@@ -1297,6 +1358,7 @@ def client_only(folder, stream, tools, level, trace, cli=None, mutual=False):
             fault = lifecycle(ir.replace(signature, result))
             exercise(build(folder, "signature", fault, level, tools), denied=True)
         mutual_pair(folder, stream, tools, source, level, trace)
+        mutual_pair(folder, stream, tools, source, level, trace, named=True)
 
     marker = b"    auto start=net.TlsControl"
     before, _ = source.split(marker, 1)
@@ -1672,6 +1734,7 @@ def main():
             client_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, mutual=True)
             server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, mutual=True)
+            server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None, named=True)
             secure_batch(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             startup_failures(folder, modules["secure"], level, tools, args.trace)
             setup_failures(folder, setup_module, level, tools, args.trace)

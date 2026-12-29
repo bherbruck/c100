@@ -1140,6 +1140,10 @@ and a matching server identity, and disable caching and tickets.
 The [mutual TLS listener](seed-tls.md#mutual-tls-listener) adds
 `//+mtls` for `tlsClientAuth` (`@authz201`). It requires explicit client
 roots and mandatory certificate verification on the server context.
+The [named client grant](seed-tls.md#named-client-authorization) reuses
+`//+vnam` for DNS syntax and adds `//+cnam` for `tlsClientName`
+(`@allow205`). It configures exact SAN verification before bind.
+The provider checks the certificate during the handshake.
 The [bounded TLS listener](seed-tls.md#bounded-tls-listener) also
 uses `//+srve` to check the count and retain one private socket between
 sessions. Each admitted stream enters the TLS installer before publication.

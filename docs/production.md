@@ -279,8 +279,11 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Require [a verified client certificate](seed-tls.md#mutual-tls-listener)
   on a separately granted single TLS 1.3 listener. Check both address
   families, explicit trust roots, missing and invalid certificates,
-  provider errors, cancellation and release order. Named client
-  authorization remains open.
+  provider errors, cancellation and release order.
+- [x] Authorize [one client DNS SAN](seed-tls.md#named-client-authorization)
+  on a dedicated mutual TLS listener. Test independent C100 peers,
+  wrong names under the same trusted issuer, wildcard and Common Name
+  rejection, grant isolation and provider configuration failures.
 - [x] Grant [a client chain and key](seed-tls.md#mutual-tls-client)
   to one pinned TLS dial. Verify the DNS SAN, server trust and local
   client signature. Exercise independent C100 peers, denial of a
