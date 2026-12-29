@@ -817,11 +817,21 @@ A template with no concrete use is parsed independently. The compiler
 checks its signature, contracts and statement syntax without registering
 an executable function or making a proof claim. Unresolved names in an
 unused body are allowed. Each specialization still receives all semantic
-checks. This path supports synchronous templates, up to 128 nested parser
-levels and 128 operations in a single unparenthesized expression chain.
+checks. The syntax pass supports synchronous and async templates, up to
+128 nested parser levels and 128 operations in a single unparenthesized
+expression chain. Within an async body, `await(x)` awaits a grouped
+expression. A synchronous lambda inside that body still parses `await(x)`
+as an ordinary function call. The binding index lists unused async
+templates with verification status `unknown`.
+
+Freestanding programs can include an unused async template when its
+source meets the target profile. A concrete async implementation still
+requires the hosted task runtime. The installed compiler can report
+this target restriction before type errors in the specialization.
+Live sessions still exclude async templates.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
-selected concrete exports. Some inline callback types and async templates
-remain outside the unused-template parser. A template can wrap a thin
+selected concrete exports. Some inline callback types remain outside
+the unused-template parser. A template can wrap a thin
 callback in `Option<T>` or either slot of `Result<T,E>`. General nested
 callable signatures still require [stage zero](../docs/generics.md),
 which reports the instantiation chain for more kinds of errors.

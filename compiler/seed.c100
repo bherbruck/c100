@@ -34050,7 +34050,7 @@ void syntaxPrimary() {
         syntaxParams(false);
         syntaxNeed(45062);
         syntaxType();
-        syntaxBlock();
+        syntaxFunctionBody(false);
         return;
     }
     if (syntaxName(k) && (kind(at()+1)==123 || (kind(at()+1)==46 &&
@@ -34171,6 +34171,17 @@ void syntaxStatement() {
     syntaxNeed(59);
 }
 
+// Only the body of an async declaration treats ambiguous await/spawn
+// expressions as task prefixes. A lambda is synchronous, including when
+// nested in a task. No frame, task, effect or proof is created here.
+void syntaxFunctionBody(bool polling) {
+    i32 outer=reg(POLLING);
+    save(POLLING,0);
+    if (polling) { save(POLLING,1); }
+    syntaxBlock();
+    save(POLLING,outer);
+}
+
 void syntaxBlock() {
     if (reg(DEPTH)>=128) { syntaxError(); return; }
     enter();
@@ -34280,13 +34291,14 @@ void recoverDeclaration() {
     }
     bool foreign=syntaxTake(C_IMPORT);
     recoverFlags();
-    if (syntaxAsyncModifier()) { advance(); save(POLLING,1); }
+    bool polling=syntaxAsyncModifier();
+    if (polling) { advance(); }
     syntaxType(); syntaxId();
     if (syntaxTake(60)) { recoverNames(); syntaxNeed(62); }
     syntaxParams(false);
     syntaxContracts();
     if (foreign) { syntaxNeed(59); }
-    else { syntaxBlock(); }
+    else { syntaxFunctionBody(polling); }
 }
 
 // Declaration collection skips bodies. Recover a missing expectation
@@ -34384,6 +34396,17 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
     }
 }
 
+// Look through leading flags without resolving names. This also runs
+// on incomplete declarations during syntax recovery, before imports.
+bool syntaxBodyPrefix() {
+    while (peek()==PURE || peek()==NOALLOC || peek()==NOBLOCK || peek()==EFFECTS || peek()==TERMINATES) {
+        i32 flag=peek();
+        advance();
+        if (flag==EFFECTS) { save(CURSOR,recoverGroup(at(),40,41)); }
+    }
+    return syntaxAsyncModifier();
+}
+
 void syntaxDeclarations(bool bound) {
     while (peek()!=0) {
         if (peek()==PUB) {
@@ -34411,6 +34434,8 @@ void syntaxDeclarations(bool bound) {
             continue;
         }
         i32 header=at();
+        bool polling=syntaxBodyPrefix();
+        save(CURSOR,header);
         // As in collectTemplates, ignore braces inside contracts.
         while (peek()!=123 && peek()!=0) {
             // Only this pre-import walk may lack the closing group.
@@ -34431,7 +34456,7 @@ void syntaxDeclarations(bool bound) {
             recoverDeclaration();
             reject(100,at());
         }
-        syntaxBlock();
+        syntaxFunctionBody(polling);
     }
 }
 
@@ -34463,23 +34488,30 @@ void missingProjectMain() {
 
 void unusedTemplate(i32 s) {
     i32 previous=at();
+    // Recovery must report all malformed declarations from this
+    // source, even when the previous concrete use was in another file.
+    i32 moduleID=reg(MODULE_ID);
+    i32 base=reg(SOURCE_BASE);
+    i32 retry=reg(RETRY_SYNTAX);
+    save(MODULE_ID,io_get(VALUE,s));
+    save(SOURCE_BASE,io_get(VALUE,reg(MODULE_ID)));
+    save(RETRY_SYNTAX,2);
     save(CURSOR,io_get(VALUE,s+1));
     // The declaration pass already validated all flags, the name,
     // parameter names and arity. Revisit the result and body grammar.
-    while (peek()==PURE || peek()==NOALLOC || peek()==NOBLOCK || peek()==EFFECTS || peek()==TERMINATES) {
-        i32 flag=peek();
-        advance();
-        if (flag==EFFECTS) { skipGroup(); }
-    }
-    if (asyncModifier()) { reject(200,at()); }
+    bool polling=syntaxBodyPrefix();
+    if (polling) { advance(); }
     syntaxType();
     if (at()!=s) { reject(100,at()); }
     save(CURSOR,s+2+2*io_get(ARITY,s));
     syntaxParams(false);
     syntaxContracts();
-    syntaxBlock();
+    syntaxFunctionBody(polling);
     if (at()!=io_get(OPERAND,s)+1) { reject(100,at()); }
     save(CURSOR,previous);
+    save(RETRY_SYNTAX,retry);
+    save(MODULE_ID,moduleID);
+    save(SOURCE_BASE,base);
 }
 
 void instanceBodies() {
