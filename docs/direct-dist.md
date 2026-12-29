@@ -1354,6 +1354,26 @@ A stale import fails the test with `E0304` before lowering. A changed
 snapshot suppresses totals and exits 2. The installed test runner uses
 the full result even for one file, so 256 fails the test.
 
+To test [shared-memory workers](#run-a-scalar-map-on-shared-memory-threads)
+on explicit files or a project suite, combine `--threads` with `--opt 0` or
+`--opt 2`. For example, from a source checkout with the installed compiler
+on PATH, run
+
+```sh
+c100 test --opt 0 --threads examples/parallel/batch.c100 examples/parallel/try_map.c100
+mkdir -p build/thread-suite/tests
+cp examples/parallel/try_map.c100 build/thread-suite/tests/cancel.c100
+c100 lock --project build/thread-suite -o build/thread-suite-pins
+c100 test --project build/thread-suite --locked build/thread-suite-pins --threads --opt 2
+```
+
+The first command checks two files. The locked suite checks cancellation
+and recovery in one file. Each test has its own bounded process, even
+when its maps use threads. Omitting `--threads` preserves the process
+worker policy. Do not combine the flag with `--async`, a manifest or
+`--all-backends`. Without an explicit optimization level the planner rejects
+the request before launching a test.
+
 Success requires a clean translation, normal execution and a result of exactly
 zero. The launcher pipes the complete result and process status to the
 same C100 validator used by interpreted project tests. The selected
@@ -4655,7 +4675,9 @@ stay unchanged.
 
 The checked C100 `startProcess` policy consumes an approved
 `--test-case` prefix once. It arms the interpreter fixture or selects
-native test emission before dispatching the remaining arguments.
+native test emission before dispatching the remaining arguments. For
+threaded tests, the prefix accepts only the two result-printing directory
+forms. It preserves both the joined worker selection and the fixture guard.
 The [shared fixture policy](seed-parallel-map.md) uses the Linux
 adapter to restore the default alarm and file-size signal handlers,
 unblock both signals and set the file limit in the child.

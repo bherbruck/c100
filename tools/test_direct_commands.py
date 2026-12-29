@@ -6362,6 +6362,96 @@ def native_publication(planner, slot, image):
         check(b"M"+empty+b"\0"+empty+damaged)
 
 
+def threaded_native_tests(folder):
+    """Keep bounded fixture emission and exact graph review with real maps."""
+    root = folder/"thread tests"
+    cases = root/"tests"
+    cases.mkdir(parents=True)
+    source, cancel = cases/"batch.c100", cases/"cancel.c100"
+    lib, pins = root/"worker.c100", root/"pins"
+    text = (BUILD.parent/"examples/parallel/batch.c100").read_text()
+    worker, main = text[text.index("#pure"):].split("i32 main()")
+    lib.write_text("module worker;\npub "+worker)
+    source.write_text("module app;\nimport worker;\ni32 main()"+main.replace("add_five,", "worker.add_five,"))
+    cancel.write_bytes((BUILD.parent/"examples/parallel/try_map.c100").read_bytes())
+    cli = folder/"bin/c100"
+    project = ["--project",root]
+    subprocess.run([cli,"lock",*project,"-o",pins],cwd=root,check=True,capture_output=True,timeout=20)
+    file = [source,"--root",root,"--locked",pins/"batch.c100.lock"]
+    locked = [*project,"--locked",pins]
+    passed=b"2 passed, 0 failed, 0 errors\n"
+    observed = root/"emitted.ll"
+    stream = cli.with_name("c100-ir")
+    real = stream.rename(root/"compiler")
+
+    def test(*args,status=0,**changes):
+        observed.unlink(missing_ok=True)
+        env=dict(os.environ, REAL_IR=real, OBSERVED=observed, TMPDIR=root, MUTATE_TEST="")
+        env.update(changes)
+        p=subprocess.run([cli,"test",*args],cwd=root,env=env,capture_output=True,timeout=40)
+        assert p.returncode==status and not list(root.glob(".c100.*")),p
+        return p
+
+    try:
+        # Capture the actual product, including the fixture budget
+        # installed before _start, without changing the test executable.
+        stream.write_text("""#!/bin/sh
+set -eu
+case "$1" in
+    --test-case)
+        "$REAL_IR" "$@" > "$OBSERVED"
+        if [ -n "$MUTATE_TEST" ]; then printf ' ' >> "$MUTATE_TEST"; fi
+        cat "$OBSERVED" ;;
+    *) exec "$REAL_IR" "$@" ;;
+esac
+""")
+        stream.chmod(0o700)
+        for inputs, flags in ((file,["--opt","0","--threads"]),
+                              (locked,["--threads","--opt","2"]),
+                              (project,["--opt","0","--threads"]),
+                              (["--root",root,"--",source,cancel],["--threads","--opt","2"])):
+            args = [*flags,*inputs] if "--" in inputs else [*inputs,*flags]
+            result=test(*args)
+            assert result.stdout==(b"1 passed, 0 failed, 0 errors\n" if inputs==file else passed),result
+            ir=observed.read_bytes()
+            assert b'module asm "callq c100_fixture"' in ir and b"@threadSpawn" in ir
+            assert b"@poolWorker" not in ir
+        # A normal native test remains bounded and process-backed.
+        assert test(*locked,"--opt","0").stdout==passed
+        ir=observed.read_bytes()
+        assert b'module asm "callq c100_fixture"' in ir and b"@poolWorker" in ir
+        assert b"@threadSpawn" not in ir
+        for args in (file,project,["--opt","0"],[*file,"--opt","2","--threads"],
+                     [*locked,"--all-backends"],[*locked,"--opt","2","--async","main"],
+                     [*file,"--opt","0",cancel],["--opt","0","--"]):
+            p=test(*args,"--threads",status=2) if "--" not in args else test("--threads",*args,status=2)
+            assert not p.stdout and b"TEST " not in p.stderr and not observed.exists(),p
+
+        before=lib.read_bytes()
+        # Mutating a dependency after translation must suppress even a
+        # successful execution's totals, for file and directory locks.
+        for inputs in (file,locked):
+            race=test(*inputs,"--threads","--opt","0",status=2,MUTATE_TEST=lib)
+            assert not race.stdout and lib.read_bytes()!=before,race
+            lib.write_bytes(before)
+        # A trap is one failed test. The next root still executes and
+        # verifies that cooperative cancellation retained its destination.
+        contract=b"#requires(x != 4)"
+        rewritten=before.replace(b"#requires",contract+b" #requires")
+        lib.write_bytes(rewritten)
+        start=rewritten.index(contract)
+        trap=f"T0004 at [{start},{start+len(contract)})".encode()
+        trapped=test(*project,"--threads","--opt","2",status=1)
+        assert trapped.stdout==b"1 passed, 1 failed, 0 errors\n" and trap in trapped.stderr,trapped
+        stale=test(*file,"--threads","--opt","2",status=1,C100_LLC="/missing",C100_LD="/missing")
+        assert stale.stdout==b"0 passed, 1 failed, 0 errors\n" and b"E0304" in stale.stderr,stale
+        lib.write_bytes(before)
+        assert test(*locked,"--threads","--opt","0").stdout==passed
+    finally:
+        real.replace(stream)
+    print("Threaded native tests preserved fixture bounds, ordered status and lock checks")
+
+
 def thread_commands(folder):
     """Ordinary native commands select joined threads without changing pins."""
     import shutil
@@ -8470,6 +8560,7 @@ if __name__ == "__main__":
         native_publication_races(folder)
         locked_launch_edits(folder)
         thread_commands(folder)
+        threaded_native_tests(folder)
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)

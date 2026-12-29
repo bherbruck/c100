@@ -589,6 +589,7 @@ i32 testPlan(i32 end) {
     i32 count = 0;
     i32 index = 1;
     bool options = true;
+    bool threads=false;
     while (io_read(end+1) != 0) {
         i32 start = end+1;
         end = limit(start);
@@ -600,6 +601,11 @@ i32 testPlan(i32 end) {
                 continue;
             }
             i32 key = keyword(start,end);
+            if (key==THREAD_FLAG) {
+                if (threads) { return 2; }
+                threads=true;
+                continue;
+            }
             start = end+1;
             if (key==HEX && io_read(start)==0) { end=start; }
             else { end=limit(start); }
@@ -624,6 +630,9 @@ i32 testPlan(i32 end) {
     }
     if (io_read(end+2) != -1) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
+    // Joined workers require an explicit synchronous native test. Never
+    // turn an empty list into a request for the installed manifest.
+    if (threads && (task!=0 || count==0 || opt<0)) { return 2; }
     // A file pin applies to one explicit graph, never to a list or
     // the installed manifest. Suite lock directories use --project.
     if (pin!=0 && count!=1) { return 2; }
@@ -642,12 +651,7 @@ i32 testPlan(i32 end) {
     scriptedTask(task,dataArg);
     send(TEST_BATCH);
     if (pin!=0 && opt<0) { send(TEST_VM); }
-    else {
-        if (pin!=0) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PRINT); }
-        if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
-        send(LINK);
-        send(TEST_RESULT);
-    }
+    else { applicationActions(TEST,opt,pin!=0,true,threads); }
     send(0);
     i32 i = 0;
     while (i < count) {
@@ -3634,7 +3638,7 @@ void executableSnapshot(bool project,bool pinned,bool guarded,bool cached,bool i
     if (pinned || guarded) { send(SNAPSHOT_REVIEW); }
 }
 
-i32 applicationActions(i32 command,i32 opt,bool pinned,bool print,bool threads) {
+void applicationActions(i32 command,i32 opt,bool pinned,bool print,bool threads) {
     // Select the worker implementation only at the translation boundary.
     // Snapshot, proof replay, final review and publication stay identical.
     if (threads) {
@@ -3653,7 +3657,6 @@ i32 applicationActions(i32 command,i32 opt,bool pinned,bool print,bool threads) 
     if (command==TEST) { send(TEST_RESULT); }
     if (command==BUILD) { send(PUBLISH); }
     if (command==RUN) { send(EXECUTE); }
-    return io_finish();
 }
 
 void adapterArguments(i32 declarations,i32 object,i32 adapter) {
@@ -3766,7 +3769,8 @@ i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matr
     }
     if (command==INTERPRET) { send(VM_RUN); return io_finish(); }
     if (command==TEST && opt<0) { send(TEST_VM); return io_finish(); }
-    return applicationActions(command,opt,pinned,print || command==TEST,threads);
+    applicationActions(command,opt,pinned,print || command==TEST,threads);
+    return io_finish();
 }
 
 i32 projectPlan(i32 command,i32 start) {
@@ -3857,7 +3861,7 @@ i32 projectPlan(i32 command,i32 start) {
             entry=true;
             continue;
         }
-        if (key==THREAD_FLAG && native && !threads) { threads=true; continue; }
+        if (key==THREAD_FLAG && (native || command==TEST) && !threads) { threads=true; continue; }
         if ((key==LOOPBACK || key==LOOPBACK_TLS) && !local && (native || command==LOCK)) {
             local=true;
             secure=key==LOOPBACK_TLS;
@@ -3968,6 +3972,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
     if (matrix && opt>=0) { return 2; }
+    if (threads && command==TEST && opt<0) { return 2; }
     if (!validTrace(trace,seed,steps,task,input,print,opt,guards)) { return 2; }
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
@@ -8014,7 +8019,10 @@ i32 filePlan(i32 command, i32 end) {
         send(PUBLISH);
         return io_finish();
     }
-    if (!local) { return applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,threads); }
+    if (!local) {
+        applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,threads);
+        return io_finish();
+    }
     loopbackPlan(secure,pin!=0);
     if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     if (secure) { send(TLS_LINK); } else { send(LINK); }
