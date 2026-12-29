@@ -10,6 +10,7 @@ fail() {
 }
 
 check=0
+install_tree=
 optimizer=
 installed=
 upgrade=
@@ -41,8 +42,10 @@ elif [ "$#" -eq 2 ] && [ "$1" = --from-installed ]; then
     installed=$2
 elif [ "$#" -eq 1 ] && [ "$1" = --check ]; then
     check=1
+elif [ "$#" -eq 1 ] && [ "$1" = --install-tree ]; then
+    install_tree=1
 elif [ "$#" -ne 0 ]; then
-    fail 'usage: sh tools/package-ir.sh [--check | --from-installed ABSOLUTE_DIR]'
+    fail 'usage: sh tools/package-ir.sh [--check | --install-tree | --from-installed ABSOLUTE_DIR]'
 fi
 if [ -n "$installed" ]; then
     case $installed in /*) ;; *) fail 'expected absolute installation path' ;; esac
@@ -59,6 +62,10 @@ llc=${C100_LLC:-llc}
 ld=${C100_LD:-ld}
 name=c100-ir-linux-x86_64
 out=build/$name.tar
+if [ -n "$install_tree" ]; then
+    [ ! -e "build/$name" ] && [ ! -L "build/$name" ] || fail 'installation already exists'
+    [ ! -e bin ] && [ ! -L bin ] || fail 'expected a bootstrap source checkout'
+fi
 if [ -n "$self" ]; then
     # Direct adapter owns the private directory and cleanup, even if
     # the current installation is read-only.
@@ -613,6 +620,23 @@ printf '\037\213\010\000\000\000\000\000\000\377\063\064\062\066\061\065\063\267
 # from data. Object files and textual IR are private build products.
 # The shell adapter may be non-executable in a source checkout; its
 # executable archive mode comes from the freshly compiled planner.
+stage_installation() {
+    # Publish only the distribution manifest. Keep auxiliary
+    # compilers, objects, IR, inputs and comparison tarballs private.
+    dest=$1
+    mkdir "$dest"
+    mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/std" "$dest/tests" "$dest/tests/cases" "$dest/tools"
+    for file in $programs $files; do
+        cp -P "$work/$file" "$dest/$file"
+        [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] &&
+            cmp "$work/$file" "$dest/$file" >&2 || fail "invalid staged file $file"
+    done
+    # A checkout carries tools/direct.sh as regular source. Only the
+    # copy inside the private verified installation is a launcher.
+    if [ -n "$upgrade" ] || [ -n "$install_tree" ]; then chmod 700 "$dest/bin/c100"; fi
+    for file in $programs; do [ -x "$dest/$file" ] || fail "non-executable $file"; done
+}
+
 publication_inputs() {
     printf '\000D%s' "$1"
     programs=
@@ -675,24 +699,21 @@ if [ -n "$self" ]; then
                 cmp "$file" "$work/$file" >&2 || fail "installed executable mismatch $file"
         done
     else
-        # Publish only the distribution manifest. Keep auxiliary
-        # compilers, objects, IR, inputs and comparison tarballs private.
-        dest=/proc/self/fd/9/installation
-        mkdir "$dest"
-        mkdir "$dest/bin" "$dest/compiler" "$dest/docs" "$dest/examples" "$dest/examples/network" "$dest/std" "$dest/tests" "$dest/tests/cases" "$dest/tools"
-        for file in $programs $files; do
-            cp -P "$work/$file" "$dest/$file"
-            [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] &&
-                cmp "$work/$file" "$dest/$file" >&2 || fail "invalid staged file $file"
-        done
-        # A checkout carries tools/direct.sh as regular source. Only the
-        # copy inside the private verified installation is a launcher.
-        if [ -n "$upgrade" ]; then chmod 700 "$dest/bin/c100"; fi
-        for file in $programs; do [ -x "$dest/$file" ] || fail "non-executable $file"; done
+        stage_installation /proc/self/fd/9/installation
     fi
     exit 0
 fi
 standard_snapshot
+if [ -n "$install_tree" ]; then
+    stage_installation "$work/installation"
+    "$work/installation/bin/c100" test >&2 || fail 'installed manifest tests failed'
+    # A competing directory or link must survive. GNU mv -n may
+    # return success when it skips the move.
+    mv -nT "$work/installation" "build/$name"
+    [ ! -e "$work/installation" ] || fail 'installation already exists'
+    printf '%s\n' "build/$name/bin/c100"
+    exit 0
+fi
 if [ "$check" = 1 ]; then
     cmp "$out" "$work/output" >&2
 else

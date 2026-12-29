@@ -1,8 +1,9 @@
 # Tooling migration
 
-[Addendum 002](../spec/C100-Addendum-002.md) defines the destination. There are two installations. The source-bootstrap distribution remains
-the default. The [standalone Linux x86-64 package](direct-dist.md)
-already rebuilds its own compiler and tools without a C compiler.
+[Addendum 002](../spec/C100-Addendum-002.md) defines the destination. The [Linux x86-64 installation](direct-dist.md) rebuilds its own compiler
+and tools without a C compiler. The [source bootstrap](../README.md#first-installation-from-source)
+can produce that same installation on a machine without C100.
+Keep the reference driver for independent comparisons.
 
 ## Standalone toolchain
 

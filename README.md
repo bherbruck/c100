@@ -1,6 +1,6 @@
 # C100
 
-C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. On Linux x86-64 the standalone compiler, written in C100, rebuilds itself and its tools using LLVM and GNU ld. The C99 driver remains the default while [full parity](docs/production.md#cutover-checks) is in progress.
+C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. On Linux x86-64 the standalone compiler, written in C100, rebuilds itself and its tools using LLVM and GNU ld. The installed `bin/c100` uses this compiler. The source bootstrap retains its C99 reference driver during [parity testing](docs/production.md#cutover-checks).
 
 ```c
 module demo;
@@ -70,9 +70,29 @@ The build uses LLVM and GNU ld. Its `bin/c100` uses the self-hosted compiler.
 ../c100-next/bin/c100 test
 ```
 
-### From a fresh checkout or the source distribution
+### First installation from source
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.176 distribution](docs/0.176.md), skip the first command.
+If you have no previous C100 installation, run the cold bootstrap once
+from the root of a trusted Linux x86-64 checkout. It needs a C99 compiler,
+Clang with opaque pointers, LLVM `llc`, matching `opt` and GNU ld.
+Choose a fresh checkout with no existing `build/c100-ir-linux-x86_64`.
+
+```sh
+sh bootstrap/stage0.sh --install
+export C100_HOME="$PWD/build/c100-ir-linux-x86_64"
+export PATH="$C100_HOME/bin:$PATH"
+c100 --version
+c100 run examples/midpoint.c100
+```
+
+This checks the independent bootstrap stages and runs the installed
+manifest before publishing the directory. Only the standalone tree
+needs to travel to the next machine. Its launcher never falls back to
+`build/c100`. Use the C100 upgrade command above for later checkouts.
+
+### Working on the reference compiler and source distribution
+
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.177 distribution](docs/0.177.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -89,7 +109,7 @@ build/c100 prove examples/midpoint.c100 --strict
 build/c100 test --lint
 ```
 
-The default build and cold bootstrap commands below need Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. From a trusted checkout, run the [acceptance tests](docs/acceptance.md) and compile the example with both the development compiler and the self-hosted compiler.
+The reference compiler and cold bootstrap commands below need Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. From a trusted checkout, run the [acceptance tests](docs/acceptance.md) and compile the example with both the development compiler and the self-hosted compiler.
 
 ```sh
 build/c100 test
@@ -181,4 +201,4 @@ No project license has been selected.
 
 [Hosted floating point](docs/0.45.md) includes directly rounded decimal literals, explicit fused operations and [bit-level differential tests](docs/float-testing.md). The [project proof command](docs/acceptance.md#proving-the-project-entry) checks the entry and its imports offline. Stage zero replays [imported product lemmas](docs/numerical-dependencies.md), checks the [exact product bound](docs/float-proofs.md) from Addendum 003 and distinguishes [one rounding from two](docs/multiply-add-proofs.md). The self-hosted stages check [product, fused and separate multiply-add contracts](docs/seed-float.md).
 
-Stage zero 0.176 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md), [inherited TCP input](docs/tcp.md) and [virtual time](docs/tasks.md#observing-virtual-time). The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. Use [parallel_map or parallel_try_map](docs/parallel-map.md) for ordered scalar jobs with optional cooperative cancellation. Native executables can [import C functions](docs/c-imports.md) with generated declarations. All four stages can build [C libraries](docs/seed-exports.md) with [typed callback registrations](docs/c-api.md#typed-callbacks). Programs can [operate sockets through a trusted adapter](docs/network-programs.md). C hosts can [call checked functions with borrowed views and records](docs/c-api.md), [run independent freestanding jobs in parallel](docs/parallel.md) and [serve checked transforms over sockets](docs/network.md). General OS event handling, parallel task scopes and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.177 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md), [inherited TCP input](docs/tcp.md) and [virtual time](docs/tasks.md#observing-virtual-time). The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. Use [parallel_map or parallel_try_map](docs/parallel-map.md) for ordered scalar jobs with optional cooperative cancellation. Native executables can [import C functions](docs/c-imports.md) with generated declarations. All four stages can build [C libraries](docs/seed-exports.md) with [typed callback registrations](docs/c-api.md#typed-callbacks). Programs can [operate sockets through a trusted adapter](docs/network-programs.md). C hosts can [call checked functions with borrowed views and records](docs/c-api.md), [run independent freestanding jobs in parallel](docs/parallel.md) and [serve checked transforms over sockets](docs/network.md). General OS event handling, parallel task scopes and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
