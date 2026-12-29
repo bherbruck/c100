@@ -52244,6 +52244,102 @@ void irReduce(i32 t, i32 head, bool dot) {
     irJump(head+2);
 }
 
+// A one-byte right shift runs backward over a mutable slice. Require
+// a checked, direct cursor, the same array and index in each access,
+// and a side-effect-free comparison. No contracts or other statements.
+bool irPredecessor(i32 p,i32 cursor) {
+    return irSameId(p,cursor) && kind(p+1)==45 && io_get(LEFT,p+1)==p &&
+        io_get(RIGHT,p+1)==p+2 && kind(p+2)==INT && magnitude(p+2,0)==1;
+}
+
+bool irByteShift(i32 t) {
+    // while (i>0 && xs[i-1]>key) { xs[i]=xs[i-1]; i=i-1; }
+    if (!irTransform() || reg(CLAUSE)!=0 || at()!=t+35 || io_get(PUBLIC,t)!=t+15) { return false; }
+    i32 i=t+2;
+    i32 xs=t+6;
+    i32 op=kind(t+12);
+    if (kind(i)!=ID || valueType(i)!=USIZE || io_get(NATIVE_NAMES,io_get(LEFT,i))<0 ||
+        kind(t+3)!=62 || io_get(LEFT,t+3)!=i || io_get(RIGHT,t+3)!=t+4 ||
+        kind(t+4)!=INT || magnitude(t+4,0)!=0 || kind(t+5)!=AND ||
+        io_get(LEFT,t+5)!=t+3 || io_get(RIGHT,t+5)!=t+12) { return false; }
+    if (kind(xs)!=ID || !mutableSlice(valueType(xs)) || element(valueType(xs))!=U8 ||
+        kind(t+7)!=INDEX || io_get(LEFT,t+7)!=xs || io_get(RIGHT,t+7)!=t+9 ||
+        !irPredecessor(t+8,i) || kind(t+11)!=93 ||
+        (op!=62 && op!=60 && op!=LE && op!=GE && op!=EQ && op!=NE) ||
+        io_get(LEFT,t+12)!=t+7 || io_get(RIGHT,t+12)!=t+13 ||
+        kind(t+13)!=ID || valueType(t+13)!=U8 || kind(t+14)!=41) { return false; }
+    return irSameId(t+16,xs) && kind(t+17)==INDEX && io_get(LEFT,t+17)==t+16 &&
+        io_get(RIGHT,t+17)==t+18 && irSameId(t+18,i) && kind(t+19)==93 && kind(t+20)==61 &&
+        irSameId(t+21,xs) && kind(t+22)==INDEX && io_get(LEFT,t+22)==t+21 &&
+        io_get(RIGHT,t+22)==t+24 && irPredecessor(t+23,i) && kind(t+26)==93 &&
+        kind(t+27)==59 && irSameId(t+28,i) && kind(t+29)==61 &&
+        irPredecessor(t+30,i) && kind(t+33)==59 && kind(t+34)==125;
+}
+
+void irShiftStep(i32 cmp,i32 base,i32 key,i32 pos,i32 prev,i32 copyByte,i32 next,i32 done,i32 hint) {
+    // 0 < pos <= first < size. The descending cursor cannot wrap.
+    // Copy the single byte already read by the comparison.
+    irDef(prev); /* sub i64  */ irText(18244980608383731); irRef(pos); /* , 1\n */ irText(21778476);
+    i32 byte=irReadItem(irElementAddress(base,prev,U8),U8);
+    irBranch(irBinary(cmp,U8,byte,key),copyByte,done);
+    irLabel(copyByte);
+    irSaveThrough(irElementAddress(base,pos,U8),U8,byte);
+    i32 more=irFresh();
+    irDef(more); /* icmp ne i64  */ irText2(7584509763587371497,530998); irRef(prev); /* , 0\n */ irText(21762092);
+    irBranchHint(more,next,done,hint);
+}
+
+void irShiftIncoming(i32 value,i32 predBlock) {
+    /*  ], [  */ irText(1124007095968); irRef(value); /* , %b */ irText(206131244); irNum(predBlock);
+}
+
+void irShiftBytes(i32 t,i32 head) {
+    // A zero cursor stops without observing the slice. A starting
+    // cursor at or past the end must run the original checked loop.
+    // At exactly len a false comparison can exit without a write,
+    // while a true comparison traps at the destination.
+    i32 first=irExpr(t+2,0);
+    i32 active=irFresh();
+    i32 check=irFresh();
+    irDef(active); /* icmp ne i64  */ irText2(7584509763587371497,530998); irRef(first); /* , 0\n */ irText(21762092);
+    irBranch(active,check,head+2);
+    irLabel(check);
+    i32 seq=irExpr(t+6,0);
+    i32 size=irSlicePart(seq,1);
+    i32 base=irSlicePart(seq,0);
+    i32 fits=irFresh();
+    i32 entry=irFresh();
+    i32 loop=irFresh();
+    i32 copyFirst=irFresh();
+    i32 second=irFresh();
+    i32 copySecond=irFresh();
+    i32 done=irFresh();
+    irDef(fits); /* icmp ult i64  */ irText2(2371624221749768681,67967849); irPair(first,size); irByte(10);
+    irBranchHint(fits,entry,head,1);
+    irLabel(entry);
+    i32 key=irExpr(t+13,0);
+    irJump(loop);
+    // Two guarded steps share a back edge. Each can stop before
+    // writing, or immediately after shifting into position one.
+    irLabel(loop);
+    i32 pos=irFresh();
+    i32 prev=irFresh();
+    i32 next=irFresh();
+    irDef(pos); /* phi i64 [  */ irText2(6575486038059938928,32); irRef(first); /* , %b */ irText(206131244); irNum(entry);
+    irShiftIncoming(next,copySecond); /*  ]\n */ irChars(32093010);
+    irShiftStep(t+12,base,key,pos,prev,copyFirst,second,done,0);
+    irLabel(second);
+    irShiftStep(t+12,base,key,prev,next,copySecond,loop,done,2);
+    irLabel(done);
+    i32 last=irFresh();
+    irDef(last); /* phi i64 [  */ irText2(6575486038059938928,32); irRef(pos); /* , %b */ irText(206131244); irNum(loop);
+    irShiftIncoming(prev,copyFirst);
+    irShiftIncoming(prev,second);
+    irShiftIncoming(next,copySecond); /*  ]\n */ irChars(32093010);
+    /* store i64  */ irText2(3777857109205187187,32); irRef(last); irSlot(io_get(LEFT,t+2));
+    irJump(head+2);
+}
+
 void irLoopHead(i32 token) {
     i32 head = irFresh();
     i32 body = irFresh();
@@ -52268,11 +52364,13 @@ void irLoopEnd(i32 token, i32 leaves) {
     if (leaves == 0) { irRestore(token); irJump(head); }
     irLabel(head+3);
     bool dot = irDotReduction(token);
-    if (dot || irReduction(token)) {
+    bool shift=irByteShift(token);
+    if (shift || dot || irReduction(token)) {
         // The guarded clone shares the original loop's logical frame.
         i32 saved = io_get(NATIVE_NAMES,1);
         if (irTransform()) { set(NATIVE_NAMES,1,-1); }
-        irReduce(token,head,dot);
+        if (shift) { irShiftBytes(token,head); }
+        else { irReduce(token,head,dot); }
         if (irTransform()) { set(NATIVE_NAMES,1,saved); }
     }
     else { irJump(head); }

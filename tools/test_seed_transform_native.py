@@ -21,6 +21,69 @@ sys.path.insert(0, str(ROOT / "bench"))
 from direct import kernel_cases, combined_cases, split_program
 
 
+SHIFT_TEST = """module shift;
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    usize i=cast<usize>(src[0]);
+    if(src[0]==255){i=18446744073709551615;}
+    u8 key=src[1];
+    while(i>0 && dst[i-1]>key){dst[i]=dst[i-1];i=i-1;}
+    #check(src[2]==0);
+    return cast<i32>(i);
+}
+"""
+
+
+def shift_budget(frames):
+    # At exactly len the predecessor is readable. The destination
+    # only traps when the comparison succeeds. Use both outcomes.
+    return """
+int test_runner(void) {
+    const uint8_t keys[]={0,1,3,4,5,7,255};
+    for(unsigned length=0;length<=8;length++)
+    for(unsigned first=0;first<=10;first++)
+    for(unsigned k=0;k<sizeof keys;k++)
+    for(unsigned fail=0;fail<2;fail++)
+    for(unsigned shortfall=0;shortfall<2;shortfall++){
+        uint8_t in[3]={first==10?255:first,keys[k],fail};
+        uint8_t dst[10], expected[10];
+        for(unsigned j=0;j<10;j++) dst[j]=expected[j]=j;
+        size_t cells=FRAME+3+length-shortfall;
+        int32_t answer=-99;
+        unsigned i=first;
+        int trap=shortfall?7:i>length?6:0;
+        while(!trap && i>0 && expected[i]>keys[k]){
+            if(i==length){trap=6;break;}
+            expected[i+1]=expected[i];
+            --i;
+        }
+        if(!trap && fail) trap=3;
+        scratch[cells]=123456;
+        CHECK(checked_run(scratch,cells,in,3,dst+1,length,&answer)==trap);
+        CHECK(scratch[cells]==123456);
+        CHECK(answer==(trap?-99:(int32_t)i));
+        for(unsigned j=0;j<10;j++) CHECK(dst[j]==(trap?j:expected[j]));
+    }
+    return 0;
+}
+""".replace("FRAME", str(frames["transform_main"]))
+
+
+def shift_checks(stream):
+    # A two-step cursor has four exits and two explicit decrements.
+    for op in (">", "<", "==", "!=", "<=", ">="):
+        src = SHIFT_TEST.replace("]>key", "]"+op+"key")
+        ir = run(stream, "--transform", data=src.encode())
+        assert len(re.findall(rb"= sub i64 %x\d+, 1\n", ir)) == 2
+    for original, replacement in (
+            ("i>0", "i>1"), ("i>0", "i>=0"), ("i-1]>key", "i-2]>key"),
+            ("dst[i]=", "dst[0]="), ("=dst[i-1]", "=src[i-1]"),
+            ("=dst[i-1]", "=dst[i-2]"), ("i=i-1", "i=i-2"),
+            ("key){", "key) #invariant(i<=dst.len){")):
+        src = SHIFT_TEST.replace(original, replacement)
+        ir = run(stream, "--transform", data=src.encode())
+        assert not re.search(rb"= sub i64 %x\d+, 1\n", ir), replacement
+
+
 STAGING = """module grouped;
 i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
     usize i=0;
@@ -940,7 +1003,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "shift"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1160,6 +1223,7 @@ def main():
         return
     reject(args.stream)
     retain_checks(args.stream)
+    shift_checks(args.stream)
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
@@ -1176,6 +1240,7 @@ def main():
         probe(tmp, args, "recovery", cross.TRAPS, cross.RECOVERY, "c100_run")
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
         probe(tmp, args, "staging", STAGING, CHECK_STAGING)
+        probe(tmp, args, "shift", SHIFT_TEST, shift_budget)
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
         probe(tmp, args, "trees", TREES, check_trees)
         probe(tmp, args, "identity", IDENTITY, check_identity)

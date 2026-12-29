@@ -369,6 +369,28 @@ accumulator by its initial value plus 65,025 per remaining iteration.
 If either proof fails the original loop runs from the original counter,
 preserving the first trap and all earlier effects.
 
+An ABI 2 transform can shift bytes toward the right while walking
+backwards over a mutable slice. The selector checks the exact loop body,
+expression tree and resolved bindings. This example uses a `usize` cursor
+and a `u8` key. Other integer comparisons against the key also qualify.
+
+```c100
+while (i > 0 && bytes[i - 1] > key) {
+    bytes[i] = bytes[i - 1];
+    i = i - 1;
+}
+```
+
+A zero cursor exits before reading the slice. For `0 < i < bytes.len`,
+each step reads the preceding byte, compares it and conditionally writes
+it at the cursor. Two steps share a back edge. Both steps test for zero
+after moving the cursor, so the next subtraction and both accesses
+stay in range. Loop contracts, extra statements, changes to the stride
+and cursors at or past the end use the ordinary checked loop. At exactly
+`bytes.len` a false comparison can exit normally while a successful
+comparison traps on the write. The original loop preserves this order.
+Both paths use the same logical scratch and depth charges.
+
 For ABI 2 transforms, a direct recursive call can return its evaluated
 argument locally when the callee opens with `if (x < literal) { return x; }`.
 This requires one integer parameter, the same return type, no contracts
