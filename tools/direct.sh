@@ -2942,33 +2942,65 @@ if [ -z "$entries" ]; then
     exit 0
 fi
 
-# The planner validates the complete status stream before displaying
-# any successes. A failed or interrupted producer omits the sentinel.
+# Pass worker bytes to C100 without first filtering them through a
+# shell variable. The planner binds the result to this name and mode.
+check_root() {
+    printf '\000Q%s%s\000' "$kind" "$name" || exit 2
+    code=0
+    compile --check-json "$kind" "$source" "$root" "$bin/.." || code=$?
+    printf '\000%s\000' "$code"
+}
 check_roots() {
+    exec 7< "$root" 8< "$base"
+    if [ -n "$pins" ]; then exec 9< "$pins"; fi
+    case $actions in
+        1) kind=, ;;
+        2) kind=- ;;
+        *) exit 2 ;;
+    esac
     printf '\000C%s\000' "$total" || exit 2
     while IFS= read -r name; do
         source=$base/$name
         if [ -n "$pins" ]; then pin=$pins/$name.lock; fi
-        case $actions in
-            1) kind=. ;;
-            2) kind=/ ;;
-            *) exit 2 ;;
-        esac
         status=0
-        compile --check-json "$kind" "$source" "$root" "$bin/.." >&2 || status=$?
+        receipt=$(check_root | "$bin/c100-plan" --interpret) || status=$?
         case $status in
-            0) ;;
-            1) printf 'FAIL tests/%s: source rejected\n' "$name" >&2 ;;
+            0) [ "$receipt" = ok ] || fail 'missing check receipt' ;;
+            1) [ -n "$receipt" ] || fail 'missing check diagnostic'
+               printf '%s\n' "$receipt" >&2 ;;
             *) fail "cannot check tests/$name (tool or input failure, source limit 4 MiB)" ;;
         esac
         printf '%s%s\000' "$status" "$name" || exit 2
     done <<EOF
 $names
 EOF
+    printf '\000' || exit 2
+    # The canonical listing is checked against every reported root.
+    # Check permits extra lock directory entries, unlike lock --verify.
+    directory "$root"
+    directory "$base"
+    [ "$root" -ef /proc/self/fd/7 ] && [ "$base" -ef /proc/self/fd/8 ] || fail 'project directories changed'
+    if [ -n "$pins" ]; then
+        directory "$pins"
+        [ "$pins" -ef /proc/self/fd/9 ] || fail 'lock directory changed'
+    fi
+    while IFS= read -r name; do
+        [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] || fail 'project input changed'
+        if [ -n "$pins" ]; then
+            [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] && [ -r "$pins/$name.lock" ] ||
+                fail 'project lock changed'
+        fi
+    done <<EOF
+$names
+EOF
+    directory_names "$base" | "$bin/c100-plan" --interpret || fail 'invalid final project inventory'
     printf '\000'
 }
 if [ "$project" = 62 ] && [ "$1" = check ]; then
-    check_roots | "$bin/c100-plan" --interpret
+    check_roots | "$bin/c100-plan" --interpret || {
+        if [ "$?" = 1 ]; then exit 1; fi
+        fail 'incomplete check results or changed test inventory'
+    }
     exit 0
 fi
 

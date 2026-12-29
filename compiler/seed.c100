@@ -24326,7 +24326,8 @@ bool namedTask() { return taskJson() || taskInventory(); }
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
     // Private '.' and '/' are unlocked and locked suite diagnostics.
-    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<46 ||
+    // ',' and '-' add checked receipts for the installed suite driver.
+    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<44 ||
         (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic() && !coreJson() && !taskJson())) { return false; }
     return jsonFieldArgs(jsonNames(),size);
 }
@@ -25279,9 +25280,23 @@ void jsonInstanceError(i32 code,i32 begin,i32 end,i32 item) {
 
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     if (coreJson()) { set(VM_FRAME,JSON_LOWERING,0); }
-    // Suite checks use the same graph as check --json. Only the
-    // failing root emits text, directly to the diagnostic descriptor.
-    if (io_async(-2,0)<48) {
+    // Bind each suite result to its lock mode and actual root, even
+    // for an error in an imported file. The unescaped basename contains
+    // only printable bytes, as required by the suite planner.
+    if (io_mode()==CHECK_JSON && io_async(-2,0)<46) {
+        irByte(io_async(-2,0));
+        i32 first=jsonNames();
+        i32 p=first;
+        while (io_async(-2,p)!=0) {
+            if (io_async(-2,p)==47) { first=p+1; }
+            p=p+1;
+        }
+        while (first<p) { irByte(io_async(-2,first)); first=first+1; }
+        if (code==0) { irByte(1); } else { irByte(2); }
+    }
+    // Retain the original text on rejection and silence on success
+    // for the older diagnostic-only modes.
+    if (io_async(-2,0)<48 && (code!=0 || io_async(-2,0)>=46)) {
         if (code==0) { return; }
         i32 base=jsonPath(begin);
         irByte(58); irByte(32); irByte(69); diagnosticDigits(code);

@@ -209,6 +209,85 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
             bad = subprocess.run([planner, "--interpret"], env=offline, input=raw,
                                  capture_output=True, timeout=5)
             assert bad.returncode == 2 and not bad.stdout, (bad, raw)
+        # The worker also accepts the two old diagnostic-only modes.
+        # A successful frame must identify its exact root and lock mode,
+        # contain a complete check, and agree with the observed exit.
+        worker = driver.with_name("c100-ir")
+        def raw(kind, body, status):
+            sample = root/"a.c100"
+            sample.write_bytes(body)
+            command = 'exec "$1" --check-json "$2" "$5" "$3" "$4" < "$5" 3< "$3" 4< "$4"'
+            result = subprocess.run(["/bin/sh","-c",command,"raw",worker,kind,root,install,sample],
+                                    env=offline,capture_output=True,timeout=5)
+            assert result.returncode==status and not result.stderr,result
+            return result.stdout
+        valid = b"module a; i32 value(){return 42;}"
+        invalid = valid.replace(b"42",b"false")
+        success = raw(",",valid,0)
+        failure = raw(",",invalid,1)
+        assert raw(".",valid,0)==b""
+        assert success==b",a.c100\1"+raw("0",valid,0)
+        assert failure==b",a.c100\2"+raw(".",invalid,1)
+
+        def verify(data,status=2,expected=b""):
+            result = subprocess.run([planner,"--interpret"],input=data,env=offline,
+                                    capture_output=True,timeout=5)
+            assert (result.returncode,result.stdout,result.stderr)==(status,expected,b""),result
+        request = b"\0Q,a.c100\0"
+        ok = request+success+b"\0000\0"
+        bad = request+failure+b"\0001\0"
+        verify(ok,0,b"ok\n")
+        verify(bad,1,raw(".",invalid,1)+b"FAIL tests/a.c100: source rejected\n")
+        for broken in (ok[:-1],ok+b"x",bad[:-1],ok.replace(b"a.c100",b"b.c100",1),
+                       ok.replace(b",",b"-",1),request+b"\0000\0",request+success+b"\0001\0",
+                       request+failure+b"\0000\0",request+success*2+b"\0000\0",
+                       ok.replace(b'"ok":true',b'"ok":false'),bad.replace(b"E0400",b"T0400"),
+                       bad.replace(b" at [",b" @ ["),bad.replace(b"\n",b"\nmore\n")):
+            verify(broken)
+        rows = b"\0C2\0000a.c100\0001b.c100\0\0"
+        final = b"a.c100\nb.c100\n\0"
+        verify(rows+final,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n")
+        for listing in (final[:-1],b"a.c100\n\0",b"a.c100\nc.c100\n\0",b"b.c100\na.c100\n\0"):
+            verify(rows+listing)
+
+        # A late compiler failure or change to the inventory must not
+        # display a successful prefix, even when the first roots passed.
+        real = worker.with_suffix(".real")
+        worker.rename(real)
+        late = cases/"late.c100"
+        try:
+            worker.write_text(r"""#!/bin/sh
+set -eu
+real=${0%/*}/c100-ir.real
+if [ "${3##*/}" != z.c100 ]; then exec "$real" "$@"; fi
+case $FAULT in
+    silent) exit 0 ;;
+    swap) exec "$real" "$1" "$2" "wrong.c100" "$4" "$5" ;;
+esac
+"$real" "$@"
+case $FAULT in
+    append) printf '\000' ;;
+    add) printf 'module late;' > "$LATE" ;;
+    replace) "$MOVE" "$DIR" "$OLD"; "$COPY" -a "$OLD" "$DIR" ;;
+esac
+""")
+            worker.chmod(0o700)
+            for fault in ("silent","swap","append","add"):
+                offline.update(FAULT=fault,LATE=str(late))
+                assert not run(*args,status=2).stdout
+            assert late.exists()
+            late.unlink()
+            for directory in (cases,locks):
+                saved_dir = work/"saved dir"
+                offline.update(FAULT="replace",MOVE=shutil.which("mv"),COPY=shutil.which("cp"),
+                               DIR=str(directory),OLD=str(saved_dir))
+                assert not run(*pinned,status=2).stdout
+                assert saved_dir.exists()
+                shutil.rmtree(directory)
+                saved_dir.rename(directory)
+        finally:
+            real.replace(worker)
+        assert run(*pinned).stdout.splitlines()==good
         driver.with_name("c100-ir").unlink()
         assert not run(*args, status=2).stdout
     else:

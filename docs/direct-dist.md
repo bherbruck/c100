@@ -571,9 +571,20 @@ root and a final count on stdout. The compiler sends the first failure per
 rejected root to stderr, including the failing file, file-relative byte
 range, code and diagnostic. It escapes control characters in paths using
 JSON conventions. The launcher continues checking the remaining files.
-The C100 planner requires a complete set of ordered statuses before
-printing any successes. A source rejection returns 1. An unreadable or
-oversized input, interrupted compiler or incomplete result set returns 2.
+The C100 planner checks that each worker returns the selected root
+name and lock mode, the expected exit status and either a complete
+successful check report or a source diagnostic. An empty successful
+exit cannot mark a file as checked. Before printing any successes it
+compares the ordered results with a fresh listing of the test roots.
+The driver also checks the original project, test and lock directory
+identities, and that every selected source and pin remains a readable
+regular file. Unrelated files in the lock directory remain permitted.
+
+A source rejection returns 1. An unreadable or oversized input, an
+interrupted compiler, an incomplete response or a changed root list
+returns 2 without a summary. Checks can run with an empty `PATH` and
+no writable temporary directory. Keep source and pin contents stable
+during a suite check. Each root is checked once with its own imports.
 A check does not execute tests, even if they have a valid entry point.
 
 Use `test --project DIR --async NAME` to select a zero-argument async
