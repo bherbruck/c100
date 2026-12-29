@@ -239,10 +239,13 @@ POINTER_ERRORS = {
         "type A=fn(i32 n)->i32 #requires(n>0);type B=fn(i32 x)->i32 #requires(x>1);"
         "type F=fn(A[2])->i32;i32 g(B[2] v){return 0;}i32 main(){F f=g;return 0;}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;type Row=A[2];type Pair=B[2];"
-        "i32 g(Row* v){Pair* p=v;return 0;}",
-        "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;Option<A[2]> g(Option<B[2]> x){return x;}",
+        "i32 g(Row* v){Pair* p=v;return 0;}"
+        "i32 main(){return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;Option<A[2]> g(Option<B[2]> x){return x;}"
+        "i32 main(){return 0;}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32;type Row=A[2];type Pair=B[2];"
-        "i32 g(Row* v){mut Pair* p=v;return 0;}",
+        "i32 g(Row* v){mut Pair* p=v;return 0;}"
+        "i32 main(){return 0;}",
         "type A=fn(i32 n)->i32 #requires(n>0);type B=fn(i32 x)->i32 #requires(x>1);"
         "type F=fn(mut Option<A>*)->i32;i32 sink(mut Option<B>* p){return 0;}"
         "i32 main(){F f=sink;return 0;}",
@@ -263,9 +266,12 @@ POINTER_ERRORS = {
         "void put(i32* x){}i32 main(){Write f=put;return 0;}",
     ],
     "E0500": [
-        "type A=fn(i32)->i32;type Row=A[2];void bad(mut Row* p){auto q=&mut (*p)[0];auto f=(*p)[1];*q=f;}",
-        "type A=fn(i32)->i32;type Row=A[2];void bad(own Row* p){auto q=&(*p)[0];free(p);auto v=*q;}",
-        "type A=fn(i32)->i32;type Row=A[2];void bad(Row* p){auto q=&mut (*p)[0];}",
+        "type A=fn(i32)->i32;type Row=A[2];void bad(mut Row* p){auto q=&mut (*p)[0];auto f=(*p)[1];*q=f;}"
+        "i32 main(){return 0;}",
+        "type A=fn(i32)->i32;type Row=A[2];void bad(own Row* p){auto q=&(*p)[0];free(p);auto v=*q;}"
+        "i32 main(){return 0;}",
+        "type A=fn(i32)->i32;type Row=A[2];void bad(Row* p){auto q=&mut (*p)[0];}"
+        "i32 main(){return 0;}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(own A*)->i32;"
         "i32 sink(own B* p){free(p);return 0;}i32 add(i32 n){return n+1;}"
         "i32 main(){F f=sink;own A* p=alloc(add);auto loan=&*p;auto n=f(move p);return (*loan)(n);}",
