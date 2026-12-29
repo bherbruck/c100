@@ -32261,6 +32261,14 @@ bool irCoreScalar(i32 k) {
     return k == BOOL || enumType(k) || integerWidth(k) != 0 || irCoreThin(k);
 }
 
+// Loans stay in checked frames. Keep them out of irCoreScalar so
+// records, arrays and tags cannot acquire pointer fields.
+bool irCoreLoan(i32 k) {
+    if (!loan(k)) { return false; }
+    i32 item = pointee(k);
+    return item > 0 && irCoreScalar(item);
+}
+
 // Record fields and tag branches may each own a one-dimensional
 // array. The layout pass has checked every edge and forward reference.
 // Validate its element once, retaining the complete logical width for
@@ -32301,6 +32309,7 @@ i32 irCoreWidth(i32 k, i32 t) {
     // just the base and extent even when elements span multiple cells.
     if (arrayType(k) && irCorePayload(arrayElement(k))) { return cells(k); }
     if (sliceType(k) && irCorePayload(element(k))) { return 2; }
+    if (irCoreLoan(k)) { return 1; }
     if (callbackRef(k)) { return 2; }
     if (closure(k)) {
         // A concrete closure has a statically known target. The checked
@@ -32396,7 +32405,17 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
     // argument checking. Ordinary functions may use the same names.
     if (op == BATCH) { coreRefusal(BATCH,0,0); }
     if (floatBuiltin(op)) { coreRefusal(F64,0,0); }
-    if (op == ADDRESS || op == MOVE || op == DEREF) { reject(700,t); }
+    if (op == ADDRESS) {
+        // Only borrow a named scalar slot. No projected places or
+        // pointer reborrows. The checked IR reserves both the unary
+        // result above and the address of the source binding.
+        i32 name = io_get(LEFT,t);
+        if (!irCoreLoan(ty) || io_get(RIGHT,t) != 0 ||
+            bindingType(name) != pointee(ty)) { reject(700,t); }
+        irCorePlace(name);
+    }
+    if (op == DEREF && !irCoreLoan(valueType(io_get(LEFT,t)))) { reject(700,t); }
+    if (op == MOVE) { reject(700,t); }
 }
 
 // C exports are produced only after the complete program has passed
@@ -33134,7 +33153,8 @@ void coreOperations(i32 first) {
 }
 
 void irProfile(i32 first) {
-    if (irTransform()) { coreOperations(first); }
+    bool core = irTransform();
+    if (core) { coreOperations(first); }
     // Reject extensions before lowering. In particular never substitute
     // another code generator or omit a top-level declaration.
     i32 i = first;
@@ -33142,9 +33162,22 @@ void irProfile(i32 first) {
         i32 k = kind(i);
         // Unknown directives are language errors in every engine.
         if (k == UNSUPPORTED) { reject(200,i); }
-        if (irTransform() && (k == F32 || k == F64 || k == DECIMAL)) { coreRefusal(F64,0,0); }
-        if (irTransform() && (k == 38 || k == MUT || k == MOVE)) { reject(700,i); }
-        // '&' is only admitted inside an explicit capture list.
+        if (core && (k == F32 || k == F64 || k == DECIMAL)) { coreRefusal(F64,0,0); }
+        if (core && k == MOVE) { reject(700,i); }
+        if (core && k == 38) {
+            // Explicit captures are skipped as a group below. Other
+            // addresses must start with &name or &mut name. The typed
+            // expression guard rejects projected and non-scalar places.
+            i32 name = i+1;
+            if (kind(name) == MUT) { name = name+1; }
+            if (kind(name) != ID) { reject(700,i); }
+        }
+        if (core && k == MUT && kind(i-1) != 38) {
+            // A typed exclusive binding must have the form mut T*.
+            i32 item = kind(i+1);
+            if ((item != ID && item != BOOL && integerWidth(item) == 0) ||
+                kind(i+2) != 42) { reject(700,i); }
+        }
         if (k == FN && kind(i+1) == 91) {
             i = i+2;
             while (kind(i) == 38 || kind(i) == ID || kind(i) == 44) { i = i+1; }
@@ -33153,7 +33186,7 @@ void irProfile(i32 first) {
             continue;
         }
         if (k == C_IMPORT && (loopbackMode() || foreignProgram())) { i = i+1; continue; }
-        if ((irTransform() || irApi()) && (k == ALLOC || k == FREE || k == OWN || k == ARENA)) { reject(700,i); }
+        if ((core || irApi()) && (k == ALLOC || k == FREE || k == OWN || k == ARENA)) { reject(700,i); }
         if (k==TYPE && kind(i+1)==ID && kind(i+2)==61 &&
             sliceKeyword(kind(i+3)) && kind(i+4)==60 &&
             (kind(i+5)==BOOL || kind(i+5)==ID || numberType(kind(i+5)))) {

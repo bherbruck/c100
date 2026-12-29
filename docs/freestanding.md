@@ -234,6 +234,24 @@ distinguishes a missing value from a failed search with a nested
 returns a record with an optional mask offset. Both branches of each
 tag must fit the profile, including branches absent from the input.
 
+A named local integer, Boolean or enum can be borrowed with `&value`
+or `&mut value` and read with `*p`. Exclusive loans also allow `*p = x`.
+Internal functions can take a shared or exclusive loan such as `i32*`
+or `mut i32*`. The checker enforces exclusivity through the last use,
+including uses by a capturing lambda. Loans cannot be returned or
+passed across the embedding boundary. For example, this entry returns
+42 and needs 12 frame cells including its link.
+
+```c100
+module borrowed;
+
+i32 main() {
+    i32 a = 41;
+    auto p = &a;
+    return *p + 1;
+}
+```
+
 A synchronous thin `fn` can name a function or a capture-free lambda.
 Programs can pass and return these values, store them in record fields,
 arrays and slices, and embed fixed [dispatch tables](../examples/seed_dispatch.c100)
@@ -252,11 +270,15 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, pointer operations, floating point,
-workers and tasks. Unsupported operations in unused concrete functions
-also cause rejection. The wider language profile remains available
-through the stage-zero driver.
+arrays of arrays, allocation, borrows of aggregates, fields or indexed
+elements, reborrows such as `&*p`, floating point, workers and tasks.
+Use a binding to dereference a loan. The standalone frontend still
+rejects an immediate dereference such as `*(&x)`.
+Unsupported operations in unused concrete functions also cause rejection.
+The wider language profile remains available through the stage-zero driver.
 
+A scalar loan occupies one cell. Taking an address charges both the
+address of the source binding and the result of the unary expression.
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
 A thin function occupies one cell. An indirect call evaluates its target
