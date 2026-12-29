@@ -3241,16 +3241,36 @@ bool compatibleTag(i32 k, i32 ty) {
     return k == OK || k == ERR;
 }
 
-// Stage zero diagnoses the outer propagation before checking its
-// operand. Keep the operand's start and include every trailing '?'.
+// Stage zero rejects an outer index or propagation before checking
+// its operand. A field alone still ends at its first forbidden member.
+// Scan only on the error path, without binding any index expressions.
 void rejectClause(i32 t) {
     i32 last = at() - 1;
     i32 next = at();
-    while (kind(next) == 41) { next = next + 1; }
-    while (kind(next) == 63) {
+    while (true) {
+        while (kind(next) == 41) { next = next + 1; }
+        if (kind(next) == 46 && kind(next+1) == ID) {
+            next = next + 2;
+            continue;
+        }
+        if (kind(next) == 91) {
+            i32 brackets = 1;
+            next = next + 1;
+            while (brackets > 0) {
+                i32 k = kind(next);
+                if (k == 0 || k == 59 || k == 123 || k == 125) {
+                    fail(400,start(t),finish(last));
+                }
+                if (k == 91) { brackets = brackets + 1; }
+                if (k == 93) { brackets = brackets - 1; }
+                next = next + 1;
+            }
+            last = next - 1;
+            continue;
+        }
+        if (kind(next) != 63) { break; }
         last = next;
         next = next + 1;
-        while (kind(next) == 41) { next = next + 1; }
     }
     fail(400, start(t), finish(last));
 }
@@ -4401,7 +4421,8 @@ i32 tree(i32 min) {
             expect(93);
             set(START, t, start(a));
             set(END, t, finish(at() - 1));
-            if (reg(CLAUSE) != 0 || !sequence(valueType(a))) { reject(400, t); }
+            if (reg(CLAUSE) != 0) { rejectClause(t); }
+            if (!sequence(valueType(a))) { reject(400, t); }
             if (owner != 0 && !liveOwner(owner)) { reject(500, t); }
             if (mutableSlice(valueType(a))) { includeEffects(reg(CURRENT), EXTERNAL); }
             set(KIND, t, INDEX);
@@ -4432,7 +4453,8 @@ i32 tree(i32 min) {
                 pointerMode(a);
                 ty = dereference(a);
             }
-            if (!recordType(ty) || reg(CLAUSE) != 0) { reject(400, dot); }
+            if (reg(CLAUSE) != 0) { rejectClause(dot); }
+            if (!recordType(ty)) { reject(400, dot); }
             i32 field = lookupIn(name, io_get(ARITY, ty - STRUCT_BASE));
             if (field == 0) { reject(301, dot); }
             if (bindingIndex()) { bindingUseSpan(name,start(dot),finish(dot)); }

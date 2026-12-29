@@ -1301,6 +1301,27 @@ def guarded_checks(cli, zero):
     print("Guarded check JSON matched file and project replay, ordered sets and rejection spans")
 
 
+def aggregate_clauses(cli, zero):
+    """A forbidden index covers its full operand, even inside a contract."""
+    header = "module packet;struct Packet{u8[1024] bytes;};"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "packet.c100"
+        for expr, span in (
+            ("x.bytes[1023]", "x.bytes[1023]"),
+            ("x.bytes[other[2]]", "x.bytes[other[2]]"),
+            ("x.inner.bytes[0][1]", "x.inner.bytes[0][1]"),
+            ("(x.bytes)[0]?", "x.bytes)[0]?"),
+            ("x.bytes[0].field", "x.bytes[0]"),
+            ("x.bytes.len", "x.bytes"),
+        ):
+            source = header + f"async i32 carry(Packet x) #ensures({expr}==2){{return 0;}}"
+            path.write_text(source)
+            for compiler in (zero, cli):
+                result = json.loads(run(compiler, "check", path, "--json", status=1))
+                diag = result["diagnostics"][0]
+                assert diag["code"] == "E0400" and source[diag["start"]:diag["end"]] == span, diag
+
+
 def compare(cli, zero):
     def check(*args, status=0):
         standalone, reference = [json.loads(run(exe, "check", *args, "--json", status=status))
@@ -1541,4 +1562,5 @@ if __name__ == "__main__":
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())
+    aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())
