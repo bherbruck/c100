@@ -3007,6 +3007,45 @@ i32 main(){
 """.replace("ZEROS", ",".join(["0"] * 64))
 
 
+def pair_equivalence(pack, source):
+    """Compare the scheduled passes with ordered leftmost pair substitution."""
+    table = source.split(b"PackedPairs irPairs() {", 1)[1].split(b"];", 1)[0]
+    pairs = [int(word).to_bytes(2, "little") for word in re.findall(rb"[0-9]+", table)]
+    assert len(pairs) == len(set(pairs)) == 128
+    raw = [bytes([c]) for c in range(128)]
+    for left, right in pairs:
+        # Both operands must be available before this rule runs.
+        raw.append(raw[left] + raw[right])
+    samples = [raw[a] + raw[b] + raw[c] for a, b in pairs for other, c in pairs if b == other]
+    samples.extend(symbol * 7 for symbol in raw[128:])
+    samples.extend([b" " * n for n in (1, 2, 3, 4, 5, 191, 192, 193)])
+    prefix = b"    //|"
+
+    def block(data):
+        assert data.endswith(b"\n")
+        return prefix + data[:-1].replace(b"\n", b"\n" + prefix) + b"\n"
+
+    def canonical(data):
+        result = block(data)
+        for code, pair in enumerate(pairs, 128):
+            data = data.replace(pair, bytes([code]))
+        data += bytes(-len(data) % 96)
+        lines = (b",".join(str(word).encode() for word in row)
+                 for row in struct.iter_unpack("<12Q", data))
+        return result + b"".join(b"    irBlob(" + line + b");\n" for line in lines)
+
+    # Independent blocks exercise scratch reuse, newline pairs, the last
+    # possible read, and both exact and padded 96-byte output records.
+    sep = b"// next block\n"
+    inputs = [b"\n", b"~"*95+b"\n", b"~"*96+b"\n", b"\n".join(samples)+b"\n",
+              b"i32 "*65535 + b"   \n", b"end\n"]
+    expected = sep.join(map(canonical, inputs))
+    assert command([pack], sep.join(map(block, inputs))) == expected
+    assert command([pack], expected) == expected
+    for invalid in (b"x"*262144 + b"\n", b"x\x7f\n", b"\x80\n", b"\t\n"):
+        assert command([pack], block(invalid), 2) == b""
+
+
 def checked_policy(folder, stream, tools):
     source = (ROOT / "tools/pack-ir.c100").read_bytes()
     policy, rest = source.split(b"i32 io_read(", 1)
@@ -3156,6 +3195,7 @@ def checked_policy(folder, stream, tools):
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
+    pair_equivalence(pack, source)
     joined = seed + b"\0" + pack_ir
     framed = joined + b"\0END1"
     assert command([pack, "--archive"], b"PKC1" + framed) == b""

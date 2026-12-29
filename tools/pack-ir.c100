@@ -2452,27 +2452,62 @@ bool generated(i32 p) {
            io_read(p+7)==108 && io_read(p+8)==111 && io_read(p+9)==98 && io_read(p+10)==40;
 }
 
-// At each pass, replace every leftmost non-overlapping occurrence
-// of one pair. The write cursor never overtakes the read cursor.
-i32 encode(i32 size) {
+// Schedule the dictionary once. Replacements commute unless one uses
+// the other's output or their inputs can overlap. Preserve serial order
+// for both kinds of dependency, including overlaps in either direction.
+// Each pass is then a set of independent rules, with repeated matches
+// of the same pair still resolved left to right. The frozen dictionary
+// uses 13 passes. Bank 1 slots 0..3 belong to the archive protocol.
+i32 pairPasses() {
     auto dict=irPairs();
+    i32 passes=0;
     i32 code=128;
     while (code<256) {
         i32 pair=dict[cast<usize>(code-128)];
+        i32 left=pair%256;
+        i32 right=pair/256;
+        // Raw templates are ASCII. Every other input must be created
+        // by an earlier rule. Untouched entries in this bank are zero.
+        if (left>=code || right>=code || io_get(1,4+pair)!=0) { return 0; }
+        i32 pass=1;
+        i32 prior=128;
+        while (prior<code) {
+            i32 earlier=dict[cast<usize>(prior-128)];
+            if (left==prior || right==prior || left==earlier/256 || right==earlier%256) {
+                i32 level=io_get(1,4+earlier)/256;
+                if (pass<=level) { pass=level+1; }
+            }
+            prior=prior+1;
+        }
+        i32 ignored=io_set(1,4+pair,pass*256+code);
+        if (passes<pass) { passes=pass; }
+        code=code+1;
+    }
+    return passes;
+}
+
+// The write cursor never overtakes the read cursor. An unchanged
+// prefix is already in place. A missing pair has pass zero.
+i32 encode(i32 size,i32 passes) {
+    i32 pass=1;
+    while (pass<=passes && size>1) {
         i32 i=0;
         i32 n=0;
         while (i<size) {
             i32 value=io_get(0,i);
-            if (value==pair%256 && i+1<size && io_get(0,i+1)==pair/256) {
-                i=i+1;
-                value=code;
-            }
-            i32 ignored=io_set(0,n,value);
             i=i+1;
+            if (i<size) {
+                i32 rule=io_get(1,4+value+256*io_get(0,i));
+                if (rule/256==pass) {
+                    i=i+1;
+                    value=rule%256;
+                }
+            }
             n=n+1;
+            if (n<i) { i32 ignored=io_set(0,n-1,value); }
         }
         size=n;
-        code=code+1;
+        pass=pass+1;
     }
     return size;
 }
@@ -2502,7 +2537,7 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the sixty-seven leading policy functions
+// checked --compiler output. Only the leading policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
@@ -3153,6 +3188,8 @@ i32 main() {
     ];
     i32 markers=0;
     i32 p=0;
+    i32 passes=pairPasses();
+    if (passes==0) { return 2; }
     i32 blocks=0;
     i32 limit=4194305;
     if (io_mode()==66) {
@@ -3207,7 +3244,7 @@ i32 main() {
                 if (byte==10) { break; }
             }
         }
-        emit(encode(n));
+        emit(encode(n,passes));
         blocks=blocks+1;
         while (generated(p)) {
             p=p+11;
