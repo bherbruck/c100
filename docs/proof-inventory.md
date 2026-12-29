@@ -853,6 +853,66 @@ count remains 138. The `entry_guards` cases check skipped calls,
 disjunctions, equal operands, changed widths and the source spans
 of the original preconditions and traps.
 
+### Independent checks on the standalone arithmetic decisions
+
+On the same frozen `8ba14685` input, stage zero previously left
+138 standalone proofs open. For example, `row>=512 && row<8704`
+bounds `2*(row-512)`, even when combining linear rows would require
+scaling a coefficient. Stage zero now retries an unresolved generated
+range check using the declared integer ranges intersected with selected
+comparisons on the exact variable snapshots. It may follow one link
+such as `i<end` with `end<=8`. It uses at most 256 term and fact visits
+for the retry. It takes no bound from an empty intersection.
+
+For an earlier guarded sum `v = b + sum(k[i]*x[i])`, the greatest
+common divisor of the nonzero coefficients divides `v-b`. This bounds
+`704+4*(3*x+y)+3` after the preceding checks. The final `+4` instead of
+`+3` can overflow at `x=0`, `y=536870735`. A separate rule bounds the
+magnitude of a defined remainder by `abs(divisor)-1` even when the
+dividend has no usable bound. Neither rule removes runtime guards or
+changes branch reachability, user assertions or the division checks.
+
+| Checker | Proved | Refuted | Unknown | Proved only by this checker |
+| --- | ---: | ---: | ---: | ---: |
+| Stage zero before | 5,092 | 5 | 4,920 | 69 |
+| Standalone before | 5,161 | 5 | 4,851 | 138 |
+| Stage zero after | 5,199 | 5 | 4,813 | 80 |
+| Standalone after | 5,161 | 5 | 4,851 | 42 |
+
+All 10,017 visits remain. Stage zero gains 107 proofs with no losses.
+It now agrees with 96 of the 138 standalone-only decisions. Of the
+remaining 42, 40 concern overflow and two concern casts. The 80
+stage-zero-only proofs include 63 overflow checks, five casts, four
+preconditions, six division checks and two index bounds.
+
+An independent Z3 4.13.3 experiment checked all 138 initially disputed
+standalone formulas and all 107 newly proved stage-zero formulas.
+For the latter, a diagnostic build increased only the printed graph
+limits in `bootstrap/proof.c` to 512 MiB of snapshots, 1,048,576 nodes
+and 64 MiB of labels. The per-visit statuses matched the ordinary build.
+To repeat the queries, pair occurrences as in `tools/test_seed_inventory.py`,
+retaining their order within each key. For each newly proved root,
+translate the exported formula DAG to mathematical integers. Apply
+the declared type bounds to variables, encode Booleans as zero and one,
+truncate quotients toward zero and express remainder as `x-y*(x/y)`.
+Give undefined division an unconstrained result. Assert each fact in
+the root's chain with its recorded polarity. The premises alone were
+satisfiable in every case. Adding the negated predicate made each
+query unsatisfiable.
+
+This checks the exported implications. It does not verify the extraction
+of premises from source or supply replay evidence. After the change,
+pairing by visit order exposes 43 unmatched standalone decisions,
+one more than the multiset count because different visits to the same
+expression can succeed. Omitting induction facts admits counterexamples
+to 26 of those 43 implications. For example, `j<2` alone permits an
+`i32` value as low as −2147483648 for which `3*j` overflows. The standalone
+checker also knows the loop starts at zero and checks every write for
+a nondecreasing update. Stage zero still lacks that induction rule.
+The `guarded_intervals` tests check stale and skipped guards, strict
+diagnostics, original trap spans, and all 65,536 input pairs for each
+of 20 two-variable signed byte expressions.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
