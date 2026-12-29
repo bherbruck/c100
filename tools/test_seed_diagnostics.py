@@ -502,6 +502,89 @@ def generic_contexts(cli, zero):
     print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
 
 
+def grouped_intrinsics(cli, zero):
+    """Grouping only the callee must not change loans, owner consumption or effects."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "grouped.c100"
+
+        def compare(body, code=None, token=None, *, flags=()):
+            src.write_text("module demo; /* λ */\r\n" + body)
+            expected, actual = [json.loads(run(cc, "check", src, "--json", *flags, status=int(bool(code))))
+                                for cc in (zero, cli)]
+            assert actual == expected, (body, actual, expected)
+            if code:
+                diagnostic, = actual["diagnostics"]
+                assert diagnostic["code"] == code, (body, diagnostic)
+                span = src.read_bytes()[diagnostic["start"]:diagnostic["end"]]
+                assert span == token.encode(), (body, diagnostic)
+
+        # C99 reserves the names for ordinary bindings and permits the
+        # same spellings in a record's independent field namespace.
+        for name in ("view", "view_mut", "alloc", "free"):
+            fn = f"i32 {name}(i32 x){{return x;}}"
+            compare(fn + f"i32 f(){{return ({name})(1);}}", "E0302", fn)
+            compare(f"void f(i32 {name}){{}}", "E0302", "i32 " + name)
+            compare(f"void f(){{i32 {name}=1;}}", "E0302", "i32 " + name + "=1;")
+            compare(f"const i32 {name}=1;", "E0302", f"const i32 {name}=1;")
+            compare(f"void f(){{auto g={name};}}", "E0301", name)
+            compare(f"struct R{{i32 {name};}};i32 f(R x){{return x.{name};}}")
+
+        prefix = "i32 main(){i32[2] a=[41,1];"
+        for body in (
+                "auto p=(view)(a,0,2);return p[0]+p[1];",
+                "((view_mut))(a,0,2)[0]=42;return a[0];",
+                "auto p=(view_mut)(a,0,2);auto q=(((view))(p,0,2));return q[0];",
+                "auto p=(view_mut)(a,0,2);auto q=((view_mut))(p,0,2);q[0]=42;return p[0];",
+                "auto p=&mut (view_mut)(a,0,2)[0];*p=42;return a[0];",
+                "auto p=(((alloc))(42));i32 n=*p;((free))(p);return n;",
+                "(free)((alloc)(42));return 42;",
+                "arena s{auto p=(alloc)(s,42);return *p;}",
+                "arena s{auto p=((alloc))(((s)),42);return *p;}"):
+            compare(prefix + body + "}")
+        for body, token in (
+                ("auto p=(view)(a,0,2);a[0]=1;return p[0];", "a[0]"),
+                ("auto p=(view_mut)(a,0,2);auto q=(view)(p,0,2);p[0]=1;return q[0];", "p[0]"),
+                ("auto p=(view)(a,0,2);auto q=(view_mut)(p,0,2);return q[0];", "p"),
+                ("auto p=&mut (view)(a,0,2)[0];return *p;", "view)(a,0,2)[0]"),
+                ("auto p=(alloc)(42);(free)(p);return *p;", "p"),
+                ("auto p=(alloc)(42);(free)(p);(free)(p);return 0;", "p"),
+                ("auto p=(alloc)(42);return 0;", "return 0;"),
+                ("auto p=alloc(42);auto r=&*p;(free)(p);return *r;", "p"),
+                ("auto p=((alloc))(42);auto q=move p;((free))(p);(free)(q);return 42;", "p"),
+                ("arena s{arena t{auto p=((alloc))(s,42);return *p;}}", "s"),
+                ("arena s{arena t{auto p=(alloc)((s),42);return *p;}}", "s"),
+                ("arena s{auto p=(alloc)((s),42);(free)(p);return 0;}", "free)(p)"),
+                ("auto p=((view_mut))(a,0,2);auto q=(view)(a,0,2);p[0]=1;return 0;", "a"),
+                ("auto p=(view_mut)(a,0,2);auto q=((view))(p,0,2);auto r=&mut p[0];return q[0];", "p[0]")):
+            compare(prefix + body + "}", "E0500", token)
+        # Reserve the entire source before evaluating either bound.
+        compare("usize change(mut i32* p){*p=0;return 0;}"
+                "void f(){i32[2] a=[41,1];auto p=(view)(a,change(&mut a[0]),2);}", "E0500", "a[0]")
+        compare("void f(){auto p=(alloc)(42);((free))(p,p);}", "E0500", "free))(p,p)")
+        compare("void f(){arena s{auto p=(alloc)((s,42);}}", "E0100", ",")
+        compare("void f(){arena s{auto p=(alloc)((missing),42);}}", "E0301", "missing")
+        for body, token in (
+                ("void f(){(free)();}", "free)()"),
+                ("void f(){auto p=(alloc)();}", "alloc)()"),
+                ("void f(){auto p=(alloc)(1,2);}", "alloc)(1,2)"),
+                ("void f(){arena s{auto p=(alloc)((s+0),42);}}", "alloc)((s+0),42)"),
+                ("void f(){i32[2] a=[1,2];auto v=((view))(a,0,2);v[1]=42;}", "v[1]"),
+                ("void f(){auto p=(view)(x,0);}", "view)(x,0)"),
+                ("void f(){auto p=((view_mut))(x,0,2,3);}", "view_mut))(x,0,2,3)"),
+                ("void f() #requires((alloc)(1)==1){}", "alloc)(1)"),
+                ("const i32 x=((view))(missing,1,2)[0];", "view))(missing,1,2)[0]"),
+                ("const i32 x=((free))(missing);", "free))(missing)")):
+            compare(body, "E0400", token)
+        for body in ("#pure void f(){(free)((alloc)(42));}",
+                     "#noalloc void f(){auto p=(alloc)(42);(free)(p);}"):
+            compare(body, "E0600", body)
+        for target in ("x86_64-pc-linux-gnu", "aarch64-linux-gnu"):
+            flags = ("--freestanding", "--target", target)
+            compare(prefix + "((view_mut))(a,0,2)[0]=42;return a[0];}", flags=flags)
+            compare("i32 main(){auto p=(((alloc))(42));i32 n=*p;((free))(p);return n;}",
+                    "E0600", "alloc))(42)", flags=flags)
+
+
 def grouped_constructors(cli, zero):
     """Grouping a callee preserves ordinary shadowing and the surrounding slot hint."""
     with tempfile.TemporaryDirectory() as directory:
@@ -3000,6 +3083,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
+    grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
     grouped_constructors(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     index_reborrows(args.cli.resolve(), args.zero.resolve())

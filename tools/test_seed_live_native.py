@@ -3057,6 +3057,17 @@ def loan_reload(exe, source, tools):
             assert changed["revision"] == 5 and changed["error"].startswith("incompatible interface")
             assert ask("step @4")["value"] == 9
 
+            grouped = original.replace("alloc(r,c)", "((alloc))((r),c)")
+            # The mutable view conflicts with the call's argument.
+            # A failed edit preserves both the live generation and state.
+            source.write_text(grouped.replace("bump(p);", "auto part=(view_mut)(p.values,0,2);"
+                                              "bump(p);part[1]=0;"))
+            failed = ask("reload 5")
+            assert failed["revision"] == 5 and failed["diagnostics"][0]["code"] == "E0500", failed
+            assert ask("step @4")["value"] == 12
+            edit(5, grouped, 2)
+            assert ask("step @4")["value"] == 13
+
 
 def enum_project(args, entry, leaf, issue, cold):
     """The declaration in the locked import fixes the caller's ordinals."""
