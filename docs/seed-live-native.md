@@ -583,7 +583,10 @@ instructions when the nominal declarations match. If an earlier edit
 moves a record declaration, the compiler remaps its fields independently
 of the function using them. A constructor operand moves with its body.
 Its type follows the declaration. The compiler rechecks field layouts
-and direct call effects and validates extraction offsets.
+and direct call effects and validates extraction offsets. Flat records
+can also hold binary32 and binary64 values. The regression moves
+constructors and field reads separately and checks signed zero,
+a subnormal, a NaN payload and a trapping conversion against cold execution.
 The public dispatcher still tests for a scalar signature. The [live tests](../tools/test_seed_live_native.py)
 patch a target through both a thin value and a borrowed call, then
 replace and remove a callback producer. Moving a declaration, changing

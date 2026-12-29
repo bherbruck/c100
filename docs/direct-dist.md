@@ -1904,11 +1904,11 @@ Without an explicit bound, the inferred effects must match exactly.
 A byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
 the file engines can reuse byte-identical bodies over scalar integers,
-Booleans, `f32` and `f64`, and flat records of integers and Booleans.
+Booleans, `f32` and `f64`, and flat records of these types.
 Eligible bodies have no contracts. Records must be nonempty and use one cell per declared
 field. Whole-value copies, direct calls, constructors and field reads
-are eligible. A field write, nested record, array or floating-point
-field requires a fresh check. Command arguments and results remain
+are eligible. A field write, nested record or array requires a fresh
+check. Command arguments and results remain
 scalar even for a one-cell record.
 
 The tokens between bodies must retain their order and spelling.

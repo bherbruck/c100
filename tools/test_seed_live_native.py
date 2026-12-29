@@ -250,11 +250,62 @@ i32 main(){return cast<i32>(integral());}
             assert ask("call main")["value"] == 42
 
 
+def float_record_relocation(exe, source, tools):
+    text = """module coordinates;
+f64 before(f64 n){return make(n).wide;}
+i32 pad(){return 1;}
+struct Pair { f32 tiny; bool valid; f64 wide; };
+Pair make(f64 n){Pair p=Pair{tiny:1.401298464324817e-45,valid:true,wide:n};Pair q=p;return q;}
+f32 read(Pair p){return p.tiny;}
+f32 small(){return read(make(0.0));}
+f64 zero(){return Pair{tiny:1.0,valid:false,wide:-0.0}.wide;}
+i32 trap(){return cast<i32>(make(1e400).wide);}
+i32 main(){return cast<i32>(before(42.0));}
+"""
+    vm = [exe, "--live", source]
+    for args in (vm, native(exe, source, tools)):
+        source.write_text(text)
+        with loan_session(args) as ask:
+            handle = ask("handle before")["handle"]
+            for rev, expr in enumerate(("1+1", "(1)", "1", "1+2+3", "1+2+3", "(1)", "(1)"), 1):
+                current = text.replace("return 1;", f"return {expr};")
+                if rev == 3:
+                    current = current.replace("return 1;", "{}"*2048+"return 1;")
+                # Change only the record producer, move its users, then
+                # restore it. The existing handle must see each version.
+                if rev in (5, 6):
+                    current = current.replace("1.401298464324817e-45", "-0.0")
+                source.write_text(current)
+                update = ask(f"reload {rev}")
+                assert update["ok"] and update["semantic_checked"] == 1, update
+                assert update["semantic_reused"] == 7, update
+                if args != vm:
+                    assert update["native_emitted"] == 1 and update["native_reused"] == 7, update
+                calls = ["call before --bits 7ff8000000000042", "call zero --bits",
+                         "call small --bits", "call main", "call trap"]
+                cold = batch(vm, "\n".join(calls+["quit", ""]))
+                replies = [ask(c) for c in calls]
+                assert replies == [{**r, "revision":rev+1} for r in cold[1:]], replies
+                assert [r["result_bits"] for r in replies[:3]] == [
+                    "7ff8000000000042", "8000000000000000", "80000000" if rev in (5, 6) else "00000001"]
+                assert replies[3]["value"] == 42
+                trap = replies[4]
+                assert trap["trap"] == "T0009" and current[trap["start"]:trap["end"]] == "cast<i32>(make(1e400).wide)"
+                assert ask("call make --bits 0000000000000000")["error"] == "invalid scalar arguments"
+                for bad in (current.replace("f32 tiny", "f64 tiny"),
+                            current.replace("p.tiny", "p.missing")):
+                    source.write_text(bad)
+                    rejected = ask(f"reload {rev+1}")
+                    assert not rejected["ok"] and rejected["revision"] == rev+1, rejected
+                    assert ask(f"call {handle} --bits 7ff8000000000042")["result_bits"] == "7ff8000000000042"
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
     floating_calls(exe, source, tools)
     floating_relocation(exe, source, tools)
+    float_record_relocation(exe, source, tools)
 
     args = native(exe, source, tools)
     vm = [exe, "--live", source]
@@ -3825,7 +3876,7 @@ i32 unwrap(Single n){return n.x;}
             assert ask("call main")["value"] == 46
 
         # Declaration identity, layout and effects all matter. A write,
-        # a nested field and a floating field cannot use read-only slots.
+        # a nested field and an empty record cannot use read-only slots.
         restricted = """module limits;
 struct Box { i32 n; };
 struct Twin { i32 n; };
@@ -3846,7 +3897,7 @@ i32 main(){return field(Box{n:change()});}
                 text = restricted.replace("return 2;", f"return {expr};")
                 source.write_text(text)
                 row = ask(f"reload {rev}")
-                assert row["ok"] and row["semantic_reused"] == 2 and row["semantic_checked"] == 5, row
+                assert row["ok"] and row["semantic_reused"] == 3 and row["semantic_checked"] == 4, row
                 assert ask("call main")["value"] == 11
                 source.write_text(text.replace("field(Box", "field(Twin"))
                 assert not ask(f"reload {rev+1}")["ok"]
