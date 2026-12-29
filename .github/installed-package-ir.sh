@@ -494,10 +494,13 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
+        # Both later stages scan the entire installation and perform three
+        # separate acceptance passes (check, interpret and print-result).
+        replays=2*(97+3*26)
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 37+4*26 : 19)+89) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 37+replays : 19)+89) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
