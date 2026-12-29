@@ -262,6 +262,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | examples/c-imports | `adapter.c` | Test | Explicit foreign import implementation. |
 | examples/network | `deadline_host.c deadline_script.c loopback.c script.c` | Test | Trusted loopback grants and deterministic socket fixtures. |
 | bench | `combined.c kernels.c combined_driver.c frame_driver.c staging_driver.c` | Test | Optimized C references and timing drivers for issues 3 and 4. |
+| bench | `alloc.c alloc.rs text.c text.rs text-host.c` | Test | Allocation and text reference implementations and the loader used to validate and time text kernels. |
 | bench | `geometry.c geometry.rs mesh.c mesh.rs pipeline.cpp pipeline.rs pipeline_start.c` | Test | Application comparisons and startup measurements. These programs are excluded from the standalone toolchain. |
 | tools | `test_arena.c test_callbacks.c test_map_threads.c test_parallel.c test_strict.c test_watch_events.c` | Test | Independent C checks of storage, foreign calls, scheduling, arithmetic and watch events. |
 | tools | `test_network.c test_network_deadlines.c test_network_tls.c` | Test | Socket, deadline and TLS integration tests. |
@@ -275,6 +276,7 @@ programs, and run QEMU for AArch64. They are outside application builds.
 
 | C source | Executed or dynamically loaded dependencies |
 | --- | --- |
+| `bench/text-host.c` | Loads one explicitly supplied benchmark library to check output words and measure text processing. |
 | `bootstrap/native.c` | Clang, current driver and generated bootstrap coordinator. |
 | `compiler/build_host.c` | Development and seed stages, plus Clang for verification. |
 | `bootstrap/host.c` | Clang by default, or llc and GNU ld for the direct path. |
