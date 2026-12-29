@@ -66,6 +66,12 @@ reads the monotonic clock and process resource usage. For
 [project measurements](direct-dist.md#time-edits-to-a-project-entry)
 the compiler checks the private entry against a frozen import lock
 and revalidates the on-disk inputs before reporting.
+For the [acceptance suites](direct-dist.md#acceptance-cases), the
+planner checks manifest syntax, case inventory, results and spans.
+It also validates interpreter output and counts outcomes for file and
+project tests. The shell opens files and starts children. The Linux
+entry code arms time and file limits in each test interpreter and
+generated test program.
 For discovery the planner receives checked catalogue records from the
 compiler, matches resolved references to examples and filters by target.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.
@@ -103,6 +109,7 @@ decisions come from this module. It also controls
 task stack reservations, rollback and release, activation, FIFO dispatch,
 timer wakeups, scripted input consumption, suspension, resumption and completion,
 cancellation, single-waiter joins, result consumption,
+[TCP task launch, read publication and descriptor retirement](seed-async.md),
 [range and alias checks for borrowed exports](seed-exports.md#checked-export-ranges),
 the [staging and publication decision](seed-exports.md#checked-export-ranges)
 for those exports, the cumulative scratch budget for foreign views and
@@ -115,8 +122,10 @@ read publication and shutdown. The OS adapter invokes OpenSSL.
 The templates still implement task field access, stack switching, descriptor
 polling, atomic claims, worker entry, data transfer and Linux system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
-the standard library sources and examples. The adapter generates a temporary C100 module importing each
-standard module in inventory order to verify declarations. Only the pin
+the standard library sources and examples. The rebuilt planner checks
+the complete library inventory, generates a temporary C100 module
+importing each standard module in order and checks its bytes again
+before the compiler verifies declarations. Only the pin
 for `examples/modules.c100` is shipped alongside that example. The
 `tools/package-ir.sh` adapter invokes the installed
 compiler, generated applications and writer, LLVM, GNU ld and the
