@@ -192,6 +192,19 @@ def trace_workers(folder, exe, backend, expected, output):
     assert "clone3(" not in calls and calls.count("clone(") == len(threads)
 
 
+def bind_pair(unit, start, end):
+    # Accept exactly the checked two-store, non-cancellable i32 pair.
+    calls = re.findall(rb"^%x\d+ = call i64 @batch\(i32 %next, ptr @job\d+,.+$", unit, re.M)
+    call, = [c for c in calls if c.endswith(f", i32 {start}, i32 {end})".encode())]
+    args = call.split(b"@batch(")[1][:-1].split(b", ")
+    assert args[6:9] == [b"i1 false"] * 3 and args[-2:] == [f"i32 {start}".encode(), f"i32 {end}".encode()]
+    branch = b"%commit = call i1 @cpuBatch(" + b", ".join(args[:3] + args[4:5] + args[6:8] + args[-2:]) + b")"
+    body = unit.split(call)[1].split(b" = call i1 @cancelled()", 1)[0].rsplit(b"\n", 1)[0]
+    assert body.count(b"store i32 ") == 2 and b"call " not in body and b"br " not in body
+    return unit.replace(call + body, branch + b"\nbr i1 %commit, label %publish, label %joined\npublish:"
+                        + body + b"\nbr label %joined\njoined:")
+
+
 def cpu_jobs(folder, stream, tools, observe):
     """Bind a checked scalar pair to the private suspending ABI."""
     root = ROOT / "tests/parallel"
@@ -203,16 +216,7 @@ def cpu_jobs(folder, stream, tools, observe):
 
     def bind(entry, data=sample, gated=False):
         unit = command([stream, "--async", entry, *(["--stdin"] if gated else [])], data)
-        # Accept exactly the checked two-store, non-cancellable i32 pair.
-        calls = re.findall(rb"^%x\d+ = call i64 @batch\(i32 %next, ptr @job\d+,.+$", unit, re.M)
-        call, = [c for c in calls if c.endswith(f", i32 {start}, i32 {end})".encode())]
-        args = call.split(b"@batch(")[1][:-1].split(b", ")
-        assert args[6:9] == [b"i1 false"] * 3 and args[-2:] == [f"i32 {start}".encode(), f"i32 {end}".encode()]
-        branch = b"%commit = call i1 @cpuBatch(" + b", ".join(args[:3] + args[4:5] + args[6:8] + args[-2:]) + b")"
-        body = unit.split(call)[1].split(b" = call i1 @cancelled()", 1)[0].rsplit(b"\n", 1)[0]
-        assert body.count(b"store i32 ") == 2 and b"call " not in body and b"br " not in body
-        return unit.replace(call + body, branch + b"\nbr i1 %commit, label %publish, label %joined\npublish:"
-                            + body + b"\nbr label %joined\njoined:")
+        return bind_pair(unit, start, end)
 
     witness = folder / "pair.trace"
     witness.write_bytes(command([ZERO, "run", fixture, "--async", "pair", "--trace"]))

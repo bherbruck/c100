@@ -29,6 +29,9 @@ static Machine *c100_machine;
 #include <string.h>
 #include "map.h"
 static _Thread_local Machine *c100_worker;
+/* A private serial replay runs a worker on the dispatcher's thread.
+ * Preserve its enclosing call depth on normal and trapping exits. */
+static _Thread_local unsigned depth, c100_prior_depth;
 #endif
 
 #ifdef C100_EXPORTS
@@ -47,6 +50,7 @@ static inline void trap(int code, int start, int end) {
     if (c100_worker) {
         Machine *m = c100_worker;
         c100_worker = NULL;
+        depth = c100_prior_depth;
         rt_fail(m, code, start, end);
     }
 #endif
@@ -265,10 +269,12 @@ static inline int64_t fs(int from, int to, uint64_t a, int start, int end) {
 #endif
 
 /* Generated functions push once and pop before every normal return. */
-#if defined(C100_MAP) || defined(C100_EXPORTS)
+#ifndef C100_MAP
+#ifdef C100_EXPORTS
 static _Thread_local unsigned depth;
 #else
 static unsigned depth;
+#endif
 #endif
 #ifdef C100_MAP
 /* map.c invokes every thunk under its own worker Machine's setjmp.
@@ -276,10 +282,10 @@ static unsigned depth;
 #define C100_MAP_JOB(id,fn,A,B) \
     void c100_job_##id(Machine *m, uint64_t *result, uint64_t *args) { \
         _Static_assert(sizeof(A)<=8 && sizeof(B)<=8, "map scalar"); \
-        depth = m->depth; c100_worker = m; \
+        c100_prior_depth = depth; depth = m->depth; c100_worker = m; \
         A x; memcpy(&x, &args[1], sizeof x); \
         B y = fn(x); *result = 0; memcpy(result, &y, sizeof y); \
-        c100_worker = NULL; \
+        c100_worker = NULL; depth = c100_prior_depth; \
     }
 
 /* The generated Option has its own native C layout. Marshal only the
@@ -287,12 +293,12 @@ static unsigned depth;
 #define C100_TRY_JOB(id,fn,A,B,O) \
     void c100_job_##id(Machine *m, uint64_t *result, uint64_t *args) { \
         _Static_assert(sizeof(A)<=8 && sizeof(B)<=8, "map scalar"); \
-        depth = m->depth; c100_worker = m; \
+        c100_prior_depth = depth; depth = m->depth; c100_worker = m; \
         A x; memcpy(&x, &args[1], sizeof x); \
         O y = fn(x); result[0] = y.ok; result[1] = 0; \
         _Static_assert(sizeof y.p.v == sizeof(B), "map payload"); \
         if (y.ok) memcpy(&result[1], &y.p.v, sizeof y.p.v); \
-        c100_worker = NULL; \
+        c100_worker = NULL; depth = c100_prior_depth; \
     }
 
 /* Keep the caller's Machine and both staging arrays outside the

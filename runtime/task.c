@@ -93,7 +93,7 @@ static void consume(Machine *m, Task *child, uint64_t *out) {
 int rt_await(Machine *m, uint64_t handle, unsigned resume, uint64_t *out) {
     Task *child = (Task *)(uintptr_t)handle;
     Task *parent = m->current;
-    require(m,child && child != m->root && !child->parent && parent->state == RUNNING && child != parent);
+    require(m,child && child != m->root && !child->link.parent && parent->state == RUNNING && child != parent);
     if (child->state == COMPLETE) {
         consume(m,child,out);
         return 1;
@@ -102,7 +102,7 @@ int rt_await(Machine *m, uint64_t handle, unsigned resume, uint64_t *out) {
     m->transition = "await";
     parent->state = WAITING;
     parent->pc = resume;
-    child->parent = parent;
+    child->link.parent = parent;
     child->sink.destination = out;
     return 0;
 }
@@ -120,7 +120,7 @@ static void unqueue_reader(Machine *m, Task *t) {
 
 void rt_cancel(Machine *m, uint64_t handle) {
     Task *child = (Task *)(uintptr_t)handle;
-    require(m,child && child != m->current && !child->parent);
+    require(m,child && child != m->root && child != m->current && !child->link.parent);
     if (child->state == COMPLETE || child->cancelled) return;
     child->cancelled = 1;
     ++m->cancellations;
@@ -189,13 +189,17 @@ static int input_fd(Machine *m) {
     return m->input<0 ? -1-m->input : STDIN_FILENO;
 }
 
+static TaskTrace *tracing(Machine *m) {
+    return m->root ? m->root->link.trace : NULL;
+}
+
 void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, uint64_t end) {
     Task *t = m->current;
     require(m,t->state == RUNNING && !t->read);
     t->read = out;
     t->pc = resume;
     m->transition = "read";
-    if (!m->input || t->cancelled) { enqueue(m,t); return; }
+    if ((!m->input && !tracing(m)) || t->cancelled) { enqueue(m,t); return; }
     t->read_start = start;
     t->read_end = end;
     t->state = READING;
@@ -203,6 +207,52 @@ void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, ui
     if (m->read_tail) m->read_tail->next = t;
     else m->readers = t;
     m->read_tail = t;
+}
+
+/* Only a probe and a read accept supplied values. Compare the exact
+ * context before interpreting either. No task, address or destination
+ * can be selected by an event. Non-external values are observations,
+ * compared against actual execution before publication. */
+static uint64_t event(Machine *m, unsigned kind, Task *reader, PairWait *job,
+                      uint64_t flags, uint64_t value, uint64_t a, uint64_t b,
+                      uint64_t start, uint64_t end) {
+    TaskTrace *trace = tracing(m);
+    if (!trace) return value;
+    TaskLog *log = trace->log;
+    uint64_t index = trace->cursor;
+    require(m,index<TRACE_EVENTS);
+    TaskEvent expected = {{kind,index,m->steps,m->now,m->last_task,m->ready,
+        m->head ? m->head->number : 0, m->timers ? m->timers->number : 0,
+        m->cursor,m->cancellations,reader ? reader->number : 0,
+        job ? job->owner->number : 0,job ? job->ticket : 0,flags,a,b,start,end},value};
+    if (trace->replay) {
+        require(m,index<log->count);
+        const TaskEvent *record = &log->records[index];
+        require(m,!memcmp(record->shape,expected.shape,sizeof expected.shape));
+        if (kind==TRACE_POLL || kind==TRACE_READ) value = record->value;
+        else require(m,record->value==value);
+    }
+    if (kind==TRACE_POLL || kind==TRACE_READ) {
+        require(m,value<512);
+        uint64_t args[2] = {0,flags*512+value};
+        uint64_t accepted = 0;
+        trace->validate(m,&accepted,args);
+        require(m,accepted==1);
+    }
+    if (!trace->replay) {
+        log->records[index] = expected;
+        log->count++;
+    }
+    trace->cursor++;
+    return value;
+}
+
+static void seal(Machine *m) {
+    TaskTrace *trace = tracing(m);
+    if (trace) {
+        require(m,trace->cursor==trace->log->count);
+        if (!trace->replay) trace->log->sealed = 1;
+    }
 }
 
 /* No application pointers cross this wait. Even after cancellation
@@ -215,9 +265,12 @@ void rt_submit_pair(Machine *m, unsigned resume, PairFactory start_pair, unsigne
     if (!first || !second) rt_fail(m,BOUNDS,start,end);
     if (depth>512) rt_fail(m,STACK,start,end);
     if (rt_pending_pair(m)) rt_fail(m,ALLOCATION,start,end);
-    PairWait *job = start_pair(depth,first,second,a,b);
+    TaskTrace *trace = tracing(m);
+    if (trace) event(m,TRACE_ADMIT,NULL,NULL,depth,resume,a,b,start,end);
+    PairWait *job = start_pair(depth,first,second,a,b,trace && trace->replay);
     if (!job) rt_fail(m,ALLOCATION,start,end);
     job->owner = t;
+    job->ticket = m->steps;
     job->start = start;
     job->end = end;
     m->root->sink.pair = job;
@@ -231,8 +284,20 @@ int rt_take_pair(Machine *m, uint64_t *out) {
     Task *t = m->current;
     require(m,job && job->owner==t && job->ready && t->state==RUNNING && out);
     m->root->sink.pair = NULL;
+    uint64_t ticket = job->ticket;
     PairOutcome result = job->retire(job);
-    if (result.trap) rt_fail(m,result.trap,result.start,result.end);
+    if (tracing(m)) {
+        int ok = !result.trap && !t->cancelled;
+        event(m,TRACE_TAKE,NULL,NULL,ticket,result.trap,
+              ok ? result.cells[0] : 0,ok ? result.cells[1] : 0,
+              result.trap ? result.start : 0,result.trap ? result.end : 0);
+    }
+    if (result.trap) {
+        /* Host resource and join failures cannot be replayed by
+         * deterministic workers. Leave such recordings incomplete. */
+        if (result.trap!=ALLOCATION) seal(m);
+        rt_fail(m,result.trap,result.start,result.end);
+    }
     if (t->cancelled) return 0;
     memcpy(out,result.cells,sizeof result.cells);
     return 1;
@@ -246,26 +311,39 @@ static void notify_waiters(Machine *m) {
     PairWait *job = rt_pending_pair(m);
     if (job && job->ready) job = NULL;
     if (!t && !job) return;
-    struct pollfd fds[2] = {{t && !m->eof ? input_fd(m) : -1, POLLIN, 0},
-                            {job ? job->fd : -1, 0, 0}};
-    if (job || !m->eof) {
-        int status;
+    int input = t && !m->eof;
+    unsigned events = 0;
+    if (job || input) {
         int idle = !m->head && !m->timers && !(t && m->eof);
-        do { status = poll(fds,job ? 2 : 1,idle ? -1 : 0); }
-        while (status<0 && errno==EINTR);
-        if (status<0) {
-            if (job) rt_fail(m,ALLOCATION,job->start,job->end);
-            rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+        TaskTrace *trace = tracing(m);
+        if (!trace || !trace->replay) {
+            struct pollfd fds[2] = {{input ? input_fd(m) : -1, POLLIN, 0},
+                                    {job ? job->fd : -1, 0, 0}};
+            int status;
+            do { status = poll(fds,job ? 2 : 1,idle ? -1 : 0); }
+            while (status<0 && errno==EINTR);
+            if (status<0) {
+                if (job) rt_fail(m,ALLOCATION,job->start,job->end);
+                rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+            }
+            if (job && fds[1].revents) {
+                if (fds[1].revents!=POLLHUP) rt_fail(m,ALLOCATION,job->start,job->end);
+                events |= 1;
+            }
+            if (input && fds[0].revents) events |= 2;
+        }
+        if (trace) {
+            unsigned flags = (job ? 1 : 0) | (input ? 2 : 0) | (idle ? 4 : 0);
+            events = (unsigned)event(m,TRACE_POLL,t,job,flags,events,0,0,0,0);
         }
     }
     /* Existing runnable tasks and tied timers precede one reader, then
      * the pair owner. Only that owner may consume its private results. */
-    if (t && (m->eof || fds[0].revents)) {
+    if (t && (m->eof || (events&2))) {
         m->notified = t;
         unqueue_reader(m,t);
     }
-    if (job && fds[1].revents) {
-        if (fds[1].revents!=POLLHUP) rt_fail(m,ALLOCATION,job->start,job->end);
+    if (job && (events&1)) {
         require(m,job->owner->state==JOINING);
         job->ready = 1;
         enqueue(m,job->owner);
@@ -276,12 +354,20 @@ static int complete_read(Machine *m, Task *t) {
     int present = 0;
     uint8_t byte = 0;
     if (t==m->notified) m->notified = NULL;
-    if (!t->cancelled && m->input && !m->eof) {
-        ssize_t n;
-        do {
-            n = m->input>=3 ? tcp_input_byte(m->input,&byte) : read(input_fd(m),&byte,1);
-        } while (n<0 && errno==EINTR);
-        if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
+    TaskTrace *trace = tracing(m);
+    if (!t->cancelled && (m->input || trace) && !m->eof) {
+        uint64_t value = 0;
+        if (!trace || !trace->replay) {
+            ssize_t n;
+            do {
+                n = m->input>=3 ? tcp_input_byte(m->input,&byte) : read(input_fd(m),&byte,1);
+            } while (n<0 && errno==EINTR);
+            if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) value = 257;
+            else if (n<0) rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+            else value = n ? byte : 256;
+        }
+        if (trace) value = event(m,TRACE_READ,t,rt_pending_pair(m),8,value,0,0,t->read_start,t->read_end);
+        if (value==257) {
             /* A nonblocking descriptor can lose readiness before dispatch.
              * Retry at the front of the wait queue, without resuming twice. */
             t->state = READING;
@@ -290,9 +376,8 @@ static int complete_read(Machine *m, Task *t) {
             if (!m->read_tail) m->read_tail = t;
             return 0;
         }
-        if (n<0) rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
-        if (!n) m->eof = 1;
-        else { present = 1; ++m->cursor; }
+        if (value==256) m->eof = 1;
+        else { byte = (uint8_t)value; present = 1; ++m->cursor; }
     } else if (!t->cancelled && !m->input && m->cursor<m->length) {
         present = 1;
         byte = m->script[m->cursor++];
@@ -306,6 +391,27 @@ static int complete_read(Machine *m, Task *t) {
 void rt_start(Machine *m, uint64_t handle) {
     require(m,!m->root);
     m->root = (Task *)(uintptr_t)rt_spawn(m,handle);
+}
+
+/* Private trace mode for the borrowed descriptor reader and CPU pair.
+ * The caller pins one version of the source and the trusted C100 policy
+ * for a full run. The public scripted scheduler never enters this path. */
+void rt_start_trace(Machine *m, uint64_t handle, TaskTrace *trace, uint64_t revision) {
+    require(m,trace && trace->log && trace->validate && revision && !m->steps && !m->script);
+    require(m,m->input==(trace->replay ? 0 : 1));
+    TaskLog *log = trace->log;
+    if (trace->replay) {
+        require(m,log->version==1 && log->revision==revision && log->seed==m->rng &&
+                  log->sealed==1 && log->count && log->count<=TRACE_EVENTS);
+    } else {
+        memset(log,0,sizeof *log);
+        log->version = 1;
+        log->revision = revision;
+        log->seed = m->rng;
+    }
+    trace->cursor = 0;
+    rt_start(m,handle);
+    m->root->link.trace = trace;
 }
 
 /* One deterministic FIFO dispatch. Virtual time advances only when the
@@ -352,12 +458,17 @@ retry:
     t->state = COMPLETE;
     if (t == m->root) {
         require(m,!m->head && !m->timers && !m->readers && !m->notified && !job);
+        if (tracing(m)) {
+            require(m,t->resultsize==1);
+            event(m,TRACE_END,NULL,NULL,0,t->cells[0],0,0,0,0);
+            seal(m);
+        }
         consume(m,t,out);
         m->root = NULL;
         return 1;
     }
-    if (t->parent) {
-        Task *parent = t->parent;
+    if (t->link.parent) {
+        Task *parent = t->link.parent;
         require(m,parent->state == WAITING);
         consume(m,t,t->sink.destination);
         enqueue(m,parent);

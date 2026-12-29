@@ -146,11 +146,46 @@ static PairOutcome retire(PairWait *wait) {
     return result;
 }
 
+/* Offline runs recompute the checked workers on the calling thread.
+ * The event log controls visibility only. Never deserialize code, handles,
+ * trap outcomes or returned cells into the running program. */
+typedef struct {
+    PairWait wait;
+    PairOutcome result;
+} SerialPair;
+
+static PairOutcome serial_done(PairWait *wait) {
+    SerialPair *pair = (SerialPair *)wait;
+    PairOutcome result = pair->result;
+    free(pair);
+    return result;
+}
+
+static PairWait *serial_pair(unsigned depth, MapJob first, MapJob second, uint64_t a, uint64_t b) {
+    SerialPair *pair = calloc(1,sizeof *pair);
+    if (!pair) return NULL;
+    pair->wait.retire = serial_done;
+    pair->wait.fd = -1;
+    for (int i=0;i<2;i++) {
+        Machine worker = {.depth=depth};
+        int trap = invoke(&worker,i ? second : first,i ? b : a,&pair->result.cells[i]);
+        rt_clear(&worker);
+        if (trap) {
+            pair->result.trap = trap;
+            pair->result.start = worker.start;
+            pair->result.end = worker.end;
+            break;
+        }
+    }
+    return &pair->wait;
+}
+
 /* Launch failure never releases a partial team into user code. Keep
  * POSIX cancellation disabled on this dispatcher until retirement, as
  * in the synchronous path. C100 task cancellation remains cooperative. */
-PairWait *rt_pair_threads(unsigned depth, MapJob first, MapJob second, uint64_t a, uint64_t b) {
+PairWait *rt_pair_threads(unsigned depth, MapJob first, MapJob second, uint64_t a, uint64_t b, int replay) {
     if (!first || !second || depth>512) return NULL;
+    if (replay) return serial_pair(depth,first,second,a,b);
     int prior;
     if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&prior)) return NULL;
     int channel[2];

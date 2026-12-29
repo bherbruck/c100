@@ -10,7 +10,7 @@
 
 /* Factory passed to rt_submit_pair by the private hosted adapter.
  * Keep task-only programs independent of pthreads and worker code. */
-PairWait *rt_pair_threads(unsigned depth, MapJob, MapJob, uint64_t, uint64_t);
+PairWait *rt_pair_threads(unsigned depth, MapJob, MapJob, uint64_t, uint64_t, int replay);
 
 /* args = { input, input length, output, output length, worker count }.
  * Publish output only after success. Propagate the trap and span of the

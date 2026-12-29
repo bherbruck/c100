@@ -842,17 +842,68 @@ def installed(src, out):
     run(out, env=NO_TOOLS)
 
 
+def standalone_replay(cc, folder, sample, log, opt):
+    """Replay the hosted fixture's external events on the fiber scheduler."""
+    import struct
+    from test_worker_limits import bind_pair
+    from test_seed_native import tool_env
+    from test_seed_stream import compile_module
+    data = log.read_bytes()
+    count = struct.unpack_from("<Q", data, 24)[0]
+    entries = list(struct.iter_unpack("<19Q", data[40:]))
+    assert len(entries) == count and entries[-1][0] == 5 and entries[-1][-1] == 42
+    records = [f"[4 x i64] [i64 {e[2]}, i64 {e[3]}, i64 {e[13]}, i64 {e[-1]}]"
+               for e in entries if e[0] in (2, 3)]
+    unit, _ = run(cc, "emit-llvm", sample, "--async", "observed", "--stdin")
+    unit = bind_pair(unit, 416, 464)
+    # Preserve cpuBatch admission, cancellation, suspension and the actual
+    # checked batch. No launch handshakes in the single-worker replay.
+    poll = b"define internal i1 @task_poll(i32 %depth, i64 %item) {"
+    drive = b"%result = call i32 @drive(ptr %root)"
+    batch, = [line for line in unit.splitlines() if line.startswith(b"  %done = call i64 @batch(")]
+    for old, new in (
+        (poll, poll + b"\n  %lastTurn = load i64, ptr @turn\n  %nextTurn = add i64 %lastTurn, 1"
+                      b"\n  store i64 %nextTurn, ptr @turn"),
+        (drive, drive + b"\n  call void @scriptDone()"),
+        (batch, b"  call void @cpuWait(i32 0)\n" + batch.replace(b"i64 2, i32 %a", b"i64 1, i32 %a")),
+        (b"ptr @input_poll,", b"ptr @scriptInput,"),
+        (b"ptr @input_receive,", b"ptr @scriptReceive,"),
+        (b"ptr @cpuProbe,", b"ptr @scriptJobs,"),
+    ):
+        assert unit.count(old) == 1
+        unit = unit.replace(old, new)
+    unit += (sample.parent / "cpu_replay.ll").read_bytes().replace(
+        b"COUNT", str(len(records)).encode()).replace(b"STEPS", str(entries[-1][2]).encode())
+    events = f"@events = private constant [{len(records)} x [4 x i64]] [{', '.join(records)}]\n"
+    _, exe = compile_module(folder, "offline", unit + events.encode(), int(opt[-1]), tool_env())
+    run(exe, status=42)
+    # These are the only host adapters used for physical readiness.
+    if shutil.which("strace"):
+        _, calls = run("strace", "-qq", "-e", "trace=poll,read,clone,clone3,fork,socketpair", exe, status=42)
+        assert not calls, calls
+    # An impossible readiness bit cannot unpark or feed the reader.
+    bad = events.replace("i64 2, i64 0]", "i64 2, i64 4]", 1)
+    assert bad != events
+    _, exe = compile_module(folder, "bad-event", unit + bad.encode(), int(opt[-1]), tool_env())
+    assert run(exe, status=101)[1] == b"T0012 at [0,0)\n"
+
+
 def hosted_pair(cc, folder, staged):
     """Run the private scheduler against the actual generated worker ABI."""
-    sample = ROOT / "tests/parallel/cpu_pair.c100"
+    import hashlib
+    fixture = ROOT / "tests/parallel"
+    sample = fixture / "cpu_pair.c100"
+    revision = hashlib.sha256(sample.read_bytes()).hexdigest()[:16]
     compiler = os.environ.get("C100_CLANG") or "clang"
     obj, exe = folder / "workers.o", folder / "pair-wait"
     if staged:
         unit = folder / "workers.c"
         code, _ = run(cc, "emit-c", sample, "--async", "pair")
         assert code.count(b"C100_MAP_JOB(") == 2 and b"C100_PAIR_CALL(77,88," in code
-        unit.write_bytes(code)
-        flags = ["-DC100_ASYNC", "-DC100_MAP", "-Iruntime", "-include", "compiler/seed_rt.h",
+        assert b"uint32_t f353(uint32_t " in code
+        unit.write_bytes(code + b"\nC100_MAP_JOB(0,f353,uint32_t,uint32_t)\n"
+                         b"unsigned swap_depth(unsigned d) { unsigned n=depth; depth=d; return n; }\n")
+        flags = ["-DC100_ASYNC", "-Dc100_job_0=checked_event", "-DC100_MAP", "-Iruntime", "-include", "compiler/seed_rt.h",
                  "-Dc100_job_77=checked_first", "-Dc100_job_88=checked_second"]
     else:
         unit, src = folder / "workers.ll", folder / "workers.c100"
@@ -860,20 +911,30 @@ def hosted_pair(cc, folder, staged):
         code, _ = run(cc, "llvm", src)
         assert code.count(b"call void @rt_parallel_pair(") == 1
         unit.write_bytes(code + b"\n@checked_first = alias void (ptr,ptr,ptr), ptr @f1\n"
-                        b"@checked_second = alias void (ptr,ptr,ptr), ptr @f2\n")
+                        b"@checked_second = alias void (ptr,ptr,ptr), ptr @f2\n"
+                        b"@checked_event = alias void (ptr,ptr,ptr), ptr @f9\n")
         flags = []
     for opt in ("-O0", "-O2"):
         run(compiler, opt, *flags, "-c", unit, "-o", obj)
         run(compiler, opt, "-std=c99", "-pthread", "-Iruntime", "-DC100_SHARED",
-            "-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=poll",
+            "-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=poll,--wrap=read",
+            "-DREVISION=0x" + revision + "ULL", *(["-DSTAGED_PAIR"] if staged else []),
             "runtime/map.c", "runtime/trap.c", "runtime/task.c", "tools/test_pair_wait.c",
             obj, "-lm", "-o", exe)
-        assert b"timer, cancellation and drain passed" in run(exe)[0]
+        log = folder / ("staged.events" if staged else "cold.events")
+        assert b"timer, cancellation and drain passed" in run(exe, log)[0]
+        run(exe, "replay", log)
+        if staged:
+            cold = folder / "cold.events"
+            assert cold.read_bytes() == log.read_bytes()
+            run(exe, "replay", cold)
+            standalone_replay(cc, folder, sample, cold, opt)
 
 
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed map ") as tmp:
         src, out = Path(tmp) / "job.c100", Path(tmp) / "exe"
+        hosted_pair(ZERO, Path(tmp), False)
         hosted_pair(SEEDS[-1], Path(tmp), True)
         sibling_intervals(src)
         for _, text, expected in depth_cases():

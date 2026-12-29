@@ -922,6 +922,7 @@
 - tests/parallel/async_threads.ll
 - tests/parallel/cpu_barrier.ll
 - tests/parallel/cpu_pair.c100
+- tests/parallel/cpu_replay.ll
 - tests/replay/scalars.c100
 - tests/replay/scan-v1.json
 - tests/replay/scan.c100
