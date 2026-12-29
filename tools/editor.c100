@@ -1234,7 +1234,7 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
 void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     if (code==400) {
         if (reason==30) { /* Too few arguments */ lit(18541263827236820); lit(65789479553202529); lit(115); return; }
-        if (reason==31) { /* Too many arguments */ lit(68604091703228372); lit(62372474410283168); lit(29556); return; }
+        if (reason==31) { /* Too many arguments */ lit(68604091703228372); lit(62372474410283168); lit(14836); return; }
         if (reason==1) { /* Expected synchronous i32 main() */ lit(2362586219771870277); lit(8060809561385975027); lit(7051090635988154869); lit(86652777); return; }
         if (reason==2) { /* Expected i32 main() with no arguments */ lit(2362586219771870277); lit(2944693413499148777); lit(8060461775348158505); lit(8421053382809923744); lit(115); return; }
         if (reason==3) { /* Missing return on a reachable path */ lit(8233036925623923917); lit(2368256816533305957); lit(7116711185901981793); lit(461408840463084); return; }

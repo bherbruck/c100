@@ -24952,7 +24952,7 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void typeFailureMessage(i32 reason) {
-    if (reason==NEED_FEWER_ARGUMENTS) { /* Too many arguments */ irText3(68604091703228372,62372474410283168,29556); return; }
+    if (reason==NEED_FEWER_ARGUMENTS) { /* Too many arguments */ irText3(68604091703228372,62372474410283168,14836); return; }
     if (reason==NEED_MORE_ARGUMENTS) { /* Too few arguments */ irText3(18541263827236820,65789479553202529,115); return; }
     if (reason==CLAUSE_EXPRESSION) {
         /* Forbidden expression in specification or constant */ irText6(7983636558485698502,7631295895146738336,7341374297222952815,8058016216406144227,8349039402845720686,245084404); return;
