@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
         stream.rename(driver.parent/"compiler")
         stream.write_text(r"""#!/bin/sh
 dir=${0%/*}
-if [ "$1" = --eval-project ]; then
+if [ "$1" = --test-case ] && [ "$2" = --eval-project ]; then
     printf '\n' >> "$dir/../std/sample.c100"
 fi
 exec "$dir/compiler" "$@"
@@ -107,6 +107,33 @@ exec "$dir/compiler" "$@"
         stream.chmod(0o700)
         out, err = run(driver, 2)
         assert not out and "E0304" in err, (out, err)
+        # A malformed producer cannot simulate success or a program trap.
+        lib.write_text(API)
+        for text, code in [(r"0", 0), (r"0\n\n", 0), (r"0\000\n", 0),
+                           (r"0\n1\n", 0), (r"2147483648\n", 0), (r"-0\n", 0),
+                           (r"0\n", 101), (r"T0003 at [2,1)\n", 101),
+                           (r"T9999 at [1,2)\n", 101), (r"T0001 at [0,8388609)\n", 101),
+                           (r"T0003 at [1,2)\n\n", 101), (r"", 142)]:
+            stream.write_text(f"""#!/bin/sh
+if [ "$1" = --test-case ] && [ "$2" = --eval-project ]; then
+    printf '{text}'
+    exit {code}
+fi
+exec "{stream.parent}/compiler" "$@"
+""")
+            out, err = run(driver, 2)
+            assert not out and "invalid example" in err, (text, code, out, err)
+
+        def summary(frame, expected):
+            result = subprocess.run([driver.parent/"c100-plan", "--interpret"],
+                                    input=b"\0Y"+frame, env=ENV, capture_output=True, timeout=5)
+            assert result.returncode == expected, (frame, result)
+            return result.stdout
+
+        for frame in (b"2 1 0\0", b"1 1 00\0", b"1 1 2\0", b"1 1 0\0x",
+                      b"1 0 0\0", b"01 2 1\0", b"1 1 0"):
+            assert not summary(frame, 2)
+        assert summary(b"2 3 01\0", 1) == b"Ran 2 examples covering 3 library functions, 1 failures\n"
         stream.unlink()
         (driver.parent/"compiler").rename(stream)
         lib.write_text(API)

@@ -840,7 +840,11 @@ time. No application receives network or filesystem privileges.
 The VM checks the graph revision again before entry. This detects stale
 inputs in a trusted installation. Revision hashes cannot authenticate
 untrusted sources. The VM limits a run to ten million instructions and
-ten thousand task dispatches. A nonzero signed return or a trap fails
+ten thousand task dispatches. Each example also runs under the
+[test process limits](#acceptance-cases). The planner checks the full
+signed integer or trap report and the child status before counting
+each result. A malformed response stops the run with exit 2.
+A nonzero signed return or a trap fails
 the example and testing continues. Missing coverage or a failed example
 causes exit 1. Invalid or changed inputs and exhausted budgets cause
 exit 2. Ordinary discovery never executes code.
