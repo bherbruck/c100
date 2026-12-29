@@ -733,7 +733,7 @@ supplies the import root and `--locked` takes the directory containing
 | Embedded script | `--input-hex HEX` | `--input-hex HEX` | No arguments |
 | Standard input | `--stdin` | `--stdin` | Read standard input |
 | Regular file | `--input-file PATH` | `--input-file` | Supply the path as the only argument |
-| Connected TCP stream | `--input-tcp FD` | `--input-tcp` | Inherit the descriptor and pass its number as the only argument |
+| Connected TCP stream | `--input-tcp FD` | `--input-tcp` | Inherit the descriptor and pass its number followed by an optional peer pin |
 
 The default script is empty. Each byte needs two hexadecimal digits,
 up to 32,768 bytes. Script data appears in process arguments and in
@@ -746,8 +746,18 @@ be at least 3 in decimal without leading zeroes. The executable checks
 a private duplicate for a connected IPv4 or IPv6 TCP stream with receive
 low-water mark 1. It preserves descriptor flags. The launcher and tools
 are trusted processes and may inherit the caller's open descriptors.
-The runtime consumes file paths and descriptor numbers at launch.
-They are never embedded in the executable.
+File paths, descriptor numbers and pins are supplied at launch and
+never embedded in the executable.
+
+When launching a built TCP reader, the caller can also pin the peer
+address and port. For example, `build/reader 3 4:7f000001:443` checks
+descriptor 3 against `127.0.0.1` port 443 before reading. Use
+`4:ADDRESS:PORT` or `6:ADDRESS:PORT` with exactly 8 or 32 lowercase hex
+digits in network byte order. Write the port as decimal 1 through 65535
+without leading zeros. The family must match and IPv6 scope must be zero.
+An invalid pin or mismatch exits 2 before any task starts. The trusted
+launcher still chooses and authenticates the peer. Omit the pin to accept
+any valid connected stream. The `run` command takes only the descriptor.
 
 The single-threaded executor uses a FIFO ready queue, virtual timers
 and cooperative cancellation. Each live task reserves an 8 MiB stack

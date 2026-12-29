@@ -435,8 +435,10 @@ and `//+fifo` with four [task scheduler functions](seed-async.md#checked-fifo-sc
 The `//+read`, `//+file` and `//+sock` blocks contain the two reader
 functions and one acquisition function per [input type](seed-async.md#checked-descriptor-input).
 Descriptor tasks also include `//+emit` for checked result publication.
-The `//+name` block validates the TCP descriptor argument. File and TCP
-tasks use `//+drop` to retire their owned descriptor once.
+The `//+name` block validates the TCP descriptor argument. The `//+pins`
+and `//+addr` blocks parse an optional [peer pin](tcp.md#pin-the-peer-of-an-inherited-stream)
+and check it against the private duplicate. File and TCP tasks use
+`//+drop` to retire their owned descriptor once.
 The `//+heap` block contains [`mapCells`](seed-native.md#owned-values-and-loans)
 for owner and imported-view storage. Only programs with heap owners
 include `//+bank` for checked slot acquisition, release and fallback

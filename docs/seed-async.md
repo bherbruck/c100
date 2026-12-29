@@ -75,7 +75,8 @@ The [standalone launcher](direct-dist.md#build-or-run-an-async-entry)
 supports `bin/c100 build FILE --async NAME` and `bin/c100 run FILE --async NAME`
 including `--root`, `--locked` and the same byte sources. Only `run` takes
 the path or descriptor immediately after `--input-file` or `--input-tcp`.
-Built programs take that argument at launch.
+Built programs take that argument at launch. A direct LLVM TCP reader
+can additionally check a [peer pin](tcp.md#pin-the-peer-of-an-inherited-stream).
 
 For raw IR from `bin/c100-ir`, put the entry name immediately after
 `--async`, then any build-time input option. With scripted input, place
@@ -357,6 +358,11 @@ access task and result fields and switch stacks.
 * `acquireFile` retries interrupted opens and accepts only a regular
   file. It also validates the optional file grant in a loopback program.
   The open flags still prohibit writes and final symlink traversal.
+* `pinnedSocketInput` parses the optional address and port before
+  requesting a descriptor. `matchesPeer` checks the exact family, address,
+  port, socket address size and zero IPv6 scope against the same
+  `getpeername` snapshot used by `acquireSocket`. A mismatch releases
+  the private duplicate before the executor can start.
 * `socketInput` accepts exactly one TCP descriptor argument. It checks
   the decimal bytes through the NUL before requesting a duplicate.
   Signs, leading zeros, trailing bytes and out-of-range numbers fail

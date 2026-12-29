@@ -934,6 +934,32 @@ usize socketDigits(usize stack,usize index){
     u8[11] text=[50,49,52,55,52,56,51,54,52,55,0];
     return cast<usize>(text[index]);
 }
+// 6:ffffffffffffffff0123456789abcdef:65535
+usize pinDigits(usize stack,usize index){
+    #check(stack==8 && index<=40);
+    u8[41] text=[54,58,102,102,102,102,102,102,102,102,102,102,102,102,102,102,102,102,
+                 48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,58,54,53,53,51,53,0];
+    return cast<usize>(text[index]);
+}
+isize pinnedOctet(usize index){
+    if(index==128){return 28;}
+    u8[28] peer=[10,0,255,255,0,0,0,0,255,255,255,255,255,255,255,255,
+                 1,35,69,103,137,171,205,239,0,0,0,0];
+    return cast<isize>(peer[index]);
+}
+isize scopedOctet(usize index){
+    if(index==27){return 1;}
+    return pinnedOctet(index);
+}
+isize shortPeer(usize index){#check(index==128);return 27;}
+bool matchPin(usize width,usize high,usize low,usize port){
+    #check(width==32 && high==18446744073709551615 && low==81985529216486895 && port==65535);
+    #check(!matchesPeer(width,high,low,port,shortPeer));
+    #check(!matchesPeer(width,high,low,port,scopedOctet));
+    return matchesPeer(width,high,low,port,pinnedOctet);
+}
+bool noPin(usize width,usize high,usize low,usize port){#check(false);return false;}
+bool denyPin(usize width,usize high,usize low,usize port){return false;}
 isize highDescriptor(usize fd){#check(fd==2147483647);return 3;}
 isize closeZero(isize fd){#check(fd==0);return -4;}
 isize denyPacketFile(){#check(false);return -1;}
@@ -987,6 +1013,16 @@ void readerPolicy(){
     #check(socketInput(3,8,noArgument,badRead)==-1);
     #check(socketInput(2,0,noArgument,badRead)==-1);
     #check(socketInput(2,8,socketDigits,highDescriptor)==3);
+    #check(pinnedSocketInput(1,8,noArgument,badRead,noPin,forbiddenInput)==-1);
+    #check(pinnedSocketInput(2,8,noArgument,fakeOpen,noPin,forbiddenInput)==9);
+    #check(pinnedSocketInput(3,0,noArgument,badRead,noPin,forbiddenInput)==-1);
+    #check(pinnedSocketInput(4,8,noArgument,badRead,noPin,forbiddenInput)==-1);
+    #check(pinnedSocketInput(3,8,pinDigits,failedRead,noPin,forbiddenInput)==-1);
+    #check(pinnedSocketInput(3,8,pinDigits,fakeOpen,matchPin,forbiddenInput)==9);
+    #check(pinnedSocketInput(3,8,pinDigits,fakeOpen,denyPin,fakeRelease)==-1);
+    #check(!matchesPeer(16,0,1,1,badRead));
+    #check(!matchesPeer(8,0,1,0,badRead));
+    #check(!matchesPeer(32,0,1,65536,badRead));
     #check(!retireInput(-1,badAction,forbiddenInput));
     #check(retireInput(0,idle,closeZero));
     #check(retireInput(9,idle,fakeRelease));
@@ -2044,6 +2080,7 @@ def checked_policy(folder, stream, tools):
         ("cleanup", POLICY_CASE.replace("stopTeam(2,stopTwo)", "stopTeam(3,stopTwo)")),
         ("file-rollback", POLICY_CASE.replace("fakeOpen,errorInput,fakeRelease", "fakeOpen,errorInput,forbiddenInput")),
         ("tcp-rollback", POLICY_CASE.replace("badLow,forbiddenInput,fakeRelease", "badLow,forbiddenInput,forbiddenInput")),
+        ("pin-rollback", POLICY_CASE.replace("fakeOpen,denyPin,fakeRelease", "fakeOpen,denyPin,forbiddenInput")),
         ("rollback", POLICY_CASE.replace("testReserve,denied,testRelease", "testReserve,denied,unexpected")),
         ("drain-all", POLICY_CASE.replace("keyAt,closeEither", "keyAt,skipFirst")),
         ("revoke", POLICY_CASE.replace("twoFd,checkTwo", "twoFd,none")),
@@ -2083,14 +2120,14 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 77
+    assert len(definitions) >= 79
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "solos", "doors", "teams", "apply", "audit"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
-                        ("--input-tcp", {"socks", "tcpin", "drops"})):
+                        ("--input-tcp", {"socks", "tcpin", "pinip", "pinok", "drops"})):
         unit = command([stream, "--async", "test", flag], job)
         modules.append((unit, roles | {"reads", "input"} | extra))
     views = command([stream, "--c-imports"],
@@ -2121,7 +2158,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -2146,7 +2183,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2202,11 +2239,12 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
+                       (77, b"65535"), (78, b"65535")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2290,7 +2328,8 @@ def checked_policy(folder, stream, tools):
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
-                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg")):
+                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
+                     (77, b"pins"), (78, b"addr")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
