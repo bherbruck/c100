@@ -6937,7 +6937,40 @@ def pair_equivalence(pack, source):
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     calls = rb"((?:    irBlob\([0-9,]+\);\n)+)"
     blocks = re.findall(rb"((?:^    //\|[^\n]*\n)+)" + calls, seed, re.M)
-    grouped = re.findall(rb"^    /\*\|\n(.*?)^    \|\*/\n" + calls, seed, re.M | re.S)
+    def unmirror(text):
+        data = bytearray()
+        i = 0
+        while i < len(text):
+            byte = text[i]
+            i += 1
+            if byte != 126:
+                data.append(byte)
+            elif text[i] == 126:
+                data.append(byte)
+                i += 1
+            else:
+                a, b, length = text[i:i+3]
+                assert 58 <= min(a,b,length) and max(a,b,length) <= 121
+                i += 3
+                distance = 64*(a-58)+(b-58)+1
+                assert distance <= len(data)
+                for _ in range(length-58+5):
+                    assert data[-distance] != 10
+                    data.append(data[-distance])
+        assert data.endswith(b"\n") and len(data) <= 262144
+        return bytes(data)
+
+    marker = rb"^    /\*~\n(.*?)^    \|\*/\n"
+    grouped = [(unmirror(text), body) for text, body in re.findall(marker + calls, seed, re.M | re.S)]
+    expanded = re.sub(marker, lambda m: b"    /*|\n" + unmirror(m[1]) + b"    |*/\n", seed, flags=re.M | re.S)
+    assert command([pack, "--tokens"], seed) == expanded
+    assert len(seed) < len(expanded)
+    # Both the inspected representation and the adjacent words must
+    # round-trip. Damaging either one is a stale source, never a repair.
+    pos = seed.index(b"    /*~\n") + 8
+    assert seed[pos:pos+6] == b"define"
+    assert command([pack, "--check"], seed[:pos]+b"D"+seed[pos+1:], 1) == b""
+    assert command([pack, "--check"], seed[:pos]+b"~:::"+seed[pos:], 2) == b""
     assert blocks and grouped
     assert len(grouped) == len(re.findall(rb"^    //\+[a-z]{4}\n", seed, re.M))
     assert sum(body.count(b"irBlob(") for _, body in blocks + grouped) == seed.count(b"    irBlob(")
@@ -6945,6 +6978,18 @@ def pair_equivalence(pack, source):
         encoded = b"".join(int(n).to_bytes(8, "little") for n in re.findall(rb"[0-9]+", body))
         assert block(expand(encoded.rstrip(b"\0"))) == lines
     opening, closing = b"    /*|\n", b"    |*/\n"
+    short = b"    /*~\n"
+    # Distance one overlaps the match. Check both ends of the copy
+    # limits and an escaped tilde. Validate even in review mode.
+    for text in (b"~~\n", b"a~:::\n", b"z~::y\n", b"ABCDE\n" + b"?"*4090 + b"~yy:\n"):
+        plain = unmirror(text)
+        packed = command([pack], short+text+closing)
+        assert command([pack, "--check"], packed) == b""
+        assert command([pack, "--tokens"], packed) == opening+plain+closing+canonical(plain)[len(block(plain)):]
+    for text in (b"", b"~:::\n", b"~\n", b"~", b"x~::z\n", b"x~9::\n",
+                 b"a\n~:::\n", b"a~::;\n*/\n", b"/*\n", b"!~::y"*3800+b"\n"):
+        for mode in ([], ["--check"], ["--tokens"]):
+            assert command([pack, *mode], short+text+closing, 2) == b""
     for text in (b"\n", b"ret void\n\n", b"!"*262143 + b"\n"):
         source_block = opening + text + closing
         packed = source_block + canonical(text)[len(block(text)):]

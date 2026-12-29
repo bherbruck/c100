@@ -6033,8 +6033,105 @@ bool renderPolicy(i32 n) {
     return true;
 }
 
+// The policy mirrors are line-oriented. ~~ denotes a tilde. ~abc
+// copies 5..68 bytes at a distance of 1..4096. The three digits
+// start at ASCII 58 so escapes cannot create comment delimiters.
+bool shortPolicy(i32 p) {
+    return indent(p) && io_read(p+4)==47 && io_read(p+5)==42 && io_read(p+6)==126;
+}
+
+bool renderShort(i32 n,i32 block) {
+    if (n<=0 || n>262144 || io_get(0,n-1)!=10) { return false; }
+    put(32);put(32);put(32);put(32);put(47);put(42);put(126);put(10);
+    i32 p=0;
+    i32 next=0;
+    i32 prior=10;
+    while (p<n) {
+        i32 c=io_get(0,p);
+        if (boundary(prior,c) || (c!=10 && (c<32 || c>126))) { return false; }
+        prior=c;
+        if (p+5<=n && c!=10) {
+            i32 key=(c*257+io_get(0,p+1))%65536;
+            key=(key*257+io_get(0,p+2))%65536;
+            key=(key*257+io_get(0,p+3))%65536;
+            // Negative tags isolate this index from compact's encoder.
+            if (next==p && io_get(3,key+65536)== -block) {
+                i32 from=io_get(3,key);
+                if (p-from<=4096) {
+                    i32 len=0;
+                    while (len<68 && p+len<n && io_get(0,p+len)!=10 &&
+                           io_get(0,p+len)==io_get(0,from+len)) { len=len+1; }
+                    if (len>=5) {
+                        i32 back=p-from-1;
+                        put(126);put(58+back/64);put(58+back%64);put(58+len-5);
+                        next=p+len;
+                    }
+                }
+            }
+            i32 ignored=io_set(3,key+65536,-block);
+            ignored=io_set(3,key,p);
+        }
+        if (next==p) {
+            put(c);
+            if (c==126) { put(c); }
+            next=p+1;
+        }
+        p=p+1;
+    }
+    blockMark(false);
+    return true;
+}
+
+// Keep the length in scratch until compact overwrites it. A match
+// may copy through its own output but cannot cross a line break.
+i32 readShort(i32 p,i32 limit) {
+    if (p+8>limit || io_read(p+7)!=10) { return -1; }
+    p=p+8;
+    i32 n=0;
+    i32 prior=10;
+    while (p<limit) {
+        i32 c=io_read(p);
+        if (prior==10 && c==32 && p+8<=limit && indent(p) &&
+            io_read(p+4)==124 && io_read(p+5)==42 && io_read(p+6)==47 && io_read(p+7)==10) {
+            if (n==0) { return -1; }
+            i32 ignored=io_set(2,0,n);
+            return p+8;
+        }
+        p=p+1;
+        if (c==126) {
+            if (p>=limit) { return -1; }
+            i32 top=io_read(p);
+            p=p+1;
+            if (top!=126) {
+                if (p+2>limit) { return -1; }
+                i32 low=io_read(p);
+                i32 count=io_read(p+1);
+                p=p+2;
+                if (top<58 || top>121 || low<58 || low>121 || count<58 || count>121) { return -1; }
+                i32 from=n-1-(top-58)*64-(low-58);
+                i32 stop=n+count-58+5;
+                if (from<0 || stop>262144) { return -1; }
+                while (n<stop) {
+                    c=io_get(0,from);
+                    if (c==10 || boundary(prior,c)) { return -1; }
+                    i32 ignored=io_set(0,n,c);
+                    prior=c;
+                    from=from+1;
+                    n=n+1;
+                }
+                continue;
+            }
+        }
+        if (n>=262144 || (c!=10 && (c<32 || c>126)) || boundary(prior,c)) { return -1; }
+        i32 ignored=io_set(0,n,c);
+        prior=c;
+        n=n+1;
+    }
+    return -1;
+}
+
 i32 main() {
-    if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
+    if (io_mode()!=8 && io_mode()!=1 && io_mode()!=2 && !policyMode()) { return 2; }
     i32 policy=0;
     bool[142] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
@@ -6057,7 +6154,8 @@ i32 main() {
         limit=io_get(1,2);
     }
     while (p<limit && io_read(p)>=0) {
-        bool grouped=policyBlock(p);
+        bool compressed=shortPolicy(p);
+        bool grouped=compressed || policyBlock(p);
         if (!literal(p) && !grouped && policy==0) {
             if (policyMode()) {
                 policy=policyMarker(p);
@@ -6078,11 +6176,18 @@ i32 main() {
             continue;
         }
         i32 n=0;
+        i32 finish=p;
+        if (compressed) {
+            finish=readShort(p,limit);
+            if (finish<0) { return 2; }
+            n=io_get(2,0);
+        }
         if (policy!=0) {
             n=policyBytes(p,policy,view_mut(starts,0,184));
-            if (n<0 || !renderPolicy(n)) { return 2; }
+            if (n<0 || !renderShort(n,blocks+1)) { return 2; }
             policy=0;
-            if (grouped) {
+            if (compressed) { p=finish; }
+            if (grouped && !compressed) {
                 i32 prior=readBlock(p,limit,false);
                 if (prior<0) { return 2; }
                 p=p+16+prior;
@@ -6095,7 +6200,13 @@ i32 main() {
                 p=p+1;
             }
         } else {
-            if (grouped) {
+            if (compressed) {
+                if (io_mode()==2) {
+                    if (!renderPolicy(n)) { return 2; }
+                } else { if (!renderShort(n,blocks+1)) { return 2; } }
+                p=finish;
+            }
+            if (grouped && !compressed) {
                 n=readBlock(p,limit,true);
                 if (n<0 || !renderPolicy(n)) { return 2; }
                 p=p+16+n;

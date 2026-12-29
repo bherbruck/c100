@@ -485,17 +485,30 @@ build/pack < compiler/seed.c100 > build/refreshed.c100
 build/pack --check < build/refreshed.c100
 ```
 
-Generated C100 functions use a single block comment per group. The
-opening line contains four spaces followed by `/*|` and the closing
-line contains four spaces followed by `|*/`. Both lines include a
-final line feed. The intervening LLVM text retains its original line
-feeds. The packer rejects embedded comment delimiters, empty blocks,
-nonprinting characters other than line feeds and missing terminators.
+The packer stores a compressed copy of each generated policy's LLVM
+in a block comment. To review the full text with its original line
+breaks, run the following command. The result is for inspection and
+may exceed the compiler's 4 MiB source limit.
 
-The single-input check decodes the comment as the input to the packer.
-The two-input check regenerates that text and the calls from the compiled
-C100 definitions. It also accepts the old line format as input for
-regeneration. Use the packer built from the same checkout as the compiler.
+```sh
+build/pack --tokens < compiler/seed.c100 > build/expanded.c100
+```
+
+A compressed block opens with four spaces and `/*~`. The closing line
+is four spaces and `|*/`. Both lines end with LF. Inside the block,
+`~~` represents a tilde. A tilde followed by three digits from ASCII
+58 through 121 copies earlier bytes. Subtract 58 from each digit to
+obtain `a`, `b`, and `c`. Copy `5+c` bytes from `1+64*a+b` bytes back,
+in forward order, allowing overlap. A copy cannot include a newline,
+leave the current block or expand the block past 262,144 bytes. The
+packer rejects embedded comment delimiters, empty blocks, nonprinting
+characters other than LF and missing terminators.
+
+The single-input check decodes each block, repeats the compression
+and rebuilds every adjacent call. The two-input check regenerates
+both the comments and the calls from the compiled C100 definitions.
+It accepts the earlier `/*|` and line formats during regeneration.
+Use the packer built from the same checkout as the compiler.
 
 Review the refreshed file before replacing the source. Each run supports
 at most 262,144 bytes. Remove the generated calls along with a deleted
