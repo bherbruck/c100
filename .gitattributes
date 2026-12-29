@@ -8,3 +8,5 @@ bench/** -linguist-detectable
 tests/** -linguist-detectable
 tools/test.py -linguist-detectable
 tools/test_* -linguist-detectable
+editors/linguist/samples/** -linguist-detectable
+editors/vscode/test.cjs -linguist-detectable

@@ -1,0 +1,40 @@
+{
+  "name": "c100",
+  "displayName": "C100",
+  "description": "Syntax highlighting, comments and bracket pairs for C100 source files.",
+  "version": "0.1.0",
+  "publisher": "bherbruck",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bherbruck/c100.git",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "c100",
+        "aliases": ["C100", "c100"],
+        "extensions": [".c100"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "c100",
+        "scopeName": "source.c100",
+        "path": "./syntaxes/c100.tmLanguage.json"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node test.cjs"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "name": "C100",
+  "scopeName": "source.c100",
+  "fileTypes": ["c100"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#paths" },
+    { "include": "#directives" },
+    { "include": "#types" },
+    { "include": "#keywords" },
+    { "include": "#numbers" },
+    { "include": "#symbols" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.c100",
+          "match": "(//).*$",
+          "captures": { "1": { "name": "punctuation.definition.comment.c100" } }
+        },
+        {
+          "name": "comment.block.c100",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.c100" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.end.c100" } }
+        }
+      ]
+    },
+    "paths": {
+      "name": "meta.namespace.c100",
+      "begin": "\\b(module|import)\\b",
+      "beginCaptures": { "1": { "name": "keyword.control.import.c100" } },
+      "end": ";|(?=\\{|\\})",
+      "endCaptures": { "0": { "name": "punctuation.terminator.statement.c100" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "name": "entity.name.namespace.c100", "match": "[A-Za-z_][A-Za-z_0-9]*" },
+        { "name": "punctuation.accessor.c100", "match": "\\." }
+      ]
+    },
+    "directives": {
+      "name": "storage.modifier.directive.c100",
+      "match": "(#)[A-Za-z_][A-Za-z_0-9]*",
+      "captures": { "1": { "name": "punctuation.definition.directive.c100" } }
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "\\b(struct|type|enum)\\b\\s+([A-Za-z_][A-Za-z_0-9]*)",
+          "captures": {
+            "1": { "name": "storage.type.c100" },
+            "2": { "name": "entity.name.type.c100" }
+          }
+        },
+        {
+          "name": "storage.type.c100",
+          "match": "\\b(?:struct|type|enum|fn|auto|slice_mut|slice|[iu](?:8|16|32|64|size)|f(?:32|64)|bool|void)\\b"
+        },
+        { "name": "support.type.c100", "match": "\\b(?:Result|Option)\\b(?=\\s*<)" },
+        { "name": "storage.modifier.c100", "match": "\\b(?:pub|const|own|mut)\\b|\\basync\\b(?=\\s+[A-Za-z_#])" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.c100",
+          "match": "\\b(?:if|else|while|break|continue|return|arena)\\b|\\bmatch\\b(?=\\s*\\()|\\bscope\\b(?=\\s*\\{)|\\b(?:await|spawn)\\b(?=\\s+[A-Za-z_(\\[*-])"
+        },
+        { "name": "keyword.operator.c100", "match": "\\b(?:cast|move)\\b|::|->|=>|&&|\\|\\||[!<>=]=|[+*/%&!?=<>-]" },
+        { "name": "constant.language.boolean.c100", "match": "\\b(?:true|false)\\b" },
+        { "name": "constant.language.variant.c100", "match": "\\b(?:Ok|Err|Some)\\b(?=\\s*\\()|\\bNone\\b" },
+        { "name": "variable.language.result.c100", "match": "\\bresult\\b" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.c100",
+          "match": "\\b[0-9]+(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)\\b"
+        },
+        { "name": "constant.numeric.integer.c100", "match": "\\b[0-9]+\\b" }
+      ]
+    },
+    "symbols": {
+      "patterns": [
+        {
+          "name": "support.function.c100",
+          "match": "\\b(?:alloc|free|view|view_mut|yield_now|sleep_ticks|request_cancel|cancelled|read_byte)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "entity.name.function.c100",
+          "match": "\\b[A-Za-z_][A-Za-z_0-9]*(?=\\s*(?:\\(|::\\s*<|<\\s*[A-Za-z_][A-Za-z_0-9]*(?:\\s*,\\s*[A-Za-z_][A-Za-z_0-9]*)*\\s*>\\s*\\())"
+        },
+        { "name": "variable.other.member.c100", "match": "(?<=\\.)[A-Za-z_][A-Za-z_0-9]*" },
+        { "name": "entity.name.type.c100", "match": "\\b[A-Z][A-Za-z_0-9]*\\b" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.accessor.c100", "match": "\\." },
+        { "name": "punctuation.separator.c100", "match": "[,:]" },
+        { "name": "punctuation.terminator.statement.c100", "match": ";" },
+        { "name": "punctuation.section.block.begin.c100", "match": "\\{" },
+        { "name": "punctuation.section.block.end.c100", "match": "\\}" },
+        { "name": "punctuation.section.group.c100", "match": "[()\\[\\]]" }
+      ]
+    }
+  }
+}
