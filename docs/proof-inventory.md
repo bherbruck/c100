@@ -319,10 +319,11 @@ of a true conjunction or a false disjunction. The search examines up to
 96 path entries and comparison nodes per obligation. It uses the exact
 input term, so a bound on one parameter cannot justify a cast of another.
 
-The checker can also invert a checked signed equality `x + k == c`
-or `x - k == c` for the same input snapshot. Each constant's magnitude
-must fit in an unsigned 32-bit integer. The inverse calculation then fits
-in a signed 64-bit integer. For example, after
+The checker can also invert up to eight checked additions or subtractions
+in equalities such as `x + k == c` and `x - k == c` for the same input
+snapshot. Every operation must use the input's signed type. Each
+constant's magnitude must fit in an unsigned 32-bit integer, so even
+nine constants fit in a signed 64-bit calculation. For example, after
 `if (0 != t + 15) { return 0; }` the continuation has `t == -15`.
 The first addition still needs its overflow guard. In
 `if (0 != t + 2 || t + 3 == 0)`, the left addition is safe and the
@@ -330,6 +331,22 @@ right operand cannot run. Both remain selected sites. The checker
 evaluates the left operand before it uses a singleton or excluded
 value to skip a path. An expired budget or an empty input range cannot
 justify skipping the path.
+
+For a signed input compared with a small constant, the checker intersects
+the current range with each polarity of the comparison. If exactly one
+intersection is empty it can select the other. In `x <= 0 || x >= 0`,
+the right comparison is always true when evaluated. Comparing a different
+input, or writing through a loan between comparisons, cannot use this
+reasoning. A zero budget retains the visits to both sides even for a
+literal condition.
+
+An inner condition may force a return inside one arm of an outer `if`.
+If only one arm can continue, the standalone checker retains that arm's
+local snapshots and path facts. Two continuing arms keep their shared
+facts and discard conflicting values. A loop header is separate. The
+bootstrap may skip the suffix after a loop when it proves the first
+visit, the body exits and no break or backedge is reachable. A possible
+break, a changed loop condition or an expired budget forbids that step.
 
 For two terms of the same signed type, a comparison can also prove
 a minimum distance. If `end - start >= 10` on the current path,
@@ -579,6 +596,27 @@ and remain guarded. Only six occurrences appear exclusively in stage
 zero, four in `visitModules` and two in `jsonEarlier`. The standalone-only
 count rose from 162 to 171, including 37 in `vmRun`. No common occurrence
 was proved by one checker and refuted by the other.
+
+On the fixed `1a6b7dc5` input the bootstrap also accepts by-value enum
+parameters in its private scalar rule. This preserves the private
+`diagnosticOrder` flag across unrelated writes in `visitModules`. In
+`jsonEarlier` the placeholder reads make the first loop test true and
+force a return inside that iteration. Together the two rules remove all
+six unmatched stage-zero occurrences. Three of these had been proved.
+
+For this same input, the standalone checker now generates 10,082
+obligations against 10,068 in stage zero. The 157 fewer visits include
+37 in `vmRun`, where a skipped assignment used to erase the opcode,
+and 56 in `irReduction` and `irByteFill`, where nested conditions rule
+out a continuation. The standalone checker gained 19 proofs and lost
+62, all at occurrences whose visit counts fell by at least that much.
+Neither checker changed its refutations. Of the 14 remaining standalone
+visits, five occur in `magnitude` and `ratioDigits` after a refuted
+unsigned cast of the placeholder input byte. The standalone checker
+does not treat that refutation as authority to discard the suffix.
+The other nine occur in `curStmt`, `unresolvedIdentifier`, `liveLine`,
+`nativeRecord`, `sampleWorker`, `certPart` and `ivPollBudget`. Proof
+parity remains open even for matching visits.
 
 Pass `--tools` to the inventory test to compare every C100 tool and
 `compiler/build.c100` with the independent bootstrap. The check requires

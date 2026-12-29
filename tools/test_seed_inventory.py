@@ -1501,6 +1501,217 @@ def byte_offsets(path, report, cli):
     assert not checks_by_start and proved >= 56
 
 
+def reachable_arms(path, compare, cli, zero):
+    # A by-value enum cannot alias a local. A loop can fall through
+    # after a break, a changed condition or a write through a loan.
+    # After a branch, only a unique continuing arm supplies its facts.
+    path.write_text("""module paths;
+enum Phase {First,Last};
+i32 zero(){return 0;}
+void tick(){auto storage=alloc(1);free(storage);}
+void reset(mut i32* p){*p=2;}
+i32 choose(Phase phase,i32 t){
+ bool active=phase==Phase.Last && zero()==1;
+ tick();
+ if(active){return t+1;}
+ return 0;
+}
+i32 write(Phase phase,i32 t){
+ i32 n=zero();
+ if(phase==Phase.Last){n=2;}
+ tick();
+ if(n==2){return t+1;}
+ return 0;
+}
+i32 loan(Phase phase,i32 t){
+ i32 n=zero();
+ if(phase==Phase.Last){reset(&mut n);}
+ tick();
+ if(n==2){return t+1;}
+ return 0;
+}
+i32 first(i32 t){
+ i32 i=0;
+ while(zero()==0){
+  if(zero()==0){return t+1;}
+  i=i+1;
+ }
+ return t+2;
+}
+i32 leaves(i32 t,bool stop){
+ while(zero()==0){
+  if(stop){break;}
+  return 0;
+ }
+ return t+1;
+}
+i32 steps(i32 t){
+ i32 i=zero();
+ while(i==0){i=1;}
+ return t+1;
+}
+i32 stepLoan(i32 t){
+ i32 i=zero();
+ while(i==0){reset(&mut i);}
+ return t+1;
+}
+i32 gate(i32 t){
+ i32 op=zero();
+ if(op==1){op=2;}
+ if(op==2){return t+1;}
+ return 0;
+}
+i32 live(i32 t){
+ i32 op=zero();
+ if(op==0){op=2;}else{op=1;}
+ if(op==1){return t+1;}
+ return t+2;
+}
+i32 unknown(bool flip,i32 t){
+ i32 op=zero();
+ if(flip){op=2;}
+ if(op==2){return t+1;}
+ return 0;
+}
+i32 disjoint(i32 s,i32 t){
+ if(s<=0 || s>=0){return 0;}
+ return t+1;
+}
+i32 cover(i32 s,i32 t){
+ if(s>=0 || s<0 || t+2>0){return 0;}
+ return t+1;
+}
+i32 rewrite(i32 s,i32 t){
+ if(s<=0){return 0;}
+ s= -1;
+ if(s>=0){return 0;}
+ return t+1;
+}
+i32 other(i32 s,i32 x,i32 t){
+ if(s<=0 || x>=0){return 0;}
+ return t+1;
+}
+i32 borrowed(i32 s,i32 t){
+ if(s>=0){return 0;}
+ reset(&mut s);
+ if(s<0){return 0;}
+ return t+1;
+}
+i32 checkWrite(i32 t){return write(Phase.Last,t);}
+i32 checkLoan(i32 t){return loan(Phase.Last,t);}
+i32 one(i32 t,bool arm){
+ i32 a=t+9;
+ if(arm){
+  if(t+4!=0){return 0;}
+  a=t+7;
+ }else{
+  if(t+4!=0 || t+5!=0){return 0;}
+ }
+ if(a-1!=0 || t+3==0){return 0;}
+ return t+11;
+}
+i32 none(i32 t,bool arm){
+ if(t+2!=0){return 0;}
+ if(arm){if(t+4!=0){return 0;}}
+ else{if(t+5!=0){return 0;}}
+ return t+6;
+}
+i32 right(i32 t,bool arm,i32 x){
+ i32 a=t+3;
+ if(arm){if(t+4!=0 || t+5!=0){return 0;}}
+ else{if(t+6!=0){return 0;}a=t+7;}
+ if(a-1!=0){return 0;}
+ return x+1;
+}
+i32 stale(i32 t,bool arm,i32 x){
+ i32 a=t+3;
+ if(arm){if(t+4!=0 || t+5!=0){return 0;}}
+ else{if(t+6!=0){return 0;}a=t+7;}
+ reset(&mut a);
+ if(a-1!=1){return 0;}
+ return x+1;
+}
+i32 dynamic(i32 t,bool arm,i32 x){
+ i32 a=t+3;
+ if(arm){if(t+4!=0){return 0;}}
+ else{if(t+6!=0){return 0;}a=t+7;}
+ if(a-1!=0){return 0;}
+ return x+1;
+}
+""")
+    step = 4294967295
+    shifts = "x" + f"+{step}" * 8
+    with path.open("a") as out:
+        out.write("i32 deep(i64 x,i32 t){if(" + shifts + "!= -4294967295){return 0;}"
+                  "if(x+7==0){return t+1;}return t+2;}\n")
+
+    def expressions(data, name):
+        return [g["expression"] for g in data["obligations"] if g["function"] == name]
+
+    for flags, state in (((), "guarded"), (("--strict",), "blocked")):
+        reports = compare(path, *flags, status=int(bool(flags)))
+        for data in reports:
+            assert all(g["enforcement"] == state for g in data["obligations"]
+                       if g["status"] != "proved")
+            for fn in ("choose", "gate", "disjoint", "cover"):
+                assert not expressions(data, fn)
+            assert expressions(data, "first") == ["t+1"]
+            assert expressions(data, "live") == ["t+2"]
+            assert expressions(data, "none") == ["t+2", "t+4", "t+5"]
+            assert expressions(data, "one") == ["t+9", "t+4", "t+7", "t+4", "t+5", "a-1"]
+            assert expressions(data, "deep")[-3:] == [shifts, "x+7", "t+2"]
+            assert all(expressions(data, fn)[-1] == "x+1" for fn in ("right", "stale", "dynamic"))
+
+    # At zero budget even a constant predicate cannot suppress a visit.
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+        assert all(g["enforcement"] == "guarded" for g in data["obligations"])
+        assert expressions(data, "first") == ["t+1", "i+1", "t+2"]
+        assert expressions(data, "live") == ["t+1", "t+2"]
+        assert expressions(data, "cover") == ["t+2", "t+1"]
+        assert all(expressions(data, fn) for fn in ("choose", "gate", "disjoint"))
+        assert expressions(data, "none")[-1] == "t+6"
+        assert expressions(data, "deep")[-3:] == ["x+7", "t+1", "t+2"]
+
+    for call in (f"deep {2**63-1-7*step} 0", f"deep {-9*step} 2147483647",
+                 "checkWrite 2147483647", "checkLoan 2147483647", "first 2147483647",
+                 "leaves 2147483647 true", "steps 2147483647", "stepLoan 2147483647",
+                 "live 2147483647", "unknown true 2147483647", "rewrite 1 2147483647",
+                 "borrowed -1 2147483647", "other 1 -1 2147483647", "one 2147483647 true",
+                 "right -6 false 2147483647", "stale -6 false 2147483647", "dynamic -6 false 2147483647"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr
+        trap = re.fullmatch(rb"T0001 at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in reports:
+            assert any(g["kind"] == "overflow" and g["enforcement"] == "blocked" and
+                       (g["start"], g["end"]) == tuple(map(int, trap.groups()))
+                       for g in data["obligations"]), call
+
+    # Mandatory claims are checked separately. A checker may decline
+    # one before building the inventory, but cannot accept any of them.
+    for body in ("while(true){if(stop){break;}return;}#prove(false);",
+                 "i32 i=0;while(i==0){i=1;}#prove(i==0);",
+                 "i32 i=0;while(i==0){reset(&mut i);}#prove(i==0);",
+                 "i32 i=0;if(stop){i=1;}#prove(i==0);",
+                 "i32 i=0;if(stop){reset(&mut i);}#prove(i==0);",
+                 "if(x<=0 || y>=0){return;}#prove(false);",
+                 "if(x<=0){return;}x= -1;if(x>=0){return;}#prove(false);"):
+        path.write_text("module mandatory;void reset(mut i32* p){*p=1;}"
+                        "void f(bool stop,i32 x,i32 y){" + body + "}")
+        for cc in (cli, zero):
+            run = subprocess.run([cc, "prove", path, "--json"], capture_output=True, timeout=15)
+            assert run.returncode == 1
+            data = json.loads(run.stdout)
+            diag, = data["diagnostics"]
+            assert not data["ok"] and diag["code"] in ("E0700", "E0701")
+            assert diag["start"] == path.read_bytes().index(b"#prove")
+            if "obligations" in data:
+                assert any(g["kind"] == "prove" and g["enforcement"] == "blocked"
+                           for g in data["obligations"])
+
+
 def private_snapshots(path, compare, cli, zero):
     # A call with an external effect need not reach a private scalar.
     # An assignment, a loan or a backedge can still change its value.
@@ -1954,6 +2165,7 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    reachable_arms(folder/"arms.c100", compare, cli, zero)
     private_snapshots(folder/"snapshots.c100", compare, cli, zero)
     specialized_fields(folder/"fields.c100", compare, cli, zero)
     shifted_branches(folder/"shift.c100", compare, cli, zero)

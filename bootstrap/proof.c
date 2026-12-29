@@ -1342,14 +1342,20 @@ static void iteration(Proof *p, State *s, Node *n) {
     Term *test = expression(p, &header, n->left);
     State body = header;
     learn(p, &body, n->left, test, true);
-    if (expired(p) || decide(header.facts, test) != REFUTED) {
+    Verdict enters = expired(p) ? UNKNOWN : decide(header.facts, test);
+    if (enters != REFUTED) {
         block(p, &body, n->body, &loop);
         if (!body.dead) backedge(p, body, &loop);
     }
     if (p->terminating && !loop.variant && loop.repeats)
         obligation(p, s, n, "loop termination", NULL);
     *s = loop.breaks ? (State){0} : header;
-    if (!loop.breaks) learn(p, s, n->left, test, false);
+    /* Only a guaranteed first visit whose every path exits the
+     * function makes the suffix unreachable. A break can reach it,
+     * and a backedge must still allow for a later false condition. */
+    if (!loop.breaks && !loop.repeats && body.dead && enters == PROVED && !expired(p))
+        s->dead = true;
+    else if (!loop.breaks) learn(p, s, n->left, test, false);
 }
 
 /* Compare both paths to the incoming state. A break or an alias
@@ -1609,7 +1615,8 @@ static void function(Proof *p, Node *fn, Node *old) {
         /* Restrict this proof rule to functions with scalar inputs.
          * In particular, retain conservative invalidation whenever
          * the caller supplies a pointer, view or callback. */
-        if (a->type->kind != TY_INT && a->type->kind != TY_BOOL) p->private_scalars = false;
+        if (a->type->kind != TY_INT && a->type->kind != TY_BOOL && a->type->kind != TY_ENUM)
+            p->private_scalars = false;
         bind(p, &s, a, atom(p,a->type,"input",a,NULL));
     }
     p->entry = s.vars;
