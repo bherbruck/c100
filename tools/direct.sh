@@ -1246,9 +1246,19 @@ build_stage() {
             *) fail 'missing cache publication plan' ;;
         esac
     fi
-    verified=$({ printf '\000F' && build_facts; } |
-        "$bin/c100-plan" --lock-project 3< "$work/identity") ||
-        fail 'build tools changed'
+    if [ "$project" != 61 ]; then compile --check-project-locked; fi
+}
+# A cache hit, miss or bypass can spend time reviewing the record or
+# replaying evidence. Check the private graph lock again after that work.
+# Always frame the checker status separately from its untrusted report.
+build_review() {
+    verified=$({
+        printf '\000G' && build_facts || exit 2
+        status=0
+        compile --check-json 1 native . . 2>&1 || status=$?
+        printf '\000%s+' "$status"
+    } | "$bin/c100-plan" --lock-project 3< "$work/identity") ||
+        fail 'build tools changed or invalid final native graph check'
     [ "$verified" = ok ] || fail 'missing native cache verification'
     if [ "$project" != 61 ]; then
         [ -f "$cache_source" ] && [ ! -L "$cache_source" ] &&
@@ -1257,7 +1267,6 @@ build_stage() {
             [ -f "$cache_pin" ] && [ ! -L "$cache_pin" ] &&
                 cmp -s -- "$cache_pin" "$pin" || fail 'lock changed'
         fi
-        compile --check-project-locked
     fi
     [ ! -L "$out" ] || fail 'symlink output'
     [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
@@ -2160,6 +2169,7 @@ perform() {
                         *) fail 'missing native cache publication plan' ;;
                     esac
                 fi
+                if [ -n "$native_cache" ]; then build_review; fi
                 if [ -n "$entry_begin" ]; then publication_decision; fi
                 if [ -n "$entry_begin" ] && [ "$disposition" = N ]; then
                     # A new destination can still appear after inspection.

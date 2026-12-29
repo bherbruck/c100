@@ -720,7 +720,17 @@ exercise_cli() {
         if (!issueFile($2,"product") || $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
         issueCommitted++
     }
-    FNR==1 { linker=0; map=""; editor=formatter=planner=scan=0 }
+    FNR==1 { linker=0; map=""; editor=formatter=planner=scan=nativeReview=0 }
+    nativeReview && /^(open|creat)/ {
+        if (!/O_RDONLY/ || !/RESOLVE_NO_SYMLINKS/ || !/RESOLVE_BENEATH/) reject()
+        if (nativeReview==1 && $1=="openat2(3, " && $2=="answer.c100" && / = [0-9]+$/) nativeReview++
+        else if (nativeReview==2 && $1=="openat2(3, " && $2=="std/math.c100" && / = -1 ENOENT /) nativeReview++
+        else if (nativeReview==3 && $1=="openat2(4, " && $2=="std/math.c100" && / = [0-9]+$/) {
+            nativeReview++
+            nativeGraphs++
+        } else reject()
+        next
+    }
     scan && /^(open|creat)/ && / = [0-9]+$/ {
         if (scan==2 || $1!="openat2(4, " || !($2 in shipped) || !/O_RDONLY/ ||
             !/RESOLVE_NO_SYMLINKS/ || !/RESOLVE_BENEATH/) reject()
@@ -916,6 +926,12 @@ exercise_cli() {
                 if (NF!=7 || $4!=$2) reject()
                 if ($6=="--test-interpret") boundedVM++
                 else boundedNative++
+            }
+            if ($6=="--check-json" && $10=="native") {
+                if ($4!=$2 || NF!=15 || $8!="1" || $12!="." || $14!=".") reject()
+                nativeReview=1
+                nativeChecks++
+                next
             }
             if ($6=="--check-json" && $10=="entry") {
                 if ($4!=$2 || NF!=15 || $8!="1" || $12!="." || $14!=".") reject()
@@ -1165,6 +1181,7 @@ exercise_cli() {
             reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
+            nativeChecks!=2 || nativeGraphs!=nativeChecks ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5+5+1 || benchmarks!=1 ||
             keySizes!=2 || productSizes!=1 || apiInputs!=4 || lockInventories!=2*5 ||
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||

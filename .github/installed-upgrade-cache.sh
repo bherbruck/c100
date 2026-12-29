@@ -121,7 +121,10 @@ FNR==1 {
     }
     if ($2=="/project/bin/c100-ir") {
         if ($6=="--check-json") {
-            if (role!="lock" || NF!=15 || $8!="1" || $10!="entry" || $12!="." || $14!=".") reject()
+            if (NF!=15 || $8!="1" || $12!="." || $14!=".") reject()
+            if (role=="lock") {
+                if ($10!="entry") reject()
+            } else if (role !~ /-(hit|miss)$/ || $10!="native") reject()
         } else if (NF!=7 || $6 !~ /^--(lock-project|project(-locked)?-print-result|check-project-locked)$/) reject()
         compiler=$6
         calls[role,compiler]++
@@ -167,6 +170,7 @@ END {
             key=stages[i] (j ? "-hit" : "-miss")
             checked(key, "--project-locked-print-result")
             checked(key, "--check-project-locked")
+            checked(key, "--check-json")
             if (locks[key]!=1 || runs[key "-run"]!=1) bad=1
             if (keySizes[key]!=1 || productSizes[key]!=1-j) bad=1
             if (j) {
