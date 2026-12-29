@@ -17,6 +17,7 @@ import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
 from test_seed_ownership import THIN_SLOTS
+from test_seed_record_native import TAG_NESTED
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -949,6 +950,58 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
     return resultValue;
 }
 """
+
+
+# The first operation survives replacement of the borrowed slot. Both
+# alternatives are called after crossing equivalent signature aliases,
+# one by success propagation and the other after repacking the error.
+TAGGED_SLOTS = """module slots;
+type Op=fn(i32 n)->i32 #requires(n>0);
+type Alias=fn(i32 x)->i32 #requires(x>0);
+type Choice=Result<Op,Op>;
+struct Box {i32 head; Option<Op> next; u8[9] tail;};
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+Choice take(mut Option<Op>* p) {
+    match (*p) {
+        Some(f)=>{*p=None;return Ok(f);}
+        None=>{return Err(dec);}
+    }
+}
+Result<i32,Alias> run(Result<fn(i32 v)->i32 #requires(v>0),Alias> op,i32 n){
+    return Ok(op?(n));
+}
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=17;
+    auto box=Box{head:7,next:Some(inc),tail:[1,2,3,4,5,6,7,8,9]};
+    auto first=take(&mut box.next);
+    auto stale=*(&box.next);
+    auto empty=take(&mut box.next);
+    box.next=Some(dec);
+    match(stale){Some(f)=>{return -1;}None=>{}}
+    match(run(first,41)){
+        Ok(n)=>{dst[0]=cast<u8>(n);}
+        Err(f)=>{return -2;}
+    }
+    #check(box.head==7 && box.tail[8]==9);
+    if (src[0]==1){auto x=run(first,0);}
+    match(run(empty,0)){
+        Ok(n)=>{return -3;}
+        Err(f)=>{
+            if (src[0]==2){return f(0);}
+            if (src[0]==3){return f(43)/0;}
+            if (src[0]==4){return cast<i32>(box.tail[9]);}
+            return f(43);
+        }
+    }
+}
+"""
+
+
+def tagged_slot_budget(frames):
+    # run invokes inc before any trap cases can replace the staged result.
+    peak = max(frames["take"], frames["run"] + frames["inc"], frames["dec"])
+    return loan_runner(2 + frames["transform_main"] + peak, (0,4,4,2,6))
 
 
 ROW_LOANS = """module rows;
@@ -2074,7 +2127,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
-                                            "slot_dispatch", "tag_loans", "rows"):
+                                            "slot_dispatch", "tag_loans", "rows", "tag_slots"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2291,9 +2344,11 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32))
     for mode in ("--transform", "--transform-aarch64"):
         body = "X32 echo(X32 x){return x;}X32 readTag(X32* p){return *p;}" + reader
-        assert run(stream, mode, data=(aliases + body).encode())
-        assert not run(stream, mode, data=(aliases + "type TooDeep=Option<X32>;" +
-                                           body).encode(), status=1)
+        # The second DAG also uses the signature equivalence table.
+        for graph in (aliases, aliases.replace("type X0=i32;", "type X0=fn()->i32;")):
+            assert run(stream, mode, data=(graph + body).encode())
+            assert not run(stream, mode, data=(graph + "type TooDeep=Option<X32>;" +
+                                               body).encode(), status=1)
 
         # The spelling of an exclusive tagged pointer is scanned before
         # resolution. Both passes enforce the same nesting limit.
@@ -2412,6 +2467,18 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0500", "struct T { i32 n; }; struct U { T[2] t; }; i32 f(U x){"
                   "auto b=view_mut(x.t,0,2);x.t[1].n=5;return b[1].n;}"),
         ("E0400", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){x.t.n=true;return x.t.n;}"),
+        ("E0500", "type F=fn_ref()->i32;type Bad=Result<u8,Option<F>>;"),
+        ("E0500", "type F=fn(i32)->i32;void bad(mut Option<F>* p){"
+                  "auto child=&*p;*p=None;auto saved=*child;}"),
+        ("E0400", "type F=fn()->i32;Option<Option<F>> bad(i32 n){return Some(Some(fn[n]()->i32{return n;}));}"),
+        ("E0400", "type A=fn(i32 x)->i32 #requires(x>0);type B=fn(i32 y)->i32 #requires(y>1);"
+                  "Option<Option<A>> bad(Option<Option<B>> z){return z;}"),
+        ("E0400", "type A=fn()->i32;type B=fn()->i32 #pure;"
+                  "Result<i32,Option<B>> bad(Result<i32,Option<A>> z){return Ok(z?);}"),
+        ("E0400", "type A=fn(i32)->i32;type B=fn(u32)->i32;"
+                  "type F=fn(Option<A>)->i32;i32 get(Option<B> v){return 0;}void bad(){F f=get;}"),
+        ("E0400", "type A=fn()->i32 #terminates;Option<fn()->i32> bad(Option<A> x){return x;}"),
+        ("E0200", "type F=async fn(i32)->i32;Option<F> bad(){return None;}"),
         ("E0200", "void bad(mut Option<f32>* p){*p=None;}"),
         ("E0400", "void bad(Option<u8>* p){*p=None;}"),
         ("E0401", "void bad(mut Option<u8>* p){*p=Some(256);}"),
@@ -2519,6 +2586,8 @@ def main():
         probe(tmp, args, "places", PROJECTED_LOANS, projected_budget)
         probe(tmp, args, "records", RECORD_LOANS, record_budget)
         probe(tmp, args, "tag_loans", TAG_LOANS, tag_loan_budget)
+        probe(tmp, args, "tag_slots", TAGGED_SLOTS, tagged_slot_budget)
+        probe(tmp, args, "nested_slots", TAG_NESTED, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "rows", ROW_LOANS, row_loan_budget)
         for name, source in (("matrix", array_tests.MATRIX), ("packed", array_tests.PACKED)):
             probe(tmp, args, name, source, cross.MAIN.replace("EXPECTED", "42"), "c100_run")

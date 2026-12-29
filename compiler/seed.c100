@@ -1348,6 +1348,9 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
 // Entries store success type, error type (zero for Option), depth and size, and link.
 // Keep full origin tokens separate. Only 18 bits would fit beside a link.
 const i32 TAG_TABLE = 212992;
+// Bucket links range from 0 to 8192. Transform validation stores its
+// own state above these links, independent of signature equivalence.
+const i32 TAG_LINK_RADIX = 16384;
 // The last cell before the tag table records how many sequence
 // typedefs are visible at file scope, independent of the block stack.
 const i32 FILE_TYPES = TAG_TABLE - 1;
@@ -1387,7 +1390,8 @@ i32 internTag(i32 a, i32 b, i32 t) {
         // Live slots also admit inline signatures. Their synthetic
         // IDs are private to this generation. liveInterfaces compares
         // declaration tokens and nativePlan groups dispatch with its sites.
-        if (exportMode() || writingC() || importStream() || irTransform()) { reject(200,t); }
+        if (exportMode() || writingC() || importStream()) { reject(200,t); }
+        if (irTransform() && ((a < 0 && !irCoreThin(a)) || (b < 0 && !irCoreThin(b)))) { reject(200,t); }
     }
     // Check each edge once, including context-inferred constructors.
     // Walking both alternatives recursively would expand shared DAGs.
@@ -1409,7 +1413,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     while (link != 0) {
         i32 k = TAG_BASE + link - 1;
         if (successType(k) == a && errorType(k) == b) { return k; }
-        link = io_get(PATH_BYTES, tagIndex(k) + 3);
+        link = io_get(PATH_BYTES, tagIndex(k) + 3) % TAG_LINK_RADIX;
     }
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
@@ -33010,18 +33014,19 @@ bool irCoreMember(i32 k) {
 
 // A checked tag stores the full width of its largest branch. Both
 // branches must meet the transform profile even when only one is used.
-// internTag rejects callable payloads before registration in transform
-// modes. Reuse the idle per-tag callback signature table to validate
-// shared alternatives once, including Result<T,T> chains.
+// Shared alternatives are visited once, including Result<T,T> chains.
+// Keep both callback equivalence tables intact. A pending or failed
+// visit has state 1 and only a complete validation publishes state 2.
 bool irCorePayload(i32 k) {
     if (tagged(k)) {
-        i32 tagStateIndex=TAG_SIGNATURES+(k-TAG_BASE);
-        i32 tagState=io_get(PATH_BYTES,tagStateIndex);
-        if (tagState!=0) { return tagState==1; }
-        set(PATH_BYTES,tagStateIndex,-1);
+        i32 tagStateIndex=tagIndex(k)+3;
+        i32 link=io_get(PATH_BYTES,tagStateIndex);
+        i32 tagState=link/TAG_LINK_RADIX;
+        if (tagState!=0) { return tagState==2; }
+        set(PATH_BYTES,tagStateIndex,link+TAG_LINK_RADIX);
         if (!irCoreMember(successType(k)) ||
             (errorType(k)!=0 && !irCoreMember(errorType(k)))) { return false; }
-        set(PATH_BYTES,tagStateIndex,1);
+        set(PATH_BYTES,tagStateIndex,link+2*TAG_LINK_RADIX);
         return true;
     }
     if (!recordType(k)) { return irCoreScalar(k); }
