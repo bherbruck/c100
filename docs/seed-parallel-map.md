@@ -475,6 +475,13 @@ The compiler-only `//+save` block stages argument vectors for
 and other services. Its four callbacks retrieve one argument, read
 one byte, stage one byte and publish the final size. The C100 policy
 counts each terminating NUL against the shared 32,768-byte budget.
+The compiler-only `//+sess` block manages the
+[private live task channel](direct-dist.md#resume-a-task-from-another-client).
+Its three scalar parameters are the action, endpoint and message address.
+Seven callbacks launch the worker, fetch the new endpoint, probe, send,
+receive, read the word and reap. The adapter test exercises a real
+socket pair and child, including interrupted receives and waits, failed
+setup and invalid packet lengths.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.

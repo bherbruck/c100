@@ -3700,6 +3700,14 @@ worker closes its copies of the public sockets and uses
 worker on completion and checks for unexpected worker exit even when
 no clients are connected. No task survives a server restart.
 
+The C100 `sessionTask` policy coordinates that private exchange. The
+owner starts a worker only on an idle channel. Each suspension sends
+a four-byte acknowledgement. A command can resume one turn or request
+a drain. An interrupted receive retries without resending the command.
+A short or oversized packet, a failed send or any other receive error
+ends the exchange. The owner closes its endpoint and waits for the worker.
+A suspended worker that loses its owner exits without publishing a result.
+
 ### Save an edit while a task runs
 
 Start a watched interpreter with [jobs.c100](#poll-a-task-in-a-live-interpreter).
