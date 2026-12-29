@@ -2027,6 +2027,7 @@ def stalled_backedge(cli, zero):
         clause = "#decreases(n)"
         for condition, assignment in (("n>0", ""), ("n>=4", "n=n;"), ("n>0", "n=n-0;"),
                                       ("n==0", "n=n-0;"), ("n<2", "n=n-0;"),
+                                      ("n==42", "n=n-0;"), ("42==n", "n=n-0;"),
                                       ("n>0", "n=n+0;"), ("n>0", "n=n*1;"),
                                       ("n>0", "n=0+n;"), ("n>0", "n=1*n;"),
                                       ("n>1", "n=n-0;continue;")):
@@ -2044,10 +2045,10 @@ def stalled_backedge(cli, zero):
                 assert code.encode()[detail["start"]:detail["end"]] == clause.encode()
         for body in ("#requires(n==0){while(n>0)#decreases(n){n=n-0;}}",
                      "{n=0;while(n>0)#decreases(n){n=n-0;}}",
-                     "{while(n==42)#decreases(n){n=n-0;}}",
+                     "{while(n==42&&n!=42)#decreases(n){n=n-0;}}",
                      "{while(n>0)#decreases(n){if(n>1){n=n-1;continue;}n=n-0;}}",
                      "{while(n>0)#decreases(n){n=n/1;}}",
-                     "{while(n==42)#decreases(n){n=0*n;n=n-1;}}",
+                     "{while(n==42&&n!=42)#decreases(n){n=0*n;n=n-1;}}",
                      "{n=0;while(n>0)#decreases(n){n=n*0;n=n-1;}}",
                      "{while(n>0)#decreases(n){if(n>0){break;}n=n*0;n=n-1;}}",
                      "#requires(n==0){while(n>0)#decreases(n){n=0*n;n=n-1;}}",
@@ -2067,7 +2068,7 @@ def divisor_trials(cli, zero):
         for ty in ("u8", "u16", "u32", "u64", "usize"):
             for op in ("/", "%"):
                 for action in ("return ", "n="):
-                    for guard in ("n>0", "n==0"):
+                    for guard in ("n>0", "n==0", "n==42", "42==n"):
                         body = f"{action}n{op}0;"
                         path.write_text(f"module divide;/* λ */#terminates {ty} f({ty} n){{"
                                         f"while({guard})#decreases(n){{{body}}}return n;}}")
@@ -2082,7 +2083,8 @@ def divisor_trials(cli, zero):
         # and a low branch must never be combined into a single witness.
         for body in ("{while(n>0)#decreases(n){if(n>0){break;}n=n/0;}}",
                      "{while(n==0)#decreases(n){if(n==0){break;}n=n%0;}}",
-                     "{while(n==42)#decreases(n){n=n/0;}}",
+                     "{while(n==42)#decreases(n){if(n==42){break;}n=n/0;}}",
+                     "{while(n==42&&n!=42)#decreases(n){n=n/0;}}",
                      "{n=0;while(n>0)#decreases(n){n=n/0;}}",
                      "#requires(n==0){while(n>0)#decreases(n){n=n%0;}}"):
             path.write_text("module divide;#terminates void f(u8 n)" + body)
@@ -2206,6 +2208,14 @@ i32 main(){
                     ("n>0", "n%2", False)):
                 compare(f"module strides;#terminates {ty} f({ty} n){{while({condition})"
                         f"#decreases(n){{n={update};}}return n;}}", valid)
+            for condition, body, valid in (
+                    ("n==42", "return n+1;", True), ("42==n", "return n+1;", True),
+                    (f"n<={maximum-1}", "return n+1;", True),
+                    ("n==42", "n=0*n;n=n-1;", False), ("n==42", "n=n-43;", False),
+                    ("n>0", "n=0-n;", False), ("n>0", "return 0-n;", False),
+                    ("n>=0", "n=n-1;", False)):
+                compare(f"module strides;#terminates {ty} f({ty} n){{while({condition})"
+                        f"#decreases(n){{{body}}}return n;}}", valid)
             for rhs in ("n-0", "0+n", "n+0", "1*n", "n*1", "0*n", "n*0"):
                 reset = rhs in ("0*n", "n*0")
                 for tail in ("", "n=n-1;"):

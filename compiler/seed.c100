@@ -9450,8 +9450,14 @@ void unitStep(i32 t, i32 x, bool up) {
         }
         p = reg(p);
     }
-    if (!safe && !up && x==0 && jsonDiscovery() && resetTrial(t)) {
-        set(VM_FRAME,JSON_REFUTATION,t);
+    // Inclusive bounds below MAX also leave room for a unit step.
+    // Never add one to a maximal witness.
+    if (!safe && up && terminating(reg(CURRENT))) {
+        safe=belowLimit(x,literalLimit(valueType(t),0)-1);
+    }
+    if (!safe && !up && reg(VARIANT)!=0) {
+        if (x==0 && jsonDiscovery() && resetTrial(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+        pendingProof(TERM_OVERFLOW,t,finish(t));
     }
     if (!safe && up) {
         if (jsonDiscovery() && trialArithmetic(t,false)) { set(VM_FRAME,JSON_REFUTATION,t); }
@@ -9669,6 +9675,17 @@ TrialValue trialOperand(i32 t,i32 loop,bool low) {
     i32 name=io_get(LEFT,t);
     if (name<=reg(CURRENT) || name>=loop || kind(name)!=ID) { return unknown; }
     if (io_get(ARITY,name)>0) {
+        // An exact test of one parameter supplies a third concrete
+        // witness. Use its binding throughout this trial. In particular
+        // an unrelated parameter or a local cannot inherit the value.
+        i32 test=io_get(VM_FRAME,jsonTable()+JSON_TRIAL_TEST);
+        if (test>loop && kind(test)==EQ) {
+            i32 a=io_get(LEFT,test);
+            i32 b=io_get(RIGHT,test);
+            if (kind(a)==INT) { i32 swap=a; a=b; b=swap; }
+            if (kind(a)==ID && io_get(LEFT,a)==name && kind(b)==INT &&
+                valueType(b)==valueType(t)) { return TrialValue{known:true,n:magnitude(b,0)}; }
+        }
         if (low) { return TrialValue{known:true,n:0}; }
         return TrialValue{known:true,n:literalLimit(valueType(t),0)};
     }
@@ -9801,7 +9818,7 @@ bool trialArithmetic(i32 t,bool low) {
     bool division=kind(t)==47 || kind(t)==37;
     i32 stmtAt=t-2;
     if (kind(stmtAt)!=RETURN) {
-        if (!division || kind(stmtAt)!=61 || kind(stmtAt-1)!=ID) { return false; }
+        if ((!division && kind(t)!=45) || kind(stmtAt)!=61 || kind(stmtAt-1)!=ID) { return false; }
         stmtAt=stmtAt-1;
     }
     if (!trialPrefix(s,loop)) { return false; }
@@ -9831,6 +9848,7 @@ bool trialArithmetic(i32 t,bool low) {
     TrialValue x=trialOperand(t-1,loop,low);
     TrialValue y=trialOperand(t+1,loop,low);
     if (division) { return x.known && y.known && y.n==0; }
+    if (kind(t)==45) { return x.known && y.known && x.n<y.n; }
     return x.known && y.known && !fitsUnsigned(kind(t),x.n,y.n,literalLimit(valueType(t),0));
 }
 
@@ -10006,7 +10024,13 @@ i32 rangeExpr(i32 t, i32 depth) {
         else {
             bool safe=(literalKey(x) && unsignedMax(b, depth + 1) <= keyNumber(x)) ||
                       ranged(y, x, false) || strictFloor(x,y);
-            if (!safe && reg(VARIANT)!=0) { pendingProof(TERM_OVERFLOW,t,finish(t)); }
+            if (!safe && reg(VARIANT)!=0) {
+                if (depth==0 && jsonDiscovery() && ranged(x,y,true) &&
+                    (trialArithmetic(t,false) || trialArithmetic(t,true))) {
+                    set(VM_FRAME,JSON_REFUTATION,t);
+                }
+                pendingProof(TERM_OVERFLOW,t,finish(t));
+            }
             rangeRequire(safe);
             // A zero stride gives only a non-strict upper bound.
             if (reg(VARIANT)!=0 && ranged(0,y,true)) {

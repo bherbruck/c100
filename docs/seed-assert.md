@@ -197,9 +197,17 @@ the same parameter values throughout the guard, any skipped branch
 and both operands. A path that needs different inputs to pass the
 guard and reach the operation cannot supply this diagnostic.
 
+A direct equality between an unsigned parameter and a literal supplies
+that parameter’s concrete value in either operand order. The trial keeps
+other bindings independent. For example, under `n == 42`, assigning
+`n = n - 43` gives a concrete underflow. An inclusive upper bound below
+the type maximum can independently prove that `n + 1` is safe. This
+proof uses the current value after any intervening assignments.
+
 For a simple unsigned loop measure, the checker can also report
 `decreases refuted` at the variant clause. It tries the first guard with
-unsigned parameters set to zero or to their type maxima. It must reach
+unsigned parameters set to zero, their type maxima or the equality
+value above. It must reach
 the first backedge with no body operations except an optional identity
 assignment to the counter. An empty body, a self-assignment, adding or
 subtracting zero, and multiplying by one preserve the measure. A
