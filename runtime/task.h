@@ -26,6 +26,27 @@ void rt_read_byte(Machine *, unsigned resume, uint64_t *out, uint64_t start, uin
 void rt_submit_pair(Machine *, unsigned resume, PairFactory, unsigned depth,
                     MapJob, MapJob, uint64_t, uint64_t, uint64_t start, uint64_t end);
 int rt_take_pair(Machine *, uint64_t *out);
+/* Private, fixed-size event log. Pointers to the trusted policy and
+ * log are process-local. Only the log consists entirely of data. */
+enum { TRACE_EVENTS = 512, TRACE_ADMIT = 1, TRACE_POLL, TRACE_READ, TRACE_TAKE, TRACE_END };
+typedef struct {
+    /* Kind, ordinal, dispatch, tick, previous task, ready count,
+     * ready and timer heads, cursor, cancellations, reader, owner,
+     * ticket, flags, two cells, start and end. Only the last word
+     * (value) of a probe or read may supply external information. */
+    uint64_t shape[18], value;
+} TaskEvent;
+typedef struct {
+    uint64_t version, revision, seed, count, sealed;
+    TaskEvent records[TRACE_EVENTS];
+} TaskLog;
+typedef struct TaskTrace {
+    TaskLog *log;
+    MapJob validate;
+    uint64_t cursor;
+    int replay;
+} TaskTrace;
+void rt_start_trace(Machine *, uint64_t handle, TaskTrace *, uint64_t revision);
 void rt_start(Machine *, uint64_t handle);
 int rt_step(Machine *, uint64_t *out);
 void rt_drive(Machine *, uint64_t handle, uint64_t *out);

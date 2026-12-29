@@ -66,3 +66,42 @@ async i32 busy() {
         return left + await b;
     }
 }
+
+// Checked readiness policy linked only into the private continuation
+// tests. Events use the low nine bits. The next bits describe the
+// parked CPU owner, eligible reader, idle driver and actual read.
+#pure #terminates
+u32 readiness(u32 packed) {
+    if (packed >= 8192) { return 0; }
+    u32 value = packed % 512;
+    if (packed >= 4096) {
+        // Byte 0..255, EOF 256 or stale readiness 257.
+        if (packed / 512 == 8 && value <= 257) { return 1; }
+        return 0;
+    }
+    bool job = packed / 512 % 2 == 1;
+    bool reader = packed / 1024 % 2 == 1;
+    bool idle = packed / 2048 == 1;
+    if (!job && !reader) { return 0; }
+    if (value > 3 || (idle && value == 0)) { return 0; }
+    if (value % 2 == 1 && !job) { return 0; }
+    if (value >= 2 && !reader) { return 0; }
+    return 1;
+}
+
+async i32 observed() {
+    scope {
+        auto task = spawn pair();
+        usize pending = 2;
+        while (pending > 0) {
+            match (await read_byte()) {
+                None => { #check(false); }
+                Some(value) => { #check(value == 65); }
+            }
+            pending = pending - 1;
+        }
+        await sleep_ticks(7);
+        #check(now_ticks() == 7);
+        return await task;
+    }
+}

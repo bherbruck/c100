@@ -39,10 +39,10 @@ typedef struct {
 typedef struct PairWait {
     Task *owner;
     int fd, ready;
-    uint64_t start, end;
+    uint64_t start, end, ticket;
     PairOutcome (*retire)(struct PairWait *);
 } PairWait;
-typedef PairWait *(*PairFactory)(unsigned, MapJob, MapJob, uint64_t, uint64_t);
+typedef PairWait *(*PairFactory)(unsigned, MapJob, MapJob, uint64_t, uint64_t, int replay);
 
 typedef void (*Poll)(Machine *, uint64_t *out, uint64_t *cells);
 /* The root can never have a parent. Its otherwise unused destination
@@ -50,7 +50,8 @@ typedef void (*Poll)(Machine *, uint64_t *out, uint64_t *cells);
  * charges unchanged. The trap runtime must be able to drain the pair
  * before discarding frames, including in builds without a task object. */
 struct Task {
-    Task *next, *parent;
+    Task *next;
+    union { Task *parent; struct TaskTrace *trace; } link;
     Poll poll;
     unsigned state;
     unsigned fn, pc, resultsize;

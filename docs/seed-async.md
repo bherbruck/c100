@@ -281,11 +281,53 @@ takes, descriptor reuse, stale readiness, overlapping admissions,
 partial launch, interrupted and failed polls, failed join, unrelated
 traps, cancellation and deterministic failure spans.
 
-Public suspension syntax still requires compiler-generated continuations
-with checked spills and loan lifetimes, replay of external readiness,
-live-generation pinning, general admission and installed shared-memory
-support. These private paths use virtual timers with no wall-clock bound.
-The separate thread prototype below still uses test-only callbacks.
+#### Private pair replay
+
+The same tests record the hosted scheduler with a borrowed stdin reader.
+The driver pins the checked [readiness policy](../tests/parallel/cpu_pair.c100)
+and a caller-owned log for the run. The root's unused parent slot holds the
+trace context. No worker receives a task pointer or log access.
+
+* The header contains version 1, a fixture revision, the initial scheduler
+  seed, an event count and a completion flag. The fixture uses the first
+  64 bits of its source SHA-256 as a drift check. Up to 512 events fit in
+  the fixed log. It holds raw input bytes and scalar values. Keep the log
+  private. The header provides no authentication.
+* Each event binds its kind and ordinal, dispatch count, virtual tick,
+  previous task, ready count, ready and timer heads, byte cursor,
+  cancellation count, reader, pair owner and submission step. Admission
+  checks caller depth, continuation, arguments and source span. A take
+  checks the ticket again, both publishable results or the trap and its
+  span. The terminal record checks the scalar root result.
+* Only two inputs come from the recording. A poll can see a completed
+  pair (bit 0), readable input (bit 1), both or neither. The C100 policy
+  rejects impossible combinations, including an empty blocking wake.
+  A read supplies one byte, EOF (256) or lost readiness (257). The
+  scheduler checks eligibility, dispatch order and virtual time itself.
+  A replay attaches no input descriptor, creates no workers and runs the
+  generated jobs serially on independent checked machines. Pair cells
+  remain private through the recorded wake and the verified take.
+* A normal root return or checked worker trap seals a complete recording.
+  Resource failures, channel errors and event exhaustion leave an
+  incomplete log. A stale revision, missing or extra events, mismatched
+  context or conflicting worker result traps with `T0012`. A mismatch at
+  take leaves both destinations untouched.
+
+The cold and staged fixtures compare records byte for byte and replay in
+a new process. They cover cancellation, competing worker traps, repeated
+admission, EOF, stale readiness and malformed logs. For the successful
+fixture only, a [test adapter](../tests/parallel/cpu_replay.ll) projects
+the recorded readiness, bytes, turn numbers and ticks onto the standalone
+fiber scheduler. It checks the same eight dispatches, seven virtual ticks
+and result 42 using the ordinary checked serial batch.
+
+These are private tests. The adapter supplies no portable log format or
+CLI. Public suspension still needs generated continuations with checked
+spills and loan lifetimes, live-generation pinning, general admission,
+installed shared-memory support and replay of the complete installed
+scheduler protocol including worker startup and failure. Virtual timers
+provide no wall-clock bound. The thread prototype below still uses
+test-only callbacks.
 
 #### Waiting for shared-memory work
 
