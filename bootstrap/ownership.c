@@ -223,13 +223,17 @@ static void expression(Flow *f, Node *n) {
         break;
     case N_PARALLEL: {
         Node *in=n->args, *out=n->type->kind==TY_ARRAY ? NULL : in->next;
+        /* In-place indexed updates snapshot the read before taking the
+         * exclusive loan. No second descriptor aliases the destination. */
+        bool snapshot=indexed_update(n);
         for (Node *arg=in;arg;arg=arg->next) {
             Event *before=f->tail;
             expression(f,arg);
+            if (arg==in && snapshot) continue;
             if (arg==in || arg==out) {
                 Node *origin=base(arg);
                 Event *access=step(f,arg,arg==in ? SHARED : EXCLUSIVE,origin);
-                if (arg==out) {
+                if (arg==out && !snapshot) {
                     // A direct view_mut reserves its base before checking
                     // the bounds. Label that access, never a bound's reads.
                     if (out->kind==N_ID) access->map_input=in;
@@ -241,7 +245,7 @@ static void expression(Flow *f, Node *n) {
                 step(f,arg,DEFINE,arg);
             }
         }
-        step(f,in,USE,in);
+        if (!snapshot) step(f,in,USE,in);
         if (out) step(f,out,USE,out);
         break;
     }

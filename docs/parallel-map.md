@@ -18,8 +18,9 @@ The [self-hosted stages](seed-parallel-map.md) can also check and build the exam
 
 ## Indexed parallel loops
 
-For two distinct fixed arrays, write one checked assignment per index.
+For fixed arrays of equal length, write one checked assignment per index.
 Both compilers lower this statement to a whole-array `parallel_map`.
+The destination can also be the [input itself](#in-place-indexed-updates).
 For example, each step below adds five to a coordinate.
 
 ```c100
@@ -56,11 +57,10 @@ The checker accepts exactly the [indexed grammar](../spec/grammar.md#indexed-loo
 The index has two uses within the assignment and cannot shadow another
 binding (E0302). Each job reads only its input element and produces one
 scalar for that same position. Separate positions cannot designate the
-same output cell. The input and writable output must be distinct arrays
-of equal length. Ordinary loans stay in force through the join. A live
-conflicting borrow or in-place update fails with E0500. A slice, unequal
-extent, wrong index, different input name or incompatible worker fails
-with E0400. Adjacent indexing such as `output[i+1]`, captures, shared
+same output cell. The output must be writable. Ordinary loans stay in
+force through the join. A conflicting live borrow fails with E0500.
+A slice, unequal extent, wrong index, different input name or
+incompatible worker fails with E0400. Adjacent indexing such as `output[i+1]`, captures, shared
 counters, reductions, extra statements, `continue`, `break`, `return`
 and escaping borrows are outside this grammar (E0100). Use a named
 unqualified unary worker with the [ordinary guarantees](#worker-and-batch-limits).
@@ -100,6 +100,45 @@ See the [paired benchmark](../bench/worker-grain.md#indexed-loops-and-whole-arra
 for validation and timing commands. The width is an explicit argument.
 Omitting it continues to request one worker.
 
+### In-place indexed updates
+
+Use the same array name in all three positions to replace each element
+with a function of its original value. This example uses `translate`
+from above.
+
+```c100
+u32[5] points = [5, 4, 1, 2, 3];
+parallel for (i in points, 3) {
+    points[i] = translate(points[i]);
+}
+#check(points[0] == 10 && points[4] == 8);
+```
+
+Both subscripts must be exactly the current index. The checker verifies
+the same array binding and requires exclusive access to the original.
+Even a shared view used again after the loop conflicts. A `const` array
+cannot be updated. The compiler copies the fixed input once per reached
+loop into private frame storage. Every worker sees the original value at
+its index and writes only a staged scalar. This remains true at width one.
+The map receives two disjoint addresses and keeps its ordinary checks.
+Only success after the join replaces the caller's elements. A worker or
+launch failure or invalid width leaves all original elements unchanged.
+
+The snapshot adds a full array copy to the usual staging cost. The
+self-hosted compiler charges one temporary plus the array storage,
+four slots for the descriptors and one for the width. A function taking the array
+as a parameter with no other temporaries fits 1,018 `i32` or 8,144
+packed `u8` elements under the 1,024-slot limit. One more element gives
+E0200. The interpreter uses logical cells for the snapshot and keeps its
+existing frame and instruction limits. The C99 compiler charges the
+snapshot against its own checked frame limit. Both reject a snapshot
+over 65,536 logical cells.
+
+The exception applies only to this indexed statement. Ordinary
+`parallel_map(points, points, translate)` remains an E0500 error.
+Neighboring indices, slice aliases and arbitrary write expressions
+remain outside the indexed grammar or its type and loan rules.
+
 ## Whole arrays and slices
 
 Both map operations accept named fixed-size scalar arrays directly.
@@ -125,7 +164,7 @@ implicit form borrows the entire array directly. It does not copy
 the array, choose a worker count from the host, allocate a destination
 or accept a temporary array. A mutable slice is still invalid as the
 shared input. A const binding cannot serve as the destination.
-Using the whole array in both roles is an error.
+Using the whole array in both roles of a map call is an error.
 
 ### Disjoint views of one fixed array
 

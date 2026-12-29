@@ -151,8 +151,8 @@ both optimization settings. Keep timing separate from CI correctness.
   Reject uncertain access even with one worker.
 - [ ] [#12](https://github.com/bherbruck/c100/issues/12) Extend
   [indexed parallel loops](parallel-map.md#indexed-parallel-loops) beyond
-  one assignment on two separate fixed arrays. In-place updates, general
-  ranges, automatic host sizing under #10 and controlled throughput
+  one assignment over fixed arrays. General ranges, automatic host
+  sizing under #10 and controlled throughput
   measurements under #8 remain open. The [paired runner](../bench/worker-grain.md#indexed-loops-and-whole-array-maps)
   checks map and loop code equivalence with opt-in C100 worker plans.
 - [ ] [#13](https://github.com/bherbruck/c100/issues/13) Add structured
@@ -205,6 +205,7 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
 - [x] [#14](https://github.com/bherbruck/c100/issues/14) Infer a [fixed array result](parallel-map.md#returning-a-fixed-array) for `auto output = parallel_map(input, worker);` and charge its frame storage once. Check worker traps, loans, effects and mixed scalar widths.
 - [x] [#11](https://github.com/bherbruck/c100/issues/11) Prove [disjoint input and output views](parallel-map.md#disjoint-views-of-one-fixed-array) with literal bounds on one named fixed array for both map operations. Preserve the loans through later arguments and the join.
+- [x] [#12](https://github.com/bherbruck/c100/issues/12) Check [in-place indexed updates](parallel-map.md#in-place-indexed-updates) on one named array. Charge a private snapshot and preserve whole-array map disjointness, complete rollback and live worker reload.
 - [x] [#12](https://github.com/bherbruck/c100/issues/12) Lower one checked indexed assignment to a fixed-array map. Check the scoped index and matching input, join before publication, preserve lowest-index traps and exercise live rollback.
 - [x] Check [parallel_map](parallel-map.md) loans, effects and scalar worker types. Join workers before publishing ordered output. Exercise serial replay and live rollback.
 - [x] Support [cooperative batch cancellation](parallel-map.md#cooperative-cancellation)

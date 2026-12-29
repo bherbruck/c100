@@ -806,18 +806,20 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         if (result->kind!=TY_OPTION) BAD(worker,"Expected worker returning Option of the output element");
         result=result->elem;
     }
+    if (fresh && !numeric(result) && result!=BOOL)
+        BAD(worker,"Returning parallel_map requires a scalar worker result");
+    if (a->length>65536 && (fresh || ((n->flags & F_PARALLEL_FOR) &&
+                                     input->binding==output->binding))) {
+        /* Both a returned array and an in-place read snapshot require
+         * full storage. Preserve the declared element type's span. */
+        Node *ref=input->binding ? input->binding->type_ref : NULL;
+        Node *site=ref && ref->kind==N_ARRAY_TYPE && ref->type_ref ? ref->type_ref : n;
+        Diagnostic *d=diagnose(c->ctx,site->span,"E0200",
+            "Exceeded cells per array (limit 65536, requested %llu)",(unsigned long long)a->length);
+        if (d) d->array_cells=a->length;
+        longjmp(c->stop,1);
+    }
     if (fresh) {
-        if (!numeric(result) && result!=BOOL)
-            BAD(worker,"Returning parallel_map requires a scalar worker result");
-        if (a->length>65536) {
-            /* A returned array must fit the same cell budget as its
-             * fixed input. Point to the declared element type if present.
-             * Other uses of large array parameters remain independent. */
-            Node *ref=input->binding ? input->binding->type_ref : NULL;
-            Node *site=ref && ref->kind==N_ARRAY_TYPE && ref->type_ref ? ref->type_ref : n;
-            FAIL(site,"E0200","Exceeded cells per array (limit 65536, requested %llu)",
-                 (unsigned long long)a->length);
-        }
         b=type(c,TY_ARRAY,"array");
         b->elem=result;
         b->length=a->length;

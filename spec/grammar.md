@@ -65,5 +65,7 @@ indexed    = "parallel" "for" "(" ID "in" ID [ "," ( INT | ID ) ] ")"
 Only the `parallel for (` prefix in statement position selects this form.
 `parallel`, `for` and `in` remain valid identifiers elsewhere. Both
 subscripts must repeat the index name and the worker argument must
-index the header's array. See [indexed parallel loops](../docs/parallel-map.md#indexed-parallel-loops)
+index the header's array. The destination can name that same fixed array
+for a checked [in-place update](../docs/parallel-map.md#in-place-indexed-updates).
+See [indexed parallel loops](../docs/parallel-map.md#indexed-parallel-loops)
 for the remaining static requirements and execution rules.

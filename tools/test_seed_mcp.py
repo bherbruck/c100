@@ -222,10 +222,10 @@ i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
         "add_five, 3", "add_five, width()")
     returned = "module fixed;#pure #terminates u32 widen(u8 x){return cast<u32>(x);}" \
                "void apply(u8[5] input){auto output=parallel_map(input,widen);}"
-    from test_seed_parallel_map import INDEXED, INDEXED_CALL
+    from test_seed_parallel_map import INDEXED, INDEXED_CALL, IN_PLACE, IN_PLACE_CALL
     indexed_template = generic.replace("parallel_map(v,out,identity);", "parallel for (i in v) { out[i]=identity(v[i]); }")
     sources = [whole, attempts, generic, shadow, dynamic, returned,
-               INDEXED, indexed_template, whole.replace("input, output,", "input, input,")]
+               INDEXED, indexed_template, IN_PLACE, whole.replace("input, output,", "input, input,")]
     files = [f"job{i}.c100" for i in range(len(sources))]
     for file, source in zip(files, sources, strict=True):
         (root / file).write_text(source)
@@ -257,6 +257,9 @@ i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
     assert site["operation"] == "parallel_map" and site["worker"] == "batch.add_five"
     assert site["operationEffects"] == row["operationEffects"] and site["defaultWorkers"] is None
     assert sorted(s["callerTypeArguments"] for s in tables[7]["parallelMaps"]) == [["i32"], ["u32"]]
+    inplace, = tables[8]["parallelMaps"]
+    assert IN_PLACE[inplace["start"]:inplace["end"]] == IN_PLACE_CALL
+    assert inplace["input"] == inplace["output"] == "u32[5]" and inplace["worker"] == "batch.add_five"
     if zero:
         reference = query([zero.resolve(), "mcp", root], [
             call("index", i, file=f) for i, f in enumerate(files[:-1])])

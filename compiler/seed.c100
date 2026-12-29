@@ -6631,18 +6631,31 @@ void batchJob(i32 t) {
     put(41); put(10);
 }
 
-// Only the descriptor is a temporary. A copy of the array would
-// discard successful writes and make alias checks meaningless.
-i32 emitBatchView(i32 t, bool output) {
+// A checked indexed assignment can use a single named array in both
+// positions. Its private read copy and the original destination satisfy
+// the ordinary disjoint-descriptor ABI, including at width one.
+bool indexedUpdate(i32 t,i32 input,i32 output) {
+    return kind(t+1)==ID && word(t+1, /* for */ 102111114,0)==1 &&
+        batchArray(input) && batchArray(output) && io_get(LEFT,input)==io_get(LEFT,output);
+}
+
+// Only the in-place input gets a snapshot. The output descriptor must
+// always point to the original binding so successful writes persist.
+i32 emitBatchView(i32 t, bool output, bool snapshot) {
     if (kind(t)!=BATCH && !batchArray(t)) { return emit(t,valueType(t)); }
+    i32 copy=0;
+    if (snapshot) { copy=emit(t,valueType(t)); }
     i32 base=SLICE_BASE;
     if (output) { base=MUT_BASE; }
     i32 ty=base+packElement(element(valueType(t)));
     ensureSequence(ty);
     i32 dest=newTemp(ty);
     put(123);
-    if (kind(t)==BATCH) { variable(batchBinding(t)); }
-    else { variable(io_get(LEFT,t)); }
+    if (snapshot) { temp(copy); }
+    else {
+        if (kind(t)==BATCH) { variable(batchBinding(t)); }
+        else { variable(io_get(LEFT,t)); }
+    }
     /* .d, */ chars(46100044);
     num(arrayLength(valueType(t))); put(125); line();
     return dest;
@@ -6659,8 +6672,8 @@ i32 emitBatch(i32 t) {
         ensureSlot(valueType(t));
         typeName(valueType(t)); variable(batchBinding(t)); line();
     }
-    i32 a = emitBatchView(input,false);
-    i32 b = emitBatchView(output,true);
+    i32 a = emitBatchView(input,false,indexedUpdate(t,input,output));
+    i32 b = emitBatchView(output,true,false);
     i32 w = 0;
     if (width!=0) { w = emit(width,USIZE); }
     else { w = newTemp(USIZE); put(49); line(); }
@@ -12044,8 +12057,12 @@ void indexedBatch(i32 t) {
         else { indexedName(width); }
     }
     i32 outer=reg(HELD);
-    if (batchScalar(element(valueType(input)))) { batchBorrow(input,0); }
-    if (io_mode()==CHECK_JSON) { i32 ignored=batchSibling(input,output,0,0); }
+    // A snapshot reads once with the normal name-access check above.
+    // Only the original destination needs a loan through publication.
+    if (!indexedUpdate(t,input,output)) {
+        if (batchScalar(element(valueType(input)))) { batchBorrow(input,0); }
+        if (io_mode()==CHECK_JSON) { i32 ignored=batchSibling(input,output,0,0); }
+    }
     batchBorrow(output,input);
     if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
     if (!batchScalar(element(valueType(input))) || !batchScalar(element(valueType(output)))) {
@@ -13386,7 +13403,12 @@ void vmExpr(i32 t, i32 depth) {
     if (op == BATCH) {
         i32 output = batchOutput(t);
         i32 worker = batchJobSite(t);
-        if (vmStorage(b,depth)!=0) { reject(700,t); }
+        if (indexedUpdate(t,b,output)) {
+            i32 copy=vmLocal(b,valueType(b));
+            vmExpr(b,depth+1);
+            vmEmit(VM_STORE,copy,b);
+            vmEmit(VM_REF,copy,b);
+        } else { if (vmStorage(b,depth)!=0) { reject(700,t); } }
         if (output==t) {
             i32 local=batchBinding(t);
             vmEmit(VM_REF,io_get(VM_ADDR,local),local);
@@ -44894,7 +44916,9 @@ i32 irBatch(i32 t, i32 depth) {
     i32 input = io_get(RIGHT,t);
     i32 output = batchOutput(t);
     i32 worker = batchJobSite(t);
-    i32 src = irExpr(input,depth+1);
+    i32 src=0;
+    if (indexedUpdate(t,input,output)) { src=irOwned(input,depth+1); }
+    else { src=irExpr(input,depth+1); }
     i32 dst=0;
     if (output==t) { dst=irBuffer(valueType(t)); }
     else { dst=irExpr(output,depth+1); }

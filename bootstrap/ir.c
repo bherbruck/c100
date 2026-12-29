@@ -348,10 +348,18 @@ static unsigned expr(Builder *b, Node *n) {
         unsigned params=slots(b,5);
         bool fresh=n->type->kind==TY_ARRAY;
         Node *in=n->args, *out=in->next, *job=fresh ? in->next : out->next;
-        /* A named array contributes only its address and extent. Keep
-         * ordinary slice arguments and the explicit count in source order. */
-        a=view(b,in);
-        emit(b,in,K_COPY,params,a,0,2);
+        /* Keep ordinary slice arguments and the explicit count in
+         * source order. Distinct arrays need only addresses and extents. */
+        if (indexed_update(n)) {
+            /* The ordinary value load charges a full fixed-array copy.
+             * Use its private address through the mandatory join. */
+            a=expr(b,in);
+            emit(b,in,K_ADDR,params,a,0,0);
+            emit(b,in,K_CONST,params+1,0,0,in->type->length);
+        } else {
+            a=view(b,in);
+            emit(b,in,K_COPY,params,a,0,2);
+        }
         if (fresh) {
             /* The map commits directly to the new local's frame slots. */
             emit(b,n,K_ADDR,params+2,r,0,0);
