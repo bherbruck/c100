@@ -188,6 +188,10 @@ i32 keyword(i32 start, i32 end) {
         triple(start+9,end)==105118101) { return FINITE_FLAG; }
     // exhaustive
     if (size == 10 && a == 101120104 && b == 97117115 && c == 116105118 && triple(start+9,end) == 101000000) { return ENUMERATE; }
+    // --trace
+    if (size==7 && a==45045116 && b==114097099 && c==101000000) { return RUN_TRACE; }
+    // --steps
+    if (size==7 && a==45045115 && b==116101112 && c==115000000) { return TRACE_STEPS; }
     // --seed
     if (size == 6 && a == 45045115 && b == 101101100) { return SEED_ARG; }
     // --runs
@@ -439,6 +443,8 @@ const i32 DOCUMENT_PROJECT = 91;
 const i32 CHECK_FORMAT_PROJECT = 107;
 const i32 MANIFEST_REQUEST = 281;
 const i32 TRIAL_OPTION = 284;
+const i32 RUN_TRACE = 285;
+const i32 TRACE_STEPS = 286;
 const i32 INSTALLED_CASES = 132;
 const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
@@ -5148,6 +5154,60 @@ i32 scheduleStream() {
     return scheduleBody(selected+1,end,status,selected,true);
 }
 
+// run --async --trace is an observation, including trap and limit
+// outcomes. Bind the trace to the selected task check and script before
+// exposing a single byte. Unlike schedule, the VM emits no outer report.
+i32 runTrace() {
+    i32 selected=limit(3);
+    if (io_read(2)!=48 || selected<0 || !taskName(3,selected)) { return 2; }
+    i32 seed=selected+1;
+    i32 seedEnd=scheduleWord(seed);
+    if (seedEnd<0 || io_read(seedEnd)!=0) { return 2; }
+    i32 steps=seedEnd+1;
+    i32 stepsEnd=scheduleNumber(steps,10000);
+    if (stepsEnd<0 || io_read(steps)==48 || io_read(stepsEnd)!=0) { return 2; }
+    i32 input=stepsEnd+1;
+    i32 end=input;
+    if (io_read(input)!=0) { end=limit(input); }
+    if (end<0 || !script(input,end)) { return 2; }
+    i32 graph=checkRevision(end+1);
+    i32 last=limit(end+1);
+    if (graph<0 || last<0 || io_read(last+2)!=0) { return 2; }
+    i32 first=last+3;
+    i32 stop=first;
+    while (io_read(stop)>0) { stop=stop+1; }
+    if (io_read(stop)!=0 || io_read(stop+3)!=43 || io_read(stop+4)!= -1) { return 2; }
+    bool rejected=stop==first && io_read(stop+1)==49 && io_read(stop+2)==49;
+    if (io_read(last+1)==49) {
+        // Both the task check and the ordinary compiler must reject.
+        /* ","ok":false,"diagnostics":[ */
+        i32 p=scheduleText(graph+16,7047263800812672546);
+        p=scheduleText(p,7477003571466697196);
+        p=scheduleText(p,4198989958009911278);
+        p=scheduleText(p,91);
+        if (!rejected || p<0 || io_read(p)!=123 || io_read(last-4)!=125 ||
+            io_read(last-3)!=93 || io_read(last-2)!=125 || io_read(last-1)!=10) { return 2; }
+        return 1;
+    }
+    if (io_read(last+1)!=48 || checkSuccessEnd(graph)!=last) { return 2; }
+    if (rejected) { return 1; }
+    if (io_read(stop+1)!=48 || io_read(stop+2)!=48) { return 2; }
+    ScheduleRecord trace=scheduleRecord(first,TRACE_REGENERATED,selected,false);
+    if (trace.end<0 || io_read(trace.end)!=10 || trace.end+1!=stop ||
+        !sameRange(graph,graph+16,first+38) || trace.size!=end-input ||
+        trace.seedEnd-trace.seed!=seedEnd-seed || !sameRange(seed,seedEnd,trace.seed) ||
+        trace.budgetEnd-trace.budget!=stepsEnd-steps || !sameRange(steps,stepsEnd,trace.budget)) { return 2; }
+    i32 i=0;
+    while (i<trace.size) {
+        i32 c=io_read(input+i);
+        if (c>=65 && c<=70) { c=c+32; }
+        if (io_read(trace.scriptStart+i)!=c) { return 2; }
+        i=i+1;
+    }
+    copyRange(first,stop);
+    return io_finish();
+}
+
 i32 scheduleBody(i32 begin,i32 stop,i32 status,i32 end,bool showReport) {
     /* {"runs": */ i32 p=scheduleText(begin,32804612024865147);
     if (p<0 || io_read(p)==48) { return 2; }
@@ -7285,6 +7345,9 @@ i32 filePlan(i32 command, i32 end) {
     i32 pin = 0;
     i32 output = 0;
     bool print = false;
+    bool trace=false;
+    i32 seed=0;
+    i32 steps=0;
     bool api = false;
     i32 exports=0;
     bool local = false;
@@ -7344,6 +7407,7 @@ i32 filePlan(i32 command, i32 end) {
             api = true;
             continue;
         }
+        if (key==RUN_TRACE && command==RUN && !trace) { trace=true; continue; }
         if (key == PRINT && native && !print) {
             print = true;
             continue;
@@ -7360,6 +7424,16 @@ i32 filePlan(i32 command, i32 end) {
         else { end = limit(start); }
         if (end < 0) { return 2; }
         index = index+1;
+        if (key==SEED_ARG && command==RUN && seed==0) {
+            if (scheduleWord(start)!=end) { return 2; }
+            seed=index;
+            continue;
+        }
+        if (key==TRACE_STEPS && command==RUN && steps==0) {
+            if (io_read(start)==48 || scheduleNumber(start,10000)!=end) { return 2; }
+            steps=index;
+            continue;
+        }
         if (key == REQUIRE_CERT) {
             if (command == LOCK || !addRequirement(guards,index,start,end)) { return 2; }
             guards = guards+1;
@@ -7418,6 +7492,8 @@ i32 filePlan(i32 command, i32 end) {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
+    if (!trace && (seed!=0 || steps!=0)) { return 2; }
+    if (trace && (task==0 || print || opt>=0 || (input!=0 && input!=HEX))) { return 2; }
     if (nativeCache!=0 && (api || task!=0 || core || local || adapter!=0 || object!=0)) { return 2; }
     if (target!=0 && !core) { return 2; }
     if (core && (importProfile || print || task!=0 || api || guards!=0 || local ||
@@ -7435,6 +7511,12 @@ i32 filePlan(i32 command, i32 end) {
     adapterArguments(declarations,object,adapter);
     bindArgument(BUILD_CACHE,nativeCache);
     launchArguments(task,input,argument,credentials);
+    if (trace) {
+        bindArgument(SEED_ARG,seed);
+        bindArgument(TRACE_STEPS,steps);
+        send(RUN_TRACE);
+        return io_finish();
+    }
     if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
     if (!api) { emitRequirements(guards); }
     if (command==C_HEADER && !api) {
@@ -9114,6 +9196,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==106) { return pinnedTestOutcome(); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
+        if (io_read(0)==0 && io_read(1)==114) { return runTrace(); }
         if (io_read(0)==0 && io_read(1)==116) { return scheduleStream(); }
         if (io_read(0)==0 && io_read(1)==90) { return entryPublication(); }
         if (io_read(0)==0 && io_read(1)==104) { return fileReplay(); }

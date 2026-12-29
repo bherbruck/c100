@@ -102,6 +102,7 @@ help_text() {
         'C library builds accept up to 16 --require-cert NAME[@RULE] CERT pairs with distinct names' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
         'synchronous file and project builds also accept --cache DIR' \
+        'c100 run FILE --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--root DIR] [--locked PIN]' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
         'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.'
@@ -380,6 +381,7 @@ directory_names() {
 }
 project= pins= entries= proof_task= manifest_route= lock_task=
 lock_writer=--lock-project project_lowering= core_receipt=
+trace_seed=0 trace_steps=10000
 task= inputmode=0 script= runtime_arg= grant= tls_ca= tls_chain= tls_key=
 adapter= foreign_source= declarations= strict_certificate=
 native_cache= cache_result= cache_path= proof_target= certificate=
@@ -411,6 +413,8 @@ while :; do
         68) lock_task=$selected ;;
         157) proof_task=$selected ;;
         23) task=$selected ;;
+        36) trace_seed=$selected ;;
+        286) trace_steps=$selected ;;
         13) inputmode=$role; script=$selected ;;
         15|16) inputmode=$role; runtime_arg=$selected ;;
         37) grant=$selected ;;
@@ -2923,6 +2927,23 @@ EOF
         [ "$verdict" = 0 ] && ln -T -- "$work/checked" "$out" || fail 'cannot publish schedule'
         cat "$work/report"
         exit "$status" ;;
+    285)
+        kind=X mode=--eval-project check=--project
+        if [ -n "$pin" ]; then kind=Y mode=--eval-project-locked check=--project-locked; fi
+        {
+            printf '\000r0%s\000%s\000%s\000%s\000' "$task" "$trace_seed" "$trace_steps" "$script" || exit 2
+            checked=0
+            compile --check-json "$kind" entry . . "$task" || checked=$?
+            printf '\000%s\000' "$checked" || exit 2
+            case $checked in
+                0) trial_worker T compile "$mode" "$task" --trace --seed "$trace_seed" \
+                       --steps "$trace_steps" --input-hex "$script" ;;
+                1) trial_worker T compile "$check" ;;
+                *) exit 2 ;;
+            esac
+            printf +
+        } | "$bin/c100-plan" --interpret
+        exit 0 ;;
     '33 '*|'249 '*)
         # The planner locates the call suffix. In the name-first form
         # preserve the function preceding the graph options.
