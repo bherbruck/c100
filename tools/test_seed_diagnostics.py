@@ -1910,6 +1910,67 @@ def declaration_modifiers(cli, zero):
     print("Declaration modifiers, reserved words and import precedence matched the bootstrap")
 
 
+def body_directives(cli, zero):
+    """Misplaced directives differ from missing delimiters at the same token."""
+    prefix = "Unsupported or misplaced directive "
+    malformed = [
+        ("return #pure;", "#pure"),
+        ("return #check(true);", "#check"),
+        ("return #prove(false);", "#prove"),
+        ("return #extern_c;", "#extern_c"),
+        ("return #unknown;", "#unknown"),
+        ("return nope + #effects(io);", "#effects"),
+        ("return -#noblock;", "#noblock"),
+        ("#requires(true);return 1;", "#requires"),
+        ("#check(#pure);return 0;", "#pure"),
+        ("#prove(#unknown());return 1;", "#unknown"),
+        ("auto #bad=3;return 0;", "#bad"),
+        ("i32 #pure=3;return 0;", "#pure"),
+        ("auto n=#terminates;return 1;", "#terminates"),
+        ("i32 n=1;return n.#pure;", "#pure"),
+        ("i32[1] a=[#pure];return 0;", "#pure"),
+        ("if(#pure){return 1;}return 0;", "#pure"),
+        ("return f(1,#noblock);", "#noblock"),
+        ("return fn(i32 #pure)->i32{return 1;}(1);", "#pure"),
+    ]
+    others = [
+        ("return 1 #unknown;", ["Expected ';'"]),
+        ("if(true) #pure {}return 0;", ["Expected '{'"]),
+        ("while(false) #decreases(0) #invariant(true) {}return 1;", ["Expected '{'"]),
+        ("pub i32 x=0;return x;", ["Expected expression"]),
+        ("return 1+;} i32 other(){return #pure;", ["Expected expression", prefix + "#pure"]),
+        ("return #bad;} i32 other(){return #pure;", [prefix + "#bad", prefix + "#pure"]),
+    ]
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        entry = root / "entry.c100"
+        dep = root / "dep.c100"
+        dep.write_text("module dep; i32 invalid(")
+
+        def compare(text, messages, target=entry):
+            target.write_text(text)
+            a, b = (json.loads(run(exe, "check", entry, "--root", root, "--json",
+                                   status=int(bool(messages)))) for exe in (zero, cli))
+            assert a == b, (text, a, b)
+            assert [d["message"] for d in a["diagnostics"]] == messages, a
+            assert all(d["file"] == str(target) for d in a["diagnostics"]), a
+
+        for body, messages in [(body, [prefix + token]) for body, token in malformed] + others:
+            function = "/* 🌙 */ i32 f(){" + body + "}"
+            # Changing the invalid dependency must not affect the root report.
+            for imports in ("", "import dep; "):
+                compare("module entry; " + imports + function, messages)
+            entry.write_text("module entry; import dep;")
+            compare("module dep; " + function, messages, dep)
+
+        dep.write_text("module dep; pub i32 get(){return 1;}")
+        for body in ("#pure i32 inc(i32 x){return x+1;} i32 f(){fn(i32)->i32 #pure g=inc;return g(2);}",
+                     "void f(u32 n){u32 i=0;while(i<n)#invariant(i<=n)#decreases(n-i){i=i+1;}}",
+                     "void f(){/* #unknown */ #check(true);#prove(true);}"):
+            compare("module entry; import dep; " + body, [])
+    print("Body directive errors, syntax recovery and import precedence matched the bootstrap")
+
+
 def incomplete_files(cli, zero):
     """The parser must retain the original error and its file while editing."""
     def compare(src, *args):
@@ -2464,6 +2525,7 @@ if __name__ == "__main__":
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
     imported_names(args.cli.resolve(), args.zero.resolve())
     declaration_modifiers(args.cli.resolve(), args.zero.resolve())
+    body_directives(args.cli.resolve(), args.zero.resolve())
     incomplete_files(args.cli.resolve(), args.zero.resolve())
     ownership_messages(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())
