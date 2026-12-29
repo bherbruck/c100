@@ -977,7 +977,9 @@ destination intact. A file may use `--root DIR` and `--locked PIN`.
 The project and file commands use the same graph, lock, certificate and
 publication checks as their ordinary counterparts. A lock identifies
 source bytes independently of worker placement. A map of width one runs
-inline. Larger teams are created and joined for each call. A fatal signal
+inline. Larger maps grow a bounded team on demand. All jobs join on each
+call and idle threads can serve subsequent calls. Workers exit and release
+their stacks at program shutdown. A fatal signal
 can end the entire program. Leave both worker selectors off for process isolation.
 
 This mode excludes `--async`, network and C adapter profiles, freestanding

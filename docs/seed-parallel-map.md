@@ -217,47 +217,74 @@ ld -static --build-id=none -e _start build/threaded.o -o build/threaded
 build/threaded
 ```
 
-At active widths 2 through 16 the caller creates a new team for one
-synchronous map. The threads share the caller's address space and read
-the checked input directly. Each invocation receives one scalar by value.
-The same loan, type, termination and purity checks apply at every width.
-A worker cannot spawn, start a nested map, allocate an owner or pass a
-captured reference to another worker. Width one stays on the caller.
-An empty map creates no team.
+At active widths 2 through 16 the first synchronous map starts a team,
+and later maps reuse it. If a wider batch needs more workers, checked
+C100 starts only the additional slots. A narrower batch dispatches to a
+prefix while the other threads sleep. Width one runs on the caller.
+An empty map creates no workers. `--serial` keeps every call on the
+caller even if its source requests a larger team.
 
-The existing checked C100 startup policy tracks one ticket per successful
-`clone` and releases the gate only after the entire team starts. A partial
-launch releases waiting threads without invoking any jobs. The owner
-reserves 16 MiB of virtual memory per slot. The lower 8 MiB are inaccessible.
-The top 32 bytes of the writable half hold the TID, completion flag, caller
-frame pointer and slot index. The child enters a fresh stack below its
-ticket, inheriting the caller's floating-point controls. The trap adapter
-uses the current stack address to find the right ticket, so simultaneous
-traps cannot overwrite one another's records.
+The checked scheduler uses the same `growTeam`, `dispatchTeam`,
+`serveWorker`, `pooledBatch` and `retirePool` policies as the process
+pool. The Linux adapter never forks in this mode. It reserves one
+256 MiB virtual range lazily. Each new slot makes the upper 8 MiB of
+its 16 MiB stack range writable, leaving the lower half inaccessible.
+The top 32 bytes hold a kernel TID, exit acknowledgment, slot index
+and atomic command word. `clone` sets the parent TID before it returns
+and clears the TID on worker exit. The owner records each successful
+clone before waiting for readiness. No job starts on a partially
+created team.
 
-The claim counter, stop bit and one outcome per worker follow the same
-ordering rules as the process pool. A cancellation or checked trap stops
-further work after outstanding claims finish. Each worker acknowledges its
-outcome with a release store, including on a trap. The owner requires both
-the kernel clearing the TID on exit and an acquired acknowledgment. It
-uses `FUTEX_WAIT` while a TID remains live. Interruptions and a changed TID
-retry the check. Any other wait error still drains that thread and the rest
-of the team, then fails the batch. No worker may outlive its map.
+Each slot has one producer and one consumer per phase. The worker
+publishes readiness with a release store. The owner acquires every
+required slot, copies inputs into the bounded pool mapping, sets the
+job, logical caller depth, x87 controls and MXCSR, then changes the
+selected slots from ready to running. The worker acquires its command
+and restores the submitted controls, including after a previous trap.
+Each job receives a scalar by value. Checked pure, terminating workers
+cannot allocate an owner, start a nested map, spawn, or retain a
+reference. No worker needs the caller's stack or a pointer to its
+destination. Private futex waits sleep at most 20 ms per attempt so a
+lost wake or unexpected worker exit cannot strand an owner asleep
+on the command word. Wakeups convey no data. Only the atomic phase
+and TID authorize progress. An interrupted wait rechecks both.
 
-After all joins, the owner releases the stacks, checks the outcome records
-and copies successful results through private scratch. Publication follows
-successful cleanup. A startup, join, missing acknowledgment or teardown
-failure raises `T0007` at the map before publication. An ordered job trap
-keeps its original code and range. Cancellation returns `Err(index)`.
-The previous destination survives every checked failure.
+A shared atomic counter assigns each index once. Cancellation or a
+checked trap stops new claims. Already claimed jobs finish. The
+worker finds its private failure record from its stack range. A
+trapped worker publishes its original span, resets its stack and
+re-enters the service loop to acknowledge the batch. It may serve
+another batch if an earlier cancellation wins. The owner acquires
+all selected completions before inspecting outcomes. The lowest
+failed index determines the trap or `Err(index)`. On success, the
+owner stages results in private scratch before the only destination
+copy. All jobs have joined when the map returns, even though the
+operating system threads can remain idle between calls.
 
-This path needs Linux `mmap`, `mprotect`, `munmap`, `clone`,
-`sched_yield`, `futex` and `exit`. It has no dependency on libc, pthreads
-or a C compiler. Each batch pays thread startup and join costs. Unhandled
-fatal signals, including a native stack fault, can terminate the whole
-thread group. Use process isolation where a separate address space is
-required. Neither backend supplies a timeout for a stopped worker.
-Native live reload continues to use serial maps.
+A failed reservation, growth or exchange triggers teardown and
+`T0007` without committing the batch. Shutdown drains even a partial
+dispatch and signals every recorded slot. A clean stop needs both an
+exit acknowledgment and a kernel-cleared TID. Unexpected join errors
+still drain every thread before releasing stack and shared mappings.
+A final shutdown error reports `T0007` at the last pooled call.
+Already committed batches stay committed.
+
+Use stream options `--threads-once` or `--threads-once-result` to
+compare fresh teams on the same single module. These workers read
+input directly under the caller's loan and exit before the map
+commits. Each successful dispatch pays for stack mapping, launch,
+kernel joins and unmapping. This also permits testing teardown
+failures before publication.
+
+Both forms need Linux `mmap`, `mprotect`, `munmap`, `clone`,
+`sched_yield`, `futex` and `exit`. No C compiler, libc or pthread
+runtime is required. A fatal signal, including a stack fault, can
+terminate the entire thread group. Neither backend guarantees progress
+if the operating system suspends a worker indefinitely. Choose process
+isolation for separate address spaces. Live and named-session commands
+cannot select either thread profile. Their maps remain serial within
+the pinned activation, and this pool holds no reloadable code or
+cross-generation references.
 
 ### Fresh processes and runtime limits
 

@@ -6554,6 +6554,11 @@ def thread_commands(folder):
                     ["--c-object",root/"app.o"]):
             assert not invoke("build",*target,"--threads",*bad,"-o",out,status=2)
         assert not invoke("check",*target,"--threads",status=2)
+        # Live code is replaceable. No command may silently retain a
+        # reusable worker entry from a generation that can be retired.
+        for service, args in (("live",[]),("serve",["--session","forbidden"])):
+            for selector in ("--threads","--serial"):
+                assert not invoke(service,*target,*args,"--native","/llc","/ld",selector,status=2)
         for bad in (["--serial"],["--threads"],["--cache",root/"cache"],["--async","entry"]):
             assert not invoke("build",*target,"--serial",*bad,"-o",out,status=2)
     assert out.read_bytes()==b"previous" and not (root/"cache").exists()

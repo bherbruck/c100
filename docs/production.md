@@ -130,9 +130,10 @@ both optimization settings. Keep timing separate from CI correctness.
   failure ordering and teardown. LLVM still handles individual atomics,
   typed job calls, data movement and system calls.
   [Explicit shared-memory threads](seed-parallel-map.md#joined-shared-memory-threads)
-  join at each map. Reusing a thread team remains open. Compare
-  serial, reusable process and shared-memory thread modes on one program
-  before changing the default. Measure staging, startup and the crossover
+  join each batch and reuse the same bounded team across calls.
+  Compare [fresh and reused Linux threads](../bench/pool.md#scoped-shared-memory-comparison)
+  against serial and isolated or pooled processes on identical input.
+  Measure staging, startup and the crossover
   by workload. Test cancellation, trap rollback and an in-flight edit
   across backends. Keep explicit process isolation available.
 - [ ] [#10](https://github.com/bherbruck/c100/issues/10) Measure the
@@ -203,7 +204,8 @@ both optimization settings. Keep timing separate from CI correctness.
   with explicit worker selection, including pinned imports.
   Reproduce the same file, pin or test on [one worker](seed-parallel-map.md#force-single-worker-execution)
   without modifying the source. Check concurrent TIDs, launch gating, cancellation, failure order,
-  acknowledgments, joins and rollback on partial startup or cleanup errors.
+  acknowledgments, joins and rollback on partial startup or dispatch errors.
+  Final shutdown failures are reported independently of prior commits.
 - [x] Run both maps in the standalone live interpreter. Retain the active
   task's generation, stage outputs and reject a worker with a failed proof.
 - [x] Check serial [native live maps](seed-live-native.md#ordered-map-calls)

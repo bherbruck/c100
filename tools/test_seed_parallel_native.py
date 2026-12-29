@@ -108,7 +108,9 @@ def force_reverse_completion(ir):
     assert ir.count(entry) == 1
     return ir.replace(entry, b"""  %claims = extractvalue %BatchWorker %args, 4
   %n = load atomic i64, ptr @testCount monotonic, align 8
-  %hold = icmp eq i32 %index, 1
+  %second = icmp eq i32 %index, 1
+  %small = icmp eq i64 %n, 3
+  %hold = and i1 %second, %small
   br i1 %hold, label %delay, label %invoke
 delay:
   %poll = phi i64 [0, %entry], [%nextPoll, %more]
@@ -299,15 +301,16 @@ def child_faults(folder, exe, text):
 
 
 def watch_claims(ir):
-    # Only a child has @jobClaims set. Check the selected path and
-    # counter on each dispatch, including serial calls with an idle pool.
+    # A persistent thread team retains @jobClaims between activations.
+    # Identify the owner by stack even on serial calls with an idle pool.
     entry = b"  %context = alloca %BatchWorker"
     assert ir.count(entry) == 1
     shared = ir.split(b"define internal i64 @claimIndex(", 1)[1].split(b"\n}", 1)[0]
     assert b"atomicrmw add ptr %claims, i32 1 acq_rel" in shared
     assert b"ptr @claimIndex, ptr @invokeJob, ptr @cancelJob)" in ir
-    return ir.replace(entry, b"""  %active = load ptr, ptr @jobClaims
-  %owner = icmp eq ptr %active, null
+    owner = (b"  %ticket = call ptr @threadSelf()\n  %owner = icmp eq ptr %ticket, null\n"
+             if b"@threadSelf" in ir else b"  %owner = icmp eq ptr %active, null\n")
+    return ir.replace(entry, b"  %active = load ptr, ptr @jobClaims\n" + owner + b"""
   %is_shared = xor i1 %serial, true
   %registered = icmp eq ptr %claims, %active
   %valid = and i1 %is_shared, %registered
@@ -1024,6 +1027,8 @@ i32 main(){
         "--serial-project-result": (15, 15, 0, 8),
         "--serial-project-locked": (18, 18, 0, 7),
         "--serial-project-locked-result": (18, 18, 0, 8),
+        "--threads-once": (8, 8, 0, 10),
+        "--threads-once-result": (8, 8, 0, 11),
         "--threads": (8, 156, 0, 0),
         "--threads-result": (8, 157, 0, 1),
         "--threads-project": (15, 15, 0, 4),
@@ -2707,20 +2712,12 @@ continue:
         inject(folder, raw, fault, 3, text, pooled=True)
 
 
-def joined_threads(folder, stream, tools):
-    """A real shared address space, a closed startup gate and synchronous teardown."""
-    text = BATCH.encode()
-    ir = command([stream,"--threads-result"],text)
-    assert b"@threadSpawn" in ir and b"@poolWorker" not in ir and b"@batchChild" not in ir
-    assert b"@jobRecord" not in ir and b"@threadSelf" in ir
-    first = text.index(b"parallel_map")
-    trap = f"T0007 at [{first},{text.index(b';',first)})\n".encode()
-    start = b"work:\n  %frame = getelementptr %Ticket, ptr %ticket"
+def live_thread_ids(ir, start):
     assert ir.count(start)==1
     # Require all three workers to be live simultaneously before a
     # single job can run. Every worker reports its real (TGID,TID)
     # to the test in one atomic pipe write, without a libc runtime.
-    instrument = ir.replace(start,b'''work:
+    inject = b'''
   %pid = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 39)
   %tid = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 186)
   %pair = alloca [2 x i64]
@@ -2735,7 +2732,21 @@ barrier:
   %full = icmp eq i32 %ready, 3
   br i1 %full, label %go, label %barrier
 go:
-  %frame = getelementptr %Ticket, ptr %ticket''')+b"\n@arrivals = internal global i32 0\n"
+'''
+    return ir.replace(start, inject+start)+b"\n@arrivals = internal global i32 0\n"
+
+
+def joined_threads(folder, stream, tools):
+    """A real shared address space, a closed startup gate and synchronous teardown."""
+    text = BATCH.encode()
+    ir = command([stream,"--threads-once-result"],text)
+    assert b"@threadSpawn" in ir and b"@poolWorker" not in ir and b"@batchChild" not in ir
+    assert b"@jobRecord" not in ir and b"@threadSelf" in ir
+    first = text.index(b"parallel_map")
+    trap = f"T0007 at [{first},{text.index(b';',first)})\n".encode()
+    start = b"work:\n  %frame = getelementptr %Ticket, ptr %ticket"
+    assert ir.count(start)==1
+    instrument = live_thread_ids(ir, b"  %context = load ptr, ptr %frame\n  %args = load %BatchFrame, ptr %context")
     # Hold the whole team until the owner has entered its first wait.
     # Even failed waits must drain the workers before returning.
     waiting = ir.replace(start,b'''work:
@@ -2796,12 +2807,12 @@ run:
         assert ir.count(ack)==1
         _, lost = compile_module(folder,"lost",watch_output(ir.replace(ack,ack.replace(b"1",b"0"))),level,tools)
         assert command([lost],status=101)==trap
-        plain = command([stream,"--threads"],text)
+        plain = command([stream,"--threads-once"],text)
         _, quiet = compile_module(folder,"plain",plain,level,tools)
         trace(quiet,3,expected=b"")
-        _, repeat = compile_module(folder,"repeat",command([stream,"--threads-result"],repeated(3).encode()),level,tools)
+        _, repeat = compile_module(folder,"repeat",command([stream,"--threads-once-result"],repeated(3).encode()),level,tools)
         trace(repeat,27,expected=b"42\n")
-        serial = command([stream,"--threads-result"],text.replace(b"add_five, 3",b"add_five, 1"))
+        serial = command([stream,"--threads-once-result"],text.replace(b"add_five, 3",b"add_five, 1"))
         _, direct = compile_module(folder,"direct",serial,level,tools)
         trace(direct,0)
         # Reproduce the very same source on one worker. Neither a
@@ -2813,6 +2824,148 @@ run:
                 assert symbol not in solo, symbol
             _, exe = compile_module(folder,"solo",solo,level,tools)
             trace(exe,0,expected=expected)
+
+
+def reusable_threads(folder, stream, tools):
+    """A lazy bounded team survives cancellation, traps and narrower batches."""
+    text = BATCH.encode()
+    module = command([stream,"--threads-result"],text)
+    assert b"@threadStart" in module and b"@loops56" in module and b"@batch57" in module
+    assert b"@poolWorker" not in module and b"@batchChild" not in module
+    assert b"@jobRecord" not in module and b"@threadSelf" in module
+    first = text.index(b"parallel_map")
+    trap = f"T0007 at [{first},{text.index(b';',first)})\n".encode()
+    dispatch = b"  %ticket = call ptr @threadSelf()\n  %lane = call i64 @threadRecord(ptr %ticket)"
+    probe = live_thread_ids(module, dispatch)
+    source = repeated(512).encode()
+    many = command([stream,"--threads-result"],source)
+    # A later precondition failure has to unwind the worker, publish
+    # its own record and re-arm the stack for the next invocation.
+    recover = force_reverse_completion(command([stream,"--threads-result"],repeated(4).encode()))
+    fixed = command([stream,"--threads-result"],text.replace(b"add_five, 3", b"add_five, 1"))
+    ack = b"store atomic i32 1, ptr %ack release"
+    assert module.count(ack)==1
+    missing = module.replace(ack,ack.replace(b"1",b"0"))
+    died = module.replace(dispatch,b"  call void @exit(i32 2)\n  unreachable\nunreached:\n"+dispatch)
+
+    # Poison the individual worker's controls just before dispatch,
+    # independently of the parent. The entry restore must repair them.
+    # Poison after restore to check the ordinary FP guard still traps.
+    fp = b"""module fp;
+#pure #terminates f64 add(f64 x){return x+1.0;}
+i32 main(){
+ f64[3] input=[1.0,2.0,3.0];
+ f64[3] output=[0.0,0.0,0.0];
+ i32 i=0;
+ while(i<4){
+  parallel_map(view(input,0,3),view_mut(output,0,3),add,3);
+  #check(output[0]==2.0 && output[1]==3.0 && output[2]==4.0);
+  i=i+1;
+ }
+ return 0;
+}
+"""
+    controls=command([stream,"--threads-result"],fp)
+    restore, = [line+b"\n" for line in controls.splitlines() if b"fnclex" in line]
+    poison=b"""  %dirty = alloca i32
+  store i32 40832, ptr %dirty
+  call void asm sideeffect "ldmxcsr ($0)", "r,~{memory}"(ptr %dirty)
+  store i32 1919, ptr %dirty
+  call void asm sideeffect "fldcw ($0)", "r,~{memory}"(ptr %dirty)
+"""
+    # Reject reentrant maps through the same effect rule at any width.
+    nested=b"""module nested;
+#pure #terminates u32 id(u32 x){return x;}
+#pure #terminates u32 bad(u32 x){
+ u32[2] input=[1,2];
+ u32[2] output=[0,0];
+ parallel_map(view(input,0,2),view_mut(output,0,2),id,2);
+ return output[0];
+}
+i32 main(){
+ u32[2] input=[1,2];
+ u32[2] output=[0,0];
+ parallel_map(view(input,0,2),view_mut(output,0,2),bad,2);
+ return 0;
+}
+"""
+    for mode in ("--threads", "--threads-once", "--serial"):
+        for width in (b",id,2",b",id,1"):
+            assert command([stream,mode],nested.replace(b",id,2",width),1).startswith(b"E0600 at [")
+    # Fail after signaling a worker instead of waiting for the whole
+    # team. Shutdown must drain the active subset before either unmap.
+    submit=b"  %result = and i1 %sent, %ok"
+    assert module.count(submit)==1
+    partial=module.replace(submit,b"  %result = and i1 %sent, false")
+    fp_start=fp.index(b"x+1.0")
+    fp_error=f"T0014 at [{fp_start},{fp_start+5})\n".encode()
+
+    def observed(exe, count, expected=b"0\n", fault="", failure=trap):
+        path = folder/"persistent.log"
+        flags = ["-e","inject="+fault] if fault else []
+        calls = "mmap,mprotect,munmap,clone,clone3,fork,wait4"
+        if "futex" in fault:
+            calls+=",futex"
+        result = subprocess.run(["strace","-qq","-o",path,"-e","trace="+calls,*flags,exe],
+                                capture_output=True, timeout=60)
+        trace = path.read_text()
+        assert not re.search(r"^(fork|wait4|clone3)\(",trace,re.M),trace[:1000]
+        tids = re.findall(r"^clone\(.*CLONE_VM.*CLONE_THREAD.*CLONE_CHILD_CLEARTID.* = (\d+)$",trace,re.M)
+        if count is not None:
+            assert len(set(tids))==len(tids)==count,trace[:1200]
+        if fault:
+            assert "INJECTED" in trace,trace[:1200]
+        if fault and "EINTR" not in fault:
+            assert (result.returncode,result.stdout,result.stderr)==(101,b"",failure),(result,trace[:1200])
+        else:
+            assert (result.returncode,result.stdout,result.stderr)==(0,expected,b""),(result,trace[:1200])
+        if tids:
+            assert trace.count("mmap(")==trace.count("munmap(")==2,trace[:1200]
+            assert trace.index("munmap(")>trace.rfind("clone("),trace[:1200]
+        elif not fault:
+            assert "mmap(" not in trace and "munmap(" not in trace,trace[:1200]
+
+    for level in (0,2):
+        _, restored=compile_module(folder,"restored",controls.replace(restore,poison+restore),level,tools)
+        assert command([restored])==b"0\n"
+        _, badfp=compile_module(folder,"badfp",controls.replace(restore,restore+poison),level,tools)
+        assert command([badfp], status=101)==fp_error
+        _, shared = compile_module(folder,"team",watch_output(probe),level,tools)
+        with subprocess.Popen([shared],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
+            try:
+                output, ids = proc.communicate(timeout=20)
+                assert (proc.returncode,output,len(ids))==(0,b"0\n",48),(proc.returncode,output,ids)
+                pairs = list(struct.iter_unpack("<QQ",ids))
+                assert all(group==proc.pid and tid!=group for group,tid in pairs)
+                assert len({tid for group,tid in pairs})==3,pairs
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        for fault,count in (("mmap:error=ENOMEM:when=1",0),("mmap:error=ENOMEM:when=2",0),
+                            ("clone:error=EAGAIN:when=1",0),("clone:error=EAGAIN:when=2",1),
+                            ("mprotect:error=ENOMEM:when=3",2)):
+            observed(shared,count,fault=fault)
+        _, single = compile_module(folder,"no-team",fixed,level,tools)
+        observed(single,0)
+        _, loop = compile_module(folder,"long-team",many,level,tools)
+        observed(loop,4,expected=b"42\n")
+        # A later growth failure must reap the previously idle team.
+        growth=source.index(b"parallel_map")
+        fault=f"T0007 at [{growth},{source.index(b';',growth)})\n".encode()
+        observed(loop,3,fault="clone:error=EAGAIN:when=4",failure=fault)
+        _, aborted = compile_module(folder,"team-partial",watch_output(partial),level,tools)
+        assert command([aborted],status=101)==trap
+        _, recover_exe = compile_module(folder,"team-recover",recover,level,tools)
+        observed(recover_exe,4,expected=b"42\n")
+        _, dead = compile_module(folder,"team-dead",watch_output(died),level,tools)
+        assert command([dead],status=101)==trap
+        _, lost = compile_module(folder,"team-lost",missing,level,tools)
+        assert command([lost],status=101)==trap
+        _, ordinary = compile_module(folder,"team-errors",module,level,tools)
+        observed(ordinary,3,fault="futex:error=EINTR:when=1")
+        observed(ordinary,None,fault="futex:error=EIO:when=1")
+        observed(ordinary,3,fault="munmap:error=ENOMEM:when=1")
+        observed(ordinary,3,fault="munmap:error=ENOMEM:when=2")
 
 
 def exercise(folder, stream, tools):
@@ -4085,7 +4238,7 @@ void pairPolicy(){
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
     #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
 }
-bool rawKey(usize text,usize key){#check(key<84);return text==key+1;}
+bool rawKey(usize text,usize key){#check(key<86);return text==key+1;}
 void noMode(usize reader,usize service,usize compiler,usize printing){#check(false);}
 void hostMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==0 && compiler==1 && printing==0);
@@ -4107,7 +4260,7 @@ void threadResult(usize reader,usize service,usize compiler,usize printing){
 }
 void optionPolicy(){
     #check(singleOption(0,noServerSlot,noMode)==-1);
-    #check(singleOption(85,rawKey,noMode)==-1);
+    #check(singleOption(87,rawKey,noMode)==-1);
     #check(singleOption(74,rawKey,threadResult)==0);
     #check(singleOption(73,rawKey,threadMode)==0);
     #check(singleOption(72,rawKey,bundleMode)==0);
@@ -6841,6 +6994,7 @@ def main():
         _, stream = compile_module(folder, "compiler", compiler, 0, tools)
         exercise(folder, stream, tools)
         joined_threads(folder, stream, tools)
+        reusable_threads(folder, stream, tools)
         inherited_links(folder, stream, tools)
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)
