@@ -1653,8 +1653,11 @@ No foreign adapter or C compiler is needed. For TLS, use the separate
 For an [outbound TLS client](seed-tls.md#outbound-tls-client), use
 `--linux-loopback-tls --tls-peer CA HOST PIN` on a file or project
 `run`. This grants one numeric destination under the specified trust
-file and DNS identity. The same executable grant also works after
-`build` when launching the program directly.
+file and DNS identity. For [one inbound TLS connection](seed-tls.md#inbound-tls-listener),
+use `--linux-loopback-tls --tls-listen CHAIN KEY PIN` with a matching
+server certificate chain and private key. The client must verify the
+server identity. The server does not authenticate the client. Both
+grants work after `build` when launching the matching program directly.
 
 ## Replay a numerical counterexample
 

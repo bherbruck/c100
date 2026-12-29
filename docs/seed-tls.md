@@ -1,8 +1,8 @@
 # Direct TLS 1.3
 
 The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
-separate explicit provider grant. Choose a loopback pair or an
-[outbound client](#outbound-tls-client). The [loopback example](../examples/network/secure.c100)
+separate explicit provider grant. Choose a loopback pair, an
+[outbound client](#outbound-tls-client) or an [inbound listener](#inbound-tls-listener). The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
@@ -227,6 +227,90 @@ cp build/client.c100 build/client-project/main.c100
 bin/c100 run --project build/client-project --linux-loopback-tls --tls-peer "$CA" other.test "$peer"
 ```
 
+## Inbound TLS listener
+
+A server imports `linux_admit(i64 until,i64 timer)` in
+`--linux-loopback-tls` mode. The launcher grants one local endpoint
+with `--tls-listen CHAIN KEY PIN`. Use the same PEM chain and matching
+unencrypted private key as for the local pair. The installed launcher
+requires readable regular files. Prefix names starting with a dash
+with `./`. Use the [numeric endpoint syntax](seed-platform.md#one-inbound-tcp-connection)
+for the local address and nonzero port. Neither a wildcard address nor
+a hostname is accepted. Missing credentials, mixed grants, a bad key
+or provider setup failure stop execution before bind. File and project
+locks cover source bytes. They do not pin certificates, authorize a port
+or provide key material. Protect the key and keep both paths stable.
+
+The server accepts **any client that can reach the endpoint**. TLS
+protects the connection and supplies the configured server identity.
+The client must verify that identity. There is no client certificate
+requirement, authenticated client identity or application authorization.
+The server uses only a server context with TLS 1.3, no session cache
+and no tickets. It cannot use the local pair or outbound client grants,
+and the plaintext profile rejects `linux_admit`.
+
+Save this example as `main.c100`.
+
+```c100
+module service;
+import std.net;
+#extern_c i64 linux_clock();
+#extern_c i64 linux_wait(i64 key,i64 timer,i32 direction,i32 ms);
+#extern_c i64 linux_admit(i64 until,i64 timer);
+#extern_c i64 linux_close(i64 key);
+#extern_c i64 linux_handshake(i64 key);
+#extern_c i64 linux_pull(i64 key,slice_mut<u8> data);
+#extern_c i64 linux_push(i64 key,slice<u8> data);
+#extern_c i64 linux_finish(i64 key);
+
+i64 handle(i64 key,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto start=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_handshake};
+    i64 status=net.tls_complete(start,key,budget);
+    if (status!=0) { return status; }
+    auto io=net.Tls{clock:linux_clock,wait:linux_wait,pull:linux_pull,push:linux_push};
+    u8[4] request=[0,0,0,0];
+    auto got=net.tls_read_exact(io,key,view_mut(request,0,4),budget);
+    if (got.error!=0) { return got.error; }
+    if (got.count!=4 || request[0]!=112 || request[1]!=105 ||
+        request[2]!=110 || request[3]!=103) { return -5; }
+    u8[4] reply=[80,73,78,71];
+    auto sent=net.tls_write_all(io,key,view(reply,0,4),2,budget);
+    if (sent.error!=0) { return sent.error; }
+    auto finish=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_finish};
+    return net.tls_complete(finish,key,budget);
+}
+
+i32 main() {
+    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_admit,
+                           close:linux_close,handle:handle};
+    auto budget=net.deadline_with(linux_clock,3000,0);
+    if (net.with_peer(server,budget)==0) { return 0; }
+    return 1;
+}
+```
+
+From the directory containing the example run either command. The
+controlled client must trust the issuing CA, verify the certificate's
+DNS SAN, send `ping`, read `PING` and exchange TLS shutdown alerts.
+
+```sh
+bin/c100 run main.c100 --linux-loopback-tls --tls-listen "$CHAIN" "$KEY" 4:7f000002:9000
+bin/c100 run --project . --linux-loopback-tls --tls-listen "$CHAIN" "$KEY" 4:7f000002:9000
+```
+
+A built server takes the same `--tls-listen CHAIN KEY PIN` at launch.
+`linux_admit` spends the grant on the first attempt and returns `-13`
+on reuse. It performs the [single-accept checks](seed-platform.md#one-inbound-tcp-connection)
+and closes the listener before publishing a server session key.
+The key is pending until `linux_handshake` succeeds. `net.with_peer`
+borrows the cancellation timer and closes the accepted key when
+the handler returns, including on error. Carry the original absolute
+deadline and timer through admission, handshake, application I/O and
+shutdown. Expiry returns `-110` and cancellation `-125`. An interrupted
+transfer can have a committed prefix. A failed or incomplete shutdown
+does not establish a clean TLS close.
+
 ## Operation contract
 
 Use the exact private prototypes in the examples. For a loopback pair, the compiler binds
@@ -238,7 +322,7 @@ disabled. The server does not require a client certificate. This profile
 does not offer application-selected hosts, client authentication, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
-After `linux_dial`, or after loopback write readiness and `linux_connected`,
+After `linux_dial` or `linux_admit`, or after loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
@@ -356,6 +440,8 @@ programs omit them.
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `tlsPeerName` | `@clien183` | Check the numeric grant result, DNS identity and explicit CA argument. |
 | `tlsPeerTrust` | `@clien184` | Require a single client context with TLS 1.3 and explicit trust. |
+| `tlsListenerGrant` | `@servr195` | Require the numeric listener grant and two explicit credential paths. |
+| `tlsListenerContext` | `@servr196` | Require one TLS 1.3 server context with matching chain and private key. Disable tickets and caching. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `advanceTls` | `@txfer150` | Validate the stream key, authorize staging, save the retry size and dispatch one step. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
@@ -426,6 +512,13 @@ From the source checkout set `C100_BIN` to the direct installation's
 ```sh
 python3 tools/test_seed_tls.py --stream "$C100_BIN/c100-ir" --cli "$C100_BIN/c100" --trace
 ```
+
+The listener tests compile the server example and connect from IPv4
+and IPv6 clients without client certificates. They check file and
+project launches, credential isolation, stale source or lock rejection,
+plaintext and TLS 1.2 refusal, partial input and cancellation during
+handshake, receipt and shutdown. The trace checks listener retirement
+before session publication and one close per socket.
 
 The suite compiles the outbound example above and connects only to
 controlled listeners on 127.0.0.2 and ::1. It checks SNI, authentication,

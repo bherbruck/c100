@@ -287,8 +287,9 @@ of `net.with_peer` so the library handles stream cleanup on normal returns
 and errors. The listener deadline does not revoke a returned stream.
 The handler uses the same deadline and timer for its own I/O.
 `net.serve` works with a borrowed listener and multiple accepts. Its Linux
-listener keys remain loopback-only. A reusable non-loopback listener,
-a remote acceptance policy and server-side TLS remain separate work.
+listener keys remain loopback-only. A reusable non-loopback listener
+and a remote acceptance policy remain separate work. For an encrypted
+session, see [inbound TLS](seed-tls.md#inbound-tls-listener).
 
 ### Ownership and waiting
 
@@ -940,8 +941,9 @@ A separate [listener grant](#one-inbound-tcp-connection) permits one
 inbound connection. A [UDP grant](#one-connected-udp-peer) permits
 messages on one connected socket. A [DNS grant](#one-explicit-dns-query) permits one
 UDP question to a fixed endpoint. Plaintext programs have no system resolver, TLS or filesystem writes. The
-[separate TLS grant](seed-tls.md) supports a loopback pair or a
-[verified outbound client](seed-tls.md#outbound-tls-client). Use a trusted launch path.
+[separate TLS grant](seed-tls.md) supports a loopback pair, a
+[verified outbound client](seed-tls.md#outbound-tls-client) or an
+[inbound server](seed-tls.md#inbound-tls-listener). Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
 nonblocking regular file read may block on storage. The deadline does
