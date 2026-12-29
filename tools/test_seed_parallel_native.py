@@ -484,6 +484,78 @@ bad:
         assert len(closed_fds(owner)) == 1, owner
 
 
+def editor_child(folder, module, tools):
+    """Exercise the real checker transport, replacing only the final exec."""
+    probe = adapter_probe(module, (
+        b"exit", b"live_sys", b"child105", b"reply106", b"editor_create", b"editor_store",
+        b"editor_duplicate", b"editor_isolate", b"editor_capture", b"editor_limit", b"editor_check",
+        b"editor_result", b"session_fork", b"session_abort", b"session_wait", b"session_close"))
+    probe += b"".join(s for s in module.splitlines(keepends=True) if s.startswith(
+        (b"@product =", b"@source =", b"@entry_kind =", b"@limit =", b"@editor_flag =")))
+    probe += b"""
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 98)
+  unreachable
+}
+define internal void @editor_invoke(i32 %depth, i64 %request, i64 %length) {
+  %a = icmp eq i64 %request, 46
+  %b = icmp eq i64 %length, 17
+  %valid = and i1 %a, %b
+  %addr = ptrtoint ptr @source to i64
+  %n = call i64 @live_sys(i64 0, i64 0, i64 %addr, i64 1, i64 0, i64 0, i64 0)
+  %w = call i64 @live_sys(i64 1, i64 1, i64 %addr, i64 7, i64 0, i64 0, i64 0)
+  %rc = select i1 %valid, i32 0, i32 99
+  call void @exit(i32 %rc)
+  unreachable
+}
+define void @c100_start(ptr %stack) noreturn {
+  store i32 17, ptr @limit
+  store i32 2, ptr @entry_kind
+  %base = getelementptr i8, ptr @product, i64 3
+  store i8 42, ptr %base
+  %rc = call i32 @editor_check(i32 46, i32 3, i32 1)
+  %length = load i32, ptr @limit
+  %unchanged = icmp eq i32 %length, 17
+  %scratch = getelementptr i8, ptr @product, i64 57671680
+  %byte = load i8, ptr %scratch
+  %good = icmp eq i8 %byte, 42
+  %error = icmp eq i32 %rc, 2
+  %valid = or i1 %error, %good
+  %ok = and i1 %valid, %unchanged
+  %code = select i1 %ok, i32 %rc, i32 99
+  call void @exit(i32 %code)
+  unreachable
+}
+"""
+    faults = ("", "memfd_create:error=EMFILE:when=1", "pwrite64:retval=0:when=1",
+              "memfd_create:error=EMFILE:when=2", "fork:error=EAGAIN:when=1",
+              "dup2:error=EIO:when=2", "close_range:error=EIO:when=1",
+              "wait4:error=EINTR:when=1", "pread64:error=EIO:when=1")
+    for level in (0, 2):
+        _, exe = compile_module(folder, "checker", probe, level, tools)
+        for i, fault in enumerate(faults):
+            prefix = folder / f"checker-{level}-{i}"
+            args = ["strace", "-ff", "-qq", "-o", prefix, "-e",
+                    "trace=memfd_create,pwrite64,fork,dup2,close_range,wait4,pread64,close"]
+            if fault:
+                args.extend(["-e", "inject=" + fault])
+            expected = 7 if not fault or fault.startswith("wait4") else 2
+            result = subprocess.run([*args, exe], input=b"", capture_output=True, timeout=15)
+            traces = [path.read_text() for path in folder.glob(prefix.name + ".*")]
+            assert result.returncode == expected and not result.stdout and not result.stderr, (result, traces)
+            assert sum(t.count("(INJECTED)") for t in traces) == int(bool(fault)), traces
+            owner, = [t for t in traces if "memfd_create(" in t]
+            files = re.findall(r"^memfd_create\(.* = (\d+)$", owner, re.M)
+            assert closed_fds(owner) == files[::-1], traces
+            children = re.findall(r"^fork\(\)\s+= (\d+)$", owner, re.M)
+            joined = re.findall(r"^wait4\((\d+),.* = \1$", owner, re.M)
+            assert children == joined and len(children) + 1 == len(traces), traces
+            if children:
+                child, = [t for t in traces if t != owner]
+                assert child.count("dup2(") == 3 and "CLOSE_RANGE_CLOEXEC" in child, traces
+                assert "8388609, 0)" in owner, traces
+
+
 def directory_identity(folder, module, tools):
     """Only close the reopened descriptor, even when either stat fails."""
     import shutil
@@ -2201,7 +2273,58 @@ void infoPolicy(){
     #check(entryInfo(3,1,80,12,13,0,0,3,4,5,7,9,matchingDirectory,getGrantedEntry,noClient,projectBytes)==41);
     #check(entryInfo(3,2,70,12,13,0,0,3,4,5,7,9,matchingDirectory,readPairEntry,closeCheckedPin,projectBytes)==41);
 }
+isize checkStore(isize fd,isize offset,isize n){
+    #check(fd==8 && offset==62914560 && n==4194304);
+    return n;
+}
+isize checkDup(isize fd,isize target){
+    #check(fd==8 && target>=0 && target<=2);
+    return target;
+}
+isize badDup(isize fd,isize target){if(target==2){return -1;}return target;}
+void checkExec(isize action,isize evidence){#check(action==26 && evidence==17);}
+void stopEditor(isize code){#check(code==2);}
+isize plainCheck(isize fd,isize offset,isize cap){#check(fd==8 && offset==0 && cap==128);return 0;}
+isize outputCheck(isize fd,isize offset,isize cap){#check(fd==8 && offset==0 && cap==2000001);return 7;}
+isize navigationCheck(isize fd,isize offset,isize cap){#check(fd==8 && offset==0 && cap==8388609);return 7;}
+isize graphCheck(isize fd,isize offset,isize cap){#check(fd==8 && offset==0 && cap==12582913);return 7;}
+isize snapshotCheck(isize fd,isize offset,isize cap){#check(fd==8 && offset==57671680 && cap==8388609);return 7;}
+isize fullCheck(isize fd,isize offset,isize cap){return cap;}
+isize extraCheck(isize fd,isize offset,isize cap){return 1;}
+void checkLimit(isize n){#check(n==0 || n==1 || n==7);}
+isize noFinish(isize action,isize kind,isize pid,isize output){#check(false);return -1;}
+isize failFinish(isize action,isize kind,isize pid,isize output){#check(pid<0 && output==8);return 2;}
+void editorFailures(){
+    #check(editorCheck(22,62914561,0,17,0,noTaskStatus,noImage,noTaskStatus,noAttach,noTaskStatus,noStoreTask,forbiddenTask,noFinish,checkLimit,noCloseTask)==2);
+    #check(editorCheck(22,0,4194305,17,0,noTaskStatus,noImage,noTaskStatus,noAttach,noTaskStatus,noStoreTask,forbiddenTask,noFinish,checkLimit,noCloseTask)==2);
+    #check(editorCheck(22,0,0,17,0,inWorker,noImage,noTaskStatus,noAttach,noTaskStatus,noStoreTask,forbiddenTask,noFinish,checkLimit,checkLimit)==2);
+    #check(editorCheck(22,0,2,17,0,parentChannel,extraCheck,noTaskStatus,noAttach,noTaskStatus,noStoreTask,forbiddenTask,noFinish,checkLimit,closeOwner)==2);
+    #check(editorCheck(22,62914560,4194304,17,0,parentChannel,checkStore,failedFork,noAttach,noTaskStatus,noStoreTask,forbiddenTask,failFinish,checkLimit,closeOwner)==2);
+    #check(editorCheck(26,62914560,4194304,17,0,parentChannel,checkStore,inWorker,badDup,inWorker,noStoreTask,stopEditor,noFinish,checkLimit,noCloseTask)==2);
+    #check(editorCheck(26,62914560,4194304,17,0,parentChannel,checkStore,inWorker,checkDup,failedFork,noStoreTask,stopEditor,noFinish,checkLimit,noCloseTask)==2);
+    #check(editorCheck(26,62914560,4194304,17,0,parentChannel,checkStore,inWorker,checkDup,inWorker,checkExec,stopEditor,noFinish,checkLimit,noCloseTask)==2);
+}
+isize checkReply(isize action,isize kind,WaitChild wait,EditorIO read,SessionValue publish){
+    return editorResult(action,kind,17,8,wait,read,publish);
+}
+void editorResults(){
+    editorFailures();
+    #check(checkReply(22,0,wrongPid,noImage,checkLimit)==2);
+    #check(checkReply(22,0,noStatus,plainCheck,checkLimit)==2);
+    #check(checkReply(22,0,badExit,plainCheck,checkLimit)==1);
+    #check(checkReply(22,0,cleanExit,plainCheck,checkLimit)==0);
+    #check(checkReply(22,0,cleanExit,extraCheck,checkLimit)==2);
+    #check(checkReply(23,0,cleanExit,outputCheck,checkLimit)==0);
+    #check(checkReply(27,0,cleanExit,navigationCheck,checkLimit)==0);
+    #check(checkReply(27,3,cleanExit,graphCheck,checkLimit)==0);
+    #check(checkReply(27,2,cleanExit,fullCheck,checkLimit)==2);
+    #check(checkReply(27,1,cleanExit,failMapImage,checkLimit)==2);
+    #check(checkReply(46,2,cleanExit,snapshotCheck,forbiddenTask)==7);
+    #check(checkReply(46,2,badExit,snapshotCheck,forbiddenTask)==1);
+    #check(checkReply(46,2,cleanExit,fullCheck,forbiddenTask)==2);
+}
 void sessionPolicy(){
+    editorResults();
     infoPolicy();
     grantPolicy();
     entryPolicy();
@@ -3303,6 +3426,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("editor-dup", POLICY_CASE.replace("inWorker,badDup,inWorker,noStoreTask", "inWorker,checkDup,inWorker,noStoreTask")),
+        ("editor-snapshot", POLICY_CASE.replace("cleanExit,snapshotCheck,forbiddenTask", "cleanExit,fullCheck,forbiddenTask")),
         ("dir-inode", POLICY_CASE.replace("reopenGrant,changedInode,keepEntry", "reopenGrant,dirStat,keepEntry")),
         ("dir-pin", POLICY_CASE.replace("readPairEntry,closeCheckedPin,projectBytes", "readPairEntry,badPinClose,projectBytes")),
         ("grant-pin", POLICY_CASE.replace("grantWord,rejectPin,noGrantPublish", "grantWord,acceptPin,noGrantPublish")),
@@ -3463,7 +3588,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 105
+    assert len(definitions) >= 107
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -3478,7 +3603,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -3501,7 +3626,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -3531,7 +3656,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -3588,11 +3713,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -3687,7 +3812,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
@@ -3717,6 +3842,7 @@ def main():
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)
         image_swap(folder, compiler, tools)
+        editor_child(folder, compiler, tools)
         directory_identity(folder, compiler, tools)
         entry_snapshots(folder, stream)
         watch_writer(folder, compiler, tools)

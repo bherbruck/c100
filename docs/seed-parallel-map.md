@@ -553,6 +553,16 @@ The `//+info` block takes twelve scalars describing the requested
 operation and server state. Four callbacks revalidate a directory,
 open a checked file, close a pin and read the entry. Only an editor
 or MCP parent with a selected entry may revalidate or load it.
+The compiler-only `//+edit` block launches editor and MCP checks.
+Five scalars describe the action, byte offset, request length, evidence
+length and entry kind. Ten callbacks create and write anonymous files,
+fork, redirect standard descriptors, mark other descriptors close-on-exec,
+invoke the selected checker, stop a child, collect a result, publish a
+length and close a file. The `//+resp` block takes the action, entry kind,
+child PID and output descriptor. Its three callbacks wait, read and
+publish. It retries interrupted waits, requires the requested PID and
+rejects responses that fill the selected buffer. A snapshot uses
+separate scratch storage and preserves the previous evidence length.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
