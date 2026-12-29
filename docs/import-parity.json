@@ -1,5 +1,7 @@
 {
   "async": {
+    "debugResult": 38,
+    "debugTrap": 7,
     "matchedResult": 38,
     "matchedTrap": 7,
     "nativeResult": 38,
@@ -54,6 +56,10 @@
     "verified": 158
   },
   "mode": "imports",
+  "nativeO0": {
+    "matchedResult": 143,
+    "matchedTrap": 15
+  },
   "nativeO2": {
     "matchedResult": 143,
     "matchedTrap": 15
