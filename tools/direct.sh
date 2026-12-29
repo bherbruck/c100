@@ -2817,14 +2817,23 @@ EOF
     shift "$count"
     LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@"
 }
+campaign_files_current() {
+    [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
+        cmp -s -- "$source" "$campaign_source" || fail 'campaign source changed'
+    if [ -n "$campaign_pin" ]; then
+        [ -f "$campaign_pin" ] && [ ! -L "$campaign_pin" ] &&
+            cmp -s -- "$pin" "$campaign_pin" || fail 'campaign lock changed'
+    fi
+}
 campaign_fresh() {
-    [ "$project" = 61 ] || return 0
+    [ "$project" = 61 ] || [ -n "$campaign_before" ] || return 0
     current=$(campaign_identity "$@") && [ "$current" = "$campaign_before" ] ||
         fail 'project campaign inputs changed'
     if [ -n "$out" ]; then
         [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'case already exists'
     fi
 }
+campaign_before=
 campaign_source=${source:-}
 campaign_pin=$pin
 campaign= review_launch=
@@ -2842,13 +2851,18 @@ case $actions in
             291) review_launch=1 ;;
             292)
                 campaign=1
-                if [ "$project" = 61 ]; then
+                if [ "$project" = 61 ] || [ "$actions" != "${actions#193 }" ]; then
                     campaign_actions=$actions
-                    campaign_before=$(campaign_identity "$@") || fail 'invalid project campaign input'
+                    campaign_before=$(campaign_identity "$@") && [ -n "$campaign_before" ] ||
+                        fail 'invalid campaign input'
                 fi ;;
             293) lock_writer=--c-imports-lock; review_launch=1 ;;
         esac
-        proof_snapshot ;;
+        # File schedules validate the replay file before checking source.
+        case $project:$actions in
+            :'193 '*) ;;
+            *) proof_snapshot ;;
+        esac ;;
     '47 '*|'5 '*|'7 '*|'295 '*|'297 '*|'301 '*|'303 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
 esac
 guard_actions=$actions
@@ -3054,12 +3068,7 @@ EOF
                 fi
                 report=$work/json
             fi
-            [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
-                cmp -s -- "$source" "$campaign_source" || fail 'campaign source changed'
-            if [ -n "$campaign_pin" ]; then
-                [ -f "$campaign_pin" ] && [ ! -L "$campaign_pin" ] &&
-                    cmp -s -- "$pin" "$campaign_pin" || fail 'campaign lock changed'
-            fi
+            campaign_files_current
             if [ -n "$prior" ]; then
                 campaign_copy "$work/current"
                 cmp -s -- "$work/input" "$work/current" || fail 'saved case changed'
@@ -3110,6 +3119,11 @@ EOF
             IFS= read -r words < "$canonical" || fail 'missing schedule parameters'
             case $words in '--seed '*) ;; *) fail 'invalid schedule parameters' ;; esac
         fi
+        if [ "$project" != 61 ]; then
+            [ -n "$campaign_before" ] || fail 'missing schedule snapshot'
+            proof_snapshot
+            mode=--eval-project-locked
+        fi
         # Preserve the original campaign arguments for the final recheck.
         # Only C100 emits replay options. Globbing is disabled throughout.
         status=0
@@ -3135,12 +3149,15 @@ EOF
         [ "$verdict" -le 1 ] && [ -s "$work/checked" ] || fail 'invalid schedule report'
         if [ "$project" = 61 ]; then
             project_current
-            if [ "$kind" = P ]; then
-                [ -f "$prior" ] && [ ! -L "$prior" ] &&
-                    cmp -s -- "$work/input" "$prior" || fail 'schedule witness changed'
-            fi
-            campaign_fresh "$@"
+        else
+            compile --check-project-locked
+            campaign_files_current
         fi
+        if [ "$kind" = P ]; then
+            [ -f "$prior" ] && [ ! -L "$prior" ] &&
+                cmp -s -- "$work/input" "$prior" || fail 'schedule witness changed'
+        fi
+        campaign_fresh "$@"
         if [ "$kind" = P ]; then cat "$work/checked"; exit "$verdict"; fi
         [ "$verdict" = 0 ] && ln -T -- "$work/checked" "$out" || fail 'cannot publish schedule'
         cat "$work/report"

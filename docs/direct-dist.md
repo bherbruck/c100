@@ -3217,11 +3217,15 @@ bin/c100 schedule --project app --locked pins read_one --replay read.json
 
 A plain trial works with an empty PATH. The planner checks diagnostics
 on a separate pipe, including the final newline and worker status, before
-releasing a trace. For project save and replay,
-the adapter snapshots `main.c100` and the supplied lock or generates
-a private lock. It rechecks the graph and participant files before
-publishing a witness or printing a replay verdict. Replacing a witness
-during replay also invalidates the operation. Save to a new file outside
+releasing a trace. For file and project save and replay the planner
+requires a snapshot of the entry and either the supplied lock or a
+private lock generated before execution. The launcher compares the
+entry and any supplied lock again and asks the compiler to recheck
+the locked graph before publishing a witness or printing a replay
+verdict. It checks the original witness bytes on replay. GNU `stat`
+also detects replacement of a tool, entry, supplied lock or witness
+by a file with identical bytes. Imported modules are checked by content.
+Save to a new file outside
 the supplied lock directory. Keep inputs stable until the command exits.
 
 Use `--save FILE` last. An explicit empty script (`--input-hex ''`)

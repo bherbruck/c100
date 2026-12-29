@@ -229,7 +229,7 @@ def schedule_parser(planner):
     request=b"schedule\0--project\0root\0--locked\0dir\0task\0--input-hex\0\0--steps\0003\0--save\0file\0\0"
     assert invoke(planner,request,0).split()==b"12 3 5 12 284:7 284:8 284:9 284:10 61 292 193 6 0".split()
     replay_request=b"schedule\0file\0task\0--replay\0sample\0\0"
-    assert invoke(planner,replay_request,0).split()==b"5 0 0 0 193 3 5".split()
+    assert invoke(planner,replay_request,0).split()==b"5 0 0 0 292 193 3 5".split()
 
     frame = b"C100-SCHEDULE-1\n"
     maximum = 2**64-1
@@ -4476,8 +4476,12 @@ def schedule_commands(folder):
     backup = engine.with_suffix(".saved")
     output = root / "producer"
     engine.rename(backup)
+    # The actual compiler must still take and check the private lock.
+    env["REAL"] = str(backup)
+    worker = ('#!/bin/sh\ncase $1 in --eval-project|--eval-project-locked) ;; '
+              '*) exec "$REAL" "$@" ;; esac\n')
     try:
-        engine.write_text('#!/bin/sh\ncat "$PRODUCER"\nexit "$STATUS"\n')
+        engine.write_text(worker + 'cat "$PRODUCER"\nexit "$STATUS"\n')
         engine.chmod(0o700)
         env["PRODUCER"] = str(output)
         report = json.dumps(data, separators=(",", ":")).encode() + b"\n"
@@ -4491,8 +4495,7 @@ def schedule_commands(folder):
             assert not refused.exists()
         # A genuine successful trace plus a diagnostic cannot pass either
         # the PATH-free stream or the descriptor-based save request.
-        engine.write_text('#!/bin/sh\n"$REAL" "$@"\nprintf "unexpected\\n" >&2\n')
-        env["REAL"]=str(backup)
+        engine.write_text(worker + '"$REAL" "$@"\nprintf "unexpected\\n" >&2\n')
         for args in ((),("--save",refused)):
             mixed=subprocess.run([cli,"schedule",source,"run",*args],env=env,
                                  capture_output=True,timeout=10)
@@ -4513,7 +4516,7 @@ printf '\000' >&2
         # A producer may claim source rejection without a trace.
         # Require the same complete diagnostic for both private routes.
         noise = root / "noise"
-        engine.write_text('#!/bin/sh\ncat "$NOISE" >&2\nexit 1\n')
+        engine.write_text(worker + 'cat "$NOISE" >&2\nexit 1\n')
         for args in (("--save", refused), ("--replay", saved)):
             for err in (b"tool failure\n", b"E0400 at [5,1)\n", b"E0400 at [1,5)",
                         b"E0400 at [1,5)\nextra\n", b"E0400 at [1,4194305)\n",
@@ -4527,7 +4530,7 @@ printf '\000' >&2
                 else:
                     assert result.stderr == err
                 assert saved.read_bytes() == original and not refused.exists()
-        engine.write_text('#!/bin/sh\ncat "$PRODUCER"\nexit "$STATUS"\n')
+        engine.write_text(worker + 'cat "$PRODUCER"\nexit "$STATUS"\n')
         # A bad regeneration is a tool failure. It must not become a JSON
         # mismatch or change the original witness.
         for code, payload in ((0, b""), (0, original[:-1]), (0, original+original),
@@ -4630,7 +4633,11 @@ async i32 run(){
         for args, changed, status, error in ((locked, source, 2, b"entry changed"),
                                              (locked, pin, 2, b"lock changed"),
                                              (graph, helper, 1, b"E0304"),
-                                             (locked, saved, 2, b"witness changed")):
+                                             (locked, saved, 2, b"witness changed"),
+                                             (file, source, 2, b"source changed"),
+                                             (file, pin, 2, b"lock changed"),
+                                             (file, saved, 2, b"witness changed"),
+                                             ((source, "--root", root), helper, 1, b"E0304")):
             for operation in (replay, ("run", "--save", refused)):
                 if changed == saved and operation != replay:
                     continue
@@ -4638,6 +4645,15 @@ async i32 run(){
                 run(*args, *operation, status=status, error=error, REAL=backup, EDIT=changed)
                 assert changed.read_bytes() == before+b"\n"
                 changed.write_bytes(before)
+        # A byte comparison alone would accept this replacement.
+        engine.write_text('#!/bin/sh\nstatus=0\n"$REAL" "$@" || status=$?\n'
+                          'if [ "$1" = --eval-project-locked ]; then\n'
+                          '  cp -- "$EDIT" "$EDIT.swap" && mv -- "$EDIT.swap" "$EDIT" || exit 2\n'
+                          'fi\nexit "$status"\n')
+        for changed in (source, pin, saved):
+            old = changed.stat().st_ino
+            run(*file, *replay, status=2, error=b"campaign inputs changed", REAL=backup, EDIT=changed)
+            assert changed.stat().st_ino != old
     finally:
         backup.replace(engine)
     assert saved.read_bytes() == original and run(*locked, *replay) == expected

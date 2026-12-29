@@ -1765,10 +1765,10 @@ i32 streamPlan(i32 command, i32 cursor) {
             planSelector(TRIAL_OPTION,position);
             position=position+1;
         }
-        if (project) {
-            send(APP);
-            if (save!=0 || replay!=0) { send(SNAPSHOT_TRIAL); }
-        }
+        if (project) { send(APP); }
+        // Saving and replaying a file both need a stable graph, even
+        // without a caller-supplied lock. Plain trials stay piped.
+        if (save!=0 || replay!=0) { send(SNAPSHOT_TRIAL); }
         send(SCHEDULE); send(prefix+1); send(replay);
         return io_finish();
     }
