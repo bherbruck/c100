@@ -114,7 +114,10 @@ both optimization settings. Keep timing separate from CI correctness.
   checks. The [bounded owner pool](../bench/alloc.md#bounded-owner-storage) brought
   full O2 growth and arena churn to 1.09× and 1.62× the C CPU time on
   the measured host. Fast code generation, UTF-8 and JSON still have
-  gaps. Service and parallel comparisons remain open.
+  gaps. The [map comparison](../bench/map-scaling.md) measures first
+  and warm dispatches for uniform and skewed batches with one CPU.
+  Service workloads and multicore comparisons with the same controls
+  remain open.
 - [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
   workers. Preserve deterministic serial execution, isolation, ordered
   failures, cancellation, joins, generation lifetime and atomic output.

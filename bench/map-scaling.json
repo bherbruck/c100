@@ -1,0 +1,1964 @@
+{
+  "schema": 1,
+  "compiler_revision": "b88c74dc",
+  "stream": "60e52783a37d5a7254c04f8e02c0638b2f4c26eee2c47dd974069268fee38c2d",
+  "sources": {
+    "map_scaling.py": "e6b74d1a3aea173ec0e24aef99757901fd18c2a29bde9f72713bbd154972b830",
+    "pool.py": "60ec7f3437f832330741f7078d9f2a8a1a40e3589f0c41546a2b9ce267ad7eb9",
+    "map_scaling.c": "57876c11a0e078160870b58d275d37cd8b7f7b7cb02711b38d7bdb86ff7ef6dd",
+    "map_scaling.rs": "48f6df29cea6f452c04683233c0cc2ac20ae826e45f74c5284bd7f7cc633f8e3"
+  },
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "affinity": [3],
+  "seed": 8491,
+  "rounds": 9,
+  "calls": 13,
+  "tools": {
+    "C17": {
+      "version": "cc (Debian 14.2.0-19) 14.2.0",
+      "flags": [
+        "-std=c17",
+        "-O3",
+        "-pthread"
+      ]
+    },
+    "C++20": {
+      "version": "c++ (Debian 14.2.0-19) 14.2.0",
+      "flags": [
+        "-x",
+        "c++",
+        "-std=c++20",
+        "-O3",
+        "-pthread"
+      ]
+    },
+    "Rust": {
+      "version": "rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)",
+      "flags": [
+        "--edition=2021",
+        "-C",
+        "opt-level=3",
+        "-C",
+        "panic=abort"
+      ]
+    },
+    "stage0": {
+      "version": "c100 0.144 (stage 0, x86_64-pc-linux-gnu)",
+      "sha256": "7fe141ea93c82f5f8295ad064ef7a7e5576fea9a374f59cd2d90610ba8d175cb"
+    },
+    "clang": "Debian clang version 19.1.7 (3+b1)",
+    "opt": "Debian LLVM version 19.1.7",
+    "llc": "Debian LLVM version 19.1.7",
+    "ld": "GNU ld (GNU Binutils for Debian) 2.44"
+  },
+  "cases": {
+    "tiny-1": {
+      "jobs": 3,
+      "workers": 1,
+      "steps": 0,
+      "source": "dac9cb7b934f0b93ac6d23fed53c42926961c4cd5d719c0f4d3fa53578b8bb28",
+      "packet": "a88f5eb97475350b2cec41e1fb38145ea04179e9361d94f2ad064e6dd9238d72",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "d50d70a2d81731ca59e2438425ef93d8a8b241f5d524c7ba3a4aba30577b05c2",
+        "fast": "403e48a2465f436bdb93d8489e0a51f70964a94acf560d1d9d09de6585af5149",
+        "full": "eadeaf37e0452504b50e8971b625cad70af5fb46399c7d9d4b74c72938057830"
+      }
+    },
+    "tiny-3": {
+      "jobs": 3,
+      "workers": 3,
+      "steps": 0,
+      "source": "fd4d4378357f83a38c91b301e074f155584c06e2a9b4b20c9019429e9a93b80f",
+      "packet": "204c6a753c92c955718fd25214e9836ee5be4fa0521f22c1b5077ab50c6f67f7",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "150fb9e44be95559373f6d085db2ed36cf784a4ff280421772031ab850d6debc",
+        "fast": "49c55160253421087af6bf3c8f92a99b9c6e4dd150c516ad3a1ba06049a49bfe",
+        "full": "ac27b48b041041e88c84184d0124395c036430ba3efd2c2638a4fc148877464f"
+      }
+    },
+    "copy-1": {
+      "jobs": 256,
+      "workers": 1,
+      "steps": 0,
+      "source": "ad52caf0065a9404d5e35e8ff2adecc39cd165542afd2b64225353bea31b2f78",
+      "packet": "eaf70b9ada1f5ce700f22ecd27c1ed488f651c3521c6d9eaefc7aaa15e0a55a5",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "3124c206e8aa110dd11fac8210cf8807f52a1a833f0b6cfa679c88f0e1056ebd",
+        "fast": "ed4393f007cd17a489c539b87135126459da322db2e383628a6472c1b3efa413",
+        "full": "7bb489766a93d056a565d600e7d3f706c1b58b9054512f493415cb863826f8e1"
+      }
+    },
+    "copy-3": {
+      "jobs": 256,
+      "workers": 3,
+      "steps": 0,
+      "source": "138e1e53fe0433f37975ddca7eb26a466530a88f9a3f34e53d201b79fcdfffb6",
+      "packet": "d5aa01abb5104e8b0799f80be105e0a1446c7305c0031f9d3bae95eaa44c2a8e",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "b3e69469cf2eeb7f4e249295c094b90ed70b0191f7b9c62fd1f287087bf53cb7",
+        "fast": "f8f838413956c1f5a37c3819b9497856d08652ad5bea2a9b2daefc4402fccddf",
+        "full": "2bff3bfdf47f8e9d15ad3804cc7e6a4ca79ae0d6213e366045eb6d8a583ef6f2"
+      }
+    },
+    "uniform-1": {
+      "jobs": 256,
+      "workers": 1,
+      "steps": 32768,
+      "source": "eed95b7f319616f55c213555391753eeac2e91b750d740ee5dc66cf86f1c16af",
+      "packet": "8766945ef9f056a745bb625aaf3be4a5ae701bcfe09fc37a74de495dd175f099",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "ae96094da629ca58f3f44a43a64cca7045eb0df8f78fd46bfa4ffb1f57afed42",
+        "fast": "d8cf64d4b4c63119fdffe9d0fdd2e210042214ff57e6adfdac382797e9b0a482",
+        "full": "289b49bfab4fd9cb8ec48d56fd7db1315a9f78611016fc880ee8e4d4858cd166"
+      }
+    },
+    "uniform-3": {
+      "jobs": 256,
+      "workers": 3,
+      "steps": 32768,
+      "source": "6f49e2b0bac0a005910bc575bfdd42ecbbb8ca46d3c6aea007c15099b5e2f0a2",
+      "packet": "cfe2185d42d338c854ed07aeae9dc84ffa982a9120da5e4269089898f9b605af",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "a7338536e4e81d8b7ff05e63eee59a77257e7d34701d50f390f41c4a2f3638e9",
+        "fast": "b2a6837e886ece779fb58ba0758007b8957c7c94b03ec87f587a059f7ed8d57a",
+        "full": "b2fc872601d52a6b071fea9f5a7664821114740f162ed62acdb04a4399c7b6a5"
+      }
+    },
+    "skew-1": {
+      "jobs": 256,
+      "workers": 1,
+      "steps": 32768,
+      "source": "1747be26a33060d7e3b2a65c36a1ce00b6dce715bdb60514cc39dbcb131e19de",
+      "packet": "2622510e39a9219f41bcb71b43334ac4a920e3a276db859e5be7c8571a589608",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "2bba14f39d5889bdc5a2bd7309708e381fd858688ad48f8290f5d68ff79285f0",
+        "fast": "fc04c3e1d24bacc8727435813d30ce46faceb7b4e98ec8f8363dcf49622387cc",
+        "full": "a3680618896dcb689e8f6ede021084c632f6388b4564642b201d1c8e4631fc52"
+      }
+    },
+    "skew-3": {
+      "jobs": 256,
+      "workers": 3,
+      "steps": 32768,
+      "source": "a9f6a3de216b49dcdc381a138b8a664f280057e27266c777d7c3bf8e30d2eb53",
+      "packet": "70aaa08c9c3d18c110d2cd266c8b5abebc0c0712c602371f7dd1bfbd59057751",
+      "executables": {
+        "C17": "677c573c0c1f1fb0899521bc359c90212c0633115e84a6c120dc4e34f60eef86",
+        "C++20": "9f9c216d27489bee71588f91a4191531d4765f68ef3f77c19d2777eedaaa5ed1",
+        "Rust": "00e7801fd91ac2567d12d3cb407cf2c771d8d519e7ad0b7975a3f0a6dbf57cc3",
+        "stage0": "21303575195addc271eb478aa470bfcfeea40c82c01b5123ba77afb93d02be4c",
+        "fast": "2c68af09aaa57386c467a5c271f40c543a3b754af9831f44106397dcaa88b70a",
+        "full": "a6d61b670cbf83ed09753540958644ed1303f0de23de67c3e931eac803663523"
+      }
+    }
+  },
+  "unsupported": {
+    "stage0_intervals": "Native process only, no batch timer"
+  },
+  "order": [
+    [
+      "uniform-1-stage0",
+      "tiny-3-stage0",
+      "skew-3-C++20",
+      "tiny-3-full",
+      "skew-1-C17",
+      "skew-3-fast",
+      "uniform-1-full",
+      "tiny-1-C17",
+      "uniform-1-Rust",
+      "uniform-3-full",
+      "skew-1-fast",
+      "skew-3-full",
+      "uniform-3-Rust",
+      "copy-1-C17",
+      "skew-1-stage0",
+      "uniform-3-fast",
+      "tiny-3-C17",
+      "uniform-1-C17",
+      "tiny-3-Rust",
+      "copy-3-Rust",
+      "skew-1-full",
+      "tiny-3-C++20",
+      "skew-3-C17",
+      "uniform-1-C++20",
+      "copy-1-full",
+      "tiny-3-fast",
+      "copy-1-C++20",
+      "skew-1-C++20",
+      "skew-1-Rust",
+      "uniform-1-fast",
+      "copy-1-stage0",
+      "tiny-1-fast",
+      "tiny-1-full",
+      "tiny-1-Rust",
+      "copy-3-C17",
+      "copy-1-fast",
+      "skew-3-Rust",
+      "tiny-1-C++20",
+      "uniform-3-C17",
+      "copy-3-C++20",
+      "uniform-3-stage0",
+      "copy-3-full",
+      "copy-1-Rust",
+      "copy-3-stage0",
+      "tiny-1-stage0",
+      "skew-3-stage0",
+      "uniform-3-C++20",
+      "copy-3-fast"
+    ],
+    [
+      "uniform-1-C17",
+      "copy-3-C17",
+      "skew-1-Rust",
+      "copy-1-Rust",
+      "uniform-3-Rust",
+      "copy-3-stage0",
+      "uniform-1-fast",
+      "skew-1-stage0",
+      "tiny-1-stage0",
+      "skew-1-C17",
+      "skew-3-Rust",
+      "copy-3-full",
+      "uniform-3-C17",
+      "skew-3-full",
+      "tiny-1-C++20",
+      "copy-3-fast",
+      "copy-1-full",
+      "copy-3-C++20",
+      "uniform-3-fast",
+      "uniform-1-stage0",
+      "uniform-1-Rust",
+      "tiny-3-C17",
+      "copy-1-C++20",
+      "skew-3-C++20",
+      "tiny-1-C17",
+      "copy-1-fast",
+      "uniform-1-full",
+      "uniform-1-C++20",
+      "tiny-3-stage0",
+      "tiny-1-fast",
+      "copy-1-C17",
+      "skew-1-fast",
+      "skew-1-full",
+      "uniform-3-full",
+      "tiny-1-full",
+      "copy-3-Rust",
+      "skew-3-C17",
+      "tiny-3-Rust",
+      "uniform-3-stage0",
+      "skew-1-C++20",
+      "uniform-3-C++20",
+      "copy-1-stage0",
+      "tiny-3-full",
+      "skew-3-stage0",
+      "tiny-3-fast",
+      "tiny-1-Rust",
+      "tiny-3-C++20",
+      "skew-3-fast"
+    ],
+    [
+      "skew-3-C17",
+      "copy-1-stage0",
+      "skew-1-fast",
+      "tiny-1-fast",
+      "copy-1-full",
+      "uniform-1-C17",
+      "uniform-1-C++20",
+      "skew-1-Rust",
+      "copy-3-C++20",
+      "tiny-1-C++20",
+      "tiny-1-Rust",
+      "tiny-3-C++20",
+      "skew-3-stage0",
+      "tiny-3-C17",
+      "skew-3-C++20",
+      "skew-1-C++20",
+      "uniform-1-stage0",
+      "tiny-3-Rust",
+      "copy-1-C++20",
+      "skew-1-stage0",
+      "uniform-1-full",
+      "copy-3-fast",
+      "tiny-3-fast",
+      "skew-1-C17",
+      "tiny-3-full",
+      "uniform-3-C++20",
+      "uniform-1-fast",
+      "copy-3-C17",
+      "uniform-1-Rust",
+      "copy-3-stage0",
+      "tiny-3-stage0",
+      "uniform-3-C17",
+      "skew-3-full",
+      "copy-1-fast",
+      "tiny-1-C17",
+      "uniform-3-fast",
+      "tiny-1-full",
+      "uniform-3-stage0",
+      "tiny-1-stage0",
+      "skew-1-full",
+      "copy-3-full",
+      "copy-1-C17",
+      "skew-3-Rust",
+      "copy-3-Rust",
+      "uniform-3-full",
+      "copy-1-Rust",
+      "uniform-3-Rust",
+      "skew-3-fast"
+    ],
+    [
+      "uniform-3-C++20",
+      "uniform-1-stage0",
+      "tiny-3-fast",
+      "tiny-3-C17",
+      "tiny-3-stage0",
+      "uniform-1-full",
+      "skew-1-C17",
+      "tiny-1-Rust",
+      "uniform-3-Rust",
+      "uniform-3-fast",
+      "copy-3-C++20",
+      "uniform-1-Rust",
+      "skew-3-C17",
+      "uniform-3-stage0",
+      "tiny-3-C++20",
+      "tiny-1-fast",
+      "tiny-1-C17",
+      "skew-3-fast",
+      "tiny-3-Rust",
+      "copy-1-C17",
+      "copy-3-stage0",
+      "tiny-1-full",
+      "skew-1-Rust",
+      "skew-1-stage0",
+      "tiny-1-C++20",
+      "skew-3-full",
+      "copy-1-Rust",
+      "skew-1-full",
+      "copy-1-C++20",
+      "uniform-3-full",
+      "copy-1-fast",
+      "skew-3-stage0",
+      "skew-3-C++20",
+      "uniform-3-C17",
+      "copy-3-Rust",
+      "copy-3-C17",
+      "uniform-1-fast",
+      "copy-3-full",
+      "skew-3-Rust",
+      "uniform-1-C++20",
+      "uniform-1-C17",
+      "skew-1-fast",
+      "copy-1-stage0",
+      "copy-3-fast",
+      "skew-1-C++20",
+      "tiny-3-full",
+      "tiny-1-stage0",
+      "copy-1-full"
+    ],
+    [
+      "uniform-1-Rust",
+      "copy-3-Rust",
+      "copy-1-fast",
+      "copy-1-full",
+      "uniform-3-C++20",
+      "tiny-3-stage0",
+      "tiny-1-stage0",
+      "uniform-3-Rust",
+      "uniform-3-stage0",
+      "skew-3-full",
+      "uniform-1-C17",
+      "tiny-1-Rust",
+      "uniform-1-fast",
+      "tiny-3-full",
+      "uniform-3-C17",
+      "skew-1-C++20",
+      "uniform-3-fast",
+      "tiny-3-C++20",
+      "tiny-1-C++20",
+      "uniform-1-full",
+      "skew-1-C17",
+      "tiny-1-full",
+      "copy-1-C17",
+      "tiny-3-fast",
+      "copy-1-stage0",
+      "skew-3-C17",
+      "tiny-1-fast",
+      "skew-3-C++20",
+      "tiny-3-Rust",
+      "uniform-3-full",
+      "copy-1-C++20",
+      "skew-3-stage0",
+      "copy-3-stage0",
+      "copy-3-C17",
+      "tiny-3-C17",
+      "skew-1-Rust",
+      "skew-3-Rust",
+      "uniform-1-C++20",
+      "tiny-1-C17",
+      "skew-1-stage0",
+      "copy-3-C++20",
+      "copy-1-Rust",
+      "skew-1-fast",
+      "skew-1-full",
+      "copy-3-full",
+      "skew-3-fast",
+      "copy-3-fast",
+      "uniform-1-stage0"
+    ],
+    [
+      "uniform-1-full",
+      "skew-1-C++20",
+      "copy-1-C17",
+      "tiny-3-fast",
+      "copy-3-C++20",
+      "uniform-1-C17",
+      "skew-1-fast",
+      "uniform-3-full",
+      "copy-3-stage0",
+      "skew-3-C++20",
+      "uniform-1-stage0",
+      "tiny-3-stage0",
+      "skew-3-full",
+      "tiny-1-C++20",
+      "tiny-1-fast",
+      "skew-3-Rust",
+      "tiny-1-full",
+      "copy-1-stage0",
+      "uniform-3-C17",
+      "skew-1-Rust",
+      "copy-1-C++20",
+      "skew-3-stage0",
+      "uniform-1-Rust",
+      "skew-3-fast",
+      "uniform-3-stage0",
+      "copy-1-fast",
+      "copy-3-full",
+      "uniform-1-C++20",
+      "copy-3-Rust",
+      "uniform-3-Rust",
+      "copy-1-full",
+      "skew-3-C17",
+      "tiny-1-Rust",
+      "copy-3-C17",
+      "tiny-1-C17",
+      "uniform-1-fast",
+      "copy-1-Rust",
+      "uniform-3-fast",
+      "tiny-3-C17",
+      "uniform-3-C++20",
+      "tiny-1-stage0",
+      "tiny-3-C++20",
+      "tiny-3-full",
+      "skew-1-full",
+      "copy-3-fast",
+      "skew-1-stage0",
+      "skew-1-C17",
+      "tiny-3-Rust"
+    ],
+    [
+      "tiny-1-C++20",
+      "copy-1-stage0",
+      "uniform-1-C17",
+      "tiny-1-full",
+      "tiny-1-Rust",
+      "uniform-3-full",
+      "skew-1-Rust",
+      "uniform-1-fast",
+      "uniform-3-C++20",
+      "tiny-1-fast",
+      "copy-1-fast",
+      "copy-1-C17",
+      "skew-3-stage0",
+      "tiny-3-C17",
+      "skew-1-full",
+      "skew-3-fast",
+      "skew-1-C17",
+      "skew-3-Rust",
+      "copy-3-C17",
+      "tiny-3-C++20",
+      "copy-3-full",
+      "uniform-1-full",
+      "copy-1-C++20",
+      "tiny-1-C17",
+      "copy-3-fast",
+      "skew-3-C++20",
+      "uniform-1-stage0",
+      "skew-1-stage0",
+      "copy-3-stage0",
+      "tiny-3-fast",
+      "uniform-3-fast",
+      "copy-3-C++20",
+      "uniform-3-C17",
+      "copy-1-full",
+      "skew-3-C17",
+      "uniform-3-Rust",
+      "uniform-1-C++20",
+      "uniform-3-stage0",
+      "copy-3-Rust",
+      "copy-1-Rust",
+      "skew-1-fast",
+      "tiny-3-Rust",
+      "skew-3-full",
+      "tiny-3-stage0",
+      "uniform-1-Rust",
+      "tiny-1-stage0",
+      "skew-1-C++20",
+      "tiny-3-full"
+    ],
+    [
+      "skew-1-Rust",
+      "skew-1-fast",
+      "skew-3-C17",
+      "skew-3-Rust",
+      "skew-3-C++20",
+      "skew-1-C++20",
+      "tiny-1-C17",
+      "tiny-1-full",
+      "copy-1-full",
+      "skew-1-stage0",
+      "copy-3-C++20",
+      "skew-1-full",
+      "tiny-3-full",
+      "uniform-3-Rust",
+      "copy-3-Rust",
+      "copy-3-fast",
+      "skew-1-C17",
+      "copy-3-full",
+      "copy-1-stage0",
+      "tiny-3-C17",
+      "tiny-1-fast",
+      "copy-1-Rust",
+      "tiny-1-stage0",
+      "uniform-1-fast",
+      "uniform-1-C++20",
+      "copy-1-C++20",
+      "uniform-3-C17",
+      "tiny-3-C++20",
+      "tiny-3-stage0",
+      "copy-3-stage0",
+      "uniform-3-fast",
+      "uniform-3-stage0",
+      "uniform-3-full",
+      "skew-3-fast",
+      "tiny-3-fast",
+      "skew-3-stage0",
+      "skew-3-full",
+      "tiny-3-Rust",
+      "copy-3-C17",
+      "tiny-1-C++20",
+      "uniform-1-Rust",
+      "uniform-1-stage0",
+      "uniform-3-C++20",
+      "uniform-1-C17",
+      "uniform-1-full",
+      "copy-1-C17",
+      "copy-1-fast",
+      "tiny-1-Rust"
+    ],
+    [
+      "copy-1-stage0",
+      "uniform-1-full",
+      "tiny-1-stage0",
+      "tiny-3-Rust",
+      "skew-3-C++20",
+      "tiny-3-C++20",
+      "uniform-3-Rust",
+      "uniform-3-C++20",
+      "skew-1-Rust",
+      "skew-1-stage0",
+      "uniform-1-fast",
+      "copy-3-stage0",
+      "skew-3-C17",
+      "uniform-3-C17",
+      "skew-3-stage0",
+      "copy-3-Rust",
+      "tiny-1-full",
+      "tiny-3-stage0",
+      "skew-1-C17",
+      "tiny-3-full",
+      "tiny-1-fast",
+      "skew-3-fast",
+      "tiny-1-Rust",
+      "tiny-1-C++20",
+      "skew-1-fast",
+      "skew-3-Rust",
+      "tiny-1-C17",
+      "uniform-3-stage0",
+      "copy-3-C++20",
+      "copy-3-full",
+      "copy-1-fast",
+      "tiny-3-C17",
+      "uniform-1-Rust",
+      "copy-1-C17",
+      "uniform-3-fast",
+      "copy-3-fast",
+      "uniform-3-full",
+      "uniform-1-C++20",
+      "copy-1-C++20",
+      "uniform-1-stage0",
+      "copy-1-full",
+      "skew-1-full",
+      "tiny-3-fast",
+      "skew-3-full",
+      "copy-1-Rust",
+      "copy-3-C17",
+      "skew-1-C++20",
+      "uniform-1-C17"
+    ]
+  ],
+  "summary": {
+    "tiny-1-C17": {
+      "process": {
+        "median_ns": 6614315,
+        "p95_ns": 14933471
+      },
+      "cpu": {
+        "median_ns": 1547000,
+        "p95_ns": 1719000
+      },
+      "first": {
+        "median_ns": 146,
+        "p95_ns": 182
+      },
+      "warm": {
+        "median_ns": 31.0,
+        "p95_ns": 49
+      }
+    },
+    "tiny-1-C++20": {
+      "process": {
+        "median_ns": 6757796,
+        "p95_ns": 14408831
+      },
+      "cpu": {
+        "median_ns": 1560000,
+        "p95_ns": 1750000
+      },
+      "first": {
+        "median_ns": 142,
+        "p95_ns": 158
+      },
+      "warm": {
+        "median_ns": 30.0,
+        "p95_ns": 46
+      }
+    },
+    "tiny-1-Rust": {
+      "process": {
+        "median_ns": 9730651,
+        "p95_ns": 40182239
+      },
+      "cpu": {
+        "median_ns": 1959000,
+        "p95_ns": 2016000
+      },
+      "first": {
+        "median_ns": 179,
+        "p95_ns": 298
+      },
+      "warm": {
+        "median_ns": 32.0,
+        "p95_ns": 50
+      }
+    },
+    "tiny-1-stage0": {
+      "process": {
+        "median_ns": 11578947,
+        "p95_ns": 78849931
+      },
+      "cpu": {
+        "median_ns": 1906000,
+        "p95_ns": 2852000
+      }
+    },
+    "tiny-1-fast": {
+      "process": {
+        "median_ns": 1533108,
+        "p95_ns": 7092126
+      },
+      "cpu": {
+        "median_ns": 155000,
+        "p95_ns": 305000
+      },
+      "first": {
+        "median_ns": 1845,
+        "p95_ns": 3059
+      },
+      "warm": {
+        "median_ns": 231.5,
+        "p95_ns": 268
+      }
+    },
+    "tiny-1-full": {
+      "process": {
+        "median_ns": 1511880,
+        "p95_ns": 2099122
+      },
+      "cpu": {
+        "median_ns": 152000,
+        "p95_ns": 214000
+      },
+      "first": {
+        "median_ns": 1097,
+        "p95_ns": 2370
+      },
+      "warm": {
+        "median_ns": 193.5,
+        "p95_ns": 223
+      }
+    },
+    "tiny-3-C17": {
+      "process": {
+        "median_ns": 7971130,
+        "p95_ns": 28597504
+      },
+      "cpu": {
+        "median_ns": 1885000,
+        "p95_ns": 2130000
+      },
+      "first": {
+        "median_ns": 4775670,
+        "p95_ns": 9452302
+      },
+      "warm": {
+        "median_ns": 9506.0,
+        "p95_ns": 10941
+      }
+    },
+    "tiny-3-C++20": {
+      "process": {
+        "median_ns": 33202231,
+        "p95_ns": 73434978
+      },
+      "cpu": {
+        "median_ns": 1916000,
+        "p95_ns": 2751000
+      },
+      "first": {
+        "median_ns": 5983036,
+        "p95_ns": 18332316
+      },
+      "warm": {
+        "median_ns": 10088.5,
+        "p95_ns": 7991402
+      }
+    },
+    "tiny-3-Rust": {
+      "process": {
+        "median_ns": 11719390,
+        "p95_ns": 102730126
+      },
+      "cpu": {
+        "median_ns": 2513000,
+        "p95_ns": 5416000
+      },
+      "first": {
+        "median_ns": 4510473,
+        "p95_ns": 25158822
+      },
+      "warm": {
+        "median_ns": 23297.5,
+        "p95_ns": 7987885
+      }
+    },
+    "tiny-3-stage0": {
+      "process": {
+        "median_ns": 20370210,
+        "p95_ns": 50681371
+      },
+      "cpu": {
+        "median_ns": 2246000,
+        "p95_ns": 2959000
+      }
+    },
+    "tiny-3-fast": {
+      "process": {
+        "median_ns": 7704389,
+        "p95_ns": 15374602
+      },
+      "cpu": {
+        "median_ns": 729000,
+        "p95_ns": 824000
+      },
+      "first": {
+        "median_ns": 1782401,
+        "p95_ns": 7580578
+      },
+      "warm": {
+        "median_ns": 15631.5,
+        "p95_ns": 37540
+      }
+    },
+    "tiny-3-full": {
+      "process": {
+        "median_ns": 8648396,
+        "p95_ns": 42828374
+      },
+      "cpu": {
+        "median_ns": 830000,
+        "p95_ns": 963000
+      },
+      "first": {
+        "median_ns": 4064777,
+        "p95_ns": 19779701
+      },
+      "warm": {
+        "median_ns": 15365.0,
+        "p95_ns": 2708778
+      }
+    },
+    "copy-1-C17": {
+      "process": {
+        "median_ns": 7977627,
+        "p95_ns": 22895195
+      },
+      "cpu": {
+        "median_ns": 1615000,
+        "p95_ns": 3018000
+      },
+      "first": {
+        "median_ns": 635,
+        "p95_ns": 780
+      },
+      "warm": {
+        "median_ns": 565.0,
+        "p95_ns": 723
+      }
+    },
+    "copy-1-C++20": {
+      "process": {
+        "median_ns": 7922236,
+        "p95_ns": 26863935
+      },
+      "cpu": {
+        "median_ns": 1584000,
+        "p95_ns": 2444000
+      },
+      "first": {
+        "median_ns": 596,
+        "p95_ns": 610
+      },
+      "warm": {
+        "median_ns": 473.5,
+        "p95_ns": 547
+      }
+    },
+    "copy-1-Rust": {
+      "process": {
+        "median_ns": 15895944,
+        "p95_ns": 35979274
+      },
+      "cpu": {
+        "median_ns": 1936000,
+        "p95_ns": 2263000
+      },
+      "first": {
+        "median_ns": 393,
+        "p95_ns": 436
+      },
+      "warm": {
+        "median_ns": 247.0,
+        "p95_ns": 291
+      }
+    },
+    "copy-1-stage0": {
+      "process": {
+        "median_ns": 7364128,
+        "p95_ns": 25760126
+      },
+      "cpu": {
+        "median_ns": 2130000,
+        "p95_ns": 2349000
+      }
+    },
+    "copy-1-fast": {
+      "process": {
+        "median_ns": 1618684,
+        "p95_ns": 4301363
+      },
+      "cpu": {
+        "median_ns": 244000,
+        "p95_ns": 378000
+      },
+      "first": {
+        "median_ns": 6101,
+        "p95_ns": 7152
+      },
+      "warm": {
+        "median_ns": 3886.5,
+        "p95_ns": 4079
+      }
+    },
+    "copy-1-full": {
+      "process": {
+        "median_ns": 4193064,
+        "p95_ns": 17443273
+      },
+      "cpu": {
+        "median_ns": 240000,
+        "p95_ns": 519000
+      },
+      "first": {
+        "median_ns": 4328,
+        "p95_ns": 4662
+      },
+      "warm": {
+        "median_ns": 2704.0,
+        "p95_ns": 3006
+      }
+    },
+    "copy-3-C17": {
+      "process": {
+        "median_ns": 7267314,
+        "p95_ns": 119012315
+      },
+      "cpu": {
+        "median_ns": 1883000,
+        "p95_ns": 2036000
+      },
+      "first": {
+        "median_ns": 3777815,
+        "p95_ns": 15970234
+      },
+      "warm": {
+        "median_ns": 12168.0,
+        "p95_ns": 9117521
+      }
+    },
+    "copy-3-C++20": {
+      "process": {
+        "median_ns": 9562382,
+        "p95_ns": 75514571
+      },
+      "cpu": {
+        "median_ns": 1919000,
+        "p95_ns": 2678000
+      },
+      "first": {
+        "median_ns": 6197977,
+        "p95_ns": 73521497
+      },
+      "warm": {
+        "median_ns": 11702.0,
+        "p95_ns": 7094820
+      }
+    },
+    "copy-3-Rust": {
+      "process": {
+        "median_ns": 29058207,
+        "p95_ns": 64991694
+      },
+      "cpu": {
+        "median_ns": 2479000,
+        "p95_ns": 3730000
+      },
+      "first": {
+        "median_ns": 1931077,
+        "p95_ns": 16519738
+      },
+      "warm": {
+        "median_ns": 26559.0,
+        "p95_ns": 7967546
+      }
+    },
+    "copy-3-stage0": {
+      "process": {
+        "median_ns": 12667825,
+        "p95_ns": 32732165
+      },
+      "cpu": {
+        "median_ns": 2114000,
+        "p95_ns": 3106000
+      }
+    },
+    "copy-3-fast": {
+      "process": {
+        "median_ns": 24588635,
+        "p95_ns": 49120373
+      },
+      "cpu": {
+        "median_ns": 840000,
+        "p95_ns": 1606000
+      },
+      "first": {
+        "median_ns": 774980,
+        "p95_ns": 33180637
+      },
+      "warm": {
+        "median_ns": 19654.5,
+        "p95_ns": 3991496
+      }
+    },
+    "copy-3-full": {
+      "process": {
+        "median_ns": 5679885,
+        "p95_ns": 95302710
+      },
+      "cpu": {
+        "median_ns": 834000,
+        "p95_ns": 1137000
+      },
+      "first": {
+        "median_ns": 541702,
+        "p95_ns": 46705911
+      },
+      "warm": {
+        "median_ns": 18184.5,
+        "p95_ns": 4002096
+      }
+    },
+    "uniform-1-C17": {
+      "process": {
+        "median_ns": 16288816,
+        "p95_ns": 35043599
+      },
+      "cpu": {
+        "median_ns": 3829000,
+        "p95_ns": 5498000
+      },
+      "first": {
+        "median_ns": 166388,
+        "p95_ns": 1633554
+      },
+      "warm": {
+        "median_ns": 166326.5,
+        "p95_ns": 8218059
+      }
+    },
+    "uniform-1-C++20": {
+      "process": {
+        "median_ns": 14497577,
+        "p95_ns": 41994741
+      },
+      "cpu": {
+        "median_ns": 4001000,
+        "p95_ns": 5385000
+      },
+      "first": {
+        "median_ns": 164386,
+        "p95_ns": 10290289
+      },
+      "warm": {
+        "median_ns": 164373.0,
+        "p95_ns": 4251067
+      }
+    },
+    "uniform-1-Rust": {
+      "process": {
+        "median_ns": 24623851,
+        "p95_ns": 45503194
+      },
+      "cpu": {
+        "median_ns": 3350000,
+        "p95_ns": 3714000
+      },
+      "first": {
+        "median_ns": 103050,
+        "p95_ns": 129399
+      },
+      "warm": {
+        "median_ns": 102199.5,
+        "p95_ns": 121593
+      }
+    },
+    "uniform-1-stage0": {
+      "process": {
+        "median_ns": 16736914,
+        "p95_ns": 61407790
+      },
+      "cpu": {
+        "median_ns": 4005000,
+        "p95_ns": 4173000
+      }
+    },
+    "uniform-1-fast": {
+      "process": {
+        "median_ns": 13041588,
+        "p95_ns": 38381750
+      },
+      "cpu": {
+        "median_ns": 3007000,
+        "p95_ns": 3155000
+      },
+      "first": {
+        "median_ns": 213717,
+        "p95_ns": 249602
+      },
+      "warm": {
+        "median_ns": 210044.0,
+        "p95_ns": 261099
+      }
+    },
+    "uniform-1-full": {
+      "process": {
+        "median_ns": 6861355,
+        "p95_ns": 12052093
+      },
+      "cpu": {
+        "median_ns": 1778000,
+        "p95_ns": 1933000
+      },
+      "first": {
+        "median_ns": 116634,
+        "p95_ns": 160879
+      },
+      "warm": {
+        "median_ns": 115610.5,
+        "p95_ns": 158009
+      }
+    },
+    "uniform-3-C17": {
+      "process": {
+        "median_ns": 16365106,
+        "p95_ns": 53495611
+      },
+      "cpu": {
+        "median_ns": 3500000,
+        "p95_ns": 6812000
+      },
+      "first": {
+        "median_ns": 4395193,
+        "p95_ns": 14734529
+      },
+      "warm": {
+        "median_ns": 126948.0,
+        "p95_ns": 2191392
+      }
+    },
+    "uniform-3-C++20": {
+      "process": {
+        "median_ns": 11344968,
+        "p95_ns": 104514314
+      },
+      "cpu": {
+        "median_ns": 3426000,
+        "p95_ns": 3848000
+      },
+      "first": {
+        "median_ns": 6259720,
+        "p95_ns": 42160391
+      },
+      "warm": {
+        "median_ns": 126555.0,
+        "p95_ns": 7979989
+      }
+    },
+    "uniform-3-Rust": {
+      "process": {
+        "median_ns": 38530738,
+        "p95_ns": 135893735
+      },
+      "cpu": {
+        "median_ns": 4183000,
+        "p95_ns": 10351000
+      },
+      "first": {
+        "median_ns": 7944515,
+        "p95_ns": 34549371
+      },
+      "warm": {
+        "median_ns": 141948.5,
+        "p95_ns": 11061255
+      }
+    },
+    "uniform-3-stage0": {
+      "process": {
+        "median_ns": 10789232,
+        "p95_ns": 38484259
+      },
+      "cpu": {
+        "median_ns": 2145000,
+        "p95_ns": 2277000
+      }
+    },
+    "uniform-3-fast": {
+      "process": {
+        "median_ns": 17784175,
+        "p95_ns": 71765628
+      },
+      "cpu": {
+        "median_ns": 3671000,
+        "p95_ns": 3939000
+      },
+      "first": {
+        "median_ns": 5244474,
+        "p95_ns": 15626889
+      },
+      "warm": {
+        "median_ns": 237065.0,
+        "p95_ns": 4008914
+      }
+    },
+    "uniform-3-full": {
+      "process": {
+        "median_ns": 10597575,
+        "p95_ns": 91926558
+      },
+      "cpu": {
+        "median_ns": 2366000,
+        "p95_ns": 2577000
+      },
+      "first": {
+        "median_ns": 7227737,
+        "p95_ns": 27874052
+      },
+      "warm": {
+        "median_ns": 133486.0,
+        "p95_ns": 4006969
+      }
+    },
+    "skew-1-C17": {
+      "process": {
+        "median_ns": 24310333,
+        "p95_ns": 44011463
+      },
+      "cpu": {
+        "median_ns": 4074000,
+        "p95_ns": 4188000
+      },
+      "first": {
+        "median_ns": 179049,
+        "p95_ns": 206351
+      },
+      "warm": {
+        "median_ns": 179802.0,
+        "p95_ns": 8214656
+      }
+    },
+    "skew-1-C++20": {
+      "process": {
+        "median_ns": 14488042,
+        "p95_ns": 52138151
+      },
+      "cpu": {
+        "median_ns": 4032000,
+        "p95_ns": 5686000
+      },
+      "first": {
+        "median_ns": 180229,
+        "p95_ns": 8077038
+      },
+      "warm": {
+        "median_ns": 179889.0,
+        "p95_ns": 4224784
+      }
+    },
+    "skew-1-Rust": {
+      "process": {
+        "median_ns": 19914781,
+        "p95_ns": 34831192
+      },
+      "cpu": {
+        "median_ns": 3564000,
+        "p95_ns": 6065000
+      },
+      "first": {
+        "median_ns": 113793,
+        "p95_ns": 4180586
+      },
+      "warm": {
+        "median_ns": 113475.5,
+        "p95_ns": 158093
+      }
+    },
+    "skew-1-stage0": {
+      "process": {
+        "median_ns": 15377067,
+        "p95_ns": 50314856
+      },
+      "cpu": {
+        "median_ns": 3980000,
+        "p95_ns": 4852000
+      }
+    },
+    "skew-1-fast": {
+      "process": {
+        "median_ns": 11805501,
+        "p95_ns": 31819551
+      },
+      "cpu": {
+        "median_ns": 2781000,
+        "p95_ns": 4505000
+      },
+      "first": {
+        "median_ns": 186087,
+        "p95_ns": 215699
+      },
+      "warm": {
+        "median_ns": 184779.0,
+        "p95_ns": 1458925
+      }
+    },
+    "skew-1-full": {
+      "process": {
+        "median_ns": 8526663,
+        "p95_ns": 24197754
+      },
+      "cpu": {
+        "median_ns": 1813000,
+        "p95_ns": 2515000
+      },
+      "first": {
+        "median_ns": 118531,
+        "p95_ns": 829336
+      },
+      "warm": {
+        "median_ns": 115930.5,
+        "p95_ns": 166801
+      }
+    },
+    "skew-3-C17": {
+      "process": {
+        "median_ns": 10051756,
+        "p95_ns": 61007305
+      },
+      "cpu": {
+        "median_ns": 3488000,
+        "p95_ns": 4729000
+      },
+      "first": {
+        "median_ns": 4842133,
+        "p95_ns": 18758520
+      },
+      "warm": {
+        "median_ns": 127543.5,
+        "p95_ns": 4369573
+      }
+    },
+    "skew-3-C++20": {
+      "process": {
+        "median_ns": 9534859,
+        "p95_ns": 96472139
+      },
+      "cpu": {
+        "median_ns": 3406000,
+        "p95_ns": 3609000
+      },
+      "first": {
+        "median_ns": 6072596,
+        "p95_ns": 9854064
+      },
+      "warm": {
+        "median_ns": 126910.0,
+        "p95_ns": 6570747
+      }
+    },
+    "skew-3-Rust": {
+      "process": {
+        "median_ns": 18557467,
+        "p95_ns": 98783994
+      },
+      "cpu": {
+        "median_ns": 4025000,
+        "p95_ns": 5329000
+      },
+      "first": {
+        "median_ns": 5865233,
+        "p95_ns": 33824723
+      },
+      "warm": {
+        "median_ns": 140774.0,
+        "p95_ns": 7862695
+      }
+    },
+    "skew-3-stage0": {
+      "process": {
+        "median_ns": 11703048,
+        "p95_ns": 59762163
+      },
+      "cpu": {
+        "median_ns": 2119000,
+        "p95_ns": 2758000
+      }
+    },
+    "skew-3-fast": {
+      "process": {
+        "median_ns": 21291644,
+        "p95_ns": 66634520
+      },
+      "cpu": {
+        "median_ns": 3385000,
+        "p95_ns": 3480000
+      },
+      "first": {
+        "median_ns": 932704,
+        "p95_ns": 39796555
+      },
+      "warm": {
+        "median_ns": 205318.5,
+        "p95_ns": 4037234
+      }
+    },
+    "skew-3-full": {
+      "process": {
+        "median_ns": 22316113,
+        "p95_ns": 73199487
+      },
+      "cpu": {
+        "median_ns": 2418000,
+        "p95_ns": 2643000
+      },
+      "first": {
+        "median_ns": 5919200,
+        "p95_ns": 40557267
+      },
+      "warm": {
+        "median_ns": 136047.5,
+        "p95_ns": 4007635
+      }
+    }
+  },
+  "observations_ns": {
+    "tiny-1-C17": [
+      [14933471,1656000,182,40,29,30,33,28,33,32,33,30,30,34,32],
+      [4657151,1434000,147,81,31,30,31,30,30,32,29,31,34,31,30],
+      [7762861,1495000,139,75,47,33,31,31,31,30,32,33,32,32,31],
+      [12637178,1547000,124,76,49,35,32,36,32,33,32,37,31,32,32],
+      [6073684,1719000,149,62,26,28,32,26,23,30,31,26,25,28,25],
+      [7912413,1583000,122,43,30,31,31,27,32,33,27,32,31,29,26],
+      [6614315,1436000,146,37,37,31,31,29,32,32,37,35,31,34,31],
+      [5502478,1504000,139,62,32,30,31,29,31,30,29,32,29,31,32],
+      [5904997,1662000,150,41,40,30,32,26,24,21,21,26,31,28,29]
+    ],
+    "tiny-1-C++20": [
+      [6454697,1417000,148,46,29,31,29,32,32,31,29,28,35,23,32],
+      [5045293,1560000,145,28,27,28,30,30,30,23,34,30,30,22,27],
+      [11761147,1612000,145,57,60,33,32,31,32,31,34,28,34,30,30],
+      [9779790,1559000,113,40,23,26,33,34,31,31,26,25,28,29,27],
+      [14408831,1750000,141,51,43,26,33,29,34,33,34,33,39,29,31],
+      [6385435,1489000,142,61,36,25,23,32,27,30,27,32,33,30,33],
+      [5645676,1531000,158,35,33,31,37,36,29,32,30,29,29,29,29],
+      [7776609,1742000,97,55,36,23,22,31,30,29,31,32,30,23,32],
+      [6757796,1570000,127,39,23,26,25,30,34,32,28,26,30,24,26]
+    ],
+    "tiny-1-Rust": [
+      [7954255,1717000,127,58,35,30,28,31,29,31,32,30,33,32,31],
+      [16186263,2006000,198,50,41,31,29,32,33,35,28,31,31,30,31],
+      [16036829,1978000,174,48,34,34,32,28,36,32,28,31,31,28,32],
+      [16039710,1878000,226,55,51,34,33,38,31,36,35,35,33,33,35],
+      [40182239,2016000,179,29,25,28,33,27,30,28,31,31,26,32,30],
+      [8325360,1766000,298,50,30,33,34,27,31,30,26,34,29,29,29],
+      [9730651,1966000,134,42,32,31,32,32,34,34,33,30,32,33,32],
+      [7572431,1958000,186,47,55,34,35,32,31,37,28,33,34,32,32],
+      [6567631,1959000,174,40,33,26,32,30,30,32,29,31,29,26,31]
+    ],
+    "tiny-1-stage0": [
+      [19818903,2005000],
+      [10087662,1889000],
+      [11578947,1884000],
+      [78849931,2629000],
+      [19445133,2009000],
+      [6694408,1788000],
+      [9955454,1906000],
+      [17679968,2852000],
+      [6205478,1863000]
+    ],
+    "tiny-1-fast": [
+      [1455639,140000,1849,233,268,230,224,244,227,243,249,234,224,240,227],
+      [3538796,168000,1797,270,244,232,228,233,238,233,224,229,223,231,234],
+      [3882081,158000,1881,276,242,250,227,266,263,257,264,246,232,238,235],
+      [1533108,155000,1723,262,250,258,247,240,235,246,233,236,222,227,232],
+      [1625808,248000,1815,250,210,231,213,249,220,208,211,222,241,205,234],
+      [1418571,137000,3059,297,278,242,240,230,227,235,228,227,230,228,227],
+      [1412173,129000,1901,264,231,223,227,222,222,216,226,220,216,219,221],
+      [7092126,305000,1845,225,211,202,198,253,266,216,216,233,216,229,209],
+      [1457449,133000,1773,279,246,246,246,232,230,218,236,220,222,219,220]
+    ],
+    "tiny-1-full": [
+      [2099122,157000,1081,214,203,196,196,195,192,194,195,186,192,188,186],
+      [1502376,141000,1078,191,192,192,187,189,177,185,193,197,185,193,195],
+      [1528908,148000,1214,196,191,183,180,178,192,205,204,223,173,190,180],
+      [1454255,133000,795,202,190,171,177,193,201,201,210,202,208,215,172],
+      [1475078,153000,1097,208,197,185,190,197,193,187,191,185,188,193,190],
+      [1511880,157000,997,192,184,182,200,195,197,193,195,176,194,178,188],
+      [1594128,144000,1968,242,217,200,197,194,185,204,198,196,200,206,224],
+      [421178,214000,1245,200,199,171,191,181,182,172,185,201,180,198,174],
+      [1753692,152000,2370,228,193,196,198,198,212,205,226,235,198,200,210]
+    ],
+    "tiny-3-C17": [
+      [8236782,1905000,6222474,8904,10855,9329,8805,9137,8878,9386,8972,10158,9064,9284,8994],
+      [7732636,1706000,5936257,12708,9334,9923,10015,9638,8486,8620,9575,9793,10068,9701,9460],
+      [28597504,1785000,112445,11653,10376,9836,9497,9521,9533,9392,9510,9419,9505,10358,9696],
+      [19357789,1911000,9452302,7876615,13812,9863,9823,9684,9482,9818,10431,9810,9838,9855,9708],
+      [10794629,1885000,3401893,9177,10084,9031,9428,9729,8342,8825,8871,9243,9967,9355,9616],
+      [7971130,1710000,6152820,8409,10941,9640,9327,9621,9573,9772,9277,9549,9304,9703,9653],
+      [6022353,2130000,2456749,10591,9151,9402,9013,9386,9060,8792,8815,8686,8875,8755,162012],
+      [6342441,2087000,2949349,10525,8967,9391,9064,8994,9507,9508,9338,9730,9016,9447,9484],
+      [6582512,1726000,4775670,8849,10307,9949,9871,9463,9651,9386,9431,9391,9754,9796,9591]
+    ],
+    "tiny-3-C++20": [
+      [6298956,1906000,4273696,9860,9161,10109,9863,8534,9821,10030,9840,10390,10082,10129,9736],
+      [46593721,1973000,8657064,2742374,29427063,3729613,10360,37415,10002,10009,8769,9476,9580,9389,9700],
+      [34388107,1916000,18192308,7301585,9493,6908307,14491,11747,11562,11657,11340,11463,11280,11141,11558],
+      [42802482,2025000,15199296,7960930,11794,7907473,7991402,10737,1734923,11954,10596,10396,9919,9915,10154],
+      [73434978,1842000,18332316,12933,27973544,12273,3994236,4000371,8012863,7998495,1306670,10904,9936,10281,10112],
+      [8013044,1915000,5983036,8420,10095,10019,9565,9785,9306,9324,9398,9227,8588,9324,9589],
+      [8339612,1799000,117015,11108,12809,9953,9555,8819,9480,9317,9649,9121,52960,9381,8608],
+      [33202231,2751000,1224887,14230,10579,10306,22488299,16862,12700,10294,10034,11122,10059,9951,9896],
+      [6649069,1930000,4537802,9203,10780,10321,9816,9856,9698,9587,9649,9611,9756,9488,9722]
+    ],
+    "tiny-3-Rust": [
+      [51329178,5416000,25158822,7234965,16470,10349,19788,21975,20672,20178,20988,20207,20157,20268,20158],
+      [11719390,2420000,4151352,16677,3954797,15428,14330,13436,14107,20002,15069,15822,16084,15649,14149],
+      [27309462,2585000,6256277,3158477,9361,3556592,22845,4028306,16947,25892,25051,3931523,10462,26839,3910620],
+      [102730126,2513000,16729137,9606496,11131,16304,7990795,7995095,12164,7995407,7987885,19572,18237,35954012,19264],
+      [8572637,2312000,5066357,16438,26340,24253,24647,23823,51096,24678,24098,23936,24156,23900,23960],
+      [9244863,2480000,3393018,24708,24782,26091,24372,22248,25156,24384,24385,23108,21992,22036,23460],
+      [9992072,2439000,167041,14617,24325,23580,24577,24267,22097,22183,22743,22980,23581,23776,24060],
+      [13025000,2538000,4510473,14533,21696,22662,23112,23604,23992,23135,22067,22773,21730,22495,21714],
+      [10924857,2772000,177060,15689,27627,25396,25604,68667,23091,25595,25335,25570,25967,27300,24285]
+    ],
+    "tiny-3-stage0": [
+      [38690536,2249000],
+      [39890970,1874000],
+      [7140041,2293000],
+      [20370210,2111000],
+      [32250477,2246000],
+      [8121218,2146000],
+      [50681371,2297000],
+      [13208045,2959000],
+      [8995206,1963000]
+    ],
+    "tiny-3-fast": [
+      [7704389,691000,3438706,33127,21111,17455,16800,15731,14888,16018,16432,17125,16853,17040,15278],
+      [13967268,729000,1782401,14163,13036,15055,14024,13519,13740,13515,13679,13510,13329,13119,12869],
+      [9164153,769000,3427891,3905633,27541,16167,14291,14030,13553,14373,14955,14052,14961,14921,14567],
+      [15374602,713000,213294,13343316,55696,12153,11415,14591,36747,15763,14492,14382,14433,14490,14388],
+      [9540844,824000,7580578,25474,21706,16530,17929,17342,79378,19508,16435,16597,14862,15255,16594],
+      [3993706,731000,183764,16299,14953,19221,15306,15112,15010,16085,16158,17080,16943,16998,16943],
+      [4861492,819000,1731169,16816,16167,15832,17213,17139,17155,17085,17190,17128,2055027,37540,13182],
+      [4228092,698000,2405635,14885,11082,11137,15818,15570,15883,15564,15513,15795,15693,15926,16198],
+      [2073538,697000,192465,15751,14320,14439,13645,13098,13025,17707,14449,13966,14056,14231,14519]
+    ],
+    "tiny-3-full": [
+      [42828374,963000,19779701,24201,3974554,3980685,54116,3948641,4012960,24357,16364,14554,15163,15200,15432],
+      [2027336,622000,185934,14416,12969,14120,12940,13572,13569,13302,13195,14167,91774,15775,14209],
+      [8648396,733000,4705253,24771,2177022,22732,14754,14089,13990,13287,13080,13404,13967,13947,13794],
+      [15328184,830000,4064777,32698,326925,18386,21910,19919,19769,19909,19526,19719,22316,19931,19750],
+      [24168620,883000,15799903,22153,16739,3922006,18907,1091993,18962,15371,13828,13454,14581,14649,14540],
+      [3629875,710000,208446,16347,2708778,24268,14148,14836,15224,14949,14643,14950,14976,14675,14792],
+      [2162931,843000,250016,60749,13564,13333,15327,16177,15497,14868,16305,15359,14600,14566,14261],
+      [13976175,947000,5702340,20498,17816,15604,15679,14968,15680,15751,16234,15581,15324,15001,15637],
+      [3526827,706000,197136,14842,14421,19155,18079,2659927,28516,14668,21714,13985,13659,13514,14991]
+    ],
+    "copy-1-C17": [
+      [5980195,1641000,621,678,529,554,709,659,664,466,462,525,722,642,533],
+      [7977627,1543000,780,683,615,613,617,622,598,723,518,609,510,719,476],
+      [22895195,3018000,635,719,637,628,629,650,689,740,744,756,689,755,632],
+      [13871384,1620000,596,559,501,459,504,496,684,543,507,426,466,560,654],
+      [11165449,1478000,718,652,520,523,524,523,525,522,525,522,526,692,693],
+      [6900292,1551000,682,598,519,585,555,569,600,493,619,549,559,585,614],
+      [11531877,1615000,612,538,479,513,503,544,497,478,514,479,473,473,439],
+      [6985022,1670000,608,561,474,620,468,457,472,712,504,503,670,468,480],
+      [5090120,1600000,706,732,615,614,612,618,616,611,615,611,614,614,615]
+    ],
+    "copy-1-C++20": [
+      [8079132,1595000,596,570,489,490,494,494,487,487,488,490,489,492,493],
+      [8096237,1599000,528,489,395,391,389,415,433,377,396,433,474,478,411],
+      [26863935,1503000,598,583,492,488,487,490,487,492,491,487,491,483,490],
+      [19532505,1584000,553,511,406,373,441,441,385,278,263,259,392,357,385],
+      [6288859,1513000,610,628,435,466,368,467,430,346,451,433,461,454,437],
+      [7922236,1597000,577,569,485,488,486,487,490,483,498,486,485,485,484],
+      [5525697,1557000,602,484,472,453,484,470,486,419,454,343,466,485,412],
+      [7846377,2444000,586,547,459,469,468,466,461,451,452,453,458,446,477],
+      [7884557,1553000,607,588,490,467,493,484,486,496,469,356,473,480,472]
+    ],
+    "copy-1-Rust": [
+      [7958176,1912000,393,341,255,247,270,266,260,278,247,271,242,214,217],
+      [15895944,1936000,363,285,223,222,215,219,215,220,213,213,219,218,220],
+      [16045400,1899000,396,346,259,223,277,256,249,263,263,254,259,252,270],
+      [35979274,1935000,419,324,291,255,254,247,263,260,254,274,272,242,248],
+      [6772639,2038000,421,301,272,281,257,256,254,253,259,257,257,256,225],
+      [24038467,1735000,271,219,158,144,142,142,155,141,143,143,156,142,158],
+      [7810199,2263000,334,260,209,259,242,197,200,190,253,234,213,209,243],
+      [30187913,2035000,369,256,270,272,242,250,249,230,247,248,211,190,211],
+      [10033112,2012000,436,298,230,213,247,282,199,237,170,197,235,179,178]
+    ],
+    "copy-1-stage0": [
+      [7364128,2107000],
+      [25760126,2275000],
+      [6251548,1972000],
+      [20521090,2117000],
+      [6958446,2106000],
+      [8278942,2240000],
+      [6915201,2154000],
+      [10829289,2349000],
+      [7310495,2130000]
+    ],
+    "copy-1-fast": [
+      [1512729,214000,5096,3962,3937,3914,4055,3868,3920,3855,3903,3906,3873,3874,3878],
+      [1535505,238000,5180,3790,3706,3658,3664,3786,3751,3695,3698,3696,3696,3652,3712],
+      [1618684,217000,6468,3921,3993,3945,3888,3791,3770,3884,3856,3801,3829,3717,3745],
+      [4102759,223000,5305,3964,3908,4012,3821,4003,3865,3925,3896,4004,3977,3947,3958],
+      [1759745,378000,7152,3942,4254,4387,3879,3985,4015,4121,4048,3979,3954,4051,4288],
+      [4301363,289000,4375,3297,3255,3290,3320,3293,3303,3291,3246,3247,3236,3267,3290],
+      [2371067,265000,6101,3963,3899,3840,3939,3885,3939,3945,4057,3812,4027,4009,3974],
+      [1577153,266000,6183,4063,3878,4011,4016,3911,3934,3966,4300,3803,4079,4060,4048],
+      [1586829,244000,6251,3701,3789,3669,3598,3605,3772,3873,3881,3941,3898,3934,3755]
+    ],
+    "copy-1-full": [
+      [6280736,205000,4096,2609,2634,2552,2617,2585,2563,2563,2573,2574,2584,2602,2613],
+      [1579140,206000,3466,3006,2933,2898,2792,2987,2864,2964,2785,2927,3033,2887,2893],
+      [623547,195000,4479,2833,2938,2927,2834,2956,2969,3015,4343,2659,2829,2789,3047],
+      [4193064,436000,3767,2841,2815,2669,2611,2601,2616,2690,2624,2562,2603,2508,2610],
+      [9725654,452000,4577,2864,2855,2873,2820,2792,2771,2761,2793,2768,2795,2822,2778],
+      [1715034,209000,3525,2860,2819,2668,2748,2903,2862,2824,2699,2819,3006,2794,2735],
+      [17443273,519000,4662,2628,2556,2596,2538,2635,2555,2650,2571,2564,2577,2567,2642],
+      [5397087,240000,4328,2622,2566,2573,2577,2550,2675,2757,2892,3849,2686,2734,2696],
+      [1765136,315000,4542,2937,2709,2512,2716,2588,2524,2651,2650,2666,2643,2599,2643]
+    ],
+    "copy-3-C17": [
+      [5395793,1883000,2261560,14487,12225,11734,12103,12632,12461,12282,13096,12419,11438,12267,12505],
+      [7116936,1896000,5095188,13791,13156,12889,12821,12676,12698,12790,12615,12772,12774,12707,12714],
+      [7412543,1862000,2027361,11925,13183,12548,11981,12186,12252,12382,12371,12257,12231,11604,11975],
+      [119012315,2036000,15970234,140416,15970803,14042,10956,34787728,13156488,15301,11985432,13745,11990269,4024799,9117521],
+      [12438037,1981000,4803069,11814,11255,11324,11152,11214,11051,10973,11047,10982,11125,10980,11001],
+      [6792006,1776000,3777815,11051,12243,11438,11345,11165,11280,11085,11122,11169,11092,11223,11192],
+      [4958752,1865000,2875872,13052,12941,11924,12070,12101,12170,12352,12274,12274,11968,12079,12166],
+      [7267314,1928000,5211130,14251,12943,12191,11190,11128,10730,10516,17977,11001,11427,10743,10989],
+      [26729707,1760000,2460850,11520,12680,12409,10764,11240,11278,12107,12164,12156,12489,11456,11329]
+    ],
+    "copy-3-C++20": [
+      [34412535,1865000,27306304,5157763,22000,11682,14145,11692,11243,12180,11725,10684,11323,11895,12438],
+      [5840264,1871000,2705173,12461,14652,13454,11094,11770,11733,11650,11311,11359,11116,12054,11415],
+      [51975727,2473000,13519910,14993,7959312,4587409,23439986,16008,14324,11706,12533,13379,12729,11672,12696],
+      [71450084,2341000,22161191,4000319,7985082,2424047,9592041,14078,15960647,15730,7094820,11247,10147,9239,8846],
+      [9562382,2678000,3077196,11556,11560,11299,11342,11118,3724354,13494,10615,11627,13188,11252,12061],
+      [8243874,1919000,6197977,11460,13400,12198,11458,11684,11873,11901,11697,12063,11772,11800,11955],
+      [9017017,2356000,147048,18167,18836,10338,11225,10233,10249,10296,17570,10838,10936,10754,10521],
+      [75514571,1865000,73521497,12581,11891,11765,11685,11742,11695,11698,11673,11761,11631,11597,11651],
+      [5581410,1840000,2325065,11427,13062,11716,11410,11432,11422,11405,11301,11425,11303,11337,11150]
+    ],
+    "copy-3-Rust": [
+      [64991694,3730000,6062860,6617688,17912,17081,1268977,1123340,9237620,378352,4179002,2143581,6606866,6936058,30177],
+      [55432872,2413000,1931077,5938325,22583,19254,3892619,988744,17491,21824735,1205277,6226986,21239,2460682,29593],
+      [62849515,2589000,225636,14820,26737,25275,25851,26375,26106,26383,25495,26374,25910,26476,48748],
+      [29058207,2451000,14812624,1904617,7970307,21252,718824,20832,31828,27746,27852,27063,25364,25888,25064],
+      [50978629,2459000,16519738,15445,7967546,12143,8006746,4003498,2751182,9262846,22086,27777,28238,28731,28404],
+      [8592473,2457000,174783,17862,29256,26161,24794,25073,25097,24795,22734,22746,23043,23695,51320],
+      [9447318,2682000,200450,20241,28455,24756,26374,24396,23447,102759,23441,3494267,13049,26878,25070],
+      [9857994,2479000,6132104,18767,30087,27171,24639,26765,26623,25808,26561,26557,26088,27777,27480],
+      [10717545,2656000,167757,28108,25571,26091,2604361,41192,31167,21145,20694,20074,13176,20519,28264]
+    ],
+    "copy-3-stage0": [
+      [20339727,2057000],
+      [6722762,2231000],
+      [32732165,2224000],
+      [12667825,2057000],
+      [8981329,2114000],
+      [8664381,1962000],
+      [21445511,2787000],
+      [6889411,1928000],
+      [13136247,3106000]
+    ],
+    "copy-3-fast": [
+      [30792461,840000,7660016,3997161,37690,22045,19172,18456,19043,17912,18414,18169,19978,19080,26098],
+      [2007794,685000,233597,22122,18904,19599,18679,18517,18288,18472,18472,18295,18444,18215,18453],
+      [26462819,882000,13844282,3962664,4003909,29900,3991496,31601,20383,18999,19192,19037,18987,18916,19239],
+      [49120373,1606000,33180637,7688710,27485,6766167,23738,17891,17615,18963,18066,18585,17519,17204,17274],
+      [25841681,974000,24838866,21569,18444,23781,18619,18911,18724,19125,19643,19495,19577,19717,19413],
+      [5378004,826000,774980,175951,20244,23025,22604,2623813,22536,19349,19275,22604,21139,20896,20875],
+      [5222108,784000,223377,54515,465084,20973,18307,21355,20290,20138,20459,19394,3801330,33006,17844],
+      [5747689,845000,215012,20849,18152,21468,18963,18826,20746,19737,19666,3557845,36351,18841,18667],
+      [24588635,757000,192914,22858,18992,22408,20111,19889,21910,21133,21836,23622125,25032,16343,15230]
+    ],
+    "copy-3-full": [
+      [10824357,834000,6493371,23051,17775,18622,17304,16967,17633,16394,15736,16459,16274,16849,3612786],
+      [2112074,730000,279597,21455,18331,17827,16122,16920,17566,17273,17721,17158,16907,16535,15721],
+      [57797174,1042000,46705911,27035,2827296,234774,3224609,28509,18327,18134,17946,17919,17663,18050,17665],
+      [95302710,1137000,12024902,4002096,3976872,3992275,24198,13713,7967447,3986120,23669,5174201,6828116,7969325,22821],
+      [5679885,943000,3742694,20729,19073,15452,15844,16985,17864,18584,18867,18059,17664,18135,18275],
+      [23732120,1079000,541702,17965212,1316732,35746,17652,16265,18924,18767,17878,17771,17190,17664,16916],
+      [3418276,716000,208816,20568,16516,20019,25160,17955,17640,19364,18833,18724,2497042,24312,17524],
+      [4300575,805000,232191,26182,17855,18964,19648,3302517,25694,18046,17285,17647,17420,17217,17135],
+      [3799006,695000,177274,19862,16686,20681,17157,17825,18687,18617,18731,18644,2891223,31081,18234]
+    ],
+    "uniform-1-C17": [
+      [16288816,3730000,159096,159329,207585,160251,161035,159872,158381,159590,187085,159647,12454817,168927,190345],
+      [10313611,3634000,189823,166129,165633,165984,166252,184600,166220,166186,166090,166240,164459,183050,164664],
+      [33390223,5498000,1633554,224297,166283,166061,166144,166474,166232,185335,166029,24336357,186036,163531,187723],
+      [24076984,3829000,166420,167127,166515,167598,192975,167402,167698,168407,164415,166048,189138,166370,20213139],
+      [21511214,4001000,184370,179130,205570,178915,178787,177520,168294,164785,183423,165646,17413933,164976,185711],
+      [12810776,3743000,161388,160995,161346,180523,161380,163202,167980,163794,171622,202063,239416,6415127,163692],
+      [12168898,3929000,163845,293328,164379,163898,163988,165523,199854,165057,8218059,165104,165593,166023,191377],
+      [35043599,3890000,166388,167654,202445,167231,169034,166746,166791,197067,167588,166705,31051862,163892,163224],
+      [12385113,3754000,161901,199519,161598,161559,161494,161666,160462,193458,160417,159965,159996,160261,160313]
+    ],
+    "uniform-1-C++20": [
+      [8140590,3836000,185252,159898,4251067,162464,162311,190249,164347,165145,163550,164653,164490,190253,164263],
+      [12231102,3694000,162840,161627,211061,163135,162371,162898,161858,162223,206959,162875,8523090,164918,190731],
+      [20061678,5385000,163440,163217,183100,163099,9258871,163136,163132,163137,181954,163267,163456,163194,364250],
+      [41994741,3831000,10290289,182934,161901,189536,161766,161920,161856,162097,162245,182378,165461,190998,163534],
+      [35023158,3861000,163236,165008,164802,164975,190736,164804,164742,164784,170759,164754,183434,164894,31101302],
+      [13491260,4001000,165362,164826,164365,187674,164206,164227,164184,164468,164547,189430,164381,164970,543679],
+      [36948553,4030000,164386,206827,163974,165326,165619,163652,164531,197235,162536,162739,163895,162430,206994],
+      [14497577,4813000,162600,163254,163421,163220,163435,204184,8355838,158047,158322,205663,159141,158490,158307],
+      [13243650,4098000,182068,244381,278513,370790,6518256,163277,163233,163011,183902,162953,162840,162769,162966]
+    ],
+    "uniform-1-Rust": [
+      [45503194,3714000,103050,102407,102211,102254,135734,102962,102188,101704,101386,101663,102251,101967,101879],
+      [29000799,2876000,98729,98719,121456,98684,98680,98662,98645,98671,98657,98671,98683,98684,114204],
+      [24623851,3366000,99630,100123,98785,189223,99136,99249,99207,99334,121117,99385,99168,99078,99228],
+      [28313675,2829000,98751,98659,98639,98638,98642,98619,114408,98659,98629,98646,98643,98647,98652],
+      [36835208,3599000,103060,102592,102781,102560,102606,123217,102452,102986,102714,102818,101673,102107,101869],
+      [10652759,3350000,128210,101748,101477,4172609,106740,106309,107744,103797,133453,99499,100562,99093,98874],
+      [23756952,3318000,99970,99815,120878,100012,99928,99896,99899,99998,99870,100455,104079,103969,121593],
+      [11988243,3574000,129399,102603,102599,102546,102749,102397,102476,102629,102362,120338,102466,102481,102353],
+      [11734409,3327000,128362,102605,102575,102590,102636,102610,102605,102533,102542,120174,102653,102540,102458]
+    ],
+    "uniform-1-stage0": [
+      [17137391,4008000],
+      [9352966,3738000],
+      [16736914,4005000],
+      [61407790,4173000],
+      [19948029,4031000],
+      [10724753,3989000],
+      [32788525,3646000],
+      [13084933,3888000],
+      [14172459,4012000]
+    ],
+    "uniform-1-fast": [
+      [10055689,2931000,249602,205894,240683,184782,202808,184460,192545,211224,187907,233266,212652,211795,212459],
+      [38381750,3028000,208113,205480,231607,224963,211794,212248,211722,237056,214078,219569,211315,204718,247101],
+      [13041588,3011000,224272,202678,4288227,205712,229640,211352,211282,212335,208952,237635,211279,212594,221524],
+      [27417355,3155000,216080,216199,215582,262744,211772,212655,209884,185281,218844,211418,24272776,222528,251946],
+      [15258613,3091000,213717,183284,209975,209720,252225,213123,8243469,209364,231053,204227,202266,210043,205827],
+      [4633719,2882000,212351,261099,210242,208125,210045,182624,223399,182035,181564,181536,209056,210136,209018],
+      [35945159,2796000,242509,206417,205140,205857,203404,213735,203450,181142,180957,180942,204989,204335,203459],
+      [11507792,3007000,210116,190759,184472,243328,208935,188968,210610,248418,211946,211002,209417,209116,266126],
+      [6612309,2971000,210751,208862,232639,207883,201243,209676,242546,205746,192644,208646,193687,221624,209873]
+    ],
+    "uniform-1-full": [
+      [9986005,1820000,116269,115164,115456,172009,115840,115760,115782,139057,115844,115463,115467,121291,115267],
+      [6847533,1744000,116634,115476,115917,115507,163508,115269,115417,115521,115658,115618,115362,115762,141768],
+      [8939639,1733000,116968,115173,148290,115246,115138,115078,115121,115507,115510,115454,154561,116015,115403],
+      [11383567,1764000,116475,115485,115348,115754,166918,115603,116038,115908,115571,115728,115133,115068,146864],
+      [12052093,1844000,116144,115452,115502,115150,115652,115972,119515,117162,158009,112451,112289,112326,112524],
+      [6861355,1786000,117340,3281254,116076,115313,115199,140522,115920,115731,115592,115761,116810,116655,116228],
+      [6605672,1742000,160879,112397,112206,112529,112379,112206,112386,112271,149067,113336,125098,121697,121582],
+      [5682174,1933000,117439,115481,115406,115439,150607,115229,115397,115978,116134,115955,116714,116166,149061],
+      [6602061,1778000,116169,115759,115519,115967,159548,117069,117281,115642,114159,112300,112344,112414,140616]
+    ],
+    "uniform-3-C17": [
+      [9732731,3453000,2650542,148542,939504,144733,125746,125042,126604,125665,123500,1950154,130566,127632,156186],
+      [14492727,3500000,10957942,128854,128430,125030,149946,158703,126576,126327,125516,125454,125412,125272,143216],
+      [16365106,3534000,2534151,133857,231398,159133,127085,125845,128529,126968,126137,126581,160527,10415852,129798],
+      [53495611,3494000,14734529,7873130,4110829,22704493,124572,1173702,128212,127906,127314,148988,128715,127478,126868],
+      [22639860,3448000,4123980,2191392,126959,155362,127247,126238,127159,126153,126656,125376,125213,153294,126242],
+      [9345547,3490000,5872160,126442,127363,174055,126287,125614,126004,125478,125544,125473,125960,126588,127149],
+      [48117512,6812000,8829477,128154,126904,145137,125480,124517,124747,125772,124990,123878,123718,143551,125721],
+      [15574870,4474000,4395193,130753,125674,188876,126396,126125,127209,125019,126726,125262,126030,183799,127874],
+      [36942116,3521000,239839,126029,159305,124727,715108,144374,126937,125714,151743,124955,126192,26919980,128071]
+    ],
+    "uniform-3-C++20": [
+      [60663153,3749000,3256112,125743,166717,126797,11310066,4017705,123280,7832668,4142803,4177226,3811063,5534688,9350447],
+      [10628354,3286000,2627775,3688119,141090,130815,129347,126179,151994,126449,125848,125313,125096,125779,144584],
+      [11344968,3848000,6564286,129985,129900,228577,148083,126363,126529,126305,127398,127757,126002,169536,126091],
+      [24329499,3409000,14705026,6318982,141553,122510,122231,121056,120213,120539,121319,123166,142669,122443,122221],
+      [104514314,3727000,42160391,4060440,3795231,4001552,4146170,7870263,7979989,8013352,8206675,3037023,8859777,131096,124938],
+      [9519462,3272000,6259720,123475,126436,149056,124345,125408,124596,124696,124584,132320,125930,145419,125362],
+      [20684607,3614000,8004075,126625,125454,3060362,127491,171986,125962,126581,179652,125227,125944,124976,146996],
+      [7098326,3353000,2639976,123826,122531,121347,121769,121348,120524,122908,145504,121364,121390,121151,121469],
+      [9707641,3426000,6205601,127257,127962,156174,125491,125512,125611,126839,125353,126433,126760,151937,125056]
+    ],
+    "uniform-3-Rust": [
+      [38530738,4031000,34549371,145864,161578,127664,127477,125751,132799,139292,139652,161686,139838,140711,132172],
+      [101574302,4280000,26803814,9277735,3852117,798994,7191855,4015874,7383489,8798389,3800567,4009703,4013005,136312,134716],
+      [119995882,4183000,17674387,8136027,124053,27735238,5122382,126169,2034741,5649969,11061255,8026769,7966499,7999718,7998876],
+      [99855366,4111000,7944515,4116039,3977901,3944727,4087143,31872538,136240,135356,5973089,9749005,1285656,139539,335974],
+      [135893735,4324000,11260547,134901,7897617,127913,5611489,6214232,30832705,9289684,6236569,13638529,8002243,8009671,8773610],
+      [11233837,4053000,4579185,160019,141747,138983,139453,138248,138913,138118,159710,137913,138903,139177,139577],
+      [15635438,4592000,2888830,165019,131493,132301,137794,140604,139266,171203,137247,136986,139713,139839,139641],
+      [33710056,10351000,2000268,205620,144880,133738,139335,139104,181858,139779,142072,181958,137376,139844,139086],
+      [35547744,3981000,3565640,139468,139912,183607,140074,139964,23902977,128597,141825,138262,139285,139630,155641]
+    ],
+    "uniform-3-stage0": [
+      [9012826,2129000],
+      [10789232,2095000],
+      [24277404,2191000],
+      [38484259,2145000],
+      [14734879,2216000],
+      [12053054,2277000],
+      [9651110,2137000],
+      [9666599,2178000],
+      [9510438,1988000]
+    ],
+    "uniform-3-fast": [
+      [17784175,3675000,5244474,240111,3735469,236613,221218,251499,235738,230774,243516,268839,228529,239922,5842167],
+      [20636472,3585000,10375054,227010,226671,224492,224175,2904005,235074,256395,3404999,228002,223172,234826,219947],
+      [33273244,3598000,6249989,228001,309404,227508,225124,226365,276195,228306,2046540,229685,216213,239115,22115772],
+      [71765628,3805000,15626889,3995491,4008914,238220,3727390,224625,3796697,1399159,2584048,26824346,237517,4927524,227639],
+      [39732119,3831000,8956432,239489,274604,228791,230259,232720,9658761,4001617,231990,3784635,233973,239789,3492379],
+      [9402065,3640000,2296537,225165,222840,217583,219453,241380,221461,220331,790285,226418,317514,3506807,233639],
+      [11994752,3939000,4364358,314915,250598,313055,911970,255737,290736,2889412,233013,229678,251133,287889,231748],
+      [8030252,3671000,882223,221999,216440,2825373,230046,223011,255956,228139,230607,230296,268186,239308,227907],
+      [9169387,3534000,395826,2018126,234320,231440,273625,240773,232814,2749366,230579,210413,263284,230571,231105]
+    ],
+    "uniform-3-full": [
+      [28920694,2356000,11888870,2128563,134755,5712169,138210,129751,131861,156836,130186,133506,131968,130485,130743],
+      [26299783,2466000,8043894,3899956,3929670,141616,3433687,143596,471626,136670,133066,167888,131418,131510,131859],
+      [33282008,2577000,10232281,169704,134535,175568,133346,131636,154562,156353,135020,133250,133466,133401,6922060],
+      [91926558,2554000,27874052,139852,126346,31719368,140043,131578,127985,3595615,4006969,4010351,3986372,3993879,4022007],
+      [5956074,2302000,2687360,144231,131897,132439,170796,135715,127463,134286,128255,129461,128694,127163,168681],
+      [7875531,2319000,602049,138929,132175,130378,135806,129241,133634,160345,133605,131353,132709,131535,131751],
+      [6125185,2366000,349048,135599,132527,130814,134084,2671412,131143,128074,128753,174137,132033,133162,132428],
+      [10597575,2570000,7227737,136144,132314,132956,134496,132934,131711,163616,133610,141234,133818,133350,134553],
+      [7802879,2284000,4600907,140123,128822,128701,164215,127917,127617,127139,127112,127246,129388,127072,149758]
+    ],
+    "skew-1-C17": [
+      [24310333,4031000,179049,179176,179382,205140,179624,176037,174715,174516,191017,174569,174198,20227199,179832],
+      [19992783,4088000,174232,174961,210812,174525,175132,174963,175038,216422,174543,174750,8735621,420537,179021],
+      [37470970,3937000,196069,195254,175374,174961,32389385,179534,212702,179772,179672,179688,179191,202764,179176],
+      [44011463,4077000,178950,204473,178917,178820,178938,179299,220169,179632,179520,180404,179699,179288,223480],
+      [39337494,4188000,179899,180422,179141,327118,179127,178966,178897,194262,198178,178800,35099794,176862,176750],
+      [32889140,4071000,206351,179490,180527,179678,180135,218387,179558,180156,179930,179937,216908,181803,181781],
+      [12252072,4038000,179878,179999,179395,227089,180167,179503,179217,181645,181915,207971,181775,8214656,198233],
+      [14671031,4101000,174674,175199,206786,176688,8208621,174074,174304,195739,176691,179243,179288,179272,196798],
+      [12383147,4074000,175522,175061,215234,185223,185474,182924,185503,218756,184371,8285390,179879,180128,208305]
+    ],
+    "skew-1-C++20": [
+      [12313717,3956000,173999,174040,174006,194776,174040,174023,174061,191817,174054,190535,174367,8263876,179846],
+      [15659551,4040000,174248,200049,174320,174225,174478,174857,176682,198319,242796,7659895,179496,179436,208600],
+      [14488042,4052000,174595,216403,183021,4224784,179217,179438,214577,179478,179674,179734,179593,221014,185344],
+      [52138151,5686000,212103,185891,184756,181077,179575,205015,182328,18533892,179624,200966,180461,180751,181081],
+      [48331895,4089000,180306,179425,179334,179584,221252,179314,179932,179063,179443,217462,179948,44213518,179697],
+      [13916545,4009000,180229,180992,198636,176648,179791,181670,181666,181653,198818,181713,181690,181661,186838],
+      [19657708,4032000,8077038,233545,179000,185169,200865,181735,181043,179400,179158,202463,179342,179287,179486],
+      [12262789,3963000,174618,204337,179237,179159,179107,179180,197142,179071,8264631,179828,174877,202785,174371],
+      [13287428,3979000,200835,179006,179825,179161,178848,205303,179149,180311,181917,174530,200770,173947,173832]
+    ],
+    "skew-1-Rust": [
+      [30715883,3578000,113319,113220,113347,113322,113205,112493,111555,111939,151484,111447,112049,27004093,113773],
+      [19914781,3667000,150262,162835,113487,113296,113277,113182,113308,113550,147591,113164,113216,16167188,113831],
+      [23753075,6065000,113029,120183,114307,114363,135155,126172,138581,138902,135380,137041,2527819,8229455,111628],
+      [17757182,3564000,142146,116412,110986,110257,110158,110516,110259,110329,132816,110417,110513,109843,109874],
+      [13125737,3311000,113729,113627,113617,138519,113526,113612,113627,113566,113615,113597,113621,115064,132591],
+      [10120721,3404000,4180586,113227,113302,112476,143371,112139,111668,111751,113836,114251,113456,115914,117637],
+      [21782442,3479000,113923,113493,113557,113314,113411,113059,113299,149668,113179,113728,113071,112876,139208],
+      [34831192,3502000,113183,113386,113604,113727,143443,113623,113464,113353,113568,113446,113217,113195,112998],
+      [7935662,3585000,113793,113207,113396,157953,113983,113528,113987,113420,113378,113336,113395,158093,113384]
+    ],
+    "skew-1-stage0": [
+      [9106082,3765000],
+      [15377067,3871000],
+      [25800266,3942000],
+      [50314856,4338000],
+      [21508117,4852000],
+      [12360935,3980000],
+      [19620903,4690000],
+      [13556679,4089000],
+      [10424612,3925000]
+    ],
+    "skew-1-fast": [
+      [11805501,2781000,184428,183218,183051,234699,183133,5712654,183009,185213,184959,185002,203372,185194,185067],
+      [6508793,2700000,184608,183248,224701,183164,209667,183111,182977,214103,183158,183117,182727,182245,206512],
+      [13946831,4505000,187167,184645,184170,1458925,666157,183013,8270110,184736,297001,204791,183319,185536,195444],
+      [19870155,2703000,188115,185294,186152,186432,187490,209062,189616,188704,187248,183323,211552,189730,183020],
+      [9004494,2832000,210517,184679,240142,2142490,183141,226216,185550,184537,184615,184678,203803,234699,4218868],
+      [27010735,2679000,186087,183905,183794,183459,214764,183880,184416,184315,183577,185062,209387,185358,23072510],
+      [9381009,2984000,180082,177393,177270,198860,179331,184395,177360,177046,194988,178552,181864,185989,193168],
+      [11109858,2839000,185962,228855,184162,233003,184259,191804,211653,184149,184822,185243,184349,214188,184265],
+      [31819551,2693000,215699,184150,183412,183426,183268,236483,183070,183015,183360,183407,224852,182999,183176]
+    ],
+    "skew-1-full": [
+      [24197754,1808000,116518,116199,115973,153470,116062,116184,115640,116002,122804,116026,115798,152766,115819],
+      [4087869,1813000,122161,122774,120183,166801,119011,119074,118956,119101,119872,115430,115339,138380,121580],
+      [19650985,1984000,829336,6474846,115685,115606,115649,137474,115566,115539,115557,115558,115503,115600,115542],
+      [16512483,1759000,159753,115857,115874,115943,115614,115755,115580,14663944,115872,116125,116019,115956,134661],
+      [7930807,1794000,116505,115988,115749,115918,115874,116194,3544709,115683,115604,116283,115968,115866,116066],
+      [7758702,1810000,118531,116286,3147660,116095,116305,115549,147987,115520,115963,116087,116007,116289,115886],
+      [10128098,1813000,162623,115786,139657,116170,115709,115706,115894,115802,116037,115887,162007,115565,115806],
+      [8526663,2515000,116735,116704,409005,115585,115478,115493,115517,118930,115476,115464,158059,115456,115480],
+      [8175540,1848000,116756,115741,115872,115746,150468,115613,115779,116040,115621,115820,116165,115719,153749]
+    ],
+    "skew-3-C17": [
+      [13424138,3467000,6068124,3961475,128887,127392,126642,161112,128313,125769,129228,128432,134447,127718,167885],
+      [15764657,3488000,4406432,3720797,156058,4369573,153109,126200,127496,126416,132809,125381,127694,159704,128546],
+      [26105470,4729000,10055800,128244,4262254,7624587,127866,128152,126819,175154,125903,125646,126301,126099,1050341],
+      [61007305,3531000,18758520,665122,7472769,3841253,7996872,1242080,129022,6756673,3233316,8684888,128702,127927,128041],
+      [9389749,3520000,5874545,131448,132272,164282,132259,127290,125933,126506,127059,126061,158827,127591,125477],
+      [8303100,3336000,3677904,124537,126036,147920,125739,125515,126444,127130,124984,124129,123595,151625,125336],
+      [8271509,3378000,4842133,124620,126744,124362,124958,124853,126482,145673,124687,125565,153068,126394,125885],
+      [9335686,3584000,229582,156798,128721,126467,127205,125499,126373,125614,125863,161748,127404,127410,124683],
+      [10051756,3431000,2327876,127459,129288,157709,124779,125806,186666,125952,125809,123438,147003,127711,125499]
+    ],
+    "skew-3-C++20": [
+      [96472139,3492000,9823261,129311,127890,175514,125403,19217131,130248,127396,15765089,137787,15859767,4136386,26705683],
+      [18986053,3462000,9854064,5782304,127995,129045,126087,127150,127247,163153,125957,126618,127374,126122,125076],
+      [9053508,3386000,240539,5557768,123554,121687,122190,122056,150981,123301,127274,131254,131398,127752,128347],
+      [47677775,3609000,7763777,4116526,3991252,7891212,4039586,6570747,128751,127643,125923,126974,127222,126800,127153],
+      [8715525,3364000,2808810,125428,126846,161891,124769,126587,128497,126833,126724,127428,126476,2601849,121522],
+      [9327484,3323000,6013256,154925,125098,121485,120897,121725,121392,122818,121328,138201,121144,121503,122418],
+      [9681608,3312000,6354086,122352,146801,120923,118157,118181,117648,118378,118553,117775,139545,117897,130432],
+      [9394428,3527000,227584,152361,123459,121983,121895,121818,121184,122806,122119,1641133,123345,123295,123665],
+      [9534859,3406000,6072596,127417,128629,152759,126827,127517,125591,123904,127218,128101,127603,161304,125700]
+    ],
+    "skew-3-Rust": [
+      [18557467,3976000,1152047,2911576,3897150,135126,130918,141246,163191,138800,138595,138865,138579,137836,138685],
+      [60748380,4024000,9806900,3926172,3861002,4178454,3978553,3877607,22823129,5308483,144950,142412,180622,141813,143791],
+      [98783994,5329000,16117091,6039697,2865404,132419,26688525,163420,2880064,134194,143945,142243,141459,137594,138341],
+      [89980054,4074000,33824723,4146589,7862695,3989542,4139795,7873967,7984320,7474770,8651477,134007,141742,215081,155301],
+      [14668745,3988000,5099931,127036,159115,138262,139408,138362,137026,3389930,134299,141944,140514,131773,140490],
+      [36879062,4186000,293800,142244,144598,884068,132952,138221,155517,137809,3250349,144342,138941,138412,161063],
+      [10967504,3829000,6033838,132165,186641,140281,139705,139021,141593,141034,141429,190164,139260,139540,139508],
+      [11931513,4025000,3965649,127452,136042,166327,139011,138079,137919,139102,138069,130632,149088,131260,124063],
+      [11372310,4366000,5865233,129901,168111,138462,136492,135738,137480,135575,137712,167689,137085,134731,134072]
+    ],
+    "skew-3-stage0": [
+      [34997159,2074000],
+      [23492934,2173000],
+      [9386860,2388000],
+      [59762163,2758000],
+      [34716239,2119000],
+      [9370942,1964000],
+      [7762259,1892000],
+      [10340719,2090000],
+      [11703048,2432000]
+    ],
+    "skew-3-fast": [
+      [66634520,3480000,36026102,242335,240588,7370518,3961650,4017944,211765,3764070,4016055,207251,197508,1202038,210844],
+      [21291644,3402000,463430,209870,293097,202508,232866,199876,201359,10990448,4037234,207057,201760,228280,197762],
+      [55448188,3416000,39796555,236656,206648,201630,202443,6804018,6240079,208288,233336,196866,199398,198742,199605],
+      [47391494,3385000,35853440,3995609,202121,199737,225964,204669,205763,201661,202293,239121,199597,200709,203459],
+      [8784796,3238000,2223134,221790,189863,192244,191307,195873,2635108,202893,199284,227283,200940,200517,198871],
+      [7535680,3282000,418470,3169334,213963,200652,240993,201515,205944,202283,198118,226525,201820,201651,200555],
+      [32074705,3320000,391354,3029452,209041,198281,217393,195902,22026817,201702,207234,204478,286566,256944,4016127],
+      [13629532,3341000,932704,197323,193565,227586,203129,201880,2053531,2886265,197332,194636,193672,216862,350040],
+      [8991187,3412000,443198,208532,204874,209933,208686,2603476,200449,196887,229434,195628,200595,197549,201432]
+    ],
+    "skew-3-full": [
+      [22316113,2345000,6813345,1126878,2837953,136170,3864043,139565,131048,128269,3612324,139908,133442,131212,157447],
+      [9219634,2298000,5919200,147322,134425,129961,177864,134036,133406,132638,132603,133044,132903,171581,131918],
+      [27830009,2327000,11416475,131346,127431,150950,3326993,134256,3894533,134767,129703,3769161,171906,3753759,139183],
+      [51835480,2500000,15320832,131751,1229650,6618365,138003,3913242,135669,3828934,3993349,4011456,136998,3858701,3978907],
+      [73199487,2643000,40557267,3996673,137367,132450,3720581,4042142,136917,3840233,3977256,138848,3866740,4007635,3999354],
+      [9026122,2514000,2890221,134279,169537,133230,132377,133126,133352,2952081,139446,129750,128816,176873,132564],
+      [6150076,2485000,638811,133575,130400,132481,135806,132099,132509,158126,135422,2219529,131496,127594,127124],
+      [28110000,2418000,376197,22144335,140859,135180,132092,135925,139259,161379,131939,197888,134237,131836,132768],
+      [7736560,2279000,291911,130835,128452,125763,129361,154964,130806,4258421,135723,132127,143291,170774,132468]
+    ]
+  }
+}

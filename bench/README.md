@@ -18,6 +18,8 @@ oracle and per-tool measurements. The [indexed mesh study](mesh-views.md)
 uses the installed compiler's public borrowed views to process 8,192
 triangles and verify every output word. The [process pool study](pool.md)
 compares warm and cold calls with serial and isolated execution.
+The [uniform and skewed map comparison](map-scaling.md) adds C17,
+C++20 and Rust thread controls for the same total work.
 The [UTF-8 and JSON tests](text.md) compare every output word on both
 valid and malformed input. The [allocator tests](alloc.md) measure arena
 reuse, growing collections and mapping calls. These offline checks verify
@@ -27,6 +29,7 @@ results without imposing a speed threshold.
 cli=build/c100-ir-linux-x86_64/bin/c100
 python3 bench/pipeline.py --cli "$cli" --zero build/c100 --check
 python3 bench/geometry.py --standalone "$cli" --stage0 build/c100 --check --points 128
+python3 bench/map_scaling.py --stream build/c100-ir-linux-x86_64/bin/c100-ir --standalone-only --calls 2 --check
 python3 bench/mesh_views.py --standalone "$cli" --standalone-only --check
 python3 bench/alloc.py --standalone "$cli" --standalone-only --check
 python3 bench/text.py --standalone "$cli" --standalone-only --check
