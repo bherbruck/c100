@@ -170,6 +170,36 @@ def project(folder, cc, stream, tools):
     print("Directory imports, installed library, identities and project lock checks passed")
 
 
+def qualified_slices(folder, stream, tools):
+    root = b"""module demo;
+import k;
+type Read=slice<k.N>;
+type Write=slice_mut<k.N>;
+void put(Write s){s[0]=42;}
+i32 first(Read s){return s[0];}
+i32 main(){k.N[1] a=[41];put(view_mut(a,0,1));return first(view(a,0,1));}
+"""
+    library = b"module k;pub type N=i32;"
+    source = folder / "demo.c100"
+    source.write_bytes(root)
+    (folder / "k.c100").write_bytes(library)
+    assert command([ZERO, "run", source, "--print-result"]) == b"42\n"
+    for text, status in ((root, 0), (root.replace(b"s[0]=42", b"s[1]=42"), 101)):
+        graph = text + b"\0" + library
+        assert not command([stream, "--check-modules"], graph)
+        ir = command([stream, "--modules-print-result"], graph)
+        pos = text.index(b"s[1]") if status else 0
+        expected = f"T0006 at [{pos},{pos+4})\n".encode() if status else b"42\n"
+        for level in (0, 2):
+            _, program = compile_module(folder, "qualified", ir, level, tools)
+            assert command([program], status=status) == expected
+    pos = root.index(b"k.N")
+    for bad in (library.replace(b"pub ", b""), library.replace(b"N=", b"M=")):
+        for mode in ("--check-modules", "--modules-print-result"):
+            error = command([stream, mode], root + b"\0" + bad, 1)
+            assert error == f"E0301 at [{pos},{pos+3})\n".encode()
+
+
 def applications(folder, stream, tools):
     root = BUILD.parent
     # Explicit list so a regression in the backend cannot silently
@@ -203,6 +233,7 @@ def main():
         _, stream = compile_module(folder, "stream", ir, 0, tools)
         exercise(folder, SEEDS, stream, tools)
         project(folder, SEEDS[-1], stream, tools)
+        qualified_slices(folder, stream, tools)
         applications(folder, stream, tools)
 
 

@@ -470,7 +470,12 @@ Use `view(source, lo, hi)` to borrow the elements from `lo` up to but
 excluding `hi`. Both bounds are evaluated once, left to right, as `usize`.
 The range must satisfy `lo <= hi && hi <= source.len`. An invalid range
 or index traps with `T0006`. Empty ranges at either end are valid.
-Elements can be scalars or structs. Both `view` and `view_mut` can borrow an
+Elements can be scalars or structs. A slice alias may name a public
+element type from another module, for example `type Read=slice<k.N>;`
+or `type Write=slice_mut<k.N>;`. The interpreter and LLVM emitter both
+require an import of `k` and reject an inaccessible `N` before execution.
+
+Both `view` and `view_mut` can borrow an
 [array field or dereferenced array](../docs/seed-ownership.md#views-of-array-fields),
 including a path such as `table.rows[i].bytes`. The checker tracks the
 loan through the source object. Use a local copy when the original
