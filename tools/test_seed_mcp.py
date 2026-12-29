@@ -473,7 +473,8 @@ def pinning(exe, stream, folder, trace):
     if trace:
         calls = log.read_text()
         assert calls.count("execve(") == 1 and calls.count("execveat(") == 4, calls
-        assert calls.count("openat2(") == 3 and calls.count("open(") == 2
+        # Read and revalidate each entry beneath the same pinned directory.
+        assert calls.count("openat2(") == 6 and calls.count("open(") == 2, calls
         assert calls.count("alarm(20)") == 4 and calls.count("close_range(") == 4
         for op in ("--editor-check", "--editor-symbols",
                    '--editor-certify", "midpoint', '--editor-replay", "midpoint'):

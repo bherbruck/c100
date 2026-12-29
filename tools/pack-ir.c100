@@ -2734,7 +2734,9 @@ isize editorInvoke(usize service,usize kind,isize exe,isize action,isize evidenc
 }
 
 // Snapshot one MCP source relative to the pinned project directory.
-// Reject both a short read and growth past the size observed by fstat.
+// Reopen the name while the first inode is pinned. Compare mode, size,
+// device, inode, mtime and ctime (seconds and nanoseconds). Reading may
+// change atime. Reject a short read or growth even on coarse clocks.
 // Every acquired descriptor gets exactly one close attempt.
 type SourceStat = fn(isize fd,slice_mut<isize> fields)->isize;
 isize mcpSource(isize dir,usize name,EntryOpen open,SourceStat inspect,
@@ -2743,12 +2745,22 @@ isize mcpSource(isize dir,usize name,EntryOpen open,SourceStat inspect,
     isize fd=open(dir,name);
     if (fd<0) { return -1; }
     isize length=-1;
-    isize[2] fields=[0,-1];
-    if (fd>=3 && inspect(fd,view_mut(fields,0,2))==0) {
+    isize[8] fields=[0,-1,0,0,0,0,0,0];
+    if (fd>=3 && inspect(fd,view_mut(fields,0,8))==0) {
         isize mode=fields[0];
         isize size=fields[1];
-        if ((mode/4096)%16==8 && size>=0 && size<=4194304) {
-            if (read(fd,4194305)==size) { length=size; }
+        if ((mode/4096)%16==8 && size>=0 && size<=4194304 &&
+            read(fd,4194305)==size) {
+            isize again=open(dir,name);
+            if (again>=0) {
+                isize[8] current=[0,-1,0,0,0,0,0,0];
+                if (again>=3 && inspect(again,view_mut(current,0,8))==0) {
+                    usize i=0;
+                    while (i<8 && fields[i]==current[i]) { i=i+1; }
+                    if (i==8) { length=size; }
+                }
+                if (close(again)!=0) { length= -1; }
+            }
         }
     }
     if (close(fd)!=0) { return -1; }
