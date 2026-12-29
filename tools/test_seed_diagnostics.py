@@ -489,6 +489,74 @@ def tag_theorems(cli, zero):
     print("Verified Option and Result mutation, propagation, dead arms and proof diagnostics")
 
 
+def index_reborrows(cli, zero):
+    """Temporary element addresses expire before the cancelled child is joined."""
+    from test_seed_live_native import loan_session
+
+    base = """module indexes;
+usize slot(i32* p){return cast<usize>(*p);}
+usize bump(slice_mut<i32> s){s[0]=s[0]+1;return 0;}
+async usize delay(){await yield_now();if(cancelled()){return 0;}return 1;}
+async i32 answer(){
+    i32 sum=0;
+    i32 n=0;
+    while(n<2){
+        auto a=[19,0];
+        Option<i32> flag=Some(n);
+        match(flag){
+            Some(k)=>{
+                auto p=&mut view_mut(a,0,2)[slot(&a[1])];
+                *p=*p+1;
+                auto value=view(a,0,1)[bump(view_mut(a,0,2))];
+                sum=sum+value;
+            }
+            None=>{await yield_now();return 0;}
+        }
+        n=n+1;
+        scope{
+            auto job=spawn delay();
+            request_cancel(job);
+            auto resumed=await job;
+            #check(resumed==0);
+        }
+        continue;
+    }
+    return sum;
+}
+"""
+    # An index call may reborrow the array, but a suspension, an
+    # unfinished bound or a second path to a live slice still conflicts.
+    errors = (
+        ("slot(&a[1])", "await delay()", "await delay()"),
+        ("view(a,0,1)", "view(a,0,bump(view_mut(a,0,2)))", "a"),
+        ("auto p=&mut view_mut(a,", "auto s=view_mut(a,0,2);auto p=&mut view_mut(s,", "a"),
+        ("auto resumed=await job;", "auto p=&a[0];auto resumed=await job;#check(*p==21);", "await job"),
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory)/"indexes.c100"
+        for launch in ([zero, "live", src], [cli.with_name("c100-ir"), "--live", src]):
+            src.write_text(base)
+            with loan_session(launch) as ask:
+                for old, new, span in errors:
+                    assert ask("start answer")["pending"]
+                    assert ask("poll")["pending"]
+                    src.write_text(base.replace(old, new))
+                    assert ask("reload 1")["error"] == "busy"
+                    assert ask("drain")["value"] == 42
+                    row = ask("reload 1")
+                    assert not row["ok"] and row["revision"] == 1, row
+                    d = row["diagnostics"][0]
+                    assert d["code"] == "E0500" and src.read_text()[d["start"]:d["end"]] == span, d
+                # The previous revision still runs after each refusal.
+                assert ask("start answer")["pending"]
+                assert ask("drain")["value"] == 42
+                src.write_text(base.replace("[19,0]", "[20,0]"))
+                row = ask("reload 1")
+                assert row["ok"] and row["revision"] == 2, row
+                assert ask("start answer")["pending"]
+                assert ask("drain")["value"] == 44
+
+
 def loop_ownership(cli, zero):
     """A consumed guard joins breaks after the test and backedges before it."""
     with tempfile.TemporaryDirectory() as directory:
@@ -1832,6 +1900,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
+    index_reborrows(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())
     short_ownership(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())

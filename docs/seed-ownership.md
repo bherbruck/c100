@@ -469,9 +469,12 @@ a mutable slice counts as an external effect even for a shared loan.
 
 In `view(p, 0, 1)[choose(p)]`, a temporary borrow of the named slice
 `p` by `choose` ends before the element access. If `choose` changes an
-element, the read sees that change. Using the backing array through a
-conflicting path while computing the index still fails. Views of deeper
-projections keep the conservative reservation.
+element, the read sees that change. A view formed directly from a named
+array also permits a temporary reborrow in its index. For example, in
+`view(a, 0, 1)[choose(view_mut(a, 0, 1))]` both bounds are checked
+before `choose` runs. Suspending in the index or accessing the backing
+array through a conflicting path still fails. Views of deeper projections
+keep the conservative reservation.
 
 When a subview directly initializes a local, the source stays reserved
 while both bounds are evaluated. In `auto q = view_mut(p, 0, a.len);`
