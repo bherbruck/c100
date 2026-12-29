@@ -298,8 +298,15 @@ def local_product():
 def field_publication(stream,zero):
     # A new proof for a different bit offset is valid in isolation.
     # A pinned session must still keep the previous image and revision.
-    pin = "pick@unsigned-field-v1=64:32:8"
-    data = b"module packed;"+extract_bits(64,8,32)+b"i32 revision(){return 1;}"
+    pinned_layout(stream,zero,"pick@unsigned-field-v1=64:32:8",extract_bits(64,8,32),
+                  b"/4294967296",b"/65536","call pick 4294967296",1)
+    pinned_layout(stream,zero,"pick@unsigned-pack-v1=32:8:21:8:10:8",
+                  pack_src(32,8,21,8,10,8,"pick"),b"*2097152",b"*4194304",
+                  "call pick 1 2 3",(1<<21)|(2<<10)|3)
+
+
+def pinned_layout(stream,zero,pin,decl,old,new,call,value):
+    data = b"module packed;"+decl+b"i32 revision(){return 1;}"
     with tempfile.TemporaryDirectory(prefix="field guards ") as tmp:
         src,proof = Path(tmp)/"packed.c100",Path(tmp)/"field.cert"
 
@@ -320,10 +327,10 @@ def field_publication(stream,zero):
                                       stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={"PATH":""}) as proc:
                     try:
                         assert request()["revision"]==1
-                        assert request("call pick 4294967296")["value"]==1
-                        update(data.replace(b"/4294967296",b"/65536"))
+                        assert request(call)["value"]==value
+                        update(data.replace(old,new))
                         assert not request("reload 1")["ok"]
-                        assert request("call pick 4294967296")["value"]==1
+                        assert request(call)["value"]==value
                         update(data.replace(b"return 1;",b"return 2;"))
                         assert request("reload 1")["revision"]==2
                         assert request("call revision")["value"]==2
@@ -1754,6 +1761,106 @@ def check_sum(issue,replay,interchange):
         assert replay(bad,good,"f",1).startswith(b"E070"),bad
 
 
+def pack_src(n,x,s,y,t,z,name="f"):
+    return (f"#pure #terminates u{n} {name}(u{x} a,u{y} b,u{z} c){{return "
+            f"cast<u{n}>(a)*{1<<s}+cast<u{n}>(b)*{1<<t}+cast<u{n}>(c);}}").encode()
+
+
+def pack_layouts():
+    for n in (32,64):
+        for x,y,z in product((8,16,32),repeat=3):
+            for t in range(z,n+1):
+                for s in range(t+y,n-x+1):
+                    yield n,x,s,y,t,z
+
+
+def pack_oracle(scan,folder,stream,zero):
+    # Check every ordered, disjoint placement. The per-function suite
+    # below also interchanges complete evidence for representative
+    # layouts. Here compare whole inventories in bounded batches.
+    cases = list(pack_layouts())
+    assert len(cases)==4452
+    prefix = b"module pack;"
+    for at in range(0,len(cases),64):
+        group = cases[at:at+64]
+        body = b"".join(pack_src(*p,f"f{i}") for i,p in enumerate(group))
+        rows = scan(prefix+body,individual=False)["functions"]
+        assert len(rows)==len(group)
+        for row,(n,x,s,y,t,z) in zip(rows,group):
+            assert row["ok"] and row["rule"]=="unsigned-pack-v1"
+            assert row["inputWidths"]==[x,y,z] and row["bitOffsets"]==[s,t,0]
+            assert row["width"]==n and row["signed"] is False
+    # Both execution engines must agree on zero, each input basis bit,
+    # all ones and a mixed pattern. The oracle uses shifts and bitwise OR.
+    tmp = folder/"pack.c100"
+    for layout in PACK_SAMPLES:
+        n,x,s,y,t,z = layout
+        values = [(0,0,0), (2**x-1,2**y-1,2**z-1)]
+        values.append(tuple(0xa5966677 % 2**w for w in (x,y,z)))
+        for j,width in enumerate((x,y,z)):
+            values.extend(tuple(1<<i if k==j else 0 for k in range(3)) for i in range(width))
+        checks = [f"#check(f({a},{b},{c})=={(a<<s)|(b<<t)|c});" for a,b,c in values]
+        code = prefix+pack_src(*layout)+b"i32 trial(){"+("".join(checks)+"return 42;}").encode()
+        tmp.write_bytes(code)
+        assert run(folder,stream,"--eval","trial",data=code)==b"42\n"
+        assert run(folder,zero,"eval",tmp,"trial")==b"42\n"
+
+
+PACK_SAMPLES = ((32,8,16,8,8,8),(32,16,16,8,8,8),(32,8,23,8,13,8),
+                (64,32,32,16,16,16),(64,8,56,8,45,32),(64,16,48,8,32,32))
+
+
+def check_pack(issue,replay,interchange):
+    prefix = b"module pack;"
+    for n,x,s,y,t,z in PACK_SAMPLES:
+        src = prefix+pack_src(n,x,s,y,t,z)
+        good = interchange(src,"f")
+        selector = f"unsigned-pack-v1={n}:{x}:{s}:{y}:{t}:{z}"
+        result = json.loads(replay(src,good,"f@"+selector))
+        assert result["requiredRule"]==selector and result["inputWidths"]==[x,y,z]
+        assert result["bitOffsets"]==[s,t,0]
+        rows = [r for r in good.splitlines() if r.startswith(b"pck ")]
+        assert len(rows)==3+n//4
+        data = [list(map(int,r.split()[1:])) for r in rows]
+        assert data[:2]==[[x,s,y,t],[z,n,s-t-y,t-z]]
+        bits = [0]*n
+        for offset,width,base in ((s,x,1),(t,y,33),(0,z,65)):
+            bits[offset:offset+width] = range(base,base+width)
+        assert sum(data[2:-1],[])==bits
+        assert sum(w<<(16*i) for i,w in enumerate(data[-1]))==(((2**x-1)<<s)|((2**y-1)<<t)|(2**z-1))
+    # The last layout matches the standard library. Mutate every field
+    # including unused bits and attack shift arithmetic with INT_MAX.
+    lines = good.splitlines(keepends=True)
+    for i in range(-19,0):
+        for j in range(1,5):
+            forged = lines.copy()
+            fields = lines[i].split()
+            fields[j] = str(int(fields[j]) ^ 1).encode()
+            forged[i] = b" ".join(fields)+b"\n"
+            assert replay(src,b"".join(forged),"f",1).startswith(b"E0700")
+    for bad in (good+lines[-1],good[:-len(lines[-1])],good.replace(lines[-2],lines[-3]),
+                good.replace(b"pck 16 48",b"pck 16 2147483647"),
+                good.replace(b"48 8 32",b"48 8 2147483647")):
+        assert bad!=good and replay(src,bad,"f",1).startswith(b"E0700")
+    shifted = prefix+pack_src(64,16,47,8,32,32)
+    other = interchange(shifted,"f")
+    assert replay(shifted,good,"f",1).startswith(b"E0700")
+    assert replay(shifted,other,"f@"+selector,1).startswith(b"E0700")
+    # Match the source and header when forging the multipliers.
+    # The first multiplier is one below its power. The second overlaps z.
+    for old,new in ((b"281474976710656",b"281474976710655"),(b"4294967296",b"2147483648")):
+        assert replay(src.replace(old,new),good.replace(old,new),"f",1).startswith(b"E0700")
+    for old,new in ((b"(a)",b"(b)"),(b"(c)",b"(a)"),(b"(b)",b"(c)"),
+                    (b"*4294967296",b"*4294967295"),(b"*4294967296",b"/4294967296"),
+                    (b"*281474976710656",b"*0"),(b"return ",b"#check(true);return "),
+                    (b"#pure ",b""),(b"#terminates ",b""),(b"u64",b"usize"),
+                    (b" c){",b" c)#requires(false){")):
+        bad = src.replace(old,new)
+        assert bad!=src
+        assert issue(bad,"f",1).startswith(b"E070"),bad
+        assert replay(bad,good,"f",1).startswith(b"E070"),bad
+
+
 def extract_bits(n,m,shift,name="pick",divide=True):
     value = f"(x/{1<<shift})" if divide else "x"
     return (f"#pure #terminates u{m} {name}(u{n} x)"
@@ -1968,7 +2075,7 @@ def coverage(folder, stream, zero):
     """Compare inventories and claims independently of the selected target."""
     src = folder / "inventory.c100"
 
-    def scan(data, status=0, reference=True):
+    def scan(data, status=0, reference=True, individual=True):
         src.write_bytes(data)
         def report(*args):
             p = subprocess.run(args, cwd=folder, input=data, capture_output=True,
@@ -1988,13 +2095,14 @@ def coverage(folder, stream, zero):
         if "functions" in seen:
             for row in seen["functions"]:
                 assert row["ok"] == bool(row["checked"]) == (row["certificate"] == "checked")
-                if row["ok"]:
+                if row["ok"] and individual:
                     name = row["function"]
                     proof = run(folder, stream, "--certify", name, data=data)
                     assert row == json.loads(run(folder, stream, "--replay-proof", name,
                                                  data=data+b"\0"+proof))
         return seen
 
+    pack_oracle(scan,folder,stream,zero)
     sum_oracle(folder,stream,zero)
     bit_oracle(scan,folder,stream,zero)
     share_oracle(scan)
@@ -2117,6 +2225,11 @@ def coverage(folder, stream, zero):
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
             assert row["certificate"] == ref["certificate"], (source,row["function"])
+            if ref["rule"] == "unsigned-pack-v1":
+                assert source.name=="workers.c100" and row["function"]=="make_job"
+                assert row["inputWidths"]==[16,8,32] and row["bitOffsets"]==[48,32,0]
+                assert {**ref,"trusted":row["trusted"]}==row
+                exchange(row,ref)
             if ref["rule"] == "unsigned-sum-v1":
                 assert source.name=="workers.c100" and row["function"]=="checked_sum"
                 assert {**ref,"trusted":row["trusted"]}==row
@@ -2192,7 +2305,7 @@ def coverage(folder, stream, zero):
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
         checked += observed["summary"]["checked"]
-    assert (total, checked) == (214, 47), (total, checked)
+    assert (total, checked) == (214, 48), (total, checked)
 
 
 def exercise(folder, stream, zero):
@@ -2305,6 +2418,7 @@ def exercise(folder, stream, zero):
         assert issue(bad, status=1) == replay(bad, good, status=1) == expected
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
+    check_pack(issue, replay, interchange)
     check_sum(issue, replay, interchange)
     check_bits(issue, replay, interchange)
     check_share(issue, replay, interchange)

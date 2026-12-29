@@ -1513,6 +1513,24 @@ bool policyTagged(i32 p,i32 end) {
     return io_read(p)==58 && policyHex(p+1,end,768,true);
 }
 
+// N:X:S:Y:T:Z pins the output width, three input widths and
+// the starting positions of the first two fields. Z starts at zero.
+bool policyPack(i32 p,i32 end) {
+    i32[6] part=[0,0,0,0,0,0];
+    usize i=0;
+    while (i<6) {
+        i32 q=endDigits(p);
+        if (q>end || (i<5 && (q==end || io_read(q)!=58)) || (i==5 && q!=end)) { return false; }
+        i32 v=natural(p,q);
+        if (v<0 || v>64 || (i==0 && v!=32 && v!=64)) { return false; }
+        if (i%2==1 && v!=8 && v!=16 && v!=32) { return false; }
+        part[i]=v;
+        p=q+1;
+        i=i+1;
+    }
+    return part[1]+part[2]<=part[0] && part[3]+part[4]<=part[2] && part[5]<=part[4];
+}
+
 bool policyBits(i32 p,i32 end) {
     i32 first=endDigits(p);
     if (first>=end || io_read(first)!=58) { return false; }
@@ -1605,6 +1623,7 @@ bool policyRule(i32 start,i32 stop) {
     if (a==7342757754787363170 && b==8528616471857263340 && c==49) { return unbound; } // branch-selection-v1
     if (a==7880115373536524137 && b==3597451891303937897 && c==0) { return unbound; } // integer-minimum-v1
     if (a==7880115373536524137 && b==3597451891303939169 && c==0) { return unbound; } // integer-maximum-v1
+    if (a==3299334737188681589 && b==219571033796848 && c==0) { return unbound || policyPack(p,stop); } // unsigned-pack-v1
     if (a==3299334737188681589 && b==1715398736627 && c==0) { return unbound; } // unsigned-sum-v1
     if (a==3299334737188681589 && b==28105090465887462 && c==0) { return unbound || policyBits(p,stop); } // unsigned-field-v1
     if (a==8312399364334582503 && b==219571021459688 && c==0) { return unbound; } // guarded-share-v1
