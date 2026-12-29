@@ -31981,8 +31981,10 @@ bool irCorePayload(i32 k) {
 
 i32 irCoreWidth(i32 k, i32 t) {
     // Logical width never depends on the packed native byte layout.
-    if (arrayType(k) && irCoreScalar(arrayElement(k))) { return arrayLength(k); }
-    if (sliceType(k) && element(k) == U8) { return 2; }
+    // Arrays include the full element width. Borrowed slices keep
+    // just the base and extent even when elements span multiple cells.
+    if (arrayType(k) && irCorePayload(arrayElement(k))) { return cells(k); }
+    if (sliceType(k) && irCorePayload(element(k))) { return 2; }
     if (tagged(k) && irCorePayload(successType(k)) &&
         (errorType(k) == 0 || irCorePayload(errorType(k)))) { return tagCells(k); }
     if (k == VOID || irCorePayload(k)) { return cells(k); }
@@ -36363,6 +36365,13 @@ i32 irFieldAddress(i32 t, i32 depth) {
     if (irTransform()) {
         if (depth >= 128 || !irCorePayload(k)) { reject(700,t); }
         if (reg(CLAUSE) != 0) { reject(400,t); }
+        // An indexed place already pays for the checked element
+        // address in irIndex. Charge only the field offset here and
+        // keep the original address for a write through a mutable view.
+        if (kind(base)==INDEX) {
+            irCoreCharge(1);
+            return irOffset(irIndex(base,depth+1),offset);
+        }
         // Both reads and writes form the base address and the field
         // offset. Only a temporary base evaluates a record value.
         irCoreCharge(2);

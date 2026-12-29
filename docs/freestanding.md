@@ -207,18 +207,26 @@ The language function receives no arguments. A `transform_main` object
 exports only `c100_transform`.
 
 The direct profile covers integer and Boolean calculations, enums,
-fixed scalar arrays, records with scalar fields, byte slices and views,
-direct calls, checked casts, contracts, loops and bounded call depth.
+records with scalar fields, direct calls, checked casts, contracts,
+loops and bounded call depth. Fixed arrays and shared or mutable
+slices can hold scalars or flat records. For example, the
+[ledger](../examples/ledger.c100) updates a record field through
+a mutable view, then sums the records through a shared view.
+Only byte slices cross the embedding boundary.
 `Option` and `Result` accept scalar or flat record payloads, including
 record errors. They support construction, copies, calls, matching and
-`?` propagation. Nested tags, array payloads, aggregate fields, arrays
-of records, allocation, pointer operations, floating point, indirect
+`?` propagation. Nested tags, array payloads, aggregate fields, nested
+arrays, allocation, pointer operations, floating point, indirect
 calls, workers and tasks remain outside this profile. Unsupported
 operations in unused concrete functions also cause rejection. The wider
 language profile remains available through the stage-zero driver.
 
+A slice descriptor costs two scratch cells regardless of element width.
+An array costs its length times the logical width of its element.
 Reading or writing a field charges the base address and field offset.
-A temporary base also pays for evaluating the complete record.
+In `rows[i].count` the checked index provides that address. There is no
+intermediate copy of the row. A temporary base also pays for evaluating
+the complete record.
 A tagged value holds a discriminant and space for its largest payload.
 Each `?` evaluates its operand once and reserves a success slot and
 a separate failure result at the enclosing function's full width.
