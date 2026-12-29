@@ -32,6 +32,8 @@ triangles and verify every output word. The [process pool study](pool.md)
 compares warm and cold calls with serial and isolated execution.
 The [uniform and skewed map comparison](map-scaling.md) adds C17,
 C++20 and Rust thread controls for the same total work.
+The [indexed loop comparison](worker-grain.md#indexed-loops-and-whole-array-maps)
+checks identical code and outputs with C100-selected worker counts.
 The [UTF-8 and JSON tests](text.md) compare every output word on both
 valid and malformed input. The [allocator tests](alloc.md) measure arena
 reuse, growing collections and mapping calls. These offline checks verify

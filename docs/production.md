@@ -152,7 +152,9 @@ both optimization settings. Keep timing separate from CI correctness.
 - [ ] [#12](https://github.com/bherbruck/c100/issues/12) Extend
   [indexed parallel loops](parallel-map.md#indexed-parallel-loops) beyond
   one assignment on two separate fixed arrays. In-place updates, general
-  ranges, host sizing under #10 and loop benchmarks under #8 remain open.
+  ranges, automatic host sizing under #10 and controlled throughput
+  measurements under #8 remain open. The [paired runner](../bench/worker-grain.md#indexed-loops-and-whole-array-maps)
+  checks map and loop code equivalence with opt-in C100 worker plans.
 - [ ] [#13](https://github.com/bherbruck/c100/issues/13) Add structured
   CPU work with linear handles, bounded admission and replay. Keep the
   cooperative executor responsive while joining.
