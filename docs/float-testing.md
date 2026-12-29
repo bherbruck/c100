@@ -76,3 +76,37 @@ seeded random words. It checks 13 operations and 18 conversions per
 triple, including the precise trap code on failed casts. This direct
 test isolates runtime behavior. The language-level suite above also
 exercises parsing, type checking, lowering and native code generation.
+
+## Changes to the floating-point environment
+
+After unpacking the standalone archive beside the stage-zero compiler, run
+
+```sh
+python3 tools/test_float_boundaries.py build/c100 build/c100-ir-linux-x86_64/bin/c100
+```
+
+This [native differential](../tools/test_float_boundaries.py) uses the
+public `build --c-imports` and `build --c-api` commands on Linux x86-64.
+It needs a C compiler for the trusted test adapter and caller. CI runs it
+in the foreign-code tests after the isolated package audit.
+
+The adapter selects 12 control-flow paths in each binary, first without
+changing the environment, then with x87 rounding changed, MXCSR rounding
+changed and sticky MXCSR flags set independently. Both rounding changes
+must trap at the first executed floating-point operation. The test derives
+the exact T0014 byte span from the source for branches, loop backedges,
+indirect callbacks, a call in the right operand and a shared postcondition.
+An earlier failed check must keep its T0003 span. Exits that skip every
+subsequent operation must succeed. Sticky flags alone must also succeed.
+
+A C caller changes flush-to-zero between invocations of one exported
+function. An empty loop and a skipped branch still commit their writes.
+An earlier check or a floating-point trap leaves the result and mutable
+view unchanged, including after a previous failed call. Restoring the
+controls permits the same nested operation to commit again.
+
+On the 0.175 development builds with LLVM 19.1.7 and GCC 14.2, the
+original and revised environment guards each passed all 192 executable
+runs and 28 library calls across the two compilers and optimization
+levels 0 and 2. The test changes controls synchronously on the calling
+thread. It does not simulate asynchronous changes during an instruction.

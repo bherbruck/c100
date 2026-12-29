@@ -436,6 +436,7 @@ jobs:
           python3 bench/text.py --standalone build/c100-ir-linux-x86_64/bin/c100 --standalone-only --check
           python3 tools/test_network_programs.py --tls --stream "$direct" build/c100
           python3 tools/test_seed_import_native.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_float_boundaries.py build/c100 build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_real_sqrt.py build/c100 build/stage1 build/stage2 build/stage3 build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_platform.py --stream "$direct" --zero build/c100 --trace
           python3 tools/test_seed_certificates.py --stream "$direct" --zero build/c100 --guarded-live

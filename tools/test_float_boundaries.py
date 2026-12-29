@@ -1,0 +1,232 @@
+"""Linux x86-64 FP environment differential through both public native CLIs.
+
+Pass the stage-zero and installed c100 executables. Each compiler builds
+an importing executable and an exported shared library at both opt levels.
+Only test C adapters set control words. No generated IR is modified.
+"""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+PROGRAM = r"""module transitions;
+type Action = fn(i32) -> i32 #effects(alloc,external,block,io,clock,random,foreign);
+#extern_c i32 scenario();
+#extern_c i32 change(i32 n);
+
+i32 nested(i32 n){return change(n);}
+f64 alter(f64 a){
+    i32 discard=nested(1);
+    return a;
+}
+
+i32 post(bool early) #ensures(finite(1.0)) {
+    f64 x=1.25;
+    #check(x+1.0==2.25);
+    if(early){
+        i32 discard=nested(1);
+        return 7;
+    }
+    #check(x>1.0);
+    return 7;
+}
+
+i32 branch(i32 n) {
+    f64 x=2.0;
+    if(n==1){ x=x*2.5; }
+    else { i32 discard=nested(1); }
+    if(n==2){return 7;}
+    if(n==3){#check(false);}
+    #check(x+2.0>=4.0);
+    return 7;
+}
+
+i32 cross(Action f, bool skip) {
+    f32 y=2.0;
+    y=y+0.5;
+    i32 i=0;
+    while(i<3) {
+        i=i+1;
+        if(i==2) {
+            i32 ignored=f(1);
+            if(skip){break;}
+            continue;
+        }
+        y=y*3.0;
+    }
+    return 7;
+}
+
+i32 backedge(){
+    f64 a=0.5;
+    i32 i=0;
+    while(i<3){
+        if(i==1){i32 discard=nested(1);}
+        a=a+0.5;
+        i=i+1;
+    }
+    return 7;
+}
+
+i32 operand(){
+    f64 b=1.0;
+    b=b+1.0;
+    b=b*alter(b);
+    return 7;
+}
+
+i32 cold(bool early){
+    i32 discard=nested(1);
+    f32 w=0.5;
+    if(early){w=w+0.75;}
+    w=w*4.0;
+    return 7;
+}
+
+i32 main(){
+    i32 n=scenario();
+    if(n<=3){return branch(n);}
+    if(n==4 || n==5){return cross(nested,n==5);}
+    if(n==6){return backedge();}
+    if(n==7){return operand();}
+    if(n<=9){return post(n==8);}
+    return cold(n==10);
+}
+"""
+
+ADAPTER = r"""#include <stdlib.h>
+int32_t c100_import_scenario(void) { return atoi(getenv("FP_CASE")); }
+int32_t c100_import_change(int32_t n) {
+    unsigned mode=atoi(getenv("FP_MODE"));
+    if(mode==0){ return n; }
+    if(mode==1){
+        unsigned word=0x077f;
+        __asm__ __volatile__("fldcw %0" : : "m"(word) : "memory");
+    } else {
+        unsigned word=mode==2 ? 0x3f80 : 0x1fbf;
+        __asm__ __volatile__("ldmxcsr %0" : : "m"(word) : "memory");
+    }
+    return n;
+}
+"""
+
+LIBRARY = r"""module receipt;
+f64 scale(f64 x){ return x*2.0; }
+pub f64 first(slice_mut<f64> data,i32 count) {
+    data[0]=4.5;
+    #check(count>=0);
+    i32 k=0;
+    while(k<count){
+        if(k==1){data[1]=scale(data[0]);}
+        k=k+1;
+    }
+    return data[0];
+}
+"""
+
+CALLER = r"""#include "c100.h"
+#include <assert.h>
+#include <string.h>
+
+static void probe(int count, int expected) {
+    double slots[]={17.0, 42.0}, before[2], out=99.0;
+    memcpy(before,slots,sizeof slots);
+    assert(c100_receipt_first(slots,2,count,&out)==expected);
+    if(expected){
+        assert(!memcmp(slots,before,sizeof slots) && out==99.0);
+    } else {
+        assert(slots[0]==4.5 && slots[1]==(count>1 ? 9.0 : 42.0) && out==4.5);
+    }
+}
+
+int main(void) {
+    unsigned saved;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(saved));
+    unsigned bad=saved|0x8000u;
+    probe(2,0);
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(bad) : "memory");
+    probe(-1,3);
+    probe(0,0);
+    probe(1,0);
+    probe(2,14);
+    probe(2,14);
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(saved) : "memory");
+    probe(2,0);
+    return 0;
+}
+"""
+
+# Expected first affected expression, independent of compiler output.
+# None means no reachable FP operation after the adapter changed controls.
+SITES = (
+    "x+2.0",       # join after the other arm evaluated x*2.5
+    None,          # only the unchanged arm ran
+    None,          # early return bypasses the join
+    "#check(false);",  # an earlier integer check wins
+    "y*3.0",       # foreign effect via a callback and continue
+    None,          # the same callback followed by break
+    "a+0.5",       # first static call precedes the first FP site in a loop
+    "b*alter(b)",  # the right operand changes the mode
+    "finite(1.0)", # early return to a shared postcondition
+    None,          # the other return leaves controls intact
+    "w+0.75",      # first use in the branch
+    "w*4.0",       # bypass the branch, check at the join
+)
+
+
+def check(argv, status=0, error=b"", env=None):
+    p = subprocess.run(argv, capture_output=True, timeout=90, env=env)
+    assert (p.returncode, p.stdout, p.stderr) == (status, b"", error), (
+        argv, env, status, error, p.returncode, p.stdout[:250], p.stderr[:500])
+
+
+def verify(folder, driver, level):
+    source = folder / "test.c100"
+    executable = folder / "test"
+    adapter = folder / "boundary.c"
+    library = folder / "receipt"
+    source.write_text(PROGRAM)
+    adapter.write_text(ADAPTER)
+    build = [driver, "build", source, "--opt", level]
+    check([*build, "--c-imports", adapter, "-o", executable])
+    # Default, x87 rounding, MXCSR rounding and sticky flags (not modes).
+    for mode in range(4):
+        for index, site in enumerate(SITES):
+            env = dict(PATH="", FP_CASE=str(index), FP_MODE=str(mode))
+            if site == "#check(false);":
+                trap = "T0003"
+            elif site and mode in (1, 2):
+                trap = "T0014"
+            else:
+                check([executable], 7, env=env)
+                continue
+            assert PROGRAM.count(site) == 1
+            start = PROGRAM.index(site)
+            diagnostic = f"{trap} at [{start},{start+len(site)})\n".encode()
+            check([executable], 101, diagnostic, env)
+
+    # Reuse one process and alternate good/bad calls. The first staged
+    # write precedes all checks, the second depends on a nested FP call.
+    source.write_text(LIBRARY)
+    adapter.write_text(CALLER)
+    check([*build, "--c-api", "-o", library])
+    caller = folder / "caller"
+    check([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+           "-I", library, adapter, library / "libc100.so", "-o", caller])
+    check([caller], env={"PATH": ""})
+    print(f"{driver} O{level} passed 48 FP paths and 7 staged calls", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("zero", type=Path)
+    parser.add_argument("installed", type=Path)
+    if not __debug__:
+        parser.error("FP differential requires enabled assertions")
+    args = parser.parse_args()
+    for compiler in (args.zero, args.installed):
+        for opt in ("0", "2"):
+            with TemporaryDirectory() as tmp:
+                verify(Path(tmp), compiler.resolve(strict=True), opt)
