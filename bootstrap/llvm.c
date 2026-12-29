@@ -214,6 +214,24 @@ static void floating_environment(Emitter *e, Ins x) {
     }
 }
 
+/* The largest unsigned input is smaller than 2^64, within the finite
+ * range of both formats. Round once in the destination precision after
+ * validating controls. No NaN packing or lossy intermediate is needed. */
+static void integer_to_float(Emitter *e, Ins x) {
+    unsigned src=x.b&255, dst=x.imm&255;
+    const char *type=dst==32 ? "float" : "double";
+    floating_environment(e,x);
+    unsigned a=narrow(e,x.a,src), value=++e->id, raw=++e->id;
+    line("  %%v%u = %citofp i%u %%v%u to %s\n",value,(x.b&SIGNED) ? 's' : 'u',src,a,type);
+    line("  %%v%u = bitcast %s %%v%u to i%u\n",raw,type,value,dst);
+    if (dst==32) {
+        unsigned word=++e->id;
+        line("  %%v%u = zext i32 %%v%u to i64\n",word,raw);
+        raw=word;
+    }
+    store(e,x.dst,raw);
+}
+
 /* Keep source operands as words at frame boundaries, including NaN payloads.
  * No fast-math flags or implicit multiply/add contraction. */
 static void floating(Emitter *e, Ins x) {
@@ -344,6 +362,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     case K_OP: number(e, x); break;
     case K_FLOAT: floating(e,x); break;
     case K_FLOAT_CAST:
+        if (!(x.b&FLOATING)) { integer_to_float(e,x); break; }
         a=load(e,x.a);
         line("  %%v%u = call i64 @rt_float_cast(ptr %%m, i32 %u, i32 %" PRIu64 ", i64 %%v%u, i64 %zu, i64 %zu)\n",
              z,x.b,x.imm,a,s,end);
@@ -950,7 +969,9 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         }
         bool *fp_targets=NULL;
         if (!core && !e->async) {
-            for (unsigned i=0; i<f->count; ++i) if (f->code[i].op==K_FLOAT) {
+            for (unsigned i=0; i<f->count; ++i) {
+                Ins x=f->code[i];
+                if (x.op!=K_FLOAT && !(x.op==K_FLOAT_CAST && !(x.b&FLOATING))) continue;
                 /* Fall back to independent guards if this optional pass
                  * cannot afford a byte per instruction. */
                 fp_targets=calloc(f->count,sizeof *fp_targets);
