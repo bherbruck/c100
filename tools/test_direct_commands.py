@@ -3437,6 +3437,120 @@ def body_times(row):
         assert times["relocate"] == 0, row
 
 
+def callback_bench_commands(folder, zero):
+    """Edit a worker behind a cold task without exposing callback handles."""
+    import json
+    import shlex
+    import shutil
+
+    cli = folder / "bin/c100"
+    stream = cli.with_name("c100-ir")
+    with tempfile.TemporaryDirectory(prefix="async edits ", dir=folder) as tmp:
+        work = Path(tmp)
+        root, pins, tools = (work / name for name in ("app", "pins", "tools"))
+        for path in (root, pins, tools):
+            path.mkdir()
+        for name in ("cat", "cmp", "cp", "dd", "mktemp", "rm"):
+            (tools / name).symlink_to(shutil.which(name))
+        launched = work / "native-launch"
+        backend = tools / "forbidden"
+        backend.write_text("#!/bin/sh\n: > " + shlex.quote(str(launched)) + "\nexit 1\n")
+        backend.chmod(0o700)
+        env = dict(PATH=str(tools), TMPDIR=tmp, C100_LLC=str(backend), C100_LD=str(backend))
+        src = root / "main.c100"
+        dep = root / "workers.c100"
+        pin = pins / "main.c100.lock"
+        signature = "async fn(i32)->i32 #effects(suspend)"
+        alias = "type Step=" + signature + ";\n"
+        workers = ("async i32 increment(i32 x){await yield_now();return x+1;}",
+                   "async i32 twice(i32 x){return x*2;}",
+                   "async i32 trap(i32 x){return x/0;}",
+                   "async i32 timer(i32 x){await sleep_ticks(1);return x;}")
+
+        def run(old, new, *, target=("answer",), expected=None, locked=False, native=False):
+            paths = [src] + ([dep, pin] if project else [])
+            saved = [path.read_bytes() for path in paths]
+            args = ["--project", root] if project else [src]
+            if locked:
+                args.extend(["--locked", pins])
+            args.extend(["--replace", old, new])
+            if native:
+                args.extend(["--native", backend, backend])
+            proc = subprocess.run([cli, "bench", *args, "--samples", "2", "--warmup", "1",
+                                   "--call", *target], capture_output=True, timeout=30, env=env)
+            assert [path.read_bytes() for path in paths] == saved and not launched.exists()
+            assert not list(work.glob(".c100.*"))
+            if expected is None:
+                assert proc.returncode == 2 and not proc.stdout and proc.stderr, (args, target, proc)
+                return
+            assert proc.returncode == 0 and not proc.stderr, (args, proc)
+            data = json.loads(proc.stdout)
+            assert data["engine"] == "standalone-vm" and data["results"] == [42, expected], data
+            assert data["samples"] == 2 and data["warmup"] == 1 and len(data["cold_us"]) == 2
+            assert data["totals"]["semantic_checked"] >= 4, data
+            if project:
+                graph = data["project"]
+                assert graph["locked"] == locked and graph["result_bits"] == [
+                    "000000000000002a", f"{expected:016x}"], graph
+
+        for project in (False, True):
+            prefix = "workers." if project else ""
+            for inline in (False, True):
+                decls = list(workers) if inline else [alias, *workers]
+                if project:
+                    dep.write_text("module workers;\n" + "\n".join("pub " + d for d in decls))
+                    header = "import workers;"
+                else:
+                    header = "\n".join(decls)
+                ty = signature if inline else prefix + "Step"
+                # Reassignment must preserve the pending constructor and
+                # the second callback must survive the parent's suspension.
+                text = ("module edits;" + header + f"""
+async i32 apply({ty} cb,i32 n){{return await cb(n);}}
+async i32 answer(){{
+    {ty} op={prefix}increment;
+    auto pending=op(20);
+    op={prefix}twice;
+    i32 n=await pending;
+    return await apply(op,n);
+}}
+i32 main(){{return 0;}}
+""")
+                if not inline:
+                    text += f"{ty} factory(){{return {prefix}increment;}}"
+                src.write_text(text)
+                if project:
+                    pin.write_bytes(subprocess.check_output(
+                        ["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                         "lock", stream, root, folder], env=env, timeout=10))
+                assert subprocess.check_output([zero, "eval", src, "answer"], timeout=15) == b"42\n"
+                run("op(20)", "op(21)", expected=44, locked=project)
+                run("op="+prefix+"increment", "op="+prefix+"twice", expected=80)
+                run("op="+prefix+"increment", "op="+prefix+"trap", locked=project)
+                run("op="+prefix+"increment", "op="+prefix+"timer")
+                run("op(20)", "op(21)", native=True, target=("main",), locked=project)
+                if not inline:
+                    for target in (("factory",), ("apply", "1", "20"), ("@1",)):
+                        run("op(20)", "op(21)", target=target)
+                if not project:
+                    run("x+1", "x+2", expected=44)
+                    run("x+1", "x/0")
+                    run("op(20)", "op(true)")
+                    # Interactive sessions still have handles. Raw benchmark
+                    # packets cannot select even a valid zero-argument slot.
+                    data = subprocess.check_output([stream, "--live", src], env=env,
+                                                   input=b"handle answer\nquit\n", timeout=10)
+                    handle = json.loads(data.splitlines()[1])["handle"]
+                    assert handle.startswith("@")
+                    edit = work / "edited.c100"
+                    edit.write_text(text.replace("op(20)", "op(21)"))
+                    raw = subprocess.run([stream, "--bench", src, edit], env=env,
+                                         input=f"call 1 0\ncall {handle}\n".encode(),
+                                         capture_output=True, timeout=10)
+                    assert raw.returncode == 2 and not raw.stdout, raw
+    print("Async callback edits passed files, locked projects, traps and handle restrictions")
+
+
 def project_bench_commands(folder):
     import json
     import shutil
@@ -3861,6 +3975,7 @@ if __name__ == "__main__":
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         bench_commands(folder)
         project_bench_commands(folder)
+        callback_bench_commands(folder, BUILD / "c100")
         imported_type_errors(folder, BUILD / "c100")
         identity_commands(folder)
         discovery_commands(folder)

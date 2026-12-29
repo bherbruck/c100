@@ -9883,7 +9883,7 @@ void vmType(i32 k, i32 t) {
     }
     while (sequence(k)) { k = element(k); }
     if (k < 0) {
-        if (liveMode() && asyncDecl(-k) && !liveInteractive()) { reject(700,t); }
+        if (liveMode() && asyncDecl(-k) && !liveSupportsTasks()) { reject(700,t); }
         return;
     }
     if (!recordType(k) && !tagged(k)) { vmScalar(k,t); }
@@ -12076,7 +12076,9 @@ bool liveInteractive() {
     return !liveNative() && (io_lock(23,0,0)==0 || namedLive());
 }
 
-// The benchmark drains a fresh worker without enabling task commands.
+// The interpreted benchmark drains a fresh worker. Its guest can use
+// task and callback types without enabling interactive task commands
+// or function handles on the benchmark's scalar interface.
 bool liveSupportsTasks() {
     return liveInteractive() || (!liveNative() && io_lock(23,0,0)==4);
 }
@@ -14371,6 +14373,9 @@ i32 benchSession() {
     }
     if (samples<1 || samples>256 || warm<0 || warm>64 ||
         pos!=io_async(-2,-2) || liveLine()!=1) { return 2; }
+    // A private benchmark has no published handles. Match the CLI's
+    // named-target rule even if the raw worker is invoked directly.
+    if (vmByte(liveAfter(0))==64) { return 2; }
     i32 checked=0;
     i32 reused=0;
     i32 rev=0;
@@ -29438,7 +29443,7 @@ void aliasName() {
         set(PUBLIC, s + 1, TOKEN_CELLS);
     }
     if (refWord(at())) { set(KIND, at(), REF_SIG); }
-    if (liveMode() && peek() == ASYNC_SIG && !liveInteractive()) { reject(700,at()); }
+    if (liveMode() && peek() == ASYNC_SIG && !liveSupportsTasks()) { reject(700,at()); }
     if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
         set(TYPE_BINDING, s, -s);
@@ -30601,7 +30606,7 @@ void inlineSignature(bool define) {
     save(LEX_NEXT, s + 3);
     i32 first = t + 2;
     if (inlineAsync(t)) {
-        if (liveMode() && !liveInteractive()) { reject(700,t); }
+        if (liveMode() && !liveSupportsTasks()) { reject(700,t); }
         set(KIND,t,ASYNC_SIG);
         set(PUBLIC,s+1,TOKEN_CELLS);
         first = t + 3;

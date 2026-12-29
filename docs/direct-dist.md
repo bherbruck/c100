@@ -1113,7 +1113,15 @@ The results must be 42 and 43. Each call runs in a fresh worker with
 an empty input script and virtual time starting at zero. The execution
 interval includes scheduling the root, draining its children and
 collecting the result. A trap in any awaited task aborts the run.
-Native benchmarks still require synchronous programs.
+
+Interpreted file and project benchmarks can use [async callbacks](seed-async.md#named-async-callbacks)
+inside the program, including imported aliases and inline signatures.
+For the `pipeline` example in that section, replacing `op(20)` with
+`op(21)` changes the result of `answer` from 42 to 44. The pending task
+keeps its original target when the callback is reassigned. Select a
+root function by name. The benchmark interface does not pass or return
+function handles or expose task commands. Native benchmarks still
+require synchronous programs.
 
 The compiler first checks and calls the edited and original modules
 independently with reuse disabled. For native runs it also checks both
@@ -1673,8 +1681,9 @@ through this interface. The result grants no additional call forms.
 The `--bits` option applies only to synchronous calls. The `start` command
 requires a zero-argument async root returning `i32` or `u32`. Reloads
 preserve handles even when `extend` inserts a helper before the factory.
-Edits to async bodies receive a full check. Native live, foreground
-watches and edit benchmarks still reject async callback signatures.
+Edits to async bodies receive a full check. Native live sessions,
+native edit benchmarks and foreground watches still reject async
+callback signatures.
 
 Run the shared async suites from the checkout against an installed CLI.
 
