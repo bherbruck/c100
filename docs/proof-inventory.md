@@ -505,13 +505,14 @@ source is outside these counts.
 
 ### Standard library coverage
 
-Stage zero and the standalone compiler both prove all 1,862 obligations
+Stage zero and the standalone compiler both prove all 1,881 obligations
 for an entry importing all 25 standard modules. The test compares each
 source occurrence. Eight obligations come from `std.net.with_connection`
-and six from `std.net.with_datagrams`.
+and six from `std.net.with_datagrams`. The TLS budget and transfer
+helpers add 19 obligations.
 
 Checking each module in its own importer also passes all 25 strict
-runs. That counts 2,100 obligations because imported dependencies recur
+runs. That counts 2,119 obligations because imported dependencies recur
 in different reports. To check a single module, import it in a fresh
 local entry file.
 

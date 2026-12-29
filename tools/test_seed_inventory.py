@@ -1309,11 +1309,13 @@ def library_inventory(folder, cli, zero):
         assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
         d=json.loads(proc.stdout)
         assert d["ok"] and d["strict"] and not d["timeout"]
-        assert d["proved"]==len(d["obligations"])==1862
+        assert d["proved"]==len(d["obligations"])==1881
         for helper, count in (("continuation", 2), ("ascii_end", 10), ("punctuation", 1)):
             assert sum(o["function"]==helper for o in d["obligations"])==count
         assert sum(o["function"]=="with_connection" for o in d["obligations"])==8
         assert sum(o["function"]=="with_datagrams" for o in d["obligations"])==6
+        for helper, count in (("tls_budget", 3), ("tls_read_exact", 8), ("tls_write_all", 8)):
+            assert sum(o["function"]==helper for o in d["obligations"])==count
         assert d["unknown"]==d["refuted"]==0
         assert all(g["status"]=="proved" for g in d["obligations"])
         reports.append(d)
