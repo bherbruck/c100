@@ -273,6 +273,30 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "New secondary"):
                     enforce_baseline(previous, report)
 
+    def test_map_conflict_witness(self):
+        args = ["compiler", "check", Path("/example/main.c100")]
+        files = {"main.c100": b"other", "lib.c100": "/*λ*/a,a".encode()}
+        pair = dict(kind="parallel-map", input=dict(start=6, end=7), output=dict(start=8, end=9),
+                    elements=dict(start=1, end=2), suggestion="Use another array.")
+        row = dict(code="E0500", severity="error", file="/example/lib.c100",
+                   start=8, end=9, message="conflict", conflict=pair)
+
+        def inspect():
+            data = dict(ok=False, schema=1, revision="abc", diagnostics=[row])
+            result = CompletedProcess(args, 1, json.dumps(data).encode(), b"")
+            pairs = []
+            with patch("subprocess.run", return_value=result):
+                check(args, files=files, conflicts=pairs)
+            return pairs
+
+        self.assertEqual(inspect(), [(0, "lib.c100", pair)])
+        for change in (dict(input=dict(start=4, end=5)), dict(output=dict(start=8, end=10)),
+                       dict(elements=dict(start=1, end=1)), dict(elements=dict(start=False, end=1)),
+                       dict(suggestion=" ")):
+            row["conflict"] = dict(pair, **change)
+            with self.assertRaises(AssertionError):
+                inspect()
+
     def test_imported_specializations(self):
         source = Path("/example/main.c100")
         files = {"main.c100": b"call()", "lib.c100": b"other()"}

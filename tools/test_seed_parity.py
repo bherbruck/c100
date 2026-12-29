@@ -268,12 +268,14 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
             try:
                 contexts, messages = [], []
                 notes, observed_notes = [], []
+                conflicts, actual_conflicts = [], []
                 actual_contexts, actual_messages = [], []
                 revision, expected = check([zero, *args], files=files,
-                                           specializations=contexts, primary=messages, secondary=notes)
+                                           specializations=contexts, primary=messages, secondary=notes, conflicts=conflicts)
                 actual, got = check([cli, *args], files=files,
-                                    specializations=actual_contexts, primary=actual_messages, secondary=observed_notes)
+                                    specializations=actual_contexts, primary=actual_messages, secondary=observed_notes, conflicts=actual_conflicts)
                 compare_secondary(notes, observed_notes, origin, digest, secondary, differences)
+                assert actual_conflicts == conflicts, (origin, actual_conflicts, conflicts)
                 assert actual_contexts == contexts, (origin, actual_contexts, contexts)
                 if contexts:
                     frames["inputs"] += 1
@@ -395,7 +397,7 @@ def compare_tokens(zero, cli, source, data, origin, totals):
     totals["accepted"] += 1
 
 
-def check(argv, data=None, *, files=None, specializations=None, primary=None, secondary=None):
+def check(argv, data=None, *, files=None, specializations=None, primary=None, secondary=None, conflicts=None):
     p = subprocess.run(argv, input=data if data is not None else b"", capture_output=True,
                        env={"PATH": "", "LC_ALL": "C"}, timeout=15)
     assert p.returncode in (0, 1), (argv, p.returncode, p.stderr[:160])
@@ -407,6 +409,30 @@ def check(argv, data=None, *, files=None, specializations=None, primary=None, se
             assert not j["diagnostics"]
             return j["revision"], None
         diagnostics = j["diagnostics"]
+        if conflicts is not None:
+            # Compare the payload independently of display wording. A
+            # missing witness must fail even when E0500 and its span match.
+            for i, d in enumerate(diagnostics):
+                if "conflict" not in d:
+                    continue
+                pair = d["conflict"]
+                assert d["code"] == "E0500" and pair["kind"] == "parallel-map", d
+                name = str(Path(d["file"]).relative_to(argv[2].parent))
+                if files is None:
+                    assert d["file"] == str(argv[2]), d
+                    data = argv[2].read_bytes()
+                else:
+                    assert name in files, d
+                    data = files[name]
+                left, right, indices = pair["input"], pair["output"], pair["elements"]
+                assert all(type(span[k]) is int for span in (left, right, indices)
+                           for k in ("start", "end")), d
+                assert 0 <= left["start"] < left["end"] <= right["start"] < right["end"] <= len(data), d
+                assert (right["start"], right["end"]) == (d["start"], d["end"]), d
+                assert data[left["start"]:left["end"]] == data[right["start"]:right["end"]], d
+                assert 0 <= indices["start"] < indices["end"], d
+                assert isinstance(pair["suggestion"], str) and pair["suggestion"].strip(), d
+                conflicts.append((i, name, pair))
         first = diagnostics[0]
         if specializations is not None:
             # The JSON clients sort by source location. A caller can
@@ -834,17 +860,19 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         source.write_bytes(data)
         contexts, messages = [], []
         notes, observed_notes = [], []
+        conflicts, actual_conflicts = [], []
         revision, expected = check([zero, "check", source, "--json"],
-                                   specializations=contexts, primary=messages, secondary=notes)
+                                   specializations=contexts, primary=messages, secondary=notes, conflicts=conflicts)
         got = check([stream, "--check"], data)
         if cli:
             compare_tokens(zero, cli, source, data, origin, token_totals)
             actual_contexts, actual_messages = [], []
             actual_revision, diagnostic = check([cli, "check", source, "--json"],
-                                                specializations=actual_contexts, primary=actual_messages, secondary=observed_notes)
+                                                specializations=actual_contexts, primary=actual_messages, secondary=observed_notes, conflicts=actual_conflicts)
             if expected and expected == diagnostic:
                 compare_wording(expected[0], messages, actual_messages, origin, digest, wording, wording_gaps)
             compare_secondary(notes, observed_notes, origin, digest, secondary, differences)
+            assert actual_conflicts == conflicts, (origin, actual_conflicts, conflicts)
             assert actual_contexts == contexts, (origin, actual_contexts, contexts)
             if contexts:
                 frames["inputs"] += 1
