@@ -1,5 +1,5 @@
 module sample;
-import workers;
+import std.workers;
 
 // Explicit Linux x86-64 probe. These are private operations on one
 // descriptor in a single-threaded program. No paths or fds cross the ABI.

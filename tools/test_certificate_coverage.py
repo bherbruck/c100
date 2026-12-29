@@ -47,7 +47,7 @@ def libraries(tmp):
     proof=tmp/'standalone.cert'
     checked=total=0
     sources=sorted((ROOT/'std').glob('*.c100'))
-    assert len(sources)==25 and ROOT/'std/real.c100' in sources
+    assert len(sources)==26 and ROOT/'std/real.c100' in sources
     for src in sources:
         rows=report(src)
         if src.name=='real.c100':
@@ -67,7 +67,7 @@ def libraries(tmp):
             else:
                 assert row['certificate']=='unsupported' and not proof.exists()
                 assert {k:v for k,v in row.items() if k not in ('start','end')}==single
-    assert (total,checked)==(191,42),(total,checked)
+    assert (total,checked)==(198,42),(total,checked)
     print(f'Coverage matched {total} library declarations and {checked} independent replays')
 
 

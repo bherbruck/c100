@@ -108,6 +108,7 @@ std/test.c100
 std/text.c100
 std/url.c100
 std/utf8.c100
+std/workers.c100
 std/ws.c100'
 standard_inventory() {
     [ ! -L std ] && [ -d std ] || fail "invalid standard library"

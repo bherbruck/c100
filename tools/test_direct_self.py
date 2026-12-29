@@ -67,7 +67,7 @@ def standard_catalog(install):
     """The staged planner must accept exactly the ordered library and its generated source."""
     planner = install / "bin/c100-plan"
     paths = sorted(p.relative_to(install) for p in (install / "std").glob("*.c100"))
-    assert paths and len(paths) == 25
+    assert paths and len(paths) == 26
     program = b"module catalog;\n" + b"".join(
         f"import std.{p.stem};\n".encode() for p in paths)
     names = [str(p).encode()+b"\0" for p in paths]

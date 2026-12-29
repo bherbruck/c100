@@ -3623,7 +3623,7 @@ sockets and loads no TLS provider.
 For each stage the offline audit expects 59 standard module reads and
 three local frames imports during locking. Lowering must repeat those
 reads under the same profiles. The separate library compilation must
-read all 25 standard modules in one process. The audit rejects extra
+read all 26 standard modules in one process. The audit rejects extra
 imports, duplicate reads, writes and unsafe path resolution.
 
 On the 97-source package, the original replay phase used 899 successful
@@ -3812,7 +3812,7 @@ cases in the interpreter. Both packaging and self-rebuild require the
 complete fixture inventory and matching expectations.
 The compiler checks every standard module against the staged
 installation. The rebuilt C100 planner checks the staged filenames
-against its own ordered list of 25 modules, then emits a module that
+against its own ordered list of 26 modules, then emits a module that
 imports them all. A second pass checks every byte before compilation.
 This uses the new planner even during an upgrade from a release that
 cannot generate the module. The [offline test](../.github/installed-package-ir.sh)

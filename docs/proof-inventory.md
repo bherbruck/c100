@@ -717,9 +717,9 @@ compilers with different analysis reasons.
 
 ### Standard library coverage
 
-Stage zero and the standalone compiler both prove all 1,917 obligations
-for an entry importing all 25 standard modules. The test compares each
-source occurrence. Eight obligations come from `std.net.with_connection`
+Stage zero and the standalone compiler both prove all 1,973 obligations
+for an entry importing all 26 standard modules. The test compares each
+source occurrence. The worker policy adds 56 obligations. Eight obligations come from `std.net.with_connection`
 and six from `std.net.with_datagrams`. The bounded server loop adds
 two thin callback checks and one counter overflow check. Its shared
 accept helper retains the existing callback check. The TLS control and transfer
@@ -728,8 +728,8 @@ obligations for two clock calls, a subtraction, a conversion and a wait.
 The TLS preflight now uses this same function. This replaces the former
 four polling sites and three separate sites in `tls_budget`.
 
-Checking each module in its own importer also passes all 25 strict
-runs. That counts 2,155 obligations because imported dependencies recur
+Checking each module in its own importer also passes all 26 strict
+runs. That counts 2,211 obligations because imported dependencies recur
 in different reports. To check a single module, import it in a fresh
 local entry file.
 

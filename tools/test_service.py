@@ -131,7 +131,7 @@ def discovery(folder):
     assert sqrt["verification"] == "unknown" and sqrt["examples"] == ["examples/radical.c100"]
     assert [e["id"] for e in real["examples"]] == sqrt["examples"]
     assert caps["runtimeABI"] == 4 and caps["capabilities"] == ["alloc", "async", "core", "io"]
-    assert {"std.net", "std.dns", "std.math", "std.real", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
+    assert {"std.workers", "std.net", "std.dns", "std.math", "std.real", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
             "std.utf8", "std.csv", "std.json", "std.stream", "std.compress", "std.http", "std.ws", "std.url", "std.base64", "std.position"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]

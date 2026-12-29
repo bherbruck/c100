@@ -176,9 +176,9 @@ of each staged word and leaves neighboring bytes untouched.
 
 ### Opt-in CPU limits
 
-The [workers module](../bench/workers.c100) chooses a map argument from
-a caller-supplied snapshot. It is ordinary checked C100. Place
-`workers.c100` under your application's import root and `import workers;`.
+Add `import std.workers;` to a module to choose a worker count from
+a caller-supplied snapshot. The [policy](../std/workers.c100) is part
+of the standard library. Its seven functions are pure and terminating.
 No C frontend or host calls are needed by the policy. For example,
 on a host with eight CPUs online, a six-CPU mask and 3.5 CPUs of quota,
 one synchronous caller can use three lanes.
@@ -265,8 +265,7 @@ a static executable without libc. Run from the source root and set
 ```sh
 set -eu
 mkdir -p build
-(cat bench/worker_sample.c100 && printf '\0' && cat bench/workers.c100) |
-  "$STREAM" --c-imports >build/sample.ll
+"$STREAM" --c-imports-project <bench/worker_sample.c100 3<bench 4<. >build/sample.ll
 llc -O=2 -filetype=obj -o build/sample.o build/sample.ll
 llc -O=2 -filetype=obj -o build/sample-linux.o bench/worker_sample.ll
 ld -static -e _start --build-id=none --fatal-warnings -o build/sample \

@@ -43,7 +43,7 @@ def policy_vectors():
     for name in ("online", "affinity", "user", "callers", "period", "quota"):
         cases.append((9, 3, 1, "Missing", {name: 0}))
     cases.append((9, 3, 1, "Missing", dict(unlimited=True)))
-    lines = ["module demo;import workers;i32 main(){"]
+    lines = ["module demo;import std.workers;i32 main(){"]
     lines.append("u8[5] cg=[48,58,58,47,10];u8[5] raw=[109,97,120,32,49];u8[2] bits=[255,1];"
                  "auto sampled=workers.linux_limits(view(cg,0,5),view(raw,0,5),view(bits,0,2),12,16,1,false);"
                  "auto allowed=workers.plan(100,16,sampled);"
@@ -88,12 +88,12 @@ def linux_vectors():
                          "auto decision=plan(32,16,observed);\n"
                          f"#check(decision.active=={active} && decision.width=={active});}}")
         calls.append(f"observe{i}();")
-    return w.POLICY.read_bytes() + ("\n".join(functions) + "\ni32 main(){" +
+    return w.stream_policy() + ("\n".join(functions) + "\ni32 main(){" +
                                     "".join(calls) + "return 42;}\n").encode()
 
 
 def maps(invalid=False):
-    src = w.POLICY.read_bytes() + b"""
+    src = w.stream_policy() + b"""
 #pure #terminates u32 copy(u32 x){return x;}
 #pure #terminates Option<u32> cancel(u32 x) #requires(x!=6) {
     if(x==2){return None;}
@@ -138,10 +138,9 @@ def exercise_limits(folder, stream, tools):
         assert w.cpu_max(malformed) == (0, 0, False)
     probe = folder / "demo.c100"
     probe.write_bytes(policy_vectors())
-    (folder / "workers.c100").write_bytes(w.POLICY.read_bytes())
     assert command([ZERO, "run", probe, "--print-result"]) == b"42\n"
-    batch = probe.read_bytes() + b"\0" + w.POLICY.read_bytes()
-    vectors = command([stream, "--modules-print-result"], batch)
+    vectors = command(["/bin/sh", "-c", 'exec "$1" --project-print-result < "$4" 3< "$2" 4< "$3"',
+                       "worker", stream.resolve(), folder, ROOT, probe])
     linux = linux_vectors()
     local = folder / "linux.c100"
     local.write_bytes(linux)

@@ -6,6 +6,12 @@ The compiler ships these ordinary C100 sources with the toolchain. The portable 
 
 [std.channels](../docs/channels.md) provides a bounded byte queue for a single coordinator. Its operations run in the portable core. The [task example](../examples/channels.c100) joins producers and drains the buffer after close.
 
+[std.workers](workers.c100) plans a parallel batch from explicit
+limits without opening files or creating threads. Pass
+`workers.plan(count, request, limits).width` as the map's fourth
+argument. See [CPU limits](../docs/seed-parallel-map.md#opt-in-cpu-limits)
+for valid quotas, serial replay and the standalone Linux sampler.
+
 Run from the repository root.
 
 ```sh

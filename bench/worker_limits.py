@@ -11,11 +11,19 @@ import tempfile
 import pool
 
 
-POLICY = Path(__file__).with_name("workers.c100")
+POLICY = Path(__file__).resolve().parents[1] / "std/workers.c100"
 MODES = {"threads": "--threads-result", "pool": "--print-result",
          "serial": "--serial-result", "isolated": "--isolated-result"}
 REASONS = ("Invalid", "Empty", "Serial", "Missing", "Requested", "Online",
            "Affinity", "Quota", "User", "Shared", "Length")
+
+
+def stream_policy():
+    # The isolated-process stream profile accepts a single module.
+    # Use the installed policy body under the workload's local name.
+    data = POLICY.read_bytes()
+    assert data.startswith(b"module std.workers;")
+    return b"module jobs;" + data[len(b"module std.workers;"):]
 
 
 def cpu_max(data):
@@ -90,7 +98,7 @@ def program(case, request, setup):
                        f"return {32*i} + cast<i32>(choice.active); }}"
                        for i, reason in enumerate(REASONS))
     src = src[len(start):].replace("i32 main(){", "i32 main(){\n    " + selection)
-    return POLICY.read_bytes() + src.replace("return 42;", report + "\n    return -1;").encode()
+    return stream_policy() + src.replace("return 42;", report + "\n    return -1;").encode()
 
 
 def measure(args, folder):

@@ -4351,7 +4351,7 @@ i32 caseVerdict(i32 want,i32 status,i32 size,i32 p,i32 end) {
 // The staged planner recognizes the complete ordered library independently
 // of the adapter's cold-bootstrap copy list. Names are packed low seven
 // bits first, just as in lit() and scheduleText().
-const i32 STANDARD_COUNT=25;
+const i32 STANDARD_COUNT=26;
 u64 standardName(i32 index) {
     /* async */ if (index==0) { return 26807794145; }
     /* base64 */ if (index==1) { return 1801415618786; }
@@ -4377,7 +4377,8 @@ u64 standardName(i32 index) {
     /* text */ if (index==21) { return 245248756; }
     /* url */ if (index==22) { return 1784181; }
     /* utf8 */ if (index==23) { return 119126645; }
-    /* ws */ if (index==24) { return 14839; }
+    /* workers */ if (index==24) { return 509719697209335; }
+    /* ws */ if (index==25) { return 14839; }
     return 0;
 }
 

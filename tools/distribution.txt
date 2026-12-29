@@ -344,7 +344,6 @@
 - bench/worker_limits.py
 - bench/worker_sample.c100
 - bench/worker_sample.ll
-- bench/workers.c100
 - bootstrap/README.md
 - bootstrap/accept.c
 - bootstrap/bench.c
@@ -849,6 +848,7 @@
 - std/text.c100
 - std/url.c100
 - std/utf8.c100
+- std/workers.c100
 - std/ws.c100
 - tests/cases/add_overflow.c100
 - tests/cases/and_skip.c100

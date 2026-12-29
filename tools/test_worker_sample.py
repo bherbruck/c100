@@ -35,10 +35,12 @@ def fixture():
 
 def exercise_sample(folder, stream, tools):
     stream = stream.resolve()
-    policy = (BENCH / "workers.c100").read_bytes()
 
     def build(source, adapter, level):
-        ir = command([stream, "--c-imports"], source + b"\0" + policy)
+        entry = folder / "sample.c100"
+        entry.write_bytes(source)
+        ir = command(["/bin/sh", "-c", 'exec "$1" --c-imports-project < "$4" 3< "$2" 4< "$3"',
+                      "sample", stream, folder, ROOT, entry])
         parts = []
         for name, module in (("probe", ir), ("linux", adapter)):
             obj = folder / (name + ".o")

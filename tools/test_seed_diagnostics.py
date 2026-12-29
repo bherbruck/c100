@@ -4812,7 +4812,7 @@ def compare(cli, zero):
         check(entry, status=1)
         entry.write_text("module probe; import std.uninstalled;")
         check(entry, status=1)
-        assert modules >= 104 and len(standard) >= 25
+        assert modules >= 104 and len(standard) >= 26
         print(f"Matched {modules} shipped inputs and {len(standard)} standard imports and shadow checks")
     check("--project", "examples/project", "--entry")
 

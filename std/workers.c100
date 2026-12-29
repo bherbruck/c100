@@ -1,4 +1,4 @@
-module workers;
+module std.workers;
 
 // Snapshot for one synchronous call. Quota and period are in the same
 // units. A cgroup "max" quota has unlimited=true and quota=0.
@@ -65,21 +65,39 @@ Plan plan(usize count, usize requested, Limits limits) {
     return Plan{width: budget, active: budget, reason: reason};
 }
 
+#pure #terminates
+Option<usize> checked_sum(usize a, usize b) {
+    if (a > 18446744073709551615 - b) { return None; }
+    return Some(a + b);
+}
+
+#pure #terminates
+Option<usize> append_digit(usize value, usize digit) {
+    usize twice = checked_sum(value, value)?;
+    usize four = checked_sum(twice, twice)?;
+    usize eight = checked_sum(four, four)?;
+    usize scaled = checked_sum(eight, twice)?;
+    return checked_sum(scaled, digit);
+}
+
 // Validate one canonical positive decimal field without ever evaluating
 // an overflowing multiply or sum. Zero is the invalid sentinel.
-#pure
+#pure #terminates
 usize positive(slice<u8> text, usize start, usize end) {
     if (start >= end || end > text.len || end - start > 20 || text[start] == 48) { return 0; }
     usize value = 0;
     usize i = start;
     while (i < end)
         #invariant(i <= end && end <= text.len)
+        #decreases(end - i)
     {
         usize ch = cast<usize>(text[i]);
         if (ch < 48 || ch > 57) { return 0; }
         usize digit = ch - 48;
-        if (value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5)) { return 0; }
-        value = value * 10 + digit;
+        match (append_digit(value, digit)) {
+            Some(v) => { value = v; }
+            None => { return 0; }
+        }
         i = i + 1;
     }
     return value;
@@ -116,7 +134,7 @@ usize population(slice<u8> mask) {
 
 // Caller grants only the complete bytes of /proc/self/cgroup, root
 // cpu.max and the affinity bitmap. No file access in the policy.
-pub #pure
+pub #pure #terminates
 Limits linux_limits(slice<u8> group, slice<u8> cpu_max, slice<u8> mask,
                     usize online, usize user, usize callers, bool serial) {
     usize affinity = population(mask);
@@ -127,9 +145,11 @@ Limits linux_limits(slice<u8> group, slice<u8> cpu_max, slice<u8> mask,
     usize end = cpu_max.len;
     if (end < 3 || end > 42) { return missing; }
     if (cpu_max[end - 1] == 10) { end = end - 1; }
+    if (end > cpu_max.len) { return missing; }
     usize space = 0;
     while (space < end && cpu_max[space] != 32)
         #invariant(space <= end && end <= cpu_max.len)
+        #decreases(end - space)
     {
         space = space + 1;
     }

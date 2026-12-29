@@ -6236,6 +6236,8 @@ def discovery_commands(folder):
     assert compare("search", "STD") == hosted
     assert compare("search", "empty slice", "--target=x86_64-pc-linux-gnu") == hosted
     assert compare("describe", "std.math.midpoint") == hosted
+    assert compare("describe", "std.workers.plan") == hosted
+    assert compare("describe", "std.workers.linux_limits") == hosted
     assert compare("describe", "std.real.sqrt") == hosted
     assert compare("examples", "std.real") == hosted
     assert compare("examples", "std.stream") == hosted
@@ -6698,6 +6700,21 @@ def thread_commands(folder):
             assert not result.stderr, result
         return result.stdout
 
+    # Obtain a width from the installed library with no local copy.
+    # The library sees a 3.5 CPU quota and a 6 CPU affinity mask.
+    planned = root / "planned.c100"
+    setup = """auto limits=workers.Limits{online:8,affinity:6,quota:350000,period:100000,
+        unlimited:false,user:4,callers:1,serial:false};
+    auto choice=workers.plan(input.len,8,limits);
+    #check(choice.width==3 && choice.reason==workers.Reason.Quota);
+    parallel_map(input,output,worker.add_five,choice.width);"""
+    first = main.index("parallel_map(")
+    tail = main.index(";",first)+1
+    planned.write_text("module planned;import worker;import std.workers;i32 main()"+
+                       main[:first]+setup+main[tail:])
+    for flags in ([], ["--threads", "--opt", "0"], ["--threads", "--opt", "2"]):
+        assert invoke("run",planned,"--root",root,*flags,"--print-result")==b"0\n"
+    planned.unlink()
     invoke("lock", *project, "--entry", "-o", pins)
     for i, (source, options) in enumerate(((file, []), (pinned, []),
                                             (file, ["--print-result"]), (locked, ["--print-result"]))):
