@@ -2115,6 +2115,83 @@ exec "$ENGINE" "$@"
     assert not list(app.glob(".c100.*"))
     subprocess.run([folder/"bin/c100", "lock", "--project", app, "--verify", target],
                    cwd=app, env={"PATH": ""}, check=True, timeout=30)
+    # The second test has no imports. A change after its check would
+    # escape a launcher that only visits each graph once. Repeat with
+    # an existing lock directory, keeping --verify offline.
+    helper.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --check-json ] && [ "$CHANGE" = silent ]; then exit 0; fi
+"$ENGINE" "$@"
+if [ "$1" = --check-project-locked ]; then
+    if [ ! -e "$MARK" ]; then : > "$MARK"; exit 0; fi
+    case $CHANGE in
+        edit) printf ' ' >> "$VICTIM" ;;
+        insert) : > "$VICTIM/.unexpected" ;;
+        extra)
+            for f in "$VICTIM"/.c100.*/locks; do : > "$f/.unexpected"; done ;;
+        replace)
+            "$MOVE" "$VICTIM" "$VICTIM.saved"
+            "$COPY" -R "$VICTIM.saved" "$VICTIM" ;;
+        parent)
+            "$MOVE" "$VICTIM" "$VICTIM.saved"
+            "$MAKE" "$VICTIM" ;;
+    esac
+fi
+""")
+    other = app/"parent"
+    other.mkdir()
+    creation = other/"fresh"
+    for verify, change, victim in ((False, "edit", dep), (False, "extra", other),
+                                   (False, "silent", other), (False, "parent", other),
+                                   (True, "edit", dep), (True, "edit", first),
+                                   (True, "replace", target), (True, "replace", tests),
+                                   (True, "insert", target), (True, "silent", other)):
+        before = victim.read_bytes() if victim.is_file() else None
+        args = ("--verify", target) if verify else ("-o", creation)
+        env = dict(os.environ, ENGINE=str(folder/"bin/c100-ir"), MARK=str(mark),
+                   CHANGE=change, VICTIM=str(victim), MOVE=shutil.which("mv"),
+                   COPY=shutil.which("cp"), MAKE=shutil.which("mkdir"))
+        if verify:
+            env["PATH"] = ""
+        result = subprocess.run([bin_dir/"c100", "lock", "--project", app, *args],
+                                cwd=app, capture_output=True, timeout=30, env=env)
+        assert result.returncode == 2 and not result.stdout and not creation.exists(), (change, result)
+        assert not list(app.rglob(".c100.*")), result
+        assert mark.exists(), (change, result)
+        mark.unlink()
+        if change == "edit":
+            assert victim.read_bytes() == before+b" "
+            victim.write_bytes(before)
+        if change == "insert":
+            (victim/".unexpected").unlink()
+        if change in ("replace", "parent"):
+            saved = Path(str(victim)+".saved")
+            if change == "parent":
+                assert not list(saved.iterdir()) and not list(victim.iterdir())
+            shutil.rmtree(victim)
+            saved.rename(victim)
+    subprocess.run([folder/"bin/c100", "lock", "--project", app, "--verify", target],
+                   cwd=app, env={"PATH": ""}, check=True, timeout=30)
+
+    # The private planner sorts by source names even when removing the
+    # .lock suffix changes the order. Omitted, duplicate and truncated
+    # checks or inventory markers invalidate the entire pass.
+    planner = bin_dir/"c100-plan"
+    def frame(raw, status=0):
+        result = subprocess.run([planner, "--interpret"], input=raw, capture_output=True, timeout=10)
+        assert result.returncode == status and not result.stderr, (raw, result)
+        if status:
+            assert not result.stdout
+        return result.stdout
+    assert frame(b"\0La.c100!.c100.lock\0a.c100.lock\0\0") == b"a.c100\na.c100!.c100\n"
+    row = b'\1{"schema":1,"revision":"r0123456789abcdef","ok":true,"diagnostics":[]}\n'
+    assert frame(b"\0V2\0"+row*2+b"\0") == b"0123456789abcdef"*2+b"\n"
+    for raw in (b"\0L\0", b"\0La.c100.lock\0", b"\0La.c100.lock\0a.c100.lock\0\0",
+                b"\0La.c100.lock\0.extra\0\0", b"\0L../a.c100.lock\0\0",
+                b"\0V1\0"+row, b"\0V2\0"+row+b"\0", b"\0V1\0"+row*2+b"\0",
+                b"\0V2\0"+row+row[1:]+b"\0", b"\0V2\0\1"+row+row[1:]+b"\0",
+                b"\0V1\0"+row.replace(b"true", b"false")+b"\0", b"\0V0\0\0"):
+        frame(raw, 2)
     print("Project lock revalidation rejected mid-build edits and preserved one complete winner")
 
 

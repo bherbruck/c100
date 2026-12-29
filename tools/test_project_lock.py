@@ -140,11 +140,11 @@ with tempfile.TemporaryDirectory(prefix='locks "offline" ') as folder:
     # Publication must also fail if the installed runner skips a required
     # pass, or if the per-file writer fails after opening private storage.
     if opts.standalone:
-        # Simulate a publisher without a verification action and a failed
+        # Simulate a publisher missing verification or recheck, and a failed
         # snapshot command. Both must leave the destination untouched.
         planner = driver.with_name("c100-plan")
         planner.rename(work / "saved")
-        for plan in ("5 3 0 5 67", "5 3 0 5 67 99"):
+        for plan in ("5 3 0 5 67", "5 3 0 5 67 99", "5 3 0 5 67 69"):
             planner.write_text(f"#!/bin/sh\nprintf '%s' '{plan}'\n")
             planner.chmod(0o700)
             run(*create, status=2)

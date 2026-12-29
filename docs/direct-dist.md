@@ -462,9 +462,10 @@ Use individual file commands for live input descriptors.
 
 A successful suite lock operation prints the number of locks and
 their directory after publication or verification. The installed
-launcher returns 1 if the dependency check finds a stale lock during
-publication. It returns 2 for a changed test inventory or a competing
-destination. Neither case replaces the destination.
+launcher returns 1 for a stale lock in the ordinary dependency check.
+A change detected during the final recheck, an incomplete report or a
+competing destination returns 2. These failures leave the destination
+untouched.
 
 From a checkout, run the shared project suite against the installed CLI.
 
@@ -482,16 +483,21 @@ result lines count as errors and make the command exit 2.
 
 Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. The planner
-orders separate write and verification passes. The launcher copies each
-root into private storage and writes its lock, then verifies every graph
-against the completed set. Before publishing, it compares the source bytes
-and repeats suite discovery. Competing writers to the same new directory
-can publish only one complete set. Verification rejects extra files.
+orders separate write, verification and final recheck passes. The launcher
+copies each root into private storage, writes its lock and verifies every
+graph against the completed set. It compares the source bytes and exact
+lock names, including hidden entries, around the final graph check. The
+planner requires one complete successful check per root. Use a destination
+parent without symlinks. The launcher holds the parent and staging
+directory open and checks their identities before a no-replace rename.
+Only one competing writer can publish the new set.
 
-A lock pins imports. Editing a root after publication is allowed. Use
-trusted, stable directories throughout. These per-file checks cannot
-exclude a write after the last check of that file. The source-bootstrap
-package uses its own locks.
+Verification with `--verify` reads the checked revisions before and after
+the ordinary locked pass to detect edits during verification. Every pass
+checks the canonical lock bytes. A root edit between commands remains
+valid if its import graph still matches. Keep the directories trusted and
+stable throughout a command. A write after the last check of an individual
+file can escape detection. The source-bootstrap package uses its own locks.
 
 ## Build or run an application
 

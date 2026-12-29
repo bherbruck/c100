@@ -384,8 +384,9 @@ directory_names() {
 project=
 entries=
 case $actions in
-    '61 '*|'62 '*|'66 68'|'67 69'|68|69|91|107|'143 144'|144|'157 '*|158)
+    '61 '*|'62 '*|'66 68 237'|'67 69 237'|'68 237'|'69 237'|91|107|'143 144 237'|'144 237'|'157 '*|158)
         project=${actions%% *}
+        case $project in 66|67|68|69|143|144) actions=${actions% 237} ;; esac
         actions=${actions#* }
         input_mode=$1
         input_end=${actions##* }
@@ -909,82 +910,6 @@ EOF
         if [ "$failures" != 0 ]; then exit 1; fi
         exit 0 ;;
 esac
-case $project in
-    66|67|68|69|143|144)
-        if [ -z "$pins" ]; then
-            [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'lock set requires a new directory'
-            [ ! "$parent" -ef "$root/tests" ] || fail 'cannot publish under tests'
-            scratch
-            pins=$work/locks
-            mkdir "$pins" "$work/inputs"
-            while IFS= read -r name; do
-                source=$work/inputs/$name
-                cp -P -- "$base/$name" "$source" || fail 'cannot snapshot project source'
-                [ -f "$source" ] && [ ! -L "$source" ] || fail 'unsafe project snapshot'
-                pin=
-                compile --lock-project > "$pins/$name.lock" || {
-                    status=$?
-                    printf 'c100 lock: failed to lock %s\n' "$base/$name" >&2
-                    exit "$status"
-                }
-            done <<EOF
-$names
-EOF
-        else
-            # Every expected name was validated above. Count all directory
-            # entries here so hidden extras and broken links also fail.
-            count=0
-            set +f
-            for f in "$pins"/* "$pins"/.[!.]* "$pins"/..?*; do
-                if [ -e "$f" ] || [ -L "$f" ]; then count=$((count+1)); fi
-            done
-            set -f
-            [ "$total" = "$count" ] || fail 'unexpected lock set entry'
-        fi
-        while IFS= read -r name; do
-            source=$base/$name
-            if [ -n "$out" ]; then source=$work/inputs/$name; fi
-            pin=$pins/$name.lock
-            case $actions in
-                68) compile --project-locked > /dev/null ;;
-                144) compile --c-api-project-locked "$@" > /dev/null ;;
-                69) compile --check-project-locked ;;
-                *) fail 'missing project verification pass' ;;
-            esac
-        done <<EOF
-$names
-EOF
-        if [ -n "$out" ]; then
-            # The root is deliberately absent from dependency locks.
-            # Compare every captured source after the locked graph pass.
-            directory "$root"
-            directory "$base"
-            while IFS= read -r name; do
-                [ -f "$base/$name" ] && [ ! -L "$base/$name" ] &&
-                    cmp -s -- "$work/inputs/$name" "$base/$name" ||
-                    fail 'project source changed while locking'
-            done <<EOF
-$names
-EOF
-            if [ "$project" = 67 ]; then
-                current=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
-                    fail 'invalid test inventory'
-                [ "$current" = "$names" ] || fail 'project inventory changed while locking'
-            fi
-            mv -Tn -- "$pins" "$out" || fail 'cannot publish lock set'
-            [ ! -e "$pins" ] || fail 'lock set already exists'
-        fi
-        case $project in
-            67|69)
-                verb=Verified; destination=$pins
-                if [ -n "$out" ]; then verb=Published; destination=$out; fi
-                noun=locks
-                if [ "$total" = 1 ]; then noun=lock; fi
-                printf '%s %s project %s in %s\n' "$verb" "$total" "$noun" "$destination" ;;
-        esac
-        exit 0 ;;
-esac
-
 # Multi-pass proof requests use one root snapshot and one private lock.
 # An import can change between passes. Require the exact same bytes in
 # every proof and in the final check, translation or VM campaign.
@@ -1388,6 +1313,122 @@ publish_directory() {
     mv -nT -- "$1" "$out" || fail 'cannot publish directory'
     [ ! -e "$1" ] || fail 'destination already exists'
 }
+# Freeze directory identities independently of user-supplied pathnames.
+# Verification uses only shell builtins and the installed C100 tools.
+lock_inventory() {
+    directory "$root"
+    directory "$base"
+    directory "$pins"
+    [ "$root" -ef /proc/self/fd/3 ] && [ "$base" -ef /proc/self/fd/8 ] &&
+        [ "$pins" -ef /proc/self/fd/6 ] || fail 'project or lock directory replaced'
+    if [ "$actions" = 69 ]; then
+        current=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
+            fail 'invalid test inventory'
+        [ "$current" = "$names" ] || fail 'project inventory changed while locking'
+    fi
+    # A direct comparison also rejects omitted, renamed and extra
+    # members with the same total count, including hidden entries.
+    current=$({ printf '\000L'; directory_names "$pins"; } | "$bin/c100-plan" --interpret) ||
+        fail 'invalid lock inventory'
+    [ "$current" = "$names" ] || fail 'lock set does not match the selected roots'
+    while IFS= read -r name; do
+        [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] &&
+            [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] &&
+            [ -r "$pins/$name.lock" ] || fail 'missing or unsafe project source or lock'
+        if [ -n "$out" ]; then
+            # The dependency lock deliberately excludes entry bytes.
+            cmp -s -- "$work/inputs/$name" "$base/$name" ||
+                fail 'project source changed while locking'
+        fi
+    done <<EOF
+$names
+EOF
+}
+lock_inputs() {
+    source=$base/$name
+    if [ -n "$out" ]; then source=$work/inputs/$name; fi
+    pin=$pins/$name.lock
+    [ -f "$source" ] && [ ! -L "$source" ] && [ -f "$pin" ] && [ ! -L "$pin" ] ||
+        fail 'missing or unsafe lock input'
+}
+# Check the entire graph under its canonical lock, including roots
+# checked before the final item. One missing or partial result makes
+# the C100 planner reject the complete pass.
+lock_receipts() {
+    {
+        kind=1
+        if [ "$actions" = 68 ]; then kind=3; fi
+        printf '\000V%s\000' "$total" || exit 2
+        while IFS= read -r name; do
+            lock_inputs
+            printf '\001' || exit 2
+            compile --check-json "$kind" "$source" "$root" "$bin/.." || exit 2
+        done <<EOF
+$names
+EOF
+        printf '\000'
+    } | "$bin/c100-plan" --interpret
+}
+case $project in
+    66|67|68|69|143|144)
+        destination=$pins
+        if [ -z "$pins" ]; then
+            destination=$out
+            [ ! "$parent" -ef "$root/tests" ] || fail 'cannot publish under tests'
+            reserve_directory
+            pins=$work/locks
+            mkdir "$pins" "$work/inputs"
+        fi
+        exec 3< "$root" 8< "$base" 6< "$pins"
+        if [ -n "$out" ]; then
+            while IFS= read -r name; do
+                source=$work/inputs/$name
+                cp -P -- "$base/$name" "$source" || fail 'cannot snapshot project source'
+                [ -f "$source" ] && [ ! -L "$source" ] || fail 'unsafe project snapshot'
+                pin=
+                compile --lock-project > "$pins/$name.lock" || {
+                    status=$?
+                    printf 'c100 lock: failed to lock %s\n' "$base/$name" >&2
+                    exit "$status"
+                }
+            done <<EOF
+$names
+EOF
+        else
+            lock_inventory
+            # Preserve the ordinary locked diagnostic on a stale set.
+            before=$(lock_receipts) || before=
+        fi
+        while IFS= read -r name; do
+            lock_inputs
+            case $actions in
+                68) compile --project-locked > /dev/null ;;
+                144) compile --c-api-project-locked "$@" > /dev/null ;;
+                69) compile --check-project-locked ;;
+                *) fail 'missing project verification pass' ;;
+            esac
+        done <<EOF
+$names
+EOF
+        lock_inventory
+        after=$(lock_receipts) || fail 'graph changed during project lock verification'
+        [ -n "$after" ] || fail 'missing project lock checks'
+        if [ -z "$out" ]; then
+            [ "$after" = "$before" ] || fail 'project changed during lock verification'
+        fi
+        lock_inventory
+        if [ -n "$out" ]; then publish_directory "$pins"; fi
+        case $project in
+            67|69)
+                verb=Verified
+                if [ -n "$out" ]; then verb=Published; fi
+                noun=locks
+                if [ "$total" = 1 ]; then noun=lock; fi
+                printf '%s %s project %s in %s\n' "$verb" "$total" "$noun" "$destination" ;;
+        esac
+        exit 0 ;;
+esac
+
 # The entry, import root and supplied pin may be in different trees.
 # Validate each path independently without resolving any indirect parent.
 api_file() {
