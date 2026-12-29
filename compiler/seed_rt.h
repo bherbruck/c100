@@ -297,20 +297,21 @@ static unsigned depth;
 
 /* Keep the caller's Machine and both staging arrays outside the
  * setjmp frame. No C100 output is touched until the join succeeds. */
-static inline uint64_t c100_invoke_map(Machine *m, MapJob job, const uint64_t *args,
+static inline uint64_t c100_invoke_map(Machine *m, MapJob job, MapJob second, const uint64_t *args,
                                        int start, int end, int cancellable) {
     if (setjmp(m->unwind)) return 0;
     if (cancellable) return rt_parallel_try(m, job, args, start, end);
-    rt_parallel(m, job, args, start, end);
+    if (second) rt_parallel_pair(m, job, second, args, start, end);
+    else rt_parallel(m, job, args, start, end);
     return args[1];
 }
 
-static inline uint64_t c100_run_map(MapJob job, uint64_t *cells, size_t count, size_t workers,
+static inline uint64_t c100_run_map(MapJob job, MapJob second, uint64_t *cells, size_t count, size_t workers,
                                     int start, int end, int cancellable) {
     Machine m = {0};
     m.depth = depth;
     uint64_t args[5] = {(uintptr_t)cells, count, (uintptr_t)(cells + count), count, workers};
-    uint64_t stop = c100_invoke_map(&m, job, args, start, end, cancellable);
+    uint64_t stop = c100_invoke_map(&m, job, second, args, start, end, cancellable);
     rt_clear(&m);
     if (m.trap) {
         free(cells);
@@ -335,7 +336,7 @@ static inline uint64_t *c100_map_cells(const void *input, size_t a, size_t size_
 
 /* The compiler has evaluated each argument once into a temporary. A
  * cancelled call discards even a complete prefix of successful jobs. */
-#define C100_MAP_BATCH(id,in,out,T,w,s,e,cancel) \
+#define C100_MAP_BATCH(id,second,in,out,T,w,s,e,cancel) \
     extern void c100_job_##id(Machine *, uint64_t *, uint64_t *); \
     uint64_t c100_stop = (in).n; \
     uint64_t *cells = c100_map_cells((in).d,(in).n,sizeof *(in).d, \
@@ -344,7 +345,7 @@ static inline uint64_t *c100_map_cells(const void *input, size_t a, size_t size_
         for (size_t i=0; i<(in).n; ++i) { \
             uint64_t v = 0; memcpy(&v, &(in).d[i], sizeof *(in).d); cells[i]=v; \
         } \
-        c100_stop = c100_run_map(c100_job_##id, cells, (in).n, w, s, e, cancel); \
+        c100_stop = c100_run_map(c100_job_##id, second, cells, (in).n, w, s, e, cancel); \
         if (c100_stop == (in).n) { \
             for (size_t i=0; i<(out).n; ++i) { \
                 T v; memcpy(&v, &cells[(in).n+i], sizeof v); (out).d[i]=v; \
@@ -353,10 +354,14 @@ static inline uint64_t *c100_map_cells(const void *input, size_t a, size_t size_
         free(cells); \
     }
 #define C100_MAP_CALL(id,in,out,T,w,s,e) do { \
-    C100_MAP_BATCH(id,in,out,T,w,s,e,0) \
+    C100_MAP_BATCH(id,NULL,in,out,T,w,s,e,0) \
+} while (0)
+#define C100_PAIR_CALL(id,alt,in,out,T,w,s,e) do { \
+    extern void c100_job_##alt(Machine *, uint64_t *, uint64_t *); \
+    C100_MAP_BATCH(id,c100_job_##alt,in,out,T,w,s,e,0) \
 } while (0)
 #define C100_TRY_CALL(id,in,out,T,w,s,end,dest) do { \
-    C100_MAP_BATCH(id,in,out,T,w,s,end,1) \
+    C100_MAP_BATCH(id,NULL,in,out,T,w,s,end,1) \
     (dest).ok = c100_stop == (in).n; \
     if ((dest).ok) (dest).p.v = c100_stop; \
     else (dest).p.e = c100_stop; \

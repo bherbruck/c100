@@ -84,7 +84,7 @@ void rt_release(Machine *m, uint64_t mark) {
 #include "map.h"
 /* A live generation uses the same synchronous execution budget, source
  * spans and slot table as its caller. No worker survives a reload. */
-static uint64_t serial_batch(Machine *m, MapJob job, const uint64_t *args,
+static uint64_t serial_batch(Machine *m, MapJob job, MapJob second, const uint64_t *args,
                              uint64_t s, uint64_t e, int cancellable) {
     if (!job || !map_arguments(args)) rt_fail(m,BOUNDS,s,e);
     uint64_t count=args[1];
@@ -95,7 +95,7 @@ static uint64_t serial_batch(Machine *m, MapJob job, const uint64_t *args,
     uint64_t i=0;
     for (;i<count;++i) {
         uint64_t in[]={0,src[i]}, option[2]={0};
-        job(m,cancellable ? option : temp+i,in);
+        (i==1 && second ? second : job)(m,cancellable ? option : temp+i,in);
         if (cancellable) {
             if (!option[0]) break;
             temp[i]=option[1];
@@ -107,11 +107,17 @@ static uint64_t serial_batch(Machine *m, MapJob job, const uint64_t *args,
 }
 
 void rt_parallel_serial(Machine *m, MapJob job, const uint64_t *args, uint64_t s, uint64_t e) {
-    serial_batch(m,job,args,s,e,0);
+    serial_batch(m,job,NULL,args,s,e,0);
+}
+
+void rt_parallel_pair_serial(Machine *m, MapJob first, MapJob second,
+                             const uint64_t *args, uint64_t s, uint64_t e) {
+    if (!second || args[1]!=2 || args[4]!=2) rt_fail(m,BOUNDS,s,e);
+    serial_batch(m,first,second,args,s,e,0);
 }
 
 uint64_t rt_parallel_try_serial(Machine *m, MapJob job, const uint64_t *args, uint64_t s, uint64_t e) {
-    return serial_batch(m,job,args,s,e,1);
+    return serial_batch(m,job,NULL,args,s,e,1);
 }
 #endif
 

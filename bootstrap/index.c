@@ -425,6 +425,14 @@ static void parallel_site(Node *n, Node *caller) {
     arguments(stdout,caller);
     printf(",\"worker\":\"%s.%s\",\"workerTypeArguments\":",fn->module->name,index_name(fn));
     arguments(stdout,fn);
+    if (n->flags & F_PARALLEL_BLOCK) {
+        Node *alt=node_extra(n)->detail.loop_names->binding;
+        if (alt!=fn) {
+            printf(",\"secondWorker\":\"%s.%s\",\"secondWorkerTypeArguments\":",
+                   alt->module->name,index_name(alt));
+            arguments(stdout,alt);
+        }
+    }
     fputs(",\"input\":",stdout);
     resolved(stdout,in->type);
     fputs(",\"output\":",stdout);

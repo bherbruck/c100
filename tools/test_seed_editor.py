@@ -1352,6 +1352,15 @@ def batch_hovers(args, folder):
             assert len(refs) == 3, refs
             client.change(uri, 19, PAIR.replace("job(b)", "job(left)"))
             assert "Expected independent parallel outputs" in client.diagnostics(uri, 19)[0]["message"]
+            from test_seed_parallel_map import PAIR_DISTINCT
+            client.change(uri, 20, PAIR_DISTINCT)
+            assert not client.diagnostics(uri, 20)
+            for worker in ("job", "other"):
+                refs = ask("references", span(PAIR_DISTINCT, worker), context={"includeDeclaration": True})
+                use = span(PAIR_DISTINCT, worker, 1)
+                assert len(refs) == 2 and use in [r["range"] for r in refs], refs
+                definition, = ask("definition", use)
+                assert definition["range"]["start"]["line"] == span(PAIR_DISTINCT, worker)["start"]["line"]
             client.request("shutdown")
             client.notify("exit")
             assert proc.wait(timeout=10) == 0

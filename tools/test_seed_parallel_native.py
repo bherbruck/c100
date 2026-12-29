@@ -94,8 +94,8 @@ PAYLOADS = (TRY_WORDS
             .replace("count==1", "count[0]==2"))
 
 
-def force_reverse_completion(ir):
-    # The three-element fixtures fail at view positions one and two.
+def force_reverse_completion(ir, count=3):
+    # Delay the penultimate claim (arm zero for a two-worker pair).
     # In this separate instrumented run, delay the earlier job until
     # the later one actually sets the stop bit. Bound the test wait.
     # The checked policy calls the private invokeJob operation. Keep
@@ -106,7 +106,7 @@ def force_reverse_completion(ir):
     ir += b"\n@testCount = internal global i64 0\n"
     entry = b"  store i32 %index, ptr %record"
     assert ir.count(entry) == 1
-    return ir.replace(entry, b"""  %claims = extractvalue %BatchWorker %args, 4
+    delayed = b"""  %claims = extractvalue %BatchWorker %args, 4
   %n = load atomic i64, ptr @testCount monotonic, align 8
   %second = icmp eq i32 %index, 1
   %small = icmp eq i64 %n, 3
@@ -125,7 +125,10 @@ stuck:
   call void @exit(i32 99)
   unreachable
 invoke:
-  store i32 %index, ptr %record""")
+  store i32 %index, ptr %record"""
+    delayed = delayed.replace(b"i32 %index, 1", b"i32 %index, " + str(count-2).encode())
+    delayed = delayed.replace(b"i64 %n, 3", b"i64 %n, " + str(count).encode())
+    return ir.replace(entry, delayed)
 
 
 def repeated(rounds):
@@ -3286,7 +3289,15 @@ i32 main(){
         elif not fault:
             assert "mmap(" not in trace and "munmap(" not in trace,trace[:1200]
 
+    from test_seed_parallel_map import PAIR_DISTINCT
+    mixed = command([stream, "--threads-result"], PAIR_DISTINCT.encode())
+    begin = PAIR_DISTINCT.index("parallel {")
+    end = PAIR_DISTINCT.index("}", begin)+1
+    pair_failure = f"T0007 at [{begin},{end})\n".encode()
     for level in (0,2):
+        _, pair = compile_module(folder, "pair", mixed, level, tools)
+        observed(pair, 2)
+        observed(pair, 1, fault="clone:error=EAGAIN:when=2", failure=pair_failure)
         _, restored=compile_module(folder,"restored",controls.replace(restore,poison+restore),level,tools)
         assert command([restored])==b"0\n"
         _, badfp=compile_module(folder,"badfp",controls.replace(restore,restore+poison),level,tools)
@@ -3422,7 +3433,11 @@ def exercise(folder, stream, tools):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
-            if name == "pair-late":
+            if name == "pair-ordered":
+                race = force_reverse_completion(threaded, 2)
+                _, reversed_order = compile_module(folder, "reversed-pair", race, level, tools)
+                assert run(reversed_order, status=status) == reference, (name, level)
+            if name in ("pair-late", "pair-second"):
                 for variant in (ir, isolated, threaded, forced_serial):
                     _, observed = compile_module(folder, "rollback", watch_pair(variant), level, tools)
                     assert run(observed, status=status) == reference, (name, level)

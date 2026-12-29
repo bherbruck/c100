@@ -222,11 +222,20 @@ shell command.
 
 ## Ordered map calls
 
-A synchronous `parallel { x = job(a); y = job(b); }` uses one map and
-the same invocation grant as an explicit call. Each arm must use the
-same named scalar worker. The live frame owns two private two-cell
-buffers. Both destinations keep their old values until the batch joins
-successfully. Reloading the worker replaces it for both arms together.
+A synchronous `parallel { x = f(a); y = g(b); }` uses one map and
+the same invocation grant as an explicit call. The named scalar
+workers may differ if their parameter and result types match. The live
+frame owns two private two-cell buffers. Both destinations keep their
+old values until the batch joins successfully.
+
+Each map site has a read-only two-entry dispatch table in its caller's
+COMDAT group. Ordinary maps repeat one target. A pair uses its second
+entry for claim one. Both entries link directly to checked function
+ordinals in the sealed generation. Previously forked processes can read
+the table without borrowing the caller's stack. The serial path and
+pooled replay use the same entries. Native reuse checks both ordinals,
+so editing one worker body can retain the caller and relink the changed
+target. Replacing the caller replaces its table with it.
 
 A native live function can call `parallel_map` and `parallel_try_map`
 with checked scalar views and a named, pure, terminating worker.

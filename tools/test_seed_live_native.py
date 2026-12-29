@@ -3668,6 +3668,31 @@ i32 main(){return relay(41);}
 
 
 
+def mixed_reload(exe, source, tools):
+    from test_seed_parallel_map import PAIR_DISTINCT
+    program = PAIR_DISTINCT.split("#check(left")[0] + "return left+right;}"
+    for compiled in (False, True):
+        source.write_text(program)
+        args = native(exe, source, tools) if compiled else [exe, "--live", source]
+        with loan_session(args) as ask:
+            assert ask("call main --pool" if compiled else "call main")["value"] == 43
+            changed = program.replace("n+2", "n+3")
+            source.write_text(changed)
+            edited = ask("reload 1")
+            assert edited["revision"] == 2 and edited["ok"], edited
+            if compiled:
+                assert edited["native_emitted"] == 1, edited
+            assert ask("call main --threads" if compiled else "call main")["value"] == 44
+            # Replacing just the caller must link both prior declarations.
+            source.write_text(changed.replace("other(b)", "other(a)"))
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main --pool" if compiled else "call main")["value"] == 66
+            source.write_text(changed.replace("#pure #terminates i32 other", "i32 other"))
+            denied = ask("reload 3")
+            assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0400", denied
+            assert ask("call main")["value"] == 66
+
+
 def pair_reload(exe, source, tools):
     from test_seed_parallel_map import PAIR
     program = PAIR.split("#check(left")[0] + "return left+right;}"
@@ -3718,6 +3743,9 @@ def map_reload(exe, source, tools):
         reference = batch([exe, "--live", source], lines)
         assert result[1] == result[2] == result[3] == reference[1], (name, result, reference)
         assert result[1].get("trap", result[1].get("value")) == expected, name
+        if name in ("pair-ordered", "pair-second"):
+            expected_span = "#requires(n<31)" if name=="pair-ordered" else "#requires(n<9)"
+            assert text[result[1]["start"]:result[1]["end"]] == expected_span
         if name == "pair-trap":
             assert text[result[1]["start"]:result[1]["end"]] == "#requires(n!=31)"
         if name == "jobs-trap":
@@ -3838,6 +3866,7 @@ i32 twice(i32 n){return run(run(n));}
             assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0100", denied
             assert ask("call twice 36")["value"] == 42
 
+    mixed_reload(exe, source, tools)
     pair_reload(exe, source, tools)
     job_reload(exe, source, tools)
     pool_lifetime(exe, source, tools)

@@ -365,7 +365,11 @@ The inferred destination uses the same effects and default worker count.
   starts at the intrinsic name even for a parenthesized callee.
 - `operation` is `parallel_map` or `parallel_try_map`. `operationEffects`
   describes the batch. `worker` gives the qualified function name
-  and `workerTypeArguments` describes its specialization.
+  and `workerTypeArguments` describes its specialization. For a
+  `parallel { x = f(a); y = g(b); }` block, the first arm supplies these
+  fields. A distinct second worker adds `secondWorker` and
+  `secondWorkerTypeArguments` to this same record. The range covers
+  the entire block, and `defaultWorkers` is 2.
 - `input`, `output` and `result` are the checked types before any
   implicit array borrow. An explicit count sets `defaultWorkers` to
   null. The index never evaluates the count or predicts actual

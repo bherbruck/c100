@@ -5647,6 +5647,13 @@ i32 batchDefaultWorkers(i32 t) {
     return 1;
 }
 
+// Both names have independently passed batchWorker. Keep the single
+// worker lowering for identical arms and all ordinary map operations.
+i32 batchSecond(i32 t) {
+    if (kind(io_get(RIGHT,t))==ARRAY && valueType(t+4)!=valueType(t+11)) { return t+11; }
+    return 0;
+}
+
 // Acquire both complete loans in source order, before checking the
 // width expression. Neither view may be invalidated by a later argument.
 i32 parallelBatch(i32 t) {
@@ -6624,17 +6631,22 @@ void batchPrefix(i32 t) {
 
 // Like other callback adapters the actual thunk follows all generated
 // functions. The runtime owns the thread-local machine and ordered join.
-void batchJob(i32 t) {
+void batchThunk(i32 t,i32 id,i32 worker) {
     i32 input = io_get(RIGHT,t);
     i32 output = batchOutput(t);
-    i32 worker = batchJobSite(t);
     batchPrefix(t);
     /* JOB( */ chars(74079066); put(40);
-    num(t); put(44); functionName(-valueType(worker)); put(44);
+    num(id); put(44); functionName(-valueType(worker)); put(44);
     typeName(element(valueType(input))); put(44);
     typeName(element(valueType(output)));
     if (tagged(valueType(t))) { put(44); typeName(io_get(SYMBOL,-valueType(worker))); }
     put(41); put(10);
+}
+
+void batchJob(i32 t) {
+    batchThunk(t,t,batchJobSite(t));
+    i32 second=batchSecond(t);
+    if (second!=0) { batchThunk(t,second,second); }
 }
 
 // A checked indexed assignment can use a single named array in both
@@ -6695,9 +6707,14 @@ i32 emitBatch(i32 t) {
         v = newTemp(valueType(t));
         /* {0}; */ chars(123048125); line();
     }
-    batchPrefix(t);
+    i32 second=batchSecond(t);
+    if (second!=0) {
+        /* C100_PAIR_ */ chars(67049048); chars(48095080); chars(65073082); put(95);
+    } else { batchPrefix(t); }
     /* CALL( */ chars(67065076); chars(76040000);
-    num(t); put(44); temp(a); put(44); temp(b); put(44);
+    num(t); put(44);
+    if (second!=0) { num(second); put(44); }
+    temp(a); put(44); temp(b); put(44);
     typeName(element(valueType(output))); put(44); temp(w);
     put(44); position(start(t)); put(44); position(finish(t));
     if (v != 0) { put(44); temp(v); }
@@ -12101,7 +12118,7 @@ void pairBatch(i32 t) {
     indexedName(t+4);
     i32 confirmed=batchWorker(t+4,valueType(input),valueType(output),false);
     indexedName(t+11);
-    if (!directName(t+11) || valueType(t+11)!=valueType(t+4)) { sourceTypeError(t+11,PAIR_WORKER); }
+    i32 second=batchWorker(t+11,valueType(input),valueType(output),false);
     save(CURSOR,end);
     set(RIGHT,t,input);
     set(NEXT,input,output);
@@ -13521,7 +13538,11 @@ void vmExpr(i32 t, i32 depth) {
         else { vmEmit(VM_LITERAL,0,t); }
         // The worker is a checked, named function. Only this call
         // and its result staging repeat for subsequent inputs.
-        vmEmit(VM_MAP,0,t);
+        // A nonzero MAP operand selects a second checked declaration
+        // for claim one. Both arms still consume one CALL and one STAGE.
+        i32 second=batchSecond(t);
+        if (second!=0) { second= -valueType(second); }
+        vmEmit(VM_MAP,second,t);
         vmEmit(VM_CALL,-valueType(worker),t);
         vmEmit(VM_STAGE,0,t);
         if (kind(output)==ARRAY) {
@@ -17020,6 +17041,34 @@ void nativeLocalHeader(i32 s,i32 id) {
     /* ) {\n */ irText(22990889);
 }
 
+// The table lives in the same COMDAT as the caller. A process pool
+// may predate this invocation and cannot see a table on its stack.
+// Both worker symbols resolve in the same sealed generation.
+void nativeMapTables(i32 s,i32 id) {
+    i32 pc=io_get(VM_ADDR,s);
+    while (io_get(VM_OP,pc)!=VM_RETURN) {
+        if (io_get(VM_OP,pc)==VM_MAP) {
+            i32 first=io_get(VM_ARG,pc+1);
+            i32 second=io_get(VM_ARG,pc);
+            if (second==0) { second=first; }
+            /* @jobs */ irText(31077430592); irNum(pc);
+            /*  = internal constant [2 x ptr] [ptr @fn */ irText5(7990959857038007968,7055398401200371297,8088993809463523950,2370533350085982580,1815360); irNum(io_get(VM_MID,first));
+            /* , ptr @fn */ irText(7984038844756135980); irNum(io_get(VM_MID,second));
+            /* ], comdat( */ irText2(8413730633748584029,40);
+            if (id>io_get(VM_FRAME,LIVE_COUNT)) { /* $revision */ irText(7989288563690273060); }
+            else { /* $fn */ irText(1815332); irNum(id); }
+            /* )\n */ irText(1321);
+        }
+        pc=pc+1;
+    }
+}
+
+void nativeMapWorker(i32 worker,i32 t) {
+    if (kind(worker)!=ID || !terminating(worker) || io_get(VM_MID,worker)<1 ||
+        io_get(VM_MID,worker)>liveBodies()) { reject(700,t); }
+    if (io_get(VM_HIGH,worker)==1) { set(VM_HIGH,worker,2); }
+}
+
 // Keep the map, checked direct worker call and result staging together.
 // Each iteration replaces one VM_CALL and one VM_STAGE, including both
 // fuel debits. Use the worker ordinal so earlier callers can be reused.
@@ -17028,9 +17077,15 @@ void nativeMap(i32 pc) {
     i32 worker=io_get(VM_ARG,pc+1);
     if (io_get(VM_OP,pc+1)!=VM_CALL || io_get(VM_OP,pc+2)!=VM_STAGE ||
         io_get(VM_SITE,pc+1)!=t || io_get(VM_SITE,pc+2)!=t ||
-        kind(worker)!=ID || !terminating(worker)) { reject(700,t); }
-    if (io_get(VM_HIGH,worker)==1) { set(VM_HIGH,worker,2); }
-    /* call void @livemap(ptr @fn */ irText4(59601991539306723,61809830482940004,36173482891556961,14182); irNum(io_get(VM_MID,worker));
+        worker!= -valueType(batchJobSite(t))) { reject(700,t); }
+    nativeMapWorker(worker,t);
+    i32 second=batchSecond(t);
+    if (second!=0) {
+        second= -valueType(second);
+        nativeMapWorker(second,t);
+    }
+    if (io_get(VM_ARG,pc)!=second) { reject(700,t); }
+    /* call void @livemap(ptr @jobs */ irText4(7265361395332100323,8125539567030444064,7124600061331060776,115); irNum(pc);
     /* , i32 %next */ irText2(62088335639334956,1916005); nativeFlag(tagged(valueType(t))); nativeEndCall(t);
     nativePC(pc+3);
 }
@@ -17072,7 +17127,11 @@ void nativePoolJob() {
     //|  %arg = call ptr @push(i32 0, i32 1)
     //|  call void @copy(ptr %arg, ptr %item)
     //|  call void @tick(i32 0, i32 1)
-    //|  call void %worker(i32 %depth, i32 0, i32 1)
+    //|  %right = icmp eq i64 %i, 1
+    //|  %choiceSlot = zext i1 %right to i64
+    //|  %entryPtr = getelementptr ptr, ptr %worker, i64 %choiceSlot
+    //|  %target = load ptr, ptr %entryPtr
+    //|  call void %target(i32 %depth, i32 0, i32 1)
     //|  call void @tick(i32 0, i32 1)
     //|  br i1 %optional, label %tag, label %save
     //|tag:
@@ -17093,9 +17152,9 @@ void nativePoolJob() {
     //|}
     irBlob(7813586271194595329,17918330246023704133,7359045117499238176,7959917839588291467,7348401073450124720,8019438057047783553,7414244862976326754,7165917115603313010,2317499780042157990,11351218929115597435,10433081725573040995,15892487743513916775);
     irBlob(7305550703545902736,729025303088909670,262163942765287815,3689628086450684484,9904654083404564234,4049045051167765356,3099154342901679882,734986346761952515,8481557600930165383,3833465124036240743,8102958701796013364,8102979431023475973);
-    irBlob(1730409685458350504,182109283149252362,13864262763622811061,10139406456172089545,11859007175461187616,11990765823019082751,7163384285828586601,13184572136777123947,3676839642512130188,8402479970318090515,8427490963640510305,7494991875399575393);
-    irBlob(16313574961277577458,8324633876121429638,18351998532705414511,148058895087199605,17479889565716800818,11606341985745362337,378871715895275655,12111871161801207714,8311113917231686023,147391056100512368,182126217298816621,8332632165733462940);
-    irBlob(12677926000309359216,2347744344561292035,45062845829,0,0,0,0,0,0,0,0,0);
+    irBlob(1730409685458350504,182109283149252362,13864262763622811061,10139406456172089545,11859007175461187616,11990765823019082751,7163384285828586601,7523097643159717483,15458596385463462260,9904714462003423599,15645531509307526778,9606311620012083846);
+    irBlob(487832427308698107,14547443464918207012,9288855182888469414,15637202198036136308,14369298744208704044,8330365604017725443,9773206334642353761,9775108013957549926,10333129493302310398,12998916224921832039,15529086022585378158,10780321398498656967);
+    irBlob(148018050402421490,8746395679155421904,8391736518691128785,15305027618933703334,8498523877265900050,7377369744171311970,16934224662760983252,12678170624354448291,10726741050120672003,11536088532256,0,0);
 }
 
 // Success (-1) stages the entire output and charges the sum exactly once.
@@ -17266,7 +17325,11 @@ void nativeMapRuntime() {
     //|  store i32 %top, ptr @sp
     //|  call void @words(i32 %input, i32 %i, i32 1, i1 true, i32 %a, i32 %b)
     //|  call void @tick(i32 %a, i32 %b)
-    //|  call void %worker(i32 %depth, i32 %a, i32 %b)
+    //|  %right = icmp eq i32 %i, 1
+    //|  %choiceSlot = zext i1 %right to i64
+    //|  %entryPtr = getelementptr ptr, ptr %worker, i64 %choiceSlot
+    //|  %handler = load ptr, ptr %entryPtr
+    //|  call void %handler(i32 %depth, i32 %a, i32 %b)
     //|  call void @tick(i32 %a, i32 %b)
     //|  br i1 %cancellable, label %tag, label %save
     //|tag:
@@ -17280,9 +17343,9 @@ void nativeMapRuntime() {
     //|  call void @copy(ptr %cell, ptr %payload)
     //|  %next = add i32 %i, 1
     //|  %done = icmp eq i32 %next, %count
-    irBlob(8109128635315821825,12714697695718173032,14874867694210747241,746864672328887924,752228399545164785,13146962407660168339,7630351716421369996,8468210495108792876,11859007386488530021,9262979105939879167,12712438504888995332,1902898870229175478);
-    irBlob(10920494310747480577,7022127112319703999,8396857495644337270,8111204757601806177,16314165845698291954,8030911037870155398,10333139245232055661,3891688433107042919,11603526685962902373,7150034855158444167,8402999545440529549,16457674082113064118);
-    irBlob(7204767585844134505,7964519364414565517,9397221749970007246,190252232290371575,11497081103344,0,0,0,0,0,0,0);
+    irBlob(8109128635315821825,12714697695718173032,14874867694210747241,746864672328887924,752228399545164785,13146962407660168339,7630351716421369996,8468210495108792876,11859007386488530021,9262979105939879167,8388068008568229378,8058778080340714473);
+    irBlob(8829716763494409065,9716832958540575950,18123980758285584138,487990111057192649,12712646587055540772,11858833372118174178,14087414348029067496,7189832982602478704,7022408966161130423,7022506508255730535,9606291673445802343,9775108012943395264);
+    irBlob(1370121809905028966,7977112360675673866,14400121714839564133,17480048387708554754,8746395679154766346,14537738951662896849,10772765023938638736,7168888835670370145,190959388733503986,11135559983616731178,11811083318922445668,753472707176825355);
     //|  br i1 %done, label %check, label %loop
     //|check:
     //|  %direct = icmp eq i32 %expected, -4
@@ -17484,15 +17547,17 @@ void nativeFunction(i32 s) {
     if (kind(s)==FN) { nativeCaptures(s,false,s); }
     i32 pc = io_get(VM_ADDR,s);
     nativePC(pc);
+    bool maps=false;
     while (io_get(VM_OP,pc) != VM_RETURN) {
         nativeInstruction(pc,s);
-        if (io_get(VM_OP,pc)==VM_MAP) { pc=pc+2; }
+        if (io_get(VM_OP,pc)==VM_MAP) { pc=pc+2; maps=true; }
         pc = pc+1;
     }
     nativeInstruction(pc,s);
     set(NATIVE_NAMES,IR_FP_STATE,0);
     save(SOURCE_BASE,0);
     /* }\n */ irText(1405);
+    if (maps) { nativeMapTables(s,id); }
 }
 
 void nativeEntry(i32 s,i32 id) {
@@ -17564,7 +17629,8 @@ bool nativeCallsMatch(i32 s,i32 prior) {
     while (true) {
         i32 op=io_get(VM_OP,pc);
         if (op!=liveOld(VM_OP,oldPC)) { return false; }
-        if (op==VM_CALL) {
+        if (op==VM_MAP && (io_get(VM_ARG,pc)==0)!=(liveOld(VM_ARG,oldPC)==0)) { return false; }
+        if (op==VM_CALL || (op==VM_MAP && io_get(VM_ARG,pc)!=0)) {
             i32 id=liveOld(VM_MID,liveOld(VM_ARG,oldPC));
             if (id<=0 || id>io_get(VM_FRAME,LIVE_COUNT) ||
                 io_get(VM_FRAME,LIVE_NAMES+id-1)!=io_get(VM_ARG,pc)) { return false; }
@@ -20440,6 +20506,8 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             op = VM_CALL;
         }
         if (op == VM_CALL) {
+            if (kind(t)==BATCH && io_get(VM_FRAME,VM_MAP_INDEX)==1 &&
+                io_get(VM_ARG,pc-2)!=0) { arg=io_get(VM_ARG,pc-2); }
             if (depth == 512) {
                 fail(-11,start(io_get(ARITY,arg+1)),finish(io_get(VALUE,arg+1)));
             }
@@ -27849,7 +27917,6 @@ const i32 FOR_INDEX=100;
 const i32 FOR_INPUT=101;
 const i32 PAIR_INPUT=102;
 const i32 PAIR_OUTPUT=103;
-const i32 PAIR_WORKER=104;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -27893,7 +27960,6 @@ void typeFailureMessage(i32 reason) {
     if (reason==FOR_INPUT) { /* Expected the parallel for input */ irText4(2362586219771870277,7837331041908520052,7584566991174447852,245201006); return; }
     if (reason==PAIR_INPUT) { /* Expected a local parallel input */ irText4(2362586219771870277,8088943279484899425,7584540261067815265,245201006); return; }
     if (reason==PAIR_OUTPUT) { /* Expected independent parallel outputs */ irText5(2362586219771870277,7334599278900885353,7843449304861129326,8425042651529098853,115); return; }
-    if (reason==PAIR_WORKER) { /* Expected the same parallel worker */ irText4(2362586219771870277,2363183705412433012,2367089546928894192,3944348432375); return; }
     if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,3222267460029512608,6766600366770092960); irText(41); return; }
     if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7774831137403631973); irText(11202787685); return; }
     if (reason==MAP_SCALAR) { /* parallel_map requires scalar elements */ irText5(6906717971318354160,7632412998792655085,7050815259713270514,8421053378525220978,115); return; }
@@ -35099,6 +35165,11 @@ void bindingMapRecord(i32 t) {
     /* ,"callerTypeArguments": */ irText3(64624237435474220,66322078013078740,256286043910893); bindingCallArgs(caller);
     /* ,"worker": */ irText2(64624204716036396,7458); bindingCallName(s);
     /* ,"workerTypeArguments": */ irText3(64624204716036396,66322078013078740,256286043910893); bindingCallArgs(s);
+    i32 second=batchSecond(t);
+    if (second!=0) {
+        /* ,"secondWorker": */ irText2(6325793302477852972,256285743970671); bindingCallName(-valueType(second));
+        /* ,"secondWorkerTypeArguments": */ irText4(6325793302477852972,7341402473274997103,8352412793914915137,7458); bindingCallArgs(-valueType(second));
+    }
     /* ,"input": */ irText2(19654522198184236,58); bindingMapType(input);
     /* ,"output": */ irText2(65820645715071276,7458); bindingMapType(output);
     /* ,"result": */ irText2(65781234793222444,7458); bindingMapType(t);
@@ -45327,7 +45398,8 @@ void irBatchJob(i32 t) {
     i32 input = io_get(RIGHT,t);
     i32 output = batchOutput(t);
     i32 worker = batchJobSite(t);
-    if (!irUniformWorker(-valueType(worker))) { set(NATIVE_NAMES,2,2); }
+    i32 second=batchSecond(t);
+    if (second!=0 || !irUniformWorker(-valueType(worker))) { set(NATIVE_NAMES,2,2); }
     i32 srcTy = irBatchElement(input);
     i32 dstTy = irBatchElement(output);
     i32 srcPtr = irFresh();
@@ -45338,8 +45410,18 @@ void irBatchJob(i32 t) {
     i32 arg = irReadItem(irElementAddress(srcPtr,index,srcTy),srcTy);
     i32 v = 0;
     if (!tagged(valueType(t))) {
+        i32 selected=0;
+        if (second!=0) {
+            i32 right=irFresh();
+            irDef(right); /* icmp eq i64  */ irText2(7584562230907859433,530998); irRef(index); /* , 1\n */ irText(21778476);
+            selected=irFresh();
+            irDef(selected); /* select i1  */ irText2(3590076602974417651,32); irRef(right);
+            /* , ptr  */ irText(1130358378540); irFunction(-valueType(second));
+            /* , ptr  */ irText(1130358378540); irFunction(-valueType(worker)); irByte(10);
+        }
         v = irFresh();
-        irDef(v); /* call  */ irText(8818208995); irType(dstTy); irByte(32); irFunction(-valueType(worker));
+        irDef(v); /* call  */ irText(8818208995); irType(dstTy); irByte(32);
+        if (selected==0) { irFunction(-valueType(worker)); } else { irRef(selected); }
         /* (i32 %caller,  */ irText2(7837262988188644520,8684090092); irValue(srcTy,arg); /* )\n */ irChars(41010000);
     } else {
         // Only Some owns a payload. None stops the claim loop without

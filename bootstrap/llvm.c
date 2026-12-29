@@ -36,6 +36,17 @@ static unsigned load(Emitter *e, unsigned slot) {
     line("  %%v%u = load i64, ptr %%v%u\n", id, p);
     return id;
 }
+static unsigned resolve_entry(Emitter *e, unsigned index, unsigned address) {
+    if (e->patch) {
+        unsigned slots=++e->id;
+        line("  %%v%u = load ptr, ptr @c100_live_slots\n",slots);
+        line("  %%v%u = getelementptr ptr, ptr %%v%u, i64 %%v%u\n",address,slots,index);
+    } else line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n",address,index);
+    unsigned result=++e->id;
+    line("  %%v%u = load ptr, ptr %%v%u\n",result,address);
+    return result;
+}
+
 static void store(Emitter *e, unsigned d, unsigned id) {
     unsigned p = ptr(e, d);
     line("  store i64 %%v%u, ptr %%v%u\n", id, p);
@@ -400,14 +411,14 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         a = load(e, x.a);
         b = ptr(e, x.b);
         d = ptr(e, x.dst);
-        if (e->patch) {
-            unsigned slots = ++e->id;
-            line("  %%v%u = load ptr, ptr @c100_live_slots\n",slots);
-            line("  %%v%u = getelementptr ptr, ptr %%v%u, i64 %%v%u\n",z,slots,a);
-        } else line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n", z, a);
-        a = ++e->id;
-        line("  %%v%u = load ptr, ptr %%v%u\n", a, z);
-        if (x.op==K_PARALLEL && x.imm) {
+        a = resolve_entry(e,a,z);
+        if (x.op==K_PARALLEL && x.imm==BATCH_PAIR) {
+            unsigned slot=++e->id;
+            line("  %%v%u = load i64, ptr %%v%u\n",slot,d);
+            unsigned second=resolve_entry(e,slot,++e->id);
+            line("  call void @%s(ptr %%m, ptr %%v%u, ptr %%v%u, ptr %%v%u, i64 %zu, i64 %zu)\n",
+                 e->shared ? "rt_parallel_pair_serial" : "rt_parallel_pair",a,second,b,s,end);
+        } else if (x.op==K_PARALLEL && x.imm==BATCH_TRY) {
             unsigned index=++e->id;
             line("  %%v%u = call i64 @%s(ptr %%m, ptr %%v%u, ptr %%v%u, i64 %zu, i64 %zu)\n"
                  "  store i64 %%v%u, ptr %%v%u\n",index,
@@ -848,6 +859,8 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
     if (!core && !host)
         line("declare void @rt_parallel(ptr,ptr,ptr,i64,i64)\n"
              "declare void @rt_parallel_serial(ptr,ptr,ptr,i64,i64)\n"
+             "declare void @rt_parallel_pair(ptr,ptr,ptr,ptr,i64,i64)\n"
+             "declare void @rt_parallel_pair_serial(ptr,ptr,ptr,ptr,i64,i64)\n"
              "declare i64 @rt_parallel_try(ptr,ptr,ptr,i64,i64)\n"
              "declare i64 @rt_parallel_try_serial(ptr,ptr,ptr,i64,i64)\n"
              "declare void @rt_float_env(ptr,i64,i64)\n"

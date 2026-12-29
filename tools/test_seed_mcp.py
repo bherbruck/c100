@@ -222,10 +222,10 @@ i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
         "add_five, 3", "add_five, width()")
     returned = "module fixed;#pure #terminates u32 widen(u8 x){return cast<u32>(x);}" \
                "void apply(u8[5] input){auto output=parallel_map(input,widen);}"
-    from test_seed_parallel_map import INDEXED, INDEXED_CALL, IN_PLACE, IN_PLACE_CALL, PAIR, PAIR_CALL
+    from test_seed_parallel_map import INDEXED, INDEXED_CALL, IN_PLACE, IN_PLACE_CALL, PAIR, PAIR_CALL, PAIR_DISTINCT
     indexed_template = generic.replace("parallel_map(v,out,identity);", "parallel for (i in v) { out[i]=identity(v[i]); }")
     sources = [whole, attempts, generic, shadow, dynamic, returned,
-               INDEXED, indexed_template, IN_PLACE, PAIR, whole.replace("input, output,", "input, input,")]
+               INDEXED, indexed_template, IN_PLACE, PAIR, PAIR_DISTINCT, whole.replace("input, output,", "input, input,")]
     files = [f"job{i}.c100" for i in range(len(sources))]
     for file, source in zip(files, sources, strict=True):
         (root / file).write_text(source)
@@ -264,6 +264,10 @@ i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
     assert PAIR[pair["start"]:pair["end"]] == PAIR_CALL
     assert pair["operation"] == "parallel_map" and pair["worker"] == "pair.job"
     assert pair["input"] == pair["output"] == "i32[2]" and pair["defaultWorkers"] == 2
+    assert "secondWorker" not in pair
+    mixed, = tables[10]["parallelMaps"]
+    assert mixed["worker"] == "pair.job" and mixed["secondWorker"] == "pair.other"
+    assert mixed["secondWorkerTypeArguments"] == [] and mixed["defaultWorkers"] == 2
     if zero:
         reference = query([zero.resolve(), "mcp", root], [
             call("index", i, file=f) for i, f in enumerate(files[:-1])])

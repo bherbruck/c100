@@ -754,6 +754,17 @@ static Type *float_builtin(Checker *c, Node *n, Type *expected) {
 
 /* A parallel worker receives one scalar by value. The only shared
  * access belongs to the checked batch, never to a worker callback. */
+static Type *parallel_result(Checker *c, Node *worker, Type *input) {
+    Type *job=expr(c,worker,NULL);
+    Node *fn=worker->binding;
+    unsigned promises=F_PURE|F_TERMINATES;
+    if (job->kind!=TY_FN || !fn || fn->kind!=N_FUNC || (fn->flags&promises)!=promises ||
+        (fn->flags & F_ASYNC) || !node_extra(fn)->params || node_extra(fn)->params->next ||
+        !same_type(node_extra(fn)->params->type,input))
+        BAD(worker,"Expected a named #pure #terminates scalar worker matching the input");
+    return job->elem;
+}
+
 static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
     const char *name=n->left->name;
     Node *input=n->args;
@@ -806,19 +817,7 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         RESOURCE(output,"Cannot pass a const binding for mutation");
     if (!(numeric(a->elem) || a->elem==BOOL) || (!fresh && !(numeric(b->elem) || b->elem==BOOL)))
         BAD(n,"%s requires scalar elements",name);
-    Type *job=expr(c,worker,NULL);
-    Node *fn=worker->binding;
-    unsigned promises=F_PURE|F_TERMINATES;
-    if (job->kind!=TY_FN || !fn || fn->kind!=N_FUNC || (fn->flags&promises)!=promises ||
-        (fn->flags & F_ASYNC) || !node_extra(fn)->params || node_extra(fn)->params->next ||
-        !same_type(node_extra(fn)->params->type,a->elem))
-        BAD(worker,"Expected a named #pure #terminates scalar worker matching the input");
-    if (n->flags & F_PARALLEL_BLOCK) {
-        Node *second=node_extra(n)->detail.loop_names;
-        expr(c,second,NULL);
-        if (second->binding!=fn) BAD(second,"Expected the same parallel worker");
-    }
-    Type *result=job->elem;
+    Type *result=parallel_result(c,worker,a->elem);
     if (cancellable) {
         if (result->kind!=TY_OPTION) BAD(worker,"Expected worker returning Option of the output element");
         result=result->elem;
@@ -843,6 +842,11 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         include_type(c,n,b,result);
         storage(c,n,b);
     } else if (!same_type(result,b->elem)) BAD(worker,"Worker result does not match the output view");
+    if (n->flags & F_PARALLEL_BLOCK) {
+        Node *second=node_extra(n)->detail.loop_names;
+        if (!same_type(parallel_result(c,second,a->elem),b->elem))
+            BAD(second,"Worker result does not match the output view");
+    }
     if (worker->next) expr(c,worker->next,USIZE);
     n->kind=N_PARALLEL;
     n->effects=EFFECT_SPAWN|EFFECT_ALLOC|EFFECT_EXTERNAL|EFFECT_BLOCK;
