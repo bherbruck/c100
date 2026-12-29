@@ -546,6 +546,13 @@ The compiler-only `//+perm` block selects editor and MCP project
 grants from a stack address, argument count and service flag. Five
 callbacks match an option, stage arguments, read a path, pin the
 optional directory and publish the selected mode and paths.
+The compiler-only `//+dirs` block compares the device and inode of a
+pinned directory and a fresh descriptor for its path. It takes the
+path, original descriptor and callbacks to reopen, inspect and close.
+The `//+info` block takes twelve scalars describing the requested
+operation and server state. Four callbacks revalidate a directory,
+open a checked file, close a pin and read the entry. Only an editor
+or MCP parent with a selected entry may revalidate or load it.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
