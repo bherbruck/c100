@@ -536,6 +536,13 @@ Four scalars provide the table, directory, name and open result. Six
 callbacks read the count, stage metadata, read and store path bytes,
 publish the count and abort. A missing terminator or full table cannot
 advance the visible count.
+
+Policy function names use a five-byte prefix and an unpadded decimal
+ordinal. The formatter handles 0 through 999. Each group and function
+signature still requires an explicit entry in the packer. The output
+bank reserves room for the prefix, three digits and the opening
+parenthesis before writing a name.
+
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
