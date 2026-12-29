@@ -886,17 +886,19 @@ case $actions in
             set -- --editor-bindings
             if [ -n "$task" ]; then set -- "$@" --async "$task"; fi
             exec 6>&1
-            status=0
-            if [ -n "$pins" ]; then
-                reason=$("$bin/c100-ir" --mcp-locked "$@" </dev/null 3<"$root" 4<"$bin/.." 5<"$pins" 2>&1 >&6 6>&-) || status=$?
-            else
-                reason=$("$bin/c100-ir" --mcp-main "$@" </dev/null 3<"$root" 4<"$bin/.." 2>&1 >&6 6>&-) || status=$?
-            fi
-            if [ "$status" = 1 ]; then
-                printf '\000I%s\000' "$reason" | "$bin/c100-plan" --interpret >&2 || fail 'invalid binding diagnostic'
-                exit 1
-            fi
-            [ "$status" = 0 ] && [ -z "$reason" ] || fail 'project index failed'
+            {
+                printf '\000i' || exit 2
+                status=0
+                if [ -n "$pins" ]; then
+                    "$bin/c100-ir" --mcp-locked "$@" </dev/null 3<"$root" 4<"$bin/.." 5<"$pins" 2>&1 >&6 6>&- || status=$?
+                else
+                    "$bin/c100-ir" --mcp-main "$@" </dev/null 3<"$root" 4<"$bin/.." 2>&1 >&6 6>&- || status=$?
+                fi
+                printf '\000%s\000' "$status"
+            } | "$bin/c100-plan" --interpret >&2 || {
+                [ "$?" = 1 ] && exit 1
+                fail 'invalid project binding response'
+            }
         elif [ -n "$pin" ]; then compile --bindings 1; else compile --bindings 0; fi
         exit 0 ;;
     90)

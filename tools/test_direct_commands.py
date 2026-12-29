@@ -4646,6 +4646,39 @@ def project_bindings(folder):
     converted = diagnostic(b"capacity note\nE5200 at [1,2)")
     assert converted.returncode == 0 and converted.stdout == b"capacity note\nE0200 at [1,2) (imported module)\n"
 
+    # Check the private raw channel independently of the source parser.
+    # Every closed rule set must agree with editor.ruleNote.
+    def raw(data, status=2, output=b""):
+        result = subprocess.run([planner,"--interpret"],input=b"\0i"+data,
+                                capture_output=True,env={"PATH":""},timeout=10)
+        assert (result.returncode,result.stdout,result.stderr)==(status,output,b""),(data,result)
+    ok = b"\0000\0"
+    rejected = b"\0001\0"
+    raw(ok,0)
+    for code,limit in ((100,21),(301,1),(400,72),(401,0),(500,31),(600,7),(700,4),(701,4)):
+        line = b"E%04d at [0,0)\n"%code
+        for rule in range(1,limit+1):
+            frame = line+b"R%d\n"%rule+rejected
+            if code==400 and rule in (27,32):
+                raw(frame)
+            else:
+                raw(frame,1,line)
+        for bad in (b"0",b"01",b"-1",b"%d"%(limit+1)):
+            raw(line+b"R"+bad+b"\n"+rejected)
+    line = b"E0100 at [0,1)\n"
+    raw(line+rejected,1,line)
+    raw(note+b"\nE5200 at [1,2)\n"+rejected,1,note+b"\nE0200 at [1,2) (imported module)\n")
+    for packet in (b"",b"\0",b"\00000\0",b"\0002\0",ok+b"\0",rejected,line+ok,
+                   line+rejected[:-1],line+rejected+b"x",line+b"R1"+rejected,
+                   line+b"R1\0\n"+rejected,line+b"R1\n\n"+rejected,line+b"R1\n\00001\0",
+                   b"E0301 at [0,1)\nR1\n"+rejected,b"E0301 at [0,1)\nN0 2\n"+rejected,
+                   b"E0301 at [0,1)\nM@0 2\n"+rejected,b"E0400 at [0,1)\nV2\n"+rejected,
+                   b"E0200 at [0,0)\nExceeded bogus\n"+rejected,
+                   b"unexpected\nE5200 at [0,0)\n"+rejected,
+                   b"E0100 at [0,4194305)\n"+rejected,
+                   note.replace(b"4097",b"18446744073709551616")+b"\nE0200 at [0,0)\n"+rejected):
+        raw(packet)
+
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         root = Path(tmp) / "entry $ project"
         root.mkdir()
@@ -4684,6 +4717,22 @@ def project_bindings(folder):
             for opts in ((), ("--bindings",), locked, (*locked, "--bindings"), ("--bindings", *locked)):
                 assert run(command, *project, *opts).stdout == expected
             run(command, *project, "--locked", pins / "main.c100.lock", status=2)
+        # Shell strings would discard trailing newlines and embedded
+        # NULs. Verify that neither reaches the client as a valid note.
+        worker = folder/"bin/c100-ir"
+        backup = worker.with_suffix(".real")
+        worker.rename(backup)
+        try:
+            for payload,rc in ((r"\n",0),(r"\000",0),(r"E0100 at [0,1)",1),
+                               (r"E0100 at [0,1)\nR1\n\n",1),
+                               (r"E0100 at [0,1)\nR\0001\n",1)):
+                worker.write_text(f"#!/bin/sh\nprintf '{payload}' >&2\nexit {rc}\n")
+                worker.chmod(0o700)
+                for command,args in (("index",project),("status",(*project,*locked))):
+                    failed = run(command,*args,status=2)
+                    assert failed.stderr==b"c100: invalid project binding response\n",failed
+        finally:
+            backup.replace(worker)
         leaf.write_text(leaf.read_text().replace("42", "43"))
         changed = json.loads(run("status", *project).stdout)
         assert changed["revision"] != report["revision"] and changed["symbols"] == report["symbols"]
@@ -4715,6 +4764,12 @@ def project_bindings(folder):
                               ("i32 main(){return 999999999999;}", b"E0401 at [32,44)\n")):
             source.write_text("module entry; " + body)
             assert run("index", "--project", tmp, status=1).stderr == message
+
+        for body,span in (("return 0}",b"[33,34)"),("return 0;",b"[34,34)")):
+            source.write_text("module entry; i32 main(){"+body)
+            for command in ("index","status"):
+                result = run(command,"--project",tmp,status=1)
+                assert result.stderr==b"E0100 at "+span+b"\n",result
 
     # The task selector is checked on the same graph as the bindings.
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:

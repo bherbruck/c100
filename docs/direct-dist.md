@@ -318,6 +318,14 @@ each request. The editor worker reads the entry and lock relative to
 directory descriptors and checks the graph again for edits before
 publishing. Use a stable, trusted project tree.
 
+The launcher keeps the binding report on stdout and pipes the worker's
+raw diagnostic bytes and exit status to the C100 planner. A source
+rejection exits 1 with the error code and span on stderr. The planner
+checks private detail lines, including the editor's syntax rules, before
+reporting the error. A malformed or incomplete diagnostic, or any
+diagnostic on a successful exit, gives a tool error (exit 2).
+Only consume a binding report after the command exits successfully.
+
 Use `symbols[].start` and `end` to select a reference in `main.c100`.
 For its definition, read bytes `[definition, definitionEnd)` from
 `main.c100` for a null `file`, the installed tree for `std/...` or the

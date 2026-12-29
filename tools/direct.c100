@@ -8770,6 +8770,23 @@ i32 bindingTask(i32 pos) {
     return scheduleText(scheduleText(pos,/* join handle */ 7268114091415861226),13036);
 }
 
+// The capacity note is the one private detail the CLI actually
+// prints. Check the same grammar and u64 limits as editor.resourceNote.
+bool bindingCapacity(i32 first,i32 end) {
+    /* Exceeded  */ i32 p=scheduleText(first,2362585670552714309);
+    if (p<0 || end-first>=128) { return false; }
+    while (true) {
+        i32 start=p;
+        while (p-first<96 && io_read(p)>=97 && io_read(p)<=122) { p=p+1; }
+        if (start==p || io_read(p)!=32) { return false; }
+        if (io_read(p+1)==40) { break; }
+        p=p+1;
+    }
+    /* " (limit " */ p=scheduleWord(scheduleText(p,18528209158738976));
+    /* ", requested " */ p=scheduleWord(scheduleText(scheduleText(p,8423868406376992812),537189));
+    return p>0 && io_read(p)==41 && p+1==end;
+}
+
 // Both MCP and the CLI use the project binding worker. MCP consumes a
 // private detail line after a source diagnostic. Only the canonical span
 // and (for E0200) human-readable capacity message belong on CLI stderr.
@@ -8784,10 +8801,14 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
     i32 tag=io_read(p);
     if (tag==82) {
         i32 rule=natural(p+1,end);
+        // Keep the closed per-code sets in sync with editor.ruleNote.
+        if (rule<=0) { return false; }
+        if (code==100) { return rule<=21; }
         if (code==301) { return rule==1; }
-        // Keep the E0400 rule set in sync with editor.ruleNote.
-        if (code==400) { return rule>0 && rule<=72 && rule!=27 && rule!=32; }
-        return rule>0 && (code==401 || code==500 || code==600 || code==700 || code==701);
+        if (code==400) { return rule<=72 && rule!=27 && rule!=32; }
+        if (code==500) { return rule<=31; }
+        if (code==600) { return rule<=7; }
+        return (code==700 || code==701) && rule<=4;
     }
     if (tag==78 || tag==77 || (tag==68 && code==302)) {
         if (code!=301 && code!=302) { return false; }
@@ -8799,16 +8820,21 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
         i32 offset=natural(p+1,split);
         i32 length=natural(split+1,end);
         if (offset<0 || io_read(split)!=32 || length<=0) { return false; }
-        return tag!=68 || (length<=4096 && offset+length<=span);
+        if (length>4096 || length>span) { return false; }
+        if (tag==77) { return offset<=4194304; }
+        return offset+length<=span;
     }
-    if (code==200) { /* Exceeded  */ return scheduleText(p,2362585670552714309)>0; }
+    if (code==200) { return bindingCapacity(p,end); }
     if (code==401) {
         /* Literal is outside <scalar> range */
         i32 scalar=bindingLabel(scheduleText(scheduleText(scheduleText(p,7584540125225104588),7334577770812133491),32),false);
         return scheduleText(scalar,3498214717728)==end;
     }
     if (code!=400) { return false; }
-    if (tag==86) { return natural(p+1,end)>0; }
+    if (tag==86) {
+        i32 length=natural(p+1,end);
+        return length>0 && length<=4096 && length<=span;
+    }
     if (tag==84) {
         i32 split=bindingLabel(p+1,true);
         if (scheduleText(p+1,/* void */ 211449846)>0) { split=p+5; }
@@ -8836,11 +8862,24 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
     return bindingLabel(scheduleText(want,1130884616236),false)==end;
 }
 
-// NUL I diagnostic NUL. Dependency errors carry a private +5000 offset
-// and a span on the entry import. Validate both lines before any output.
-i32 bindingFailure() {
-    i32 stop=limit(2);
-    if (stop<0 || io_read(stop+1)!= -1) { return 2; }
+// NUL i raw-stderr NUL status NUL. A successful editor must have
+// no diagnostic bytes. A rejected source has exactly one terminated
+// diagnostic and at most one note. Dependency spans use a private
+// +5000 offset and point to the import in the entry source.
+i32 bindingFailure(bool framed) {
+    i32 stop=2;
+    while (io_read(stop)>0) { stop=stop+1; }
+    if (io_read(stop)!=0) { return 2; }
+    if (framed) {
+        if (io_read(stop+2)!=0 || io_read(stop+3)!= -1) { return 2; }
+        if (io_read(stop+1)==48 && stop==2) { return 0; }
+        if (io_read(stop+1)!=49 || io_read(stop-1)!=10) { return 2; }
+        stop=stop-1;
+    } else {
+        // The private NUL I probe takes a diagnostic without a final LF.
+        if (io_read(stop+1)!= -1) { return 2; }
+    }
+    if (stop<=2) { return 2; }
     i32 at=2;
     i32 end=stop;
     i32 line=2;
@@ -8856,11 +8895,13 @@ i32 bindingFailure() {
     i32 comma=endDigits(low);
     i32 high=endDigits(comma+1);
     i32 start=natural(low,comma);
-    if (start<0 || natural(comma+1,high)<start || io_read(comma)!=44 ||
+    i32 finish=natural(comma+1,high);
+    if (start<0 || finish<start || finish>4194304 || io_read(comma)!=44 ||
         io_read(high)!=41 || high+1!=end) { return 2; }
-    if (at!=2 && code%5000!=200) { return 2; }
+    if (at!=2 && (code%5000!=200 || (framed && !bindingCapacity(2,line)))) { return 2; }
     if (end<stop) {
-        if (!bindingDetail(code,end+1,stop,natural(comma+1,high)-start)) { return 2; }
+        if (!bindingDetail(code,end+1,stop,finish-start)) { return 2; }
+        if (framed && code==301 && io_read(end+1)==82 && finish!=0) { return 2; }
         if (code==200) { copyRange(end+1,stop); put(10); }
     }
     copyRange(2,at+1);
@@ -8868,7 +8909,9 @@ i32 bindingFailure() {
     copyRange(at+2,end);
     if (code>=5000) { /* " (imported module)" */ lit(7343624413955904544); lit(3011698337041305700); }
     put(10);
-    return io_finish();
+    if (io_finish()!=0) { return 2; }
+    if (framed) { return 1; }
+    return 0;
 }
 
 // Initial project input failure. The adapter has already obtained a
@@ -8975,7 +9018,8 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==79) { return proofFailure(); }
         if (io_read(0)==0 && io_read(1)==115) { return strictReceipt(); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
-        if (io_read(0)==0 && io_read(1)==73) { return bindingFailure(); }
+        if (io_read(0)==0 && io_read(1)==73) { return bindingFailure(false); }
+        if (io_read(0)==0 && io_read(1)==105) { return bindingFailure(true); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==81) { return suiteReceipt(); }
         if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
