@@ -1615,6 +1615,51 @@ def aggregate_clauses(cli, zero):
             assert json.loads(run(compiler, "check", path, "--json"))["ok"]
 
 
+def manifest_diagnostics(cli, zero):
+    """Require the complete check report for every installed acceptance fixture."""
+    def compare(src, status):
+        args = ("check", src, "--json")
+        expected = json.loads(run(zero, *args, status=status))
+        actual = json.loads(run(cli, *args, status=status))
+        assert actual == expected, (src, actual, expected)
+        return actual["diagnostics"]
+
+    manifest = json.loads((ROOT / "tests/manifest.json").read_text())
+    for case in manifest:
+        src = ROOT / "tests" / case["file"]
+        code = str(case["expect"])
+        rejected = code.startswith("E")
+        rows = compare(src, int(rejected))
+        if rejected:
+            assert rows[0]["code"] == code
+
+    with tempfile.TemporaryDirectory() as name:
+        src = Path(name) / "sample.c100"
+        for statement in ("u16 x=65536;", "i16 x=-32769;", "bool x=1.2;", "i16 x=true;",
+                          "u64 x=0;bool b=x;", "f32 x=true;", "return 2", "return (false + 2;",
+                          "return 12.1x;", "return 3e-;", "/*", "#check(1 && false);"):
+            src.write_text("module sample; i32 main(){" + statement + "}")
+            compare(src, 1)
+        # Preserve the original expectation even when another declaration
+        # fails during diagnostic recovery, including an earlier bad body.
+        for body in ("i32 a(){return (42;} i32 b(){return 2}",
+                     "i32 a(){return 1+;} i32 b(,){return 2;}",
+                     "i32 a(){i32 x=;return x;} i32 b(){return 1+;}"):
+            src.write_text("module sample; " + body)
+            assert len(compare(src, 1)) == 2
+        for params in (",", "i32 x,", ", i32 y", "i32 x,, i32 y", "42", "&", "void x"):
+            src.write_text("module sample; i32 f(" + params + "){return 2;}")
+            compare(src, 1)
+        for character in ("@", "λ", "€", "🪶"):
+            src.write_text("module sample; i32 main(){return " + character + ";}")
+            d, = compare(src, 1)
+            assert src.read_bytes()[d["start"]:d["end"]] == character.encode()
+            raw = subprocess.run([cli, "tokens", src], capture_output=True, timeout=15, env={"PATH": ""})
+            assert raw.returncode == 1 and not raw.stdout
+            assert raw.stderr == f"E0001 at [{d['start']},{d['end']})\n".encode(), raw.stderr
+    print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
+
+
 def borrowed_operands(cli, zero):
     """An immediate address still requires a place with storage."""
     targets = [(), ("--freestanding", "--target", "x86_64-pc-linux-gnu"),
@@ -2041,6 +2086,7 @@ if __name__ == "__main__":
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
+    manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())
     freestanding(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())
