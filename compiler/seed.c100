@@ -2050,7 +2050,7 @@ bool asyncModifier() {
         if (kind(t + 2) == 60 && !tagSpelling(t + 1)) { return false; }
         return kind(typeEnd(t + 1) + 1) != 40;
     }
-    return scalar(k) || k == VOID || k == FN || k == MUT || k == OWN || sliceKeyword(k);
+    return scalar(k) || k == VOID || k == FN || k == INLINE_REF || k == MUT || k == OWN || sliceKeyword(k);
 }
 
 i32 firstType(i32 s) {
@@ -2263,6 +2263,23 @@ void queueConversion(i32 t, i32 want) {
     save(CONVERSIONS, next);
 }
 
+// Deferred callable compatibility runs after instanceBodies has left
+// the caller's context. Copies occupy disjoint token ranges even when
+// several specializations share a source span. Recover that context on
+// a rejected conversion only, without growing the conversion queue.
+void conversionContext(i32 token) {
+    if (!jsonDiscovery()) { return; }
+    i32 item=reg(INSTANCE_HEAD);
+    while (item!=0 && item<token) {
+        i32 s=io_get(VALUE,item);
+        if (token>=io_get(PUBLIC,item) && token<=io_get(VALUE,s+1)) {
+            set(VM_FRAME,JSON_INSTANCE,item);
+            return;
+        }
+        item=io_get(OPERAND,item);
+    }
+}
+
 void checkEffects() {
     i32 next = CONV_BASE;
     while (next < reg(CONVERSIONS)) {
@@ -2286,6 +2303,7 @@ void checkEffects() {
         }
         if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s)) ||
             (!directName(t) && !closure(-s) && !fitsBound(declaredBound(s), declaredBound(dest)))) {
+            conversionContext(t);
             typeReason(NEED_COMPATIBLE_FN);
             reject(400, t);
         }
@@ -2547,7 +2565,7 @@ type TypeTest = fn(i32) -> bool #pure;
 #pure bool dataType(i32 k) { return scalar(k) || recordType(k) || sequence(k) || tagged(k); }
 #pure bool slotType(i32 k) { return k < 0 || pointer(k) || dataType(k); }
 
-// Ordinary functions and synchronous thin aliases can return named callbacks.
+// Both named and inline callback signatures are resolved before this read.
 i32 readResult(TypeTest accepts) {
     i32 t = at();
     i32 k = readType();
@@ -32059,6 +32077,12 @@ void function(i32 pass) {
     bool polling = asyncModifier();
     if (polling) { advance(); }
     i32 resultStart=at();
+    // Resolve ordinary inline returns before emitting the prototype.
+    // Specializations already did so in their concrete type scope.
+    if (pass==0 && inlineTagSlot(resultStart)) {
+        i32 signature=resolveTagSlot(resultStart,reg(SCOPE),0);
+        i32 height=defineCallback(-signature,0);
+    }
     i32 k = readResult(slotType);
     requireStorage(k,first);
     i32 s = at();
@@ -32896,11 +32920,6 @@ void recordName() {
 }
 
 void recordLayout() {
-    // The MODULE keyword has no visibility flag. Its PUBLIC cell holds
-    // the tail of this module's deferred field signatures. A negative
-    // encoding enables collection only while reading field types.
-    i32 owner = reg(MODULE_ID);
-    set(PUBLIC,owner,-1-io_get(PUBLIC,owner));
     i32 first = at();
     expect(STRUCT);
     i32 s = at();
@@ -32945,7 +32964,6 @@ void recordLayout() {
     }
     expect(125);
     expect(59);
-    set(PUBLIC,owner,-1-io_get(PUBLIC,owner));
 }
 
 // Emit each named function-pointer typedef only after all parameter
@@ -33286,7 +33304,13 @@ void collectTemplates() {
         bool polling=asyncModifier();
         if (polling) { advance(); }
         if (peek()==UNSUPPORTED) { reject(200,at()); }
-        i32 s = typeEnd(at()) + 1;
+        // Walk syntax only. Parameter types in an inline result can
+        // refer to type variables declared after the function name.
+        i32 s=at();
+        if (inlineTagSlot(s)) {
+            s=inlineSlotEnd(s)+1;
+            if (!syntaxName(kind(s))) { save(CURSOR,s); grammarError(ID); }
+        } else { s=typeEnd(s)+1; }
         if (kind(s) != ID || kind(s + 1) != 60) {
             // Leave ordinary signatures to the regular declaration pass.
             while (peek() != 123 && peek() != 0) {
@@ -33835,6 +33859,12 @@ void instantiate() {
         // loan conflicts belong to the later, independent ownership pass.
         if (jsonDiscovery()) { set(VM_FRAME,JSON_INSTANCE,-item); }
         selectInstance(item);
+        // Bind any inline result in the specialization's defining
+        // scope, before its parameters. Only the copied signature is
+        // rewritten. The original may have unrelated type arguments.
+        i32 flags=promises();
+        if (asyncModifier()) { advance(); }
+        if (inlineTagSlot(at())) { enter(); inlineSignature(true); leave(); }
         resolveSequences();
         selectInstance(item);
         function(2);
@@ -34524,8 +34554,8 @@ void inlineSignature(bool define) {
 
 // Re-enter the declaring module, including its source offsets. Restoring
 // the syntactic depth prevents a nested signature gaining parser budget
-// when its predicates are checked outside the enclosing record.
-void fieldSignatures() {
+// when its predicates are checked outside the enclosing declaration.
+void inlinePredicates() {
     i32 moduleID=reg(MODULE_ID);
     i32 base=reg(SOURCE_BASE);
     i32 scope=reg(SCOPE);
@@ -34832,6 +34862,13 @@ void visitModules(Phase phase) {
         if (io_mode()==CHECK_JSON) { save(RETRY_SYNTAX,2); }
         if (phase==Phase.Sequences || phase==Phase.Declarations ||
             phase==Phase.Signatures || phase==Phase.Calls || phase==Phase.Bodies) { save(RETRY_SYNTAX,1); }
+        // The MODULE keyword has no visibility flag. Its PUBLIC cell
+        // holds the tail of the pending inline signatures. Collect only
+        // before globals and constants are bound. Specializations and
+        // local types already have their final lexical environment.
+        bool defer=phase==Phase.Layouts || phase==Phase.Aliases ||
+                    phase==Phase.Sequences || phase==Phase.Declarations;
+        if (defer) { set(PUBLIC,m,-1-io_get(PUBLIC,m)); }
         if (phase == Phase.Types) { collectTypes(); }
         if (phase == Phase.Layouts) { resolveLayouts(false); }
         if (phase == Phase.Definitions) { resolveLayouts(true); }
@@ -34841,6 +34878,7 @@ void visitModules(Phase phase) {
         if (phase == Phase.Declarations) { collectDeclarations(projectIndex); }
         if (phase == Phase.Calls) { discoverCalls(1,0); }
         if (phase == Phase.Bodies) { checkBodies(); }
+        if (defer) { set(PUBLIC,m,-1-io_get(PUBLIC,m)); }
         if (projectIndex) { liveReleaseScope(io_get(VM_FRAME,LIVE_ROOT),0); }
         if (projectIndex || scopes) { set(VM_FRAME,LIVE_ROOT,0); }
         if (scopes) { set(VM_FRAME,LIVE_MODULE,0); }
@@ -73054,7 +73092,7 @@ void compile(i32 profileFirst,i32 profileStop) {
         irPrelude();
     }
     constants();
-    fieldSignatures();
+    inlinePredicates();
     benchStamp(802);
     if (liveMode() && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0 ||
         io_get(VM_FRAME,LIVE_SIMPLE)!=0)) { livePlan(); }

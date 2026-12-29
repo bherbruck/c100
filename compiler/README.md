@@ -737,7 +737,7 @@ rejects async termination promises and recursive callback signatures.
 Synchronous aliases can accept other callback parameters and return a
 thin callback. Nested slots must match exactly, including effects and
 contracts.
-Local bindings and ordinary parameters accept inline thin signatures
+Local bindings, parameters and function results accept inline thin signatures
 such as `fn(i32)->i32`, with the same contract and effect checks as
 named types. Parameters also accept inline borrowed signatures or named
 `fn_ref` aliases. [Captureless lambdas](../docs/seed-lambdas.md)
@@ -802,6 +802,15 @@ including those passed through a pointer. Each call still checks
 ownership, access mode and loan lifetimes.
 Calls to the same specialization can recurse. Each instance undergoes
 the ordinary checks for contracts, effects, loans and required proofs.
+
+A function may declare a thin result directly, including
+`fn(T)->T pass<T>(fn(T)->T f){return f;}`. The compiler binds each
+inline signature in its specialization's type scope. A guarded parameter
+or result sees constants from its defining module, including later
+declarations. A capturing closure or borrowed `fn_ref` cannot escape
+as this result. When both an ordinary function contract and a template
+signature contain an unknown name, the installed checker can diagnose
+the signature first. Both compilers reject the program.
 
 A template with no concrete use is parsed independently. The compiler
 checks its signature, contracts and statement syntax without registering

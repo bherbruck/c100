@@ -502,6 +502,67 @@ def generic_contexts(cli, zero):
     print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
 
 
+def inline_results(cli, zero):
+    """Bind concrete callback results in their declaration's scope."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "main.c100"
+
+        def compare(body, code=None, site=None, frames=()):
+            src.write_text("module demo; /* λ */\r\n" + body)
+            a, b = (json.loads(run(tool, "check", src, "--root", root, "--json", status=int(bool(code))))
+                    for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            if code:
+                error, *notes = b["diagnostics"]
+                assert error["code"] == code, (body, error)
+                assert src.read_bytes()[error["start"]:error["end"]] == site.encode(), (body, error)
+                assert [note["message"] for note in notes] == [
+                    f"While specializing '{name}'" for name in frames], (body, notes)
+
+        plain = "fn(T)->T pass<T>(fn(T)->T f){return f;}"
+        step = "i32 step(i32 x){return x+1;}"
+        call = "i32 main(){return pass::<i32>(step)(41);}"
+        compare(plain + step + call)
+        compare(plain.replace("return f;", "return missing;"))
+        compare(plain.replace("return f;", "return f+;"), "E0100", ";")
+        compare("fn(i32)->i32[2] list(){return [step,step];}" + step, "E0100", "[")
+        compare(plain.replace("fn(", "fn_ref(", 1) + step + call,
+                "E0500", plain.replace("fn(", "fn_ref(", 1), ("pass",))
+        capture = "fn[n](i32 x)->i32{return x+n;}"
+        compare(plain + call.replace("return", "i32 n=1;return").replace("step", capture), "E0400", capture)
+        stronger = plain.replace(" pass", " #pure pass")
+        compare(stronger + step + call, "E0400", "f", ("pass",))
+        outer = "fn(T)->T forward<T>(fn(T)->T f){return pass::<T>(f);}"
+        compare(stronger + outer + step + call.replace("pass", "forward"), "E0400", "f", ("pass", "forward"))
+        impure = "i32 step(i32 x){auto p=alloc(x);free(p);return x;}"
+        compare(stronger.replace(" f)", " #pure f)") + impure + call, "E0600", "step")
+        guarded = "fn(T n)->T #requires(n>1) pass<T>(fn(T n)->T #requires(n>0) f){return f;}"
+        compare(guarded + step.replace("{", " #requires(x>0){") + call, "E0400", "f", ("pass",))
+        compare(guarded.replace(">1", ">missing").replace(">0", ">missing") + step + call,
+                "E0301", "missing", ("pass",))
+        apply = "i32 apply(fn(i32 x)->i32 #requires(x>limit) f){return f(42);}"
+        compare(apply + "const i32 limit=0;")
+        compare(apply + "const i32 limit=0;const i32 x=0;", "E0302", "i32 x")
+        compare("async fn(i32)->i32 relay(fn(i32)->i32 f){return f;}" + step +
+                "async i32 go(){auto f=await relay(step);return f(41);}")
+        assert run(zero, "run", src, "--async", "go", "--print-result") == run(
+            cli, "eval", src, "go") == b"42\n"
+
+        # The caller's private type survives specialization. A same-named
+        # constant in the caller cannot change the provider's guards.
+        (root / "provider.c100").write_text("module provider;pub " + plain)
+        (root / "guard.c100").write_text("module guard;const i32 limit=1;pub " +
+            guarded.replace(">1", ">limit").replace(">0", ">limit") + "pub " +
+            step.replace("{", " #requires(x>limit){"))
+        compare("import provider;import guard;const i32 limit=150;struct Secret{i32 n;};"
+                "Secret inc(Secret s){s.n=s.n+1;return s;}"
+                "i32 main(){auto v=provider.pass::<Secret>(inc)(Secret{n:40});"
+                "return guard.pass::<i32>(guard.step)(v.n);}")
+        assert run(zero, "run", src, "--root", root, "--print-result") == run(
+            cli, "eval", src, "main", "--root", root) == b"42\n"
+
+
 def inline_fields(cli, zero):
     """Inline record signatures have the same layout and scope checks as aliases."""
     with tempfile.TemporaryDirectory() as directory:
@@ -3234,6 +3295,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
+    inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
     grouped_constructors(args.cli.resolve(), args.zero.resolve())

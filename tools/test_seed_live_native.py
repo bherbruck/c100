@@ -2891,9 +2891,38 @@ def loan_session(args):
                 proc.kill()
 
 
+def generic_callback_reload(exe, source, tools):
+    from test_seed_native import ZERO
+
+    original = """module choose;
+fn(T)->T #pure pass<T>(fn(T)->T #pure f){return f;}
+i32 step(i32 n){return n+1;}
+i32 next(i32 n){return n+2;}
+i32 noisy(i32 n){auto p=alloc(n);free(p);return n;}
+i32 tick(i32 n){return pass::<i32>(step)(n);}
+i32 main(){return tick(41);}
+"""
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(original)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            for target, code in (("noisy", "E0600"), ("fn[n](i32 x)->i32{return n+x;}", "E0400")):
+                source.write_text(original.replace("(step)", f"({target})"))
+                denied = ask("reload 1")
+                assert not denied["ok"] and denied["revision"] == 1, denied
+                assert denied["diagnostics"][0]["code"] == code, denied
+                assert ask("call main")["value"] == 42
+            source.write_text(original.replace("(step)", "(next)"))
+            changed = ask("reload 1")
+            assert changed["ok"] and changed["revision"] == 2, changed
+            assert ask("call main")["value"] == 43
+
+
 def generic_reload(exe, source, tools):
     """Reorder, remove and restore private slots under unchanged public callers."""
     from test_seed_native import ZERO
+
+    generic_callback_reload(exe, source, tools)
 
     base = """module tuples;
 struct Cell { i64 low; i32 value; bool valid; };
