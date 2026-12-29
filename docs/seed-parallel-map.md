@@ -243,7 +243,8 @@ job adapter passes the original caller depth unchanged.
 | `reapChild` | `@reaps17` | Wait for one owned PID and require a matching clean exit. |
 | `isolatedTeam` | `@gates18` | Launch an isolated batch, publish the start decision and join the started children in order. |
 | `stopChild` | `@stops19` | Shut down one pool endpoint, close it and join its worker even on error. |
-| `runClaims` | `@works20` | Claim an index, invoke its job and stop on exhaustion or cancellation. |
+| `runClaims` | `@works20` | Claim a shared index, invoke its job and stop on exhaustion or cancellation. |
+| `runSerial` | `@solos70` | Invoke each job in order and stop immediately on cancellation. |
 | `validBatchRanges` | `@works21` | Check nonempty addresses, alignment, exclusive end overflow and overlap. |
 | `awaitStart` | `@doors22` | In an isolated child, close the writer, await EOF and check the start decision. |
 | `isolatedBatch` | `@teams45` | Reserve shared storage, launch and join workers, stage successful words and release the mapping. |
@@ -260,14 +261,16 @@ A byte view uses one byte per element. Other views need eight aligned
 bytes per element. Both exclusive ends must fit before either addition.
 Failure still traps at the map's source span before any output changes.
 
-The serial path and both process modes use the same claim loop. Each
-worker has a private stack-local description of its job and buffers.
-The serial branch allocates a separate stack counter. No child receives
-its address. Only the calling process increments it, so the serial claim
-callback uses a plain load and store even when a pool is idle. Both
-process backends retain atomic fetch-add on the shared counter. All
-paths keep the same atomic stop and record publication on cancellation.
+Each worker has a private stack-local description of its job and buffers.
+At effective width one, `runSerial` starts at index zero and advances
+only after a successful invocation. It never calls the claim callback.
+The same invocation and cancellation operations record the current
+index and publish a stop on failure. The serial stop word is private
+to the caller, even while a pool is idle. Both loops check the 65,536
+element bound and pass the original caller depth through the same
+descriptor. The owner resolves the result before publishing any output.
 
+Both process backends use atomic fetch-add on their shared counter.
 A claim returns a zero-extended 32-bit index. Exhaustion and claims with
 the stop bit set both finish the loop. A worker always executes an index
 it has already claimed, even after a different worker fails. This lets
@@ -443,7 +446,9 @@ policy, isolated startup and joins, and pool endpoint teardown.
 Persistent pools also include `//+wire` for both directions of each
 handshake and `//+loop` for the worker dispatch loop. The packer checks
 the scalar inputs and callback slots of both functions.
-The `//+work` block provides the claim loop and range checks. The
+The `//+work` block provides the shared claim loop and range checks.
+The `//+solo` block provides the serial loop. The packer checks both
+scalar arguments and the invocation and cancellation callback slots. The
 `//+door` block handles startup in the isolated child.
 The `//+slot` and `//+wait` blocks implement the
 [loopback resource table and waits](seed-platform.md#ownership-and-waiting).
@@ -513,7 +518,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all sixty-eight runtime
+The two-input verification additionally checks all embedded runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
