@@ -424,6 +424,10 @@ within the diagnostic span. A `Texpected actual` note names a fixed
 scalar, `void`, `function` or an enum by `@offset`. The actual label
 can also be exactly `cold task` or `join handle`. Only with those two
 actual labels can the expected label be `Option`, `Result` or `array`.
+For a scalar returned to a tagged destination, a separate text note
+can say `Expected Option, got i32` or `Expected Result, got bool`.
+The editor accepts only those two fixed destination names with a
+primitive scalar operand. It still rejects `TOption i32`.
 An inferred task expectation in a binary expression uses the explicit
 marker `!`, as in `T!cold task i32`. A record name is encoded as
 `%offset` when paired with a task label or when a record value appears

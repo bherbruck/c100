@@ -75,10 +75,13 @@ the enclosing expression fails first, an earlier error in the literal's
 first `return` can take precedence. For example, in
 `Option<i32> f(){return Some(fn()->i32{return absent+1;});}` the primary
 diagnostic is `E0301` at `absent`. The recovery walk recognizes missing
-leading names, misplaced `result`, constructor alternatives and boolean
-literals returned to numeric slots. It uses the lambda's parameters,
-captures and module bindings. For a capturing lambda in an allocation
-or array, the initializer's error also precedes the storage restriction.
+leading names, misplaced `result`, constructor alternatives and incorrect
+payload counts. It checks a lone boolean literal, primitive parameter or
+scalar capture against a scalar or tagged destination. Type headers with
+embedded commas require the full parser, so recovery skips those calls.
+It uses the lambda's parameters, captures and module bindings. For a
+capturing lambda in an allocation or array, the initializer's error also
+precedes the storage restriction.
 A valid body still produces an ownership error at the stored literal.
 The walk does not execute the body or mutate the caller's loans.
 Other forms, including an error after a prior local statement, can still

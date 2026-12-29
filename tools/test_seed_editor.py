@@ -442,6 +442,11 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Tcold task i32\n",
         header + issue + b"Ti32 join  handle\n",
         header + issue + b"TOption i32\n",
+        header + issue + b"Ti32 bool\n",
+        header + issue + b"Expected OptionX, got bool\n",
+        header + issue + b"Expected Result, got Option\n",
+        header + issue + b"Expected array, got i32\n",
+        header + issue + b"Expected Result, got bool\ntrailing",
         header + issue + b"TResult task\n",
         header + issue + b"Tarray cold task!\n",
         header + issue + b"TOptionX join handle\n",
@@ -1375,6 +1380,12 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("i32 f(){return fn()->Option<i32>{return false;};}",
+         "E0400", "false", "Expected Option, got bool"),
+        ("void f(){i32 x=1;auto a=alloc(fn[x]()->Result<i32,u8>{return true;});}",
+         "E0400", "true", "Expected Result, got bool"),
+        ("i32 f(){return fn()->i32{return true;};}",
+         "E0400", "true", "Expected i32, got bool"),
         ("Option<i32> f(){i32 a=1;return (Some)(&a);}", "E0400", "&a", "Expected i32, got pointer"),
         ("Option<u8> f(){u8[1] a=[1];return (Some)(view(a,0,1));}",
          "E0400", "view(a,0,1)", "Expected u8, got slice"),

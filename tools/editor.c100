@@ -1351,7 +1351,11 @@ bool conversionNote(i32 code,i32 first,i32 note) {
             noteWord(first+18,3464394281061)) { end=first+24; } // Parameter cannot be void
         else {
             if (!noteWord(first,2362586219771870277)) { return false; } // Expected
-            end=scalarEnd(first+9,false);
+            // A deferred return can require a tagged destination.
+            // Only the two fixed names may precede a scalar here.
+            if (noteWord(first+9,/* Option */ 3809589672015) ||
+                noteWord(first+9,/* Result */ 4014967943890)) { end=first+15; }
+            else { end=scalarEnd(first+9,false); }
             if (end<0 || !noteWord(end,1130884616236)) { return false; } // , got
             end=scalarEnd(end+6,false);
             if (end<0) { return false; }
