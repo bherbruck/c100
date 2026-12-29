@@ -60,9 +60,44 @@ the ordinary loan diagnostic without a claimed overlap. Ownership
 still reserves the entire root, including when the projections are
 disjoint.
 
+## Returning a fixed array
+
+The two-argument form initializes a new local directly. The compiler
+takes the length from the named input array and the element type from
+the worker's scalar result. Here `output` has type `u32[3]`.
+
+```c100
+module returning;
+
+#pure #terminates
+u32 widen(u8 x) {
+    return cast<u32>(x);
+}
+
+i32 main() {
+    u8[3] input = [5, 4, 1];
+    auto output = parallel_map(input, widen);
+    u32[3] expected = [0, 0, 0];
+    parallel_map(input, expected, widen);
+    #check(output[0] == expected[0] && output[2] == expected[2]);
+    return 0;
+}
+```
+
+Use this call as the complete initializer of an `auto` local. It requests
+one worker and borrows the input through the join. The compiler reserves
+the result in the caller's frame, with no extra array copy or heap
+allocation for the binding. Batch staging and the operation's effects
+remain in force, so `#noalloc` rejects it. A worker failure propagates
+its original trap before the local becomes usable.
+
+Use an explicit destination for slices, dynamic lengths, a chosen worker
+count or `parallel_try_map`. Temporary arrays and field projections cannot
+supply the named input for the returning form.
+
 ## Worker and batch limits
 
-For `parallel_map` the third argument names a synchronous `#pure #terminates` function
+For `parallel_map` the worker argument names a synchronous `#pure #terminates` function
 taking one scalar by value and returning one scalar. Its input and result
 types must match the element types of the shared input and exclusive output.
 The normal borrow checker enforces disjoint access. A named output view

@@ -337,7 +337,10 @@ Use `parallelMaps` to inspect a checked batch. For example,
 `batch.add_five` as the worker and `slice<u32>` and `slice_mut<u32>`
 as the input and output. Changing the call to
 `parallel_map(input, output, add_five)` reports two `u32[5]` operands
-and `defaultWorkers` equal to 1.
+and `defaultWorkers` equal to 1. In
+`auto output = parallel_map(input, widen);` with `u8[5]` input and a
+worker returning `u32`, both `output` and `result` report `u32[5]`.
+The inferred destination uses the same effects and default worker count.
 
 - `caller`, `callerTypeArguments`, `start` and `end` identify the
   instance and the half-open byte range of the operation. The range

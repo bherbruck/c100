@@ -155,8 +155,8 @@ both optimization settings. Keep timing separate from CI correctness.
   cooperative executor responsive while joining.
 - [ ] [#14](https://github.com/bherbruck/c100/issues/14) Support [whole-array and slice calls](parallel-map.md#whole-arrays-and-slices)
   to both map variants with an optional count. The current default is one
-  worker. Host-aware selection under #10 and returning a fixed-size
-  output remain open. Require explicit storage for dynamic results.
+  worker. Host-aware selection under #10 remains open. Dynamic results
+  require explicit storage.
 - [ ] [#15](https://github.com/bherbruck/c100/issues/15) Combine monotonic
   deadlines, nonblocking I/O and CPU completions with bounded queues and
   cancellation. Preserve virtual time and deterministic offline replay.
@@ -196,6 +196,7 @@ both optimization settings. Keep timing separate from CI correctness.
 ## Parallel execution and production networking
 
 - [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
+- [x] [#14](https://github.com/bherbruck/c100/issues/14) Infer a [fixed array result](parallel-map.md#returning-a-fixed-array) for `auto output = parallel_map(input, worker);` and charge its frame storage once. Check worker traps, loans, effects and mixed scalar widths.
 - [x] Check [parallel_map](parallel-map.md) loans, effects and scalar worker types. Join workers before publishing ordered output. Exercise serial replay and live rollback.
 - [x] Support [cooperative batch cancellation](parallel-map.md#cooperative-cancellation)
   in the hosted interpreter, live backends and all four hosted compiler

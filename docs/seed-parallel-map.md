@@ -24,6 +24,15 @@ once in order. The compiler keeps both loans active during evaluation of the
 optional fourth `usize` argument and through the join. Both forms reject a named
 output view declared `const`.
 
+For a [returning fixed array](parallel-map.md#returning-a-fixed-array)
+use `auto output = parallel_map(input, add_five);` in place of the
+destination declaration and the call. The compiler charges the result
+once against the 1,024 temporary slots per function. A function taking
+only an array parameter and initializing this one local can fit 1,018
+`i32` results or 8,144 packed `u8` results. One more element exceeds
+the budget and yields E0200. Other temporaries can lower these limits.
+Use explicit storage when the array would exceed the frame budget.
+
 The same checks apply when the width is one. Both compilers check the
 argument count before resolving names, then check the views, worker and
 width in order. Invalid view shapes point to the call. Invalid workers

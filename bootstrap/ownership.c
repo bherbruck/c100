@@ -222,7 +222,7 @@ static void expression(Flow *f, Node *n) {
         if (n->kind == N_AWAIT) step(f,n,SUSPEND,NULL);
         break;
     case N_PARALLEL: {
-        Node *in=n->args, *out=in->next;
+        Node *in=n->args, *out=n->type->kind==TY_ARRAY ? NULL : in->next;
         for (Node *arg=in;arg;arg=arg->next) {
             Event *before=f->tail;
             expression(f,arg);
@@ -242,7 +242,7 @@ static void expression(Flow *f, Node *n) {
             }
         }
         step(f,in,USE,in);
-        step(f,out,USE,out);
+        if (out) step(f,out,USE,out);
         break;
     }
     case N_FLOAT_BUILTIN:

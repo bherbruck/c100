@@ -416,7 +416,8 @@ static void task_event(Node *n, Node *caller, bool *first) {
 /* Preserve the original array or slice types. A user function with
  * the same name remains a regular call. */
 static void parallel_site(Node *n, Node *caller) {
-    Node *in = n->args, *out = in->next, *worker = out->next;
+    Node *in = n->args, *out = n->type->kind==TY_ARRAY ? n : in->next;
+    Node *worker = out==n ? in->next : out->next;
     Node *fn = worker->binding;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
            "\"callerTypeArguments\":",caller->module->name,index_name(caller),
