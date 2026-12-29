@@ -4963,6 +4963,14 @@ i32 editSource() {
 // Only projects may supply or derive certificates. Record argument positions
 // before lowering the private replacement and optional native backend.
 const i32 BENCH_DERIVE=235;
+// New action numbers keep the fixed control layout distinct from old
+// plans that carried variable-length proof fields after the counts.
+const i32 BENCH_FILE=247;
+const i32 BENCH_FILE_NATIVE=248;
+const i32 BENCH_ROOTED=243;
+const i32 BENCH_ROOTED_NATIVE=244;
+const i32 BENCH_PROJECT=245;
+const i32 BENCH_PROJECT_NATIVE=246;
 i32 benchPlan(i32 cursor) {
     i32 end=limit(cursor+1);
     if (end<0) { return 2; }
@@ -4981,7 +4989,6 @@ i32 benchPlan(i32 cursor) {
     i32 fromArg=0;
     i32 guards=0;
     bool derive=false;
-    i32 action=192;
     i32 backend=0;
     i32 samples= -1;
     i32 warm= -1;
@@ -5036,7 +5043,6 @@ i32 benchPlan(i32 cursor) {
             if (end<0 || io_read(end+1)!=47) { return 2; }
             end=limit(end+1);
             if (end<0) { return 2; }
-            action=205;
             count=count+3;
             continue;
         }
@@ -5072,12 +5078,31 @@ i32 benchPlan(i32 cursor) {
     if (warm<0) { warm=3; }
     send(count);
     send(root); send(pin); send(0);
-    if (project) { send(APP); }
-    send(action); send(skip); send(samples); send(warm);
-    send(fromArg); send(backend);
+    // A pin alone selects a rooted file. Only graph runs accept the
+    // third control word. It records whether the caller supplied a lock,
+    // even though the adapter also freezes unpinned graphs privately.
+    bool graph=root!=0 || pin!=0;
     if (project) {
-        if (derive) { send(BENCH_DERIVE); send(io_get(0,0)); }
-        else { emitRequirements(guards); }
+        send(APP);
+        if (backend!=0) { send(BENCH_PROJECT_NATIVE); } else { send(BENCH_PROJECT); }
+    } else {
+        if (graph) {
+            if (backend!=0) { send(BENCH_ROOTED_NATIVE); } else { send(BENCH_ROOTED); }
+        } else {
+            if (backend!=0) { send(BENCH_FILE_NATIVE); } else { send(BENCH_FILE); }
+        }
+    }
+    send(skip); send(fromArg); send(backend);
+    // Keep a fixed number of guard fields so the remaining decimal
+    // words can go directly on the private benchmark control line.
+    if (derive) { send(BENCH_DERIVE); send(io_get(0,0)); send(0); }
+    else {
+        if (guards!=0) { emitRequirements(guards); }
+        else { send(0); send(0); send(0); }
+    }
+    send(samples); send(warm);
+    if (graph) {
+        if (pin!=0) { send(1); } else { send(0); }
     }
     return io_finish();
 }
