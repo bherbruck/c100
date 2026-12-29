@@ -149,6 +149,8 @@
 - bench/llvm_edits.py
 - bench/mesh-edit.json
 - bench/mesh-results.json
+- bench/mesh-views.json
+- bench/mesh-views.md
 - bench/mesh.c
 - bench/mesh.c100
 - bench/mesh.md
@@ -156,6 +158,7 @@
 - bench/mesh.rs
 - bench/mesh_edit.py
 - bench/mesh_run.c100
+- bench/mesh_views.py
 - bench/mixed-results.md
 - bench/mixed.py
 - bench/move-before.json

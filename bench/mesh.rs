@@ -1,4 +1,5 @@
 // Serial binary64 control using the same input packet and output order.
+#[cfg(not(mesh_views))]
 use std::io::{self, Read};
 
 fn face(a: &[f64], b: &[f64], c: &[f64], dst: &mut [f64]) {
@@ -43,12 +44,32 @@ fn solve(xyz: &[f64], idx: &[u32], faces: &mut [f64], summary: &mut [f64]) -> i3
     0
 }
 
+#[cfg(mesh_views)]
+#[no_mangle]
+// The host supplies initialized, aligned, non-overlapping storage,
+// including aligned non-null pointers for empty slices.
+pub unsafe extern "C" fn mesh_views(
+    xyz: *const f64, nx: usize, idx: *const u32, ni: usize,
+    faces: *mut f64, nf: usize, summary: *mut f64, ns: usize, result: *mut i32,
+) -> i32 {
+    use std::slice::{from_raw_parts, from_raw_parts_mut};
+    *result = if nx % 3 != 0 || ni % 3 != 0 || nf % 4 != 0 || nf / 4 != ni / 3 || ns != 7 {
+        5
+    } else {
+        solve(from_raw_parts(xyz, nx), from_raw_parts(idx, ni),
+              from_raw_parts_mut(faces, nf), from_raw_parts_mut(summary, ns))
+    };
+    0
+}
+
+#[cfg(not(mesh_views))]
 fn read<const N: usize>(f: &mut impl Read) -> io::Result<[u8; N]> {
     let mut buf = [0; N];
     f.read_exact(&mut buf)?;
     Ok(buf)
 }
 
+#[cfg(not(mesh_views))]
 fn check(f: &mut impl Read) -> io::Result<i32> {
     let vertices = u32::from_le_bytes(read(f)?) as usize;
     let count = u32::from_le_bytes(read(f)?) as usize;
@@ -75,6 +96,7 @@ fn check(f: &mut impl Read) -> io::Result<i32> {
     Ok(if f.read(&mut [0])? == 0 { 0 } else { 1 })
 }
 
+#[cfg(not(mesh_views))]
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() != 3 || args[1] != "--input-file" { std::process::exit(1); }
