@@ -33,7 +33,7 @@ help_text() {
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 bench --project DIR --replace FROM TO [--locked PINS] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 bench FILE --replace FROM TO [--root DIR] [--locked PIN] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
-        'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
+        'c100 self-rebuild --verify | [--from CHECKOUT] -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
         'c100 test [--lint | --opt 0|2 | --all-backends]' \
@@ -2630,7 +2630,12 @@ case $actions in
                 case $codegen in /*) ;; *) fail 'full self-rebuild requires an absolute llc' ;; esac
                 set -- "$@" "$optimizer" "$codegen" ;;
         esac
-        (unset CDPATH; cd -P "$installation" && exec /bin/sh tools/package-ir.sh "$@") ||
+        if [ "$dirarg" != 0 ]; then
+            [ -n "$out" ] || fail 'source upgrade needs a new directory'
+            shift
+            set -- --install "$installation" "$@"
+        fi
+        (unset CDPATH; cd -P "$tree" && exec /bin/sh tools/package-ir.sh "$@") ||
             fail 'self-rebuild failed'
         if [ -n "$out" ]; then
             publish_directory "$work/installation"
