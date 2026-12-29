@@ -4139,11 +4139,22 @@ i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matr
     return io_finish();
 }
 
+// Explicit async thread execution has one native result ABI, two input
+// modes and no trace, cache, proof or foreign authority. Lock creation
+// needs the same task selection, with no runtime input.
+bool taskWorkers(i32 command,i32 workers,i32 task,i32 input,bool trace,bool print,i32 guards) {
+    if (workers==0) { return true; }
+    if (task==0) { return command!=LOCK; }
+    if (workers!=THREAD_FLAG || trace || print || guards!=0) { return false; }
+    if (command==LOCK) { return input==0; }
+    return (command==RUN || command==BUILD) && (input==0 || input==STDIN);
+}
+
 // Keep profile exclusions independent of option order and resolve
 // them before sending any path selectors or actions to the adapter.
 bool validProjectProfile(bool entry,bool api,bool local,bool imports,bool core,
                          bool print,i32 task,i32 guards,i32 nativeCache,i32 workers) {
-    if (workers!=0 && (api || imports || core || local || task!=0)) { return false; }
+    if (workers!=0 && (api || imports || core || local)) { return false; }
     if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0)) { return false; }
     if (imports && (!entry || api || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return false; }
     if (core && (!entry || api || imports || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return false; }
@@ -4242,7 +4253,7 @@ i32 projectPlan(i32 command,i32 start) {
             entry=true;
             continue;
         }
-        if ((key==THREAD_FLAG || key==SERIAL_FLAG) && (native || command==TEST) && workers==0) { workers=key; continue; }
+        if ((key==THREAD_FLAG || key==SERIAL_FLAG) && (native || command==TEST || command==LOCK) && workers==0) { workers=key; continue; }
         if ((key==LOOPBACK || key==LOOPBACK_TLS) && !local && (native || command==LOCK)) {
             local=true;
             secure=key==LOOPBACK_TLS;
@@ -4368,11 +4379,13 @@ i32 projectPlan(i32 command,i32 start) {
     if (!validNetworkInput(command,input,local)) { return 2; }
     if ((input!=0 && task==0 && !local) || (print && input>=STDIN)) { return 2; }
     bool imports=importProfile || adapter!=0 || object!=0 || (command==C_HEADER && !api);
+    if (!taskWorkers(command,workers,task,input,trace,print,guards)) { return 2; }
     if (!validProjectProfile(entry,api,local,imports,core,print,task,guards,nativeCache,workers)) { return 2; }
     if (reportCheck && (imports || api)) { return 2; }
     if (target!=0 && !core) { return 2; }
     if (!api && (exports!=0 || (!imports && declarations!=0))) { return 2; }
     send(index); send(3); send(pin); send(output);
+    if (workers==THREAD_FLAG && task!=0) { planSelector(THREAD_FLAG,0); }
     // Select the platform lock writer independently of the entry action.
     // Both run and build translate the private locked graph.
     if (core) {
@@ -8319,7 +8332,7 @@ i32 filePlan(i32 command, i32 end) {
         if (end < 0) { return 2; }
         index = index+1;
         i32 key = keyword(start,end);
-        if ((key==THREAD_FLAG || key==SERIAL_FLAG) && native && workers==0) { workers=key; continue; }
+        if ((key==THREAD_FLAG || key==SERIAL_FLAG) && (native || command==LOCK) && workers==0) { workers=key; continue; }
         if ((key == LOOPBACK || key == LOOPBACK_TLS) && !local && (native || command == LOCK)) {
             local = true;
             secure = key == LOOPBACK_TLS;
@@ -8410,7 +8423,7 @@ i32 filePlan(i32 command, i32 end) {
             object = index;
             continue;
         }
-        if (key == TASK && native && task == 0 && taskName(start,end)) {
+        if (key == TASK && (native || command==LOCK) && task == 0 && taskName(start,end)) {
             task = index;
             continue;
         }
@@ -8451,7 +8464,9 @@ i32 filePlan(i32 command, i32 end) {
                  object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && (exports!=0 || (command==C_HEADER && guards!=0))) { return 2; }
     if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
-    if (workers!=0 && (api || importProfile || adapter!=0 || object!=0 || core || local || task!=0)) { return 2; }
+    if (command==LOCK && task!=0 && workers==0) { return 2; }
+    if (!taskWorkers(command,workers,task,input,trace,print,guards)) { return 2; }
+    if (workers!=0 && (api || importProfile || adapter!=0 || object!=0 || core || local)) { return 2; }
     if (reportCheck && (api || importProfile)) { return 2; }
     if (declarations!=0 && !api && !importProfile && adapter==0 && object==0) { return 2; }
     if ((importProfile || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
@@ -8462,12 +8477,16 @@ i32 filePlan(i32 command, i32 end) {
     emitExports(exports);
     adapterArguments(declarations,object,adapter);
     bindArgument(BUILD_CACHE,nativeCache);
+    // Even an unpinned file task gets a private lock, translation of
+    // that exact graph, and a final review before execution or rename.
+    bool threadTask=workers==THREAD_FLAG && task!=0;
+    if (threadTask) { planSelector(THREAD_FLAG,0); }
     launchArguments(task,input,argument,credentials,tlsEndpoint);
     if (trace) { return tracePlan(false,seed,steps); }
     if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
     if (!api) {
         if (native && !core && !local) {
-            executableSnapshot(false,pin!=0,guards!=0,nativeCache!=0,object!=0 || adapter!=0,
+            executableSnapshot(false,pin!=0 || threadTask,guards!=0,nativeCache!=0,object!=0 || adapter!=0,
                                adapter!=0 || declarations!=0);
         }
         if (command==CHECK && guards!=0 && !reportCheck) { send(SNAPSHOT); }
@@ -8502,7 +8521,7 @@ i32 filePlan(i32 command, i32 end) {
         return io_finish();
     }
     if (!local) {
-        applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,workers);
+        applicationActions(command,opt,pin!=0 || threadTask || guards!=0 || nativeCache!=0,print,workers);
         return io_finish();
     }
     // An explicit endpoint grant also needs the file graph pinned

@@ -1121,11 +1121,52 @@ the build above and set `C100_REPORT_CACHE=1` to see whether the compiler
 reused the executable. Switching to `--serial` changes the generated
 map runtime. The same cache can hold both builds.
 
-This mode excludes `--async`, network and C adapter profiles and
-freestanding targets. These combinations fail before translation.
-The raw directory forms are `--threads-project` and
+Network and C adapter profiles and freestanding targets reject worker
+selection before translation. For synchronous builds the raw directory
+forms are `--threads-project` and
 `--threads-project-locked`, with an optional `-result` suffix. They
 use the same descriptors as `--project` and `--project-locked`.
+
+### Run a suspending CPU pair
+
+On Linux x86-64 use `--threads --async NAME` on a file or project
+`run` or `build`. The [two-job statement](seed-async.md#shared-memory-pair-continuations)
+`await parallel { ... }` lets the task dispatcher make progress during
+startup and completion. Ordinary parallel blocks still join synchronously.
+The example cancels one pair from a timer, verifies that both outputs
+survived, then reuses the pool. Both runs should exit with status 42.
+
+```sh
+mkdir -p build/pair
+cp tests/parallel/cpu_await.c100 build/pair/main.c100
+c100 run build/pair/main.c100 --threads --async run
+echo $?
+c100 lock --project build/pair --entry --threads --async run -o build/pair-pins
+c100 lock --project build/pair --entry --threads --async run --verify build/pair-pins
+c100 build --project build/pair --locked build/pair-pins --threads --async run --opt 2 -o build/pair-app
+build/pair-app
+echo $?
+```
+
+A file can also use `--root DIR` and `--locked PIN`. Create its pin with
+`c100 lock FILE --root DIR --threads --async NAME -o PIN`. The task
+selector applies to the entry. Imported async bodies may contain their
+own checked pairs. A lock records the same graph bytes across task
+selections. Even without a caller lock, this mode takes a private
+snapshot and checks the graph again before publishing or launching.
+
+The launcher uses `--threads-lock-project --async NAME` to create a graph
+lock with static suspension checks. It lowers the pinned task with
+`--threads-project-locked --async NAME`, retaining the import root on
+descriptor 3, installed library root on 4 and lock on 5. The final
+`--check-json y` receipt rechecks that named task under the same pin
+without running jobs. An ordinary checker or backend without the
+threaded task profile continues to reject `await parallel` with E0600.
+
+For `run` and `build`, select either the empty input or `--stdin`. The
+result is the process exit status. Other input grants, `--print-result`,
+`--serial`, `--trace`, test modes, proof gates and `--cache` are excluded.
+No synchronous cache entry can satisfy a threaded task request.
 
 ### Reproduce a native map on one worker
 

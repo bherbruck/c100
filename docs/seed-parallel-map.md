@@ -421,8 +421,10 @@ ld -static --build-id=none -e _start build/threaded.o -o build/threaded
 build/threaded
 ```
 
-For a [single-module async entry](seed-async.md#shared-memory-pair-continuations)
-the raw compiler accepts `--threads --async NAME` with optional `--stdin`.
+For an [async entry](seed-async.md#shared-memory-pair-continuations)
+the [file and project commands](direct-dist.md#run-a-suspending-cpu-pair)
+and raw single-module compiler accept `--threads --async NAME` with optional
+`--stdin`.
 Ordinary batches wait synchronously. An explicit `await parallel` block
 lets the dispatcher run other tasks until both jobs have drained.
 

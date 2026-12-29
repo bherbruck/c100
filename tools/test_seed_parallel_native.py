@@ -994,6 +994,20 @@ i32 main(){
         def denied(*args):
             assert not command([exe, *args], b"", 2)
 
+        # Preserve the exact graph reader and task selection. Mode 17
+        # is only a lock writer and must reject runtime input grants.
+        for flag, mode in (("--threads-project",15), ("--threads-project-locked",18),
+                           ("--threads-lock-project",17)):
+            for suffix in ([], ["--stdin"]):
+                args = [flag, "--async", "job", *suffix]
+                if mode == 17 and suffix:
+                    denied(*args)
+                else:
+                    assert command([exe, *args]) == bytes([mode, mode, 1])
+            for option in ("--print-result", "--input-file", "--input-tcp"):
+                denied(flag, "--async", "job", option)
+            denied(flag, "--async", "job", "--input-hex", "ff")
+            denied(flag, "--async", "--stdin")
         words = ["a", "", "b c"]
         payload = b"a\0\0b c\0"
         for flag, mode in reports.items():

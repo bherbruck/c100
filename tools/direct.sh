@@ -106,6 +106,8 @@ help_text() {
         'c100 run FILE --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--root DIR] [--locked PIN]' \
         'c100 run --project DIR --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--locked PINS]' \
         'c100 run FILE [--root DIR] [--locked PIN] [--threads | --serial] [--opt 0|2] [--print-result]' \
+        'build and run accept --threads --async NAME [--stdin] on files and projects' \
+        'lock FILE and lock --project DIR --entry also accept --threads --async NAME' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
         'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.'
 }
@@ -399,7 +401,7 @@ directory_names() {
     done
     printf '\000'
 }
-project= pins= entries= proof_task= proof_ms= manifest_route= lock_task=
+project= pins= entries= proof_task= proof_ms= manifest_route= lock_task= thread_task=
 lock_writer=--lock-project project_lowering= core_receipt=
 trace_seed=0 trace_steps=10000
 task= inputmode=0 script= runtime_arg= grant= peer_slot= listen_slot= serve_slot= udp_slot= dns_slot= tls_peer_slot= tls_client= tls_listen_slot= tls_mutual= tls_named= tls_batch= tls_ca= tls_chain= tls_key=
@@ -420,6 +422,8 @@ while :; do
         36:0) lock_writer=--linux-loopback-lock; project_lowering=--linux-loopback-project-locked; continue ;;
         44:0) lock_writer=--linux-loopback-tls-lock; project_lowering=--linux-loopback-tls-project-locked; continue ;;
         236:0) strict_certificate=1; continue ;;
+        298:0) [ -z "$thread_task" ] || fail 'duplicate thread task'
+               thread_task=1; lock_writer=--threads-lock-project; continue ;;
         14:0|15:0|16:0) inputmode=${field%%:*}; continue ;;
     esac
     role=${field%%:*} slot=${field#*:}
@@ -506,6 +510,21 @@ while :; do
         *) fail 'unknown argument role' ;;
     esac
 done
+# A threaded task must keep the exact lock, snapshot and receipt actions
+# selected by the planner. A malformed reply cannot turn it into a raw run.
+if [ -n "$thread_task" ]; then
+    case $inputmode/$native_cache/$lock_writer in
+        0//--threads-lock-project|14//--threads-lock-project) ;;
+        *) fail 'invalid thread task options' ;;
+    esac
+    case "$1/$actions" in
+        'lock/66 68 237'|'lock/68 237') [ -n "$lock_task" ] || fail 'missing lock task' ;;
+        'lock/3 11'|'build/291 295 '[89]' 10 11'|'run/291 295 '[89]' 10 12'|\
+        'build/61 290 295 '[89]' 10 11'|'run/61 290 295 '[89]' 10 12')
+            [ -n "$task" ] || fail 'missing thread task' ;;
+        *) fail 'invalid thread task plan' ;;
+    esac
+fi
 # A project profile must accompany a complete lock plan or an entry.
 # File import checks also use the C API snapshot without a project.
 case $project_lowering/$actions in
@@ -800,7 +819,7 @@ file_lock_receipt() {
     pin=$work/product
     [ -f "$pin" ] && [ ! -L "$pin" ] &&
         LC_ALL=C stat --format '%d %i %f %h %s %.9Y %.9Z' -- "$pin" &&
-        compile --check-json 1 entry . . 2>&1 &&
+        verify_locked_entry entry 2>&1 &&
         LC_ALL=C stat --format '%d %i %f %h %s %.9Y %.9Z' -- "$pin"
 }
 publication_decision() {
@@ -863,9 +882,15 @@ scratch() {
 }
 bounded_case=0
 compile() {
-    # Lock creation, proof replay and publication checks use the graph
-    # independently of the task selected for lowering or interpretation.
+    # Keep worker selection separate from the graph descriptors. A
+    # suspended pair also needs its selected task on static passes.
     case $1 in
+        --threads-lock-project) set -- "$1" --async "${lock_task:-$task}" ;;
+        --threads-project-locked)
+            if [ -n "$thread_task" ] && [ -n "$task" ]; then
+                set -- "$1" --async "$task"
+                if [ "$inputmode" = 14 ]; then set -- "$@" --stdin; fi
+            fi ;;
         --project|--project-locked|--project-print-result|--project-locked-print-result|\
         --interpret-project|--interpret-project-locked)
             if [ -n "$task" ]; then
@@ -1385,10 +1410,17 @@ build_stage() {
     fi
     if [ "$project" != 61 ]; then compile --check-project-locked; fi
 }
+verify_locked_entry() {
+    if [ -n "$thread_task" ]; then
+        compile --check-json y "$1" . . "$task"
+    else
+        compile --check-json 1 "$1" . .
+    fi
+}
 # Always frame the status separately, even after a failed checker.
 native_report() {
     status=0
-    compile --check-json 1 "$1" . . 2>&1 || status=$?
+    verify_locked_entry "$1" 2>&1 || status=$?
     printf '\000%s+' "$status"
 }
 locked_review() {
@@ -1805,7 +1837,8 @@ lock_receipts() {
             lock_inputs
             printf '\001' || exit 2
             if [ -n "$lock_task" ]; then
-                compile --check-json Y "$source" "$root" "$bin/.." "$lock_task" || exit 2
+                if [ -n "$thread_task" ]; then kind=y; else kind=Y; fi
+                compile --check-json "$kind" "$source" "$root" "$bin/.." "$lock_task" || exit 2
             else
                 compile --check-json "$kind" "$source" "$root" "$bin/.." || exit 2
             fi
@@ -1852,6 +1885,8 @@ EOF
                 68)
                     if [ -n "$project_lowering" ]; then
                         compile "$project_lowering" > /dev/null
+                    elif [ -n "$thread_task" ]; then
+                        compile --threads-project-locked --async "$lock_task" > /dev/null
                     elif [ -n "$lock_task" ]; then
                         compile --project-locked --async "$lock_task" > /dev/null
                     else
@@ -2296,6 +2331,7 @@ project_current() {
     # Recheck the freestanding entry under its target's lock. The
     # hosted validator expects a different target on AArch64.
     if [ -n "$core_receipt" ]; then compile "$project_lowering" > /dev/null
+    elif [ -n "$thread_task" ]; then locked_review
     else compile --check-project-locked; fi
 }
 
@@ -2356,7 +2392,7 @@ perform() {
             2) compile --check-project-locked ;;
             3)
                 scratch
-                compile --lock-project > "$work/product" 2> "$work/lock.err" || {
+                compile "$lock_writer" > "$work/product" 2> "$work/lock.err" || {
                     status=$?
                     cat "$work/lock.err" >&2
                     exit "$status"
