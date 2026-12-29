@@ -3671,19 +3671,28 @@ A competing start returns `busy`. A terminal result, trap or worker
 failure releases the pin. `stop` discards a pending tree and exits.
 
 The server alone accepts client connections. A private Linux socket
-pair lets the server suspend and resume the scheduler worker. That
-worker closes its copies of the public sockets and uses
-`PR_SET_PDEATHSIG` to exit if the server dies. The server reaps the
-worker on completion and checks for unexpected worker exit even when
-no clients are connected. No task survives a server restart.
+pair lets the server suspend and resume the scheduler worker. The C100
+`sessionLaunch` policy checks both endpoints before forking and closes
+them on launch failure. The child arms `PR_SET_PDEATHSIG` and then
+checks that its parent is still the original server. If either check
+fails it exits immediately. Otherwise it closes its copies of the public
+sockets and the server end of the pair. The server checks for unexpected
+worker exit even when no clients are connected. No task survives a
+server restart.
 
 The C100 `sessionTask` policy coordinates that private exchange. The
 owner starts a worker only on an idle channel. Each suspension sends
 a four-byte acknowledgement. A command can resume one turn or request
 a drain. An interrupted receive retries without resending the command.
 A short or oversized packet, a failed send or any other receive error
-ends the exchange. The owner closes its endpoint and waits for the worker.
-A suspended worker that loses its owner exits without publishing a result.
+ends the exchange. A suspended worker that loses its owner exits without
+publishing a result.
+
+The C100 `sessionCollect` policy clears the registration, closes the
+owner endpoint once and waits for the registered child. Only an
+interrupted wait is retried. A successful exit or a reported trap
+permits the server to read the shared result. A signal, unknown status
+or failed wait cannot publish a stale result.
 
 ### Save an edit while a task runs
 

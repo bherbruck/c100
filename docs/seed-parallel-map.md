@@ -482,6 +482,12 @@ Seven callbacks launch the worker, fetch the new endpoint, probe, send,
 receive, read the word and reap. The adapter test exercises a real
 socket pair and child, including interrupted receives and waits, failed
 setup and invalid packet lengths.
+The compiler-only `//+life` block starts and collects the same worker.
+Each policy takes two scalars. Launch takes eight callbacks for the
+socket pair, process identity, fork, death signal, parent identity,
+close, registration and abort. Collection takes three callbacks for
+registration, close and wait. The adapter tests trace both sides of
+the fork and inject a failed death signal setup or changed parent.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
