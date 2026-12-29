@@ -2940,7 +2940,7 @@ def main():
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
-        for size in (16384, 32768):
+        for size in (16384, 32768, 65536):
             probe(tmp, args, "frame_windows", frame_windows(size),
                   lambda frames, size=size: frame_budget(frames, size))
         probe(tmp, args, "callback_table", CALLBACK_TABLE, callback_table_budget)

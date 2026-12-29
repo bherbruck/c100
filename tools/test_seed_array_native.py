@@ -597,13 +597,13 @@ i32 main(){{return run([{values}]);}}
     yield "full_width_value", source, 42
     yield "full_width_guard", source.replace("x[4095]=42", "x[4096]=1/0"), ("T0006", "x[4096]")
 
-    # Keep all seven high bits distinct when the low byte is identical.
+    # Keep all eight high bits distinct when the low byte is identical.
     # The last partial group still consumes one whole storage word.
-    ranks = "".join(f"type R{i}=u8[{1+i*256}];usize n{i}(R{i}* p){{return (*p).len;}}" for i in range(128))
+    ranks = "".join(f"type R{i}=u8[{1+i*256}];usize n{i}(R{i}* p){{return (*p).len;}}" for i in range(256))
     values = ",".join(str(i % 256) for i in range(7937))
     source = f"""module upper;
 {ranks}
-type Full=u8[32768];
+type Full=u8[65536];
 type Limit=Option<Full>;
 void accept(Result<Limit,Full> value){{}}
 i32 run(R31 a){{
@@ -614,13 +614,14 @@ i32 run(R31 a){{
 }}
 i32 main(){{return run([{values}]);}}
 """
-    yield "upper_value", source, 42
-    yield "upper_guard", source.replace("v[1]=42", "v[2]=1/0"), ("T0006", "v[2]")
+    yield "packed_upper_value", source, 42
+    yield "packed_upper_guard", source.replace("v[1]=42", "v[2]=1/0"), ("T0006", "v[2]")
 
 
 def cases():
     yield "frame_reader", WIDE_PROGRAM, 42
     yield "frame_reader_32k", WIDE_PROGRAM.replace("16384", "32768"), 42
+    yield "frame_reader_64k", WIDE_PROGRAM.replace("16384", "65536"), 42
     yield "frame_trap", WIDE_PROGRAM.replace("1,3),1", "1,3),2"), ("T0006", "bytes[i]")
     yield from scoped_arrays()
     yield from wide_arrays()
@@ -740,11 +741,11 @@ def rejection(folder, env):
         ("E0400", "type A=u8[257];type B=u8[8449];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0400", "type A=u8[8192];type B=u8[16384];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0400", "type A=u8[16384];type B=u8[32768];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
-        ("E0200", "void f(u8[32769] x){} i32 main(){return 42;}"),
+        ("E0200", "void f(u8[65537] x){} i32 main(){return 42;}"),
         # Include every discriminant and the wider alternative. A large
         # declaration may still be checked without materializing a row.
-        ("E0200", "void f(Option<i32>[16385] x){}i32 main(){return 42;}"),
-        ("E0200", "type T=Result<u8,Option<u8>>;void f(T[10923] x){}i32 main(){return 42;}"),
+        ("E0200", "void f(Option<i32>[32769] x){}i32 main(){return 42;}"),
+        ("E0200", "type T=Result<u8,Option<u8>>;void f(T[21846] x){}i32 main(){return 42;}"),
         ("E0400", "type T=Option<i32>[576460752303423488];i32 main(){return 42;}"),
         ("E0400", "type T=Option<i32>[0];i32 main(){return 42;}"),
         ("E0400", "type T=Option<i32>[2];type U=Option<u32>[2];void f(T t){U u=t;}i32 main(){return 42;}"),
@@ -763,16 +764,16 @@ def rejection(folder, env):
                   "Result<S,bool>[2] b=a;}i32 main(){return 42;}"),
         ("E0500", "type R=Option<i32>[2];void f(Result<R,bool>[2] a){"
                   "auto v=view_mut(a,0,2);a[1]=Err(true);v[0]=Err(false);}i32 main(){return 42;}"),
-        ("E0200", "type T=Option<u8[32769]>[2];void f(T value){}i32 main(){return 42;}"),
-        ("E0200", "type T=Option<u8[32769]>[2];void f(T* p){}i32 main(){return 42;}"),
-        ("E0200", "type T=Option<u8[32769]>[2];void f(slice<T> v){}i32 main(){return 42;}"),
+        ("E0200", "type T=Option<u8[65537]>[2];void f(T value){}i32 main(){return 42;}"),
+        ("E0200", "type T=Option<u8[65537]>[2];void f(T* p){}i32 main(){return 42;}"),
+        ("E0200", "type T=Option<u8[65537]>[2];void f(slice<T> v){}i32 main(){return 42;}"),
         ("E0400", "type R=Option<i32>[2];i32 main(){own R* p=alloc([None]);free(p);return 42;}"),
         ("E0400", "type Op=fn(i32)->i32;type R=Option<Op>[2];i32 main(){i32 n=42;"
                   "own R* p=alloc([None,Some(fn[n](i32 v)->i32{return n+v;})]);free(p);return 42;}"),
         ("E0500", "type R=Option<i32>[2];i32 main(){own R* p=alloc([None,Some(42)]);"
                   "auto v=&*p;free(p);auto row=*v;return 42;}"),
-        ("E0200", "type A=Result<R,u8[32769]>[2];struct R{i32 x;};void f(A a){}i32 main(){return 42;}"),
-        ("E0200", "type A=Result<R,u8[32769]>[2];struct R{i32 x;};i32 main(){Option<A> x=None;return 42;}"),
+        ("E0200", "type A=Result<R,u8[65537]>[2];struct R{i32 x;};void f(A a){}i32 main(){return 42;}"),
+        ("E0200", "type A=Result<R,u8[65537]>[2];struct R{i32 x;};i32 main(){Option<A> x=None;return 42;}"),
         ("E0400", "i32 main(){auto a=[None,Some(1)];return 42;}"),
         ("E0400", "i32 main(){Option<i32>[2] a=[None,Some(true)];return 42;}"),
         ("E0500", "type T=Option<own i32*>[2];i32 main(){return 42;}"),

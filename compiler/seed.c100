@@ -1368,7 +1368,7 @@ bool objectPointer(i32 k) { return pointer(k) && (objectTypeID(pointee(k)) || po
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
 
-// Nested sequences and arrays of length 257..32768 carry an interned
+// Nested sequences and arrays of length 257..65536 carry an interned
 // element rank. Both bands lie above primitives and below task IDs.
 // Pointer payloads use these same ranks shifted past the record band.
 // This table follows tag origins in path scratch and outlives block-local
@@ -1383,10 +1383,10 @@ const i32 ROW_COUNT = 303104;
 // must never establish checked signature equality.
 const i32 TAG_LAYOUTS = ROW_COUNT + 1;
 const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
-// Row metadata packs a 14-bit chain link, seven high length bits
-// (32768-1)/256, and the stored element rank (0..256). The maximum
-// packed value is below 2^30. No new row or path storage is needed.
-const i32 ARRAY_CELLS = 32768;
+// Row metadata packs a 14-bit chain link, eight high length bits
+// (65536-1)/256, and the stored element rank (0..256). The maximum
+// packed value is below 2^31. No new row or path storage is needed.
+const i32 ARRAY_CELLS = 65536;
 const i32 ROW_LENGTHS = ARRAY_CELLS / 256;
 const i32 ROW_DEPTH_UNIT = 16384 * ROW_LENGTHS;
 const i32 TYPE_EDGES = 256;
@@ -1706,7 +1706,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     return k;
 }
 
-// A materializable payload costs at most 32768 array cells plus
+// A materializable payload costs at most 65536 array cells plus
 // 32 discriminants. The two larger codes store the heavier alternative
 // of a declaration-only tag. Follow that edge alone on a cache hit, so
 // a shared binary DAG costs at most one depth-bounded walk per edge.
@@ -1728,6 +1728,30 @@ bool declarationOnly(i32 k) {
     if (largeArray(k)) { return true; }
     if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE) < 0; }
     return tagged(k) && io_get(PATH_BYTES,tagIndex(k)+2)/4096 >= LAYOUT_OK;
+}
+
+// A provisional array can use unit stride before a referenced record
+// is defined. Its length product fits ARRAY_CELLS, but the completed
+// width can exceed signed i32. Keep the full product until validation.
+// Descend only on failure to report the innermost overflowing spelling.
+u64 completedArray(i32 k,i32 site) {
+    i32 inner=k;
+    u64 count=1;
+    while (arrayType(inner)) {
+        count=count*cast<u64>(arrayLength(inner));
+        inner=arrayElement(inner);
+    }
+    u64 width=count*cast<u64>(cells(inner));
+    if (width>cast<u64>(ARRAY_CELLS)) {
+        while (arrayType(arrayElement(k))) {
+            u64 child=width/cast<u64>(arrayLength(k));
+            if (child<=cast<u64>(ARRAY_CELLS)) { break; }
+            width=child;
+            k=arrayElement(k);
+        }
+        diagnose(200,start(site),finish(site),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,width);
+    }
+    return width;
 }
 
 // Query only completed layouts. Split large sizes into two nonnegative
@@ -1763,9 +1787,7 @@ u64 layoutCells(i32 k, i32 site) {
             if (width>cast<u64>(ARRAY_CELLS)/count) { reject(200,site); }
             return width*count;
         }
-        i32 stride = cells(arrayElement(k));
-        if (arrayLength(k) > ARRAY_CELLS/stride) { exhausted(site,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayLength(k)*stride); }
-        return cast<u64>(arrayLength(k)*stride);
+        return completedArray(k,site);
     }
     if (recordType(k)) {
         i32 s = k-STRUCT_BASE;
@@ -34291,15 +34313,7 @@ i32 defineField(i32 ty, i32 depth, i32 field) {
             u64 measured=layoutCells(ty,field);
             return child;
         }
-        // All dimensions have positive lengths. A fitting outer width
-        // therefore proves every inner bound. On failure report the
-        // innermost overflowing row, as in the recursive layout walk.
-        if (cells(ty)>ARRAY_CELLS) {
-            while (arrayType(arrayElement(ty)) && cells(arrayElement(ty))>ARRAY_CELLS) {
-                ty=arrayElement(ty);
-            }
-            exhausted(field,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,cells(ty));
-        }
+        u64 extent=completedArray(ty,field);
         return child;
     }
     if (sliceType(ty)) { return defineField(element(ty),depth,field); }
@@ -70185,7 +70199,7 @@ void nativeRuntime4() {
 
 // A descriptor stores a checked stack index in the high half and
 // an element count in the low half. Views only narrow a borrowed
-// array. The type checker caps each array at 32768 cells, so offsets
+// array. The type checker caps each array at 65536 cells, so offsets
 // after the full unsigned comparison fit in the guest index type.
 // Forward copies permit extraction from a temporary into its prefix.
 void nativeStorage0() {

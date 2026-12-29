@@ -488,7 +488,7 @@ def installed_diagnostics(driver, project):
     """Every analysis uses the same root rejection as check --json."""
     requests = []
     expected = []
-    counts = (2**60-1, 513, 768, 1024, 1025, 1280, 1536, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 32767, 32768, 32769)
+    counts = (2**60-1, 513, 768, 1024, 1025, 1280, 1536, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 32767, 32768, 32769, 65535, 65536, 65537)
     arrays = [f"void huge(u8[{count}] a){{}} i32 main(){{return 0;}}" for count in counts]
     for i, source in enumerate((
             *arrays,
@@ -564,7 +564,7 @@ def installed_diagnostics(driver, project):
         src.write_text("module demo; /* α */\r\n"+source)
         result = subprocess.run([driver, "check", src.name, "--json"], env=ENV, cwd=project,
                                 capture_output=True, timeout=20)
-        valid = i < len(counts) and counts[i] <= 32768
+        valid = i < len(counts) and counts[i] <= 65536
         assert result.returncode == int(not valid), result
         if valid:
             assert json.loads(result.stdout)["diagnostics"] == []
@@ -581,8 +581,8 @@ def installed_diagnostics(driver, project):
                 assert not secondary, (source, secondary)
         if i < len(counts) and not valid:
             assert issue["code"] == "E0200" and issue["resource"] == "cells-per-array"
-            assert issue["limit"] == 32768 and issue["requested"] == counts[i]
-            assert issue["message"] == f"Exceeded cells per array (limit 32768, requested {counts[i]})"
+            assert issue["limit"] == 65536 and issue["requested"] == counts[i]
+            assert issue["message"] == f"Exceeded cells per array (limit 65536, requested {counts[i]})"
             assert src.read_bytes()[issue["start"]:issue["end"]] == b"u8"
         for tool, kwargs in (("check", {}), ("index", {}), ("prove", {}),
                              ("index", {"scope": "bindings"}), ("certificate_coverage", {}),
@@ -621,7 +621,7 @@ i32 main(){
     _, fake = compile_module(folder, "diagnostics", command([stream, "--compiler"], stub), level, tools)
     header = b"1E0200 at [0,1)\n"
     # A simulated older worker exercises the wire grammar independently
-    # of the current 32768-cell limit. Keep its original valid/invalid bytes.
+    # of the current 65536-cell limit. Keep its original valid/invalid bytes.
     note = b"Exceeded cells per array (limit 256, requested 257)\n"
     valid = header+note
     rule = b"1E0500 at [0,1)\n"
@@ -1023,19 +1023,19 @@ def entries(exe, stream, folder, level, tools, trace):
     # A pinned entry can change its own source. Retain the successful
     # 257-cell edit, reject oversized updates and recover without repinning.
     regression = body+"\nvoid huge(u8[257] a){}"
-    for count in (257, 512, 513, 768, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 32767, 32768, 32769, 257):
+    for count in (257, 512, 513, 768, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 32767, 32768, 32769, 65535, 65536, 65537, 257):
         src.write_text(regression.replace("u8[257]", f"u8[{count}]"))
         start = src.read_bytes().rindex(b"u8")
         replies = query(locked, calls)
         assert len(replies) == len(calls)
         for reply in replies:
             data = report(reply)
-            if count <= 32768:
+            if count <= 65536:
                 assert data["ok"], reply
             else:
                 issue = dict(code="E0200", severity="error", file=src.name, start=start, end=start+2,
-                             resource="cells-per-array", limit=32768, requested=count,
-                             message=f"Exceeded cells per array (limit 32768, requested {count})")
+                             resource="cells-per-array", limit=65536, requested=count,
+                             message=f"Exceeded cells per array (limit 65536, requested {count})")
                 assert not data["ok"] and data["diagnostics"] == [issue], reply
         assert pin.read_bytes() == expected and dep.read_text() == local
     src.write_text("module demo; i32 main(){return missing;}")
