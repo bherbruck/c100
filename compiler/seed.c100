@@ -11391,7 +11391,7 @@ i32 vmHere() { return io_get(VM_OP,0)+1; }
 void vmObserve(i32 op,i32 t) {
     // A local inferred with auto may hold a function even without a fn token.
     // Never reuse its body using the scalar relocation rules.
-    // A float can also be written with an integer literal. Unguarded
+    // A float can also be written with an integer literal. Project
     // scalar graphs relocate all three limbs of a checked leaf, or
     // remap a constant to its fresh binding. Keep every other shape
     // on the full path. Files use the typed mixed classifier.
@@ -11399,7 +11399,7 @@ void vmObserve(i32 op,i32 t) {
         if (liveMode()) { set(VM_FRAME,LIVE_SIMPLE,0); }
     }
     if (op==VM_LITERAL && floatType(valueType(t)) && liveMode() &&
-        (!liveProject() || liveRequired() || (kind(t)!=ID && !floatLeaf(t)))) {
+        (!liveProject() || (kind(t)!=ID && !floatLeaf(t)))) {
         set(VM_FRAME,LIVE_SIMPLE,0);
     }
 }
@@ -12741,7 +12741,7 @@ bool liveScalarGraph() {
     i32 t=1;
     while (t<io_get(VM_FRAME,LIVE_GRAPH_END)) {
         i32 k=kind(t);
-        if (k!=0 && k!=IMPORT && k!=46 && k!=CONST && (guarded || k!=DECIMAL) && !liveScalarToken(t)) {
+        if (k!=0 && k!=IMPORT && k!=46 && k!=CONST && k!=DECIMAL && !liveScalarToken(t)) {
             // livePlan must additionally prove that these belong only
             // to the single selected, self-contained proof below.
             if (!guarded || (k!=REQUIRES && k!=ENSURES && k!=RESULT)) { return false; }
@@ -12970,10 +12970,7 @@ void livePlan() {
                     i32 a=start(s);
                     i32 b=liveOld(START,prior);
                     if (finish(end)-a!=liveOld(END,prevEnd)-b) { return; }
-                    while (a<finish(end)) {
-                        if (io_read(a)!=io_lock(15,b,0)) { return; }
-                        a=a+1; b=b+1;
-                    }
+                    if (!liveBytes(a,finish(end),b)) { return; }
                     break;
                 }
                 if (!liveSameToken(i,j)) { return; }

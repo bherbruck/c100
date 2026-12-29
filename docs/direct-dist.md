@@ -2478,10 +2478,15 @@ tasks exclude the per-function scalar path. An inferred callback
 can also exclude a snapshot from future reuse. Contracts require full
 checking with one exception. A single guarded ordered quotient over
 its two parameters and a positive literal can retain other scalar
-bodies if its interface and source from name through closing brace
+bodies, including IEEE literals and imported floating constants, if
+its interface and source from name through closing brace
 match the previously verified function. Even a whitespace edit there
 forces full checking. The worker checks the quotient and replays its
-certificate before publication on every edit. See the measurements
+certificate before publication on every edit. The quotient itself remains
+integer-only. Reusing floating-point code creates no new proof claim.
+Tests corrupt the evidence between edits, change the divisor, compare
+exact bits and trap ranges with a cold session and call the previous
+handle after rejection. See the measurements
 [with](../bench/guarded-reuse.md) and [without](../bench/project-reuse.md)
 a required certificate.
 
