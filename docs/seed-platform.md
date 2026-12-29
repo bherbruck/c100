@@ -29,6 +29,38 @@ override the import directory. The raw project flags are
 `--linux-loopback-project`, `--linux-loopback-project-locked` and
 `--linux-loopback-lock`. They use the [project descriptors](direct-dist.md#project-input).
 
+## Use a project entry
+
+Select the loopback profile on every lock, verification, build and run.
+The project root supplies `main.c100` and its local imports. From a writable
+standalone installation, try the same example as a project.
+
+```sh
+mkdir -p build/echo
+cp examples/network/loopback.c100 build/echo/main.c100
+cp examples/network/frames.c100 build/echo/
+bin/c100 lock --project build/echo --entry --linux-loopback -o build/echo-pins
+PATH='' bin/c100 lock --project build/echo --entry --linux-loopback --verify build/echo-pins
+bin/c100 build --project build/echo --linux-loopback --locked build/echo-pins --opt 2 -o build/echo-app
+build/echo-app
+printf '\004ping' > build/request.bin
+bin/c100 run --project build/echo --linux-loopback --locked build/echo-pins --input-file build/request.bin
+```
+
+The dependency lock has the same bytes as the corresponding file lock.
+The compiler requires the explicit flag to bind the platform operations.
+The project lock writer checks the platform declarations and verifies
+the entry and dependency inventory before publishing the directory.
+Build and run snapshot the entry and lock, creating a private lock if
+none was supplied. Both recheck the source bytes and imports after
+linking, before replacing an executable or launching it. Keep directories
+and tools stable throughout. Changes after the final check can go undetected.
+
+This profile accepts one optional runtime file path on `run` and rejects
+async tasks, result printing, executable caches, C API exports, certificate
+requirements and TLS. Use the separate [TLS file commands](seed-tls.md)
+for an OpenSSL-backed example.
+
 ## Run from the checkout
 
 Use the stream binary from the [direct distribution](direct-dist.md).

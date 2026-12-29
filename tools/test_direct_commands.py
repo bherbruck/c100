@@ -2114,6 +2114,101 @@ def certificates(folder):
     print("Direct certificate publication, replay, mutation and refusal passed")
 
 
+def project_loopback(folder):
+    """The loopback grant selects both the writer and locked translation."""
+    import shutil
+
+    cli = folder/"bin/c100"
+    planner = folder/"bin/c100-plan"
+    for raw, plan in (
+            ("lock --project app --entry --linux-loopback -o pins", [7,3,0,7,36,66,68,237]),
+            ("lock --project app --linux-loopback --entry --verify pins", [7,3,7,0,36,68,237]),
+            ("run --project app --input-file request --locked pins --linux-loopback",
+             [8,3,7,0,36,61,37,5,35,8,10,12]),
+            ("build --project app --linux-loopback --opt 2 -o program", [8,3,0,8,36,61,35,9,10,11])):
+        frame = ("\0".join(raw.split()) + "\0\0").encode()
+        assert list(map(int, invoke(planner, frame, 0).split())) == plan
+    base = BUILD.parent/"examples/network"
+    root = folder/"loopback $project"
+    root.mkdir()
+    entry = root/"main.c100"
+    frames = root/"frames.c100"
+    shutil.copy2(base/"loopback.c100", entry)
+    shutil.copy2(base/"frames.c100", frames)
+    pins = folder/"loopback pins"
+    bad = folder/"failed pins"
+    product = folder/"loopback executable"
+    request = folder/"input $file\nrequest"
+    request.write_bytes(b"\x04ping")
+    env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
+    project = ("--project", root, "--linux-loopback")
+    locked = (*project, "--locked", pins)
+    def run(*args, status=0, driver=cli, **overrides):
+        p = subprocess.run([driver, *args], cwd=folder, env=dict(env, **overrides),
+                           capture_output=True, timeout=30)
+        assert (p.returncode, p.stdout) == (status, b""), (args,p.returncode,p.stderr[:300])
+        assert not list(folder.glob(".c100.*")), args
+        return p.stderr
+
+    run("lock", *project, "--entry", "-o", pins)
+    pin = pins/"main.c100.lock"
+    plain = folder/"loopback file lock"
+    run("lock", base/"loopback.c100", "--linux-loopback", "-o", plain)
+    assert pin.read_bytes() == plain.read_bytes()
+    run("lock", *project, "--entry", "--verify", pins, PATH="")
+    for opt, selection in (("0", project), ("2", locked)):
+        run("build", *selection, "--opt", opt, "-o", product)
+        subprocess.run([product], check=True, timeout=10)
+        run("run", *selection, "--opt", opt, "--input-file", request)
+    old = product.read_bytes()
+    # The pin alone does not authorize platform operations. The planner
+    # must never drop a certificate, input or provider selection.
+    run("build", "--project", root, "--locked", pins, "-o", product, status=1)
+    run("lock", *project, "-o", bad, status=2)
+    run("lock", *project, "--entry", "--c-api", "-o", bad, status=2)
+    for flags in (("--require-cert", "main", plain), ("--async", "answer"),
+                  ("--linux-loopback-tls",), ("--linux-loopback",), ("--print-result",),
+                  ("--stdin",), ("--input-tcp",), ("--input-file",), ("--cache", root)):
+        run("build", *locked, *flags, "-o", product, status=2)
+    run("run", *locked, "--input-file", "--print-result", status=2)
+    run("run", *locked, "--input-tcp", "3", status=2)
+    frames.write_bytes(frames.read_bytes()+b"\n")
+    assert b"E0304" in run("build", *locked, "-o", product, status=1, C100_LLC="/absent")
+    assert b"E0304" in run("lock", *project, "--entry", "--verify", pins, status=1, PATH="")
+    shutil.copy2(base/"frames.c100", frames)
+    original = entry.read_bytes()
+    entry.write_bytes(original.replace(b"linux_timer", b"other_timer"))
+    run("lock", *project, "--entry", "-o", bad, status=1)
+    run("build", *locked, "-o", product, status=1)
+    entry.write_bytes(original)
+    assert not bad.exists() and product.read_bytes() == old
+
+    # A missing success receipt cannot publish a new lock. A source or
+    # lock change while linking must stop publication and temporary runs.
+    tools = folder/"test tools"
+    tools.mkdir()
+    driver = Path(shutil.copy2(cli, tools/"c100"))
+    shutil.copy2(planner, tools/"c100-plan")
+    proxy = tools/"c100-ir"
+    proxy.write_text('#!/bin/sh\nif [ "$1" = --check-json ]; then exit 0; fi\nexec "$REAL" "$@"\n')
+    proxy.chmod(0o700)
+    assert b"graph changed" in run("lock", *project, "--entry", "-o", bad, driver=driver,
+                                    REAL=folder/"bin/c100-ir", status=2)
+    assert not bad.exists()
+    linker = tools/"link"
+    linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
+    linker.chmod(0o700)
+    for target in (entry, pin, frames):
+        saved = target.read_bytes()
+        options = dict(REAL=env.get("C100_LD", "ld"), C100_LD=linker, CHANGE=target)
+        for args in (("build", *locked, "-o", product), ("run", *locked)):
+            run(*args, status=1 if target==frames else 2, **options)
+            assert target.read_bytes() == saved+b" " and product.read_bytes() == old
+            target.write_bytes(saved)
+    run("run", *locked, C100_LD="/absent", status=2)
+    print("Project loopback passed explicit grants, receipts, locked execution and rollback")
+
+
 def loopback_commands(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
@@ -4751,6 +4846,7 @@ if __name__ == "__main__":
         live_file_graph(folder)
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
+        project_loopback(folder)
         certificate_cache(folder)
         certificates(folder)
         rule_pins(folder)

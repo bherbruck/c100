@@ -1028,11 +1028,12 @@ The two import commands accept a single source or a local module stream.
 
 ## Own a loopback connection
 
-Use `--linux-loopback` to build or run a program with the narrow Linux
-socket and file interface. The [loopback walkthrough](seed-platform.md)
-also shows how to lock this project and grant a read-only file.
-No foreign adapter or C compiler is needed. For TLS, use the separate
-[OpenSSL 3 profile](seed-tls.md) and explicit certificate grants.
+Use `--linux-loopback` to build or run a file or project application with
+the narrow Linux socket and file interface. The
+[loopback walkthrough](seed-platform.md#use-a-project-entry) shows how
+to lock the application, verify its dependencies and grant a read-only
+file. No foreign adapter or C compiler is needed. For TLS, use the separate
+[file-based OpenSSL 3 profile](seed-tls.md) and explicit certificate grants.
 
 ## Replay a numerical counterexample
 
