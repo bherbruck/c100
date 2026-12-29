@@ -87,9 +87,105 @@ quit
     return count
 
 
+def floating_calls(exe, source, tools):
+    """Interactive IEEE encodings are opaque, including signaling NaNs."""
+    text = """module exact;
+f32 small(f32 x){return x;}
+f64 wide(f64 x){return x;}
+f64 scale(f64 x,i32 y,bool minus){if(minus){return -x;}return fma(x,2.0,cast<f64>(y));}
+f32 zero(){return -0.0;}
+i32 integer(f32 x){return cast<i32>(x);}
+i32 inc(i32 x){return x+1;}
+"""
+    lines, words = [], []
+    for function, ty, values in [
+            ("small", "f32", ["00000000", "80000000", "00000001", "7F800000",
+                              "ff800000", "7f800001", "ffc0ff01", "ffffffff"]),
+            ("wide", "f64", ["0000000000000000", "8000000000000000", "0000000000000001",
+                             "7ff0000000000000", "fff0000000000000", "7ff0000000000001",
+                             "FFF81ABCDEF12345", "ffffffffffffffff"])]:
+        for word in values:
+            lines.append(f"call {function} --bits {word}")
+            words.append((ty, word.lower()))
+    lines += ["call scale --bits 4034000000000000 2 false",
+              "call scale --bits 0000000000000001 3 true",
+              "call scale --bits 7ff0000000000001 1 false", "call zero --bits"]
+    words += [("f64", "4045000000000000"), ("f64", "8000000000000001"),
+              ("f64", "7ff8000000000000"), ("f32", "80000000")]
+    bad = ["zero", "zero --bits 0", "inc --bits 1", "small 00000000",
+           "small --bits", "small --bits 1234567", "small --bits 012345678",
+           "small --bits ff00g000", "small --bits -0000001", "small --bits 0x123456",
+           "wide --bits 3f800000", "wide --bits 0000000000000000 extra",
+           "scale --bits 0000000000000000 1 1", "integer 42"]
+    lines += ["call "+case for case in bad]
+    lines += ["step inc", "call integer --bits 7f800000", "call integer --bits 42280000",
+              "step inc", "quit"]
+    source.write_text(text)
+    vm = [exe, "--live", source]
+    args = native(exe, source, tools)
+    commands = "\n".join(lines)+"\n"
+    rows = batch(vm, commands)[1:]
+    assert batch(args, commands)[1:] == rows
+    assert len(rows) == len(lines)-1
+    for row, (ty, word) in zip(rows, words):
+        assert row["ok"] and row["type"] == ty and row["result_bits"] == word, row
+        assert "value" not in row
+    for row in rows[len(words):-4]:
+        assert row["error"] == "invalid scalar arguments", row
+    assert rows[-3]["trap"] == "T0009" and rows[-2]["value"] == 42
+    assert rows[-4]["value"] == 1 and rows[-1]["value"] == 2
+
+    for argv in (vm, args):
+        source.write_text(text)
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+            def query(line):
+                print(line, file=proc.stdin, flush=True)
+                return json.loads(proc.stdout.readline())
+
+            try:
+                assert json.loads(proc.stdout.readline())["revision"] == 1
+                target = query("handle small")["handle"]
+                call = f"call {target} --bits 7f800001"
+                assert query(call)["result_bits"] == "7f800001"
+                source.write_text(text.replace("return x;", "return -x;", 1))
+                update = query("reload 1")
+                assert update["revision"] == 2, update
+                if argv == args:
+                    assert update["native_emitted"] == 1 and update["native_reused"] == 5
+                assert query(call)["result_bits"] == "ff800001"
+                source.write_text(text.replace("f32 small(f32", "f64 small(f64"))
+                assert not query("reload 2")["ok"]
+                assert query(call)["result_bits"] == "ff800001"
+            finally:
+                proc.communicate("quit\n", timeout=10)
+            assert proc.returncode == 0
+    factory = """module factory;
+type FloatOp=fn(f32)->f32;
+FloatOp select(f64 x){
+    #check(x==1.0);
+    return fn(f32 v)->f32{return -v;};
+}
+"""
+    for argv in (vm, args):
+        source.write_text(factory)
+        with loan_session(argv) as ask:
+            assert not ask("call select 1")["ok"]
+            assert ask("call select --bits 0000000000000000")["trap"] == "T0003"
+            target = ask("call select --bits 3ff0000000000000")["handle"]
+            assert not ask(f"call {target} 0")["ok"]
+            assert ask(f"call {target} --bits 7f800001")["result_bits"] == "ff800001"
+            source.write_text(factory.replace("return -v;", "return v;"))
+            assert ask("reload 1")["ok"]
+            assert ask(f"call {target} --bits 7f800001")["result_bits"] == "7f800001"
+
+    print("Exact f32/f64 live arguments, traps, patching and rollback passed")
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
+    floating_calls(exe, source, tools)
 
     args = native(exe, source, tools)
     vm = [exe, "--live", source]

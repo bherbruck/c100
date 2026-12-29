@@ -2206,8 +2206,51 @@ def helper_growth(folder):
     print("Standalone private helpers passed live, named, watched and native reloads")
 
 
+def shared_float_calls(folder):
+    import uuid
+    from test_seed_native import tool_env
+    tools = tool_env()
+    cli = folder/"bin/c100"
+    env = {"PATH": ""}
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root/"main.c100"
+        original = "module sample; f64 work(f64 x){return -x;} i32 main(){return 0;}"
+        for mode in ([src], ["--project",root]):
+            for backend in ([], native):
+                name = "bits-"+uuid.uuid4().hex
+
+                def request(*tokens):
+                    r = subprocess.run([cli,"client",name,*tokens], env=env, check=True,
+                                       capture_output=True, timeout=10)
+                    return json.loads(r.stdout)
+
+                src.write_text(original)
+                args = [cli,"serve",*mode,"--session",name,*backend]
+                with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
+                    try:
+                        opening = json.loads(proc.stdout.readline())
+                        assert opening["revision"] == 1, (args, opening)
+                        handle = request("handle","work")["handle"]
+                        assert not request("call",handle,"--bits","0")["ok"]
+                        tokens = ("call",handle,"--bits","7ff0000000000001")
+                        assert request(*tokens)["result_bits"] == "fff0000000000001"
+                        src.write_text(original.replace("-x","x"))
+                        assert request("reload","1")["revision"] == 2
+                        assert request(*tokens)["result_bits"] == "7ff0000000000001"
+                        assert request("stop")["ok"]
+                        assert proc.wait(timeout=5) == 0
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait()
+    print("Shared VM and native IEEE calls passed in files and projects")
+
+
 def shared_sessions(folder):
     """Serve one fixed source, even when multiple clients race to publish."""
+    shared_float_calls(folder)
     from concurrent.futures import ThreadPoolExecutor
     import socket
     import struct
