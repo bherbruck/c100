@@ -685,10 +685,20 @@ A final one-byte read distinguishes exact EOF from overflow.
 Short reads continue. Syscall errors, including EINTR, still terminate
 the request with status 2. No partial length is published.
 
-The startup adapter still supplies the flag spellings, applies a validated
-prefix to the raw stack and dispatches policy results. It handles the
-no-option stream, ordinary task fallback, live mailbox allocation and
-the read syscall. It publishes the length after the checked loop succeeds.
+At startup `//+main` applies at most one validated prefix, then calls
+the selector with the committed argument count and stack address. A
+ready service skips stdin entirely. An input service publishes its
+length only after the reader accepts a complete frame.
+
+After prefix handling, `//+boot` owns standalone service selection.
+A single flag can arm the fixture or select a reader directly. Longer
+requests try multi-option, editor, paired file, session, proof and task
+selectors in order. Only an unmatched request advances to the next
+selector. C100 selects the path slot (skipping a named file session's
+name), file or project reader, and service number. It requests an
+8,192-byte shared anonymous mailbox for live operation and publishes
+these fields only after successful allocation. The host binds callbacks,
+shifts the stack by one word when requested and stores the fields.
 
 The compiler-only `//+targ` block implements `io_async` task and printing
 queries. It preserves the negative input-source tags, bounds byte
@@ -788,17 +798,6 @@ dirty. A text comparison requires the same source length and a cursor
 within both sources. The host provides word access, a dirty-page scan,
 single-page comparison and transfer, and a bounded first-difference
 scan. All offsets are checked before use.
-
-After prefix handling, `//+boot` owns standalone service selection.
-A single flag can arm the fixture or select a reader directly. Longer
-requests try multi-option, editor, paired file, session, proof and task
-selectors in order. Only an unmatched request advances to the next
-selector. C100 selects the path slot (skipping a named file session's
-name), file or project reader, and service number. It requests an
-8,192-byte shared anonymous mailbox for live operation and publishes
-these fields only after successful allocation. The host binds callbacks,
-applies the prefix stack offset, stores the fields and starts the chosen
-input path.
 
 Before executing the selected service, `//+caps` computes the scratch
 bank count once. VM, live graph, navigation, inventory and certain
