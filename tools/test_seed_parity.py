@@ -899,6 +899,17 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     return report
 
 
+def require_parity(report):
+    """Require an exact comparison even without an earlier release report."""
+    if report["gaps"]:
+        raise SystemExit("Standalone check parity incomplete")
+    if report["installedCLI"]:
+        if report.get("messageDifferences") != []:
+            raise SystemExit("Standalone primary message parity incomplete")
+        if report.get("secondaryDifferences") != []:
+            raise SystemExit("Standalone secondary diagnostic parity incomplete")
+
+
 def enforce_baseline(previous, report):
     """Check coverage by source group for imported graphs and isolated inputs."""
     if (previous["schema"] != 1 or report["schema"] != 1 or
@@ -1004,15 +1015,17 @@ if __name__ == "__main__":
     parser.add_argument("--compare-native", action="store_true",
                         help="build through the installed CLI at O0 and O2 and compare both with stage zero")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("parity comparison requires enabled assertions")
     if args.imports:
-        if not args.cli or not __debug__:
-            parser.error("--imports requires --cli and enabled assertions")
+        if not args.cli:
+            parser.error("--imports requires --cli")
     elif not args.stream:
         parser.error("isolated literals require --stream")
     if args.compare_native and not (args.compare_vm and args.cli):
         parser.error("--compare-native requires --compare-vm and --cli")
-    if args.compare_vm and (not args.verify_llvm or not __debug__):
-        parser.error("--compare-vm requires --verify-llvm and enabled assertions")
+    if args.compare_vm and not args.verify_llvm:
+        parser.error("--compare-vm requires --verify-llvm")
     previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
     with tempfile.TemporaryDirectory() as directory:
         if args.imports:
@@ -1041,7 +1054,7 @@ if __name__ == "__main__":
             raise SystemExit("Unexpected acceptance or insufficient imported graph coverage")
     elif counts["unexpected acceptance"] or counts["accepted"] < 440 or counts["rejected"] < 60:
         raise SystemExit("Unexpected acceptance or insufficient corpus coverage")
-    if args.require_parity and (report["gaps"] or report.get("secondaryDifferences")):
-        raise SystemExit("Standalone check parity incomplete")
+    if args.require_parity:
+        require_parity(report)
     if previous is not None:
         enforce_baseline(previous, report)
