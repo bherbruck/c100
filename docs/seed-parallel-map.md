@@ -452,6 +452,11 @@ Only scripted input uses `//+byte`. The packer checks the parameter
 types and callback counts of all seven functions in those four blocks.
 The `//+port` block controls [TCP and UDP endpoint setup](seed-platform.md#ownership-and-waiting).
 The packer checks its three scalar arguments and five callbacks.
+Both loopback profiles use `//+open` to select the socket type and
+enforce IPv6 isolation. Only plaintext uses `//+shut` to authorize
+a TCP half-close. Their checked signatures require two scalar
+arguments and three callbacks for creation, and one scalar argument
+and two callbacks for shutdown.
 The `//+time` block controls [cancellation timer setup](seed-platform.md#ownership-and-waiting)
 with a signed delay and four callbacks.
 Both network profiles include `//+peer` for

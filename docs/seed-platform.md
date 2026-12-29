@@ -135,6 +135,20 @@ for validating requests and committing provider results.
 | `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
 | `confirmStream` | `@dials65` | Check the pending error and the connected peer before reporting success. |
 | `endpointIdentity` | `@dials66` | Validate a returned TCP or UDP address before using its family and port. |
+| `createSocket` | `@opens68` | Select nonblocking close-on-exec TCP or UDP and require IPv6-only operation on IPv6 sockets. |
+| `shutdownStream` | `@shuts69` | Require a plaintext stream key before closing its write side. |
+
+`createSocket` accepts the TCP listener and stream kinds with either
+address width. Datagram kinds must match the width. Invalid requests
+return `-22` before opening a descriptor. A failed IPv6-only option
+closes the new descriptor once and preserves the option error even
+when cleanup fails. No descriptor is published until this step succeeds.
+The Linux primitives execute `socket`, `setsockopt` and `close`.
+
+The plaintext half-close borrows the live stream key. A stale key,
+a listener or a datagram returns `-9` without calling `shutdown`.
+The operation returns the kernel result and leaves the key available
+for reads and explicit close. TLS uses its own shutdown protocol.
 
 `endpointIdentity` checks the private address slot and the returned length
 before reading any fields. It accepts only 16-byte IPv4 addresses at
