@@ -934,6 +934,109 @@ def signed_distances(path, report, cli, zero):
         assert results[0].stderr == results[1].stderr
 
 
+def shifted_branches(path, compare, cli, zero):
+    # Selected x+k==c fixes only this snapshot. Keep the guard on x+k.
+    # A later equality can fail without evaluating a dangerous suffix.
+    path.write_text("""module inverse;
+i32 zero(){return 0;}
+i32 gate(i32 t,bool a,bool b) {
+ if(a || zero()!=t+15){return 0;}
+ i32 i=t+2;
+ if(b || zero()!=i || t+3==0){return 0;}
+ return t+6;
+}
+i32 simple(i32 t) {
+ if(0!=t+15){return 0;}
+ i32 i=t+2;
+ if(0!=i){return 0;}
+ return t+6;
+}
+i32 chain(i32 t,bool a) {
+ i32 i=t+2;
+ i32 j=t+6;
+ if(a || 0!=j || 0!=i || t+4==0){return 0;}
+ return t+6;
+}
+i32 changed(i32 x){
+ if(x+1!=10){return 0;}
+ x=12;
+ if(x+2==14){return x+2147483647;}
+ return 0;
+}
+i32 other(i32 x,i32 y){
+ if(x+1!=10){return 0;}
+ if(y+2==14){return y+2147483647;}
+ return 0;
+}
+i32 either(i32 x,bool a){
+ if(x+1!=10 && a){return 0;}
+ if(x+2==14){return x+2147483647;}
+ return 0;
+}
+i32 equal(i32 x) {
+ if(10==x+1 && x+2==11){return x+2147483647;}
+ return 0;
+}
+i32 offset(i32 x) {
+ if(10!=x-1){return 0;}
+ if(x-3!=8){return x+2147483647;}
+ return 0;
+}
+i32 swapped(i32 x) {
+ if(10!=1+x){return 0;}
+ if(3+x!=12){return x+2147483647;}
+ return 0;
+}
+i64 widest(i64 x) {
+ if(x+4294967295!= -4294967295){return 0;}
+ if(x-4294967295!=0){return x-9223372036854775807;}
+ return 0;
+}
+i32 outside(i32 x){
+ if(x<4 || x-1!=0 || x+5==0){return 0;}
+ return x+7;
+}
+i32 edge(i32 x){
+ if(x<1 || x-1!=0){return 0;}
+ return x+2147483647;
+}
+""")
+    for flags, state in (((), "guarded"), (("--strict",), "blocked")):
+        reports = compare(path, *flags, status=int(bool(flags)))
+        for data in reports:
+            groups = {}
+            for g in data["obligations"]:
+                assert g["kind"] == "overflow"
+                groups.setdefault(g["function"], []).append((g["expression"], g["status"]))
+            assert groups["gate"] == groups["simple"] == [("t+15", "unknown"), ("t+2", "proved")]
+            assert groups["chain"] == [("t+2", "unknown"), ("t+6", "unknown")]
+            assert groups["outside"] == [("x-1", "proved")]
+            assert groups["offset"][-1] == ("x-3", "proved")
+            assert groups["swapped"][-1] == ("3+x", "proved")
+            assert groups["widest"][1] == ("x-4294967295", "proved")
+            assert all(g["enforcement"] == state for g in data["obligations"]
+                       if g["status"] != "proved")
+    # Zero budget selects more occurrences. Neither checker may use the
+    # relation to prune a suffix or discharge the first addition.
+    for data in compare(path, "--timeout", "0"):
+        assert not data["proved"] and not data["refuted"]
+        gate = [g["expression"] for g in data["obligations"] if g["function"] == "gate"]
+        assert gate == ["t+15", "t+2", "t+3", "t+6"]
+    # Check the active guard, a changed binding, a distinct parameter,
+    # a disjunctive path, matching equalities and both range endpoints.
+    for args in ("gate 2147483647 false false", "changed 9", "other 9 12",
+                 "either 12 false", "equal 9", "widest -8589934590", "edge 1"):
+        calls = [subprocess.run([cc, "eval", path, *args.split()], capture_output=True,
+                                timeout=15) for cc in (cli, zero)]
+        assert all(call.returncode == 101 for call in calls) and calls[0].stderr == calls[1].stderr
+        trap = re.fullmatch(rb"T0001 at \[(\d+),(\d+)\)", calls[0].stderr.strip())
+        assert trap, (args, calls)
+        for data in reports:
+            assert any(g["function"] == args.split()[0] and g["enforcement"] == "blocked"
+                       and (g["start"], g["end"]) == tuple(map(int, trap.groups()))
+                       for g in data["obligations"]), args
+
+
 def linked_signed_sums(path, compare, cli, zero):
     """Propagate exactly one input comparison. Keep each checked operation."""
     sample = ROOT / "tests/replay/scalars.c100"
@@ -1754,6 +1857,7 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    shifted_branches(folder/"shift.c100", compare, cli, zero)
     record_return_calls(folder/"records.c100", compare, cli, zero)
     guarded_calls(folder/"guarded.c100", compare)
     nested_calls(folder/"nested.c100", compare)

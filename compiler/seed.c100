@@ -29263,6 +29263,35 @@ IvRange ivSignedOrder(i32 a,i32 b,bool strict,i32 ref,IvRange r) {
     return ivSeparated(a,b,step,ref,r);
 }
 
+// Solve a signed equality x + k == c or x - k == c for a single
+// retained input. The arithmetic node must already have passed through
+// its own guard. Each constant has magnitude at most UINT32_MAX, so
+// both the inverse shift and the comparison fit in the checker's i64.
+IvLine ivShiftEquation(i32 test) {
+    IvLine missing=IvLine{atom:-1,offset:0};
+    i32 expr=ivTerm(test,1);
+    i32 other=ivTerm(test,2);
+    i64 c=ivSmallConstant(other);
+    if (c==IV_ABSENT) {
+        c=ivSmallConstant(expr);
+        if (c==IV_ABSENT) { return missing; }
+        expr=other;
+    }
+    i32 op=ivTerm(expr,0);
+    if (op!=43 && op!=45) { return missing; }
+    i32 x=ivTerm(expr,1);
+    i64 k=ivSmallConstant(ivTerm(expr,2));
+    if (k==IV_ABSENT && op==43) {
+        k=ivSmallConstant(x);
+        x=ivTerm(expr,2);
+    }
+    if (k==IV_ABSENT || ivTerm(x,0)!=IV_VAR || ivTerm(x,1)<0 ||
+        ivTerm(x,3)!=iv(IV_CONTEXT) || integerWidth(ivTerm(x,4))>=0 ||
+        ivTerm(expr,5)!=ivTerm(x,4)) { return missing; }
+    if (op==45) { k= -k; }
+    return IvLine{atom:x,offset:c-k};
+}
+
 // Intersect the input type with comparisons on the same value. Negative
 // branches reverse ordering and strictness. A disjunction on a true path
 // need not establish either side individually.
@@ -29279,6 +29308,14 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth,bool link) {
         return ivSignedFact(b,yes,ref,r,depth+1,link);
     }
     if (op!=60 && op!=LE && (op!=EQ || !yes)) { return r; }
+    if (op==EQ && a!=ref && b!=ref && ivTerm(ref,0)==IV_VAR) {
+        IvLine solved=ivShiftEquation(test);
+        if (solved.atom==ref) {
+            if (solved.offset>r.lo) { r.lo=solved.offset; }
+            if (solved.offset<r.hi) { r.hi=solved.offset; }
+            return r;
+        }
+    }
     if (op==EQ || yes) { r=ivSignedOrder(a,b,op==60,ref,r); }
     if (op==EQ || !yes) { r=ivSignedOrder(b,a,op==LE,ref,r); }
     if (a!=ref && b!=ref) { return r; }
@@ -29334,6 +29371,25 @@ IvRange ivInputBounds(i32 ref,i32 ty,bool link) {
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return r;
+}
+
+// A singleton or an excluded value for the same input can select
+// the path. Evaluate the tested operation first and retain every
+// source site, even in the skipped suffix of a short-circuit test.
+i32 ivShiftBranch(i32 test) {
+    if (test==0 || iv(IV_PRUNE)!=0 || ivExpired()) { return test; }
+    bool negate=ivTerm(test,0)==33;
+    i32 eq=test;
+    if (negate) { eq=ivTerm(test,1); }
+    if (ivTerm(eq,0)!=EQ) { return test; }
+    IvLine solved=ivShiftEquation(eq);
+    if (solved.atom<0) { return test; }
+    ivSet(IV_RELATIONS,96);
+    IvRange r=ivInputBounds(solved.atom,ivTerm(solved.atom,4),false);
+    if (r.lo>r.hi || ivExpired()) { return test; }
+    if (solved.offset<r.lo || solved.offset>r.hi) { return ivTruth(negate); }
+    if (r.lo==r.hi) { return ivTruth(!negate); }
+    return test;
 }
 
 // Check every endpoint before doing arithmetic in the checker. If even
@@ -30696,12 +30752,14 @@ i32 ivExpr(i32 t,i32 depth) {
         // Preserve the known side of a conjunction/disjunction. An
         // unsupported operand becomes an unconstrained, fresh boolean.
         if (x==0) { x=ivNew(IV_VAR,-8,a,BOOL,iv(IV_OWNER)); }
+        else { x=ivShiftBranch(x); }
         ivLearn(IV_SOURCE,x,a,0,op==AND);
         if ((op==AND && ivLiteral(x)==0) || (op==OR && ivLiteral(x)==1)) { ivSet(IV_PRUNE,1); }
     }
     i32 y=ivExpr(b,depth+1);
     if (op==AND || op==OR) {
         if (y==0) { y=ivNew(IV_VAR,-8,b,BOOL,iv(IV_OWNER)); }
+        else { y=ivShiftBranch(y); }
         i32 rightDead=iv(IV_PRUNE);
         ivSet(IV_CHAIN,previous);
         ivSet(IV_PRUNE,dead);
@@ -31260,6 +31318,7 @@ void ivAnalyze(i32 f) {
         ivSet(IV_REQUIRED,0);
         if (op==IF || op==WHILE) {
             ivQueryBudget();
+            value=ivShiftBranch(value);
             ivFork();
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));

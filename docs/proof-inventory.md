@@ -312,6 +312,18 @@ of a true conjunction or a false disjunction. The search examines up to
 96 path entries and comparison nodes per obligation. It uses the exact
 input term, so a bound on one parameter cannot justify a cast of another.
 
+The checker can also invert a checked signed equality `x + k == c`
+or `x - k == c` for the same input snapshot. Each constant's magnitude
+must fit in an unsigned 32-bit integer. The inverse calculation then fits
+in a signed 64-bit integer. For example, after
+`if (0 != t + 15) { return 0; }` the continuation has `t == -15`.
+The first addition still needs its overflow guard. In
+`if (0 != t + 2 || t + 3 == 0)`, the left addition is safe and the
+right operand cannot run. Both remain selected sites. The checker
+evaluates the left operand before it uses a singleton or excluded
+value to skip a path. An expired budget or an empty input range cannot
+justify skipping the path.
+
 For two terms of the same signed type, a comparison can also prove
 a minimum distance. If `end - start >= 10` on the current path,
 `start` is at most the type maximum minus ten, and `end` is at least
@@ -519,6 +531,20 @@ branch cannot run. This also explains why the stubbed zero argument
 count in `sampleWorker` no longer generates a division obligation
 inside the branch requiring a positive count. All checked sites stay
 in the inventory, including those with zero generated occurrences.
+
+On `compiler/seed.c100` from `7fea5244`, both checkers selected 8,891
+sites. Evaluating directly returned record fields and tracking shifted
+equalities changed the standalone count from 10,313 to 10,233 generated
+obligations. Stage zero generated 10,142. By source occurrence, the
+stage-zero-only count fell from 137 to 71 and the standalone-only count
+from 308 to 162. The 66 restored field obligations remain unproved
+in the standalone report. Of the remaining differences, 48 in `ivCall`
+appear only in stage zero and 37 in `vmRun` only in the standalone report.
+The standalone checker gained 14 proofs and lost 47. All 47 losses
+occurred where the generated count decreased by at least that amount.
+Both reports had five refutations and no proof contradicted a refutation
+in the other report. These measurements describe that source revision
+and do not establish full path or proof parity.
 
 Pass `--tools` to the inventory test to compare every C100 tool and
 `compiler/build.c100` with the independent bootstrap. The check requires
