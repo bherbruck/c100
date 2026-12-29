@@ -369,12 +369,14 @@ jobs:
       - name: Build from committed sources without networking, Python or Make
         run: sh .github/source-only.sh
 
-  installed-native:
+  installed-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       C100_LLC: /usr/lib/llvm-18/bin/llc
       C100_LD: /usr/bin/ld
+    outputs:
+      archive: ${{ steps.unpack.outputs.archive }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -418,11 +420,16 @@ jobs:
         run: python3 tools/test_direct_commands.py
       - name: Check self-rebuild rollback and cross-generation publication
         run: C100_OPT=/usr/lib/llvm-18/bin/opt python3 tools/test_direct_self.py
+      - name: Identify and extract the standalone compiler
+        id: unpack
+        run: |
+          digest=$(sha256sum build/c100-ir-linux-x86_64.tar)
+          echo "archive=${digest%% *}" >> "$GITHUB_OUTPUT"
+          tar -xf build/c100-ir-linux-x86_64.tar -C build
       - name: Test packaged compiler with cross-target consumers and trusted foreign code
         env:
           C100_OPT: /usr/lib/llvm-18/bin/opt
         run: |
-          tar -xf build/c100-ir-linux-x86_64.tar -C build
           direct=build/c100-ir-linux-x86_64/bin/c100-ir
           python3 tools/test_gzip.py --standalone "$direct"
           python3 tools/test_examples.py build/c100-ir-linux-x86_64/bin/c100 --standalone
@@ -448,9 +455,6 @@ jobs:
           python3 tools/test_seed_numeric_contexts.py --stream "$direct" --zero build/c100
           python3 tools/test_live.py build/c100 --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_inventory.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --examples --benchmarks --tools
-          python3 tools/test_seed_parity_gate.py
-          python3 tools/test_seed_parity.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/check-parity.json --report build/check-parity.json
-          python3 tools/test_seed_parity.py --imports --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/import-parity.json --report build/import-parity.json
           python3 tools/test_seed_project_proofs.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace
           python3 tools/test_project_entry.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_project_watch.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace
@@ -481,3 +485,68 @@ jobs:
           python3 tools/test_generics.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_extension_flow.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_tls.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --trace
+
+  # Run the corpus independently of the slower runtime and offline audits.
+  # Rebuild from this checkout and compare the exact archive used by both jobs.
+  installed-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      C100_LLC: /usr/lib/llvm-18/bin/llc
+      C100_LD: /usr/bin/ld
+      C100_OPT: /usr/lib/llvm-18/bin/opt
+    outputs:
+      archive: ${{ steps.unpack.outputs.archive }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check parity gate regressions
+        run: python3 tools/test_seed_parity_gate.py
+      - name: Prepare the cold bootstrap and separate reference tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 strace lld qemu-user libssl-dev openssl
+          "$C100_LLC" --version
+          "$C100_LD" --version
+          sh bootstrap/stage0.sh
+          build/c100 bootstrap --verify
+      - name: Package the standalone compiler from the verified bootstrap
+        run: sh tools/package-ir.sh
+      - name: Identify and extract the standalone compiler
+        id: unpack
+        run: |
+          digest=$(sha256sum build/c100-ir-linux-x86_64.tar)
+          echo "archive=${digest%% *}" >> "$GITHUB_OUTPUT"
+          tar -xf build/c100-ir-linux-x86_64.tar -C build
+      - name: Compare isolated sources and generated cases
+        run: |
+          direct=build/c100-ir-linux-x86_64/bin/c100-ir
+          python3 tools/test_seed_parity.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/check-parity.json --report build/check-parity.json
+      - name: Compare imported graphs even if isolated cases failed
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: |
+          python3 tools/test_seed_parity.py --imports --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/import-parity.json --report build/import-parity.json
+
+  # Preserve the original required check name. A skipped dependency cannot
+  # turn this check green, even if another job produced a valid archive.
+  installed-native:
+    needs: [installed-checks, installed-parity]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both suites to pass on identical standalone releases
+        shell: bash
+        env:
+          CHECKS: ${{ needs.installed-checks.result }}
+          PARITY: ${{ needs.installed-parity.result }}
+          CHECKS_ARCHIVE: ${{ needs.installed-checks.outputs.archive }}
+          PARITY_ARCHIVE: ${{ needs.installed-parity.outputs.archive }}
+        run: |
+          printf 'installed-checks %s %s\n' "$CHECKS" "$CHECKS_ARCHIVE"
+          printf 'installed-parity %s %s\n' "$PARITY" "$PARITY_ARCHIVE"
+          test "$CHECKS" = success
+          test "$PARITY" = success
+          [[ "$CHECKS_ARCHIVE" =~ ^[0-9a-f]{64}$ ]]
+          test "$CHECKS_ARCHIVE" = "$PARITY_ARCHIVE"
