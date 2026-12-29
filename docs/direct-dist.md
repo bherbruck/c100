@@ -3414,8 +3414,8 @@ pinned returns `busy`.
 ### Share a project entry
 
 Start a foreground server for a directory containing `main.c100` and
-its imports. The first publication requires a valid synchronous
-`main`. Startup and automatic reloads never invoke application functions.
+its imports. The default entry is a synchronous `i32 main()`. Startup
+and automatic reloads never invoke application functions.
 
 ```sh
 mkdir shared-demo
@@ -3440,7 +3440,8 @@ Omit `--locked project-pins` for unpinned development. Add
 `--native /absolute/llc /absolute/ld` to use the
 [native project profile](seed-live-native.md#reload-a-project).
 Specify `--session NAME` immediately after the project directory.
-The watch, lock, native and certificate options may then appear in any order.
+The watch, lock, entry, backend and certificate options may then appear
+in any order. The native backend requires a synchronous entry.
 For example, using the [guarded entry](#require-a-certificate-on-each-project-reload)
 above, run
 
@@ -3465,16 +3466,41 @@ revision, code and step state intact. A watched server monitors the
 including missing imports and the lock. For a dependency edit in a
 locked project, review the new entry lock and replace `main.c100.lock`
 inside the original lock directory. The watcher retries automatically.
-An interpreted project server can [start a task](#resume-a-task-from-another-client)
-declared in the root module. The synchronous `main` requirement still
-applies. Project servers exclude background proof jobs.
+Project servers exclude background proof jobs.
+
+For an interpreted project without `main`, select a zero-argument async
+function returning `i32` or `u32` in `main.c100`. For example, run
+
+```sh
+mkdir shared-task
+cp examples/async.c100 shared-task/main.c100
+bin/c100 lock --project shared-task --entry --async answer -o shared-pins
+PATH='' bin/c100 serve --project shared-task --session jobs --async answer --locked shared-pins --watch
+```
+
+From another terminal, [start a task](#resume-a-task-from-another-client)
+and collect its result.
+
+```sh
+bin/c100 client jobs start answer
+bin/c100 client jobs drain
+bin/c100 client jobs stop
+```
+
+The server checks the selected task before every publication. A missing or
+incompatible task produces `E0400` even if an edit adds a synchronous
+`main`. The selector stays fixed until the server stops. Each `start`
+still names the root task or handle to run and can supply its own
+`--input-hex HEX` script. Pending work completes against the generation
+that started it. An explicit reload while busy fails, and a watched
+edit waits for the task to finish before the server checks the update.
 
 Raw clients use `bin/c100-ir --serve-project NAME 3< ROOT 4< INSTALL`.
 Use `--serve-project-watch` for automatic reloads. Append `-locked` to
 either flag and pass the pin directory on descriptor 5 for a locked
-session. To run native code, supply the two absolute tool paths
-immediately after the name. Append `--require-cert NAME[@RULE] CERT` after
-the name and optional tool paths to guard publication. The ordinary
+session. After the name, supply either `--async NAME` to select an
+interpreted task entry or the two absolute tool paths to run native code.
+Append `--require-cert NAME[@RULE] CERT` last to guard publication. The ordinary
 `client` command works with all four variants.
 
 ## Validate the installed toolchain
