@@ -39,6 +39,7 @@ help_text() {
         'c100 test [--lint | --opt 0|2 | --all-backends]' \
         'c100 test --manifest FILE [--lint | --opt 0|2 | --all-backends]' \
         'c100 test [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]] [--] FILE ...' \
+        'c100 test FILE --locked PIN [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 fuzz also accepts --save NEW_CASE and --from CASE' \
@@ -2946,7 +2947,7 @@ fi
 check_root() {
     printf '\000Q%s%s\000' "$kind" "$name" || exit 2
     code=0
-    compile --check-json "$kind" "$source" "$root" "$bin/.." || code=$?
+    compile --check-json "$kind" "${1:-$source}" "$root" "$bin/.." || code=$?
     printf '\000%s\000' "$code"
 }
 check_inputs() {
@@ -2969,7 +2970,7 @@ check_directories() {
     fi
 }
 snapshot_root() {
-    receipt=$(check_root | "$bin/c100-plan" --interpret) || fail 'cannot read project snapshot'
+    receipt=$(check_root "$@" | "$bin/c100-plan" --interpret) || fail 'cannot read project snapshot'
     [ -n "$receipt" ] && printf '%s' "$receipt" || fail 'missing project snapshot'
 }
 suite_roots() {
@@ -3141,6 +3142,29 @@ if [ "$project" = 62 ]; then
     status=$?
     case $status in 0|1) exit "$status" ;; esac
     fail 'project test error, incomplete results or changed inputs'
+fi
+# A selected filename can contain control bytes or lack a suffix.
+# Use a constant display label for both private probes. File grants
+# and the import root always come from the original arguments.
+file_test_snapshot() {
+    resolve_source "$@"
+    [ -f "$pin" ] && [ ! -L "$pin" ] && [ -r "$pin" ] || fail 'invalid lock file'
+    kind=')'
+    name=entry.c100
+    snapshot_root "$name"
+}
+if [ -n "$pin" ]; then
+    pick "$entries" "$@"
+    source=$selected
+    before=$(file_test_snapshot "$@") || fail 'cannot inspect locked test'
+    test_one "$@"
+    after=$(file_test_snapshot "$@") || fail 'cannot refresh locked test'
+    printf '\000j%s\000%s\000%s\000' "$before" "$after" "$outcomes" |
+        "$bin/c100-plan" --interpret || {
+            if [ "$?" = 1 ]; then exit 1; fi
+            fail 'locked test error or changed inputs'
+        }
+    exit 0
 fi
 total=0
 for index in $entries; do total=$((total+1)); done

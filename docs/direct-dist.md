@@ -1177,7 +1177,25 @@ Each test starts with its own scheduler and a fresh copy of the same
 file or TCP input flags. The installed manifest requires a separate
 invocation without these task options.
 
-Success requires a clean build, normal execution and a result of exactly
+For one file, pass `--locked PIN` to check the exact import graph
+before testing. Like the source bootstrap, this command uses the
+interpreter by default. Supply `--opt 0` or `--opt 2` for native
+execution. For example, run these commands from the installation root.
+
+```sh
+PATH='' bin/c100 test examples/modules.c100 --locked examples/modules.lock
+bin/c100 test examples/modules.c100 --locked examples/modules.lock --opt 2
+```
+
+The pin covers one file even if several files import the same modules.
+Use `test --project DIR --locked LOCKDIR` for a pinned suite. The planner
+checks the file and pin identities and graph revision before and after
+the test, with the same limits as [project tests](#use-a-project-directory).
+A stale import fails the test with `E0304` before lowering. A changed
+snapshot suppresses totals and exits 2. The installed test runner uses
+the full result even for one file, so 256 fails the test.
+
+Success requires a clean translation, normal execution and a result of exactly
 zero. The launcher pipes the complete result and process status to the
 same C100 validator used by interpreted project tests. The selected
 task mode comes from the launcher before any program output. The
@@ -1188,7 +1206,7 @@ a value alongside a trap is a tool error. Only the interpreter can
 report a source rejection during execution. The runner prints each path and
 verdict to standard error along with compiler diagnostics or trap codes
 and byte intervals. A failure in one program leaves the others eligible
-to run. Each program gets its own private temporary directory under
+to run. Each native program gets its own private temporary directory under
 `TMPDIR` or the current directory. No executable is published.
 
 The command prints the totals to standard output and exits with 0 when
@@ -1196,15 +1214,14 @@ all tests pass. A source rejection, nonzero result or trap gives exit 1.
 A missing input, usage error or tool failure gives exit 2 and takes
 precedence. Invalid options prevent the entire batch from starting.
 
-Use `--opt 0` (default) or `--opt 2` for the entire batch. By default each
+Unpinned batches use native `--opt 0` by default. Pass `--opt 2` to
+optimize the entire batch. By default each
 file gets its own parent as the import root. Use `--root DIR` to share
 one project directory, and `--` before paths beginning with a dash.
 The planner validates the full list, preserves repetitions and emits
-the steps for each test. This command covers explicit native programs
-only. It does not discover files, run the hosted acceptance harness,
-select stages, compare engines, enforce a timeout or sandbox test code.
-Use `run --locked PIN` for a single locked graph. Only execute trusted
-tests and tools.
+the steps for each test. This command does not discover files, run the
+hosted acceptance harness, select stages, compare engines, enforce a
+timeout or sandbox test code. Only execute trusted tests and tools.
 
 ## Inspect source and emit LLVM
 
