@@ -2394,17 +2394,21 @@ void ensureSlot(i32 k) {
 
 void temp(i32 x) { put(116); num(x); }
 
+// Synchronous copies use the storage layout for byte rows and records,
+// even when they are elements of another array. irCells rounds each row
+// before multiplying by the outer lengths. Tags, coroutine spills, VM
+// frames, captures and transform scratch retain their logical widths.
+i32 temporaryWords(i32 k) {
+    if (reg(POLLING)!=0 || asyncDecl(reg(CURRENT))) { return tagCells(k); }
+    i32 item=k;
+    while (arrayType(item)) { item=arrayElement(item); }
+    if (item==U8 || recordType(item)) { return irCells(k); }
+    return tagCells(k);
+}
+
 i32 declareTemp(i32 k) {
     i32 x = reg(TEMP) + 1;
-    // Synchronous byte arrays and records charge whole storage words,
-    // including the separate rounding of every byte field and row.
-    // Coroutine spills, VM frames, captures and transform scratch keep
-    // their independent logical widths.
-    if ((recordType(k) || (arrayType(k) && arrayElement(k)==U8)) && reg(POLLING)==0 && !asyncDecl(reg(CURRENT))) {
-        x = x + irCells(k);
-    } else {
-        if (objectTypeID(k)) { x = x + tagCells(k); }
-    }
+    if (objectTypeID(k)) { x = x + temporaryWords(k); }
     if (sliceType(k)) { x = x + 1; }
     if (closure(k)) { x = x + io_get(SYMBOL, -k + 1); }
     if (x > TEMP_SLOTS) { exhausted(at(),CAP_TEMPORARY_SLOTS_PER_FUNCTION,TEMP_SLOTS,x); }

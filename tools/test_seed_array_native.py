@@ -1,5 +1,6 @@
 """Exercise fixed-array values, caller-owned copies and checked native indexing."""
 import json
+import re
 from pathlib import Path
 import resource
 import subprocess
@@ -474,7 +475,50 @@ i32 main(){{
 """, 42
 
 
+def packed_grids():
+    # Each 681-byte row needs 86 words, including a short final word.
+    # The assignment must read all three rows before updating the grid.
+    rows = [",".join(str((i+j) % 256) for i in range(681)) for j in range(3)]
+    source = f"""module grids;
+type Row=u8[681];
+type Grid=Row[3];
+Grid make(){{return [[{rows[0]}],[{rows[1]}],[{rows[2]}]];}}
+i32 run(Grid a){{
+    auto original=a;
+    a=[a[2],a[0],a[1]];
+    #check(a[0][680]==170 && a[1][680]==168 && a[2][680]==169);
+    auto v=view_mut(a[1],679,681);
+    v[1]=42;
+    #check(original[1][680]==169 && a[2][0]==1);
+    return cast<i32>(a[1][680]);
+}}
+i32 main(){{return run(make());}}
+"""
+    yield "packed_grid", source, 42
+    yield "packed_grid_bounds", source.replace("v[1]=42", "v[2]=1/0"), ("T0006", "v[2]")
+
+    # Two records fill the 2,048 logical cells. An index steps over
+    # 128 words of packed bytes and one full trailing scalar.
+    values = ",".join(str(i % 256) for i in range(1023))
+    yield "packed_record_array", f"""module records;
+struct Packet{{u8[1023] bytes;u64 tail;}};
+type Pair=Packet[2];
+Packet packet(u64 n){{return Packet{{bytes:[{values}],tail:n}};}}
+Pair make(){{return [packet(3),packet(7)];}}
+i32 main(){{
+    own Pair* p=alloc(make());
+    auto copy=*p;
+    (*p)[1].bytes[1022]=35;
+    #check(copy[1].bytes[1022]==254 && (*p)[0].tail==3);
+    i32 value=cast<i32>((*p)[1].bytes[1022])+cast<i32>((*p)[1].tail);
+    free(p);
+    return value;
+}}
+""", 42
+
+
 def packed_arrays():
+    yield from packed_grids()
     # All eight lengths have the same low byte. Keep the high three
     # bits across by-value copies, pointer ranks and a final partial word.
     yield "packed_copies", f"module copies;i32 main(){{u8[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}", 42
@@ -570,6 +614,12 @@ def compare(folder, env):
         assert len(modules) == 1, name
         module, errors = modules.pop()
         assert not errors and b"#include" not in module and b"_start" in module
+        if name in ("packed_grid", "packed_record_array"):
+            # The outer copy and each element must use exactly the
+            # charged physical widths, including per-row padding.
+            widths = {b"258", b"86" if name == "packed_grid" else b"129"}
+            assert set(re.findall(rb"alloca i64, i64 (\d+)", module)) == widths
+            assert set(re.findall(rb"call void @copy_cells\(.*?, i64 (\d+)\)", module)) == widths
         for level in ("0", "2"):
             cc = SEEDS[(i + int(level)) % len(SEEDS)]
             args = (cc, "build", src, "--opt", level, "--print-result", "-o", out)
@@ -624,6 +674,10 @@ def rejection(folder, env):
         ("E0200", "void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}i32 main(){return 42;}"),
         ("E0400", "type A=u8[769];type B=u8[1793];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0200", "void f(u8[2049] x){} i32 main(){return 42;}"),
+        ("E0500", "type Row=u8[512];type Grid=Row[2];void f(Grid x){auto y=x;"
+                  "auto v=view_mut(y[0],0,1);y[1][0]=7;v[0]=9;}i32 main(){return 0;}"),
+        ("E0200", "type Row=u8[1017];void f(Row[2] x){auto a=x;auto b=x;auto c=x;auto d=x;}"
+                  "i32 main(){return 42;}"),
     )):
         src.write_text("module unsupported; " + decl)
         run(ZERO, "check", src, status=int(code in ("E0400", "E0401", "E0500", "E0600")))
