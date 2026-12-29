@@ -7618,7 +7618,7 @@ def checked_policy(folder, stream, tools):
         ("tls-prefix", POLICY_CASE.replace("tlsOutcome(0,1,1,2,1,0", "tlsOutcome(0,0,1,2,1,0")),
         ("serial-limit", POLICY_CASE.replace("65536,1,stopAt", "65537,1,stopAt")),
         ("serial-stop", POLICY_CASE.replace("stopAt,checkOne", "stopAt,none")),
-        ("claim-limit", POLICY_CASE.replace("65536,65536,fakeClaim", "65537,65536,fakeClaim")),
+        ("claim-limit", POLICY_CASE.replace("65536,65536,1,fakeClaim", "65537,65536,1,fakeClaim")),
         ("cancel-publish", POLICY_CASE.replace("cancelLast,didCancel", "cancelLast,none")),
         ("reader-close", POLICY_CASE.replace("closeGood,gateError", "writerOnly,gateError")),
         ("isolated-cleanup", POLICY_CASE.replace("openGate,failJoin", "openGate,checkLast")),
@@ -7634,6 +7634,7 @@ def checked_policy(folder, stream, tools):
         ("table-full", POLICY_CASE.replace("noRoom,slotPublish,fakeRelease", "noRoom,slotPublish,forbiddenInput")),
         ("bad-records", POLICY_CASE.replace("view(records,0,64)", "view(records,0,63)", 1)),
     ]:
+        assert name == "ok" or fixture != POLICY_CASE, f"missing policy mutation: {name}"
         src = folder / f"policy-{name}.c100"
         program = policy + fixture.encode()
         src.write_bytes(program)
