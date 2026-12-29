@@ -29917,6 +29917,20 @@ i32 defineRecord(i32 s, i32 depth) {
     return height;
 }
 
+// The type passes have already processed the current token. Search
+// locally for their next possible action and publish the cursor once.
+// Stop before every opening brace, even in a malformed signature, so
+// the existing block checks retain their diagnostics and EOF spans.
+void nextTypeAction() {
+    i32 pos=at()+1;
+    i32 k=kind(pos);
+    while (k!=0 && k!=123 && k!=STRUCT && k!=TYPE && k!=ENUM) {
+        pos=pos+1;
+        k=kind(pos);
+    }
+    save(CURSOR,pos);
+}
+
 void resolveLayouts(bool define) {
     while (peek() != 0) {
         if (define && peek() == TYPE && callbackToken(at() + 3)) {
@@ -29931,7 +29945,7 @@ void resolveLayouts(bool define) {
             } else { recordLayout(); }
         } else {
             if (peek() == 123) { skipDeclarationBlock(); }
-            else { advance(); }
+            else { nextTypeAction(); }
         }
     }
 }
@@ -29983,7 +29997,7 @@ void collectTypes() {
                 if (kind(at()-1)==40) { reject(100,at()); }
                 skipDeclarationBlock();
             }
-            else { advance(); }
+            else { nextTypeAction(); }
         }
     }
 }
@@ -31129,27 +31143,50 @@ void inlineSignature(bool define) {
 // Discover signature and alias sequence types before any C function
 // prototype, including types whose aliases are declared in a later file.
 void resolveSequences() {
-    while (peek() != 0) {
-        if (peek()==TYPE && largeArray(io_get(TYPE_BINDING,at()+1))) { skipType(); continue; }
-        if (skipTemplate()) { continue; }
-        if (peek() == 123) { skipDeclarationBlock(); }
-        else {
-            if (peek() == REQUIRES || peek() == ENSURES) {
-                advance();
-                skipGroup();
-                continue;
-            }
-            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) &&
-                (peek()==FN || refWord(at()) || inlineAsync(at()))) {
-                inlineSignature(true);
-                continue;
-            }
-            if (tagSpelling(at()) || sliceKeyword(peek()) || ((peek() == ID || scalar(peek()) || peek() == VOID) &&
-                kind(baseEnd(at()) + 1) == 91)) {
-                i32 k = readType();
-                ensureSlot(k);
-            } else { advance(); }
+    // Spelling predicates use explicit indices. Only publish the
+    // cursor when a parser needs it, or on reaching the module end.
+    i32 t=at();
+    while (true) {
+        i32 k=kind(t);
+        if (k==0) { save(CURSOR,t); return; }
+        if (k==TYPE && largeArray(io_get(TYPE_BINDING,t+1))) {
+            save(CURSOR,t);
+            skipType();
+            t=at();
+            continue;
         }
+        if (io_get(PUBLIC,t)<0) {
+            save(CURSOR,t);
+            bool skipped=skipTemplate();
+            t=at();
+            continue;
+        }
+        if (k==123) {
+            save(CURSOR,t);
+            skipDeclarationBlock();
+            t=at();
+            continue;
+        }
+        if (k==REQUIRES || k==ENSURES) {
+            save(CURSOR,t+1);
+            skipGroup();
+            t=at();
+            continue;
+        }
+        i32 prev=kind(t-1);
+        if ((prev==40 || prev==44) && (k==FN || refWord(t) || inlineAsync(t))) {
+            save(CURSOR,t);
+            inlineSignature(true);
+            t=at();
+            continue;
+        }
+        if (tagSpelling(t) || sliceKeyword(k) ||
+            ((k==ID || scalar(k) || k==VOID) && kind(baseEnd(t)+1)==91)) {
+            save(CURSOR,t);
+            i32 ty=readType();
+            ensureSlot(ty);
+            t=at();
+        } else { t=t+1; }
     }
 }
 
@@ -31165,7 +31202,7 @@ void resolveAliases(bool predicates) {
             }
         } else {
             if (peek() == 123) { skipDeclarationBlock(); }
-            else { advance(); }
+            else { nextTypeAction(); }
         }
     }
 }
