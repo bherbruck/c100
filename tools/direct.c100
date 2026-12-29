@@ -3513,38 +3513,173 @@ i32 scheduleReplay() {
 
 // A persistent case is a canonical JSON array. Only a validated
 // identifier and decimal words may cross back to the argument adapter.
-// The VM checks the revision, signature, widths, trap and graph span.
-i32 witnessWords() {
-    if (io_read(0)!=91 || io_read(1)!=34 || io_read(2)!=100 || io_read(3)!=105 ||
-        io_read(4)!=114 || io_read(5)!=101 || io_read(6)!=99 || io_read(7)!=116 ||
-        io_read(8)!=45 || io_read(9)!=118 || io_read(10)!=109 || io_read(11)!=45 ||
-        io_read(12)!=49 || io_read(13)!=34 || io_read(14)!=44 || io_read(15)!=34) { return 2; }
-    i32 pos=16;
-    while (io_read(pos)>0 && io_read(pos)!=34 && pos<65534) { pos=pos+1; }
-    if (io_read(pos)!=34 || !taskName(16,pos)) { return 2; }
-    i32 i=16;
-    while (i<pos) { put(io_read(i)); i=i+1; }
+// On save, match the target in [3,selected) and keep numeric field
+// offsets in bank zero for comparing the report. Slot 37 holds the
+// field count. Replay (selected=-1) emits argv words instead.
+i32 witnessLine(i32 first,i32 selected) {
+    i32 name=/* ["direct-vm-1"," */ scheduleText(scheduleText(first,3308332834065289563),151054640183030);
+    if (name<0) { return -1; }
+    i32 pos=name;
+    while (io_read(pos)>0 && io_read(pos)!=34 && pos-first<65534) { pos=pos+1; }
+    if (io_read(pos)!=34 || !taskName(name,pos)) { return -1; }
+    if (selected<0) { copyRange(name,pos); }
+    else {
+        if (pos-name!=selected-3 || !sameRange(3,selected,name)) { return -1; }
+    }
     pos=pos+1;
     i32 fields=0;
     while (io_read(pos)==44 && fields<37) {
-        put(32);
-        pos=pos+1;
-        i32 first=pos;
-        u64 word=0;
-        while (io_read(pos)>=48 && io_read(pos)<=57) {
-            u64 d=cast<u64>(io_read(pos)-48);
-            if (word>(18446744073709551615-d)/10) { return 2; }
-            word=word*10+d;
-            put(io_read(pos));
-            pos=pos+1;
-        }
-        if (first==pos || (io_read(first)==48 && pos>first+1)) { return 2; }
-        if ((fields==0 && (word==0 || word>100000000)) ||
-            (fields==2 && (word==0 || word>14))) { return 2; }
+        i32 start=pos+1;
+        u64 maximum=18446744073709551615;
+        if (fields==0) { maximum=100000000; }
+        if (fields==2) { maximum=14; }
+        pos=scheduleNumber(start,maximum);
+        if (pos<0 || ((fields==0 || fields==2) && io_read(start)==48)) { return -1; }
+        if (selected<0) { put(32); copyRange(start,pos); }
+        else { remember(0,fields,start); }
         fields=fields+1;
     }
-    if (fields<5 || pos>=65534 || io_read(pos)!=93 ||
-        io_read(pos+1)!=10 || io_read(pos+2)!= -1) { return 2; }
+    if (fields<5 || pos-first>=65534 || io_read(pos)!=93 || io_read(pos+1)!=10) { return -1; }
+    if (selected>=0) { remember(0,37,fields); }
+    return pos+2;
+}
+
+i32 witnessWords() {
+    i32 after=witnessLine(0,-1);
+    if (after<0 || io_read(after)!= -1) { return 2; }
+    return io_finish();
+}
+
+// Called only for unsigned fields already checked by scheduleNumber.
+u64 fuzzValue(i32 p) {
+    u64 n=0;
+    while (caseDigit(io_read(p))) {
+        n=10*n+cast<u64>(io_read(p)-48);
+        p=p+1;
+    }
+    return n;
+}
+
+// Reports carry signed decimals and booleans, cases carry raw bits.
+// The VM owns the actual signature and rechecks widths on replay.
+i32 fuzzArgument(i32 p,u64 bits) {
+    if (p<0) { return -1; }
+    if (io_read(p)==116 && bits==1) { return /* true */ scheduleText(p,213743988); }
+    if (io_read(p)==102 && bits==0) { return /* false */ scheduleText(p,27354935526); }
+    bool negative=io_read(p)==45;
+    if (negative) { p=p+1; }
+    i32 end=scheduleWord(p);
+    if (end<0) { return -1; }
+    u64 n=fuzzValue(p);
+    if (!negative && n==bits) { return end; }
+    if (!negative || n==0) { return -1; }
+    u64 mask=255;
+    while (true) {
+        if (n<=mask/2+1 && bits==mask-n+1) { return end; }
+        if (mask==18446744073709551615) { return -1; }
+        // (2^w - 1)(2^w + 1) gives the mask at twice the width.
+        mask=mask*(mask+2);
+    }
+    return -1;
+}
+
+i32 fuzzWitness(i32 p,i32 code) {
+    p=/* {"trap":" */ scheduleText(p,2482762702739280251);
+    if (p<0 || caseCode(p)!=TRAP_CODE+code) { return -1; }
+    p=/* ","origin":" */ scheduleText(scheduleText(p+5,7985901726679471650),564514);
+    if (p<0) { return -1; }
+    while (true) {
+        i32 name=p;
+        while (io_read(p)>0 && io_read(p)!=46 && io_read(p)!=34) { p=p+1; }
+        if (!taskName(name,p)) { return -1; }
+        if (io_read(p)!=46) { break; }
+        p=p+1;
+    }
+    // The module-local and graph spans must be translations by one
+    // nonnegative base. The dependency lock binds actual module bytes.
+    i32 start=/* ","start": */ scheduleText(scheduleText(p,2515765133463557666),58);
+    p=scheduleNumber(start,2147483647);
+    i32 finish=/* ,"end": */ scheduleText(p,256282004640044);
+    p=scheduleNumber(finish,2147483647);
+    if (p<0) { return -1; }
+    u64 lo=fuzzValue(io_get(0,3));
+    u64 hi=fuzzValue(io_get(0,4));
+    if (lo>hi || hi>2147483647 || lo<fuzzValue(start) || hi<fuzzValue(finish) ||
+        lo-fuzzValue(start)!=hi-fuzzValue(finish)) { return -1; }
+    p=/* ,"args":[ */ scheduleText(p,6590045667590689068);
+    i32 i=5;
+    while (i<io_get(0,37)) {
+        if (i>5) { p=scheduleText(p,44); }
+        p=fuzzArgument(p,fuzzValue(io_get(0,i)));
+        i=i+1;
+    }
+    return /* ]} */ scheduleText(p,16093);
+}
+
+// NUL F, producer status, target NUL, runs NUL, seed NUL, fuel NUL,
+// then the unmodified case (or dash) and campaign report, both with LF.
+// No bytes reach shell line handling or publication before this check.
+i32 fuzzSave() {
+    i32 status=io_read(2)-48;
+    i32 name=limit(3);
+    if ((status!=0 && status!=1) || name<0 || !taskName(3,name)) { return 2; }
+    i32 runs=scheduleNumber(name+1,1000000);
+    if (runs<0 || io_read(runs)!=0 || io_read(name+1)==48) { return 2; }
+    i32 seed=scheduleWord(runs+1);
+    if (seed<0 || io_read(seed)!=0) { return 2; }
+    i32 fuel=scheduleNumber(seed+1,100000000);
+    if (fuel<0 || io_read(fuel)!=0 || io_read(seed+1)==48) { return 2; }
+    i32 first=fuel+1;
+    i32 p=first+2;
+    i32 code=0;
+    if (io_read(first)==45) {
+        if (io_read(first+1)!=10) { return 2; }
+    } else {
+        p=witnessLine(first,name);
+        if (status!=1 || p<0 || fuzzValue(io_get(0,0))!=fuzzValue(seed+1)) { return 2; }
+        code=cast<i32>(fuzzValue(io_get(0,2)));
+    }
+    /* {"schema":1,"engine":"direct-vm-1","function":" */
+    p=scheduleText(p,2505047228301496699); p=scheduleText(p,7985901894827186362);
+    p=scheduleText(p,7191064767041016165); p=scheduleText(p,2474879224758769396);
+    p=scheduleText(p,2512374514449103590); p=scheduleText(p,4410);
+    if (p<0 || !sameRange(3,name,p)) { return 2; }
+    p=/* ","ok": */ scheduleText(p+name-3,256283884688930);
+    if (status==0) { p=/* true */ scheduleText(p,213743988); }
+    else { p=/* false */ scheduleText(p,27354935526); }
+    p=/* ,"backend":"fuzz","seed": */ scheduleText(scheduleText(scheduleText(p,7268131804638908716),3190215221269011746),256281985776034);
+    if (p<0 || !sameRange(runs+1,seed,p)) { return 2; }
+    p=/* ,"fuel": */ scheduleText(p+seed-runs-1,32804369090580780);
+    if (p<0 || !sameRange(seed+1,fuel,p)) { return 2; }
+    i32 accepted=/* ,"accepted": */ scheduleText(scheduleText(p+fuel-seed-1,7343615270754734380),954724);
+    p=scheduleNumber(accepted,1000000);
+    i32 rejected=/* ,"rejected": */ scheduleText(scheduleText(p,7343558098033611052),954724);
+    p=scheduleNumber(rejected,1000000);
+    if (p<0) { return 2; }
+    u64 trials=fuzzValue(accepted)+fuzzValue(rejected);
+    if (trials>fuzzValue(name+1) || (code==0 && trials!=fuzzValue(name+1)) ||
+        ((status==0 || code!=0) && fuzzValue(accepted)==0) ||
+        (status==1 && code==0 && fuzzValue(accepted)!=0)) { return 2; }
+    p=/* ,"coverage": */ scheduleText(scheduleText(p,7477043210934079788),954725);
+    p=scheduleWord(p);
+    i32 reductions=/* ,"reductions": */ scheduleText(scheduleText(p,7631789022330523948),15642457967);
+    p=scheduleNumber(reductions,2048);
+    if (p<0 || (code==0 && io_read(reductions)!=48) ||
+        (code!=0 && fuzzValue(reductions)>cast<u64>(io_get(0,37)-5)*64)) { return 2; }
+    p=/* ,"status":" */ scheduleText(scheduleText(p,2515216025387847980),4410);
+    if (status==0) { p=/* passed */ scheduleText(p,3463328887024); }
+    else {
+        if (code==0) { p=/* vacuous */ scheduleText(p,509825481502966); }
+        else {
+            if (code==7 || code==10 || code==11) { p=/* limit */ scheduleText(p,31360513260); }
+            else { p=/* trap */ scheduleText(p,236484980); }
+        }
+    }
+    p=/* ","witness": */ scheduleText(scheduleText(p,8343969058938983970),954739);
+    if (code==0) { p=/* null */ scheduleText(p,228276974); }
+    else { p=fuzzWitness(p,code); }
+    if (p<0 || io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
+    copyRange(first,p+2);
     return io_finish();
 }
 
@@ -5083,6 +5218,7 @@ i32 main() {
         return caseList(caseRows(0,caseEnd(0)));
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==70) { return fuzzSave(); }
         if (io_read(0)==0 && io_read(1)==80) { return scheduleReplay(); }
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }
         if (io_read(0)==0 && io_read(1)==88) { return exampleOutcome(); }

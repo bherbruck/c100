@@ -704,11 +704,11 @@ exercise_cli() {
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
-            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
+            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=32+synchronous+asynchronous+1 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=33+synchronous+asynchronous+1 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||

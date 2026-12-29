@@ -56,6 +56,9 @@ def campaigns(cli, zero):
         no = "#pure bool target(bool x) #requires(x && !x){return x;}"
         assert test(no, status=1)["status"] == "vacuous"
         assert test(no, cmd="exhaustive", status=1)["status"] == "infeasible"
+        unsaved = folder/"vacuous.json"
+        empty = run(cli,"fuzz",path,"target","--save",unsaved,native=True,status=1)
+        assert json.loads(empty.stdout)["status"] == "vacuous" and not unsaved.exists()
         require = "#pure u8 small(u8 a) #requires(a>0){return a;} #pure u8 target(u8 x){return small(x);}"
         report = test(require, status=1)
         assert report["witness"]["trap"] == "T0004" and report["accepted"] == 1
@@ -146,12 +149,79 @@ def campaigns(cli, zero):
         run(cli,"replay",entry,prior,status=2,native=True)
         run(cli,*locked,"--save",prior,status=2,native=True)
         prior.unlink()
-        # Simulate a dependency changing just after successful evaluation.
+        # Check the complete saved-case and report transaction. Use the real
+        # VM's imported trap, including different graph and local ranges.
+        header = b"\0F1target\0001000\00084\000100000\0"
+        def validate(payload, accepted=False, prefix=header):
+            result = subprocess.run([cli.with_name("c100-plan"), "--interpret"],
+                                    input=prefix+payload, env={"PATH":""},
+                                    capture_output=True, timeout=10)
+            assert result.returncode == (0 if accepted else 2), (prefix, payload, result)
+            assert not result.stderr and result.stdout == (payload if accepted else b"")
+
+        validate(raw+direct, True)
+        for broken in (raw, raw+direct[:-1], raw+direct+direct, raw+direct+b"\0",
+                       raw+b"{}\n", b"-\n"+direct, b"-\n{}\n", raw[:-1]+direct,
+                       raw.replace(b"target", b"tar\0get")+direct):
+            validate(broken)
+        for idx, value in enumerate(("other", "wrong", 99, 2**64, 14, data[5]+1,
+                                     data[6]-1, 1)):
+            edited = data.copy()
+            assert edited[idx] != value
+            edited[idx] = value
+            validate(encoded(edited)+direct)
+        for key, value in (("ok",True), ("seed",85), ("function","other"),
+                           ("fuel",10), ("status","passed"), ("accepted",0),
+                           ("rejected",1000), ("coverage",2**64), ("reductions",65),
+                           ("witness",None), ("extra",0)):
+            validate(raw+encoded(dict(json.loads(direct), **{key:value})))
+        for key, value in (("trap","T0014"), ("args",[1]), ("args",[]),
+                           ("origin","bad..name"), ("start",0), ("end",0)):
+            edited = json.loads(direct)
+            edited["witness"][key] = value
+            validate(raw+encoded(edited))
+        for invalid in (header.replace(b"F1",b"F0"), header.replace(b"84",b"084"),
+                        header.replace(b"target",b"other"), header.replace(b"84",b"85")):
+            validate(raw+direct, prefix=invalid)
+        # Check narrow negative integers and a full-width seed and budget.
+        mixed = [-(2**(n-1)) for n in (8,16,32,64)] + [True,False,2**64-1]
+        edited = json.loads(direct)
+        edited.update(seed=2**64-1, fuel=10**8)
+        edited["witness"]["args"] = mixed
+        row = data[:7] + list(map(abs,mixed[:4])) + [1,0,2**64-1]
+        row[2] = edited["fuel"]
+        wide = b"\0F1target\0001000\00018446744073709551615\000100000000\0"
+        validate(encoded(row)+encoded(edited), True, wide)
+        for i in range(len(mixed)):
+            bad = row.copy()
+            bad[7+i] -= 1 if bad[7+i] else -1
+            validate(encoded(bad)+encoded(edited), prefix=wide)
+
         front = folder/"test driver"
         front.mkdir()
         shutil.copy2(cli,front/"c100")
         shutil.copy2(cli.with_name("c100-plan"),front/"c100-plan")
         adapter = front/"c100-ir"
+        # Replace only the campaign producer. The real graph and lock
+        # checks must still succeed before the malformed report is seen.
+        stream = front/"output"
+        adapter.write_text("""#!/bin/sh
+if [ "$1" = --eval-project-locked ]; then cat "$BROKEN"; exit 1; fi
+exec "$REAL" "$@"
+""")
+        adapter.chmod(0o700)
+        env = dict(os.environ, REAL=str(cli.with_name("c100-ir")), BROKEN=str(stream))
+        for options in (locked, ("fuzz",entry,"target","--seed","84")):
+            for payload in (raw+direct[:-2], raw.replace(b"target", b"other")+direct,
+                            raw.replace(b"target", b"tar\0get")+direct):
+                stream.write_bytes(payload)
+                rejected = subprocess.run([front/"c100",*options,"--save",prior],
+                                          capture_output=True, env=env, timeout=30)
+                assert rejected.returncode == 2 and not rejected.stdout, rejected
+                assert b"invalid campaign report" in rejected.stderr and not prior.exists(), rejected
+                assert saved.read_bytes() == raw
+
+        # Simulate a dependency changing just after successful evaluation.
         adapter.write_text("""#!/bin/sh
 "$REAL" "$@"
 rc=$?

@@ -2386,14 +2386,17 @@ EOF
             saved=-
             if [ -n "$out" ]; then
                 {
+                    printf '\000F%s%s\000%s\000%s\000%s\000' "$status" "$target" "$runs" "$seed" "$fuel"
+                    cat "$work/report"
+                } > "$work/frame"
+                "$bin/c100-plan" --interpret < "$work/frame" > "$work/checked" || fail 'invalid campaign report'
+                {
                     IFS= read -r saved || fail 'incomplete case'
                     cat > "$work/json" || fail 'cannot capture report'
-                } < "$work/report"
+                } < "$work/checked"
                 [ -s "$work/json" ] || fail 'empty campaign report'
                 if [ "$saved" != - ]; then
-                    [ "$status" = 1 ] || fail 'unexpected failure case'
                     printf '%s\n' "$saved" > "$work/case"
-                    case_words "$work/case" > /dev/null || fail 'invalid generated case'
                 fi
                 report=$work/json
             fi

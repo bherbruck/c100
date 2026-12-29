@@ -2692,6 +2692,15 @@ without a `.c100` suffix. The adapter uses temporary files and GNU
 `ln -T` to publish by hard link without replacing an existing file. These
 operations also use `wc`, `cat`, `cp`, `cmp`, `mktemp` and `rm`.
 
+For `fuzz --save` the C100 planner reads both VM output lines before
+the launcher splits them. It checks the requested target, seed, fuel,
+trial counts, exit status and complete report shape. A failure case must
+agree with the reported trap, span length and arguments. The planner
+allows the graph span to include a module offset and signed values to
+use any supported integer width. The VM still owns signature, revision
+and execution checks. A malformed or inconsistent pair exits 2 without
+printing a result or publishing a case.
+
 A standalone case is a canonical single-line JSON array ending in LF
 and smaller than 64 KiB. It contains the engine string `direct-vm-1`,
 function name, fuel, unsigned 64-bit graph revision, positive trap
