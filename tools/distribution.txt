@@ -96,6 +96,8 @@
 - bench/fills.json
 - bench/fills.md
 - bench/fp-chains.json
+- bench/fp-cold.json
+- bench/fp-cold.md
 - bench/fp-controls.json
 - bench/fp-controls.md
 - bench/fp-inputs.json
@@ -116,12 +118,15 @@
 - bench/fuzz.md
 - bench/fuzz.py
 - bench/geometry-results.json
+- bench/geometry-staging.json
+- bench/geometry-staging.md
 - bench/geometry.c
 - bench/geometry.c100
 - bench/geometry.md
 - bench/geometry.py
 - bench/geometry.rs
 - bench/geometry_oracle.py
+- bench/geometry_staging.py
 - bench/guarded-reuse.json
 - bench/guarded-reuse.md
 - bench/import-native-phases.json

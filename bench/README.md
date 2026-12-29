@@ -26,7 +26,9 @@ including per-workload combined/split ratios, object size and build cost.
 For [standalone release pipelines](pipeline-results.md) compare the six
 integer kernels and their combined and split layouts. For [3D point
 transforms and bounding boxes](geometry.md) see the strict floating-point
-oracle and per-tool measurements. The [strict numerical loops](fp-inputs.md)
+oracle and per-tool measurements. The [public geometry calls](geometry-staging.md)
+measure strict loop lowering and the cost of staging borrowed views.
+The [strict numerical loops](fp-inputs.md)
 measure both precisions after an input call, with separate process and
 kernel CPU samples. The [indexed mesh study](mesh-views.md)
 uses the installed compiler's public borrowed views to process 8,192

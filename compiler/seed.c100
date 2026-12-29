@@ -44057,7 +44057,7 @@ i32 irPack(i32 k, i32 x) {
     // the selection. The cold arm is the exact same quiet NaN bit
     // pattern, and selecting the other arm preserves even negative zero.
     // Let the backend keep the hot recurrence in an FP register.
-    if (reg(LOOP_TOKEN)!=0 && !irApi() && !liveMode() && !irTransform()) {
+    if (reg(LOOP_TOKEN)!=0 && !liveMode() && !irTransform()) {
         i32 chosen=irFresh();
         irDef(chosen); /* select i1  */ irText2(3590076602974417651,32); irRef(unordered);
         if (k==F32) { /* , float bitcast (i32 2143289344 to float),  */ irText5(7080172150540832812,7588710126412429929,4063598864132217139,7368381167970359737,142260567570412); }

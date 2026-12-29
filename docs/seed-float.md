@@ -446,14 +446,16 @@ conversion, bit inspection or a call or return that can expose bits.
 Copies and sign operations still preserve arbitrary input payloads.
 The live and freestanding emitters retain the individual selections.
 
-Inside ordinary direct loops, the compiler selects the canonical quiet
-NaN in the floating type before bitcasting the result to its stored
-integer representation. The unordered test is unchanged. One arm
+Inside direct loops, including C exports, the compiler selects the
+canonical quiet NaN in the floating type before bitcasting the result
+to its stored integer representation. The unordered test is unchanged. One arm
 supplies the exact canonical bits via a constant bitcast and the other
 keeps the rounded operand, including negative zero and subnormals.
 A branch weight favors ordered values without excluding NaNs. This lets
-LLVM keep a running sum in a floating register. C exports and live
-workers retain their existing selection and storage rules.
+LLVM keep a running sum in a floating register. Live workers and the
+freestanding transform retain their existing selection and storage
+rules. The [public geometry measurements](../bench/geometry-staging.md)
+include the cost of staging each borrowed view.
 
 Direct C exports also allow the internal edge to cross a private
 scalar local. Every write must be a numeric literal or same-format
