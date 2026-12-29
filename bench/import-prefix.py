@@ -29,7 +29,9 @@ def run(project, before, after, native):
         assert len(data["times_us"]) == samples
         if native:
             assert data["totals"]["native_emitted"] == samples
-            assert data["totals"]["native_reused"] == 49 * samples
+            totals = data["totals"]
+            functions = totals["semantic_checked"] + totals["semantic_reused"]
+            assert totals["native_reused"] == functions - samples
         if label == "after":
             assert min(data["reused"]) > 0 and data["totals"]["semantic_checked"] == 5 * samples
         results.append(data)
