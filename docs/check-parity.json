@@ -1,5 +1,7 @@
 {
   "async": {
+    "debugResult": 98,
+    "debugTrap": 14,
     "explicitAdapter": 1,
     "matchedResult": 98,
     "matchedTrap": 14,
@@ -10,18 +12,18 @@
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 3083,
+    "api": 3117,
     "arenaNames": 44,
-    "calls": 9307,
-    "modules": 927,
-    "symbols": 54442,
+    "calls": 9753,
+    "modules": 932,
+    "symbols": 55859,
     "taskEvents": 304,
-    "templateNames": 105,
-    "templates": 105
+    "templateNames": 106,
+    "templates": 106
   },
-  "corpusSHA256": "a35bb65af71d57b9e0004f5ae2217fa9de30047813d9e198efd66825a28f132e",
+  "corpusSHA256": "943f9a1fe71296909134894b508433ca213f64e3e4e993c153325ea14409722a",
   "counts": {
-    "accepted": 927,
+    "accepted": 932,
     "rejected": 169
   },
   "gaps": [],
@@ -33,7 +35,7 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 849,
+      "accepted": 854,
       "rejected": 162
     },
     "test": {
@@ -44,15 +46,15 @@
       "accepted": 19
     }
   },
-  "inputs": 1096,
+  "inputs": 1101,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 5,
-    "verified": 503
+    "verified": 507
   },
   "llvm": {
     "explicitAdapter": 15,
-    "verified": 404
+    "verified": 405
   },
   "messageDifferences": [
     {
@@ -70,8 +72,13 @@
       "standalone": "Expanding generic recursion at 'grow' exceeds tagged type depth 32"
     }
   ],
+  "nativeO0": {
+    "matchedResult": 338,
+    "matchedTrap": 66,
+    "unboundedLoopExcluded": 1
+  },
   "nativeO2": {
-    "matchedResult": 337,
+    "matchedResult": 338,
     "matchedTrap": 66,
     "unboundedLoopExcluded": 1
   },
@@ -88,13 +95,13 @@
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1094,
+    "accepted": 1099,
     "rejected": 2,
-    "spans": 255276
+    "spans": 261565
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 336,
+    "matchedResult": 337,
     "matchedResultWithExplicitFuel": 1,
     "matchedTrap": 66
   }
