@@ -2410,6 +2410,16 @@ void loopbackPlan(bool secure,bool pinned,i32 credentials,i32 input,i32 argument
 
 // Parse --project DIR as an explicit authority. There is no implicit
 // search of parent directories or execution of project configuration.
+// File and project adapters use identical validation and link actions.
+i32 importPlan(i32 object,i32 adapter,i32 opt,bool publish) {
+    send(FOREIGN_OBJECT); send(object); send(adapter);
+    send(FOREIGN_LOWER);
+    if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
+    send(FOREIGN_LINK);
+    if (publish) { send(PUBLISH); } else { send(EXECUTE); }
+    return io_finish();
+}
+
 i32 projectPlan(i32 command,i32 start) {
     i32 end=limit(start);
     if (command==INDEX || command==SERVE) { end=editorDirectory(start); }
@@ -2417,6 +2427,9 @@ i32 projectPlan(i32 command,i32 start) {
     i32 index=3;
     i32 pin=0;
     i32 declarations=0;
+    i32 adapter=0;
+    i32 object=0;
+    bool adapterLock=false;
     bool native=command==RUN || command==BUILD;
     bool scripted=native || command==TEST || command==EMIT_LLVM || command==INTERPRET;
     bool local=false;
@@ -2430,7 +2443,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 backend=0;
     i32 nativeCache=0;
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM ||
-        command==LIVE || command==INDEX || command==SERVE;
+        command==LIVE || command==INDEX || command==SERVE || command==C_HEADER;
     bool bindings=false;
     bool watching=false;
     bool grow=false;
@@ -2465,6 +2478,10 @@ i32 projectPlan(i32 command,i32 start) {
         }
         if (key==C_API && !api && (command==BUILD || command==LOCK)) {
             api=true;
+            continue;
+        }
+        if (key==IMPORTS && command==LOCK && !adapterLock) {
+            adapterLock=true;
             continue;
         }
         if (key==ENTRY_FLAG && !entry && (command==CHECK || command==LOCK)) {
@@ -2521,7 +2538,9 @@ i32 projectPlan(i32 command,i32 start) {
             pin=index;
             continue;
         }
-        if (key==DECLARATIONS && command==BUILD && declarations==0) {
+        if (key==IMPORTS && native && adapter==0) { adapter=index; continue; }
+        if (key==OBJECT_FILE && native && object==0) { object=index; continue; }
+        if (key==DECLARATIONS && native && declarations==0) {
             declarations=index;
             continue;
         }
@@ -2565,7 +2584,9 @@ i32 projectPlan(i32 command,i32 start) {
     if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0 ||
         (input!=0 && (command!=RUN || input!=FILE_INPUT)))) { return 2; }
     if ((input!=0 && task==0 && !local) || (print && input>=STDIN)) { return 2; }
-    if (!api && (exports!=0 || declarations!=0)) { return 2; }
+    bool imports=adapterLock || adapter!=0 || object!=0 || command==C_HEADER;
+    if (imports && (!entry || api || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return 2; }
+    if (!api && (exports!=0 || (!imports && declarations!=0))) { return 2; }
     send(index); send(3); send(pin); send(output);
     // Select the platform lock writer independently of the entry action.
     // Both run and build translate the private locked graph.
@@ -2573,6 +2594,7 @@ i32 projectPlan(i32 command,i32 start) {
     else { if (local) { send(NET_LOCK); } }
     emitExports(exports);
     if (declarations!=0) { send(DECLARATIONS); send(declarations); }
+    if (imports) { send(FOREIGN_LOCK); }
     if (grow) { send(EXTEND); send(0); }
     if (command==SERVE) {
         if (watching) { send(PROJECT_SERVE_WATCH); } else { send(PROJECT_SERVE); }
@@ -2604,6 +2626,8 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (command==C_HEADER) { send(FOREIGN_HEADER); return io_finish(); }
+    if (imports) { return importPlan(object,adapter,opt,command==BUILD); }
     if (command==INDEX) {
         taskArguments(task,0,0);
         send(BINDINGS);
@@ -5477,7 +5501,8 @@ i32 commandPlan() {
     if (command==MCP || command==LSP) { return editorPlan(command,end); }
     if (command == FUZZ || command == ENUMERATE || command == REPLAY_CASE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==DOCUMENT || command==FORMAT || command==LIVE) {
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM ||
+        command==DOCUMENT || command==FORMAT || command==LIVE || command==C_HEADER) {
         i32 next=limit(end+1);
         if (command==TEST && next>0 && keyword(end+1,next)==TEST_EXAMPLES) { return discover(false); }
         if (command==TEST && next>0 && keyword(end+1,next)==MANIFEST) { return manifestPlan(next+1); }
@@ -5674,14 +5699,7 @@ i32 filePlan(i32 command, i32 end) {
         return io_finish();
     }
     if (adapterLock) { send(FOREIGN_LOCK); send(PUBLISH); return io_finish(); }
-    if (object!=0 || adapter!=0) {
-        send(FOREIGN_OBJECT); send(object); send(adapter);
-        send(FOREIGN_LOWER);
-        if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
-        send(FOREIGN_LINK);
-        if (publish) { send(PUBLISH); } else { send(EXECUTE); }
-        return io_finish();
-    }
+    if (object!=0 || adapter!=0) { return importPlan(object,adapter,opt,publish); }
     if (api) {
         if (print) { return 2; }
         return apiPlan(opt,pin,guards);

@@ -3030,6 +3030,29 @@ alongside it to supply one extra object. With `--c-object` alone the
 driver runs no C frontend. The caller must have built the adapter
 against the exact declarations.
 
+For a project, put the synchronous application entry in `app/main.c100`.
+Use the directory itself as the import root and pass the lock directory
+containing `main.c100.lock` to each command. For example, with an
+adapter that implements the declarations in that entry, run
+
+~~~sh
+bin/c100 lock --project app --entry --c-imports -o pins
+bin/c100 lock --project app --entry --c-imports --verify pins
+bin/c100 c-header --project app --locked pins > imports.h
+cc -std=c11 -include imports.h -c adapter.c -o adapter.o
+bin/c100 run --project app --locked pins --c-object adapter.o --c-declarations imports.h
+bin/c100 build --project app --locked pins --c-imports adapter.c --opt 2 -o program
+~~~
+
+Project header generation checks for a runnable entry before returning
+the declarations. Build, run and header requests snapshot the entry and
+lock, creating a private lock if none was supplied. Each checks the entry,
+supplied lock and dependency bytes again before it publishes the product,
+executes it or prints the header. Keep the tree and the trusted adapter
+inputs stable throughout the operation. These commands reject a separate
+`--root`, async entry selection, loopback profiles, C exports, proof
+guards, native caching and `--print-result`.
+
 Before linking, the C100 planner checks each foreign object independently.
 Use ordinary ELF section indices and one static symbol table with its
 string table. The prefix `c100_import_` is reserved. Each nonlocal
