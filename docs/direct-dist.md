@@ -1620,8 +1620,30 @@ function defined in the root module with integer or Boolean arguments
 totaling at most 16 bits, and a void, integer or Boolean result. A
 function with no arguments has one input. The entire graph must pass
 mandatory checking and fit the direct VM profile. File commands accept
-`--root` and `--locked`. JSON mode uses the file-proof snapshot utilities
-and scratch space. The text command works with an empty `PATH`.
+`--root` and `--locked`. File JSON mode uses the proof snapshot utilities
+and scratch space. File text mode works with an empty `PATH`.
+
+To verify the same function in a project, put it in `main.c100` alongside
+the application entry. For example, continue with the file above.
+
+```sh
+mkdir build/finite
+cp build/next.c100 build/finite/main.c100
+printf '%s\n' 'i32 main(){return 0;}' >> build/finite/main.c100
+bin/c100 lock --project build/finite --entry -o build/finite-pins
+bin/c100 prove --project build/finite --entry --exhaustive next --strict \
+    --locked build/finite-pins --timeout 5000 --json
+```
+
+The project command checks `main` or the entry selected by `--async NAME`.
+It executes only the pure function named by `--exhaustive`.
+The project supplies the import root. Both text and JSON modes use a
+private copy of the entry and `PINS/main.c100.lock`, generating a private
+lock if `--locked PINS` is omitted. They need scratch space, the proof
+snapshot utilities and GNU `stat`. A stale supplied lock fails before
+enumeration with E0304. The command rechecks the entry and imports after
+enumeration and compares the original source, pin and tool identities
+before returning a verdict, including a strict counterexample.
 
 The VM performs the enumeration once. Before printing either format, the
 C100 planner checks the complete worker report against the requested
@@ -1630,9 +1652,10 @@ revision. It checks domain size and trial counts for consistency with the
 verdict. A witness must match the graph, target, fuel and final trial's
 bit pattern. A strict refutation must also match the diagnostic's trap
 and span. The VM remains responsible for the signature and execution of
-each input. JSON mode also compares the source and any supplied lock
-with their snapshots. Keep inputs stable through the command. A malformed
-report or a detected change discards the result and exits 2.
+each input. Project commands and file JSON mode also compare the source
+and any supplied lock with their snapshots. Keep inputs stable through
+the command. A malformed report or a detected change discards the
+result and exits 2.
 
 The first argument occupies the low bits. Only a failure of the target's
 own requirement at the outermost call filters a bit pattern. A failing
