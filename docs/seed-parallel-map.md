@@ -614,6 +614,13 @@ publish the interface, reader and artifact length. Stream replay uses
 the evidence after the source separator. Editor and project replay read
 descriptor 6. An invalid artifact still reaches the proof checker and
 receives the usual proof diagnostic.
+The compiler-only `//+edir` block takes the interface, action, offset
+and value with no callbacks. It checks editor and MCP operation
+permissions and byte access to the 64 MiB product buffer before the
+adapter dispatches a request. Rejected requests exit with status 2.
+Other compiler and live actions continue through their own handlers.
+In particular, proof replay still reads evidence through action 21,
+which is a byte store only for the editor and MCP servers.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
