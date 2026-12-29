@@ -3242,7 +3242,7 @@ exit "$rc"
 
     for counter, bound in (("functions", 20000), ("events", 65000), ("sites", 32000),
                            ("goals", 21000), ("analysis-steps", 2000000),
-                           ("terms", 256000), ("facts", 43000)):
+                           ("terms", 256000), ("facts", 52000)):
         message = f"Exceeded inventory {counter.replace('-', ' ')} (limit {bound}, requested {bound+1})"
         error = dict(severity="error", code="E0200", start=0, end=0, resource="inventory-"+counter,
                      limit=bound, requested=bound+1, message=message)
@@ -3252,7 +3252,7 @@ exit "$rc"
         check_inventory(packet, report)
     for bad in (packet.replace(b"O5", b"O4"), packet.replace(b"\0000\0I", b"\0001\0I"),
                 packet.replace(b"\0000\0I", b"x\0000\0I"), packet.replace(b"facts", b"terms"),
-                packet.replace(b"43000", b"43001"), packet.replace(b"43001", b"43002"),
+                packet.replace(b"52000", b"52001"), packet.replace(b"52001", b"52002"),
                 packet.replace(b"Exceeded", b"Changed", 1), packet.replace(b"[0,0)", b"[1,1)"),
                 packet.replace(b'"ok":false', b'"ok":true'), packet.replace(report, report+report),
                 packet.replace(report, report[:-1]), packet[:-1], packet+b"\0"):
