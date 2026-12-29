@@ -1389,6 +1389,28 @@ def compare(cli, zero):
         malformed = check(*args, status=1)
         lib.write_text("module sub.value; pub i32 answer(){return 42;}")
         assert check(*args, status=1) == malformed
+        # Resolve every dependency before binding qualifiers. A repeated
+        # edge and two distinct modules with the same short name both
+        # conflict. Missing files and cycles take precedence in either case.
+        (root/"value.c100").write_text("module value;")
+        (root/"branch.c100").write_text("module branch; import sub.value; import value;")
+        (root/"cycle.c100").write_text("module cycle; import entry;")
+        (root/"result.c100").write_text("module result;")
+        (root/"main.c100").write_text("module main;")
+        (root/"invalid.c100").write_text("module invalid; import incomplete.;")
+        for imports in ("import sub.value; import sub.value;",
+                        "import sub.value; import value;",
+                        "import branch;", "import result;", "import main;"):
+            for last in ("", " import absent;", " import cycle;", " import invalid;"):
+                src.write_text("module entry; " + imports + last)
+                check(*args, status=1)
+        # Both files now contain collisions. The root binds first and
+        # the revision includes all successfully loaded files.
+        src.write_text("module entry; import branch; import sub.value; import value;")
+        duplicate = check(*args, status=1)
+        lib.write_text(lib.read_text() + "// changed")
+        assert check(*args, status=1) != duplicate
+        check(*args, "--locked", pin, status=1)
         # The same priority applies inside a dependency. The diagnostic
         # uses that file's own byte coordinates, including multibyte trivia.
         src.write_text("module entry; import sub.value;")

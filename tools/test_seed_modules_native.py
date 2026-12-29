@@ -83,6 +83,20 @@ def exercise(folder, seeds, stream, tools):
         for mode in ("--check-modules", "--modules", "--lock"):
             assert command([stream, mode], broken, 1) == expected, (mode, broken)
 
+    # Check every graph edge and the pin before qualifier conflicts.
+    # No failing command may return a partial module or lock.
+    conflict = bundle.replace(b"import right;", b"import left; import right;")
+    missing = conflict.split(b"\0" + RIGHT)[0]
+    for graph, clause, code in ((conflict, b"import left;", "E0302"),
+                                (missing, b"import right;", "E0301")):
+        pos = graph.rindex(clause)
+        failure = f"{code} at [{pos},{pos+len(clause)})\n".encode()
+        for mode in ("--check-modules", "--modules", "--lock"):
+            assert command([stream, mode], graph, 1) == failure, (mode, graph)
+    stale = pinned.replace(b"import right;", b"import left; import right;")
+    for mode in ("--check-locked", "--locked"):
+        assert command([stream, mode], stale, 1) == b"E0304 at [0,0)\n"
+
     # Unknown, unsupported, cyclic and extra files must never cause partial
     # output, even when a prefix of the graph is valid.
     deep = SHARED + b" i32 deep(){return " + b"1+"*132 + b"1;}"
