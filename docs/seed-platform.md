@@ -131,6 +131,7 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
 | `bindLoopback` | `@binds151` | Select TCP or UDP, the exact loopback address and port zero. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
+| `transportClock` | `@stamp152` | Validate monotonic time and convert to whole milliseconds. |
 | `startTimer` | `@times48` | Validate the delay, arm a one-shot timer and transfer ownership or close on error. |
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
 | `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
@@ -194,6 +195,13 @@ Accepting a connection borrows the listener for one `accept4` call.
 If `endpointIdentity` rejects the returned address, `acceptStream` closes the
 peer once and returns `-13`, even if close fails. A valid peer transfers
 to the installer. Failure to install the peer leaves the listener usable.
+
+The clock policy requests `CLOCK_MONOTONIC` through a two-word slice.
+It preserves negative Linux errors and treats unexpected positive
+status as `-5`. A missing field, seconds outside 0 through
+9,223,372,036,854,774 or nanoseconds outside 0 through 999,999,999
+returns `-75`. The seconds limit leaves room for the largest fraction.
+The policy discards submillisecond precision before adding the fraction.
 
 The timer policy converts a delay of 1 through 60,000 milliseconds
 to seconds and nanoseconds before creating a descriptor. The Linux

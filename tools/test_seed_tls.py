@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_seed_platform import project, verify_binds
+from test_seed_platform import malformed_clock, project, verify_binds
 from test_seed_stream import ROOT, command, compile_module, tool_env
 
 MODE = "--linux-loopback-tls"
@@ -731,6 +731,7 @@ def main():
     assert setup != APP
     setup_module = project(args.stream, MODE+"-project", setup)
     modules = {name: project(args.stream, MODE+"-project", source) for name, source in cases.items()}
+    modules["bad-clock"] = malformed_clock(args.stream, MODE)
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
         credentials(folder)
@@ -744,6 +745,7 @@ def main():
             setup_failures(folder, setup_module, level, tools, args.trace)
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
             app = apps["secure"]
+            run(apps["bad-clock"])
             run(app, trace=args.trace)
             run(apps["prefix"], trace=args.trace)
             run(apps["secure6"], trace=args.trace)
