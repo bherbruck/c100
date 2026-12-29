@@ -147,16 +147,27 @@ so a failed socket write can be handled as a provider error.
 
 ## Checked operation state
 
-Three functions in [the C100 runtime source](../tools/pack-ir.c100)
-control setup and each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
-compares the three embedded functions with a fresh compilation. Plaintext
+Five functions in [the C100 runtime source](../tools/pack-ir.c100)
+control startup, session setup and each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
+compares the five embedded functions with a fresh compilation. Plaintext
 programs omit them.
 
 | Function | Generated symbol | Responsibility |
 | --- | --- | --- |
+| `authorizeTls` | `@grant72` | Require the launch flag and three paths, block SIGPIPE and initialize the provider without automatic configuration. |
+| `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
 | `tlsOutcome` | `@steps32` | Check the provider result, choose the next state and authorize any read prefix. |
+
+The startup policy checks the argument count before the adapter reads
+the flag. Only a successful grant lets the adapter read path pointers
+or create contexts. The policy passes the TLS 1.3 version for both
+protocol bounds and disables the session cache on each context.
+It requires success on both contexts before reading the trust file.
+A startup failure exits through provider cleanup before application
+entry. The adapter owns the raw argument pointers, signal mask and
+OpenSSL calls. Contexts and paths remain opaque in C100.
 
 The slot table consumes the descriptor on reservation, including a
 failed reservation. After a successful reservation the new key owns
@@ -201,7 +212,12 @@ and signed leaves. At LLC levels 0 and 2, it exercises cancelled
 handshakes, retries, short reads, authenticated EOF and truncated
 connections. It rejects an untrusted CA, a wrong DNS name, a Common
 Name without a SAN and encrypted or mismatched keys. It also checks
-the separation of TLS and plaintext imports. Four fault probes force
+the separation of TLS and plaintext imports. Seven startup probes
+replace individual provider calls with a failed initialization, a null
+client or server context, a rejected minimum or maximum version, a
+failed key check or a rejected ticket setting. Each requires status 2.
+The trace checks that no socket opens and that the first five failures
+precede any reads of the supplied files. Four session probes force
 allocation, descriptor attachment, DNS name setup and SNI setup to fail
 individually in the provider adapter. Each requires -71. The trace checks
 for one close per socket, client first, without accepting a peer.
