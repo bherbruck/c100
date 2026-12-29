@@ -1667,15 +1667,23 @@ def library_inventory(folder, cli, zero):
         assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
         d=json.loads(proc.stdout)
         assert d["ok"] and d["strict"] and not d["timeout"]
-        assert d["proved"]==len(d["obligations"])==1919
+        assert d["proved"]==len(d["obligations"])==1917
         for helper, count in (("continuation", 2), ("ascii_end", 10), ("punctuation", 1)):
             assert sum(o["function"]==helper for o in d["obligations"])==count
         assert sum(o["function"]=="with_connection" for o in d["obligations"])==8
         assert sum(o["function"]=="with_datagrams" for o in d["obligations"])==6
         for helper, count in (("serve", 3), ("next_peer", 1), ("file_key", 2), ("read_file", 2), ("fill", 6),
-                              ("tls_budget", 3), ("tls_read_exact", 8), ("tls_write_all", 8),
+                              ("poll", 5), ("tls_budget", 0), ("tls_read_exact", 8), ("tls_write_all", 8),
                               ("tls_step", 1), ("tls_pair_wait", 4)):
             assert sum(o["module"]=="std.net" and o["function"]==helper for o in d["obligations"])==count
+        # Both the blocking and TLS paths share poll. A successful wait
+        # must consult the clock a second time before allowing I/O.
+        assert [(o["kind"], o["expression"]) for o in d["obligations"]
+                if o["module"]=="std.net" and o["function"]=="poll"] == [
+            ("indirect call", "io.clock()"), ("overflow", "until-now"),
+            ("cast", "cast<i32>(remaining)"),
+            ("indirect call", "io.wait(key,budget.timer,direction,timeout)"),
+            ("indirect call", "io.clock()")]
         assert d["unknown"]==d["refuted"]==0
         assert all(g["status"]=="proved" for g in d["obligations"])
         reports.append(d)
