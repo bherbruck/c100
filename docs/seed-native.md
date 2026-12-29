@@ -68,7 +68,10 @@ a tag or in a fixed row carried by a tag. For example, an array of
 two `Option<fn(i32)->i32>` values occupies four logical cells.
 [Callback signature checks](seed-callable-fields.md#tagged-payloads)
 apply even to inactive alternatives. Borrowed callbacks and capturing
-closures cannot be stored in these slots.
+closures cannot be stored in these slots. A `void` result is valid, but
+`void` cannot be a stored payload, a record field, or the target of
+a pointer or slice. A `Result` resolves both payload types before it
+checks storage in declaration order and adds the discriminant.
 
 A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records

@@ -1091,6 +1091,8 @@ def diagnostic_details(launch, folder, reference=False):
         ("struct Row{i32 free;u8 free;};", "E0302", "u8 free;", "Duplicate name 'free'"),
         ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
          "Name 'input' is reserved or already visible"),
+        ("type Empty=void*;", "E0400", "void*", "Expected a value"),
+        ("type Empty=Result<void,i32*>;", "E0400", "Result<void,i32*>", "Expected a value"),
         ("type Empty=u8[0];", "E0400", "u8[0]", "Array length must be positive"),
         ("type Big=u8[1152921504606846976];", "E0400", "u8[1152921504606846976]",
          "Array size overflows target address space"),

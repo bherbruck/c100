@@ -1877,7 +1877,7 @@ i32 payloadEnd(i32 t) {
 
 i32 typeEnd(i32 t) {
     if (kind(t) == OWN || kind(t) == MUT) { return payloadEnd(t + 1) + 1; }
-    if (kind(t) == ID || scalar(kind(t))) {
+    if (kind(t) == ID || scalar(kind(t)) || kind(t) == VOID) {
         i32 end = payloadEnd(t);
         if (kind(end + 1) == 42) { return end + 1; }
         if (tagSpelling(t)) { return arraySuffix(end); }
@@ -2127,6 +2127,13 @@ i32 resolveTagSlot(i32 t, i32 scope, i32 depth) {
     return io_get(TYPE_BINDING,t);
 }
 
+void checkTagStorage(i32 ty,i32 t,i32 end) {
+    if (ty==VOID) { typeFailure(NEED_VALUE_RESULT,start(t),finish(end)); }
+    if (pointer(ty) || sliceType(ty) || callbackRef(ty)) {
+        ownershipFailure(RES_STORAGE,start(t),finish(end));
+    }
+}
+
 i32 resolveTag(i32 t, i32 scope, i32 depth) {
     i32 k = io_get(TYPE_BINDING, t);
     if (k != 0) { return k; }
@@ -2136,13 +2143,16 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
     i32 b = 0;
     i32 middle = typeEnd(t + 2) + 1;
     if (middle != end) { b = resolveTagSlot(middle + 1, scope, depth + 257); }
+    // Resolve both arms first. Validate storage left to right,
+    // before accounting for the discriminant.
+    checkTagStorage(a,t,end);
+    if (middle!=end) { checkTagStorage(b,t,end); }
     // Reserve the discriminant before enforcing the smaller value
     // budget. Overflow belongs to the complete tagged type.
     if ((largeArray(a) && arrayExtent(a-LARGE_ARRAY_BASE)==MAX_LAYOUT) ||
         (largeArray(b) && arrayExtent(b-LARGE_ARRAY_BASE)==MAX_LAYOUT)) {
         typeFailure(TAG_OVERFLOW,start(t),finish(end));
     }
-    if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
     if (!tagPayload(layoutElement(a)) || (middle != end && !tagPayload(layoutElement(b)))) { fail(400, start(t), finish(end)); }
     k = internTag(a, b, t);
     set(TYPE_BINDING, t, k);
@@ -2166,7 +2176,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         if (pointer(item) || sliceType(item) || callbackRef(item)) {
             ownershipFailure(RES_STORAGE, start(t), finish(star));
         }
-        if (item == VOID) { fail(400, start(t), finish(star)); }
+        if (item == VOID) { typeFailure(NEED_VALUE_RESULT,start(t),finish(star)); }
         if (!addressable(item)) { reject(200, t); }
         return addressType(access, item);
     }
@@ -2176,7 +2186,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         i32 item = 0;
         if (tagSpelling(t+2)) { item=resolveTag(t+2,scope,depth); }
         else { item=resolveBase(t + 2, scope, depth, false); }
-        if (item == VOID) { fail(400, start(t), finish(end)); }
+        if (item == VOID) { typeFailure(NEED_VALUE_RESULT,start(t),finish(end)); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
         checkElement(item,t);
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
@@ -34081,7 +34091,7 @@ void recordLayout() {
             duplicateDeclaration(begin,name,at()-1);
         }
         if (ty == STRUCT_BASE + s) { layoutCycle(s); }
-        if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
+        if (ty == VOID) { typeFailure(NEED_VALUE_RESULT,start(begin),finish(at()-1)); }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { ownershipFailure(RES_STORAGE, start(begin), finish(at() - 1)); }
         if (count >= 64 && exportMode()) { reject(400,begin); }
         i32 item=layoutElement(ty);
