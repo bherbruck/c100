@@ -2451,8 +2451,16 @@ Before publication, the staged command runs all 26 installed acceptance
 cases in the interpreter. Both packaging and self-rebuild require the
 complete fixture inventory and matching expectations.
 The compiler checks every standard module against the staged
-installation. An additional import of the complete catalog checks that
-every module declares its expected name. The rebuilt compiler locks
+installation. The rebuilt C100 planner checks the staged filenames
+against its own ordered list of 25 modules, then emits a module that
+imports them all. A second pass checks every byte before compilation.
+This uses the new planner even during an upgrade from a release that
+cannot generate the module. The [offline test](../.github/installed-package-ir.sh)
+compares the program with an independent copy derived from the source
+distribution manifest.
+
+Checking all imports together verifies that every module declares
+its expected name. The rebuilt compiler locks
 that graph and runs a strict proof inventory over it. Any unknown or
 refuted obligation blocks publication, including a failure in an unused
 private function. The inventory covers symbolic safety, separately
