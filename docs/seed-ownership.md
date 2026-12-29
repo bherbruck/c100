@@ -229,16 +229,20 @@ if no other owner or handle would escape cleanup.
   through invocation, including evaluation of later arguments and
   [borrowed callbacks](seed-borrowed.md). Owners and mutable pointers
   cannot be captured.
-- Last use is conservative. A later occurrence in another branch or
-  after the loop can extend a loan even on a path that returns before
-  that occurrence. For pointer and slice accesses, an earlier use in
-  a loop guard or body extends the loan across a reachable `continue`
-  or fallthrough. An `if` or `match` arm that writes after that use can
-  break or return even if its sibling repeats the loop. A break still
-  reaches code after the loop, including an enclosing loop's next
-  iteration. A loan declared inside a loop starts fresh on each trip,
-  but a nested loop can still revisit that loan. Closure capture and
+- A pointer or slice access can conflict with a loan that a later read
+  or capture still needs. The checker follows both arms of `if` and
+  `match` independently. A write in an arm that returns can precede a
+  read in the other arm. Repeating a loop can make that sibling read
+  reachable on the next iteration.
+- A `break` still reaches code after the loop. A loan declared inside
+  the loop starts fresh on each trip, but a nested loop can revisit
+  that same loan. Backedge checks can conservatively include a use
+  after a nested loop in a different branch. Closure liveness and
   suspension checks continue to assume the outer loop can repeat.
+- The checker tracks these paths for the first 64 simultaneously
+  scoped local pointer and slice loans. Additional loans use the
+  conservative last occurrence in the source. That fallback can reject
+  an access even if its path returns before the later occurrence.
 
 ## Fields and array elements
 

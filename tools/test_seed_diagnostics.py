@@ -344,6 +344,49 @@ def loop_ownership(cli, zero):
                 check(scalar + "Option<i32> o=Some(1);" + start_loop +
                       "match(o){" + branches + "}" + end_loop, reject=reject)
 
+        # All 128 combinations of read location, terminal edge, sibling
+        # behavior, branch order, nesting and a post-loop read. An inner
+        # break reaches the outer continue and can revisit either read.
+        for nested in (False, True):
+            for guard_read in (False, True):
+                head = "i32 n=*p;" if guard_read else "i32 n=0;"
+                for terminal in ("break;", "return 2;"):
+                    write = ("" if guard_read else "auto y=*p;") + "x=2;" + terminal
+                    for sibling in ("", "continue;", "auto k=*p;continue;",
+                                    "if(*p==1){continue;}"):
+                        for left, right in ((write, sibling), (sibling, write)):
+                            fork = "if(n>0){" + left + "}else{" + right + "}"
+                            branch = loop + fork + "}continue;" if nested else fork
+                            for after in ("", "auto m=*p;"):
+                                text = scalar + loop + head + branch + "}" + after + "return x;}"
+                                reject = terminal == "break;" and (nested or bool(after))
+                                check(text, reject=reject)
+
+        # A tainted path that reaches a join must not disappear when
+        # another arm returns. A nested break carries outer loans only.
+        for first in (True, False):
+            for exit_arm in ("", "return 3;"):
+                write, other = "x=2;", exit_arm
+                left, right = (write, other) if first else (other, write)
+                fork = "if(flag){" + left + "}else{" + right + "}"
+                check(scalar + fork + "return *p;}", reject=True)
+                check(scalar + loop + fork + "break;}return *p;}", reject=True)
+                check(scalar + loop + fork + "continue;}return *p;}", reject=True)
+        check(scalar + "if(flag){x=2;return x;}return *p;}")
+        check(scalar + "if(flag){x=2;}auto f=fn[p]()->i32{return *p;};return f();}", reject=True)
+        check(scalar + "if(flag){x=2;return x;}auto f=fn[p]()->i32{return *p;};return f();}")
+        check(scalar + "while(flag){if(flag){x=2;continue;}else{return *p;}}return x;}", reject=True)
+        check(scalar + "while(flag){i32 y=0;auto q=&y;x=2;break;}return *p;}", reject=True)
+        check(scalar + "while(flag){i32 y=0;auto q=&y;y=2;break;}return *p;}")
+        for view in ("view", "view_mut"):
+            array = "i32 f(bool flag){auto a=[1];auto s=" + view + "(a,0,a.len);"
+            check(array + "if(flag){a[0]=2;return 3;}return s[0];}")
+            check(array + "if(flag){a[0]=2;}return s[0];}", reject=True)
+        # Exceed the precise prefix without losing a later-use check.
+        names = "".join(f"auto q{i}=&x;" for i in range(64))
+        check(scalar + names + "x=2;return *q63;}", reject=True)
+        check(scalar + "{" + names + "}if(flag){x=2;return 2;}return *p;}")
+
         # Exercise a fresh loan each trip through both interpreters.
         check(entry + "while(*p<42){" + loan + read +
               "*p=n+1;continue;}auto resultp=*p;free(p);return resultp;}")
