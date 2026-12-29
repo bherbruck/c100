@@ -63,7 +63,7 @@ def boundaries(src, out):
                     proposal(src, fmt, rounds, box, *ratio)
                 assert proposal(src, fmt, rounds, box, 0, 1) == "E0701"
             refuse(src, out)
-            assert proposal(src, fmt, rounds, (1, 1, 1), 1, 1 << (fmt.f + 1)) == "E0700"
+            assert proposal(src, fmt, rounds, (1, 1, 2), 1, 1 << (fmt.f + 1)) == "E0700"
             refuse(src, out)
             # A maximum numerator and small denominator remain a valid loose bound.
             assert proposal(src, fmt, rounds, BIG, MAX, 1) is None
@@ -126,6 +126,7 @@ def dependencies(src, out):
         assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
         assert proposal(src, fmt, 2, box, 1, scale, imported=True) == "E0701"
         assert proposal(src, fmt, 2, (1, 1, 1), 1, 1 << (fmt.f + 1), imported=True) == "E0700"
+        assert proposal(src, fmt, 2, (1, 1, 1), 3, 1 << (fmt.f + 2), imported=True) is None
         assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
         caller = src.read_text()
         # Ordinary helper inference follows the exact product replay.

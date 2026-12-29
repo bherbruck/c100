@@ -39,8 +39,17 @@ def expected(fmt, rounds, box):
     a, b, c = box
     ab, total = a * b, a * b + c
     bp, bs = ab.bit_length() - 1, total.bit_length() - 1
-    ep, es = fmt.f + 1 - bp, fmt.f + 1 - bs
-    error = Q(1, 1 << es) + (Q(1, 1 << ep) if rounds == 2 else 0)
+    # Compute spacing from exact predecessor words, including the join
+    # at one. A fused proof can reuse its older, wider product field
+    # when the sum field did not change.
+    hp = (ab - fmt.real(fmt.rounded(ab) - 1)) / 2
+    hs = (total - fmt.real(fmt.rounded(total) - 1)) / 2
+    assert hp.numerator == hs.numerator == 1
+    ep = hp.denominator.bit_length() - 1
+    es = hs.denominator.bit_length() - 1
+    if rounds == 1 and es == fmt.f + 1 - bs:
+        ep = fmt.f + 1 - bp
+    error = hs + (hp if rounds == 2 else 0)
     return error, (ab, total, bp, bs, ep, es, error.numerator, error.denominator)
 
 
@@ -84,7 +93,8 @@ def positive():
     assert [row["rule"] for row in coverage["functions"]] == list(RULES)
     for fmt in FORMATS:
         for rounds in (1, 2):
-            for box in (BIG, (1, 1, 1), (1, 1, 1000), (8, 7, 8), (13, 571, 642)):
+            for box in (BIG, (1, 1, 1), (1, 1, 1000), (8, 7, 7), (8, 7, 8), (8, 7, 9),
+                        (8, 8, 1), (512, 512, 1), (765, 685, 263), (13, 571, 642)):
                 error, row = expected(fmt, rounds, box)
                 ab, total, bp, bs, ep, es, n, d = row
                 src.write_text(program(fmt, rounds, box))
@@ -116,6 +126,44 @@ def positive():
                 src.write_text(program(fmt, rounds, box, (upper - 1, MAX)))
                 fail = issue(status=1)
                 assert fail["certificate"] in ("refuted", "unknown")
+
+
+def endpoints():
+    # Both fields end on an exact join. The smaller half-gap is only
+    # available on the closed side. Even a consistent set of proposed
+    # exponents and a looser rational cannot manufacture another join.
+    for fmt in FORMATS:
+        p = fmt.f + 1
+        for rounds in (1, 2):
+            n = 1 if rounds == 1 else 3
+            e = p if rounds == 1 else p + 1
+            args = [fmt.width, rounds, 1, 1, 1, n, 1 << e, 1, 2, 0, 1, p+1, p, n, e]
+            assert evaluate("multiply_add_bound", *args) == 1
+            for i in (11, 12):
+                forged = args[:]
+                forged[i] += 1
+                assert evaluate("multiply_add_bound", *forged) == -2
+            # S=3 lies beyond the join, even though it has the same
+            # exponent as 2. Likewise P=3 cannot use the field below 2.
+            for box, row in [((1, 1, 2), (1, 3, 0, 1)), ((1, 3, 1), (3, 4, 1, 2))]:
+                gap = p - row[2]
+                forged = [fmt.width, rounds, *box, 1, 1, *row, gap+1, gap, n, gap+rounds-1]
+                assert evaluate("multiply_add_bound", *forged) == -2
+            # Preserve the original v1 evidence if the coarser bound
+            # already meets the source contract.
+            old = (n, 1 << (e-1))
+            src.write_text(program(fmt, rounds, (1, 1, 1), old))
+            issue()
+            tag = b"fma" if rounds == 1 else b"mad"
+            assert cert.read_bytes().splitlines()[-1].split() == [
+                tag, *[str(v).encode() for v in (p, p-1, n, e-1)]]
+            old_rows = cert.read_bytes().splitlines(keepends=True)[-3:]
+            src.write_text(program(fmt, rounds, (1, 1, 1), (n, 1 << e)))
+            result = issue("--strict")
+            assert Q(result["errorEnclosure"]) == Q(n, 1 << e)
+            tight = cert.read_bytes().splitlines(keepends=True)
+            cert.write_bytes(b"".join(tight[:-3] + old_rows))
+            assert replay(1)["checked"] == []
 
 
 def tamper():
@@ -211,7 +259,7 @@ def failures():
                 assert timeout["timeout"] and "witness" not in timeout
             # A narrower interval may fail to prove a bound even when the
             # fixed counterexample search finds no violation.
-            src.write_text(program(fmt, rounds, (1, 1, 1), (1, 1 << (fmt.f + 1))))
+            src.write_text(program(fmt, rounds, (1, 1, 2), (1, 1 << (fmt.f + 1))))
             unknown = issue(status=1)
             assert unknown["certificate"] == "unknown" and "witness" not in unknown
             assert cert.read_bytes() == prior
@@ -328,6 +376,7 @@ if __name__ == "__main__":
         src, cert = work / "calc.c100", work / "certificate"
         cache, exe = work / "proof cache", work / "program"
         positive()
+        endpoints()
         tamper()
         failures()
         altered_kernel()

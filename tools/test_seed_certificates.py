@@ -233,6 +233,45 @@ def check_ieee(issue, replay, interchange):
                 b"\nfma ", 1)[1].replace(b"\nfma ", b"\nmad ")
             assert replay(separate[0], switched, "f", 1).startswith(b"E0700")
             assert replay(separate[0], fused[1], "f", 1).startswith(b"E0700")
+        # At an exact power-of-two join the gap doubles just outside
+        # the admissible interval. Check every reachable exponent of
+        # the product and sum. Use P = S/2 = 2^k whenever C fits.
+        # The final box tests alignment at 1025 / 2^54 in binary64.
+        boxes = [(1 << (k//2), 1 << ((k+1)//2), 1 << k if k <= 9 else 1)
+                 for k in range(19)]
+        boxes.extend((1 << (k//2), (1 << ((k+1)//2))-1, 1 << (k//2)) for k in range(11, 19))
+        boxes.extend([(765, 685, 263), (1, 1, 1000)])
+        for a, b, c in boxes:
+            ab = a*b
+            hp = Fraction(1 << (ab-1).bit_length(), 1 << (precision+1))
+            hs = Fraction(1 << (ab+c-1).bit_length(), 1 << (precision+1))
+            for name, op, bound in (("fused", "fma(x,y,z)", hs), ("separate", "x*y+z", hp+hs)):
+                ratio = f"{bound.numerator},{bound.denominator}"
+                code = (f"module box; {ty} {name}({ty} x,{ty} y,{ty} z)"
+                        "#requires(finite(x)&&finite(y)&&finite(z))"
+                        f"#requires(abs(x)<={a}.0&&abs(y)<={b}.0&&abs(z)<={c}.0)"
+                        "#ensures(finite(result))"
+                        "#ensures(abs(real(result)-(real(x)*real(y)+real(z)))"
+                        f"<=rational({ratio})){{return {op};}}").encode()
+                proof = interchange(code, name)
+                assert Fraction(json.loads(replay(code, proof, name))["errorEnclosure"]) == bound
+                maximum = (1 << 64)-1
+                least = (bound.numerator*maximum + bound.denominator-1)//bound.denominator
+                issue(code.replace(ratio.encode(), f"{least},{maximum}".encode()), name)
+                tighter = code.replace(ratio.encode(), f"{least-1},{maximum}".encode())
+                assert issue(tighter, name, 1).startswith((b"E0700", b"E0701"))
+                if a == b == c == 1:
+                    reject_rows(code, name, proof, b"mad " if name == "separate" else b"fma ", 3)
+        # The linked product keeps its own, wider lemma. Reject both
+        # stale edge data and any forged tighter proof of that lemma.
+        unit = local_product().replace(b"f64", ty.encode()).replace(b"800.0", b"1.0").replace(b"12.0", b"1.0")
+        unit = unit.replace(b"1000000000", str(scale).encode()).replace(
+            b"1, 8589934592", f"3, {1 << (precision+1)}".encode())
+        linked_proof = interchange(unit, "blend")
+        assert f"pad {precision+1} {precision} 3 {precision+1}".encode() in linked_proof
+        reject_rows(unit, "blend", linked_proof, b"prd ", 2)
+        reject_rows(unit, "blend", linked_proof, b"pad ", 4)
+        assert replay(unit.replace(b"1.0", b"2.0", 1), linked_proof, "blend", 1).startswith(b"E0700")
     good = issue(product_src, "product")
     for old, new in ((b"return x * y;", b"return y * x;"),
                      (b"return x * y;", b"#check(true);return x * y;"),

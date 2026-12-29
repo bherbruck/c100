@@ -539,8 +539,11 @@ validates product and sum ranges, exponent intervals, rounding count
 and exact error units. No proposed exponent is used in a power until
 checked. Replay uses integer arithmetic to check the dyadic grid,
 including subnormals, under round-to-nearest ties-to-even. For the
-separate case, the two half-gaps are aligned before addition. Replay
-retains the exact numerator and denominator as decimal strings. A
+separate case, the two half-gaps are aligned before addition. The
+[closed-interval rule](multiply-add-proofs.md#evidence) also covers
+products and sums ending exactly at a power of two, including imported
+calls. Existing successful v1 proofs keep their original rows.
+Replay retains the exact numerator and denominator as decimal strings. A
 change to either field requires matching evidence even if the ratio
 is mathematically unchanged. A helper call requires separate dependency
 evidence and cannot use a direct two-rounding certificate.

@@ -9346,18 +9346,25 @@ struct GridPoint { u64 coefficient; i32 exponent; };
     return -1;
 }
 
-// Exact nonnegative fractions. Accumulate floor(d*a/2^p) from the
-// integer quotient and the aligned fractional digits. Here 5 <= p <= 53
-// and a <= 1025 because P+C <= 1001*P and C <= 1000. Thus the low
-// product fits u64, and a/2^p <= 1 bounds the integral part by d.
+// Compare n/d against a/2^p. Separate the low product's final bit
+// before multiplying so even (2^54-1)*1025 never has to fit in u64.
+// The remaining partial product is at most (2^53-1)*1025+512.
+// For a <= 2^p the full integral quotient cannot exceed d.
 #pure i32 compareError(u64 n, u64 d, u64 a, i32 p) {
-    if (d == 0 || p < 5 || p > 53 || a == 0 || a > 1025) { return -1; }
+    if (d == 0 || p < 5 || p > 54 || a == 0 || a > 1025) { return -1; }
     u64 den = powerTwo(p);
     if (a > den) { return -1; }
-    u64 low = (d%den)*a;
-    u64 floor = (d/den)*a + low/den;
-    if (n > floor || (n == floor && low%den == 0)) { return 1; }
+    u64 bottom = (d%2)*a;
+    u64 low = ((d%den)/2)*a + bottom/2;
+    u64 floor = (d/den)*a + low/(den/2);
+    if (n > floor || (n == floor && low%(den/2) == 0 && bottom%2 == 0)) { return 1; }
     return 0;
+}
+
+#pure bool sumAllows(bool fused,u64 n,u64 d,i32 p,i32 s) {
+    if (s < 5 || p > 54 || p < s || p-s > 10) { return false; }
+    if (fused) { return compareError(n,d,1,s)==1; }
+    return compareError(n,d,1+powerTwo(p-s),p)==1;
 }
 
 #pure i32 binade(u64 radius) {
@@ -9423,6 +9430,14 @@ struct InputBox { u64 x; u64 y; u64 z; };
     return compareError(n,d,1,p) == 0;
 }
 
+// Last field with an interior point in [0,radius]. At an exact
+// power of two the previous field ends at the endpoint, which
+// itself rounds exactly. Radius one uses the field just below one.
+#pure i32 lastInterior(u64 radius) {
+    if (radius==1) { return -1; }
+    return binade(radius-1);
+}
+
 // Bound each rounded result by its largest half-gap. The addition
 // receives an already rounded product except for the fused intrinsic.
 #pure i32 sumReplay(i32 ty, InputBox box, bool fused, u64 n, u64 d) {
@@ -9431,15 +9446,13 @@ struct InputBox { u64 x; u64 y; u64 z; };
     auto g = productGrid(ty);
     u64 product = box.x*box.y;
     u64 sum = product+box.z;
-    i32 pt = binade(product);
-    i32 st = binade(sum);
+    i32 pt = lastInterior(product);
+    i32 st = lastInterior(sum);
     if (gridWord(g,product) == 0 || gridWord(g,sum) == 0 ||
         !coversProducts(g,pt,pt-g.fraction) || !coversProducts(g,st,st-g.fraction)) { return -1; }
     i32 p = g.fraction+1-pt;
     i32 s = g.fraction+1-st;
-    if (s < 5 || p > 53 || p < s || p-s > 10) { return -1; }
-    if (fused && compareError(n,d,1,s) == 1) { return 1; }
-    if (!fused && compareError(n,d,1+powerTwo(p-s),p) == 1) { return 1; }
+    if (sumAllows(fused,n,d,p,s)) { return 1; }
     if (sumViolation(g,box,fused,n,d)) { return 0; }
     return -1;
 }
@@ -27165,6 +27178,12 @@ void certNumericDerive(i32 rule, i32 width) {
     i32 last = binade(cast<u64>(sum));
     i32 p = precision-top;
     i32 z = precision-last;
+    // Preserve the canonical v1 rows whenever they suffice. Otherwise
+    // ask the kernel to check a tighter closed-interval enclosure.
+    if (!sumAllows(rule==CERT_FUSED,certNumerator(),certDenominator(),p,z)) {
+        p=precision-lastInterior(cast<u64>(product));
+        z=precision-lastInterior(cast<u64>(sum));
+    }
     certOffer(1,product,sum,top,last);
     if (rule==CERT_FUSED) {
         certOffer(0,a,b,c,1);
@@ -27229,6 +27248,12 @@ bool certNumericCheck(i32 rule, i32 width) {
         !certBinade(product,certField(1,2)) || !certBinade(sum,certField(1,3))) { return false; }
     i32 p = g.fraction+1-certField(1,2);
     i32 z = g.fraction+1-certField(1,3);
+    // Recheck the endpoint against the proposed binade. A reduction
+    // in spacing is valid only when the endpoint is the exact join.
+    if (!sumAllows(rule==CERT_FUSED,n,d,p,z)) {
+        if (cast<u64>(product)==powerTwo(certField(1,2))) { p=p+1; }
+        if (cast<u64>(sum)==powerTwo(certField(1,3))) { z=z+1; }
+    }
     if (certField(2,0)!=p || certField(2,1)!=z || p<z || p-z>10) { return false; }
     // A fused expression rounds at the sum alone. For two roundings,
     // align both half-gaps at the product exponent before adding them.
