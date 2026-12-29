@@ -1,0 +1,801 @@
+{
+  "revision": "ba2a670ed73aec6ccf06ee785d8dbb2ab744cc9d",
+  "target": "Linux x86-64",
+  "cpu": 4,
+  "llvm": "19.1.7",
+  "bfd": "2.44",
+  "order": [
+    "gnu1",
+    "lld1",
+    "lld2",
+    "gnu2"
+  ],
+  "sha256": {
+    "seed.c100": "0be767f6830088747608e50fffe59ba65141f25810d3b888ba5fc73240b705da",
+    "c100": "139cb8d9cafd5afb3f3c9a66145059524ca6577f02eb8c2078eb7308abed51bc",
+    "c100-ir": "6301d7d0a0f10f550f0b540683235bbaf0b517c0c8d3cab52a481fdb9d5597d6",
+    "c100-plan": "1869014796c7211cef2bf29d6ca40c4e4cbe64573d1de051a69651d69c682cb1",
+    "llc": "757877e6d5dd8bd9607a1515284e8ff39c8acb784b5f0ed789187531129cd790",
+    "x86_64-linux-gnu-ld.bfd": "d2766988b6a1b1d1518cdc09242e726d1f24e151e16410ada3092b11ffd9081b",
+    "ld.lld": "7a2fd87d82662beac4371a1a21067b37cd4b7d43777aa61c089d85c45f772f6e",
+    "probe.ll": "19b5f1a292a35656956ca874a4f49af8e551e278de8615c50586df20b1aa6c67",
+    "second.ll": "86ec404f04c04336c47f1ee925b8b740442026f8a24ed90c656f12015e514626",
+    "probe": "80d1c7facda1993426f3c8bb97b23bb5f560140de703fe051cd401bc02c782a4"
+  },
+  "elapsed": {
+    "gnu1": {
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 11,
+      "warmup": 2,
+      "peak_rss_kib": 556484,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        20199725,
+        22297518
+      ],
+      "p50_us": 729699,
+      "p95_us": 1111149,
+      "totals": {
+        "semantic_checked": 561,
+        "semantic_reused": 25850,
+        "ir_reused": 25850,
+        "native_emitted": 11,
+        "native_reused": 26400,
+        "proof_reused": 0
+      },
+      "times_us": [
+        635508,
+        700936,
+        1110257,
+        729699,
+        1111149,
+        660133,
+        729042,
+        1071017,
+        633807,
+        757664,
+        1004464
+      ],
+      "ready_us": [
+        633318,
+        699843,
+        1109902,
+        723392,
+        1105291,
+        654033,
+        728698,
+        1065238,
+        633444,
+        757296,
+        998881
+      ],
+      "reused": [
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350
+      ],
+      "body_totals_us": {
+        "resolve": 66838,
+        "relocate": 475892,
+        "check": 482314
+      },
+      "native_totals_us": {
+        "prepare": 297079,
+        "llc": 653540,
+        "merge": 2552072,
+        "link": 3306001,
+        "probe": 3854
+      },
+      "phase_totals_us": {
+        "snapshot": 30227,
+        "lex": 227652,
+        "declarations": 603211,
+        "plan": 99262,
+        "bodies": 1025044,
+        "finish": 35068,
+        "native": 6812546,
+        "publish": 276326,
+        "execute": 34340
+      }
+    },
+    "lld1": {
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 11,
+      "warmup": 2,
+      "peak_rss_kib": 556364,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        39822959,
+        36428263
+      ],
+      "p50_us": 1092300,
+      "p95_us": 1391893,
+      "totals": {
+        "semantic_checked": 561,
+        "semantic_reused": 25850,
+        "ir_reused": 25850,
+        "native_emitted": 11,
+        "native_reused": 26400,
+        "proof_reused": 0
+      },
+      "times_us": [
+        1391893,
+        1124068,
+        944086,
+        1232408,
+        887475,
+        1092300,
+        983698,
+        1088269,
+        1133724,
+        1368527,
+        838625
+      ],
+      "ready_us": [
+        1381697,
+        1122472,
+        941908,
+        1231973,
+        882179,
+        1087796,
+        978733,
+        1061970,
+        1133187,
+        1367921,
+        838187
+      ],
+      "reused": [
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350
+      ],
+      "body_totals_us": {
+        "resolve": 86378,
+        "relocate": 1171078,
+        "check": 1105980
+      },
+      "native_totals_us": {
+        "prepare": 524259,
+        "llc": 916686,
+        "merge": 2831184,
+        "link": 2943398,
+        "probe": 2748
+      },
+      "phase_totals_us": {
+        "snapshot": 62143,
+        "lex": 368348,
+        "declarations": 1193932,
+        "plan": 210342,
+        "bodies": 2363436,
+        "finish": 27847,
+        "native": 7218275,
+        "publish": 583700,
+        "execute": 57050
+      }
+    },
+    "lld2": {
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 11,
+      "warmup": 2,
+      "peak_rss_kib": 556376,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        41891758,
+        41575174
+      ],
+      "p50_us": 1311643,
+      "p95_us": 1806588,
+      "totals": {
+        "semantic_checked": 561,
+        "semantic_reused": 25850,
+        "ir_reused": 25850,
+        "native_emitted": 11,
+        "native_reused": 26400,
+        "proof_reused": 0
+      },
+      "times_us": [
+        1234184,
+        1806588,
+        1311643,
+        1610578,
+        988460,
+        1589740,
+        932124,
+        1409786,
+        1543051,
+        1161102,
+        1055739
+      ],
+      "ready_us": [
+        1233672,
+        1800367,
+        1308376,
+        1601737,
+        985962,
+        1579119,
+        931448,
+        1406351,
+        1542596,
+        1155399,
+        1050366
+      ],
+      "reused": [
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350
+      ],
+      "body_totals_us": {
+        "resolve": 147242,
+        "relocate": 1226662,
+        "check": 1402223
+      },
+      "native_totals_us": {
+        "prepare": 490086,
+        "llc": 1108544,
+        "merge": 3350582,
+        "link": 3306311,
+        "probe": 20661
+      },
+      "phase_totals_us": {
+        "snapshot": 65365,
+        "lex": 506181,
+        "declarations": 1982278,
+        "plan": 264443,
+        "bodies": 2776127,
+        "finish": 3869,
+        "native": 8276184,
+        "publish": 720946,
+        "execute": 47602
+      }
+    },
+    "gnu2": {
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 11,
+      "warmup": 2,
+      "peak_rss_kib": 556344,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        34945907,
+        37392648
+      ],
+      "p50_us": 1204081,
+      "p95_us": 1471459,
+      "totals": {
+        "semantic_checked": 561,
+        "semantic_reused": 25850,
+        "ir_reused": 25850,
+        "native_emitted": 11,
+        "native_reused": 26400,
+        "proof_reused": 0
+      },
+      "times_us": [
+        1140969,
+        1471459,
+        967559,
+        1432214,
+        1077096,
+        1322716,
+        1248151,
+        1128330,
+        1260849,
+        1130555,
+        1204081
+      ],
+      "ready_us": [
+        1140517,
+        1470954,
+        959334,
+        1422240,
+        1027605,
+        1319091,
+        1243994,
+        1125470,
+        1260426,
+        1120901,
+        1179524
+      ],
+      "reused": [
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350,
+        2350
+      ],
+      "body_totals_us": {
+        "resolve": 114577,
+        "relocate": 880636,
+        "check": 822840
+      },
+      "native_totals_us": {
+        "prepare": 326239,
+        "llc": 832743,
+        "merge": 3969264,
+        "link": 3929829,
+        "probe": 2289
+      },
+      "phase_totals_us": {
+        "snapshot": 252835,
+        "lex": 339575,
+        "declarations": 1238303,
+        "plan": 144562,
+        "bodies": 1818053,
+        "finish": 2603,
+        "native": 9060364,
+        "publish": 413761,
+        "execute": 113923
+      }
+    }
+  },
+  "probePatch": "--- second.ll\n+++ probe.ll\n@@ -5765,6 +5765,18 @@ define internal i64 @session_wait(i32 %depth, i64 %pid, { ptr, i64 } %status) {\n   store i64 %wide, ptr %ptr\n   ret i64 %got\n }\n+@usage = internal global [18 x i64] zeroinitializer\n+define internal i64 @timed_wait(i32 %depth, i64 %pid, { ptr, i64 } %status) {\n+  %status32 = alloca i32\n+  store i32 -1, ptr %status32\n+  %address = ptrtoint ptr %status32 to i64\n+  %got = call i64 @live_sys(i64 61, i64 %pid, i64 %address, i64 0, i64 ptrtoint (ptr @usage to i64), i64 0, i64 0)\n+  %code = load i32, ptr %status32\n+  %wide = zext i32 %code to i64\n+  %ptr = extractvalue { ptr, i64 } %status, 0\n+  store i64 %wide, ptr %ptr\n+  ret i64 %got\n+}\n define internal i64 @session_launch(i32 %depth) {\n   %listener = load i64, ptr @session_socket\n   %peer = load i64, ptr @session_connection\n@@ -7065,8 +7077,15 @@ entry:\n   %merge = or i1 %gnu, %lld\n   %kind = zext i1 %merge to i64\n   %prior = load i64, ptr @native_cache\n-  %code = call i64 @spawn128(i32 0, i64 %exe, i64 %argv, i64 %in, i64 %out, i64 %kind, i64 %prior, ptr @session_fork, ptr @editor_duplicate, ptr @editor_isolate, ptr @native_start, ptr @session_abort, ptr @session_wait)\n+  %code = call i64 @spawn128(i32 0, i64 %exe, i64 %argv, i64 %in, i64 %out, i64 %kind, i64 %prior, ptr @session_fork, ptr @editor_duplicate, ptr @editor_isolate, ptr @native_start, ptr @session_abort, ptr @timed_wait)\n   %ok = icmp eq i64 %code, 1\n+  %mc = icmp eq ptr %args, @native_llargs\n+  %run = icmp eq ptr %args, @native_runargs\n+  %tag1 = select i1 %merge, i64 2, i64 3\n+  %tag2 = select i1 %mc, i64 1, i64 %tag1\n+  %tag = select i1 %run, i64 4, i64 %tag2\n+  store i64 %tag, ptr getelementptr (i64, ptr @usage, i64 4)\n+  %written = call i64 @live_sys(i64 1, i64 2, i64 ptrtoint (ptr @usage to i64), i64 40, i64 0, i64 0, i64 0)\n   ret i1 %ok\n }\n define internal i64 @packet_file(i32 %depth) {\n",
+  "cpuColumns": [
+    "llc",
+    "merge",
+    "link",
+    "probe",
+    "call"
+  ],
+  "instrumented": {
+    "gnu": {
+      "report": {
+        "schema": 1,
+        "engine": "standalone-native",
+        "samples": 15,
+        "warmup": 2,
+        "peak_rss_kib": 556380,
+        "results": [
+          1,
+          0
+        ],
+        "cold_us": [
+          30447773,
+          40253311
+        ],
+        "p50_us": 694493,
+        "p95_us": 1311182,
+        "totals": {
+          "semantic_checked": 765,
+          "semantic_reused": 35250,
+          "ir_reused": 35250,
+          "native_emitted": 15,
+          "native_reused": 36000,
+          "proof_reused": 0
+        },
+        "times_us": [
+          623954,
+          628287,
+          1235706,
+          660593,
+          1311182,
+          637906,
+          623915,
+          931076,
+          744611,
+          694493,
+          1024192,
+          618350,
+          633799,
+          1055560,
+          829246
+        ],
+        "ready_us": [
+          619357,
+          627877,
+          1229934,
+          660259,
+          1306730,
+          637546,
+          623566,
+          930735,
+          744224,
+          688767,
+          1018999,
+          617987,
+          624407,
+          1052401,
+          827162
+        ],
+        "reused": [
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350
+        ],
+        "body_totals_us": {
+          "resolve": 96196,
+          "relocate": 590798,
+          "check": 728536
+        },
+        "native_totals_us": {
+          "prepare": 269177,
+          "llc": 637603,
+          "merge": 3808048,
+          "link": 4207000,
+          "probe": 11954
+        },
+        "phase_totals_us": {
+          "snapshot": 47880,
+          "lex": 332572,
+          "declarations": 955137,
+          "plan": 172675,
+          "bodies": 1415530,
+          "finish": 3229,
+          "native": 8933782,
+          "publish": 349146,
+          "execute": 42919
+        }
+      },
+      "measuredChildCpuUs": [
+        [
+          18914,
+          99669,
+          88519,
+          94,
+          102
+        ],
+        [
+          19319,
+          99977,
+          91593,
+          125,
+          101
+        ],
+        [
+          19175,
+          337191,
+          124234,
+          98,
+          101
+        ],
+        [
+          23309,
+          104494,
+          88502,
+          98,
+          98
+        ],
+        [
+          26709,
+          139194,
+          231783,
+          111,
+          147
+        ],
+        [
+          20758,
+          103872,
+          91325,
+          94,
+          100
+        ],
+        [
+          19007,
+          100027,
+          90142,
+          91,
+          99
+        ],
+        [
+          19933,
+          104178,
+          223117,
+          153,
+          93
+        ],
+        [
+          19661,
+          103837,
+          87610,
+          86,
+          134
+        ],
+        [
+          18116,
+          100205,
+          108116,
+          94,
+          230
+        ],
+        [
+          19767,
+          148759,
+          189460,
+          180,
+          103
+        ],
+        [
+          18946,
+          97906,
+          88252,
+          90,
+          123
+        ],
+        [
+          20024,
+          99989,
+          89154,
+          92,
+          116
+        ],
+        [
+          18738,
+          102717,
+          221740,
+          659,
+          137
+        ],
+        [
+          19747,
+          96748,
+          90370,
+          139,
+          110
+        ]
+      ]
+    },
+    "lld": {
+      "report": {
+        "schema": 1,
+        "engine": "standalone-native",
+        "samples": 15,
+        "warmup": 2,
+        "peak_rss_kib": 556340,
+        "results": [
+          1,
+          0
+        ],
+        "cold_us": [
+          21713600,
+          22800895
+        ],
+        "p50_us": 510752,
+        "p95_us": 1051864,
+        "totals": {
+          "semantic_checked": 765,
+          "semantic_reused": 35250,
+          "ir_reused": 35250,
+          "native_emitted": 15,
+          "native_reused": 36000,
+          "proof_reused": 0
+        },
+        "times_us": [
+          475519,
+          841778,
+          690212,
+          585181,
+          510752,
+          908099,
+          467836,
+          496983,
+          487007,
+          1051864,
+          536207,
+          476001,
+          828023,
+          473304,
+          470438
+        ],
+        "ready_us": [
+          470729,
+          841390,
+          684211,
+          582912,
+          508069,
+          902601,
+          461710,
+          496646,
+          480656,
+          1051392,
+          531575,
+          470333,
+          822772,
+          472928,
+          470095
+        ],
+        "reused": [
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350,
+          2350
+        ],
+        "body_totals_us": {
+          "resolve": 112835,
+          "relocate": 682675,
+          "check": 859798
+        },
+        "native_totals_us": {
+          "prepare": 235738,
+          "llc": 672622,
+          "merge": 2440366,
+          "link": 2297716,
+          "probe": 7223
+        },
+        "phase_totals_us": {
+          "snapshot": 42509,
+          "lex": 331788,
+          "declarations": 1073301,
+          "plan": 181272,
+          "bodies": 1655308,
+          "finish": 7382,
+          "native": 5653665,
+          "publish": 302794,
+          "execute": 51185
+        }
+      },
+      "measuredChildCpuUs": [
+        [
+          20395,
+          60415,
+          56871,
+          90,
+          118
+        ],
+        [
+          19194,
+          104191,
+          58606,
+          113,
+          96
+        ],
+        [
+          28622,
+          83808,
+          82870,
+          157,
+          121
+        ],
+        [
+          20295,
+          60517,
+          57483,
+          86,
+          269
+        ],
+        [
+          21044,
+          65890,
+          59747,
+          91,
+          95
+        ],
+        [
+          18984,
+          93924,
+          58464,
+          97,
+          143
+        ],
+        [
+          18967,
+          59218,
+          57054,
+          87,
+          93
+        ],
+        [
+          23718,
+          67955,
+          60478,
+          91,
+          97
+        ],
+        [
+          19228,
+          60707,
+          60438,
+          88,
+          97
+        ],
+        [
+          28146,
+          81580,
+          79284,
+          120,
+          130
+        ],
+        [
+          20614,
+          62103,
+          60107,
+          94,
+          95
+        ],
+        [
+          19971,
+          61610,
+          56856,
+          90,
+          93
+        ],
+        [
+          19176,
+          60672,
+          109583,
+          150,
+          107
+        ],
+        [
+          18430,
+          60567,
+          57160,
+          87,
+          96
+        ],
+        [
+          18992,
+          59374,
+          55919,
+          86,
+          97
+        ]
+      ]
+    }
+  }
+}

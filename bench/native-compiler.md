@@ -1,5 +1,62 @@
 # A native edit to the compiler
 
+## Two linkers on the same compiler
+
+The native editor can now use [ELF LLD](../docs/seed-live-native.md#select-elf-lld-for-a-session).
+On a shared Linux x86-64 host, LLD used **46% less linker CPU time**
+on the compiler edit below. The time to first execution did not improve
+consistently. Keep the GNU ld default.
+
+| Linker | Session medians, ms | Median edit, ms | P95 edit, ms | Mean CPU for merge + link, ms |
+|---|---:|---:|---:|---:|
+| GNU ld 2.44 | 729.7, 1,204.1 | 1,093.7 | 1,432.2 | 249.5 |
+| ELF LLD 19.1.7 | 1,092.3, 1,311.6 | 1,147.4 | 1,610.6 | 134.2 |
+
+[Raw reports, digests and the measurement patch](native-linkers.json)
+cover the [tested source](https://github.com/bherbruck/c100/tree/ba2a670ed73aec6ccf06ee785d8dbb2ab744cc9d).
+The compiler and backend tools ran on CPU 4 alongside other builds.
+Each session alternated the same lower-bound change in `digit` after
+two full reference builds and two warmups. All 44 measured calls matched
+their reference. Each edit checked 51 bodies, reused 2,350, emitted one
+native body and reused 2,400. Medians and nearest-rank P95 pool the 22
+elapsed samples per linker. Scheduling delays are included. Cold builds
+ranged from 20.2 to 41.9 seconds.
+
+Run from the tested checkout with an O2 direct installation in `$root`
+and absolute paths to LLVM 19 llc, GNU ld and ELF LLD in the variables
+below. Use `ld.lld` as the basename of the LLD path.
+
+```sh
+for linker in "$bfd" "$lld" "$lld" "$bfd"
+do
+    taskset -c 4 "$root/bin/c100" bench compiler/seed.c100 \
+        --replace '48 <= c' '49 <= c' --native "$llc" "$linker" \
+        --samples 11 --warmup 2 --call digit 48
+done
+```
+
+The CPU column comes from two **separate** sessions of 15 edits each
+after two warmups, GNU first. For each child, a test-only compiler
+collected the user and system times returned by Linux `wait4`. For GNU
+ld the 15 merges used 1.839 CPU seconds and the links used 1.904. For
+LLD the totals were 1.043 and 0.971. Both still process the full cached
+object. The CPU figure excludes the parent, LLVM, probe and result call.
+
+To repeat the CPU measurement, emit `second.ll` using the fixed-point
+compiler with `--compiler` on the tested seed. Apply the JSON field
+`probePatch` with `patch -o probe.ll second.ll` on standard input.
+Compile `probe.ll` with llc at O2 and link with GNU ld using
+`-static -e _start --build-id=none`. Replace only `bin/c100-ir` in a
+private copy of the installation. Use the command above once per
+linker with `--samples 15`, saving standard error separately. Each
+40-byte record contains five little-endian 64-bit words for user
+seconds, user microseconds, system seconds, system microseconds and
+operation. Operations 1–4 denote llc, merge, link and image execution.
+Discard two cold sequences of 1/3/4/4 and two warmups of 1/2/3/4/4.
+The remaining records must form 15 groups of 1/2/3/4/4. Sum the two
+CPU times for each operation and average the merge and link sum over
+those 15 groups.
+
 ## One edit to the 0.181 lexer
 
 In [0.181](../docs/0.181.md), each native patch emitted **one function**
