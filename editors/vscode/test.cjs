@@ -75,7 +75,51 @@ async function test() {
   for (const number of ['1.5e+23', '3E-7', '2.0']) expect(decimal, number, 'constant.numeric.float');
   expect(decimal, '12', 'constant.numeric.integer');
   expect(decimal, 'len', 'variable.other.member');
-  assert.deepEqual(tokens('f32x false_positive 10u32 identity2').filter(([, s]) => s !== 'source.c100'), []);
+  assert.deepEqual(tokens('f32x false_positive identity2').filter(([, s]) => s !== 'source.c100'), []);
+
+  // Both sides of the point need digits. Take a full exponent before
+  // classifying bad suffixes, and never color fragments as valid numbers.
+  const numbers = tokens('18446744073709551615 01.20E+003 0e0 1e-400 2.0.len');
+  expect(numbers, '18446744073709551615', 'constant.numeric.integer');
+  for (const literal of ['01.20E+003', '0e0', '1e-400', '2.0'])
+    expect(numbers, literal, 'constant.numeric.float');
+  expect(numbers, 'len', 'variable.other.member');
+  for (const bad of ['10u32', '0xff', '1_000', '1.2f', '2E', '2e+', '3.5E-x', '1.0e-3foo']) {
+    const rows = tokens(bad);
+    expect(rows, bad, 'invalid.illegal.numeric');
+    assert(!rows.some(([, scope]) => scope.startsWith('constant.numeric.')));
+  }
+
+  const suffix = tokens('1e2e-3');
+  expect(suffix, '1e2e', 'invalid.illegal.numeric');
+  expect(suffix, '-', 'keyword.operator');
+  expect(suffix, '3', 'constant.numeric.integer');
+
+  const flags = tokens('#pure #noalloc #noblock #terminates #extern_c\n' +
+    '#effects /* ) */ (alloc, external, external_write, block,\n' +
+    '  suspend, spawn, io, clock, random, foreign) async fn() -> void #effects();\n' +
+    'while (n > 0) #invariant(n >= 0) #decreases(n) { #prove(n != 0); }');
+  for (const name of ['pure', 'noalloc', 'noblock', 'terminates', 'extern_c',
+                      'invariant', 'decreases', 'prove'])
+    expect(flags, name, 'storage.modifier.directive');
+  expect(flags, 'effects', 'storage.modifier.directive', 2);
+  for (const name of ['alloc', 'external', 'external_write', 'block', 'suspend',
+                      'spawn', 'io', 'clock', 'random', 'foreign'])
+    expect(flags, name, 'support.constant.effect');
+  expect(flags, 'async', 'storage.modifier');
+  const calls = ['alloc', 'free', 'view', 'view_mut', 'borrow_fn', 'parallel_map',
+    'parallel_try_map', 'yield_now', 'sleep_ticks', 'now_ticks', 'request_cancel',
+    'cancelled', 'read_byte', 'finite', 'abs', 'fma', 'f32_bits', 'f64_bits',
+    'f32_from_bits', 'f64_from_bits', 'real', 'rational'];
+  for (const name of calls) {
+    expect(tokens(name + ' (x)'), name, 'support.function');
+    expect(tokens('lib.' + name + '(x)'), name, 'entity.name.function');
+    expect(tokens('p.' + name + ';'), name, 'variable.other.member');
+    expect(tokens(name + '_local()'), name + '_local', 'entity.name.function');
+  }
+  expect(tokens('(parallel_map)(a,b,copy,2)'), 'parallel_map', 'support.function');
+  expect(tokens('type Transform = fn_ref(i32) -> i32;'), 'fn_ref', 'storage.type');
+  expect(tokens('lib.fn_ref()'), 'fn_ref', 'entity.name.function');
 
   const forms = tokens('pub#pure async Result<T, E> read<T, E>(own u8* p) {\n' +
     'scope { auto child = spawn work(move p); match (await child) {\n' +
@@ -90,6 +134,14 @@ async function test() {
   expect(forms, 'Ok', 'constant.language.variant', 2);
 
   if (process.argv.includes('--repository')) {
+    for (const [file, name, scope, count] of [
+      ['parallel/batch', 'parallel_map', 'support.function', 1],
+      ['parallel/try_map', 'parallel_try_map', 'support.function', 2],
+      ['clock', 'now_ticks', 'support.function', 3],
+      ['borrowed', 'borrow_fn', 'support.function', 1],
+      ['numerical/accuracy', 'rational', 'support.function', 1],
+      ['seed_library', 'external_write', 'support.constant.effect', 1]
+    ]) expect(tokens(read('../../examples/' + file + '.c100')), name, scope, count);
     const { execFileSync } = require('node:child_process');
     const cwd = path.resolve(__dirname, '../..');
     const names = execFileSync('git', ['ls-files', '-z', '--', '*.c100'], {

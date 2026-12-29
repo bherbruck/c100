@@ -33,11 +33,16 @@ you build a private copy and grants no publication rights.
 
 The TextMate grammar is [syntaxes/c100.tmLanguage.json](syntaxes/c100.tmLanguage.json),
 with root scope `source.c100`. It recognizes dotted modules, contracts,
-generics, numbers, task expressions, ownership and non-nesting comments.
-Highlighting is lexical. Names starting with capitals are treated as likely
-types and contextual words such as `match` can be ambiguous. Use `c100 check`
-for diagnostics. In VS Code, **Developer: Inspect Editor Tokens and Scopes**
-shows the scopes at the cursor.
+generics, ownership, borrowed callbacks and non-nesting comments. It
+highlights effect names inside `#effects(...)`, task and map operations,
+and numerical intrinsics. Decimal exponents can include a sign. Missing
+exponent digits and unsupported numeric suffixes get an invalid token scope.
+
+Highlighting is lexical. The grammar treats capitalized names as likely
+types and unqualified calls such as `fma(...)` as potential intrinsics.
+It cannot resolve shadowing or every use of contextual words such as
+`match`. Use `c100 check` for diagnostics. In VS Code,
+**Developer: Inspect Editor Tokens and Scopes** shows the scopes at the cursor.
 
 To run the same grammar through VS Code's TextMate engine and Oniguruma,
 from the repository root run
