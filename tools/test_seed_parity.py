@@ -1,11 +1,11 @@
-"""Check isolated examples, module literals or imported graphs from the independent suite.
+"""Check isolated files, module literals or imported graphs from the independent suite.
 
 These are static test inputs, including incomplete source fragments. Never
 import Python test modules. Execution is opt-in. The interpreters and
 installed native programs receive no foreign adapters or host input.
 Use --imports --zero HOSTED --cli INSTALLED for a separate
-comparison over standard modules, real examples and static graph variants.
-Each local dependency comes from the same example tree or Python file.
+comparison over standard modules, repository sources and static graph variants.
+Each local dependency comes from the same source tree or Python file.
 Ambiguous literals produce separate combinations, including malformed
 graphs. No Python assignments, substitutions or calls are evaluated.
 Use --report FILE for the exact origins of differences. --require-parity
@@ -55,18 +55,24 @@ def literals(path):
             yield f"{path.name}:{node.lineno}", node.value
 
 
-def isolated_examples():
-    for path in sorted((ROOT / "examples").rglob("*.c100")):
-        data = path.read_bytes()
-        if not headers(data)[1]:
-            yield str(path.relative_to(ROOT)), data
+# Keep shipped inputs in separate coverage groups. A new test literal
+# should never hide the loss of a real application or tool.
+TREES = {"examples": "example", "tests": "test", "bench": "benchmark", "tools": "tool"}
+
+
+def isolated_files():
+    for tree in TREES:
+        for path in sorted((ROOT / tree).rglob("*.c100")):
+            data = path.read_bytes()
+            if not headers(data)[1]:
+                yield str(path.relative_to(ROOT)), data
 
 
 def sources():
-    # Count each example at its own path. Give examples precedence over
+    # Count each source file at its own path. Give files precedence over
     # identical test literals, which have no separate file identity.
     seen = set()
-    for origin, data in isolated_examples():
+    for origin, data in isolated_files():
         seen.add(data.decode())
         yield origin, data
     for path in sorted((ROOT / "tools").glob("test*.py")):
@@ -129,7 +135,7 @@ def variants(origin, data, modules):
 
 
 def import_cases():
-    """Probe each installed standard module and stage example and literal graphs."""
+    """Probe the standard modules and stage source files and literal graphs."""
     for path in sorted((ROOT / "std").rglob("*.c100")):
         relative = path.relative_to(ROOT)
         name = ".".join(relative.with_suffix("").parts)
@@ -137,22 +143,25 @@ def import_cases():
         probe = "probe"
         yield "std", str(relative), {ENTRY: f"module {probe}; import {name};\n".encode()}
 
-    examples = ROOT / "examples"
-    samples = {p: p.read_bytes() for p in sorted(examples.rglob("*.c100"))}
-    for src, data in samples.items():
-        if not headers(data)[1]:
-            continue
-        # Project tests and support libraries import from the project root.
-        base = src.parent
-        if base.name in ("tests", "support"):
-            base = base.parent
-        modules = {}
-        for path, content in samples.items():
-            if path.is_relative_to(base):
-                name = ".".join(path.relative_to(base).with_suffix("").parts)
-                modules[name] = {content: str(path.relative_to(ROOT))}
-        for origin, files in variants(str(src.relative_to(ROOT)), data, modules):
-            yield "example", origin, files
+    for tree, group in TREES.items():
+        samples = {p: p.read_bytes() for p in sorted((ROOT / tree).rglob("*.c100"))}
+        for src, data in samples.items():
+            if not headers(data)[1]:
+                continue
+            # Project tests and support libraries import from the project root.
+            # Tools refer to each other by their qualified tools.* names.
+            base = src.parent
+            if tree == "tools":
+                base = ROOT
+            elif tree == "examples" and base.name in ("tests", "support"):
+                base = base.parent
+            modules = {}
+            for path, content in samples.items():
+                if path.is_relative_to(base):
+                    name = ".".join(path.relative_to(base).with_suffix("").parts)
+                    modules[name] = {content: str(path.relative_to(ROOT))}
+            for origin, files in variants(str(src.relative_to(ROOT)), data, modules):
+                yield group, origin, files
 
     for path in sorted((ROOT / "tools").glob("test*.py")):
         modules = {}
@@ -172,7 +181,7 @@ def import_cases():
 def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     emission, execution, optimized = Counter(), Counter(), Counter()
     counts = Counter()
-    groups = {name: Counter() for name in ("std", "example", "literal")}
+    groups = {name: Counter() for name in ("std", *TREES.values(), "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
     tasks = Counter()
     binding_totals = Counter()
@@ -656,9 +665,9 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     libraries = Counter()
     gaps = []
     corpus = hashlib.sha256()
-    groups = {"example": Counter(), "literal": Counter()}
+    groups = {name: Counter() for name in (*TREES.values(), "literal")}
     for origin, data in sources():
-        group = "example" if origin.startswith("examples/") else "literal"
+        group = TREES.get(origin.partition("/")[0], "literal")
         digest = hashlib.sha256(data).digest()
         corpus.update(digest)
         source.write_bytes(data)
@@ -709,7 +718,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         counts[kind] += 1
         gaps.append(dict(origin=origin, sha256=digest.hex(), kind=kind, reference=expected, standalone=got))
         print(origin, "stage zero", expected, "standalone", got)
-    print(sum(counts.values()), "isolated examples and module literals", json.dumps(counts, sort_keys=True))
+    print(sum(counts.values()), "isolated files and module literals", json.dumps(counts, sort_keys=True))
     report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
                   inputs=sum(counts.values()), counts=counts, gaps=gaps, groups=groups)
     if cli:
@@ -742,7 +751,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
 
 
 def enforce_baseline(previous, report):
-    """Check coverage separately for imported graphs and isolated literals."""
+    """Check coverage by source group for imported graphs and isolated inputs."""
     if (previous["schema"] != 1 or report["schema"] != 1 or
             previous.get("mode") != report.get("mode") or
             previous["installedCLI"] and not report["installedCLI"]):
@@ -757,11 +766,11 @@ def enforce_baseline(previous, report):
 
     imported = report.get("mode") == "imports"
     if not imported and "groups" in previous:
-        for group in ("example", "literal"):
+        for group in previous["groups"]:
             require("isolated " + group, previous["groups"][group],
                     report.get("groups", {}).get(group), ("accepted", "rejected"))
     if imported:
-        for group in ("std", "example", "literal"):
+        for group in previous["groups"]:
             require("imported " + group, previous["groups"][group],
                     report["groups"].get(group), ("accepted", "rejected"))
         if report["revisionMismatches"] > previous["revisionMismatches"]:
