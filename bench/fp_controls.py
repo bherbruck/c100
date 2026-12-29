@@ -279,10 +279,74 @@ def reuse_study(args, folder):
     return report
 
 
+def live_study(args, folder):
+    """Replay the exact native worker with no instrumentation or client traffic."""
+    import resource
+    import shutil
+    import struct
+    import sys
+    from time import perf_counter_ns
+
+    sys.path.insert(0, str(HERE.parent/"tools"))
+    from test_seed_live_native import fp_worker
+    tools = {name: os.environ.get(name) or shutil.which(name[5:].lower())
+             for name in ("C100_LLC", "C100_LD")}
+    loops = 250000
+    src = folder/"live.c100"
+    src.write_text("""module livebench;
+i32 fold(i32 n){
+    f64 x=1.0;
+    while(n>0){x=(x+2.0)*1.0;n=n-1;}
+    return cast<i32>(x);
+}
+""")
+    report = dict(cpu=args.cpu, iterations=loops, rounds=args.rounds)
+    packet = None
+    workers = {}
+    for label, compiler in (("before", args.live.resolve(strict=True)), ("after", args.stream)):
+        module, packets, results = fp_worker(compiler, src, tools, f"call fold {loops}\nquit\n")
+        assert results[0]["value"] == 2*loops+1 and len(packets) == 1
+        if packet is not None:
+            assert packets[0] == packet
+        packet = packets[0]
+        obj, worker = folder/(label+".o"), folder/label
+        geometry.run(tools["C100_LLC"], "-filetype=obj", "-O=0", "-o", obj, "-", data=module)
+        geometry.run(tools["C100_LD"], "-o", worker, obj)
+        workers[label] = worker
+        report[label] = dict(ir_bytes=len(module), object_bytes=obj.stat().st_size,
+                             text_bytes=int(geometry.run("size", worker).splitlines()[1].split()[0]),
+                             cpu_ms=[], wall_ms=[])
+
+    def cpu():
+        r = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return (r.ru_utime+r.ru_stime)*1000
+
+    rng = Random(596)
+    for i in range(args.rounds+1):
+        order = list(workers)
+        rng.shuffle(order)
+        for label in order:
+            initial = cpu()
+            t = perf_counter_ns()
+            reply = geometry.run(workers[label], data=packet)
+            elapsed = (perf_counter_ns()-t)/1e6
+            used = cpu()-initial
+            assert struct.unpack("<4i", reply) == (259, 0, 0, 2*loops+1)
+            if i:
+                report[label]["cpu_ms"].append(used)
+                report[label]["wall_ms"].append(elapsed)
+    for label in workers:
+        for field in ("cpu_ms", "wall_ms"):
+            report[label]["median_"+field] = median(report[label][field])
+    return report
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
     compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--live", type=Path, metavar="OLD_STREAM",
+                         help="compare emitted native live workers at shipping O0")
     compare.add_argument("--staging", type=Path, metavar="OLD_STREAM",
                          help="compare public views from two unmodified stream compilers")
     compare.add_argument("--chains", type=Path, metavar="OLD_STREAM",
@@ -304,4 +368,6 @@ if __name__ == "__main__":
         args.staging = args.staging.resolve(strict=True)
     with TemporaryDirectory() as tmp:
         run_study = chain_study if args.chains else reuse_study if args.reuse or args.weights else study
+        if args.live:
+            run_study = live_study
         args.json.write_text(json.dumps(run_study(args, Path(tmp)), indent=2) + "\n")
