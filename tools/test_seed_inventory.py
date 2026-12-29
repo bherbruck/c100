@@ -1498,6 +1498,44 @@ def exercise(folder, cli, zero):
     signed_quotients(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
+    # Only the captured value is guarded. A later call, element or
+    # field access has a different identity even inside the same body.
+    direct_call = """module opaque;
+        i32 pick(i32 x){if(x==0){return 90;}return x;}
+        i32 use(i32 x){i32 y=pick(x);if(y>126 || y < -128){return 0;}
+            return cast<i32>(cast<i8>(y+1));}
+        i32 main(){return use(5);}"""
+    field = """module field;struct Pair {i8 x;i8 y;};
+        i8 next(Pair p){i8 n=p.x;if(n>125){return 0;}return n+2;}
+        i32 main(){auto n=next(Pair{x:125,y:126});return 0;}"""
+    item = """module element;
+        i8 next(slice<i8> s){if(s.len<2){return 0;}i8 n=s[0];if(n>125){return 0;}return n+2;}
+        i32 main(){i8[2] a=[125,127];auto n=next(view(a,0,2));return 0;}"""
+    for src in (direct_call, field, item):
+        path.write_text(src)
+        direct, other = compare(path, "--strict")
+        assert direct["proved"] == other["proved"] and not direct["unknown"]
+    second = direct_call.replace("y+1", "pick(127)+1")
+    denied(second, "cast", b"T0009")
+    graph = report(cli, path)["inventory"]["formulas"]
+    calls = [t for t in graph["terms"] if t.get("role") == "call-result"]
+    assert [t["source"]["start"] for t in calls] == [
+        second.index("pick(x)"), second.index("pick(127)"), second.index("use(5)")]
+    assert len({t["id"] for t in calls}) == 3
+    assert not any(f["role"] == "callee-ensures" for f in graph["facts"])
+    denied(field.replace("return n+2", "return p.y+2"), "overflow", b"T0001")
+    denied(item.replace("return n+2", "return s[1]+2"), "overflow", b"T0001")
+    indirect_unsigned = """module call;
+        type Pick=fn(bool)->u8;
+        u8 get(bool flag){if(flag){return 255;}return 0;}
+        u8 next(Pick f){u8 n=f(false);if(n>=255){return 0;}return n+1;}
+        i32 main(){auto n=next(get);return 0;}"""
+    path.write_text(indirect_unsigned)
+    for data in compare(path, "--strict", status=1):
+        assert [(g["kind"], g["enforcement"]) for g in data["obligations"]] == [
+            ("indirect call", "blocked"), ("overflow", "static")]
+    denied(indirect_unsigned.replace("n+1", "f(true)+1"), "overflow", b"T0001")
+
     # A verified interval justifies both endpoints, not an arbitrary
     # postcondition, another call or a tighter type. The input may be
     # unknown. Each return is checked by the mandatory pass.
@@ -1513,7 +1551,10 @@ def exercise(folder, cli, zero):
     direct, other = compare(path, "--strict")
     assert direct["proved"] == other["proved"] and not direct["unknown"]
     graph = direct["inventory"]["formulas"]
-    result_id, = [t["id"] for t in graph["terms"] if t.get("role") == "call-result"]
+    clamp_call, outer_call = [t for t in graph["terms"] if t.get("role") == "call-result"]
+    assert clamp_call["source"]["start"] == clamp.index("clamp(n,-127")
+    assert outer_call["source"]["start"] == clamp.index("index(400)")
+    result_id = clamp_call["id"]
     cast, = [g for g in direct["obligations"] if g["kind"] == "cast"]
     facts = checks.chain(graph, graph["roots"][cast["id"]-1])
     band, = [f for f in facts if f["role"] == "callee-ensures"]
@@ -1565,9 +1606,10 @@ def exercise(folder, cli, zero):
         for result in (direct, other):
             blocked = [g["kind"] for g in result["obligations"] if g["enforcement"] == "blocked"]
             assert blocked == ["indirect call"] * calls
-        results = [t["id"] for t in direct["inventory"]["formulas"]["terms"]
+        results = [t for t in direct["inventory"]["formulas"]["terms"]
                    if t.get("role") == "call-result"]
-        assert len(set(results)) == calls
+        assert len(results) == len({t["id"] for t in results}) == calls+1
+        assert results[-1]["source"]["start"] == src.index("size(get)" if calls == 1 else "add(get)")
     denied(callback.replace("usize>(n)", "usize>(pick(1))"), "cast", b"T0009")
     denied(space.replace("5807-b", "5807-0"), "overflow", b"T0001")
     denied(space.replace("5807-b", "5807-a").replace("a>922", "0>922"), "overflow", b"T0001")
@@ -2383,8 +2425,14 @@ def tooling_report(cli, zero, baseline):
             delta = compare_tool(path, cold, new)
             if baseline:
                 old = reports["baseline"]
-                delta.update(gained=sum((proofs(new)-proofs(old)).values()),
-                             lost=sum((proofs(old)-proofs(new)).values()))
+                prior, current = proofs(old), proofs(new)
+                lost = prior - current
+                # The key includes the enclosing function, source and
+                # exit, but repeated visits can follow different paths.
+                # Report a lower bound without assuming path identity.
+                decreased = occurrences(old) - occurrences(new)
+                delta.update(gained=sum((current-prior).values()), lost=sum(lost.values()),
+                             lostBeyondPruning=sum((lost-decreased).values()))
             changes.update(delta)
             if any(delta.values()):
                 files[str(path.relative_to(ROOT))] = delta

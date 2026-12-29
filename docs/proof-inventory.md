@@ -302,6 +302,16 @@ guarded. If any endpoint calculation would overflow `i64`, this rule
 declines the proof. Each intermediate operation and narrowing has a
 separate obligation. Runtime checks remain in place.
 
+A scalar integer call that completes normally supplies a value of
+its declared type. When the analysis cannot substitute a body or a
+verified result, it can retain a fresh `call-result` term in the
+current function. The term supplies no callee postcondition. An
+indirect call retains its own dispatch check. Signed intervals also
+track captured integer fields and indexed reads. For example, after
+checking that a captured `i8` is at most 125, adding two to that value
+fits. A new read or call cannot inherit this fact. Any checked interval
+postcondition can narrow the same result further.
+
 For a direct call to a pure, terminating unsigned selector, the checker
 recognizes the single checked postcondition
 `(c && result == x) || (!c && result == y)`. It binds the stable formal
@@ -442,6 +452,11 @@ Pass `--tools` to the inventory test to compare every C100 tool and
 identical selected sites and reports differences in how often the two
 compilers generate and discharge obligations. Pass `--baseline` with
 the path to an earlier installed driver to measure gains and losses.
+A smaller number of generated checks can also reduce the proof count.
+For each source occurrence, `lostBeyondPruning` subtracts any decrease
+in generated checks from the proof loss, with a floor of zero. The sum
+is a lower bound. Visits to the same clause and exit can traverse
+different paths.
 
 On the 0.151 sources the signed distance rule increased the number of
 standalone proofs from 2,536 to 2,771 of 5,832 across 25 inputs. It
