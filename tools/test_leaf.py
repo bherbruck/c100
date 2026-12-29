@@ -18,7 +18,8 @@ PROBE = r"""
 #include "bootstrap/llvm.c"
 #include <assert.h>
 static Source source;
-static Node decl;
+static NodeExtra metadata;
+static Node decl={.extra=&metadata};
 static Ins code[LEAF_OPS+1];
 static Function f = {.id=1,.slots=16,.input=1,.result=1,.decl=&decl,.code=code,
                      .origin={&source,0,0}};
@@ -128,7 +129,7 @@ int main(void) {
     }
     put(K_RET,0,3,0,1);
     chosen(true);
-    decl.codegen=&f;
+    metadata.codegen=&f;
     Context c={0};
     Outcome value=evaluate(&c,&decl,NULL,1000);
     assert(!value.trap && value.value==22);
