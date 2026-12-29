@@ -136,7 +136,6 @@ const i32 CAP_ASYNC_FRAME_WORDS=9;
 const i32 CAP_INTERPRETER_INSTRUCTIONS=10;
 const i32 CAP_LIVE_FUNCTIONS=11;
 const i32 CAP_PENDING_CONVERSIONS=12;
-const i32 CAP_ARRAY_DIMENSIONS=13;
 const i32 CAP_ROW_TYPES=14;
 const i32 CAP_INVENTORY=100;
 
@@ -177,7 +176,6 @@ void capacityName(i32 id,bool plain,bool human) {
     if (id==CAP_INTERPRETER_INSTRUCTIONS) { /* interpreter-instructions */ noteWord(8416044110103525225,plain,human); noteWord(8495428951641651557,plain,human); noteWord(3981132331619,plain,human); return; }
     if (id==CAP_LIVE_FUNCTIONS) { /* live-functions */ noteWord(7196144393059677420,plain,human); noteWord(31102596340,plain,human); return; }
     if (id==CAP_PENDING_CONVERSIONS) { /* pending-conversions */ noteWord(7159491364417942256,plain,human); noteWord(7989288566070818671,plain,human); noteWord(115,plain,human); return; }
-    if (id==CAP_ARRAY_DIMENSIONS) { /* array-dimensions */ noteWord(7913828878768716129,plain,human); noteWord(509584938432357,plain,human); return; }
     if (id==CAP_ROW_TYPES) { /* distinct-row-types */ noteWord(3308333140910339300,plain,human); noteWord(8343978029629700082,plain,human); return; }
     if (id==CAP_INVENTORY+IV_FNS) { /* inventory-functions */ noteWord(8783637371913353065,plain,human); noteWord(7989288596422882093,plain,human); noteWord(115,plain,human); return; }
     if (id==CAP_INVENTORY+IV_EVENTS) { /* inventory-events */ noteWord(8783637371913353065,plain,human); noteWord(509790820086445,plain,human); return; }
@@ -1287,9 +1285,9 @@ const i32 ROW_COUNT = 303104;
 const i32 TAG_LAYOUTS = ROW_COUNT + 1;
 const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
 // Row metadata packs a 14-bit chain link, three high length bits
-// (2048-1)/256, and the stored element rank (0..128). The maximum
-// packed value is below 2^25. No new row or path storage is needed.
-const i32 ARRAY_DIMENSIONS = 128;
+// (2048-1)/256, and the stored element rank (0..256). The maximum
+// packed value is below 2^26. No new row or path storage is needed.
+const i32 TYPE_EDGES = 256;
 i32 dimensionsOf(i32 k) {
     if (!arrayType(k)) { return 0; }
     i32 row=(k-ARRAY_BASE)/256;
@@ -1382,8 +1380,12 @@ i32 cells(i32 k) {
 i32 arrayID(i32 elem, i32 count, i32 t) {
     if (elem == VOID) { reject(400, t); }
     if (!elementType(elem)) { reject(200,t); }
-    i32 dimensions=1+dimensionsOf(elem);
-    if (dimensions>ARRAY_DIMENSIONS) { exhausted(t,CAP_ARRAY_DIMENSIONS,ARRAY_DIMENSIONS,dimensions); }
+    // Array dimensions now consume only the ordinary resolved type
+    // budget. Reject the outermost overflowing spelling before packing.
+    if (dimensionsOf(elem)>=TYPE_EDGES) {
+        if (kind(t)==ARRAY) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(t)); }
+        typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(baseEnd(t)+3));
+    }
     if (count > ARRAY_CELLS / cells(elem)) { exhausted(t,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,count*cells(elem)); }
     if (count>256) {
         i32 rank=8192+rowRank(elem,(count-1)/256);
@@ -1581,7 +1583,6 @@ i32 tagCells(i32 k) {
 // A function signature, pointer, slice, tag, nonempty record field and
 // each array dimension consume one edge, even through named aliases.
 // Called only after the record and callback dependencies are defined.
-const i32 TYPE_EDGES = 256;
 i32 typeEdges(i32 k) {
     i32 edges=0;
     if (pointer(k)) { edges=1; k=pointee(k); }
@@ -1774,10 +1775,9 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
         if (!scalar(inner) && !irThin(inner)) { return 0; }
     }
     i32 arrayKey=baseEnd(t)+1;
-    if (n==0 || n>MAX_LAYOUT/stride || dimensions>256) {
-        fail(400,start(t),finish(arrayKey+2));
-    }
-    if (dimensions<=ARRAY_DIMENSIONS && stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
+    if (dimensions>TYPE_EDGES) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(arrayKey+2)); }
+    if (n==0 || n>MAX_LAYOUT/stride) { fail(400,start(t),finish(arrayKey+2)); }
+    if (stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
     saveExtent(arrayKey,stride*n);
     saveExtent(arrayKey+1,n);
     set(ARITY,arrayKey,dimensions);
@@ -1787,8 +1787,6 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
 
 void rejectArrayStorage(i32 k,i32 t) {
     i32 arrayKey=k-LARGE_ARRAY_BASE;
-    i32 dimensions=io_get(ARITY,arrayKey);
-    if (dimensions>ARRAY_DIMENSIONS) { exhausted(t,CAP_ARRAY_DIMENSIONS,ARRAY_DIMENSIONS,dimensions); }
     diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayExtent(arrayKey));
 }
 
@@ -2554,13 +2552,18 @@ bool newArrayWrapper(i32 k) {
     return false;
 }
 
+bool visibleSequence(i32 k,i32 n) {
+    i32 i=0;
+    while (i<n) {
+        if (io_get(PATH_BYTES,i)==k) { return true; }
+        i=i+1;
+    }
+    return false;
+}
+
 void ensureSequence(i32 k) {
     i32 n = reg(TYPE_COUNT);
-    i32 i = 0;
-    while (i < n) {
-        if (io_get(PATH_BYTES, i) == k) { return; }
-        i = i + 1;
-    }
+    if (visibleSequence(k,n)) { return; }
     if (tagged(k)) {
         i32 a = successType(k);
         i32 b = errorType(k);
@@ -2568,12 +2571,30 @@ void ensureSequence(i32 k) {
         if (b < 0 && callbackToken(-b)) { i32 ignored = defineCallback(-b, 0); }
         if (tagged(a) || sequence(a)) { ensureSequence(a); }
         if (tagged(b) || sequence(b)) { ensureSequence(b); }
-        n = reg(TYPE_COUNT);
+        publishSequence(k);
+        return;
     }
-    if (sequence(k) && arrayType(element(k))) {
-        ensureSequence(element(k));
-        n=reg(TYPE_COUNT);
+    if (!arrayType(element(k))) { publishSequence(k); return; }
+    // Find the first row already in scope. Use only the free end of
+    // the existing typedef table for pending parents. Publishing the
+    // child consumes one entry at the front after popping one at the
+    // back, so a complete chain can still fill the table exactly.
+    i32 pending=FILE_TYPES;
+    while (true) {
+        if (pending<=n) { reject(200,at()); }
+        pending=pending-1;
+        set(PATH_BYTES,pending,k);
+        k=element(k);
+        if (!arrayType(k) || visibleSequence(k,n)) { break; }
     }
+    while (pending<FILE_TYPES) {
+        publishSequence(io_get(PATH_BYTES,pending));
+        pending=pending+1;
+    }
+}
+
+void publishSequence(i32 k) {
+    i32 n=reg(TYPE_COUNT);
     if (n >= FILE_TYPES) { reject(200, at()); }
     set(PATH_BYTES, n, k);
     save(TYPE_COUNT, n + 1);
@@ -2589,7 +2610,7 @@ void ensureSequence(i32 k) {
     // types. Reuse a visible typedef so nested copies and calls through
     // function pointers keep compatible C types, without casts.
     if (cTranslation() && (callbackTag(k) || callbackSequence(k))) {
-        i = 0;
+        i32 i = 0;
         while (i < n) {
             i32 prior = io_get(PATH_BYTES,i);
             if (slotMatch(k,prior,true)) {
@@ -10202,7 +10223,7 @@ i32 valueStatement(i32 t, i32 k) {
         }
         if (k == AUTO) { k = inferred(root); }
         requireStorage(k,s);
-        if (pointer(k) || tagged(k)) { checkEdges(k,t,s,0); }
+        if (pointer(k) || tagged(k) || sequence(k)) { checkEdges(k,t,s,0); }
         permitWait(root);
         if (pointer(k)) { pointerMode(root); }
         if (callbackRef(k)) {
@@ -30886,7 +30907,6 @@ void function(i32 pass) {
     i32 resultStart=at();
     i32 k = readResult(slotType);
     requireStorage(k,first);
-    if (!scalar(k)) { checkEdges(k,first,at()-1,1); }
     i32 s = at();
     expect(ID);
     // Host declarations are checked, including their inert stub bodies.
@@ -30958,6 +30978,10 @@ void function(i32 pass) {
         i32 bodyStart=at();
         if (pass==0) { skipDeclarationBlock(); }
         else { skipBlock(); }
+        if (!scalar(k) && typeEdges(k)>=TYPE_EDGES) {
+            if (kind(first-1)==PUB) { first=first-1; }
+            typeFailure(NEED_RESOLVED_DEPTH,start(first),finish(at()-1));
+        }
         if (polling) { taskSignature(s, first, k, count); }
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
         if (reg(MODULE_ID) == 1 && mainName(s)) {
@@ -31650,7 +31674,9 @@ i32 defineCallback(i32 s, i32 depth) {
                 if (alias(s)) { typeFailure(NEED_RESOLVED_DEPTH,start(s+2),finish(io_get(OPERAND,s)-1)); }
                 reject(400,s);
             }
-            typeFailure(NEED_RESOLVED_DEPTH,start(param),finish(typeEnd(param)));
+            i32 end=typeEnd(param);
+            if (path==TYPE_EDGES+1 && kind(end+1)==ID) { end=end+1; }
+            typeFailure(NEED_RESOLVED_DEPTH,start(param),finish(end));
         }
         if (edges<path) { edges=path; }
         ensureSlot(ty);
@@ -31747,7 +31773,6 @@ i32 defineRecord(i32 s, i32 depth) {
         }
         if (edges<path) { edges=path; }
         u64 width = layoutCells(ty,field);
-        // Even a one-cell array can exceed the stored rank limit.
         if (declarationOnly(ty)) { opaque=true; }
         if (width > MAX_LAYOUT-total) { fail(400,start(s-1),finish(io_get(OPERAND,s))); }
         total = total + width;

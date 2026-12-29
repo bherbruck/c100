@@ -190,7 +190,7 @@ def resources(cli, zero):
         grid += "".join(f"type A{i+1}=A{i}[1];" for i in range(33, 128))
         arrays_ok(grid + "void use(A128 x){}")
         grid += "type A129=A128[1];"
-        capacity(check(grid + "void use(A129 x){}"), "array-dimensions", 128, 129)
+        arrays_ok(grid + "void use(A129 x){}")
         grid += "".join(f"type A{i+1}=A{i}[1];" for i in range(129, 256))
         check(grid, status=0)
         d = check(grid + "type A257=A256[1];")
@@ -203,9 +203,20 @@ def resources(cli, zero):
             expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
             assert d == expected and d["message"] == "Resolved type nesting limit exceeded", (d, expected)
 
+        arrays_ok(grid + "void use(A255 x){}")
+        arrays_ok(grid + "struct Box{A129 v;};type T=Option<Box>;void use(T x){}")
         callbacks = grid.replace("A0=u8", "A0=fn(i32)->i32")
         arrays_ok(callbacks.split("type A256=")[0])
         too_deep(callbacks)
+        # The enclosing signature consumes one edge even if the deepest
+        # array has only one cell. A pointer adds another independently.
+        maximal = callbacks.split("type A256=")[0]
+        arrays_ok(maximal + "void use(A254 x){}")
+        for rows, depth in ((grid, 256), (maximal, 255)):
+            for form in ("void take(A@ x){}", "type F=fn(A@ x)->i32;",
+                         "A@ bad(){#check(false);}", "type Loan=A@*;",
+                         "type V=slice<A@>;", "struct Box{A@ x;};", "type T=Option<A@>;"):
+                too_deep(rows + form.replace("@", str(depth)))
         inner = callbacks.split("type A129=")[0] + "struct Mid{A128 v;};type B0=Mid;"
         outer = inner + "".join(f"type B{i+1}=B{i}[1];" for i in range(126))
         for form, last in (("struct End{B@ v;};", 125), ("type F=fn(B@)->i32;", 125),
@@ -217,7 +228,7 @@ def resources(cli, zero):
             too_deep(outer + form.replace("@", str(last+1)))
         # A forward alias has unresolved syntax nodes in addition to
         # the eventual type height. Reversing these rows hits that
-        # separate limit at 85, before the 128-dimensional value cap.
+        # separate limit at 85, well before the resolved type limit.
         for leaf in ("i32", "fn(i32)->i32"):
             tail = f"type A0={leaf};"
             chain = "".join(f"type A{i}=A{i-1}[1];" for i in range(84, 0, -1))
@@ -226,9 +237,9 @@ def resources(cli, zero):
             expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
             assert d == expected and d["message"] == "Recursive or excessively nested type"
         # Keep all three high length bits separate from cached row rank.
-        wide = grid.split("type A128=")[0]
-        arrays_ok(wide + "void use(A127[2048] x){}")
-        capacity(check(wide + "void use(A127[2049] x){}"), "cells-per-array", 2048, 2049)
+        for rank in (127, 254):
+            arrays_ok(grid + f"void use(A{rank}[2048] x){{}}")
+            capacity(check(grid + f"void use(A{rank}[2049] x){{}}"), "cells-per-array", 2048, 2049)
         rows = "type Row=u8[129];type Grid=Row[2];"
         check(rows, status=0)
         arrays_ok(rows + "void use(Grid x){}")
@@ -253,7 +264,7 @@ def resources(cli, zero):
             "pub type L=u8[1048576];pub type T=Option<L>;type P=T*;",
             "type T=Result<i32,u8[1152921504606846974]>;struct Box{T v;};",
             "struct Box{u8[1152921504606846975] v;};",
-            grid + "struct Box{A129 v;};type T=Option<Box>;",
+            grid + "struct Box{A129[2049] v;};type T=Option<Box>;",
         )
         for prefix in declarations:
             arrays_ok(prefix + "i32 main(){return 42;}")

@@ -141,8 +141,9 @@ Multidimensional tables must have the same rank and matching lengths
 on each axis. A `Table[3]` and a `Pair[3]` from the example above can share a
 generic instance. An array of two rows of three callbacks cannot
 replace three rows of two. A mutable slice of rows also requires a
-mutable source. The usual limit of 128 array dimensions and 2,048 cells
-per materialized array applies across all rows.
+mutable source. The 256-edge resolved type limit allows 255 dimensions
+for a local table of `fn(i32)->i32` and 254 for a by-value parameter.
+The 2,048-cell limit applies across all rows.
 
 When addressed, callback arrays of up to 256 elements use one interned
 row per element declaration. They share the 8,192 row limit with wide
