@@ -1052,7 +1052,7 @@ i32 effectName(i32 t) {
         triple(start(t) + 12, finish(t)) == 116101000) { return EXTERNAL; }
     // Builtins such as free and view are identifiers in this context.
     if (kind(t) == ID || viewKeyword(kind(t)) || word(t, /* free */ 102114101, 101000000) == 1) {
-        if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,UNKNOWN_EFFECT); }
+        if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,UNKNOWN_EFFECT); }
         reject(600, t);
     }
     if (io_read(start(t)) == 35) { reject(200, t); }
@@ -1067,7 +1067,7 @@ i32 effectList() {
         while (true) {
             i32 bit = effectName(at());
             if (fitsBound(bit, mask)) {
-                if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,DUPLICATE_EFFECT); }
+                if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,DUPLICATE_EFFECT); }
                 reject(600, at());
             }
             mask = mask + bit;
@@ -2066,7 +2066,7 @@ void checkEffects() {
         save(PENDING, -1 - io_get(OPERAND, s));
         set(OPERAND, s, 0);
         if (!fitsBound(inferredBound(s), declaredBound(s))) {
-            if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,s); }
+            if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,s); }
             fail(600, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
         }
         i32 edge = io_get(VALUE, s);
@@ -2079,7 +2079,7 @@ void checkEffects() {
     while (next > CONV_BASE) {
         i32 t = reg(next - 1);
         if (reg(next) > 0 && (directName(t) || closure(valueType(t))) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
-            if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,CONVERSION_EFFECT); }
+            if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,CONVERSION_EFFECT); }
             reject(600, t);
         }
         next = next - 2;
@@ -5976,15 +5976,15 @@ void proofFailure(i32 s, i32 code) {
         }
         if (site != 0) {
             if (jsonDiscovery()) {
-                if (kind(site)==PROVE || kind(site)==DECREASES) { set(VM_FRAME,JSON_OBLIGATION,kind(site)); }
+                if (kind(site)==PROVE || kind(site)==DECREASES) { set(VM_FRAME,jsonTable()+JSON_OBLIGATION,kind(site)); }
                 if (code==701 && site==reg(PROOF_EXPR) && (kind(site)==47 || kind(site)==37)) {
-                    set(VM_FRAME,JSON_OBLIGATION,ZERO_DIVISOR);
+                    set(VM_FRAME,jsonTable()+JSON_OBLIGATION,ZERO_DIVISOR);
                 }
             }
             fail(code, start(site), finish(site));
         }
     } else {
-        if (jsonDiscovery() && io_get(VM_FRAME,JSON_OBLIGATION)==0) { set(VM_FRAME,JSON_OBLIGATION,TERMINATES); }
+        if (jsonDiscovery() && io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION)==0) { set(VM_FRAME,jsonTable()+JSON_OBLIGATION,TERMINATES); }
     }
     fail(700, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
 }
@@ -24304,11 +24304,11 @@ const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
 
 void noteProof(i32 label) {
-    if (jsonDiscovery()) { set(VM_FRAME,JSON_OBLIGATION,label); }
+    if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_OBLIGATION,label); }
 }
 
 bool effectMessage(i32 first,i32 end) {
-    i32 s=io_get(VM_FRAME,JSON_EFFECT);
+    i32 s=io_get(VM_FRAME,jsonTable()+JSON_EFFECT);
     if (s==CONVERSION_EFFECT) { /* Incompatible function effects */ irText4(7631780056875464521,8414900786443155042,7191011887668770793,14836); return true; }
     if ((s==UNKNOWN_EFFECT || s==DUPLICATE_EFFECT) && unresolvedIdentifier(first,end)) {
         if (s==UNKNOWN_EFFECT) { /* Unknown effect ' */ irText2(7296319300294080341,172654673359718); }
@@ -24332,7 +24332,7 @@ bool effectMessage(i32 first,i32 end) {
 }
 
 bool proofMessage(i32 code) {
-    i32 label=io_get(VM_FRAME,JSON_OBLIGATION);
+    i32 label=io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION);
     if (code==700) {
         if (label==TERM_CYCLE) { /* acyclic call graph unknown */ irText3(7152155251842118113,7557470729967187553,62451706096237216); return true; }
         if (label==TERMINATES) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); return true; }
