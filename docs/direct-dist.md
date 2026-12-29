@@ -1061,8 +1061,12 @@ The adapter snapshots the entry and supplied pin, generating a private
 lock if none was supplied. It holds the import directory open and checks
 the same pin during header and IR generation. Before publication it checks
 the entry and supplied pin against the snapshots and validates the graph
-again. Keep the input tree stable throughout the build. These checks
-cannot prevent a write after the last read.
+again. When a certificate or reviewed header is required, the adapter
+compares that evidence first and repeats the input checks after the
+comparison. A change to the entry, pin or an import during this step
+blocks the library, header, LLVM output or successful check. Keep the
+input tree stable throughout the build. These checks cannot prevent a
+write after the last read.
 
 Raw `bin/c100-ir --c-api-header-project-locked` and
 `bin/c100-ir --c-api-project-locked` take a regular entry file on standard
