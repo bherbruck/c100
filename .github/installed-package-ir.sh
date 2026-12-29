@@ -367,7 +367,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             if ($2 ~ /\/bin\/c100-plan$/) {
                 if ($4!=$2) reject()
                 if (NF==5) planChecks++
-                else if (NF==7 && $6=="--interpret") catalogPlans++
+                else if (NF==7 && $6=="--interpret") publicationPlans++
                 else if (NF==7 && $6=="--symbols") verdicts++
                 else if (NF==7 && $6=="--format-map") fixtures++
                 else reject()
@@ -439,14 +439,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
-        if (planChecks!=(self ? 3 : 2) || catalogPlans!=2 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
+        if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+87) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+89) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
