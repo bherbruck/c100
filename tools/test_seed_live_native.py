@@ -301,9 +301,29 @@ i32 main(){return cast<i32>(before(42.0));}
                     assert ask(f"call {handle} --bits 7ff8000000000042")["result_bits"] == "7ff8000000000042"
 
 
+def floating_constants(exe, source, tools):
+    from test_seed_float_native import SKIPPED_FLOATS
+    base = SKIPPED_FLOATS
+    for args in ([exe, "--live", source], native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            for text, code in ((base.replace("ENABLE=false", "ENABLE=true"), "E0400"),
+                               (base.replace("N+1.0", "N%1.0"), "E0400"),
+                               (base.replace("!LOWER && UPPER", "LOWER && UPPER"), "E0701")):
+                source.write_text(text)
+                row = ask("reload 1")
+                assert not row["ok"] and row["diagnostics"][0]["code"] == code and row["revision"] == 1, row
+                assert ask("call main")["value"] == 42
+            source.write_text(base.replace("return 42", "return 43"))
+            assert ask("reload 1")["revision"] == 2
+            assert ask("call main")["value"] == 43
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
+    floating_constants(exe, source, tools)
     floating_calls(exe, source, tools)
     floating_relocation(exe, source, tools)
     float_record_relocation(exe, source, tools)

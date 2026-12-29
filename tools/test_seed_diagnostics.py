@@ -855,6 +855,30 @@ def numeric_contexts(cli, zero):
                 d, = b["diagnostics"]
                 assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
 
+        # Resolve names and types on both sides. The constant evaluator
+        # can skip a floating operation only after these checks succeed.
+        decl = "type Real=f32;const Real X=1.0;const Real N=-X;const i32 I=1;const bool K="
+        for expr, visited in (("1.0<=2", None), ("1<2.0", None), ("-1.0==N", None),
+                              ("N+1.0<X", None), ("X-1.0<N", None), ("1.0/0.0>0.0", None),
+                              ("cast<i32>(X)==1", "cast<i32>(X)"), ("cast<Real>(18446744073709551616)==X", None)):
+            for skip in ("false&&", "true||"):
+                compare(decl + skip + "(" + expr + ");")
+            for take in ("true&&", "false||"):
+                compare(decl + take + "(" + expr + ");", visited or expr)
+        for op in ("false&&", "true||"):
+            prefix = decl + op
+            compare(prefix + "(missing<X);", "missing", "E0301")
+            compare(prefix + "(1.0==I);", "1.0")
+            compare(prefix + "(1.0%X==N);", "1.0%X")
+            compare(prefix + "(cast<Real>(true)==N);", "cast<Real>(true)")
+        for body, site in (("const Real Y=1.0-2.0;", "1.0-2.0"),
+                           ("const Real Y=cast<Real>(1);", "cast<Real>(1)"),
+                           ("const i32 Y=cast<i32>(1.0);", "cast<i32>(1.0)"),
+                           ("i32 f(){return cast<bool>(missing);}", "cast<bool>(missing)")):
+            compare("type Real=f32;" + body, site)
+        compare("i32 f(){return cast<bool>(1+);}", ")", "E0100")
+        for decl in ("const i32[2] a=[1,2];", "pub const fn(i32)->i32 value=id;"):
+            compare(decl + "i32 id(i32 n){return n;}", decl)
         # A void initializer must fail before any slot or store is
         # emitted, after resolving the expression and its own errors.
         for free in (True, False):

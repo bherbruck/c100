@@ -109,7 +109,23 @@ i32 main(){
 """
 
 
+SKIPPED_FLOATS = """module guards;
+type Real=f32;
+const Real P=1.25;
+const Real N=-P;
+const bool ENABLE=false;
+const bool LOWER=ENABLE && (N+1.0<P);
+const bool UPPER=!LOWER || (cast<i32>(N)==0);
+i32 main(){
+    #prove(!LOWER && UPPER);
+    #check(UPPER && !LOWER && f32_bits(N)==3214934016);
+    return 42;
+}
+"""
+
+
 def fixtures():
+    yield "skipped", SKIPPED_FLOATS, None
     yield "storage", CELLS, None
     yield "bounds", CELLS.replace("view_mut(p.wide,1,3)", "view_mut(p.wide,2,4)"), "T0006"
     yield "array", ("module array; i32 main(){f32[2] pair=[41,42];"

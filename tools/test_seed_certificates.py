@@ -1852,6 +1852,13 @@ def exercise(folder, stream, zero):
         return candidate
 
     good = interchange(SOURCE)
+    # Evidence for an unrelated function never bypasses declaration
+    # checking. The legal short circuit keeps the same midpoint proof.
+    skipped = SOURCE + b"const bool K=false && (cast<i32>(1.0)==1);"
+    assert interchange(skipped) == good
+    for bad in (skipped.replace(b"false &&", b"true &&"), skipped.replace(b"cast<i32>", b"cast<bool>")):
+        expected = run(isolated, stream, "--check", data=bad, status=1)
+        assert expected.startswith(b"E0400") and issue(bad, status=1) == replay(bad, good, status=1) == expected
     remapped = b"// moved\n" + SOURCE.replace(b"u32 a", b"u32 low").replace(b"(a ", b"(low ").replace(
         b"return a ", b"return low ").replace(b"- a)", b"- low)")
     assert interchange(remapped) == good

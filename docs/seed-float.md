@@ -56,7 +56,12 @@ integer ratio and rounds once to nearest, ties to even. Overflow can
 produce infinity. Underflow can produce a subnormal or signed zero.
 Generated C contains the rounded unsigned payload, so C literal parsing
 has no effect on the result. Float constants support literals, references
-to other constants and sign changes.
+to other constants and sign changes. Both operands of a module
+constant's `&&` or `||` must type-check. For example,
+`const bool K=false && (1.0<2.0);` is valid because the comparison is
+never evaluated. Changing `false` to `true` gives E0400. A skipped
+operand may contain well-typed floating casts and arithmetic, but
+invalid casts, floating remainder and unresolved names still fail.
 
 The type names `f32` and `f64` remain available as value names. A function
 or variable in scope takes precedence over the corresponding intrinsic
