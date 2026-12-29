@@ -51,6 +51,16 @@ def live(flags):
             rejected = request("reload 2")
             assert not rejected["ok"] and rejected["revision"] == 2, rejected
             assert request("call main")["value"] == 9
+            fresh = source.replace("    u32[5] output = [0, 0, 0, 0, 0];\n", "").replace(
+                "parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3)",
+                "auto output = parallel_map(input, add_five)")
+            src.write_text(fresh)
+            assert request("reload 2")["revision"] == 3
+            assert request("call main")["value"] == 10
+            src.write_text(fresh.replace("(input, add_five)", "(view(input,0,5), add_five)"))
+            rejected = request("reload 3")
+            assert not rejected["ok"] and rejected["revision"] == 3, rejected
+            assert request("call main")["value"] == 10
         finally:
             if proc.poll() is None:
                 print("quit", file=proc.stdin, flush=True)
@@ -109,6 +119,10 @@ i32 main(){
               .replace("add_five, 3","work, 3"),
     ]:
         check_bad(bad)
+    src.write_text("module large;#pure #terminates u8 keep(u8 n){return n;}"
+                   "void run(u8[65537] input){auto output=parallel_map(input,keep);}")
+    large = json.loads(run(CC,"check",src,"--json",status=1).stdout)["diagnostics"][0]
+    assert large["code"] == "E0400" and "exceeds 65536 elements" in large["message"], large
     src.write_text(SAMPLE)
     inventory=json.loads(run(CC,"prove",src,"--json").stdout)
     batch,=[item for item in inventory["obligations"] if item["kind"]=="parallel batch"]

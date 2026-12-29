@@ -513,7 +513,9 @@ at `parallel_`, the server tries both built-in names before names in
 the document, within the same eight trials. For example, completion
 after `parallel_` in `parallel_(input, output, add_five);` can offer
 `parallel_map` even on first use. Its detail shows the same signature
-and default worker count as hover. Overlapping input and output,
+and default worker count as hover, including the two-argument
+`auto output = parallel_map(input, worker)` form for named fixed arrays.
+Overlapping input and output,
 an invalid worker or a mismatched result prevents the suggestion.
 If a user function shadows the intrinsic, the server shows that
 function’s own signature when the replacement checks.

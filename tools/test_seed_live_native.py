@@ -3660,6 +3660,20 @@ i32 twice(i32 n){return run(run(n));}
             assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0500", denied
             assert ask("call twice 38")["value"] == 42
 
+            fresh = short.replace("auto b=[0,0,0];", "").replace(
+                "parallel_map(a,b,inc)", "auto b=parallel_map(a,inc)")
+            reload(6, fresh, 1)
+            assert ask("call twice 38")["value"] == 42
+            advanced = fresh.replace("n+2", "n+3")
+            reload(7, advanced, 1)
+            trap = ask("call run 90")
+            assert trap["trap"] == "T0004"
+            assert advanced[trap["start"]:trap["end"]] == "#requires(n<90)"
+            source.write_text(advanced.replace("a,inc", "view(a,0,3),inc"))
+            denied = ask("reload 8")
+            assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0400", denied
+            assert ask("call twice 36")["value"] == 42
+
     pool_lifetime(exe, source, tools)
     pool_project(exe, source, tools)
     pool_session_reload(exe, source, tools, "pool")

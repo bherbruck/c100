@@ -79,7 +79,7 @@ typedef struct {
     Symbols *added; /* new global names in the current module only */
     Edge *edges;
     Conversion *conversions;
-    Node *fn, *region;
+    Node *fn, *region, *auto_initializer;
     Symbol *queue, *queue_tail;
     Node *instance;
     unsigned specializations, expanded;
@@ -568,7 +568,10 @@ static bool temporary(Node *n) {
 }
 
 static Type *initializer(Checker *c, Node *n, Type *expected, bool local) {
+    Node *saved = c->auto_initializer;
+    if (local && !expected) c->auto_initializer = n;
     Type *t = expr(c,n,expected);
+    c->auto_initializer = saved;
     if (task_handle(t) && !(local && !expected && (n->kind == N_CALL || n->kind == N_SPAWN)))
         RESOURCE(n,"A handle must be consumed by await or spawn");
     if (t == VOID || t->kind == TY_ARENA) BAD(n,"Expected a value");
@@ -754,22 +757,25 @@ static Type *float_builtin(Checker *c, Node *n, Type *expected) {
 static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
     const char *name=n->left->name;
     Node *input=n->args;
-    if (!input || !input->next || !input->next->next ||
-        (input->next->next->next && input->next->next->next->next))
+    bool fresh=!cancellable && n==c->auto_initializer && input && input->next && !input->next->next;
+    if (!fresh && (!input || !input->next || !input->next->next ||
+        (input->next->next->next && input->next->next->next->next)))
         BAD(n,"Expected %s(input, output, worker[, workers])",name);
-    Node *output=input->next, *worker=output->next;
-    Type *a=expr(c,input,NULL), *b=expr(c,output,NULL);
+    Node *output=fresh ? NULL : input->next, *worker=fresh ? input->next : output->next;
+    Type *a=expr(c,input,NULL), *b=fresh ? NULL : expr(c,output,NULL);
+    if (fresh && (a->kind!=TY_ARRAY || input->kind!=N_ID || !place(input,false)))
+        BAD(n,"Returning parallel_map requires a named fixed array");
     /* Keep the original places visible to ownership analysis. A temporary
      * array has no name to lend, and projections still need explicit views. */
     bool reads=a->kind==TY_ARRAY ? input->kind==N_ID && place(input,false) :
                a->kind==TY_SLICE && !(a->flags&F_MUT);
-    bool writes=b->kind==TY_ARRAY ? output->kind==N_ID && place(output,false) :
-                b->kind==TY_SLICE && (b->flags&F_MUT);
+    bool writes=fresh || (b->kind==TY_ARRAY ? output->kind==N_ID && place(output,false) :
+                          b->kind==TY_SLICE && (b->flags&F_MUT));
     if (!reads || !writes)
         RESOURCE(n,"%s requires a shared input and exclusive output view",name);
-    if (output->kind==N_ID && !place(output,true))
+    if (output && output->kind==N_ID && !place(output,true))
         RESOURCE(output,"Cannot pass a const binding for mutation");
-    if (!(numeric(a->elem) || a->elem==BOOL) || !(numeric(b->elem) || b->elem==BOOL))
+    if (!(numeric(a->elem) || a->elem==BOOL) || (!fresh && !(numeric(b->elem) || b->elem==BOOL)))
         BAD(n,"%s requires scalar elements",name);
     Type *job=expr(c,worker,NULL);
     Node *fn=worker->binding;
@@ -783,12 +789,23 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         if (result->kind!=TY_OPTION) BAD(worker,"Expected worker returning Option of the output element");
         result=result->elem;
     }
-    if (!same_type(result,b->elem)) BAD(worker,"Worker result does not match the output view");
+    if (fresh) {
+        if (!numeric(result) && result!=BOOL)
+            BAD(worker,"Returning parallel_map requires a scalar worker result");
+        if (a->length>65536)
+            BAD(n,"Returning parallel_map exceeds 65536 elements");
+        b=type(c,TY_ARRAY,"array");
+        b->elem=result;
+        b->length=a->length;
+        include_type(c,n,b,result);
+        storage(c,n,b);
+    } else if (!same_type(result,b->elem)) BAD(worker,"Worker result does not match the output view");
     if (worker->next) expr(c,worker->next,USIZE);
     n->kind=N_PARALLEL;
     n->effects=EFFECT_SPAWN|EFFECT_ALLOC|EFFECT_EXTERNAL|EFFECT_BLOCK;
     c->ctx->uses_parallel=true;
     effect(c,n->effects);
+    if (fresh) return b;
     return cancellable ? tagged(c,n,USIZE,USIZE) : VOID;
 }
 

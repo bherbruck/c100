@@ -218,7 +218,9 @@ i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
     shadow = "module s;i32 parallel_map(i32 x){return x;}i32 f(){return parallel_map(1);}"
     dynamic = batch.replace("i32 main()", "usize width(){return 2;} i32 main()").replace(
         "add_five, 3", "add_five, width()")
-    sources = [whole, attempts, generic, shadow, dynamic, whole.replace("input, output,", "input, input,")]
+    returned = "module fixed;#pure #terminates u32 widen(u8 x){return cast<u32>(x);}" \
+               "void apply(u8[5] input){auto output=parallel_map(input,widen);}"
+    sources = [whole, attempts, generic, shadow, dynamic, returned, whole.replace("input, output,", "input, input,")]
     files = [f"job{i}.c100" for i in range(len(sources))]
     for file, source in zip(files, sources, strict=True):
         (root / file).write_text(source)
@@ -241,6 +243,10 @@ i32 main(){apply::<u32>(2); apply::<i32>(2); return 0;}"""
     assert not tables[3]["parallelMaps"] and tables[3]["calls"][0]["target"] == "s.parallel_map"
     assert tables[4]["parallelMaps"][0]["defaultWorkers"] is None
     assert tables[4]["calls"][0]["target"] == "batch.width"
+    fresh, = tables[5]["parallelMaps"]
+    assert fresh["input"] == "u8[5]" and fresh["result"] == fresh["output"] == "u32[5]", fresh
+    assert fresh["operation"] == "parallel_map" and fresh["defaultWorkers"] == 1
+    assert fresh["worker"] == "fixed.widen" and fresh["operationEffects"] == row["operationEffects"]
     if zero:
         reference = query([zero.resolve(), "mcp", root], [
             call("index", i, file=f) for i, f in enumerate(files[:-1])])

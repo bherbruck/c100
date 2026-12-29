@@ -3318,7 +3318,24 @@ i32 main(){
         observed(ordinary,3,fault="munmap:error=ENOMEM:when=2")
 
 
+def returning_frame(stream):
+    """Five descriptor/width slots, one local identifier, and the packed result."""
+    form = """module frame;
+#pure #terminates T keep(T x){return x;}
+void run(T[N] input){auto output=parallel_map(input,keep);}
+i32 main(){return 0;}
+"""
+    for ty, limit in (("i32", 1018), ("u8", 8144)):
+        program = form.replace("T",ty)
+        assert command([stream,"--check"], program.replace("N",str(limit)).encode()) == b""
+        large = program.replace("N",str(limit+1)).encode()
+        rejected = command([stream,"--print-result"],large,1)
+        assert rejected.startswith(b"E0200 at ["), rejected
+        assert b"temporary slots per function (limit 1024, requested 1025)" in rejected, rejected
+
+
 def exercise(folder, stream, tools):
+    returning_frame(stream)
     src = folder / "map.c100"
     for name, text, expected in cases():
         src.write_text(text)

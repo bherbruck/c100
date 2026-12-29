@@ -234,7 +234,53 @@ i32 main(){
 """
 
 
+RETURNED = """module returned;
+
+#pure #terminates
+u32 widen(u8 x) {
+    return cast<u32>(x);
+}
+
+#pure #terminates
+u8 keep(u8 x) {
+    return x;
+}
+
+#pure #terminates
+bool small(u32 x) {
+    return x < 5;
+}
+
+i32 main() {
+    u8[5] input = [5, 4, 1, 2, 3];
+    auto output = parallel_map(input, widen);
+    u32[5] expected = [0, 0, 0, 0, 0];
+    parallel_map(input, expected, widen);
+    auto flags = parallel_map(output, small);
+    auto packed = parallel_map(input, keep);
+    usize i = 0;
+    while (i < 5) {
+        #check(output[i] == expected[i]);
+        #check(flags[i] == (output[i] < 5));
+        #check(packed[i] == input[i]);
+        i = i + 1;
+    }
+    output[0] = 10;
+    #check(input[0] == 5 && expected[0] == 5);
+    return 0;
+}
+"""
+RETURN_CALL = "parallel_map(input, add_five)"
+RETURN_BATCH = BATCH.replace("    u32[5] output = [0, 0, 0, 0, 0];\n", "").replace(
+    "parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3)",
+    "auto output = " + RETURN_CALL)
+
+
 def whole_cases():
+    yield "returned", RETURN_BATCH, 0
+    yield "returned-widths", RETURNED, 0
+    yield "returned-parentheses", RETURN_BATCH.replace(RETURN_CALL, "((parallel_map)(input,add_five))"), 0
+    yield "returned-trap", RETURN_BATCH.replace("x <= 4294967290", "x <= 4"), "T0004"
     # A three-argument call requests one worker. The four-argument form
     # selects exactly the same limits, checks and publication policy as views.
     pair = "view(input, 0, 5), view_mut(output, 0, 5)"
@@ -253,6 +299,23 @@ def whole_cases():
 
 def each_invalid_map(reject):
     """Exercise the same failures in stage builds and installed diagnostics."""
+    for old, new, code in (
+        ("auto output =", "u32[5] output =", "E0400"),
+        (RETURN_CALL, "parallel_try_map(input, add_five)", "E0400"),
+        (RETURN_CALL, "parallel_map(view(input,0,5), add_five)", "E0400"),
+        (RETURN_CALL, "parallel_map([1,2,3], add_five)", "E0400"),
+        (RETURN_CALL, "parallel_map(input, add_five)[0]", "E0400"),
+        ("#pure ", "", "E0400"),
+        ("#terminates", "", "E0400"),
+        ("i32 main()", "#noalloc i32 main()", "E0600"),
+    ):
+        reject(RETURN_BATCH.replace(old, new), code)
+    reject(RETURN_BATCH.replace("auto output", "auto job=add_five; auto output").replace(
+        RETURN_CALL,"parallel_map(input,job)"), "E0400")
+    reject(RETURN_BATCH.replace("u32 add_five","Option<u32> add_five").replace(
+        "return x + 5;", "return Some(x + 5);"), "E0400")
+    reject(RETURN_BATCH.replace("auto output", "auto alias=view_mut(input,0,5); auto output").replace(
+        "return 0;","alias[0]=1;return 0;"), "E0500")
     whole = BATCH.replace("view(input, 0, 5), view_mut(output, 0, 5), add_five, 3", "input, output, add_five")
     for old, new, code in [
         ("input, output", "input, input", "E0500"),
@@ -400,6 +463,18 @@ def main():
                 execute(src, out, text, expected.encode())
         for _, text, expected in whole_cases():
             execute(src, out, text, expected.encode() if expected else None)
+        src.write_text(RETURN_BATCH)
+        for cc in SEEDS:
+            c = run(cc, "emit-c", src, env=NO_TOOLS)[0]
+            assert c.count(b"C100_MAP_CALL(")==1
+            ir = run(cc, "emit-llvm", src, env=NO_TOOLS)[0]
+            # Only the literal input and the bound output occupy five
+            # cells each. The mandatory scheduler staging is separate.
+            assert ir.count(b"alloca i64, i64 5\n")==2
+            assert ir.count(b"call i64 @batch(")==1
+            assert b"call void @copy_cells(" not in ir.split(b"call i64 @batch(",1)[1].split(b"}",1)[0]
+        execute(src, out, RETURN_BATCH.replace("i32 main()", "async i32 go()")
+                .replace("    #check(output[0]", "    await yield_now(); #check(output[0]"), entry="go")
         execute(src, out, BATCH)
         execute(src, out, SCALARS)
         execute(src, out, RAW_BITS)

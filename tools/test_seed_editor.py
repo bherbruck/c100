@@ -466,7 +466,7 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Tpointer i32\n", header + issue + b"Ti32 pointer!\n",
         header + issue + b"Tvoid slice\n", header + issue + b"Tslice u8\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
-        header + issue + b"Ti32 void!\n", header + issue + b"R97\n", header + issue + b"R034\n",
+        header + issue + b"Ti32 void!\n", header + issue + b"R99\n", header + issue + b"R034\n",
         header + b"E0401 at [120,124)\nR2\n", header + b"E0401 at [120,124)\nR01\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
@@ -1248,6 +1248,8 @@ def batch_hovers(args, folder):
                 signature = name+"(input, output, worker[, workers]) -> "+result
                 assert data["contents"]["value"].startswith(signature)
                 assert "Default 1 worker" in data["contents"]["value"]
+                if name=="parallel_map":
+                    assert "auto output = parallel_map(input, worker)" in data["contents"]["value"]
                 assert ask("definition", where) == []
                 assert ask("references", where, context={"includeDeclaration": True}) == []
                 assert ask("documentHighlight", where) == []
@@ -1307,6 +1309,9 @@ def batch_hovers(args, folder):
             complete(9, partial.replace("add_five);", "missing);"), "parallel_", None)
             complete(10, "module s;i32 f(){return parallel_m(1);}i32 parallel_map(i32 n){return n;}",
                 "parallel_m", "parallel_map", "i32 parallel_map(i32 n)")
+            complete(11, "module s;#pure #terminates i32 keep(i32 x){return x;}"
+                         "void f(i32[2] input){auto output=parallel_(input,keep);}",
+                     "parallel_", "parallel_map", "parallel_map(input, output, worker[, workers]) -> void")
             client.request("shutdown")
             client.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -1486,6 +1491,10 @@ def diagnostic_details(launch, folder, reference=False):
          "E0400", "get()", "Expected Result, got Option"),
         ("Result<u8,i32> get (){return Err(1);}Option<u8> f(){return get();}",
          "E0400", "get()", "Expected Option, got Result"),
+        ("#pure #terminates i32 keep(i32 x){return x;}void f(slice<i32> a){auto b=parallel_map(a,keep);}",
+         "E0400", "parallel_map(a,keep)", "Returning parallel_map requires a named fixed array"),
+        ("void f(i32[2] a){auto b=parallel_map(a,keep);}#pure #terminates Option<i32> keep(i32 x){return Some(x);}",
+         "E0400", "keep", "Returning parallel_map requires a scalar worker result"),
         ("void f(){parallel_map();}", "E0400", "parallel_map()",
          "Expected parallel_map(input, output, worker[, workers])"),
         ("void f(){parallel_try_map(0,1);}", "E0400", "parallel_try_map(0,1)",

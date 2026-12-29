@@ -346,13 +346,20 @@ static unsigned expr(Builder *b, Node *n) {
         break;
     case N_PARALLEL: {
         unsigned params=slots(b,5);
-        Node *in=n->args, *out=in->next, *job=out->next;
+        bool fresh=n->type->kind==TY_ARRAY;
+        Node *in=n->args, *out=in->next, *job=fresh ? in->next : out->next;
         /* A named array contributes only its address and extent. Keep
          * ordinary slice arguments and the explicit count in source order. */
         a=view(b,in);
         emit(b,in,K_COPY,params,a,0,2);
-        a=view(b,out);
-        emit(b,out,K_COPY,params+2,a,0,2);
+        if (fresh) {
+            /* The map commits directly to the new local's frame slots. */
+            emit(b,n,K_ADDR,params+2,r,0,0);
+            emit(b,n,K_CONST,params+3,0,0,n->type->length);
+        } else {
+            a=view(b,out);
+            emit(b,out,K_COPY,params+2,a,0,2);
+        }
         unsigned fn=expr(b,job);
         if (job->next) {
             a=expr(b,job->next);
@@ -483,6 +490,10 @@ static void statement(Builder *b, Node *n) {
         break;
     case N_LOCAL: {
         unsigned src = expr(b, n->left);
+        if (n->left->kind==N_PARALLEL && n->type->kind==TY_ARRAY) {
+            bind(b,n,src);
+            break;
+        }
         unsigned w = width(b, n->type), dst = slots(b, w);
         bind(b, n, dst);
         emit(b, n, K_COPY, dst, src, 0, w);
