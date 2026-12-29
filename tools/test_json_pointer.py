@@ -133,7 +133,8 @@ def corpus():
     for path in ("", "/a", "/a/0", "/a/1"):
         yield packet(b' \n\r\t{ "a" \r: \t[ \n{ } , true ] \n}\r ', path)
     yield packet(b" \t\r\n ", "", "UnexpectedEnd")
-    yield packet(b"[\t0\x0b,1]", "", "UnexpectedByte")
+    yield packet(b"[\t0\x0b,1]", "", "InvalidNumber")
+    yield packet(b"[\t{}\x0b,1]", "", "UnexpectedByte")
     yield packet(b"[0] \n\t\x0c", "", "UnexpectedByte")
     yield packet(b"[0] \n\t{", "", "UnexpectedToken")
     for size in range(6):
