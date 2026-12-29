@@ -729,7 +729,7 @@ and one view. No previously proved occurrence was lost. Stage zero
 alone proved 18 occurrences, and the standalone compiler alone proved
 14. Neither run reported refutations or timeouts.
 
-Both compilers now accept strict checking of all 228 DNS and 74
+Both compilers now accept strict checking of all 228 DNS and 72
 transport obligations through ordinary imports. The installed CLI
 can check these modules without a network connection or native build.
 
