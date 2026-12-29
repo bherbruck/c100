@@ -115,6 +115,7 @@ i32 main(){return read();}
     live_range_copy(folder)
     column_relocation(folder)
     declaration_blocks(folder)
+    planned_prefixes(folder)
     live_classifier_edits(folder)
     live_wide_arrays(folder)
     live_scope_loans(folder)
@@ -391,6 +392,44 @@ i32 main(){return another(changed(40));}
             assert full[0] == (1,3,43) and full[-1] == (1,3,44), full
             assert full[4] == (4,0,42), full
     print("Live scalar, mixed, loan and capture transitions matched complete scans")
+
+
+def planned_prefixes(folder):
+    """Reuse mixed headers without hiding a changed declaration."""
+    from test_seed_native import tool_env
+    tools = tool_env()
+    original = """module signature;
+struct Point {i32 x;};
+i32 first(i32 n){return n+1;}
+i32 field(Point p){return p.x;}
+const i32 OFFSET=2;
+i32 local(){i32[2] a=[2,3];return a[0];}
+i32 main(){return first(37)+field(Point{x:0})+local()+OFFSET;}
+"""
+    # A record body has a negative marker. The array body has none.
+    # Shift both and change a declaration's spacing without changing
+    # its token stream. Then change a token at the same width.
+    revised = original.replace("n+1", "(n+2)").replace("field(Point", "field( Point", 1)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"main.c100"
+        for backend in ([], ["--native", tools["C100_LLC"], tools["C100_LD"]]):
+            src.write_text(original)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                src.write_text(revised)
+                update = ask("reload 1")
+                assert update["revision"] == 2 and update["semantic_reused"] > 0, update
+                assert ask("call main")["value"] == 43
+                for old, new in (("OFFSET=2", "OFFSET=3"), ("Point", "Pixel"),
+                                 ("field", "fetch"), ("local", "other"), ("first", "other")):
+                    src.write_text(revised.replace(old, new))
+                    rejection = ask("reload 2", False)
+                    assert rejection["revision"] == 2 and rejection["error"] == "incompatible interface", rejection
+                    assert ask("call main")["value"] == 43
+                src.write_text(original)
+                assert ask("reload 2")["revision"] == 3
+                assert ask("call main")["value"] == 42
+    print("Mixed prefix reuse passed record shifts, gaps, interface changes and rollback")
 
 
 def declaration_blocks(folder):
