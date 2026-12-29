@@ -825,6 +825,7 @@ exercise_cli() {
             else if ($6=="--tokens") inspections++
             else if ($6=="--check" && NF==7 && $4==$2) taskResults++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
+            else if ($6=="--lock-project" && NF==7 && $4==$2) guardPlans++
             else if ($6=="--document" && NF==9 && $4==$2 && $8=="0") { queries++; scan=2 }
             else if ($6=="--editor-check" && NF==7 && $4==$2) banners++
             else if ($6=="--editor-symbols" && NF==7 && $4==$2) cases++
@@ -1025,8 +1026,8 @@ exercise_cli() {
         # File lock takes two plans for successful publication and one
         # initial snapshot before the rejected source. Issuance adds two
         # more snapshots of the tools and the same output parent.
-        baseProjectPlans=36+1+1+2*2+3
-        print projectPlans, "project plans,", cachePlans, "cache plans"
+        baseProjectPlans=36+3
+        print projectPlans, "project plans,", guardPlans, "guard plans,", cachePlans, "cache plans"
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
@@ -1039,7 +1040,8 @@ exercise_cli() {
             strictChecks!=1 || expiredChecks!=1 ||
             plainFuzz!=1 || plainFinite!=1 || midpointChecks!=4 || finiteChecks!=2 ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
+            guardPlans!=1+1+2*2 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||

@@ -1936,25 +1936,24 @@ check_proof_entry() {
     if [ "$project" = 61 ]; then check_kind=3; fi
     status=0
     if [ -n "$task" ]; then
-        compile --check-json Y "$proof_source" "$root" "$bin/.." "$task" > "$work/check" || status=$?
+        compile --check-json Y "$proof_source" "$root" "$bin/.." "$task" > "$work/check" 2> "$work/check.err" || status=$?
     else
-        compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" || status=$?
+        compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" 2> "$work/check.err" || status=$?
     fi
     if [ "$status" != 0 ]; then
+        if [ -s "$work/check.err" ]; then cat "$work/check.err" >&2; fi
         if [ -n "$1" ]; then cat "$work/check"; else cat "$work/check" >&2; fi
         exit "$status"
     fi
-    # The lock verifier already requires the exact successful check
-    # schema, revision, line ending and EOF. Finish this before replay.
-    receipt=$({
-        printf '\000V1\000\001' && cat "$work/check" && printf '\000'
-    } | "$bin/c100-plan" --interpret) || fail 'invalid check report'
-    [ -n "$receipt" ] || fail 'missing check report'
+    [ ! -s "$work/check.err" ] || fail 'unexpected entry diagnostics'
+    # Hold the validated revision outside the file used in the final join.
+    receipt=$(printf '\000V' | "$bin/c100-plan" --lock-project 3< "$work/check") ||
+        fail 'invalid check report'
+    [ "${#receipt}" = 16 ] || fail 'missing check report'
 }
 guard_receipt() {
-    accepted=$({
-        printf '\000H%s\000' "$1" && cat "${2:-$work/guard-report}" && printf '\000'
-    } | "$bin/c100-plan" --interpret) || fail 'invalid proof report'
+    accepted=$(printf '\000H%s\000' "$1" |
+        "$bin/c100-plan" --lock-project 3< "${2:-$work/guard-report}") || fail 'invalid proof report'
     [ "$accepted" = ok ] || fail 'missing proof report'
 }
 guarded_check_json() {
@@ -1962,12 +1961,13 @@ guarded_check_json() {
     proof_snapshot diagnostics
     check_proof_entry diagnostics
     guard_actions=$actions
-    # Keep the complete ordered request separate from worker results.
-    # Include the selectors even when an earlier replay fails.
-    printf '\000U' > "$work/requests"
-    cat "$work/check" >> "$work/requests"
-    printf '\000' >> "$work/requests"
+    # Only the launcher writes selectors and completion count. The
+    # planner binds the separate worker streams to this request.
+    printf '\000U%s\n' "$receipt" > "$work/requests"
     : > "$work/results"
+    : > "$work/replay.err"
+    : > "$work/diagnostic"
+    kind=S completed=0
     while [ "${actions%% *}" = 47 ]; do
         read -r prefix namearg certarg actions <<EOFPLAN
 $actions
@@ -1978,13 +1978,12 @@ EOFPLAN
         pick "$certarg" "$@"
         proof=$work/guard.$certarg
         if (guard_copy "$selected" "$proof") 2>/dev/null; then
-            replay "$fn" "$proof" > "$work/report" 2> "$work/replay.err" || status=$?
+            replay "$fn" "$proof" >> "$work/results" 2> "$work/replay.err" || status=$?
             case $status in
                 0)
                     [ ! -s "$work/replay.err" ] || fail 'unexpected replay diagnostics'
-                    printf '0' >> "$work/results"
-                    cat "$work/report" >> "$work/results"
                     printf '\000' >> "$work/results"
+                    completed=$((completed+1))
                     continue ;;
                 1) kind=A ;;
                 *) fail 'certificate replay failed' ;;
@@ -1993,22 +1992,15 @@ EOFPLAN
             kind=C
         fi
         status=0
-        compile --check-json "$kind" "$proof_source" "$root" "$bin/.." "${fn%%@*}" > "$work/diagnostic" || status=$?
+        compile --check-json "$kind" "$proof_source" "$root" "$bin/.." "${fn%%@*}" \
+            > "$work/diagnostic" 2> "$work/diagnostic.err" || status=$?
+        [ ! -s "$work/diagnostic.err" ] || fail 'unexpected rejection diagnostics'
         [ "$status" = 1 ] || [ "$status" = 2 ] || fail 'missing rejection'
-        if [ "$kind" = A ]; then
-            printf '%sR\000' "$status" >> "$work/results"
-            cat "$work/replay.err" >> "$work/results"
-            printf '\000' >> "$work/results"
-        else
-            printf '%sM\000' "$status" >> "$work/results"
-        fi
-        cat "$work/diagnostic" >> "$work/results"
-        printf '\000' >> "$work/results"
     done
     [ "$actions" = 164 ] || fail 'invalid proof request'
-    {
-        cat "$work/requests" && printf '\000' && cat "$work/results" && printf '\000'
-    } | "$bin/c100-plan" --interpret > "$work/summary" || fail 'invalid guarded check report'
+    printf '\000%s%s%s+' "$status" "$kind" "$completed" >> "$work/requests"
+    "$bin/c100-plan" --lock-project < "$work/requests" 3< "$work/check" 4< "$work/results" \
+        5< "$work/replay.err" 6< "$work/diagnostic" > "$work/summary" || fail 'invalid guarded check report'
     [ -s "$work/summary" ] || fail 'missing guarded check report'
     if [ "$status" = 0 ]; then validate_guards "$@"; fi
     cat "$work/summary"
