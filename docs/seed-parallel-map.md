@@ -622,6 +622,13 @@ Other compiler and live actions continue through their own handlers.
 In particular, proof replay still reads evidence through action 21,
 which is a byte store only for the editor and MCP servers.
 
+The compiler-only `//+pref` block validates `--extend` and
+`--test-case` against the startup argument count and a fixed flag
+table. It selects the live extension, test fixture, or native test
+output path before the adapter mutates argv or arms any test limits.
+Each selected path removes exactly one argument. The remaining
+command and its arguments still pass their normal checks.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
