@@ -1791,7 +1791,10 @@ parsing is eligible. Each candidate has its own storage. Only a successful
 publication can replace the previous image.
 
 Every byte, including comments, must pass input validation before
-scanning. The compiler compares the raw prefix in eight-byte words.
+scanning. The compiler compares the prefix in 256-byte blocks, then
+in eight-byte words within the first differing block. Older adapters
+can decline block reads. Both file lengths and both offsets are checked
+before any comparison. Short tails use individual reads.
 Only exact byte matches with the last accepted file can retain their
 previous validation. The new scan revalidates the character immediately
 before the uncertain region, including any CR that requires a following
