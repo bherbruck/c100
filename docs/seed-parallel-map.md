@@ -434,9 +434,11 @@ consumption](seed-async.md#checked-fifo-scheduler).
 The `//+args` and `//+copy` blocks check [borrowed ranges in C exports](seed-exports.md#checked-export-ranges)
 and control staging, publication and cleanup.
 The `//+turn` block handles [task activation and completion](seed-async.md#checked-fifo-scheduler).
+The `//+root` block checks task reservations and owns the async root
+through dispatch, final queue checks and result consumption.
 The `//+park` block checks suspension and resumption for waits and pauses.
 Only scripted input uses `//+byte`. The packer checks the parameter
-types and callback counts of all five functions in those three blocks.
+types and callback counts of all seven functions in those four blocks.
 The `//+port` block controls [TCP and UDP endpoint setup](seed-platform.md#ownership-and-waiting).
 The packer checks its three scalar arguments and five callbacks.
 The `//+time` block controls [cancellation timer setup](seed-platform.md#ownership-and-waiting)
@@ -478,7 +480,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all sixty-one runtime
+The two-input verification additionally checks all sixty-three runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

@@ -300,12 +300,40 @@ def lifecycle_faults(folder, env):
     # The one root mapping remains live until the process exits.
     unit, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "one", "--input-hex", "ff",
                   "--print-result", env=env)
+    transfer = b"define internal void @task_transfer(i32 %depth, i64 %item, i64 %target, i64 %words) {\n"
+    assert unit.count(transfer) == 1
+    # No child is involved. The root must detach both pointers before
+    # transferring its result, even when the user result is nonzero.
+    detached = transfer + (b"  %selected = load ptr, ptr @current\n"
+                           b"  %context = load ptr, ptr @driver\n"
+                           b"  %empty = icmp eq ptr %selected, null\n"
+                           b"  %idle = icmp eq ptr %context, null\n"
+                           b"  %clear = and i1 %empty, %idle\n"
+                           b"  call void @require(i1 %clear)\n")
+    for level in (0, 2):
+        module = unit.replace(transfer, detached)
+        if level and env.get("C100_OPT"):
+            module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+        _, exe = compile_module(folder, "retired", module, level, env)
+        assert run(exe, env=env) == (b"255\n", b"")
+
+    # Distinguish rejecting stale state before transfer (T0012) from
+    # copying even a single word into the destination (T0003).
+    unit = unit.replace(transfer, transfer+b"  call void @guard(i1 false, i32 3, i32 0, i32 0)\n")
+    drive = next(line for line in unit.splitlines(keepends=True) if line.startswith(b"  %ok = call i1 @tasks11("))
+    enter = b"  %ok = call i1 @roots62("
+    stale = [(f"left-{queue}", drive, drive+f"  store i64 %item, ptr @{queue}\n".encode())
+             for queue in ("ready", "tail", "timers", "readers", "notified")]
     spawn = b"  call void @spawn(ptr %root)\n"
     back = b"  call void @task_switch(ptr @driver, ptr %t)\n"
     finish = b"  %ok = call i1 @turns39("
     observer = shutil.which("strace")
     assert observer
     for name, before, after in (
+        *stale,
+        ("busy", enter, b"  store i64 %item, ptr @current\n"+enter),
+        ("foreign-root", drive, drive+b"  store i64 0, ptr @current\n"),
+        ("failed-detach", b"  store ptr null, ptr @current\n", b""),
         ("duplicate", spawn, spawn+spawn),
         ("claimed", spawn, b"  %bad = ptrtoint ptr %root to i64\n"
                            b"  call void @task_claim(i32 0, i64 %bad, i64 %bad)\n"+spawn),
@@ -544,6 +572,13 @@ def mapping_faults(folder, env):
         for faults, trap, order in (
             ([], b"", "MPMPRR"),
             (["mmap:1"], root, "M"),
+            # Zero is a successful mapping, but unusable as a handle.
+            # Pair the synthetic address with a simulated unmap so we
+            # never release the executable's own low address range.
+            (["mmap:1:zero", "munmap:1:zero"], root, "MR"),
+            (["mmap:1:zero", "munmap:1"], root, "MR"),
+            (["mmap:2:zero", "munmap:1:zero"], child, "MPMR"),
+            (["mmap:2:zero", "munmap:1"], child, "MPMR"),
             (["mprotect:1"], root, "MPR"),
             (["mprotect:1", "munmap:1"], root, "MPR"),
             (["mmap:2"], child, "MPM"),
@@ -554,8 +589,9 @@ def mapping_faults(folder, env):
         ):
             args = [observer, "-qq", "-o", log, "-e", "trace=mmap,mprotect,munmap"]
             for fault in faults:
-                call, when = fault.split(":")
-                args.extend(["-e", f"inject={call}:error=ENOMEM:when={when}"])
+                call, when, *zero = fault.split(":")
+                action = "retval=0" if zero else "error=ENOMEM"
+                args.extend(["-e", f"inject={call}:{action}:when={when}"])
             result = run(*args, exe, status=101 if faults else 0, env=env)
             assert result == (b"" if faults else b"42\n", trap), (faults, result)
             trace = log.read_text()
@@ -570,6 +606,8 @@ def mapping_faults(folder, env):
                         addr = line.split(" = ")[-1]
                         assert re.fullmatch("0x[0-9a-f]+", addr) and addr not in mappings
                         mappings.append(addr)
+                    elif re.search(r"= (?:NULL|0) \(INJECTED\)", line):
+                        mappings.append("NULL")
                 elif op == "P":
                     assert line.startswith(f"mprotect({mappings[-1]}, 4096, PROT_NONE)"), line
                 else:
