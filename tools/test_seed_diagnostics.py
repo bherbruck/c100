@@ -1915,6 +1915,32 @@ def secondary_proof_messages(cli, zero):
             src.write_text("module app; #terminates " + body)
             data = json.loads(run(cli, "check", src, "--json", status=1))
             assert all(d["code"] != "E0701" for d in data["diagnostics"]), data
+        # Replay a first-loop overflow only after evaluating the actual
+        # loop test and the short-circuit guard at a concrete argument.
+        loop = ("module app; #terminates u8 f(u32 cap) {u8 i=1;u8 a=254;u8 b=2;"
+                "while (i>0) #decreases(i) {if(cap<254||2>cap-254){return 0;}"
+                "return a+b;}return 0;}")
+        for op in ("a+b", "b+a", "a*b", "a+2"):
+            src.write_text(loop.replace("a+b", op))
+            args = ("check", src, "--json")
+            data = json.loads(run(cli, *args, status=1))
+            assert data == json.loads(run(zero, *args, status=1)), data
+            summary, detail = data["diagnostics"]
+            assert summary["code"] == "E0700" and detail["code"] == "E0701"
+            assert detail["message"] == "overflow refuted"
+            assert src.read_bytes()[detail["start"]:detail["end"]] == op.encode()
+        for changed in (loop.replace("i=1", "i=0"), loop.replace("i>0", "false"),
+                        loop.replace("cap<254", "cap>=254"),
+                        loop.replace("while", "a=0;while"),
+                        loop.replace("return a+b", "b=0;return a+b"),
+                        loop.replace("u32 cap", "u8 cap").replace("cap<254", "cap>=254"),
+                        loop.replace("u32 cap)", "u32 cap) #requires(cap<254)"),
+                        loop.replace("return a+b", "if(false){return a+b;}return 0")):
+            src.write_text(changed)
+            result = subprocess.run([cli, "check", src, "--json"], capture_output=True, timeout=15,
+                                    env={"PATH": "", "LC_ALL": "C"})
+            assert result.returncode in (0, 1) and not result.stderr, result
+            assert all(d["code"] != "E0701" for d in json.loads(result.stdout)["diagnostics"]), changed
     print("Matched ordered termination summaries, checked sites and eager counterexamples")
 
 
