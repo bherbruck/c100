@@ -9,7 +9,10 @@ writes the translation to standard output. It needs no C runtime.
 For a redistributable installation with the compiler, its source and a
 self-hosted archive writer, use [the direct package](direct-dist.md).
 In that package, [`bin/c100 self-rebuild --verify`](direct-dist.md#rebuild-an-installed-compiler-and-tools)
-checks stages 2 and 3 and rebuilds the bundled tools. Use
+checks stages 2 and 3 and rebuilds the bundled tools. Each stage also
+checks the same locked library, emits a library module and passes it
+to llc. The two extra object files are compared and discarded. They
+add no linker inputs. Use
 `bin/c100 self-rebuild -o NEW_DIR` to create a fresh installation.
 
 Start in a clean, writable directory. Set `release` to the absolute path

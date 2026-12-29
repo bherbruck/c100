@@ -304,7 +304,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|gzip|package)$/
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
-    FNR==1 { linker=compiler=first=formatter=verifier=0 }
+    FNR==1 { linker=compiler=first=formatter=verifier=libraryStage=0 }
     /^execve/ {
         print
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
@@ -325,7 +325,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             module=$12
             if (!sub(/[.]o$/, "", module) || assembled[module]++) reject()
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                !allowed(module) ||
+                !(allowed(module) || (self && module ~ /^\/proc\/self\/fd\/9\/rebuild\/catalog-stage[23]$/)) ||
                 $14!="-") reject()
             next
         }
@@ -364,8 +364,12 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 else if (stage==2 && $6=="--compiler") two++
                 else if (stage!=1 && ($6=="--test-interpret" || $6=="--test-print-result"))
                     replay[stage,$6]++
-                else reject()
-                verifier=1
+                else if (stage!=1 && ($6=="--inventory-strict-locked" || $6=="--project-locked-emit-llvm")) {
+                    replay[stage,$6]++
+                    libraryStage=stage
+                    libraryMode=$6
+                } else reject()
+                if (!libraryStage) verifier=1
             }
             generated++
             if ($2 ~ /\/bin\/c100-plan$/) {
@@ -413,6 +417,17 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         reject()
     }
+    libraryStage && /^(open|creat)/ {
+        if (!($2 in known) || !/flags=O_RDONLY/ || !/RESOLVE_BENEATH/ ||
+            !/RESOLVE_NO_SYMLINKS/) reject()
+        # Resolution first checks the empty project namespace for std/.
+        if ($1=="openat2(3, " && / = -1 ENOENT /)
+            libraryProbes[libraryStage,libraryMode,$2]++
+        else if ($1=="openat2(4, " && / = [0-9]+$/)
+            libraryReads[libraryStage,libraryMode,$2]++
+        else reject()
+        next
+    }
     (formatter || verifier) && /^(open|creat)/ { reject() }
     compiler && /^(open|creat)/ && / = [0-9]+$/ {
         if (mode=="--eval-project") {
@@ -445,14 +460,22 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
-        if (self) for (stage=2;stage<=3;stage++)
-            if (replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26) bad=1
+        if (self) for (stage=2;stage<=3;stage++) {
+            if (replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
+                replay[stage,"--inventory-strict-locked"]!=1 || replay[stage,"--project-locked-emit-llvm"]!=1 ||
+                !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
+            for (path in known)
+                if (libraryProbes[stage,"--inventory-strict-locked",path]!=1 ||
+                    libraryProbes[stage,"--project-locked-emit-llvm",path]!=1 ||
+                    libraryReads[stage,"--inventory-strict-locked",path]!=1 ||
+                    libraryReads[stage,"--project-locked-emit-llvm",path]!=1) bad=1
+        }
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
-        if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31+4*26 : 19)+89) exit 1
+        if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=1 || maps!=1 || fmtchecks!=1 ||
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 35+4*26 : 19)+89) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }

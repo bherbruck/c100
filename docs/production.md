@@ -56,6 +56,7 @@ a reproducible starting point for the remaining ports.
 - [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest. Compare stage 2 and 3 interpreter results, diagnostics and LLVM translations on all 26 cases.
 - [x] [Upgrade a source checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler) with the previous standalone release. Compare the resulting archive with the independent bootstrap.
 - [x] Publish a [compressed standalone release](direct-dist.md#publish-a-compressed-standalone-release) with the installed planner and C100 archive tools. Verify the decoded bytes and reject stale or competing output.
+- [x] Have stages 2 and 3 independently check the [locked standard library](direct-dist.md#rebuild-an-installed-compiler-and-tools). Compare strict proof reports, LLVM IR and object bytes before publication. The catalog covers all 25 bundled modules. Host adapters and additional runtime ports remain separate requirements.
 - [ ] Rebuild the full hosted runtime, library and tools from C100 on that path. Compare stages 2 and 3 and repeat the entire parity corpus.
 - [ ] Move runtime policy and compiler services to C100. Use narrow OS interfaces, keep foreign code opt-in and inventory every component and tool dependency.
 - [ ] Make the self-hosted toolchain the installed default after parity, publish the evidence and remove the old development engine from the distribution.
