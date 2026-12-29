@@ -53,7 +53,7 @@ a reproducible starting point for the remaining ports.
 ### Cutover checks
 
 - [x] [Build midpoint](seed-native.md) and arithmetic and contract failures using the installed C100 compiler, LLVM and a linker. Audit subprocesses and inputs offline with no C frontend, headers, stage zero, Make or Python. Reject unsupported features without fallback.
-- [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest.
+- [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest. Compare stage 2 and 3 interpreter results, diagnostics and LLVM translations on all 26 cases.
 - [x] [Upgrade a source checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler) with the previous standalone release. Compare the resulting archive with the independent bootstrap.
 - [x] Publish a [compressed standalone release](direct-dist.md#publish-a-compressed-standalone-release) with the installed planner and C100 archive tools. Verify the decoded bytes and reject stale or competing output.
 - [ ] Rebuild the full hosted runtime, library and tools from C100 on that path. Compare stages 2 and 3 and repeat the entire parity corpus.
@@ -107,8 +107,10 @@ both optimization settings. Keep timing separate from CI correctness.
   remain open in the [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
   [Arena and collection growth](../bench/alloc.md) and
   [UTF-8 and JSON](../bench/text.md) compare six builds with full output
-  checks. The first measurements exceeded the 2× CPU target for collection
-  growth, UTF-8 and JSON. Service and parallel comparisons remain open.
+  checks. The [bounded owner pool](../bench/alloc.md#bounded-owner-storage) brought
+  full O2 growth and arena churn to 1.09× and 1.62× the C CPU time on
+  the measured host. Fast code generation, UTF-8 and JSON still have
+  gaps. Service and parallel comparisons remain open.
 - [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
   workers. Preserve deterministic serial execution, isolation, ordered
   failures, cancellation, joins, generation lifetime and atomic output.
