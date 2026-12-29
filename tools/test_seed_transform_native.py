@@ -746,12 +746,23 @@ int test_runner(void) {
 
 
 LOCAL_LOANS = """module local;
-i32 plus(i32* x) { i32 n = *x; return *(&n) + 1; }
-void advance(mut i32* ptr, i32 step) { *ptr = *ptr + step; }
+i32 plus(i32* x) {
+    auto child = &*x;
+    i32 n = *child;
+    return *(&n) + 1;
+}
+void advance(mut i32* ptr, i32 step) {
+    auto shared = &*ptr;
+    i32 before = *shared;
+    auto child = &mut *ptr;
+    auto nested = &mut *child;
+    *nested = before + step;
+    #check(*child == *ptr);
+}
 i32 descend(mut i32* remaining) {
     if (*remaining == 0) { return 42; }
     *remaining = *remaining - 1;
-    return descend(remaining);
+    return descend(&mut *remaining);
 }
 i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
     dst[0] = 7;
@@ -763,13 +774,13 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
     if (src[0] == 1) { value = 2147483647; }
     auto shared = &value;
     auto alias = shared;
-    i32 added = plus(alias);
+    i32 added = plus(&*alias);
     auto exclusive = &mut value;
     *exclusive = added;
     i32 step = 1;
     advance(exclusive, *(&mut step));
     auto final = &value;
-    auto read = fn[final]() -> i32 { return *final; };
+    auto read = fn[final]() -> i32 { return *(&*final); };
     #check(src[0] != 2 && *(&value) == 42);
     dst[0] = cast<u8>(read());
     return value;
@@ -779,7 +790,7 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
 
 def local_budget(frames):
     # Overflow happens in plus, before advance. The recursive path
-    # forwards the same exclusive loan through 511 checked activations.
+    # reborrows the same exclusive loan through 511 checked activations.
     return """
 int test_runner(void) {
     const uint8_t tags[] = {0,1,2,3,4,0};
@@ -812,7 +823,11 @@ PROJECTED_LOANS = """module places;
 struct Head { bool ok; i16 value; };
 struct Row { i32 id; u8[9] bytes; Head head; };
 usize index(mut i32* calls) { *calls = *calls + 1; return 1; }
-void store(mut u8* p, u8 x) { *p = x; }
+void store(mut u8* p, u8 x) {
+    auto child = &mut *p;
+    *child = x;
+    #check(*(&*p) == x);
+}
 i32 update(slice_mut<Row> rows, slice<u8> src, slice_mut<u8> dst) {
     i32 calls = 0;
     auto field = &mut rows[index(&mut calls)].head.value;
@@ -881,7 +896,10 @@ SCALAR_LOANS = """module mixed;
 enum State { Idle, Ready };
 i32 reset(i32 old, mut i32* target) { *target = 0; return old; }
 void publish(mut bool* flag, mut State* state) {
-    *flag = true;
+    auto ok = &mut *flag;
+    *ok = true;
+    auto prior = &*state;
+    #check(*prior == State.Idle);
     *state = State.Ready;
 }
 i32 main() {
@@ -896,7 +914,8 @@ i32 main() {
     #check(reset(*(&((old))), &mut old) == 41 && old == 0);
     i32 value = 41;
     auto p = &value;
-    return *p + 1;
+    auto q = &*p;
+    return *q + 1;
 }
 """
 
@@ -1953,7 +1972,18 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0400", "i32 f(){auto a=[1,2];auto p=&a[0];*p=0;return *p;}"),
         ("E0700", "struct S{i32 x;};i32 f(){auto a=[S{x:1}];auto p=&a[0];return p.x;}"),
         ("E0700", "i32 f(){auto x=[1,2];auto p=&x;return (*p)[0];}"),
-        ("E0700", "i32 f(){i32 x=1;auto p=&x;auto q=&*p;return *q;}"),
+        ("E0600", "#pure i32 f(mut i32* p){auto q=&*p;return *q;}"),
+        ("E0500", "i32* f(i32* p){return &*p;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&x;auto q=&mut *p;return *q;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto q=&*p;auto r=&mut *q;return *r;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto q=&mut *p;*p=0;return *q;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto q=&mut *p;return *p+*q;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto q=&*p;auto g=fn[q]()->i32{return *q;};"
+                  "*p=0;return g();}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;auto q=&mut *p;while(*q>0){*p=0;}return 0;}"),
+        ("E0500", "i32 f(){auto a=[1,2];auto p=&mut a[0];auto q=&*p;a[1]=0;return *q;}"),
+        ("E0500", "i32 get(mut i32* a,i32* b){return *a+*b;}"
+                  "i32 f(){i32 x=1;auto p=&mut x;return get(&mut *p,&*p);}"),
         ("E0400", "i32 f(){return parallel_map(1);}"),
         ("E0301", "type F=f32;i32 f(){return missing;}"),
         ("E0500", "i32 f(){i32 n=4;auto op=fn[&n](i32 x)->i32{return x+n;};n=9;return op(2);}"),

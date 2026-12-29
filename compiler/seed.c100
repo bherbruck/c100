@@ -32485,7 +32485,15 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
         i32 root = bindingType(name);
         if (!irCoreLoan(ty)) { reject(700,t); }
         if (path == 0) {
-            if (root != pointee(ty)) { reject(700,t); }
+            if (irCoreLoan(root)) {
+                // The checker retained the named parent of &*p. The
+                // place is the value of p, so charge its load as well
+                // as its slot address. No read of the pointee occurs.
+                if (pointee(root) != pointee(ty) || (mutPtr(ty) && !mutPtr(root))) {
+                    reject(700,t);
+                }
+                irCoreCharge(1);
+            } else { if (root != pointee(ty)) { reject(700,t); } }
             irCorePlace(name);
         } else {
             if ((!sequence(root) && !recordType(root)) ||
@@ -33245,8 +33253,9 @@ void irProfile(i32 first) {
         if (core && k == MOVE) { reject(700,i); }
         if (core && k == 38) {
             // Explicit captures are skipped as a group below. Other
-            // places start with a name or a checked view. Let the
-            // parser attribute invalid scalar operands to their spans.
+            // places start with a name, checked view or dereference.
+            // projectedRoot requires a named parent for a reborrow.
+            // Let the parser locate invalid scalar operands.
             i32 name = i+1;
             if (kind(name) == MUT) { name = name+1; }
             while (kind(name) == 40) { name = name+1; }
@@ -33256,8 +33265,8 @@ void irProfile(i32 first) {
             if (root == DECIMAL && (kind(name+1)==41 || kind(name+1)==59 || kind(name+1)==44)) {
                 invalidBorrowPlace(name);
             }
-            if (root != ID && !viewKeyword(root) && root != INT && root != TRUE &&
-                root != FALSE && root != 45 && root != CAST) { reject(700,i); }
+            if (root != ID && !viewKeyword(root) && root != 42 && root != INT &&
+                root != TRUE && root != FALSE && root != 45 && root != CAST) { reject(700,i); }
         }
         if (core && k == MUT && kind(i-1) != 38) {
             // A typed exclusive binding must have the form mut T*.
