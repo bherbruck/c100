@@ -206,6 +206,51 @@ checks, staging, trap reporting and teardown.
    acknowledgment. Both compilers must reject a lost join, a double
    join and a borrowed view crossing the wait at identical spans.
 
+#### Multiplexing pooled process jobs and input
+
+The installed Linux x86-64 emitter now includes a private `@cpuBatch`
+entry when a selected async program uses the process pool. No C100 syntax
+calls it yet. The [test harness](../tools/test_worker_limits.py) binds
+one checked [pair](../tests/parallel/cpu_pair.c100) with copied inputs,
+a private result array and an explicit suspension check. It keeps the
+generated job dispatcher, contracts, input reader, driver and worker
+shutdown. Ordinary `parallel` statements still execute synchronously.
+
+* The current fiber reserves one two-job batch before pool growth. A
+  second pair or ordinary map from a sibling traps with T0007 at
+  the competing request. No extra pool starts. Launch handshakes and
+  completions each park the owner on one private socket, in slot order.
+* [`notifyJobs`](../tools/pack-ir.c100) combines that socket and at most
+  one eligible descriptor reader in one Linux `poll`. It retries EINTR,
+  blocks only when idle, and probes without waiting if the executor has
+  work. The FIFO receives the whole tied timer group first, then the
+  selected input reader, then the owner if ready. A worker notification
+  clears its registration before dispatch. Only the resumed owner can
+  consume an acknowledgment and check the published worker state.
+* Cancellation marks the waiting owner and leaves the mandatory join
+  intact. Both workers drain. Their checked failures still compete by
+  original index, preserving the winning span. On success the caller
+  can publish both staged values only if the owner remains uncancelled.
+  Startup, poll and protocol failures drain the recorded pool before
+  releasing its mapping.
+
+The same `test_worker_limits.py` command runs this test at O0 and O2.
+[Two pipes](../tests/parallel/cpu_barrier.ll) keep both workers inside
+the generated job until a sibling task has read both claims on standard
+input and slept for seven virtual ticks. The first owner is cancelled
+before release and sees its original values. Another owner then reuses
+the pool and returns 42 at tick 14. The harness checks acknowledgment
+order, overlapping admission, interrupted and failed polls, partial
+launch, two failing workers and reap before unmap. It also replays the
+ordinary one-worker pair using the cold interpreter.
+
+The private entry lacks a cold or staged nonblocking join, a replay
+format for external CPU readiness, live generation pinning, general
+admission and a shared-memory implementation. It uses virtual timers,
+with no bound on elapsed time. Public suspension syntax needs these
+backend and ownership checks first. The separate thread prototype below
+still uses test-only callbacks.
+
 #### Waiting for shared-memory work
 
 The C100 `next_turn` policy samples a shared wake counter before checking

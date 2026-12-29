@@ -192,6 +192,84 @@ def trace_workers(folder, exe, backend, expected, output):
     assert "clone3(" not in calls and calls.count("clone(") == len(threads)
 
 
+def cpu_jobs(folder, stream, tools, observe):
+    """Bind a checked scalar pair to the private suspending ABI."""
+    root = ROOT / "tests/parallel"
+    fixture = root / "cpu_pair.c100"
+    sample = fixture.read_bytes()
+    start = sample.index(b"parallel {")
+    end = sample.index(b"}", start) + 1
+    failed = f"T0007 at [{start},{end})\n".encode()
+
+    def bind(entry, data=sample, gated=False):
+        unit = command([stream, "--async", entry, *(["--stdin"] if gated else [])], data)
+        # Accept exactly the checked two-store, non-cancellable i32 pair.
+        calls = re.findall(rb"^%x\d+ = call i64 @batch\(i32 %next, ptr @job\d+,.+$", unit, re.M)
+        call, = [c for c in calls if c.endswith(f", i32 {start}, i32 {end})".encode())]
+        args = call.split(b"@batch(")[1][:-1].split(b", ")
+        assert args[6:9] == [b"i1 false"] * 3 and args[-2:] == [f"i32 {start}".encode(), f"i32 {end}".encode()]
+        branch = b"%commit = call i1 @cpuBatch(" + b", ".join(args[:3] + args[4:5] + args[6:8] + args[-2:]) + b")"
+        body = unit.split(call)[1].split(b" = call i1 @cancelled()", 1)[0].rsplit(b"\n", 1)[0]
+        assert body.count(b"store i32 ") == 2 and b"call " not in body and b"br " not in body
+        return unit.replace(call + body, branch + b"\nbr i1 %commit, label %publish, label %joined\npublish:"
+                            + body + b"\nbr label %joined\njoined:")
+
+    witness = folder / "pair.trace"
+    witness.write_bytes(command([ZERO, "run", fixture, "--async", "pair", "--trace"]))
+    replay = json.loads(command([ZERO, "schedule", fixture, "pair", "--replay", witness]))
+    assert replay["reproduced"] and replay["trace"] == json.loads(witness.read_bytes())
+    assert replay["trace"]["value"] == 42
+    borrowed = sample.replace(b"await yield_now();", b"i32[1] x=[1]; auto loan=view(x,0,1); await yield_now();"
+                              b" #check(loan[0]==1);")
+    site = borrowed.index(b"await yield_now()")
+    error = f"E0500 at [{site},{site+len(b'await yield_now()')})\n".encode()
+    assert command([stream, "--async", "pair"], borrowed, 1) == error
+    assert command([stream, "--async", "busy"], sample).count(b"call i1 @cpuBatch(") == 0
+    pair = bind("pair")
+    busy = bind("busy")
+    overlap = sample.replace(b"auto b = spawn pair();", b"auto b = spawn other();") + b"""
+async i32 other(){
+    await yield_now();
+    i32[2] src=[1,2];
+    i32[2] dst=[0,0];
+    parallel_map(src,dst,first,2);
+    return dst[0];
+}
+"""
+    ordinary = bind("busy", overlap)
+    other = overlap.index(b"parallel_map(")
+    refused = f"T0007 at [{other},{overlap.index(b';',other)})\n".encode()
+    both = bind("pair", sample.replace(b"a = 21", b"a =100").replace(b"b = 10", b"b = 99"))
+    requirement = sample.index(b"#requires")
+    trap = f"T0004 at [{requirement},{requirement+len(b'#requires(n < 100)')})\n".encode()
+    gated = bind("gated", gated=True)
+    release, = re.findall(rb"^define internal void (@f\d+)\(i32 %depth\)", gated, re.M)
+    job, = re.findall(rb"^define internal i1 @job\d+\(.+?\) \{$", gated, re.M)
+    gated = gated.replace(job, job + b"\n  call void @holdJob()")
+    gated = gated.replace(b"call void " + release + b"(", b"call void @releaseJobs(")
+    for level in (0, 2):
+        _, exe = compile_module(folder, "cpu-pair", pair, level, tools)
+        observe(exe, 42, 2, cpu=True)
+        observe(exe, 42, 2, "poll:error=EINTR:when=3", cpu=True)
+        observe(exe, 101, 2, "poll:error=EIO:when=3", failed, cpu=True)
+        observe(exe, 101, 1, "fork:error=EAGAIN:when=2", failed, cpu=True)
+        _, exe = compile_module(folder, "cpu-busy", busy, level, tools)
+        observe(exe, 101, 1, diagnostic=failed, cpu=True)
+        _, exe = compile_module(folder, "cpu-overlap", ordinary, level, tools)
+        observe(exe, 101, 1, diagnostic=refused, cpu=True)
+        _, exe = compile_module(folder, "cpu-fail", both, level, tools)
+        observe(exe, 101, 2, diagnostic=trap, cpu=True)
+        ports = (*os.pipe(), *os.pipe())
+        try:
+            gate = (root / "cpu_barrier.ll").read_bytes().replace(b"GATE_READ", str(ports[2]).encode())
+            gate = gate.replace(b"GATE_WRITE", str(ports[3]).encode())
+            _, exe = compile_module(folder, "cpu-gated", gated + gate, level, tools)
+            observe(exe, 42, 2, cpu=True, ports=ports)
+        finally:
+            for fd in ports:
+                os.close(fd)
+
+
 def async_jobs(folder, stream, tools):
     """Bind only the private fixture to the real pool and task descriptor paths."""
     root = ROOT / "tests/parallel"
@@ -239,19 +317,20 @@ def async_jobs(folder, stream, tools):
         binding = (root / "async_jobs.ll").read_bytes().replace(b"@JOB", job)
         return unit + b"\n" + binding + (root / platform).read_bytes()
 
-    def observe(exe, status, forks, fault="", diagnostic=b"", threads=0):
+    def observe(exe, status, forks, fault="", diagnostic=b"", threads=0, cpu=False, ports=()):
         trace = folder / "drain.trace"
         args = ["strace", "-qq", "-o", trace, "-e", "trace=fork,wait4,poll,read,sendto,shutdown,clone,clone3,futex,mmap,munmap"]
         if fault:
             args += ["-e", "inject=" + fault]
-        with subprocess.Popen([*args, exe], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        src, dst = ports[:2] if ports else (subprocess.DEVNULL, subprocess.PIPE)
+        with subprocess.Popen([*args, exe], stdin=src, stdout=dst, pass_fds=ports[2:],
                               stderr=subprocess.PIPE, start_new_session=True) as p:
             try:
                 out, err = p.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGKILL)
                 raise
-        assert (p.returncode, out) == (status, b""), (status, p.returncode, out, err)
+        assert (p.returncode, out or b"") == (status, b""), (status, p.returncode, out, err)
         if diagnostic.endswith(b" "):
             assert err.startswith(diagnostic), err
         else:
@@ -261,8 +340,20 @@ def async_jobs(folder, stream, tools):
         joined = re.findall(rb"^wait4\((\d+),.* = \1$", calls, re.M)
         assert len(launched) == forks and launched == joined, calls
         assert bool(fault) == (b"(INJECTED)" in calls)
+        if cpu:
+            shared, = re.findall(rb"^mmap\(NULL, 1048928, .* = (0x[a-f0-9]+)$", calls, re.M)
+            release = b"munmap(" + shared + b", 1048928)"
+            assert calls.count(release) == 1 and calls.index(release) > calls.rindex(b"wait4("), calls
+            if status == 42:
+                # The work itself can complete in either order. Both
+                # handshakes and each join consume slot 0 then slot 1.
+                received = re.findall(rb"^read\(([1-9][0-9]*), .* = 1$", calls, re.M)
+                assert len(set(received)) == 2 and received == received[:2] * (3 if ports else 2), calls
+            if ports:
+                assert b"fd=0, events=POLLIN" in calls and calls.count(b"read(0, ") == 4, calls
         if status == 42 and forks:
-            assert b"poll(" in calls and calls.count(b"sendto(") == 20, calls
+            sends = (4 if ports else 2) if cpu else 20
+            assert b"poll(" in calls and calls.count(b"sendto(") == sends, calls
         workers = re.findall(rb"^clone\(.*CLONE_VM.*CLONE_THREAD.*CLONE_CHILD_CLEARTID.* = (\d+)$", calls, re.M)
         allowed = threads if isinstance(threads, tuple) else (threads,)
         assert len(workers) in allowed and b"clone3(" not in calls, calls
@@ -282,6 +373,7 @@ def async_jobs(folder, stream, tools):
                 # the owner. Worker notifications run on separate threads.
                 assert calls.count(b"FUTEX_WAKE_PRIVATE") == 22, calls
 
+    cpu_jobs(folder, stream, tools, observe)
     for old, new in (
         (b"bool complete = await replies;", b"bool complete = false;"),
         (b"bool complete = await replies;", b"bool complete = await replies; bool again = await replies;"),
