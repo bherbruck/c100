@@ -4047,6 +4047,19 @@ i32 rebuildReplay() {
         if (scheduleText(next-5,DIST_MODULE)==next && scheduleText(file,DIST_TESTS)<0) {
             if (p+next-file>=size || !sameRange(file,next+1,p)) { return 2; }
             p=replayPair(p+next-file+1,84,0);
+            // Resolve the installed entry with its actual import and
+            // platform grants. The shared frames library has no imports.
+            i32 entry=scheduleText(file,DIST_EXAMPLES);
+            if (entry>=0) {
+                i32 grant=71; // G for ordinary project locks
+                /* network/ */ i32 network=scheduleText(entry,26933185845474030);
+                // frames uses ordinary checking, secure needs the TLS profile.
+                if (network>=0 && scheduleText(network,3978712086886)<0) {
+                    grant=78; // N for loopback
+                    if (scheduleText(network,3501182218995)>=0) { grant=83; }
+                }
+                p=replayPair(p,grant,0);
+            }
             if (p<0) { return 2; }
         }
         file=next+1;

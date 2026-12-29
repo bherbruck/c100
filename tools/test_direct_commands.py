@@ -6015,8 +6015,17 @@ def rebuild_transcript(planner):
         paths = [str(Path(e.name).relative_to(NAME)).encode() for e in archive
                  if e.isfile() and e.mode == 0o644]
     inventory = b"\0B" + b"\0".join(paths) + b"\0\0"
-    sources = [path + b"\0T0+-0+-" for path in paths
-               if path.endswith(b".c100") and not path.startswith(b"tests/")]
+    sources = []
+    for path in paths:
+        if not path.endswith(b".c100") or path.startswith(b"tests/"):
+            continue
+        item = path + b"\0T0+-0+-"
+        if path.startswith(b"examples/"):
+            grant = b"G"
+            if path.startswith(b"examples/network/") and not path.endswith(b"/frames.c100"):
+                grant = b"S" if path.endswith(b"/secure.c100") else b"N"
+            item += grant + b"0+-0+-"
+        sources.append(item)
     prefix = inventory + b"".join(sources)
 
     def observation(mode, status, shape):
@@ -6057,6 +6066,8 @@ def rebuild_transcript(planner):
         for wrong in (good[:-1], good+b"\0", good+b"\n", good[0:2]+good[9:]):
             check(wrong)
         for old, new in (
+            (b"N0+-0+-", b"G0+-0+-"), (b"S0+-0+-", b"N0+-0+-"),
+            (b"G0+-0+-", b""), (b"G0+-0+-", b"G0--0--"),
             (b"T0+-0+-", b"T0--0--"), (b"T1-+1-+", b"T0+-0+-"),
             (b"C0--0--", b"C0+-0+-"), (b"C1-+1-+", b"C1-+0--"),
             (b"I101-+101-+", b"I0+-0+-"), (b"I0+-0+-", b"I101-+101-+"),

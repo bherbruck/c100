@@ -3124,11 +3124,21 @@ fail if a trap returns normally, a rejected program produces LLVM,
 or a successful translation emits nothing. The installed test command
 also checks the interpreter's actual values, diagnostic codes and spans.
 
-On the 97-source package, the replay phase went from 899 successful
-process launches to 532. This count includes the shell and 350 stage
-invocations. A single C100 verdict replaces 175 status comparisons.
+Both stages also check the 37 packaged examples and compare the complete
+project locks. A lock includes the entry and its resolved dependencies.
+The 33 ordinary checks include the shared frames library. Three examples
+use the Linux loopback profile and one uses loopback TLS. Lock generation
+does not open sockets or load the TLS provider. The offline audit counts
+the 59 standard module reads and three local frames imports per stage.
+It rejects unexpected imports, writes and unsafe path resolution.
+
+On the 97-source package, the original replay phase used 899 successful
+process launches. A single C100 verdict replaces 175 status comparisons.
 The adapter skips `cmp` for pairs of empty, readable regular files.
-Every nonempty pair still goes through `cmp`. To check the count, trace
+Every nonempty pair still goes through `cmp`. This reduced the same
+work to 532 launches. The 37 new example comparisons bring the total
+to 643, including the shell, 424 compiler runs and 37 lock comparisons.
+To check the count, trace
 `execve` with `strace -f` for the `compare_cases` block and its verdict
 in [package-ir.sh](../tools/package-ir.sh). Count successful launches,
 including the shell, and exclude later packaging and linking.
