@@ -536,6 +536,12 @@ Four scalars provide the table, directory, name and open result. Six
 callbacks read the count, stage metadata, read and store path bytes,
 publish the count and abort. A missing terminator or full table cannot
 advance the visible count.
+The compiler-only `//+entr` block checks [editor project
+entries](seed-editor.md#editing-a-project-entry). Its first function takes
+a directory, a file name and five callbacks to open, record, inspect,
+read the mode and close. The second takes the pin flag, two names and
+four callbacks to initialize tracking, open validated files, close a
+rejected set and publish the complete descriptor set.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
