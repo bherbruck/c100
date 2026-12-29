@@ -86,7 +86,7 @@ int main(void) {
     }
     ins(K_CONST,TMP,0,0,42);
     ins(K_RET,0,TMP,0,1);
-    decl.codegen=&f;
+    metadata.codegen=&f;
     Context c={0};
     Outcome out=evaluate(&c,&decl,NULL,100000);
     assert(!out.trap && out.value==42);

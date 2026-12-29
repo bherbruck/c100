@@ -18,7 +18,8 @@ PROBE = r"""
 static Source source;
 static Type int_type={.kind=TY_INT}, signature={.kind=TY_FN,.elem=&int_type};
 static Node param={.kind=N_PARAM,.type=&int_type};
-static Node decl={.kind=N_FUNC,.params=&param,.type=&signature};
+static NodeExtra metadata={.params=&param};
+static Node decl={.kind=N_FUNC,.extra=&metadata,.type=&signature};
 static Ins seq[]={
     {K_CONST,6,0,0,3},
     {K_CONST,2,0,0,7}, /* self */
