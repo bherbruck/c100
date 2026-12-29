@@ -64,6 +64,13 @@ python3 tools/test_seed_parity.py --imports --zero build/c100 --cli "$direct/c10
     --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" --baseline docs/import-parity.json --report build/import-parity.json
 ```
 
+Both commands also compare the token streams of every entry file, even
+when it fails checking. With an unavailable root, the scanner must return
+the same ordered half-open byte spans as the bootstrap. On a lexical
+failure it must return the first code and byte range without partial
+output. The `tokens` counts distinguish successful scans, rejected scans
+and total spans. Each imported variant counts its entry once.
+
 The second command checks imported graphs. Its baseline keeps separate
 counts for standard modules, examples and literal graphs. More accepted
 examples cannot offset a lost rejection in the literal corpus. The gate

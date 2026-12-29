@@ -160,6 +160,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     groups = {name: Counter() for name in ("std", "example", "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
     changed_revisions = 0
+    token_totals = Counter()
     libraries = Counter()
     gaps = []
     seen = set()
@@ -192,6 +193,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                 revision, expected = check([zero, *args], files=files)
                 actual, got = check([cli, *args], files=files)
                 data = files[ENTRY]
+                compare_tokens(zero, cli, root / ENTRY, data, origin, token_totals)
                 if opt and expected is None and got is None:
                     source = root / ENTRY
                     flags = ["--root", root]
@@ -243,6 +245,8 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     report = dict(schema=1, mode="imports", installedCLI=True, corpusSHA256=corpus.hexdigest(),
                 inputs=len(seen), counts=counts, groups=groups, outcomes=outcomes,
                 revisionMismatches=changed_revisions, gaps=gaps)
+    assert sum(token_totals[k] for k in ("accepted", "rejected")) == report["inputs"]
+    report["tokens"] = token_totals
     if opt:
         assert sum(emission.values()) + sum(libraries.values()) == counts["accepted"]
         report["llvm"] = emission
@@ -258,6 +262,33 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
         if key in report:
             print("Imported", key, json.dumps(report[key], sort_keys=True))
     return report
+
+
+def compare_tokens(zero, cli, source, data, origin, totals):
+    # Include invalid input. Tokenization neither opens imports nor
+    # requires the rest of the file to parse or typecheck.
+    args = ["tokens", source, "--root", source.parent / "missing-token-root"]
+    ref, direct = (subprocess.run([tool, *args], env={"PATH": "", "LC_ALL": "C"},
+                                  input=b"", timeout=15, capture_output=True)
+                   for tool in (zero, cli))
+    assert ref.returncode in (0, 1) and direct.returncode == ref.returncode, (
+        origin, ref.returncode, direct.returncode, direct.stderr[:120])
+    if ref.returncode:
+        assert not ref.stdout and not direct.stdout, origin
+        code = re.match(re.escape(os.fsencode(source)) + rb":([0-9]+)-([0-9]+): (E[0-9]{4}) ", ref.stderr)
+        assert code, (origin, ref.stderr[:120])
+        span = code[3] + b" at [" + code[1] + b"," + code[2] + b")\n"
+        assert direct.stderr == span, (origin, span, direct.stderr[:120])
+        totals["rejected"] += 1
+        return
+    assert not direct.stderr and not ref.stderr and direct.stdout == ref.stdout, origin
+    previous = 0
+    for line in direct.stdout.splitlines():
+        start, end = map(int, line.split())
+        assert previous <= start < end <= len(data), (origin, line)
+        previous = end
+        totals["spans"] += 1
+    totals["accepted"] += 1
 
 
 def check(argv, data=None, *, files=None, specializations=None):
@@ -576,6 +607,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     execution = Counter()
     emission = Counter()
     counts = Counter()
+    token_totals = Counter()
     libraries = Counter()
     gaps = []
     corpus = hashlib.sha256()
@@ -587,6 +619,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         revision, expected = check([zero, "check", source, "--json"], specializations=contexts)
         got = check([stream, "--check"], data)
         if cli:
+            compare_tokens(zero, cli, source, data, origin, token_totals)
             actual_contexts = []
             actual_revision, diagnostic = check([cli, "check", source, "--json"],
                                                 specializations=actual_contexts)
@@ -634,6 +667,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
         report["bindings"] = index
+        assert sum(token_totals[k] for k in ("accepted", "rejected")) == report["inputs"]
+        report["tokens"] = token_totals
     if opt:
         print("LLVM emission for checked i32 main() declarations", json.dumps(emission, sort_keys=True))
         assert sum(emission.values()) + sum(libraries.values()) == counts["accepted"]
@@ -679,6 +714,7 @@ def enforce_baseline(previous, report):
         if report["revisionMismatches"] > previous["revisionMismatches"]:
             raise SystemExit("More import revision mismatches")
     metrics = {
+        "tokens": ("accepted", "rejected", "spans"),
         "libraryLLVM": ("verified", "explicitAdapter"),
         "bindings": previous.get("bindings", {}).keys(),
         "llvm": ("verified", "explicitAdapter"),
