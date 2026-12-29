@@ -390,6 +390,33 @@ i32 main(){return first(39);}
                 assert ask("reload 5")["semantic_reused"] >= 2
                 row = ask("call main",False)
                 assert row["trap"] == "T0002" and row["start"] == bad.index("1/("), row
+
+            # Parentheses shift tokens without adding instructions.
+            # Move short and long bodies across overlapping ranges in
+            # both directions, then change only the byte displacement.
+            moved = """module moved;
+i32 pad(){return 2;}
+i32 short(){return 40;}
+i32 route(i32 n){
+    #check(n>=0 && n<2);
+    i32 x=short();
+    while(n>0){n=n-1;x=x+pad();}
+    return x;
+}
+i32 main(){return route(1);}
+"""
+            src.write_text(moved)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                edits = ("(3)", "4", "("*12+"5"+")"*12, "6", " 7  ", "2")
+                for rev, expr in enumerate(edits, 1):
+                    text = moved.replace("return 2;", f"return {expr};")
+                    src.write_text(text)
+                    row = ask(f"reload {rev}")
+                    assert row["semantic_reused"] == 3, row
+                    assert ask("call main")["value"] == 40 + int(expr.strip(" ()"))
+                    trap = ask("call route -1", False)
+                    assert trap["trap"] == "T0003", trap
+                    assert text[trap["start"]:trap["end"]] == "#check(n>=0 && n<2);", trap
     print("Stationary callers remapped moved targets, traps and handles")
 
 

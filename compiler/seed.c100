@@ -11799,6 +11799,42 @@ i32 liveMovedType(i32 ty,i32 site) {
     return STRUCT_BASE+target;
 }
 
+// The bulk primitive restores a closed range at the old indices.
+// Touch only the intersection of the two bodies so adjacent checked
+// declarations are never clobbered. Move overlapping columns away
+// from the short edge, then fill that edge from the immutable image.
+void liveBodyTokens(i32 open,i32 last,i32 tokens,i32 bytes) {
+    if (tokens==0 && io_lock(46,open,last)==1) {
+        if (bytes!=0) {
+            while (open<=last) {
+                set(START,open,io_get(START,open)+bytes);
+                set(END,open,io_get(END,open)+bytes);
+                open=open+1;
+            }
+        }
+        return;
+    }
+    if (tokens>0 && open<=last-tokens && io_lock(46,open,last-tokens)==1) {
+        while (open<=last-tokens) {
+            liveMoveToken(last,last-tokens,bytes);
+            last=last-1;
+        }
+    }
+    if (tokens<0 && open-tokens<=last && io_lock(46,open-tokens,last)==1) {
+        while (open-tokens<=last) {
+            liveMoveToken(open,open-tokens,bytes);
+            open=open+1;
+        }
+    }
+    // Also handles disjoint bodies and adapters without bulk access.
+    while (open<=last) {
+        set(START,open,liveOld(START,open-tokens)+bytes);
+        set(END,open,liveOld(END,open-tokens)+bytes);
+        set(KIND,open,liveOld(KIND,open-tokens));
+        open=open+1;
+    }
+}
+
 // A reused body has the same tokens but may start at a different byte,
 // token or instruction. Copy only the metadata the VM consumes.
 // Branches are instruction-relative here, while calls name declarations.
@@ -11821,21 +11857,23 @@ bool liveReuse(i32 s) {
     i32 last = io_get(VALUE,s+1);
     i32 open = io_get(VM_FRAME,LIVE_OPEN+cacheIndex);
     i32 bytes = start(open)-liveOld(START,open-tokens);
-    // An exact layout allows direct copies of the same three checked
-    // token columns and instruction columns. Still rebuild all bindings,
-    // type references and call edges below. An old adapter returns zero.
-    if (tokens==0 && bytes==0 && io_lock(46,open,last)==1) { open=last+1; }
-    while (open <= last) {
-        set(START,open,liveOld(START,open-tokens)+bytes);
-        set(END,open,liveOld(END,open-tokens)+bytes);
-        set(KIND,open,liveOld(KIND,open-tokens));
-        open = open+1;
-    }
-    bool copied=tokens==0 && offset==0 && exitPC<VM_CODE_CELLS && io_lock(47,pc,exitPC)==1;
+    liveBodyTokens(open,last,tokens,bytes);
+    // Token shifts can leave instruction positions unchanged. Rebase
+    // sites and token operands in place while rebuilding the bindings.
+    bool copied=offset==0 && exitPC<VM_CODE_CELLS && io_lock(47,pc,exitPC)==1;
     while (pc <= exitPC) {
-        i32 op = liveOld(VM_OP,pc);
-        i32 arg = liveOld(VM_ARG,pc);
-        i32 site = liveOld(VM_SITE,pc);
+        i32 op=0;
+        i32 arg=0;
+        i32 site=0;
+        if (copied) {
+            op=io_get(VM_OP,pc);
+            arg=io_get(VM_ARG,pc);
+            site=io_get(VM_SITE,pc);
+        } else {
+            op=liveOld(VM_OP,pc);
+            arg=liveOld(VM_ARG,pc);
+            site=liveOld(VM_SITE,pc);
+        }
         i32 t = site+tokens;
         if (op == VM_CALL) {
             arg = io_get(VM_MID,arg);
@@ -11892,7 +11930,10 @@ bool liveReuse(i32 s) {
         if (op == VM_UNARY && kind(t) == CAST) { set(RIGHT,t,liveOld(RIGHT,site)+tokens); }
         if (copied) {
             vmObserve(op,t);
-            if (op==VM_CALL) { set(VM_ARG,pc,arg); }
+            if (tokens!=0) { set(VM_SITE,pc,t); }
+            if (op==VM_CALL || (tokens!=0 && (op==VM_RETURN || op==VM_POST || op>=VM_GUARD))) {
+                set(VM_ARG,pc,arg);
+            }
         } else { vmEmit(op,arg,t); }
         pc = pc+1;
     }
