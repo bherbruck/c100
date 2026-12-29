@@ -1626,6 +1626,83 @@ def check_predicates(issue, replay, interchange):
         assert replay(src,good,"accept",1).startswith(b"E0700")
 
 
+def extract_bits(n,m,shift,name="pick",divide=True):
+    value = f"(x/{1<<shift})" if divide else "x"
+    return (f"#pure #terminates u{m} {name}(u{n} x)"
+            f"{{return cast<u{m}>({value}%{1<<m});}}").encode()
+
+
+def bit_oracle(scan,folder,stream,zero):
+    # Exercise every field placement, including unaligned shifts and the
+    # highest bit of a u64. The execution oracle uses shifts and masks.
+    count = 0
+    prefix = b"module packed;"
+    for n,m in ((16,8),(32,8),(32,16),(64,8),(64,16),(64,32)):
+        functions = [extract_bits(n,m,s,f"f{s}") for s in range(n-m+1)]
+        rows = scan(prefix+b"".join(functions))["functions"]
+        assert len(rows)==n-m+1
+        for shift,row in enumerate(rows):
+            assert row["rule"]=="unsigned-field-v1" and row["signed"] is False
+            assert (row["inputWidth"],row["width"],row["bitOffset"])==(n,m,shift)
+        count += len(rows)
+        words = (0,(1<<n)-1,1<<(n-1),0xBADC0FFEE0DDF00D % (1<<n))
+        calls = [f"#check(f{s}({x})=={(x>>s)&((1<<m)-1)});" for s in range(n-m+1) for x in words]
+        source = prefix+b"".join(functions)+b"i32 trial(){"+("".join(calls)+"return 42;}").encode()
+        tmp = folder/"extraction.c100"
+        tmp.write_bytes(source)
+        assert run(folder,stream,"--eval","trial",data=source)==b"42\n"
+        assert run(folder,zero,"eval",tmp,"trial")==b"42\n"
+    assert count==190
+
+
+def check_bits(issue,replay,interchange):
+    prefix = b"module packed;"
+    for n,m,shift in ((16,8,8),(32,16,13),(64,8,32),(64,32,0),(64,32,32)):
+        src = prefix+extract_bits(n,m,shift,divide=shift!=0)
+        good = interchange(src,"pick")
+        assert interchange(src.replace(b" x)",b" word)").replace(b"(x",b"(word"),"pick")==good
+        shifted = prefix+extract_bits(n,m,(shift+1)%(n-m+1))
+        assert replay(shifted,good,"pick",1).startswith(b"E0700")
+        if shift==0:
+            explicit = prefix+extract_bits(n,m,0)
+            assert interchange(explicit,"pick")!=good
+            assert replay(explicit,good,"pick",1).startswith(b"E0700")
+        rows = good.splitlines(keepends=True)
+        data = rows[-(2+m//2):]
+        assert all(line.startswith(b"bit ") for line in data)
+        numbers = [list(map(int,line.split()[1:])) for line in data]
+        assert numbers[0]==[shift,m,n-shift,n-shift-m]
+        mapping = sum(numbers[1:-1],[])
+        assert mapping[::2]==list(range(m)) and mapping[1::2]==list(range(shift,shift+m))
+        assert sum(x<<(16*j) for j,x in enumerate(numbers[-1]))==((1<<m)-1)<<shift
+        if (n,m,shift) not in ((64,8,32),(64,32,0)):
+            continue
+        for i in range(-len(data),0):
+            for j in range(1,5):
+                fields = rows[i].split()
+                fields[j] = str(int(fields[j]) ^ 1).encode()
+                forged = rows.copy()
+                forged[i] = b" ".join(fields)+b"\n"
+                assert replay(src,b"".join(forged),"pick",1).startswith(b"E0700")
+        for bad in (good+rows[-1],good[:-len(rows[-1])],good.replace(rows[-2],rows[-3]),
+                    good.replace(b"bit ",b"bit 0",1),good.replace(data[0],b"bit 2147483647 1 1 1\n")):
+            assert replay(src,bad,"pick",1).startswith(b"E0700")
+    src = prefix+extract_bits(64,8,32)
+    good = issue(src,"pick")
+    # Change the typed expression and all header occurrences together.
+    # Evidence must establish exact powers and the target width.
+    for old,new in ((b"4294967296",b"4294967297"),(b"%256",b"%255")):
+        assert replay(src.replace(old,new),good.replace(old,new),"pick",1).startswith(b"E0700")
+    for old,new in ((b"4294967296",b"3"),(b"4294967296",b"0"),(b"%256",b"%255"),
+                    (b"4294967296",b"9223372036854775808"),(b"u64",b"usize"),(b"u8",b"u16"),
+                    (b"/",b"%"),(b"return",b"#check(true);return"),(b"#pure ",b""),
+                    (b"#terminates ",b""),(b"x){",b"x)#requires(x>0){")):
+        bad = src.replace(old,new)
+        assert bad!=src
+        assert issue(bad,"pick",1).startswith(b"E070"),bad
+        assert replay(bad,good,"pick",1).startswith(b"E070"),bad
+
+
 SHARE = (b"module workers; #pure #terminates usize f(usize n,usize p){if(p<1){return 1;}"
          b"usize q=n/p;if(q==0){return 1;}return q;}")
 
@@ -1786,6 +1863,7 @@ def coverage(folder, stream, zero):
                                                  data=data+b"\0"+proof))
         return seen
 
+    bit_oracle(scan,folder,stream,zero)
     share_oracle(scan)
     status_oracle(scan)
     assert not scan(b"module empty;")["functions"]
@@ -1906,6 +1984,11 @@ def coverage(folder, stream, zero):
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
             assert row["certificate"] == ref["certificate"], (source,row["function"])
+            if ref["rule"] == "unsigned-field-v1":
+                assert source.name=="workers.c100" and row["inputWidth"]==64
+                assert (row["width"],row["bitOffset"])=={"job_kind":(8,32),"job_data":(32,0)}[row["function"]]
+                assert {**ref,"trusted":row["trusted"]}==row
+                exchange(row,ref)
             if ref["rule"] == "guarded-share-v1":
                 assert source.name == "workers.c100" and row["function"] == "share"
                 assert {**ref,"trusted":row["trusted"]} == row
@@ -1972,7 +2055,7 @@ def coverage(folder, stream, zero):
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
         checked += observed["summary"]["checked"]
-    assert (total, checked) == (209, 44), (total, checked)
+    assert (total, checked) == (209, 46), (total, checked)
 
 
 def exercise(folder, stream, zero):
@@ -2085,6 +2168,7 @@ def exercise(folder, stream, zero):
         assert issue(bad, status=1) == replay(bad, good, status=1) == expected
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
+    check_bits(issue, replay, interchange)
     check_share(issue, replay, interchange)
     check_status(issue, replay, interchange)
     check_orders(issue, replay, interchange)

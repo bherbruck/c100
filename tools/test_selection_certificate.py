@@ -139,6 +139,32 @@ def mutate(rule, test):
     assert art.read_bytes() == evidence
 
 
+def field_cases():
+    original = "module packed; #pure #terminates u8 f(u64 x){return cast<u8>((x/4294967296)%256);}"
+    src.write_text(original)
+    args = [*issue,"--proof-cache",folder/"bit-cache"]
+    assert not run(*args)["cacheHit"] and run(*args)["cacheHit"]
+    proof = art.read_bytes()
+    report = run(*replay)
+    assert (report["inputWidth"],report["bitOffset"],report["width"])==(64,32,8)
+    slot, = (folder/"bit-cache").iterdir()
+    slot.write_bytes(slot.read_bytes().replace(b"bit 0 0 255 0",b"bit 0 0 254 0"))
+    assert not run(*args)["cacheHit"] and art.read_bytes()==proof
+    for old,new in (("4294967296","4294967297"),("4294967296","9223372036854775808"),
+                    ("%256","%255"),("u8","u16")):
+        src.write_text(original.replace(old,new))
+        result = run(*args,status=1)
+        assert result["certificate"]=="rejected" and "bitOffset" not in result
+        assert art.read_bytes()==proof
+        # A matching replacement header cannot establish the bit identity.
+        art.write_bytes(proof.replace(old.encode(),new.encode()))
+        assert run(*replay,status=1)["certificate"]=="rejected"
+        art.write_bytes(proof)
+    src.write_text(original.replace("4294967296","65536"))
+    assert run(*replay,status=1)["certificate"]=="rejected"
+    assert not run(*args)["cacheHit"] and run(*replay)["bitOffset"]==16
+
+
 def share_cases():
     original = ("module workers; #pure #terminates usize f(usize n,usize p){if(p<1){return 1;}"
                 "usize q=n/p;if(q==0){return 1;}return q;}")
@@ -265,6 +291,7 @@ with tempfile.TemporaryDirectory(prefix="selection proofs ") as tmp:
     oracle()
     for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
         mutate(rule, test)
+    field_cases()
     share_cases()
     status_cases()
     cache_and_constructor()

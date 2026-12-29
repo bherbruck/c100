@@ -1,6 +1,6 @@
 # Integer and numerical certificates with the standalone compiler
 
-The Linux x86-64 stream compiler can issue and replay nine integer
+The Linux x86-64 stream compiler can issue and replay ten integer
 rules, nine byte rules, five slice loop rules, three rules that use
 other checked declarations and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
@@ -415,11 +415,16 @@ against the guarded window, each positional weight against the fold
 and all 256 map outputs against the proposed extrema. Repeating a
 minimizing or maximizing byte attains each reported bound.
 
-The direct compiler and stage zero now check the same 44 of 209
-declarations across 26 standard modules. The remaining 165 have no
+The direct compiler and stage zero now check the same 46 of 209
+declarations across 26 standard modules. The remaining 163 have no
 matching certificate rule. This count measures coverage of the typed
 goals in these modules. It makes no claim about whole programs or
 native code.
+
+The [packed field rule](certificate-coverage.md#packed-fields) checks
+the operation byte and payload word of `std.workers` messages. It
+binds the exact unsigned divisor and modulus, validates every source
+bit position and checks a witness reaching the maximum result.
 
 The [guarded division rule](certificate-coverage.md#guarded-division)
 checks `std.workers.share` including the zero-divisor path. Replay

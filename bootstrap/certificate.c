@@ -21,7 +21,7 @@ typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
     BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT,
-    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE
+    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE, UNSIGNED_FIELD
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -38,6 +38,10 @@ static const RuleInfo rules[]={
     [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
         "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]",
         "natural-division-v1","nonnegative-linear-v1"},
+    [UNSIGNED_FIELD]={"unsigned-field-v1","checked-unsigned-v1","bit",0,9,
+        "[\"division-safe\",\"remainder-safe\",\"exact-cast\",\"field-in-bounds\","
+        "\"exact-bits\",\"full-range\",\"termination\"]",
+        "natural-division-v1","radix-expansion-v1"},
     [GUARDED_SHARE]={"guarded-share-v1","checked-unsigned-v1","shr",7,9,
         "[\"divisor-nonzero\",\"quotient-safe\",\"zero-fallback\",\"positive\","
         "\"upper-bound\",\"exact-share\",\"termination\"]",
@@ -303,6 +307,50 @@ static bool select_status(Node *fn,ProofData *d) {
  * No arithmetic, literal, local, call or side effect can occur in this
  * rule. Both branches have one return and the final return is mandatory. */
 static const char *const comparisons[]={"<","<=",">",">=","==","!="};
+
+/* Bind the complete unsigned literals as little-endian limbs. Only
+ * absent division uses the all-zero sentinel. Power-of-two tests and
+ * the relationship to the cast width belong to the replay kernel. */
+static bool unsigned_field(Node *fn,ProofData *d) {
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_TERMINATES) || !(fn->flags&F_PURE) || node_extra(fn)->clauses ||
+        fn->type->effects.inferred || !fn->body) return false;
+    Node *x=node_extra(fn)->params,*ret=fn->body->body;
+    if (!x || x->next || !ret || ret->kind!=N_RETURN || ret->next ||
+        !ret->left || ret->left->kind!=N_CAST) return false;
+    Type *word=x->type,*field=fn->type->elem;
+    if (word->kind!=TY_INT || word->is_signed || !strcmp(word->name,"usize") ||
+        (word->bits!=16 && word->bits!=32 && word->bits!=64) ||
+        field->kind!=TY_INT || field->is_signed || !strcmp(field->name,"usize") || field->bits>=word->bits ||
+        (field->bits!=8 && field->bits!=16 && field->bits!=32) ||
+        !same_type(ret->left->type,field)) return false;
+    Node *mod=ret->left->left;
+    if (!op(mod,"%") || !same_type(mod->type,word) || mod->right->kind!=N_INT ||
+        !same_type(mod->right->type,word) || !mod->right->value) return false;
+    Node *input=mod->left;
+    uint64_t divisor=0;
+    if (op(input,"/")) {
+        if (!same_type(input->type,word) || input->right->kind!=N_INT ||
+            !same_type(input->right->type,word) || !input->right->value) return false;
+        divisor=input->right->value;
+        input=input->left;
+    }
+    if (!ref(input,x)) return false;
+    d->branch[0]=word->bits;
+    for (unsigned i=0;i<4;i++) {
+        d->branch[1+i]=(divisor>>(16*i))&65535;
+        d->branch[5+i]=(mod->right->value>>(16*i))&65535;
+    }
+    d->width=field->bits;
+    d->rule=UNSIGNED_FIELD;
+    return true;
+}
+
+static uint64_t field_literal(const unsigned *parts) {
+    uint64_t value=0;
+    for (unsigned i=4;i;i--) value=value*65536+parts[i-1];
+    return value;
+}
 
 /* A share guard compares a checked binding with 0 or 1 and returns
  * one of those literals. Keep both constants and the exact operator. */
@@ -1661,8 +1709,8 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
         memset(g,0,sizeof *g);
     }
     ProofData *d=g->entries;
-    if (!(guarded_share(fn,d) || select_status(fn,d) || select_range(fn,d) || select_pair(fn,d) ||
-          slice_loop(fn,d) ||
+    if (!(unsigned_field(fn,d) || guarded_share(fn,d) || select_status(fn,d) ||
+          select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
           affine_function(g,fn) || byte_map(fn,d) || byte_fold(fn,d))) {
         memset(g,0,sizeof *g);
@@ -1676,6 +1724,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==UNSIGNED_FIELD) return 2+d->width/2;
     if (d->rule==LITERAL_WINDOW) return 13+d->literal[6];
     if (d->rule==FOLD) return 2*d->branch[0];
     if (d->rule==MAPPED_FOLD) return 18+d->branch[0];
@@ -2283,6 +2332,17 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "ensures x<=result<=y\n"
             "goals sub-safe divisor-nonzero add-safe range\n",d->width,d->divisor);
         break;
+    case UNSIGNED_FIELD: {
+        uint64_t divisor=field_literal(r+1),modulus=field_literal(r+5);
+        char operand[32]="x";
+        if (divisor) snprintf(operand,sizeof operand,"(x/%" PRIu64 ")",divisor);
+        n=snprintf(body,space,
+            "forall x u%u\nrequires true\nreturn cast<u%u>(%s%%%" PRIu64 ")\n"
+            "ensures result=bits(x,log2(%" PRIu64 "),%u)\n"
+            "goals division-safe remainder-safe exact-cast field-in-bounds exact-bits full-range termination\n",
+            r[0],d->width,operand,modulus,divisor ? divisor : 1,d->width);
+        break;
+    }
     case GUARDED_SHARE:
         n=snprintf(body,space,
             "forall n p usize64\nrequires true\n"
@@ -2519,7 +2579,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
     if (calls(d) || numerical_rule(d->rule) || d->rule==STATUS_SELECTION ||
-        d->rule==GUARDED_SHARE || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
+        d->rule==GUARDED_SHARE || d->rule==UNSIGNED_FIELD || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
         d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
@@ -2832,6 +2892,8 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",(size_t)fn->span.start,(size_t)fn->span.end);
+        if (d.rule==UNSIGNED_FIELD && !status)
+            fprintf(out,",\"inputWidth\":%u,\"bitOffset\":%u",d.branch[0],d.steps[0][0]);
         if (d.rule==LITERAL_WINDOW && !status) {
             char text[33];
             literal_hex(&d,text);
