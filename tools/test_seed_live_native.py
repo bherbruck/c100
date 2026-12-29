@@ -3763,8 +3763,9 @@ def heap_gate(exe, folder, tools):
     module, _ = json.JSONDecoder().raw_decode(row.split(", ", 1)[1])
     pack = command([exe, "--compiler"], (ROOT / "tools/pack-ir.c100").read_bytes()).decode()
     definitions = re.findall(r'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack, re.M | re.S)
-    for i in (28, 29, 30):
-        expected = re.sub(r"@f\d+\(", f"@buddy{i}(", definitions[i], count=1)
+    for i in (28, 29, 30, 155):
+        prefix = "reach" if i == 155 else "buddy"
+        expected = re.sub(r"@f\d+\(", f"@{prefix}{i}(", definitions[i], count=1)
         assert module.count(expected) == 1
 
     # Cell 262147 is padding after the three-cell array. Reject even
@@ -3780,6 +3781,11 @@ def heap_gate(exe, folder, tools):
         ("stale", release+"\ncall void @payload(i32 262144, i32 0, i32 1, i1 true, i32 1, i32 2)", 7),
         ("double", release+"\ncall i32 @reserve(i32 262144, i32 3, i32 1, i32 2)", 7),
         ("stack", "call void @payload(i32 262144, i32 262142, i32 3, i1 true, i32 1, i32 2)", 10),
+        ("empty", "call void @payload(i32 262144, i32 0, i32 0, i1 false, i32 1, i32 2)", 10),
+        ("outside", "call void @payload(i32 294912, i32 0, i32 1, i1 true, i32 1, i32 2)", 7),
+        ("priority", "call void @payload(i32 -1, i32 262144, i32 1, i1 false, i32 1, i32 2)", 10),
+        ("bad-limit", "store i64 32769, ptr @bounds\n"
+                      "call void @payload(i32 262144, i32 0, i32 1, i1 true, i32 1, i32 2)", 7),
         ("leak", "call ptr @pop()", 7),
     ):
         local = module.replace(release, injected)
@@ -3788,6 +3794,8 @@ def heap_gate(exe, folder, tools):
         assert run.returncode == 0 and len(run.stdout) == 16 and not run.stderr, run
         if trap:
             assert int.from_bytes(run.stdout[:4], "little", signed=True) == -trap, (name, run)
+            if "@payload" in injected:
+                assert run.stdout[4:12] == (1).to_bytes(4, "little") + (2).to_bytes(4, "little"), run
         else:
             assert run.stdout[12:] == b"*\0\0\0", run
 
@@ -3812,6 +3820,9 @@ def heap_first_edit(exe, source, tools):
     modules = [r for r in log.read_text().splitlines() if "define void @fn2(" in r]
     assert len(modules) == 5
     assert ["define internal i64 @buddy28(" in r for r in modules] == [False, True, False, False, False]
+    # The resident payload adapter can be called by a future allocating
+    # generation. Its extent check must already be present, exactly once.
+    assert ["define internal i64 @reach155(" in r for r in modules] == [True, False, False, False, False]
 
     # If sealing the first allocating patch fails, the previous image
     # still runs and a retry must link the allocator again.
