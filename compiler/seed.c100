@@ -32826,10 +32826,10 @@ void bindingApiCallable(i32 s,i32 use) {
     /* ,"alignment":8,"captures":[] */ irText4(7339665895336726828,7045469727632177774,6590045667054156400,93);
 }
 
-// A null capability prefix is conservative. Grant the external-write
-// exception only for checked mutable slices or observed cancellation,
-// excluding unknown calls, pointer operations and captured state.
-i32 bindingApiCaps(i32 s) {
+// Library discovery and the binding index save the opening brace and
+// parameter types in different banks. Both report the same checked
+// capability prefix. Zero means that no known prefix is sufficient.
+i32 apiCapabilities(i32 s,i32 t) {
     i32 mask=declaredBound(s);
     if (mask==UNKNOWN) { mask=inferredBound(s); }
     bool polling=asyncDecl(s);
@@ -32844,13 +32844,16 @@ i32 bindingApiCaps(i32 s) {
         if (mask!=EXTERNAL) { return 0; }
         i32 p=firstType(s);
         i32 n=io_get(ARITY,s);
-        while (n>0 && !mutableSlice(io_get(VM_MID,typeEnd(p)+1))) {
+        while (n>0) {
+            i32 param=typeEnd(p)+1;
+            i32 ty=bindingType(param);
+            if (bindingIndex()) { ty=io_get(VM_MID,param); }
+            if (mutableSlice(ty)) { break; }
             n=n-1; p=nextType(p);
         }
         if (n==0) { return 0; }
     }
     if (mask!=inferredBound(s)) { return 0; }
-    i32 t=io_get(VM_SIZE,s+1);
     bool observed=false;
     while (t<io_get(VALUE,s+1)) {
         if (kind(t)==CANCEL || kind(t)==CANCELLED) { observed=true; }
@@ -32858,10 +32861,21 @@ i32 bindingApiCaps(i32 s) {
         if (polling && (kind(t)==SPAWN || kind(t)==WAIT || mutableSlice(valueType(t)))) { return 0; }
         if (kind(t)==40 && io_get(LEFT,t)!=0) {
             i32 callee=io_get(LEFT,t);
-            if (kind(callee)!=ID || !directName(callee) ||
-                inferredBound(-valueType(callee))!=0 || asyncDecl(-valueType(callee))) { return 0; }
-            i32 promise=declaredBound(-valueType(callee));
-            if (polling && promise!=UNKNOWN && promise/2%2!=0) { return 0; }
+            i32 ty=valueType(callee);
+            if (ty>=0) { return 0; }
+            if (polling) {
+                // Cancellation can explain the external effect only if
+                // every call excludes external writes. A direct function
+                // can publish its inferred effects. An opaque callback
+                // must supply an explicit bound.
+                i32 promise=declaredBound(-ty);
+                if (promise==UNKNOWN && directName(callee)) { promise=inferredBound(-ty); }
+                if (promise/2%2!=0) { return 0; }
+            } else {
+                // The slice writer exception requires inspectable callees.
+                if (kind(callee)!=ID || !directName(callee) ||
+                    inferredBound(-ty)!=0 || asyncDecl(-ty)) { return 0; }
+            }
         }
         t=t+1;
     }
@@ -32916,7 +32930,7 @@ void bindingApiRow(i32 s,u64 revision) {
     if (terminating(s)) { /* "verified" */ irText2(7263082677091793698,34); }
     else { /* "unknown" */ irText(2512409903385787042); }
     /* ,"stability":"experimental","capabilities": */ irText5(7627311157373358380,7341398637777829108,2511187418241791218,7841764272927985964,256286012373609);
-    i32 count=bindingApiCaps(s);
+    i32 count=apiCapabilities(s,io_get(VM_SIZE,s+1));
     if (count==0) { /* null */ irText(228276974); }
     else {
         /* ["core" */ irText(153034751005019);
@@ -33601,64 +33615,6 @@ void catalogueContracts(i32 s,i32 tag) {
     }
     irByte(0);
 }
-// Classify the shipped scalar and slice surfaces conservatively. A write
-// through a slice can provide core only if every callee is directly known,
-// synchronous and effect-free. Unknown masks never imply availability.
-i32 catalogueCaps(i32 s) {
-    i32 mask=declaredBound(s);
-    if (mask==UNKNOWN) { mask=inferredBound(s); }
-    if (mask==0 && !asyncDecl(s)) { return 1; }
-    if (mask==1 && !asyncDecl(s)) { return 2; }
-    if (asyncDecl(s)) {
-        // Polling may allocate, suspend, spawn, use the executor clock
-        // or perform I/O. Only the external bit needs the stricter
-        // cancellation-only body check below.
-        if (mask>=128 || mask/4%2!=0) { return 0; }
-        if (mask/2%2==0) {
-            if (mask/32%2!=0) { return 4; }
-            return 3;
-        }
-        if (mask!=inferredBound(s)) { return 0; }
-    } else {
-        if (mask!=2 || inferredBound(s)!=2) { return 0; }
-        i32 p=firstType(s);
-        i32 n=io_get(ARITY,s);
-        while (n>0 && !mutableSlice(bindingType(typeEnd(p)+1))) { p=nextType(p); n=n-1; }
-        if (n==0) { return 0; }
-        i32 edge=io_get(OPERAND,s+1);
-        while (edge!=0) {
-            i32 f=io_get(TYPE_BINDING,edge);
-            if (f==0 || inferredBound(f)!=0 || asyncDecl(f)) { return 0; }
-            edge=io_get(LINK,edge);
-        }
-    }
-    bool observed=false;
-    i32 t=io_get(VM_END,s);
-    while (t<io_get(VALUE,s+1)) {
-        if (kind(t)==CANCEL || kind(t)==CANCELLED) { observed=true; }
-        if (kind(t)==FN || kind(t)==ARENA || kind(t)==SPAWN || kind(t)==WAIT ||
-            pointer(valueType(t))) { return 0; }
-        if (asyncDecl(s)) {
-            if (mutableSlice(valueType(t))) { return 0; }
-            if (kind(t)==40 && io_get(LEFT,t)!=0) {
-                i32 callee=io_get(LEFT,t);
-                i32 ty=valueType(callee);
-                if (ty>=0) { return 0; }
-                // Check the published bound for direct and indirect
-                // calls. A callback can perform an external write even
-                // if this body also observes cancellation.
-                i32 promise=declaredBound(-ty);
-                if (promise==UNKNOWN && directName(callee)) { promise=inferredBound(-ty); }
-                if (promise/2%2!=0) { return 0; }
-            }
-        }
-        t=t+1;
-    }
-    if (!asyncDecl(s)) { return 1; }
-    if (!observed) { return 0; }
-    if (mask/32%2!=0) { return 4; }
-    return 3;
-}
 // Modes describe the checked type, including aliases. A callback
 // extends the mode field with its kind, result and parameter modes,
 // then contributes a declared bound, four result fields and clauses.
@@ -33725,7 +33681,7 @@ void catalogueFunction(i32 s,i32 first,i32 base) {
     catalogueSpan(start(io_get(VM_LOW,s)),finish(s-1));
     if (asyncDecl(s)) { irByte(49); } else { irByte(48); }
     if (terminating(s)) { irByte(49); } else { irByte(48); }
-    irNum(catalogueCaps(s)); catalogueModeByte(io_get(SYMBOL,s)); irByte(0);
+    irNum(apiCapabilities(s,io_get(VM_END,s))); catalogueModeByte(io_get(SYMBOL,s)); irByte(0);
     docEffects(declaredBound(s)); irByte(0);
     docEffects(inferredBound(s)); irByte(0);
     i32 k=io_get(SYMBOL,s);

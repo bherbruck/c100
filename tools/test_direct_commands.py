@@ -5928,6 +5928,49 @@ pub i32 nested(Nested operation){return 42;}
         assert changed["parameters"][1]["callable"]["effectSummary"] == {
             "version": 2, "declared": [], "inferred": "unknown", "published": []}
 
+        # Compare the API table exposed to MCP with installed discovery.
+        # Only cancellation may explain an async external effect. A write
+        # through a subview and opaque writer calls are outside the simple
+        # mutable slice exception, even for otherwise pure callbacks.
+        sample = home / "report.c100"
+        sample.write_text("""module report;
+pub type Safe=fn() -> i32 #pure;
+pub type Unclear=fn() -> i32;
+pub type Bad=fn() -> i32 #effects(external);
+pub type Memory=fn() -> i32 #effects(alloc);
+pub #effects(external) i32 wide(){return 42;}
+pub i32 purecall(){return 42;}
+pub async i32 action(Safe safe){if(cancelled()){return 0;}return safe();}
+pub async i32 uncertain(Unclear f){if(cancelled()){return 0;}return f();}
+pub async i32 bad(Bad f){if(cancelled()){return 0;}return f();}
+pub async i32 memory(Memory f){if(cancelled()){return 0;}return f();}
+pub async i32 indirect(){if(cancelled()){return 0;}return wide();}
+pub async i32 callee(){if(cancelled()){return 0;}return purecall();}
+pub async i32 read(){if(cancelled()){return 0;}auto input=await read_byte();return 42;}
+pub async i32 idle(){if(cancelled()){return 0;}await yield_now();return 42;}
+pub void rewrite(slice_mut<i32> a){a[0]=purecall();}
+pub void rewriteVia(slice_mut<i32> a){auto x=view_mut(a,0,1);x[0]=42;}
+pub void callIndirect(slice_mut<i32> a,Safe safe){a[0]=safe();}
+pub void callWide(slice_mut<i32> a){a[0]=wide();}
+pub void baseline(slice_mut<i32> a){a[0]=42;}
+""")
+        (home / "std/report.c100").write_text(sample.read_text().replace("module report;", "module std.report;"))
+        indexed = []
+        for name, flags in (("reference", ()), ("c100", ("--bindings",))):
+            command = [home / "bin" / name, "index", sample, *flags]
+            raw = subprocess.run(command, env=env, capture_output=True, check=True, timeout=30)
+            assert not raw.stderr, raw.stderr
+            indexed.append(json.loads(raw.stdout)["api"])
+        assert indexed[0] == indexed[1]
+        expected = {"std." + row["id"]: row["capabilities"] for row in indexed[0]}
+        found = {row["id"]: row["capabilities"] for row in compare("search", "std.report")["matches"]}
+        assert len(expected) == 15 and found == expected, (expected, found)
+        for name in ("action", "memory", "idle", "callee"):
+            assert expected["std.report." + name] == ["core", "alloc", "async"]
+        for name in ("bad", "indirect", "uncertain", "callIndirect", "rewriteVia"):
+            assert expected["std.report." + name] is None
+        assert expected["std.report.rewrite"] == ["core"]
+
 
 def discovery_commands(folder):
     """Compare offline checked profiles, including graph revisions and all row metadata."""

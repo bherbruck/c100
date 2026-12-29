@@ -289,9 +289,15 @@ The `api` table lists named concrete root functions in source order,
 then checked specializations of root templates in discovery order.
 Rows include the signature, parameter and result modes, effect summary,
 error types, contracts, verification state and target capabilities.
-Imported functions appear at their uses. The compiler can conservatively
-omit a capability when it cannot classify a mutable slice operation
-or executor interaction.
+Imported functions appear at their uses. The bindings index and library
+search use the same capability rules. An async function that checks
+cancellation may also call a callback bounded by `#pure` or
+`#effects(alloc)` and retain the async profile. If a callback can write
+external state or has an unknown bound, observing cancellation does
+not explain all possible effects. The capability list stays null.
+A synchronous function that writes directly through a mutable slice
+can qualify for core. The checker withholds that classification for
+a write through a new subview or a call through an opaque callback.
 
 A specialization retains the template's qualified `id`, declaration
 span, visibility and source `signature`. Its ordered `typeArguments`,
