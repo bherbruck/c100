@@ -4485,7 +4485,17 @@ i32 makeView(i32 t,i32 callee) {
                 i32 parent = projectedRoot(arg, exclusive, RES_VIEW);
                 i32 path = borrowPath(parent);
                 if (exclusive) {
+                    if (io_mode()==CHECK_JSON && t==io_get(VM_FRAME,JSON_MAP_VIEW) &&
+                        peek()==44 && close>at()) {
+                        i32 split=exactSplit(at()+1,close,44);
+                        if (split!=0) {
+                            i32 lo=batchLiteral(at()+1,split);
+                            i32 hi=batchLiteral(split+1,close);
+                            if (lo!=0 && hi!=0) { batchConflict(io_get(VM_FRAME,JSON_MAP_SOURCE),arg,lo,hi); }
+                        }
+                    }
                     checkAccess(path, arg, EXCLUSIVE, at());
+                    if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
                     hold(parent, RESERVE);
                 } else {
                     checkAccess(path, arg, SHARE, at());
@@ -5491,6 +5501,58 @@ void batchWorker(i32 worker,i32 input,i32 output,bool cancellable) {
 // Keep the array node (and its extent) intact for every backend.
 bool batchArray(i32 t) { return kind(t)==ID && arrayType(valueType(t)); }
 
+// The exclusive loan is checked before the bounds are evaluated.
+// Read only literal tokens, without triggering conversion diagnostics
+// or allowing an unknown bound to affect the ownership decision.
+i32 batchBound(i32 token,i32 limit) {
+    if (token==0 || kind(token)!=INT) { return -1; }
+    i32 i=start(token);
+    i32 n=0;
+    while (i<finish(token)) {
+        i32 d=io_read(i)-48;
+        if (d<0 || d>9 || n>limit/10 || (n==limit/10 && d>limit%10)) { return -1; }
+        n=n*10+d;
+        i=i+1;
+    }
+    return n;
+}
+
+void batchConflict(i32 input,i32 target,i32 lower,i32 upper) {
+    i32 source=input;
+    if (kind(input)==VIEW) { source=io_get(LEFT,input); }
+    if (!batchArray(source) || !batchArray(target) || borrowPath(source)!=borrowPath(target)) { return; }
+    i32 n=arrayLength(valueType(source));
+    i32 lo=0;
+    i32 hi=n;
+    if (source!=input) {
+        lo=batchBound(io_get(RIGHT,input),n);
+        hi=batchBound(io_get(TYPE_BINDING,input),n);
+        if (lo<0 || hi<=lo) { return; }
+    }
+    if (lower!=0) {
+        i32 a=batchBound(lower,n);
+        i32 b=batchBound(upper,n);
+        if (a<0 || b<=a) { return; }
+        if (lo<a) { lo=a; }
+        if (hi>b) { hi=b; }
+    }
+    if (lo>=hi) { return; }
+    set(VM_FRAME,JSON_MAP_INPUT,source);
+    set(VM_FRAME,JSON_MAP_START,lo);
+    set(VM_FRAME,JSON_MAP_END,hi);
+}
+
+// Peel balanced pairs only when they enclose a single literal.
+// An invalid or complex argument is left to the ordinary parser.
+i32 batchLiteral(i32 first,i32 stop) {
+    while (first+2<stop && kind(first)==40 && kind(stop-1)==41) {
+        first=first+1;
+        stop=stop-1;
+    }
+    if (first+1==stop && kind(first)==INT) { return first; }
+    return 0;
+}
+
 void batchBorrow(i32 t, bool output) {
     if (!batchArray(t)) { borrowArgument(t,0); return; }
     i32 path=borrowPath(t);
@@ -5523,7 +5585,16 @@ i32 parallelBatch(i32 t) {
     i32 input=0;
     i32 output=0;
     while (peek() != 41) {
+        if (count==1 && io_mode()==CHECK_JSON && close>at()) {
+            i32 token=at();
+            while (token<close && kind(token)==40) { token=token+1; }
+            if (kind(token)==MUT_VIEW) {
+                set(VM_FRAME,JSON_MAP_VIEW,token);
+                set(VM_FRAME,JSON_MAP_SOURCE,last);
+            }
+        }
         i32 a = tree(1,0,0,0);
+        if (count==1 && io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_VIEW,0); }
         count = count+1;
         if (count==1) {
             input=valueType(a);
@@ -5551,10 +5622,7 @@ i32 parallelBatch(i32 t) {
                 if (cancellable) { rule=RES_TRY_MAP_VIEWS; }
                 ownershipFailure(rule,begin,end);
             }
-            if (io_mode()==CHECK_JSON && batchArray(last) && batchArray(a) &&
-                borrowPath(last)==borrowPath(a)) {
-                set(VM_FRAME,JSON_MAP_INPUT,last);
-            }
+            if (io_mode()==CHECK_JSON && batchArray(a)) { batchConflict(last,a,0,0); }
             batchBorrow(a,true);
             if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
             if (!batchScalar(element(input)) || !batchScalar(element(output))) {
@@ -27051,6 +27119,10 @@ const i32 JSON_BATCH_SITE=5152;
 const i32 JSON_BATCH_STOP=5153;
 // Only the current output borrow can report its paired input.
 const i32 JSON_MAP_INPUT=5154;
+const i32 JSON_MAP_START=5155;
+const i32 JSON_MAP_END=5156;
+const i32 JSON_MAP_VIEW=5157;
+const i32 JSON_MAP_SOURCE=5158;
 const i32 TERM_OVERFLOW= -3;
 const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
@@ -27827,7 +27899,8 @@ void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Ac
         /* ,"end": */ irText(256282004640044); irNum(finish(input)-base);
         /* },"output":{"start": */ irText3(8425042651529123453,8423287830274301218,7458); irNum(begin-base);
         /* ,"end": */ irText(256282004640044); irNum(end-base);
-        /* },"elements":{"start":0,"end": */ irText4(7983676176074315389,7055395792995531252,7983344347884599922,954724); irNum(arrayLength(valueType(input)));
+        /* },"elements":{"start": */ irText3(7983676176074315389,7055395792995531252,122206834); irNum(io_get(VM_FRAME,JSON_MAP_START));
+        /* ,"end": */ irText(256282004640044); irNum(io_get(VM_FRAME,JSON_MAP_END));
         /* },"suggestion":"Use a separate output array of the sam */ irText6(8343937829149644413,8334625596208051444,8269667948287250533,8494303120570546785,8016942864084258932,7909390797808406630); /* e length."} */ irText2(3373709863090327653,16034);
     }
     irByte(125);

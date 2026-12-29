@@ -205,10 +205,10 @@ static void diagnostic_rows(Context *ctx, FILE *out, bool details) {
         json_string(out, d->message);
         if (details && d->map_input.source) {
             fprintf(out,",\"conflict\":{\"kind\":\"parallel-map\",\"input\":{\"start\":%zu,\"end\":%zu},"
-                        "\"output\":{\"start\":%zu,\"end\":%zu},\"elements\":{\"start\":0,\"end\":%" PRIu64 "},"
+                        "\"output\":{\"start\":%zu,\"end\":%zu},\"elements\":{\"start\":%" PRIu64 ",\"end\":%" PRIu64 "},"
                         "\"suggestion\":\"Use a separate output array of the same length.\"}",
                     (size_t)d->map_input.start,(size_t)d->map_input.end,
-                    (size_t)d->span.start,(size_t)d->span.end,d->map_length);
+                    (size_t)d->span.start,(size_t)d->span.end,d->map_start,d->map_end);
         }
         fputc('}', out);
     }

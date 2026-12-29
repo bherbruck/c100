@@ -224,13 +224,19 @@ static void expression(Flow *f, Node *n) {
     case N_PARALLEL: {
         Node *in=n->args, *out=in->next;
         for (Node *arg=in;arg;arg=arg->next) {
+            Event *before=f->tail;
             expression(f,arg);
             if (arg==in || arg==out) {
                 Node *origin=base(arg);
                 Event *access=step(f,arg,arg==in ? SHARED : EXCLUSIVE,origin);
-                if (arg==out && in->kind==N_ID && out->kind==N_ID &&
-                    in->type->kind==TY_ARRAY && in->binding==out->binding)
-                    access->map_input=in;
+                if (arg==out) {
+                    // A direct view_mut reserves its base before checking
+                    // the bounds. Label that access, never a bound's reads.
+                    if (out->kind==N_ID) access->map_input=in;
+                    else if (out->kind==N_CALL && before && before->next &&
+                             before->next->action==EXCLUSIVE && before->next->at==out->args)
+                        before->next->map_input=in;
+                }
                 track(f,arg,origin,arg==out);
                 step(f,arg,DEFINE,arg);
             }
@@ -432,6 +438,32 @@ static const char *validate(Flow *f, Event *e, uint64_t *out) {
     return NULL;
 }
 
+/* This describes the rejected loan. It cannot permit a disjoint
+ * projection or replace any of the ordinary ownership checks. */
+static Node *array_range(Node *arg, uint64_t *lo, uint64_t *hi) {
+    Node *base=arg;
+    if (arg->kind==N_CALL && !arg->left->type && arg->type->kind==TY_SLICE) base=arg->args;
+    if (base->kind!=N_ID || base->type->kind!=TY_ARRAY) return NULL;
+    *lo=0;
+    *hi=base->type->length;
+    if (base!=arg) {
+        Node *a=base->next, *b=a->next;
+        if (a->kind!=N_INT || b->kind!=N_INT || a->value>=b->value || b->value>*hi) return NULL;
+        *lo=a->value;
+        *hi=b->value;
+    }
+    return base;
+}
+
+static void map_conflict(Diagnostic *d, Node *in, Node *site) {
+    uint64_t a,b,c,e;
+    Node *x=array_range(in,&a,&b), *y=array_range(in->next,&c,&e);
+    if (!x || !y || y!=site || x->binding!=y->binding || b<=c || e<=a) return;
+    d->map_input=x->span;
+    d->map_start=a>c ? a : c;
+    d->map_end=b<e ? b : e;
+}
+
 static void analyze_flow(Context *ctx, Node *function, Context *scratch) {
     Flow f = {.ctx=scratch,.async=(function->flags & F_ASYNC) != 0};
     f.first = step(&f,function,NONE,NULL);
@@ -465,10 +497,7 @@ static void analyze_flow(Context *ctx, Node *function, Context *scratch) {
         const char *error = validate(&f,e,out);
         if (error) {
             Diagnostic *d=diagnose(ctx,e->at->span,"E0500","%s",error);
-            if (d && e->map_input) {
-                d->map_input=e->map_input->span;
-                d->map_length=e->map_input->type->length;
-            }
+            if (d && e->map_input) map_conflict(d,e->map_input,e->at);
             return;
         }
         Event *succ[] = {e->next,e->alt};
