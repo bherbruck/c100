@@ -2,7 +2,8 @@
 
 The Linux x86-64 stream compiler accepts `--linux-loopback-tls` as a
 separate explicit provider grant. Choose a loopback pair, an
-[outbound client](#outbound-tls-client) or an [inbound listener](#inbound-tls-listener). The [loopback example](../examples/network/secure.c100)
+[outbound client](#outbound-tls-client), a [single listener](#inbound-tls-listener)
+or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
@@ -311,6 +312,63 @@ shutdown. Expiry returns `-110` and cancellation `-125`. An interrupted
 transfer can have a committed prefix. A failed or incomplete shutdown
 does not establish a clean TLS close.
 
+## Bounded TLS listener
+
+Use `--tls-serve CHAIN KEY PIN COUNT` for sequential TLS 1.3 sessions on
+one pinned endpoint. The grant has the same server credentials, address
+restrictions and client authentication limits as the
+[single listener](#inbound-tls-listener). COUNT is a canonical decimal
+integer from 1 through 64. Every accepted socket consumes an admission,
+even if its handshake fails. The application cannot increase the count,
+switch credentials or extend the deadline. The single-use grant remains
+separate. Neither server accepts a plaintext grant.
+
+To serve two clients, remove the `linux_admit` declaration from the
+single-listener example, keep its imports and `handle` function and
+replace `main` with the following declarations and entry point.
+
+```c100
+#extern_c i64 linux_tls_next(i64 until,i64 timer);
+#extern_c i64 linux_tls_stop();
+
+i32 main() {
+    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_tls_next,
+                           close:linux_close,handle:handle};
+    auto budget=net.deadline_with(linux_clock,5000,0);
+    i64 outcome=net.with_peer(server,budget);
+    if (outcome==0) { outcome=net.with_peer(server,budget); }
+    i64 stopped=linux_tls_stop();
+    if (outcome==0 && stopped==0) { return 0; }
+    return 1;
+}
+```
+
+Run either command. Both clients must verify the server, complete
+the ping exchange and shut down within the shared five seconds.
+
+```sh
+bin/c100 run main.c100 --linux-loopback-tls --tls-serve "$CHAIN" "$KEY" 4:7f000002:9000 2
+bin/c100 run --project . --linux-loopback-tls --tls-serve "$CHAIN" "$KEY" 4:7f000002:9000 2
+```
+
+A built application takes the same grant at launch. Each `linux_tls_next`
+call applies the [bounded admission checks](seed-platform.md#bounded-plaintext-tcp-listener)
+with one absolute deadline and timer. Close the previous key first.
+An admission error revokes the remaining grant. Each successful admission
+returns a fresh pending TLS session. Only a completed handshake permits
+application I/O. Closing the key releases the session and clears its
+staged bytes. Later sessions share the server context and credentials
+with tickets and session caching disabled.
+
+The example stops at the first failed handshake, transfer or shutdown.
+A handler failure consumes its admission. After closing that session an
+application can still serve another client under the remaining grant.
+Call `linux_tls_stop` to retire the listener early. It is idempotent and
+leaves any current session with its owner. The last admission closes the
+listener before returning the session key. The listener, live sessions
+and provider are also retired on exit or trap. Cancellation and time
+limits are cooperative. They do not interrupt unrelated computation.
+
 ## Operation contract
 
 Use the exact private prototypes in the examples. For a loopback pair, the compiler binds
@@ -322,7 +380,7 @@ disabled. The server does not require a client certificate. This profile
 does not offer application-selected hosts, client authentication, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
-After `linux_dial` or `linux_admit`, or after loopback write readiness and `linux_connected`,
+After `linux_dial`, `linux_admit` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
@@ -424,11 +482,16 @@ The [offline suite](../tools/test_seed_tls.py) uses a scripted driver to
 force short transfers, opposite-direction waits, invalid counts and
 partial failures through the interpreter and both native optimization
 levels. With OpenSSL it cancels a write and a buffered read, then uses
-a fresh budget to finish consuming the original data.
+a fresh budget to finish consuming the original data. The bounded
+listener tests run 64 independent sessions through one socket, follow
+a failed handshake with a verified exchange and check cancellation,
+descriptor exhaustion, trap cleanup and explicit early stop. Traces
+check one bind, exact listener and session close counts and the order of
+provider teardown.
 
 ## Checked operation state
 
-Eleven functions in [the C100 runtime source](../tools/pack-ir.c100)
+TLS functions in [the C100 runtime source](../tools/pack-ir.c100)
 control startup, session setup, each synchronous TLS step and cleanup.
 The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
 compares the embedded functions with a fresh compilation. Plaintext
@@ -436,7 +499,7 @@ programs omit them.
 
 | Function | Generated symbol | Responsibility |
 | --- | --- | --- |
-| `authorizeTls` | `@grant72` | Require the profile flag and three arguments, block SIGPIPE and initialize the provider without automatic configuration. |
+| `authorizeTls` | `@grant72` | Validate the projected argument count and grant, block SIGPIPE and initialize the provider without automatic configuration. |
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `tlsPeerName` | `@clien183` | Check the numeric grant result, DNS identity and explicit CA argument. |
 | `tlsPeerTrust` | `@clien184` | Require a single client context with TLS 1.3 and explicit trust. |
@@ -451,7 +514,14 @@ programs omit them.
 | `retireProvider` | `@purge149` | Disarm the provider, drain keys, release contexts and finish cleanup once. |
 
 The startup policy checks the argument count before the adapter reads
-the flag. Only a successful grant lets the adapter create contexts. The policy passes the TLS 1.3 version for both
+the flag. For `--tls-serve` the adapter subtracts the extra count word
+from the arity checked by `authorizeTls`. The grant callback passes the
+flag, numeric pin and count to `serverGrant` and checks the credentials
+with `tlsListenerGrant`. The [same C100 policies](seed-platform.md#ownership-and-waiting)
+as plaintext enforce the admission quota, exact endpoint and deadline.
+The installer always creates a pending TLS session in this profile.
+Only a successful grant lets the adapter create contexts.
+The policy passes the TLS 1.3 version for both
 protocol bounds and disables the session cache on each context.
 It requires success on all requested contexts before reading the trust file.
 A startup failure exits through provider cleanup before application

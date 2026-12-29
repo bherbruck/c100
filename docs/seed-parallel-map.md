@@ -1129,6 +1129,9 @@ The [inbound TLS server](seed-tls.md#inbound-tls-listener) reuses
 `//+stls` for `tlsListenerGrant` (`@servr195`) and `tlsListenerContext`
 (`@servr196`). Before bind, they check the grant, require TLS 1.3
 and a matching server identity, and disable caching and tickets.
+The [bounded TLS listener](seed-tls.md#bounded-tls-listener) also
+uses `//+srve` to check the count and retain one private socket between
+sessions. Each admitted stream enters the TLS installer before publication.
 
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag

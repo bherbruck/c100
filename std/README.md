@@ -70,6 +70,9 @@ on one pinned endpoint, use `linux_next` as the dial callback, pass
 the same budget to each `with_peer` call and finish with `linux_stop`.
 For [one inbound TLS session](../docs/seed-tls.md#inbound-tls-listener),
 use `linux_admit` as the dial callback and complete the handshake before I/O.
+For [sequential TLS sessions](../docs/seed-tls.md#bounded-tls-listener),
+use `linux_tls_next` with a shared budget, complete each handshake
+independently and call `linux_tls_stop` to retire the listener.
 Applications supply clock, readiness and I/O callbacks.
 [Handshake and shutdown](../docs/seed-tls.md#drive-a-handshake-or-shutdown)
 use `net.TlsControl` for a single connection or a pair on one thread.

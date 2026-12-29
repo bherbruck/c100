@@ -1686,8 +1686,11 @@ For an [outbound TLS client](seed-tls.md#outbound-tls-client), use
 `run`. This grants one numeric destination under the specified trust
 file and DNS identity. For [one inbound TLS connection](seed-tls.md#inbound-tls-listener),
 use `--linux-loopback-tls --tls-listen CHAIN KEY PIN` with a matching
-server certificate chain and private key. The client must verify the
-server identity. The server does not authenticate the client. Both
+server certificate chain and private key. For [up to 64 sequential
+sessions](seed-tls.md#bounded-tls-listener), use
+`--linux-loopback-tls --tls-serve CHAIN KEY PIN COUNT` and import
+`linux_tls_next` and `linux_tls_stop`. The client must verify the
+server identity. The server does not authenticate the client. These
 grants work after `build` when launching the matching program directly.
 
 ## Replay a numerical counterexample

@@ -273,8 +273,12 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Serve [up to 64 sequential plaintext clients](seed-platform.md#bounded-plaintext-tcp-listener)
   on one exact numeric endpoint. Check the original deadline, timer and
   remaining admissions before each accept. Test cancellation, descriptor
-  exhaustion, backpressure and cleanup. Concurrent admission, repeated
-  TLS sessions and peer authentication remain open.
+  exhaustion, backpressure and cleanup.
+- [x] Serve [up to 64 sequential TLS 1.3 sessions](seed-tls.md#bounded-tls-listener)
+  under a separate grant with one server identity. Check credential
+  failures, failed handshakes, fresh session setup, the shared deadline
+  and cancellation, and ordered cleanup. Concurrent admission and
+  peer authentication remain open.
 - [x] Grant [one connected UDP socket](seed-platform.md#one-connected-udp-peer)
   to an exact numeric peer. Check cancellation, mixed keys, sender
   identity, empty and truncated packets, and cleanup on local fixtures.
