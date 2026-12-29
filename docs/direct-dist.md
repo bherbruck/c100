@@ -250,6 +250,9 @@ the compact root-function list.
 ```sh
 bin/c100 index examples/midpoint.c100 --bindings
 bin/c100 status examples/modules.c100 --locked examples/modules.lock
+bin/c100 index --project examples/project
+bin/c100 lock --project examples/project --entry -o project-pins
+bin/c100 status --project examples/project --locked project-pins
 ```
 
 Adding `--bindings`, `--root DIR` or `--locked PIN` to either file
@@ -264,6 +267,22 @@ functions. Use `calls` to inspect dispatch, effects and capture layout.
 Use `taskEvents` to trace a join or cancellation to the original task.
 The [MCP binding reference](seed-mcp.md#call-sites-and-tasks) describes
 the fields and the treatment of generic instances.
+
+Both `index --project DIR` and `status --project DIR` select this report
+directly. They accept an optional `--bindings` and `--locked PINS` in
+either order. The project entry must be `DIR/main.c100` with an
+`i32 main()` function. `PINS` names the directory containing
+`main.c100.lock`. The editor worker reads the entry and lock relative
+to directory descriptors and checks the graph again for edits before
+publishing. Use a stable, trusted project tree.
+
+Use `symbols[].start` and `end` to select a reference in `main.c100`.
+For its definition, read bytes `[definition, definitionEnd)` from
+`main.c100` for a null `file`, the installed tree for `std/...` or the
+project directory for any other path. A diagnostic marked
+`(imported module)` points to the direct import in `main.c100`.
+For the failing dependency's own file and span, run
+`c100 check --project DIR --entry --json` on the same sources.
 
 Search words are ASCII letters and digits. Every word must occur in the
 qualified name, signature or adjacent comments, ignoring ASCII case.

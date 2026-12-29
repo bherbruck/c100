@@ -2372,6 +2372,7 @@ void loopbackPlan(bool secure,bool pinned,i32 credentials,i32 input,i32 argument
 // search of parent directories or execution of project configuration.
 i32 projectPlan(i32 command,i32 start) {
     i32 end=limit(start);
+    if (command==INDEX) { end=editorDirectory(start); }
     if (end<0) { return 2; }
     i32 index=3;
     i32 pin=0;
@@ -2387,7 +2388,8 @@ i32 projectPlan(i32 command,i32 start) {
     i32 opt= -1;
     i32 backend=0;
     i32 nativeCache=0;
-    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==LIVE;
+    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==LIVE || command==INDEX;
+    bool bindings=false;
     bool watching=false;
     bool grow=false;
     if (command==SERVE) {
@@ -2411,6 +2413,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==BINDINGS && command==INDEX && !bindings) { bindings=true; continue; }
         if (key==EXTEND && (command==LIVE || command==SERVE) && !grow) { grow=true; continue; }
         if (key==WATCH && command==SERVE && !watching) { watching=true; continue; }
         if (key==JSON && command==CHECK && !reportCheck) { reportCheck=true; continue; }
@@ -2470,7 +2473,11 @@ i32 projectPlan(i32 command,i32 start) {
             index=index+1;
             continue;
         }
-        if (key==PIN && command!=LOCK && pin==0) { pin=index; continue; }
+        if (key==PIN && command!=LOCK && pin==0) {
+            if (command==INDEX && editorDirectory(start)<0) { return 2; }
+            pin=index;
+            continue;
+        }
         if (key==EXPORT_NAME) {
             if (!addExport(exports,index,start,end)) { return 2; }
             exports=exports+1;
@@ -2548,6 +2555,7 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (command==INDEX) { send(BINDINGS); return io_finish(); }
     if (local) {
         loopbackPlan(secure,true,credentials,input,dataArg);
         if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
@@ -5375,6 +5383,10 @@ i32 commandPlan() {
     if (end==2 && triple(0,end)==99105000) { return ciPlan(end); }
     if (end==5 && triple(0,end)==98101110 && triple(3,end)==99104000) { return benchPlan(end); }
     i32 command = keyword(0,end);
+    if (command==INSTALL_STATUS || command==INDEX) {
+        i32 first=limit(end+1);
+        if (first>0 && keyword(end+1,first)==PROJECT) { return projectPlan(INDEX,first+1); }
+    }
     if (command==INSTALL_STATUS) {
         if (io_read(end+1)>0 && io_read(end+1)!=45) { return streamPlan(INDEX,end); }
         return discover(false);
@@ -5741,6 +5753,31 @@ i32 strictDiagnostics() {
     return io_finish();
 }
 
+// NUL I diagnostic NUL. The project binding worker marks dependency
+// errors with a private +5000 offset and a span on the entry import.
+// Keep any preceding capacity note. Validate the last line before output.
+i32 bindingFailure() {
+    i32 end=limit(2);
+    if (end<0 || io_read(end+1)!= -1) { return 2; }
+    i32 at=end;
+    while (at>2 && io_read(at-1)!=10) { at=at-1; }
+    i32 code=caseCode(at)-REJECT_CODE;
+    if (code<=0 || code==5000) { return 2; }
+    /* " at [" */ i32 low=scheduleText(at+5,24496648352);
+    if (low<0) { return 2; }
+    i32 comma=endDigits(low);
+    i32 high=endDigits(comma+1);
+    i32 start=natural(low,comma);
+    if (start<0 || natural(comma+1,high)<start || io_read(comma)!=44 ||
+        io_read(high)!=41 || high+1!=end) { return 2; }
+    copyRange(2,at+1);
+    put(48+code%5000/1000);
+    copyRange(at+2,end);
+    if (code>=5000) { /* " (imported module)" */ lit(7343624413955904544); lit(3011698337041305700); }
+    put(10);
+    return io_finish();
+}
+
 // Initial project input failure. The adapter has already obtained a
 // valid plan. Only JSON entry checks and proofs have a diagnostic frame
 // before the compiler reads the graph. Guard actions precede REPORT_CHECK.
@@ -5805,6 +5842,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }
         if (io_read(0)==0 && io_read(1)==87) { return lockReceipts(true); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
+        if (io_read(0)==0 && io_read(1)==73) { return bindingFailure(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
         return catalogue();

@@ -3125,6 +3125,104 @@ def discovery_services(folder, reports):
         assert result["isError"] is (not reports[args]["ok"]), args
 
 
+def project_bindings(folder):
+    """Entry-only project queries resolve definitions in both import roots."""
+    import json
+    cli = folder / "bin/c100"
+    planner = folder / "bin/c100-plan"
+
+    def run(*args, status=0, exe=cli):
+        result = subprocess.run([exe, *args], env={"PATH": ""}, cwd="/",
+                                capture_output=True, timeout=10)
+        assert result.returncode == status, (args, result)
+        if status:
+            assert not result.stdout and result.stderr, result
+        else:
+            assert result.stdout and not result.stderr, result
+        return result
+
+    # Invalid requests never fall back to a file query or a catalogue.
+    for command in ("index", "status"):
+        for rest in ("", "-", "--bindings", "dir --bindings --bindings", "dir --root other",
+                     "dir --locked", "dir --locked --bindings", "dir --locked a --locked b",
+                     "dir --entry", "dir --json", "dir --async task", "dir --export main"):
+            data = "\0".join([command, "--project", *rest.split()]) + "\0\0"
+            assert invoke(planner, data.encode(), 2) == b""
+
+    def diagnostic(data):
+        return subprocess.run(
+            [planner, "--interpret"], input=b"\0I"+data+b"\0", capture_output=True,
+            env={"PATH": ""}, timeout=10)
+
+    for reason in (b"", b"E5000 at [0,0)", b"E5301 at [3,1)", b"T0001 at [0,1)",
+                   b"E5301 at [0,1", b"E5301 at [0,1)\0extra"):
+        result = diagnostic(reason)
+        assert result.returncode == 2 and not result.stdout, result
+    converted = diagnostic(b"capacity note\nE5200 at [1,2)")
+    assert converted.returncode == 0 and converted.stdout == b"capacity note\nE0200 at [1,2) (imported module)\n"
+
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        root = Path(tmp) / "entry $ project"
+        root.mkdir()
+        source = root / "main.c100"
+        pins = Path(tmp) / "lock set"
+        dep = root / "answer.c100"
+        leaf = root / "base.c100"
+        source.write_text("module entry; import answer; import std.math; i32 main(){return math.clamp(answer.get(),0,42);}")
+        dep.write_text("module answer; /* π */ import base; pub i32 get(){return base.read();}")
+        leaf.write_text("module base; pub i32 read(){return 42;}")
+        project = ("--project", root)
+        subprocess.run([cli, "lock", *project, "--entry", "-o", pins], check=True, timeout=15)
+        locked = ("--locked", pins)
+        expected = run("index", source, "--bindings").stdout
+        report = json.loads(expected)
+        hosted = json.loads(run("index", source, exe=BUILD / "c100").stdout)
+        for row in hosted["symbols"]:
+            path = Path(row["file"]).resolve()
+            if path == source:
+                row["file"] = None
+            elif path == dep:
+                row["file"] = dep.name
+            else:
+                assert path == BUILD.parent / "std/math.c100"
+                row["file"] = "std/math.c100"
+        for field in ("symbols", "revision", "api"):
+            assert hosted[field] == report[field]
+        refs = {row["file"]: row for row in report["symbols"] if not row["declaration"]}
+        for path, use, definition in ((dep.name, b"answer.get", b"pub i32 get(){return base.read();}"),
+                                      ("std/math.c100", b"math.clamp", b"i32 clamp(")):
+            row = refs[path]
+            assert source.read_bytes()[row["start"]:row["end"]] == use
+            target = dep if path == dep.name else folder / path
+            assert definition in target.read_bytes()[row["definition"]:row["definitionEnd"]]
+        for command in ("index", "status"):
+            for opts in ((), ("--bindings",), locked, (*locked, "--bindings"), ("--bindings", *locked)):
+                assert run(command, *project, *opts).stdout == expected
+            run(command, *project, "--locked", pins / "main.c100.lock", status=2)
+        leaf.write_text(leaf.read_text().replace("42", "43"))
+        changed = json.loads(run("status", *project).stdout)
+        assert changed["revision"] != report["revision"] and changed["symbols"] == report["symbols"]
+        assert run("index", *project, *locked, status=1).stderr == b"E0304 at [0,0)\n"
+        leaf.write_text("module base; pub i32 read(){return missing;}")
+        assert run("index", *project, status=1).stderr == b"E0301 at [14,28) (imported module)\n"
+        assert source.read_bytes()[14:28] == b"import answer;"
+        checked = subprocess.run([cli, "check", *project, "--entry", "--json"], env={"PATH": ""},
+                                 cwd="/", capture_output=True, timeout=10)
+        assert checked.returncode == 1
+        diag, = json.loads(checked.stdout)["diagnostics"]
+        assert diag["code"] == "E0301" and Path(diag["file"]) == leaf
+        assert leaf.read_bytes()[diag["start"]:diag["end"]] == b"missing"
+        leaf.rename(root / "outside.c100")
+        leaf.symlink_to("outside.c100")
+        run("status", *project, status=1)
+        source.write_text("module library; i32 helper(){return 42;}")
+        run("index", source, "--bindings")
+        assert run("index", *project, status=1).stderr == b"E0301 at [0,0)\n"
+        source.rename(root / "lib.c100")
+        source.symlink_to("lib.c100")
+        run("status", *project, status=2)
+
+
 def discovery_commands(folder):
     """Compare offline checked profiles, including graph revisions and all row metadata."""
     import json
@@ -4825,6 +4923,7 @@ if __name__ == "__main__":
         imported_type_errors(folder, BUILD / "c100")
         identity_commands(folder)
         discovery_commands(folder)
+        project_bindings(folder)
         source_limits(folder)
         installed_commands(folder)
         cache_admission(folder/"bin/c100-plan")
