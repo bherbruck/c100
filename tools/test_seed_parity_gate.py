@@ -49,6 +49,17 @@ class ParityGate(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "Missing libraryLLVM"):
                 enforce_baseline(baseline, report)
 
+    def test_imported_bindings(self):
+        baseline = deepcopy(IMPORTS)
+        baseline["bindings"] = {"projectReferences": 2, "standardReferences": 1}
+        for previous, other in (("projectReferences", "standardReferences"),
+                                ("standardReferences", "projectReferences")):
+            report = deepcopy(baseline)
+            report["bindings"][previous] -= 1
+            report["bindings"][other] += 1
+            with self.assertRaisesRegex(SystemExit, "bindings coverage for " + previous):
+                enforce_baseline(baseline, report)
+
     def test_imported_tasks(self):
         baseline = deepcopy(IMPORTS)
         baseline["async"] = {"verified": 2, "nativeTrap": 1, "nativeResult": 1}

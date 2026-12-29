@@ -106,13 +106,15 @@ module literals from the Python validation sources. Some are deliberately
 unfinished or malformed. The initial checker comparison excludes generated cases, imports,
 runtime behavior, additional diagnostics and message wording.
 
-With `--cli`, each accepted input also goes through
-`index --bindings` in the installed compiler. The job compares
+With `--cli`, each accepted literal also goes through
+`index --bindings` in the installed compiler. The import comparison
+does the same for every accepted graph with `--verify-llvm`. The job compares
 revision, executor, target and runtime ABI with stage zero, then
 compares complete rows for templates, named declarations, generic
 specializations, call sites and task events. The comparison checks the
-hosted `firstUse.file` against the input path and normalizes that field
-to the CLI's null root marker. It compares all other API fields directly,
+hosted `firstUse.file` against the input path. It maps the root to
+the CLI's null marker, project paths to names relative to the staged
+root and standard paths to the corresponding installed modules. It compares all other API fields directly,
 including the first-use byte span. Row order may differ. Duplicate rows
 and per-instance type arguments count.
 
@@ -121,7 +123,10 @@ specialized declarations and repeated name uses. It normalizes the
 root filename and reduces the standalone type display to the hosted
 type category. Additional template declarations, arena names and
 parameter uses in accuracy annotations are counted separately. The
-editor and MCP tests also exercise name resolution across imports.
+report counts references to project and standard library definitions
+separately. A change to either count is visible even when the total
+number of symbol rows stays the same. The editor and MCP tests also
+exercise name resolution across imports.
 
 The LLVM check reads the independent compiler's checked root API and
 selects synchronous `main` functions without parameters returning `i32`.

@@ -163,6 +163,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     groups = {name: Counter() for name in ("std", "example", "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
     tasks = Counter()
+    binding_totals = Counter()
     changed_revisions = 0
     token_totals = Counter()
     libraries = Counter()
@@ -201,7 +202,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                 if opt and expected is None and got is None:
                     source = root / ENTRY
                     flags = ["--root", root]
-                    bindings = read_index([zero, "index", source, *flags], origin)
+                    bindings = compare_index(zero, cli, source, origin, binding_totals, flags)
                     assert bindings["revision"] == revision, origin
                     main, names = entry_points(bindings)
                     if data == IMPORTED_ENTRY:
@@ -255,6 +256,8 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     assert sum(token_totals[k] for k in ("accepted", "rejected")) == report["inputs"]
     report["tokens"] = token_totals
     if opt:
+        assert binding_totals["modules"] == counts["accepted"]
+        report["bindings"] = binding_totals
         assert sum(emission.values()) + sum(libraries.values()) == counts["accepted"]
         report["llvm"] = emission
         report["libraryLLVM"] = libraries
@@ -262,12 +265,11 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     if vm:
         assert sum(execution.values()) == emission["verified"]
         report["vm"] = execution
+        report["async"] = tasks
     if native:
         assert sum(optimized.values()) == emission["verified"]
         report["nativeO2"] = optimized
-    if vm:
-        report["async"] = tasks
-    for key in ("llvm", "vm", "async", "nativeO2"):
+    for key in ("bindings", "llvm", "vm", "async", "nativeO2"):
         if key in report:
             print("Imported", key, json.dumps(report[key], sort_keys=True))
     return report
@@ -499,7 +501,7 @@ def compare_native(cli, opt, source, origin, reference, flags=(), bound=False):
     return "matchedTrap" if native.returncode else "matchedResult"
 
 
-def symbol_rows(expected, actual, source, totals):
+def symbol_rows(expected, actual, source, totals, location):
     """Compare each hosted binding, preserving duplicate instantiated bodies."""
     # The standalone human-readable type includes e.g. slice element
     # types and qualified names. Compare to the hosted type category.
@@ -529,8 +531,10 @@ def symbol_rows(expected, actual, source, totals):
         return json.dumps(row, sort_keys=True)
     host = Counter()
     for row in expected:
-        assert row["file"] == str(source)
-        host[key(dict(row, file=None))] += 1
+        path = location(row["file"])
+        if path is not None:
+            totals["standardReferences" if path.startswith("std/") else "projectReferences"] += 1
+        host[key(dict(row, file=path))] += 1
     direct = Counter(key(dict(row, type=category(row))) for row in actual)
     assert not host-direct, next(iter(host-direct))
     totals["symbols"] += len(expected)
@@ -583,10 +587,27 @@ def entry_points(report):
     return main, tasks
 
 
-def compare_index(zero, cli, source, origin, totals):
+def compare_index(zero, cli, source, origin, totals, flags=()):
     """Check full rows, preserving duplicate calls in different instantiations."""
-    expected = read_index([zero, "index", source], origin)
-    actual = read_index([cli, "index", source, "--bindings"], origin)
+    expected = read_index([zero, "index", source, *flags], origin)
+    actual = read_index([cli, "index", source, "--bindings", *flags], origin)
+
+    def location(filename):
+        if filename == str(source):
+            return None
+        assert flags and filename, (origin, filename)
+        path = Path(filename)
+        if path.is_relative_to(source.parent):
+            relative = path.relative_to(source.parent)
+            assert ".." not in relative.parts and path.is_file(), (origin, filename)
+            return str(relative)
+        # The bootstrap records <install>/build/../std/... and the
+        # stream compiler names the same file under descriptor 4.
+        base = zero.parent.parent.resolve()
+        rel = path.resolve().relative_to(base)
+        assert rel.parts[0] == "std" and path.is_file(), (origin, filename)
+        return str(rel)
+
     for key in ("revision", "module", "executor", "target", "runtimeABI"):
         assert actual[key] == expected[key], (origin, key, expected[key], actual[key])
 
@@ -600,13 +621,12 @@ def compare_index(zero, cli, source, origin, totals):
             # Check its provenance before normalizing only this field.
             for row in wanted:
                 if "firstUse" in row:
-                    assert row["firstUse"]["file"] == str(source), (origin, row)
-                    row["firstUse"]["file"] = None
+                    row["firstUse"]["file"] = location(row["firstUse"]["file"])
         a, b = rows(wanted), rows(actual[key])
         assert a == b, (origin, key, next(iter(a-b), None), next(iter(b-a), None))
         totals[key] += len(wanted)
     try:
-        symbol_rows(expected["symbols"], actual["symbols"], source, totals)
+        symbol_rows(expected["symbols"], actual["symbols"], source, totals, location)
     except AssertionError as exc:
         raise AssertionError((origin, "symbols", str(exc))) from exc
     totals["modules"] += 1
