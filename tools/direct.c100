@@ -1605,6 +1605,7 @@ bool policyRule(i32 start,i32 stop) {
     if (a==7342757754787363170 && b==8528616471857263340 && c==49) { return unbound; } // branch-selection-v1
     if (a==7880115373536524137 && b==3597451891303937897 && c==0) { return unbound; } // integer-minimum-v1
     if (a==7880115373536524137 && b==3597451891303939169 && c==0) { return unbound; } // integer-maximum-v1
+    if (a==3299334737188681589 && b==1715398736627 && c==0) { return unbound; } // unsigned-sum-v1
     if (a==3299334737188681589 && b==28105090465887462 && c==0) { return unbound || policyBits(p,stop); } // unsigned-field-v1
     if (a==8312399364334582503 && b==219571021459688 && c==0) { return unbound; } // guarded-share-v1
     if (a==7342758137588906611 && b==8528616471857263340 && c==49) { return unbound; } // status-selection-v1

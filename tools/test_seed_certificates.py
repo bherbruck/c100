@@ -1666,6 +1666,94 @@ def check_predicates(issue, replay, interchange):
         assert replay(src,good,"accept",1).startswith(b"E0700")
 
 
+def optional_sum(ty, bits, guard="xy", add="xy", op=">", name="f"):
+    return (f"#pure #terminates Option<{ty}> {name}({ty} x,{ty} y){{"
+            f"if({guard[0]}{op}{2**bits-1}-{guard[1]}){{return None;}}"
+            f"return Some({add[0]}+{add[1]});}}").encode()
+
+
+def sum_oracle(folder,stream,zero):
+    # Compare all six tests and all ordered binder pairs with a direct
+    # byte-domain evaluation. Execute the checked subtraction first.
+    # A wrong exit, wrong value or evaluation of an overflowing sum fails.
+    pairs = ("xx","xy","yx","yy")
+    data = []
+    expected = []
+    for guard,add,op in product(pairs,pairs,OPS):
+        def valid(x,y):
+            env = {"x":x,"y":y}
+            if OPS[op](env[guard[0]],255-env[guard[1]]):
+                return x+y>255
+            return env[add[0]]+env[add[1]]==x+y<=255
+        expected.append(all(valid(x,y) for x in range(256) for y in range(256)))
+        data.append(optional_sum("u8",8,guard,add,op,"f"+str(len(data))))
+    assert len(data)==96 and sum(expected)==4
+    src = folder/"sum.c100"
+    for i,(decl,ok) in enumerate(zip(data,expected)):
+        program = b"module sums;"+decl
+        src.write_bytes(program)
+        art = folder/f"sum-{i}.cert"
+        direct = run(folder,stream,"--certify",f"f{i}",data=program,status=int(not ok))
+        cmd = [zero,"prove",src,"--json","--certify",f"f{i}","-o",art]
+        result = subprocess.run(cmd,cwd=folder,capture_output=True,env={"PATH":""},timeout=20)
+        assert result.returncode==int(not ok), (decl,result.stdout,result.stderr)
+        row = json.loads(result.stdout)
+        if ok:
+            assert row["rule"]=="unsigned-sum-v1" and row["certificate"]=="checked"
+            assert art.read_bytes()==direct
+        else:
+            # A possible trap may fail mandatory #terminates checks
+            # before certificate construction. Neither path may issue.
+            assert not art.exists() and direct.startswith(b"E070")
+            if "diagnostics" in row:
+                assert row["diagnostics"][0]["code"].startswith("E070")
+            else:
+                assert row["certificate"]=="rejected" and not row["checked"]
+
+
+def check_sum(issue,replay,interchange):
+    prefix = b"module sums;"
+    for ty,n in (("u8",8),("u16",16),("u32",32),("u64",64),("usize",64)):
+        for guard,add in product(("xy","yx"),repeat=2):
+            src = prefix+optional_sum(ty,n,guard,add)
+            good = interchange(src,"f")
+            observed = json.loads(replay(src,good,"f@unsigned-sum-v1"))
+            assert observed["width"]==n and not observed["signed"]
+            assert observed["checked"]==["sub-safe","overflow-iff-none","add-safe","some-exact","termination"]
+            rows = [line for line in good.splitlines(keepends=True) if line.startswith(b"sum ")]
+            assert len(rows)==7 and sum(int(w)<<(16*i) for i,w in enumerate(rows[0].split()[1:]))==2**n-1
+            assert rows[1]==(b"sum 1 0 2 1\n" if guard=="xy" else b"sum 0 1 2 1\n")
+            other = prefix+optional_sum(ty,n,guard,add[::-1])
+            assert replay(other,good,"f",1).startswith(b"E0700")
+    src = prefix+optional_sum("usize",64)
+    good = issue(src,"f")
+    assert b"forall x y usize64" in good
+    assert replay(src.replace(b"usize",b"u64"),good,"f",1).startswith(b"E0700")
+    rows = good.splitlines(keepends=True)
+    for i in range(-7,0):
+        for j in range(1,5):
+            forged = rows.copy()
+            fields = rows[i].split()
+            fields[j] = str(int(fields[j]) ^ 1).encode()
+            forged[i] = b" ".join(fields)+b"\n"
+            assert replay(src,b"".join(forged),"f",1).startswith(b"E0700")
+    for bad in (good+rows[-1],good[:-len(rows[-1])],good.replace(rows[-2],rows[-3]),
+                good.replace(rows[-4],b"sum 2147483647 2 0 0\n")):
+        assert replay(src,bad,"f",1).startswith(b"E0700")
+    # Forge the source, its statement and the arithmetic witness together.
+    small = src.replace(b"615-", b"614-")
+    forged = good.replace(b"615-", b"614-").replace(b"sum 65535", b"sum 65534")
+    assert replay(small,forged,"f",1).startswith(b"E0700")
+    for old,new in ((b"x>",b"x>="),(b"-y",b"-x"),(b"+y",b"+x"),(b"615-",b"614-"),
+                    (b"None",b"Some(x)"),(b"Some(x+y)",b"None"),(b"#pure ",b""),
+                    (b"#terminates ",b""),(b" y){",b" y)#requires(false){"),
+                    (b"return Some",b"#check(true);return Some")):
+        bad = src.replace(old,new)
+        assert bad!=src
+        assert issue(bad,"f",1).startswith(b"E070"),bad
+        assert replay(bad,good,"f",1).startswith(b"E070"),bad
+
+
 def extract_bits(n,m,shift,name="pick",divide=True):
     value = f"(x/{1<<shift})" if divide else "x"
     return (f"#pure #terminates u{m} {name}(u{n} x)"
@@ -1907,6 +1995,7 @@ def coverage(folder, stream, zero):
                                                  data=data+b"\0"+proof))
         return seen
 
+    sum_oracle(folder,stream,zero)
     bit_oracle(scan,folder,stream,zero)
     share_oracle(scan)
     status_oracle(scan)
@@ -2028,6 +2117,10 @@ def coverage(folder, stream, zero):
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
             assert row["certificate"] == ref["certificate"], (source,row["function"])
+            if ref["rule"] == "unsigned-sum-v1":
+                assert source.name=="workers.c100" and row["function"]=="checked_sum"
+                assert {**ref,"trusted":row["trusted"]}==row
+                exchange(row,ref)
             if ref["rule"] == "unsigned-field-v1":
                 assert source.name=="workers.c100" and row["inputWidth"]==64
                 assert (row["width"],row["bitOffset"])=={"job_kind":(8,32),"job_data":(32,0)}[row["function"]]
@@ -2099,7 +2192,7 @@ def coverage(folder, stream, zero):
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
         checked += observed["summary"]["checked"]
-    assert (total, checked) == (214, 46), (total, checked)
+    assert (total, checked) == (214, 47), (total, checked)
 
 
 def exercise(folder, stream, zero):
@@ -2212,6 +2305,7 @@ def exercise(folder, stream, zero):
         assert issue(bad, status=1) == replay(bad, good, status=1) == expected
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
+    check_sum(issue, replay, interchange)
     check_bits(issue, replay, interchange)
     check_share(issue, replay, interchange)
     check_status(issue, replay, interchange)
