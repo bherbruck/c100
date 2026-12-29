@@ -346,6 +346,80 @@ rejects an impossible wake mask. These fixtures use a fixed schedule
 of admissions and known successful reads. They do not replay arbitrary
 thread failures or expose a command-line trace format.
 
+#### Replay a suspended pair offline
+
+The installed Linux x86-64 compiler can record and replay a single
+module with virtual timers and `await parallel`. These experimental raw
+IR profiles accept exactly `--threads-record --async NAME` or
+`--threads-replay --async NAME`. Build both variants from the same
+source and compiler.
+
+```sh
+mkdir -p build
+for mode in record replay; do
+    bin/c100-ir "--threads-$mode" --async run < tests/parallel/cpu_await.c100 > "build/$mode.ll"
+    llc -filetype=obj -O=2 -o "build/$mode.o" "build/$mode.ll"
+    ld -static --build-id=none -e _start "build/$mode.o" -o "build/$mode"
+done
+build/record > build/pair.events
+echo $?
+build/replay < build/pair.events
+echo $?
+```
+
+Both runs should exit with status 42. The recorder starts two real
+threads, cancels one pair after seven virtual ticks, then reuses the
+team. The replayer consumes a bounded recording from descriptor 0
+through EOF before creating the root task. It recreates two initial
+startup waits and two completion waits per pair on the same checked
+FIFO scheduler. It runs the generated checked worker bodies serially
+and takes the same conditional publication branch. No worker, futex,
+descriptor poll or application input grant is needed for replay.
+
+The scheduler assigns monotonically increasing task IDs at construction.
+In these profiles only, the upper 32 bits of the cancellation cell store
+the ID. Reusing a mapping cannot reuse the ID. Each event contains
+seven little-endian 64-bit words. The first four are the zero-based row,
+kind, task ID (zero for header and end), and virtual tick. The remaining
+three words are as follows.
+
+| Kind | First | Second | Value |
+| --- | --- | --- | --- |
+| 0 | Source revision | Entry token | ASCII `C10JOBS1` |
+| 1 | Task source start | Source end | 0 |
+| 2 | Ready state | Cancelled bit | 0 |
+| 3 | Park reason | Requested ticks | 0 |
+| 4 | Cancelling task ID | Target state | 0 |
+| 5 | Pair source start | Source end | 0 |
+| 6 | One-based wait number | Blocking probe bit | Ticket ready bit |
+| 7 | Pair source start | Source end | Cancelled bit |
+| 8 | Tasks created | Waits entered | Root result bits |
+
+Only the readiness bit of a nonblocking ticket probe can vary. A blocking
+probe must complete. Each ready notification resumes the owner once.
+The [checked policies](../tools/pack-ir.c100) `cpuEvent` and `cpuRows`
+compare every other field against the current program. They reject
+stale owners, timing changes, fabricated cancellations, extra rows and
+incomplete frames with T0012. A publication mismatch traps before the
+two destination stores. The revision is a diagnostic identity. Treat
+recordings as test inputs, never as authorization or proof of origin.
+
+Recordings are limited to 4096 rows (229376 bytes). A successful run
+must actually drain at least one pair. The recorder buffers the whole
+trace and writes to descriptor 1 only after successful root completion
+and pool shutdown. Worker traps keep their original diagnostics. Failed
+startup, failed drain or event overflow publishes no trace. A failed
+output write can leave a partial file, which replay rejects. Keep the
+producer exit status with the file.
+
+Ordinary maps and synchronous blocks are excluded because they change
+pool growth and introduce unrecorded completion paths. The application's
+byte source is empty. External I/O, captured worker failures, projects,
+live generations and real deadlines remain outside these profiles.
+The high-level `c100 run --trace` still uses its existing scripted VM
+protocol. [Worker tests](../tools/test_worker_limits.py) exercise the
+compiler-generated profiles without modifying the emitted LLVM.
+
 #### Hosted pair continuations
 
 The cold LLVM and staged C backends share the [hosted scheduler](../runtime/task.c).

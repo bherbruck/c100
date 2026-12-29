@@ -367,6 +367,90 @@ async i32 run(){
         observe(exe, 101, 0, threads=2, cpu=True, diagnostic=trap)
 
 
+def scheduler_replay(folder, stream, tools, observe):
+    """Compile a real cancellation and reuse run in both trace profiles."""
+    source = (ROOT / "tests/parallel/cpu_await.c100").read_bytes()
+    pair = source.index(b"await parallel")
+    end = source.index(b"}",pair)+1
+    record = [stream,"--threads-record","--async","run"]
+    replay = [stream,"--threads-replay","--async","run"]
+    ordinary = command([stream,"--threads","--async","run"],source)
+    assert b"@traceStep(" not in ordinary
+    for args in (record,replay):
+        for extra in (["--stdin"],["--input-file"],["--print-result"],["--input-hex","00"]):
+            assert not command([*args,*extra],source,2)
+        assert command(args,source.replace(b"await parallel",b"parallel"),1).startswith(b"E0600 at ")
+        assert command(args,b"module empty;async i32 run(){return 0;}",1).startswith(b"E0600 at ")
+    live = command(record,source)
+    offline = command(replay,source)
+    trap = b"T0012 at [0,0)\n"
+    magic = int.from_bytes(b"C10JOBS1","little")
+    for level in (0,2):
+        _, capture = compile_module(folder,"capture-jobs",live,level,tools)
+        _, script = compile_module(folder,f"replay-jobs-{level}",offline,level,tools)
+        calls = folder/"timeline.trace"
+
+        def traced(exe, data=b"", fault=None):
+            cmd = ["strace","-qq","-o",calls,"-e","trace=clone,clone3,fork,futex,poll,read,write,munmap"]
+            if fault:
+                cmd += ["-e","inject="+fault]
+            proc = subprocess.run([*cmd,exe],input=data,capture_output=True,timeout=30)
+            assert (proc.returncode,proc.stderr)==(42,b""),proc
+            return proc.stdout, calls.read_text()
+
+        raw, log = traced(capture)
+        assert log.count("CLONE_THREAD")==2 and "fork(" not in log and "read(" not in log,log
+        assert log.rindex("munmap(") < log.index("write(1,"),log
+        events = list(struct.iter_unpack("<7Q",raw))
+        assert len(events)<=4096 and [e[0] for e in events]==list(range(len(events)))
+        assert events[0][1:4]==(0,0,0) and events[0][6]==magic
+        assert events[-1][1:]==(8,0,7,3,6,42)
+        assert [e[2] for e in events if e[1]==1]==[1,2,3]
+        assert [e[2:5] for e in events if e[1]==4]==[(2,7,1)]
+        assert [e[4] for e in events if e[1]==6 and e[6]==1]==[1,2,3,4,5,6]
+        assert [e[2:] for e in events if e[1]==7]==[(2,7,pair,end,1),(3,7,pair,end,0)]
+        # Replay re-enters the same checked task bodies, including the
+        # sentinel and cancellation assertions in the source. No worker
+        # syscall or application input can be used to repair a mismatch.
+        output, log = traced(script,raw,"read:error=EINTR:when=1")
+        assert not output and "(INJECTED)" in log and "read(0," in log,log
+        assert not re.search(r"clone3?\(|fork\(|poll\(|futex\(|write\(",log),log
+        if level==0:
+            first_trace, first_script = raw, script
+        else:
+            # A logical event never depends on physical code addresses.
+            assert not command([script],first_trace,42)
+            assert not command([first_script],raw,42)
+        blocked = next(e for e in events if e[1]==6 and e[5])
+        deferred = bytearray(raw)
+        deferred[56*blocked[0]+48] = 0
+        for bad in (b"",raw[:-1],raw[:-56],raw+raw[-56:],raw+b"X",b"x"*229377,deferred):
+            assert command([script],bad,101)==trap
+        for kind,field in ((0,4),(0,5),(0,6),(1,2),(2,3),(2,4),(3,5),(4,4),
+                           (5,4),(6,0),(6,4),(6,6),(7,6),(8,6)):
+            row = next(e for e in events if e[1]==kind)
+            bad = bytearray(raw)
+            bad[56*row[0]+8*field] ^= 2 if kind==6 and field==6 else 1
+            assert command([script],bad,101)==trap,(kind,field)
+        # Failure during pool growth must retire the worker and produce
+        # no prefix that a subsequent run could mistake for a trace.
+        observe(capture,101,0,"clone:error=EAGAIN:when=2",
+                f"T0007 at [{pair},{end})\n".encode(),threads=1,cpu=True)
+    failed = source.replace(b"spawn solve(21, 10)",b"spawn solve(100, 99)")
+    clause = source.index(b"#requires")
+    error = f"T0004 at [{clause},{clause+len(b'#requires(n < 100)')})\n".encode()
+    _, exe = compile_module(folder,"trace-worker-failure",command(record,failed),0,tools)
+    observe(exe,101,0,diagnostic=error,threads=2,cpu=True)
+    # Exceed the event limit after a cancelled pair. The still-live
+    # thread pool must drain even though recording cannot commit.
+    many = source.replace(b"return await solve",b"i32 i=0;while(i<2100){await yield_now();i=i+1;}return await solve")
+    _, exe = compile_module(folder,"trace-overflow",command(record,many),0,tools)
+    observe(exe,101,0,diagnostic=trap,threads=2,cpu=True)
+    # Same source layout and behavior, but a different source revision.
+    _, stale = compile_module(folder,"trace-stale",command(replay,source+b" "),0,tools)
+    assert command([stale],raw,101)==trap
+
+
 def cpu_jobs(folder, stream, tools, observe, threads=False):
     """Exercise source-level thread joins and the private process adapter."""
     root = ROOT / "tests/parallel"
@@ -637,6 +721,7 @@ def async_jobs(folder, stream, tools):
     cpu_jobs(folder, stream, tools, observe)
     cpu_jobs(folder, stream, tools, observe, threads=True)
     awaited_pairs(folder, stream, tools, observe)
+    scheduler_replay(folder, stream, tools, observe)
     for old, new in (
         (b"bool complete = await replies;", b"bool complete = false;"),
         (b"bool complete = await replies;", b"bool complete = await replies; bool again = await replies;"),

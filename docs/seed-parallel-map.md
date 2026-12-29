@@ -427,6 +427,8 @@ and raw single-module compiler accept `--threads --async NAME` with optional
 `--stdin`.
 Ordinary batches wait synchronously. An explicit `await parallel` block
 lets the dispatcher run other tasks until both jobs have drained.
+For single-module virtual-time tests, the [CPU trace profiles](seed-async.md#replay-a-suspended-pair-offline)
+use `//+tlog` for `cpuEvent` (`@trace206`) and `cpuRows` (`@trace207`).
 
 At active widths 2 through 16 the first synchronous map starts a team,
 and later maps reuse it. If a wider batch needs more workers, checked
