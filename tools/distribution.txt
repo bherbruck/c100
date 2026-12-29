@@ -60,6 +60,8 @@
 - bench/compiler-o2.md
 - bench/compiler-paired.json
 - bench/compiler-relocation.json
+- bench/compiler-runs.json
+- bench/compiler-runs.md
 - bench/compiler-shifted.json
 - bench/compiler-shifted.md
 - bench/compiler-slots.json

@@ -2433,8 +2433,16 @@ declaration pass can skip a balanced function block if both braces and
 every token between them came from one restored interval. An unchanged
 suffix moves by the difference in EOF token numbers. Matching braces
 alone never justify a skip. A block crossing the edit is scanned again.
-Only the closing position is cached this way. Declaration, effect and
-body checks remain independent of the lexer.
+Only the closing position is cached this way.
+
+The reuse planner can also consume the lexer's exact byte comparisons.
+Both ranges must have valid source endpoints and equal lengths. A range
+inside the prefix must have the same start offset in both files. A range
+inside the suffix must move by exactly the file length difference. A
+range crossing the uncertain region requires a new comparison. These
+facts apply only to one candidate. Projects and proof-guarded reloads
+do not supply comparison ranges. See the
+[compiler edit measurements](../bench/compiler-runs.md).
 
 Within one unguarded single-file candidate the first type pass marks
 runs of ordinary headers and balanced bodies between top-level type
