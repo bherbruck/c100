@@ -4,7 +4,9 @@ The [strided fill measurements](fills.md) compare all six workloads
 in three layouts. With llc alone the original sieve improved from
 2.87× to 1.42× optimized C by median thread CPU. The earlier
 [paired shift study](shifts.md) covers insertion sort.
-[Very short calls](short.md) have separate ABI costs.
+[Very short calls](short.md) have separate ABI costs. An
+[admission experiment](tiny-admission.md) saved about one nanosecond
+per tiny call but slowed two byte sums, so the compiler stayed unchanged.
 
 The [0.124 measurements](pipeline-0.124.md) cover issues #3 and #4,
 including per-workload combined/split ratios, object size and build cost.
