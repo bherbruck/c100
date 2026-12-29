@@ -1015,6 +1015,10 @@ i32 main(){
         "--isolated-result": (8, 143, 0, 1),
         "--threads": (8, 156, 0, 0),
         "--threads-result": (8, 157, 0, 1),
+        "--threads-project": (15, 15, 0, 4),
+        "--threads-project-result": (15, 15, 0, 5),
+        "--threads-project-locked": (18, 18, 0, 4),
+        "--threads-project-locked-result": (18, 18, 0, 5),
         "--compiler": (8, 8, 1, 0),
         "--emit-llvm": (8, 8, 0, 3),
         "--print-result": (8, 8, 0, 1),
@@ -4043,7 +4047,7 @@ void pairPolicy(){
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
     #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
 }
-bool rawKey(usize text,usize key){#check(key<74);return text==key+1;}
+bool rawKey(usize text,usize key){#check(key<78);return text==key+1;}
 void noMode(usize reader,usize service,usize compiler,usize printing){#check(false);}
 void hostMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==0 && compiler==1 && printing==0);
@@ -4065,7 +4069,7 @@ void threadResult(usize reader,usize service,usize compiler,usize printing){
 }
 void optionPolicy(){
     #check(singleOption(0,noServerSlot,noMode)==-1);
-    #check(singleOption(75,rawKey,noMode)==-1);
+    #check(singleOption(79,rawKey,noMode)==-1);
     #check(singleOption(74,rawKey,threadResult)==0);
     #check(singleOption(73,rawKey,threadMode)==0);
     #check(singleOption(72,rawKey,bundleMode)==0);

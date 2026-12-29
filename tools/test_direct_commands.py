@@ -6362,6 +6362,70 @@ def native_publication(planner, slot, image):
         check(b"M"+empty+b"\0"+empty+damaged)
 
 
+def thread_commands(folder):
+    """Ordinary native commands select joined threads without changing pins."""
+    import shutil
+    cli = folder/"bin/c100"
+    root = folder/"thread project"
+    root.mkdir()
+    entry, lib = root/"main.c100", root/"worker.c100"
+    pins, out = root/"pins", root/"app"
+    text = (BUILD.parent/"examples/parallel/batch.c100").read_text()
+    worker, main = text[text.index("#pure"):].split("i32 main()")
+    lib.write_text("module worker;\npub "+worker)
+    entry.write_text("module app;\nimport worker;\ni32 main()"+main.replace(
+        "add_five,", "worker.add_five,").replace("return 0;", "return 42;"))
+    project = ["--project", root]
+    file = [entry, "--root", root]
+    locked = [*project, "--locked", pins]
+    pinned = [*file, "--locked", pins/"main.c100.lock"]
+
+    def invoke(*args, status=0):
+        result = subprocess.run([cli,*args], cwd=root, capture_output=True, timeout=30)
+        assert result.returncode==status, (args, result)
+        if status==0:
+            assert not result.stderr, result
+        return result.stdout
+
+    invoke("lock", *project, "--entry", "-o", pins)
+    for i, (source, options) in enumerate(((file, []), (pinned, []),
+                                            (file, ["--print-result"]), (locked, ["--print-result"]))):
+        printed = bool(options)
+        invoke("build", *source, *options, "--threads", "--opt", str(2*(i%2)), "-o", out)
+        # Inspect the actual generated executable independently of the
+        # planner. No child process may stand in for a shared worker.
+        cmd = [out]
+        if shutil.which("strace"):
+            trace = root/"trace"
+            cmd = ["strace","-f","-qq","-e","trace=clone,fork,vfork","-o",trace,out]
+        r = subprocess.run(cmd, capture_output=True, timeout=15)
+        assert (r.returncode,r.stdout,r.stderr)==((0,b"42\n",b"") if printed else (42,b"",b"")), r
+        if len(cmd)>1:
+            calls=trace.read_text()
+            assert calls.count("CLONE_THREAD")==3 and calls.count("CLONE_VM")==3, calls
+            assert "fork(" not in calls, calls
+    assert invoke("run", *project, "--threads", "--print-result")==b"42\n"
+    assert invoke("run", *pinned, "--threads", status=42)==b""
+
+    out.write_bytes(b"previous")
+    prior=lib.read_bytes()
+    lib.write_bytes(prior+b" // stale")
+    for target in (pinned,locked):
+        assert not invoke("build",*target,"--threads","-o",out,status=1)
+        assert not invoke("run",*target,"--threads","--print-result",status=1)
+    lib.write_bytes(prior)
+    for target in (file,project):
+        for bad in (["--threads"],["--async","entry"],["--linux-loopback"],
+                    ["--cache",root/"cache"],["--c-api"],["--freestanding"],
+                    ["--c-object",root/"app.o"]):
+            assert not invoke("build",*target,"--threads",*bad,"-o",out,status=2)
+        assert not invoke("check",*target,"--threads",status=2)
+    assert out.read_bytes()==b"previous" and not (root/"cache").exists()
+    assert not list(root.glob(".c100.*"))
+    assert invoke("run",*locked,"--print-result","--threads")==b"42\n"
+    print("Threaded file and project commands preserve pinned graphs and reject mixed backends")
+
+
 def locked_launch_edits(folder):
     """Never run or publish a stale locked file after link or proof review."""
     import shutil
@@ -6401,6 +6465,8 @@ case "$WHEN:$2" in proof:of=*/guard.*.final) printf ' ' >> "$CHANGE" ;; esac
         output = ["-o", product] if operation=="build" else []
         for origin, phase, selected in (
                 (locked, "link", (entry, pin, lib)),
+                ([*locked, "--threads"], "link", (lib,)),
+                ([*project, "--locked", pins, "--threads", *guard], "proof", (pin,)),
                 ([*locked, *guard], "proof", (entry, pin, lib)),
                 ([entry, *guard], "proof", (lib,)),
                 ([*project, *guard], "proof", (entry, lib)),
@@ -8403,6 +8469,7 @@ if __name__ == "__main__":
         native_cache(folder)
         native_publication_races(folder)
         locked_launch_edits(folder)
+        thread_commands(folder)
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)

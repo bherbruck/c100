@@ -955,6 +955,37 @@ or add the extracted bin directory to PATH. Only the direct package
 installs this command adapter. The full distribution retains its own
 development driver.
 
+### Run a scalar map on shared-memory threads
+
+Use `--threads` on a synchronous Linux x86-64 file or project `run` or
+`build` to select [joined workers](seed-parallel-map.md#joined-shared-memory-threads)
+for `parallel_map` and `parallel_try_map`. From a source checkout with
+the installed `c100` on PATH, use a fresh project and pin directory.
+
+```sh
+mkdir -p build/map-demo
+cp examples/parallel/try_map.c100 build/map-demo/main.c100
+c100 run build/map-demo/main.c100 --threads --print-result
+c100 lock --project build/map-demo --entry -o build/map-pins
+c100 build --project build/map-demo --locked build/map-pins --threads --opt 2 \
+  --print-result -o build/map-demo-app
+build/map-demo-app
+```
+
+Both executions print `0`. They check that cancellation leaves the previous
+destination intact. A file may use `--root DIR` and `--locked PIN`.
+The project and file commands use the same graph, lock, certificate and
+publication checks as their ordinary counterparts. A lock identifies
+source bytes independently of worker placement. A map of width one runs
+inline. Larger teams are created and joined for each call. A fatal signal
+can end the entire program. Omit `--threads` for process isolation.
+
+This mode excludes `--async`, network and C adapter profiles, freestanding
+targets and `--cache`. These combinations fail before translation.
+The raw directory forms are `--threads-project` and
+`--threads-project-locked`, with an optional `-result` suffix. They
+use the same descriptors as `--project` and `--project-locked`.
+
 ## Build or run an async entry
 
 Select an `async i32` or `async u32` function with no arguments in the
@@ -1253,7 +1284,7 @@ before lowering. The driver requests no fast math or reassociation.
 selection and any required passes, before each level-2 lowering. The
 schema, level, pipeline, llc version and opt version distinguish the two
 profiles. Preserve these fields with the target and exact tool identities
-in external artifact cache keys. Synchronous executable builds can use
+in external artifact cache keys. Synchronous process-backed builds can use
 [`--cache DIR`](build-cache.md#standalone-builds) to reuse a checked
 artifact. Cached builds report the selected pipeline before lookup.
 The live compiler manages its own objects independently.
