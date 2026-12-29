@@ -139,6 +139,29 @@ def mutate(rule, test):
     assert art.read_bytes() == evidence
 
 
+def share_cases():
+    original = ("module workers; #pure #terminates usize f(usize n,usize p){if(p<1){return 1;}"
+                "usize q=n/p;if(q==0){return 1;}return q;}")
+    src.write_text(original)
+    args = [*issue,"--proof-cache",folder/"share-cache"]
+    assert not run(*args)["cacheHit"] and run(*args)["cacheHit"]
+    proof = art.read_bytes()
+    for old,new in (("n/p","p/p"),("return q","return n"),("q==0","q<=1"),
+                    ("p<1","p<=1"),("return 1;","return 0;")):
+        src.write_text(original.replace(old,new))
+        assert run(*args,status=1)["certificate"]=="rejected"
+        assert art.read_bytes()==proof
+        assert run(*replay,status=1)["certificate"]=="rejected"
+    # Forge a new header and preserve every rank in the derivation.
+    src.write_text(original.replace("n/p","p/p"))
+    art.write_bytes(proof.replace(b"q=n/p",b"q=p/p"))
+    assert run(*replay,status=1)["certificate"]=="rejected"
+    src.write_text(original)
+    slot, = (folder/"share-cache").iterdir()
+    slot.write_bytes(slot.read_bytes().replace(b"shr 0 3 0 1",b"shr 0 0 0 1"))
+    assert not run(*args)["cacheHit"] and art.read_bytes()==proof
+
+
 def status_cases():
     original = ("module close; i64 f(i64 x,i64 y){if(x>0){return -5;}if(x<0){return x;}"
                 "if(y>0){return -5;}return y;}")
@@ -242,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix="selection proofs ") as tmp:
     oracle()
     for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
         mutate(rule, test)
+    share_cases()
     status_cases()
     cache_and_constructor()
 print("Selection certificates passed 8 integer types, 200 branch programs, mutation and independent replay")
