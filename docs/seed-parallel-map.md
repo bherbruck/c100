@@ -454,8 +454,9 @@ The `//+slot` and `//+wait` blocks implement the
 [loopback resource table and waits](seed-platform.md#ownership-and-waiting).
 The `//+live`, `//+mark` and `//+span` blocks implement the
 [native live heap](seed-live-native.md#heap-ownership).
-The `//+prep` and `//+done` blocks implement the
-[TLS request and completion checks](seed-tls.md#checked-operation-state).
+The `//+init`, `//+prep` and `//+done` blocks implement
+[TLS setup, request and completion checks](seed-tls.md#checked-operation-state).
+The setup signature requires a descriptor, a role and six callbacks.
 The `//+join` and `//+take` blocks handle [task joins and result
 consumption](seed-async.md#checked-fifo-scheduler).
 The `//+args` and `//+copy` blocks check [borrowed ranges in C exports](seed-exports.md#checked-export-ranges)
