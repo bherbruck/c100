@@ -55,10 +55,16 @@ cells including the two discriminants. Given
 `struct Reading {u8[9] sample; bool valid;};`, the type
 `Result<Option<Reading>,Reading>[2]` uses 24 logical cells. Each slot
 reserves ten record cells plus two discriminants. Forward declarations
-get their full width once the record layouts resolve. The 32-level
-aggregate depth limit applies. A callback can be a record field, but
-a direct callback payload or an array of callbacks or tagged values
-inside a tagged element remains outside this subset.
+get their full width once the record layouts resolve.
+
+Fixed arrays may also separate tagged layers. For example,
+`Result<Option<Reading>[2],u8>[2]` reserves 46 logical cells. Each
+outer slot has one discriminant and space for two 11-cell options.
+For aggregate elements the 32-level tag depth limit counts through
+intervening arrays, even across aliases. A scalar-only chain still
+allows 48 consecutive tags. A callback can be a record field. Direct
+callback payloads and arrays of callbacks inside a tagged element
+remain outside this subset.
 
 A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records

@@ -17,7 +17,7 @@ import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
 from test_seed_ownership import MATRIX_ALIASES, THIN_SLOTS, deep_rows
-from test_seed_record_native import PACKET_TYPES, READING_TYPES, TAG_NESTED
+from test_seed_record_native import INBOX_TYPES, PACKET_TYPES, READING_TYPES, TAG_NESTED
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -1397,6 +1397,27 @@ int test_runner(void) {
 """.replace("NEED", str(need))
 
 
+INBOX_LOANS = INBOX_TYPES + """
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=13;
+    Inbox box=Inbox{head:7,grid:[Ok([Some(make(9)),None]),Err(17)],tail:19};
+    auto p=&mut box.grid;
+    Grid before=*p;
+    fill(view_mut(*p,0,2));
+    auto q=&mut (*p)[0];
+    *q=Err(3);
+    #check(read(before[0])==1 && read(before[1])== -17);
+    #check(box.head==7 && box.tail==19 && read(box.grid[0])== -3);
+    dst[0]=cast<u8>(read(box.grid[1]));
+    if (src[0]==1) { box.grid[2]=Err(1/0); }
+    if (src[0]==2) { box.grid[1]=Err(dst[0]+255); }
+    if (src[0]==3) { #check(false); }
+    if (src[0]==4) { box.grid[1]=Err(1/0); }
+    return cast<i32>(dst[0]);
+}
+"""
+
+
 READING_LOANS = READING_TYPES + """
 i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
     dst[0]=13;
@@ -1419,7 +1440,8 @@ i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
 
 
 def reading_budget(frames):
-    # A slot includes ten logical record cells and both discriminants.
+    # Charge ten logical cells per record and every discriminant.
+    # An Inbox row holds two complete slots plus its own discriminant.
     # fill calls make before the selected trap, including for None.
     peak = max(frames["read"], frames["fill"] + frames["make"])
     return loan_runner(2 + frames["transform_main"] + peak, (0,6,1,3,2))
@@ -2335,7 +2357,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                                             "shift", "fill", "local", "places", "records", "sequences",
                                             "slot_dispatch", "inline_dispatch", "tag_loans", "rows", "tag_slots",
                                             "matrix_alias", "inactive", "tag_rows", "packet_loans", "reading_loans",
-                                            "frame_windows"):
+                                            "inbox_loans", "frame_windows"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2891,6 +2913,7 @@ def main():
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "frame_windows", FRAME_WINDOWS, frame_budget)
+        probe(tmp, args, "inbox_loans", INBOX_LOANS, reading_budget)
         probe(tmp, args, "reading_loans", READING_LOANS, reading_budget)
         probe(tmp, args, "packet_loans", PACKET_LOANS, packet_loan_budget)
         probe(tmp, args, "tag_rows", TAG_ROWS, tag_row_budget)
