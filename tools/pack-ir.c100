@@ -2919,6 +2919,7 @@ isize startupPrefix(usize stack,usize argc,TaskOption matches) {
     if (argc==3) {
         if (matches(stack,3,33) || matches(stack,3,34)) { return 2; } // VM
         if (matches(stack,3,35) || matches(stack,3,36)) { return 3; } // emit and print
+        if (matches(stack,3,91) || matches(stack,3,92)) { return 3; } // joined thread test
         return -1;
     }
     if (!matches(stack,4,4)) { // no --async
@@ -3279,6 +3280,9 @@ isize taskInput(isize begin,isize end,isize printing,usize fixture,
                 isize source,usize bytes,usize name,usize text,usize limit,
                 ArgumentByte fetch) {
     if (begin==-9) {
+        // The test prefix must preserve both thread selection and the
+        // bounded fixture. Only a result-printing mode accepts it.
+        if (fixture!=0 && printing==5) { return 6; }
         if (fixture!=0) { return 2; }
         return printing;
     }

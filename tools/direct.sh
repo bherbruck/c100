@@ -20,7 +20,7 @@ help_text() {
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
-        'c100 test --project DIR [--locked DIR] [--opt 0|2 | --all-backends] [--async NAME [--input-hex HEX]]' \
+        'c100 test --project DIR [--locked DIR] [--opt 0|2 [--threads] | --all-backends] [--async NAME [--input-hex HEX]]' \
         'c100 run|build --project DIR [--locked DIR] [--threads | --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked LOCKDIR]' \
@@ -38,8 +38,8 @@ help_text() {
         'c100 test --examples' \
         'c100 test [--lint | --opt 0|2 | --all-backends]' \
         'c100 test --manifest FILE [--lint | --opt 0|2 | --all-backends]' \
-        'c100 test [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]] [--] FILE ...' \
-        'c100 test FILE --locked PIN [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
+        'c100 test [--root DIR] [--opt 0|2 [--threads]] [--async NAME [--input-hex HEX]] [--] FILE ...' \
+        'c100 test FILE --locked PIN [--root DIR] [--opt 0|2 [--threads]] [--async NAME [--input-hex HEX]]' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 fuzz also accepts --save NEW_CASE and --from CASE' \

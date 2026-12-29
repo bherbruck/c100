@@ -661,6 +661,9 @@ i32 main(){
         exact = (1, 0, 0, 0)
         check(None, absent)
         check(None, absent, "--test-case", "--project-print-result", printing=2)
+        for suffix in ("", "-locked"):
+            check(None, absent, "--test-case", "--threads-project"+suffix+"-result", printing=6)
+            check(None, absent, "--threads-project"+suffix+"-result", printing=5)
         check("task", exact)
         check("tas", (0, 1, 0, 0))
         check("ask", (0, 0, 1, 0))
@@ -1228,6 +1231,9 @@ def startup_prefix(folder, stream, tools):
         for suffix in ("", "-locked"):
             check(18, "--test-case", "--interpret-project" + suffix)
             check(20, "--test-case", "--project" + suffix + "-print-result")
+            check(20, "--test-case", "--threads-project" + suffix + "-result")
+            check(2, "--test-case", "--threads-project" + suffix)
+            check(2, "--test-case", "--threads-project" + suffix + "-result", "--async", "run")
             check(18, "--test-case", "--eval-project" + suffix, "--async", "run", "0", "1")
             for script in ([], ["--input-hex", "00"]):
                 check(20, "--test-case", "--project" + suffix, "--async", "run",
@@ -4000,7 +4006,7 @@ void routingPolicy(){
     #check(editorRoute(91,22,0,0)==0);
 }
 bool startupKey(usize stack,usize index,usize flag){
-    #check(index>=2 && index<=3 && (flag<58 || (flag>=87 && flag<=90)));
+    #check(index>=2 && index<=3 && (flag<58 || (flag>=87 && flag<=92)));
     if(index==2){return flag==stack/100;}
     return flag==stack%100;
 }
@@ -4019,6 +4025,9 @@ void prefixPolicy(){
     #check(startupPrefix(3233,3,startupKey)==2);
     #check(startupPrefix(3236,3,startupKey)==3);
     #check(startupPrefix(3237,3,startupKey)==-1);
+    #check(startupPrefix(3291,3,startupKey)==3);
+    #check(startupPrefix(3292,3,startupKey)==3);
+    #check(startupPrefix(3293,3,startupKey)==-1);
 }
 bool derivedKey(usize stack,usize index,usize flag){
     #check(stack==9 && (index==2 || index==7));
@@ -4209,6 +4218,7 @@ usize taskQueryByte(usize buffer,usize index){
 void taskQueryPolicy(){
     #check(taskInput(-9,-9,3,0,0,0,0,0,0,noArgument)==3);
     #check(taskInput(-9,1,1,1,0,0,0,0,0,noArgument)==2);
+    #check(taskInput(-9,-9,5,1,0,0,0,0,0,noArgument)==6);
     #check(taskInput(-2,-2,0,0,-3,0,0,0,0,noArgument)==-3);
     #check(taskInput(-2,-1,0,0,0,1,0,0,0,noArgument)==0);
     #check(taskInput(-2,32768,0,0,0,1,0,0,0,noArgument)==0);
