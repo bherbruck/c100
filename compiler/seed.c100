@@ -3717,7 +3717,7 @@ i32 dereference(i32 a) {
     if (kind(a) != ID) {
         if (kind(a) != ADDRESS || !loan(ty)) { reject(200, a); }
         i32 item = pointee(ty);
-        if (!scalar(item) && !irCoreThin(item) && !recordType(item) &&
+        if (!scalar(item) && !irCoreThin(item) && !recordType(item) && !tagged(item) &&
             !(arrayType(item) && !arrayType(arrayElement(item)))) { reject(200, a); }
     }
     if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
@@ -32634,12 +32634,10 @@ bool irCoreLoan(i32 k) {
     // A synchronous thin function occupies one checked slot. The
     // address names the slot, never code. samePointer checks signature,
     // contracts and effects before any conversion between aliases.
-    i32 item = pointee(k);
-    // An aggregate loan occupies a single pointer slot. Its storage
-    // must still meet the restrictions of the corresponding value.
-    if (arrayType(item)) { return irCorePayload(arrayElement(item)); }
-    if (recordType(item)) { return irCorePayload(item); }
-    return irCoreScalar(item);
+    // A loan occupies a single pointer slot. Its referent must pass
+    // the same checks as a stored value, including both alternatives
+    // of a tagged value even when only the smaller one is active.
+    return irCoreMember(pointee(k));
 }
 
 // Record fields and tag branches may each own a one-dimensional
@@ -33575,10 +33573,12 @@ void irProfile(i32 first) {
                 root != TRUE && root != FALSE && root != 45 && root != CAST) { reject(700,i); }
         }
         if (core && k == MUT && kind(i-1) != 38) {
-            // A typed exclusive binding must have the form mut T*.
+            // Require the star after the complete type, including a
+            // qualified name or nested Option and Result payloads.
+            // Keep scanning the contents for excluded operations.
             i32 item = kind(i+1);
             if ((item != ID && item != BOOL && integerWidth(item) == 0) ||
-                kind(i+2) != 42) { reject(700,i); }
+                kind(payloadEnd(i+1)+1) != 42) { reject(700,i); }
         }
         if (k == FN && kind(i+1) == 91) {
             i = i+2;

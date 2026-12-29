@@ -951,6 +951,92 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
 """
 
 
+TAG_LOANS = """module tagged;
+struct Row { i32 id; u8[9] bytes; };
+enum Fault { Missing, Closed };
+type Data=Option<Row>;
+type Reply=Result<Data,Fault>;
+type Write=mut Reply*;
+struct Box { Reply reply; i32 guard; };
+i32 clear(Write p) { *p=Err(Fault.Closed); return 1; }
+i32 previous(Reply before, i32 delta) {
+    match(before) {
+        Ok(maybe)=>{match(maybe){ Some(row)=>{return row.id+delta;} None=>{return 0;} }}
+        Err(reason)=>{return -1;}
+    }
+}
+Result<u8,Fault> extract(mut Result<Option<Row>,Fault>* p) {
+    auto item=(*p)?;
+    *p=Err(Fault.Missing);
+    match(item) {
+        Some(row)=>{return Ok(row.bytes[8]);}
+        None=>{return Err(Fault.Closed);}
+    }
+}
+i32 consume(mut Option<Row>* p) {
+    match(*p) {
+        Some(row)=>{*p=None;return row.id;}
+        None=>{return -1;}
+    }
+}
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=17;
+    auto row=Row{id:41,bytes:[0,255,2,3,4,5,6,7,42]};
+    auto box=Box{reply:Ok(Some(row)),guard:27};
+    auto boxes=[box,box];
+    auto root=&mut boxes[1];
+    auto slot=&mut root.reply;
+    auto saved=*(&*slot);
+    #check(previous(*slot,clear(&mut *slot))==42);
+    match(extract(&mut *slot)) {
+        Ok(n)=>{#check(false);}
+        Err(e)=>{#check(e==Fault.Closed);}
+    }
+    *slot=Ok(None);
+    match(extract(&mut *slot)) {
+        Ok(n)=>{#check(false);}
+        Err(e)=>{#check(e==Fault.Closed);}
+    }
+    *slot=saved;
+    auto shared=&*slot;
+    auto read=fn[shared]()->Reply{return *shared;};
+    auto copy=read();
+    match(extract(&mut *slot)) {
+        Ok(n)=>{dst[0]=n;}
+        Err(e)=>{#check(false);}
+    }
+    match(*slot) {
+        Ok(x)=>{#check(false);}
+        Err(e)=>{#check(e==Fault.Missing);}
+    }
+    #check(root.guard==27 && previous(copy,1)==42 && previous(boxes[0].reply,1)==42);
+    Data option=Some(row);
+    auto named=&mut option;
+    #check(consume(&mut *named)==41 && consume(&mut *named)==-1);
+    *named=Some(row);
+    match(*(&mut option)) { Some(x)=>{#check(x.id==41);} None=>{#check(false);} }
+    Result<u8,Row> big=Err(row);
+    auto other=&mut big;
+    match(*other) {
+        Ok(n)=>{#check(false);}
+        Err(y)=>{*other=Ok(0);#check(y.id==41 && y.bytes[8]==42);}
+    }
+    if (src[0]==1) { auto q=&mut boxes[2].reply; *q=Err(Fault.Missing); }
+    if (src[0]==2) { *other=Ok(row.bytes[1]+1); }
+    if (src[0]==3) { #check(previous(copy,1)==0); }
+    if (src[0]==4) { *other=Ok(1/0); }
+    return cast<i32>(dst[0]);
+}
+"""
+
+
+def tag_loan_budget(frames):
+    # All helpers run before selecting a trap. extract reserves a
+    # complete narrower result on the early propagation path.
+    peak = max(frames[name] for name in ("clear", "previous", "extract", "consume", "<lambda>"))
+    return loan_runner(2 + frames["transform_main"] + peak, (0,6,1,3,2))
+
+
 ARRAY_LOANS = """module immediate;
 struct Row { i32 x; u8[9] data; };
 usize next(mut i32* calls) { *calls=*calls+1; return 1; }
@@ -1777,6 +1863,13 @@ def local_graph(tmp, stream):
     project_ir(stream, "--transform-project", root)
     root.write_text("module local; import dep;")
     project_ir(stream, "--transform-project", root, error=b"E0301")
+    # The star follows a qualified name in an imported tag alias.
+    unit.write_text("module dep;pub type Item=Option<i32>;")
+    root.write_text("module local;import dep;void fill(mut dep.Item* p){*p=Some(42);}"
+                    "i32 main(){dep.Item x=None;fill(&mut x);"
+                    "match(x){Some(n)=>{return n;}None=>{return 0;}}}")
+    for mode in ("--transform-project", "--transform-aarch64-project"):
+        assert b"define i32 @c100_run(" in project_ir(stream, mode, root)
 
 
 TYPED_VIEWS = """module typed;
@@ -1915,7 +2008,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
-                                            "slot_dispatch"):
+                                            "slot_dispatch", "tag_loans"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2111,10 +2204,18 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
     aliases = "module tags;type X0=i32;" + "".join(
         f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32))
     for mode in ("--transform", "--transform-aarch64"):
-        body = "X32 echo(X32 x){return x;}" + reader
+        body = "X32 echo(X32 x){return x;}X32 readTag(X32* p){return *p;}" + reader
         assert run(stream, mode, data=(aliases + body).encode())
         assert not run(stream, mode, data=(aliases + "type TooDeep=Option<X32>;" +
                                            body).encode(), status=1)
+
+        # The spelling of an exclusive tagged pointer is scanned before
+        # resolution. Both passes enforce the same nesting limit.
+        for depth in (32, 33):
+            item = "Option<" * depth + "i32" + ">" * depth
+            src = f"module deep;void f(mut {item}* p){{*p=None;}}i32 main(){{return 42;}}"
+            output = run(stream, mode, data=src.encode(), status=int(depth > 32))
+            assert bool(output) == (depth == 32)
 
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
@@ -2215,6 +2316,25 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0400", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){x.t.n=true;return x.t.n;}"),
         ("E0700", "type A=i32[2];struct T { Option<A[2]> o; }; Option<T> f(){return None;}"),
         ("E0700", "type A=u8[2];Result<i32,Option<A[2]>> f(){return Ok(42);}"),
+        ("E0700", "type A=u8[2];void bad(mut Result<i32,Option<A[2]>>* p){*p=Ok(42);}"),
+        ("E0200", "void bad(mut Option<f32>* p){*p=None;}"),
+        ("E0400", "void bad(Option<u8>* p){*p=None;}"),
+        ("E0401", "void bad(mut Option<u8>* p){*p=Some(256);}"),
+        ("E0400", "void bad(){Option<u8> x=None;Option<i8>* p=&x;}"),
+        ("E0400", "void bad(){Result<i32,u8> x=Ok(42);mut Result<i32,i8>* p=&mut x;}"),
+        ("E0400", "void bad(){Option<i32> x=None;*(&mut x)=Some(1);}"),
+        ("E0500", "void bad(Option<i32>* p){auto q=&mut *p;*q=None;}"),
+        ("E0500", "void bad(mut Option<i32>* p){auto q=&*p;*p=None;auto x=*q;}"),
+        ("E0500", "void bad(mut Option<i32>* p){auto q=&*p;auto f=fn[q]()->Option<i32>{return *q;};"
+                  "*p=None;auto y=f();}"),
+        ("E0500", "void bad(){Option<i32> x=None;auto p=&mut x;auto y=*(&x);*p=None;}"),
+        ("E0500", "struct S{Option<i32> x;i32 y;};void bad(mut S* p){auto q=&mut p.x;p.y=0;*q=None;}"),
+        ("E0500", "void put(mut Option<i32>* p,Option<i32> v){}"
+                  "void bad(){Option<i32> x=None;put(&mut x,*(&x));}"),
+        ("E0500", "Option<i32>* bad(){Option<i32> x=None;return &x;}"),
+        ("E0500", "struct Bad{Option<i32>* p;};"),
+        ("E0500", "type Bad=Option<mut Result<i32,u8>*>;"),
+        ("E0600", "#pure Option<i32> bad(mut Option<i32>* p){return *p;}"),
         ("E0400", "Option<i32> f(Result<i32,u8> x){return Some(x?);}"),
         ("E0400", "Result<i32,u8> f(Result<i32,u16> x){return Ok(x?);}"),
         ("E0500", "i32 f(){auto a=[1,2];auto x=view(a,0,2);a[0]=0;return x[0];}"),
@@ -2303,6 +2423,7 @@ def main():
         probe(tmp, args, "local", LOCAL_LOANS, local_budget)
         probe(tmp, args, "places", PROJECTED_LOANS, projected_budget)
         probe(tmp, args, "records", RECORD_LOANS, record_budget)
+        probe(tmp, args, "tag_loans", TAG_LOANS, tag_loan_budget)
         probe(tmp, args, "sequences", ARRAY_LOANS, array_loan_budget)
         probe(tmp, args, "wide_loans", WIDE_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "mixed", SCALAR_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")

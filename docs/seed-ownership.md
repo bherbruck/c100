@@ -520,7 +520,10 @@ the call and prevents a read of `x`. The same checks apply to a scalar
 field or array element. For example, `*(&rows[next()].value)` evaluates
 the subscript once and checks its bounds before reading the field.
 
-An immediate read can also copy a record or a one-dimensional array.
+An immediate read can also copy a record, a one-dimensional array or a
+tagged value. For example, `auto saved = *(&entry.reply);` copies both
+the discriminant and the payload of a `Result`. A later assignment to
+`entry.reply` leaves `saved` unchanged.
 For a record, `(&row).data` and `(*(&row)).data` read the same field.
 In `(*(&row.data))[index()]` the compiler computes the address once
 before the call, then checks the index and reads the element. An

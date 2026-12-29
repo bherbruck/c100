@@ -53,6 +53,7 @@ def fixtures():
     yield PACKED, 42
     yield scalar.IMMEDIATE, 42
     yield objects.IMMEDIATE, 42
+    yield tagged.IMMEDIATE, 42
     yield scalar.IMMEDIATE_TRAP, b"T0006"
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42
