@@ -516,6 +516,15 @@ are the stack address, argument count, watch flag and file flag. Nine
 callbacks validate a proof request, match an option, read a word or
 byte, pin the compiler and linker, stage the session name, allocate
 the project watch table and publish the selected role and task.
+The compiler-only `//+leaf` and `//+wopt` blocks check [file and project
+watch arguments](direct-dist.md#watch-a-file-in-the-interpreter).
+The basename policy takes a text address and a byte reader. The action
+policy takes four scalars and callbacks to match a proof flag, check
+its arguments, stage the action and allocate watch storage. The option
+policy takes five scalars for the stack, argument count and three mode
+flags. Its eleven callbacks include both policies, word and byte reads,
+option matching, two tool pins, the proof, action and storage callbacks
+and final publication of the selected names.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
