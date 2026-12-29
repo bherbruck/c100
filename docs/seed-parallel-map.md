@@ -454,6 +454,9 @@ The `//+slot` and `//+wait` blocks implement the
 [loopback resource table and waits](seed-platform.md#ownership-and-waiting).
 The `//+live`, `//+mark` and `//+span` blocks implement the
 [native live heap](seed-live-native.md#heap-ownership).
+The compiler-only `//+snap` block implements [bounded snapshot
+reads](direct-dist.md#reading-compiler-snapshots). The packer validates
+four scalar arguments and the kind, read and close callbacks.
 The `//+auth` block authorizes the launch and configures TLS contexts.
 The packer checks for two scalar arguments and three callbacks in the
 grant function, then five scalars and six callbacks in the configuration

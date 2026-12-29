@@ -1719,6 +1719,29 @@ For automatic updates,
 see [file watch](#watch-a-file-in-the-interpreter) and
 [project watch](#watch-a-project-in-the-interpreter).
 
+### Reading compiler snapshots
+
+The compiler embeds `readSnapshot` from [the C100 runtime source](../tools/pack-ir.c100).
+The Linux x86-64 adapter supplies the open descriptor, private storage,
+capacity and three operations for file type, read and close. Project
+files and live sources allow up to 4 MiB. Explicit proof artifacts
+allow up to 8 KiB. These inputs require regular files. Only the editor
+catalogue on descriptor 9 uses the stream form, with a 400,000-byte
+limit and a separate requirement that the catalogue be nonempty.
+
+Each buffer reserves one extra byte. Reaching that byte rejects the
+entire input. A short read advances the cursor by exactly the number
+of bytes returned. An interrupted read retries at the same offset.
+A zero read indicates EOF. Other errors invalidate the snapshot.
+The policy closes an acquired descriptor once on success or failure.
+A failed close invalidates even a complete read. Linux can already
+have released the descriptor number, so the policy never retries a close.
+A failed live read cannot replace a published generation.
+
+The [adapter tests](../tools/test_seed_stream.py) inject an interruption
+after three bytes, force short reads and close failures, and distinguish
+pipes from regular files at both code generation levels.
+
 ### Reusing tokens after an edit
 
 On Linux x86-64 the live compiler caches the token kinds, starts and
