@@ -195,6 +195,7 @@
 - bench/native-compiler.json
 - bench/native-compiler.md
 - bench/numerical_proofs.py
+- bench/pack-pairs.json
 - bench/pack.json
 - bench/pack.md
 - bench/pack.py
