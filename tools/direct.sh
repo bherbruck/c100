@@ -11,6 +11,8 @@ help_text() {
     printf '%s\n' \
         'c100 --help | --version' \
         'c100 ci [--plan] [--opt 2]' \
+        'c100 lock --project DIR --entry --linux-loopback (-o NEW_DIR | --verify DIR)' \
+        'c100 build|run --project DIR --linux-loopback [--locked DIR] [--opt 0|2] (build requires -o FILE, run accepts --input-file PATH)' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
@@ -397,6 +399,16 @@ directory_names() {
 project=
 entries=
 lock_task=
+# An explicit project profile selects the lock writer and lowering pass.
+# The receipt and inventory checks are shared with ordinary applications.
+lock_writer=--lock-project
+project_loopback=
+case $actions in
+    '36 66 68 237'|'36 68 237'|'36 61 '*)
+        actions=${actions#36 }
+        lock_writer=--linux-loopback-lock
+        project_loopback=1 ;;
+esac
 case $actions in
     '66 68 237 '*|'68 237 '*)
         pick "${actions##* }" "$@"
@@ -967,7 +979,7 @@ proof_snapshot() {
             compile --lock-project > "$work/proof.lock" 2> "$work/proof.err" ||
                 proof_failure "$?" 4
         else
-            compile --lock-project > "$work/proof.lock"
+            compile "$lock_writer" > "$work/proof.lock"
         fi
     fi
     pin=$work/proof.lock
@@ -1457,7 +1469,7 @@ case $project in
                 cp -P -- "$base/$name" "$source" || fail 'cannot snapshot project source'
                 [ -f "$source" ] && [ ! -L "$source" ] || fail 'unsafe project snapshot'
                 pin=
-                compile --lock-project > "$pins/$name.lock" || {
+                compile "$lock_writer" > "$pins/$name.lock" || {
                     status=$?
                     printf 'c100 lock: failed to lock %s\n' "$base/$name" >&2
                     exit "$status"
@@ -1474,7 +1486,9 @@ EOF
             lock_inputs
             case $actions in
                 68)
-                    if [ -n "$lock_task" ]; then
+                    if [ -n "$project_loopback" ]; then
+                        compile --linux-loopback-project-locked > /dev/null
+                    elif [ -n "$lock_task" ]; then
                         compile --project-locked --async "$lock_task" > /dev/null
                     else
                         compile --project-locked > /dev/null
@@ -1832,6 +1846,16 @@ EOFPLAN
     exit "$status"
 }
 
+project_current() {
+    [ -f "$base/main.c100" ] && [ ! -L "$base/main.c100" ] &&
+        cmp -s -- "$source" "$base/main.c100" || fail 'project entry changed'
+    if [ -n "$pins" ]; then
+        [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
+            cmp -s -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
+    fi
+    compile --check-project-locked
+}
+
 perform() {
     for action in $actions; do
         case $action in
@@ -1895,13 +1919,7 @@ perform() {
             11)
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 if [ "$project" = 61 ]; then
-                    [ -f "$base/main.c100" ] && [ ! -L "$base/main.c100" ] &&
-                        cmp -s -- "$source" "$base/main.c100" || fail 'project entry changed'
-                    if [ -n "$pins" ]; then
-                        [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
-                            cmp -s -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
-                    fi
-                    compile --check-project-locked
+                    project_current
                     [ ! -L "$out" ] || fail 'symlink output'
                     [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
                 fi
@@ -1921,6 +1939,7 @@ perform() {
                 fi
                 if [ -n "$native_cache" ]; then build_save; fi ;;
             12)
+                if [ -n "$project_loopback" ]; then project_current; fi
                 validate_guards "$@"
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
@@ -2408,6 +2427,7 @@ EOF
     '49 '*|'2 49 '*|'64 50 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
+    '35 '*) if [ -n "$project_loopback" ]; then proof_snapshot; fi ;;
     *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
 esac
 guard_actions=$actions
