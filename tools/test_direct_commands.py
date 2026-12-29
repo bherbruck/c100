@@ -4281,12 +4281,15 @@ def installed_commands(folder):
             assert not result.stdout and result.stderr, result
         return result
 
-    for flags in [(), ("--opt", "0"), ("--opt", "2")]:
+    for flags in [(), ("--opt", "0"), ("--opt", "2"), ("--all-backends",)]:
         assert run(*flags).stdout == b"26 cases, 0 failures\n"
     assert run(C100_LLC="/missing", C100_LD="/missing").stdout == b"26 cases, 0 failures\n"
     run("--opt", "0", status=2, C100_LLC="/missing")
     for flags in (("--lint", "--lint"), ("--lint", "--opt", "0"), ("--opt", "2", "--lint"),
-                  ("--lint", "file.c100"), ("--lint", "--manifest", "manifest.json")):
+                  ("--lint", "file.c100"), ("--lint", "--manifest", "manifest.json"),
+                  ("--all-backends", "--lint"), ("--lint", "--all-backends"),
+                  ("--opt", "2", "--all-backends"), ("--all-backends", "--opt", "0"),
+                  ("--all-backends", "--all-backends")):
         run(*flags, status=2)
     for flags in (("--opt",), ("--opt", "1"), ("--opt", "2", "--opt", "0"),
                   ("--root", "."), ("--opt", "0", "--"), ("--manifest",)):
@@ -4340,6 +4343,7 @@ def installed_commands(folder):
         manifest.write_text(json.dumps(entries))
         run(status=2)
         run("--lint", status=2)
+        run("--all-backends", status=2)
         substitute.rename(zero)
         manifest.write_text("not JSON")
         run(status=2)
@@ -4347,7 +4351,7 @@ def installed_commands(folder):
         assert not (cwd / "engine-launched").exists()
     finally:
         backup.replace(engine)
-    print("Installed corpus passed all three modes, unrelated working directory and preflight rejection")
+    print("Installed corpus passed all backend modes, unrelated working directory and preflight rejection")
 
 
 def manifest_lint(folder):
@@ -4399,6 +4403,39 @@ def manifest_commands(folder):
     for flags in [(), ('--opt', '0'), ('--opt', '2')]:
         assert run(0, *flags).stdout == b'1 cases, 0 failures\n'
         assert run(0, *flags, path=BUILD.parent/'tests/manifest.json').stdout == b'26 cases, 0 failures\n'
+    # The two executables are independent even when the second linker
+    # claims success without writing anything. Edits between lanes must
+    # suppress a summary, including a change to only the expectation.
+    wrapper = folder/"matrix linker"
+    log = folder/"matrix links"
+    wrapper.write_text("""#!/bin/sh
+set -eu
+if [ -s "$LOG" ] && [ "$ACTION" = omit ]; then exit 0; fi
+"$REAL" "$@"
+if [ ! -s "$LOG" ] && [ "$ACTION" = edit ]; then printf " " >> "$EDIT"; fi
+echo linked >> "$LOG"
+""")
+    wrapper.chmod(0o700)
+    for mode, target in (("omit",fixture), ("edit",fixture), ("edit",manifest), ("ok",fixture)):
+        log.write_bytes(b"")
+        single()
+        result = run(0 if mode == "ok" else 2, "--all-backends", C100_LD=wrapper,
+                     ACTION=mode, EDIT=target, LOG=log, REAL=os.environ.get("C100_LD", "ld"))
+        assert log.read_text().splitlines() == ["linked"]*(1 if mode == "omit" else 2)
+        if mode == "ok":
+            assert result.stdout == b"1 cases, 0 failures\n"
+        else:
+            assert not result.stdout and result.stderr
+    # Check the two actual llc calls, independent of the receipt tags.
+    wrapper.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = -filetype=obj ]; then echo "$2" >> "$LOG"; fi
+exec "$REAL" "$@"
+""")
+    log.write_bytes(b"")
+    passed = run(0, "--all-backends", C100_LLC=wrapper, C100_OPT="off",
+                 LOG=log, REAL=os.environ.get("C100_LLC", "llc"))
+    assert passed.stdout == b"1 cases, 0 failures\n" and log.read_bytes() == b"-O=0\n-O=2\n"
     # Automatic sibling discovery must leave the current fixture name intact.
     assert run(0, "--opt", "2", C100_OPT="").stdout == b"1 cases, 0 failures\n"
     run(2, '--opt', '1')
@@ -4415,7 +4452,9 @@ def manifest_commands(folder):
         engine.write_text("#!/bin/sh\necho bad > engine-launched\nexit 2\n")
         engine.chmod(0o700)
         assert run(0, "--lint").stdout == b"Linted 1 cases, 0 failures\n"
-        for more in (("--lint", "--lint"), ("--lint", "--opt", "0"), ("--opt", "2", "--lint")):
+        for more in (("--lint", "--lint"), ("--lint", "--opt", "0"), ("--opt", "2", "--lint"),
+                     ("--lint", "--all-backends"), ("--all-backends", "--opt", "0"),
+                     ("--all-backends", "--all-backends"), ("--opt", "2", "--all-backends")):
             run(2, *more)
         for invalid in [
             '[]', '[{},]', valid+'x', valid.replace('101','256'), valid.replace('101', '01'),
@@ -4484,12 +4523,12 @@ fi
 exec "${0%/*}/c100-ir.saved" "$@"
 """)
         engine.chmod(0o700)
-        for level in ("0", "2"):
+        for options in (("--opt", "0"), ("--opt", "2"), ("--all-backends",)):
             for mode, expected in (("ok",1), ("warn",1), ("mixed",1), ("empty",2), ("failed",2)):
                 single()
                 if mode == "ok":
                     manifest.write_text(valid.replace("101", '"E1000"'))
-                result = run(expected, "--opt", level, TRANSLATION=mode, **blocked)
+                result = run(expected, *options, TRANSLATION=mode, **blocked)
                 assert not (folder / "backend-started").exists()
                 if expected == 1:
                     assert result.stdout == b"1 cases, 1 failures\n"
@@ -4524,6 +4563,21 @@ exec "$tool" "$@"
         (folder/"worker-started").unlink(missing_ok=True)
         assert not run(2, "--opt", "0", **blocked).stdout
         assert not (folder/"backend-started").exists()
+
+        # A truncated or reordered dispatch must fail before either llc.
+        planner.write_text("""#!/bin/sh
+set -eu
+tool=${0%/*}/c100-plan.saved
+if [ "${1-}" = --symbols ]; then
+    "$tool" "$@" > actual.plan
+    if echo 89 | cmp -s - actual.plan; then echo "$PLAN"; else cat actual.plan; fi
+    exit 0
+fi
+exec "$tool" "$@"
+""")
+        for plan in ("8", "9", "98", "89\n", "88"):
+            assert not run(2, "--all-backends", PLAN=plan, **blocked).stdout
+            assert not (folder/"backend-started").exists()
     finally:
         actual.replace(planner)
         (folder/"worker-started").unlink(missing_ok=True)
@@ -4560,7 +4614,8 @@ exec "$tool" "$@"
     def decision(mode, flags=b"0 10", want=b"101", size=b"40", name=b"one case.c100"):
         return b"\0A%d "%mode+flags+b" "+want+b" "+size+b" "+name+b"\0"
 
-    for mode, output in ((112,b"8\n"), (113,b"9\n"), (133,b"8\n"), (134,b"9\n")):
+    for mode, output in ((112,b"8\n"), (113,b"9\n"), (133,b"8\n"), (134,b"9\n"),
+                         (278,b"89\n"), (279,b"89\n")):
         assert check(decision(mode)+good) == output
         for flags in (b"0 11", b"1 11", b"1 01"):
             assert check(decision(mode,flags)+good) == b"C\n"
@@ -4597,6 +4652,16 @@ exec "$tool" "$@"
     wrong = row(b"N", extra=b"1")
     failed = b"FAIL cases/one case.c100\n1 cases, 1 failures\n"
     assert check(frame(mode=113)+good+wrong+b"\2", 1) == failed
+    # Neither a missing second lane nor an untagged or duplicated
+    # single-mode receipt can stand in for the matrix.
+    matrix = frame(mode=279)+good
+    debug, opt = row(b"8"), row(b"9")
+    assert check(matrix+debug+opt+b"\2") == b"1 cases, 0 failures\n"
+    for corrupt in (debug, opt, debug+debug, opt+debug, optimized+opt, debug+optimized,
+                    debug+row(b"9",size=b"39"),debug+opt+opt):
+        check(matrix+corrupt+b"\2", 2)
+    check(frame(mode=112)+good+debug+b"\2", 2)
+    assert check(matrix+row(b"8", extra=b"1")+opt+b"\2", 1) == failed
     # Require equality of both byte spans, even when the codes agree.
     trap = frame(mode=112, text=valid.replace("101", '"T0001"'))
     def trapped(kind, end):
@@ -4604,6 +4669,9 @@ exec "$tool" "$@"
     pair = trap+trapped(b"I",b"3")
     assert check(pair+trapped(b"N",b"3")+b"\2") == b"1 cases, 0 failures\n"
     assert check(pair+trapped(b"N",b"4")+b"\2", 1) == failed
+    trap_matrix = frame(mode=279, text=valid.replace("101", '"T0001"'))
+    lanes = trap_matrix+trapped(b"I",b"3")+trapped(b"8",b"3")
+    assert check(lanes+trapped(b"9",b"4")+b"\2", 1) == failed
     # A rejection must come from translation, never a native executable.
     rejected = frame(mode=112, text=valid.replace("101", '"E0001"'))
     def rejection(kind):
@@ -4613,6 +4681,9 @@ exec "$tool" "$@"
     assert check(decision(112,want=b"20001")+rejection(b"I")) == b"C\n"
     refused = row(b"C", b"20001", b"\0\0", status=b"0",extra=b"32")
     assert check(rejected+rejection(b"I")+refused+b"\2", 1) == failed
+    rejected_matrix = frame(mode=279, text=valid.replace("101", '"E0001"'))
+    assert check(rejected_matrix+rejection(b"I")+rejection(b"C")+b"\2") == b"1 cases, 0 failures\n"
+    assert check(decision(279,want=b"20001")+rejection(b"I")) == b"C\n"
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 

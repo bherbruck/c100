@@ -3832,6 +3832,23 @@ selected optimization level. The interpreter needs the shell and file
 utilities. Native builds also require llc and ld. Provide a writable
 current directory or set `TMPDIR` to a private work directory.
 
+Use `--all-backends` to run the interpreter and both native levels
+from one snapshot. From the installation directory, either of these
+commands should print `26 cases, 0 failures` for an intact release.
+
+```sh
+bin/c100 test --all-backends
+bin/c100 test --manifest tests/manifest.json --all-backends
+```
+
+Each fixture is interpreted and translated once. For a clean translation
+of an executable case the driver builds and runs two Linux x86-64
+executables from the same IR, first at O0 and then at O2. Both must
+match the interpreter. A rejection is checked at translation and never
+runs as an executable. Each case counts once, even if both runs fail.
+This compares backends of the installed compiler. Bootstrapping stages,
+cross-target execution and the independent CI jobs remain separate.
+
 Use `bin/c100 test --lint` or `bin/c100 test --manifest FILE --lint`
 to validate the manifest, inventory and source bytes without invoking
 the interpreter, LLVM or the linker. The planner requires a matching
@@ -3839,7 +3856,7 @@ receipt for every source, in manifest order. Blank files and invalid
 UTF-8 fail. A fixture can contain a deliberate syntax error. Linting
 does not establish that a program has the expected outcome.
 A valid suite prints `Linted N cases, 0 failures`. Invalid inputs exit 2.
-The `--lint` and `--opt` options are mutually exclusive.
+Select at most one of `--lint`, `--opt` and `--all-backends`.
 
 On Linux x86-64, manifest, file-list and project tests arm a 15-second
 wall clock alarm in the interpreter or native program. This includes
@@ -3867,9 +3884,10 @@ including hidden files, occurs exactly once.
 
 Both commands snapshot every case before execution and compare the
 manifest, directory inventory and source bytes before reporting. The
-planner requires a complete ordered set of interpreter results and, for
-native runs, a second result per case. Successful comparisons include
-both ends of trap and diagnostic spans.
+planner requires a complete ordered set of interpreter results and
+every selected native result. It rejects missing, duplicate or reordered
+optimization levels. Successful comparisons include both ends of trap
+and diagnostic spans.
 
 Before invoking LLVM, the C100 planner checks the interpreter record
 against the fixture name, byte count and expectation. Only a successful
