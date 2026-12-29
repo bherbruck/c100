@@ -1202,7 +1202,7 @@ def startup_prefix(folder, stream, tools):
     # Exit just after startup has consumed the prefix, before opening files,
     # starting any live sessions or needing an actual project.
     fixture = b"define internal void @startup_fixture(i32 %depth) {\n  call void @c100_fixture()"
-    entry = b"define internal void @init(ptr %raw) {"
+    entry = b"define internal void @init(ptr %raw) {\nentry:"
     reader = b"define internal i64 @startup_dispatch(i32 %depth, i64 %base, i64 %argc) {"
     assert module.count(fixture) == module.count(entry) == module.count(reader) == 1
     module = module.replace(fixture, fixture + b"\n  store i32 2, ptr @extend_enabled")
