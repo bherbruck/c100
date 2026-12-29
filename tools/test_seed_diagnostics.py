@@ -518,7 +518,7 @@ def async_contexts(cli, zero):
             assert a == b, (body, a, b)
             if site:
                 d = b["diagnostics"][0]
-                assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
+                assert d["code"] == code and Path(d["file"]).read_bytes()[d["start"]:d["end"]] == site.encode(), d
 
         task = "async T work<T>(T x){return x;}"
         for operand in ("work::<i32>(42)", "await work::<i32>(42)", "await missing()[0]",
@@ -541,6 +541,39 @@ def async_contexts(cli, zero):
         compare("T f<T>(T x){return await x;}i32 main(){return f::<i32>(42);}", "await x")
         compare("i32 f(){return await missing(1+);}", ")", "E0100")
         compare("async i32 f(){scope {return spawn missing();}}", "missing", "E0301")
+        # Discovery must keep a failed application subordinate to
+        # the enclosing task context, including a lifted or copied body.
+        for op in ("spawn", "await"):
+            for operand in ("missing::<i32>(5)", "x.foo::<i32>(5)", "other(missing::<i32>(5))"):
+                prefix = op + " " + operand
+                compare("i32 f(){return " + prefix + ";}", prefix)
+        compare("async i32 f(){return spawn missing::<i32>(5);}", "spawn missing::<i32>(5)")
+        compare("i32 f(){return await (missing)::<i32>(5);}", "await (missing)::<i32>(5)")
+        compare("async i32 f(){return await x.foo::<i32>(5);}", "x.foo::<i32>(5)")
+        compare("async i32 f(){scope {return spawn missing::<i32>(5);}}", "missing", "E0301")
+        compare("async i32 f(){return (fn()->i32{return await missing::<i32>(5);})();}",
+                "await missing::<i32>(5)")
+        compare("T run<T>(T x){return await unknown::<T>(x);}i32 main(){return run::<i32>(42);}",
+                "await unknown::<T>(x)")
+        compare("i32 f(){return await missing::<i32>(5+);}", ")", "E0100")
+        compare("async i32 f(){return await missing::<i32>(5);}", "missing", "E0301")
+
+        library = src.with_name("lib.c100")
+        library.write_text("module lib;async T hidden<T>(T x){return x;}")
+        compare("import lib;i32 run(){return await lib.hidden::<i32>(5);}", "await lib.hidden::<i32>(5)")
+        library.write_text("module lib;pub T run<T>(T x){return await unknown::<T>(x);}")
+        compare("import lib;i32 main(){return lib.run::<i32>(42);}", "await unknown::<T>(x)")
+
+        # A question mark on the operand precedes suspension. Preserve
+        # the root of the operand across groups and subsequent suffixes.
+        for operand, site in (("42?", "42?"), ("read_byte()?", "read_byte()?"),
+                              ("((yield_now()))?", "yield_now()))?"), ("(x?)", "x?"),
+                              ("(read_byte()?)", "read_byte()?"), ("spawn work()?", "spawn work()?"),
+                              ("(unknown()? + 1)", "unknown()? + 1"), ("!x?", "!x?"),
+                              ("x?[0]", "x?[0]"), ("missing::<i32>(42)?", "missing::<i32>(42)?")):
+            compare("async i32 f(i32 x){return await " + operand + ";}", site)
+        compare("async i32 f(){return await missing(1+)?;}", ")", "E0100")
+        compare("async Option<u8> f(){auto n=(await read_byte())?;return Some(n);}")
         compare("i32 await(i32 x){return x;}i32 cancelled(){return 42;}i32 f(){return await(cancelled());}")
 
 

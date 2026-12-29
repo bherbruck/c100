@@ -284,10 +284,22 @@ applications, match subjects, C imports, callable signatures and borrow
 arguments. Task diagnostics distinguish a missing async body, a spawn
 outside a scope, invalid operand syntax, the wrong handle type, and an
 attempt to spawn a join handle. A rejected prefix such as
-`await work::<i32>(42)` spans the whole operand. An unknown generic
-callee can still fail during specialization discovery before the task
-context is checked. For `await task()?`, the installed compiler can
-report a propagation error in place of the bootstrap's grouping hint.
+`await work::<i32>(42)` spans the whole expression. A misplaced task
+operation takes priority over an unknown generic callee in its operand.
+When a question mark binds before suspension, the diagnostic highlights
+`task()?` inside `await task()?` and suggests `(await task())?`.
+Extra parentheses around the operand stay outside the highlighted
+range. The checker recovers the original expression during the existing
+bounded syntax retry on a failed check. A deeply nested failure can
+retain the original diagnostic when this retry has no stack budget.
+
+Some invalid expressions still produce different diagnostics in the
+installed compiler. A generic application on a parameter can report
+an unknown name. Inside a synchronous call named `await`, an unknown
+generic argument can be reported before the unresolved callee. A join
+handle returned from an `i32` function can yield a generic type mismatch.
+All three forms are rejected by both compilers.
+
 In specifications and constants, the compiler also reports forbidden
 calls, indexing, member access, propagation, unary operations and
 invalid uses of `result`. The editor distinguishes a forbidden call
