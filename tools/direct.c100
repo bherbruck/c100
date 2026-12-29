@@ -2017,12 +2017,26 @@ i32 catalogue() {
     i32 seen=0;
     i32 p=0;
     i32 suffix=0;
+    i32 expected=0;
     if (io_read(0)==0 && io_read(1)==76) { suffix=5; p=2; }
+    // NUL K, the original and current LF-terminated catalogues each
+    // followed by NUL, then every lock directory member. The three
+    // lists fit in 3 * 4096 * 256 bytes before framing.
+    if (io_read(0)==0 && io_read(1)==75) {
+        suffix=5;
+        expected=2;
+        i32 stop=limit(expected);
+        if (stop<0 || stop-expected>4096*256) { return 2; }
+        i32 fresh=stop+1;
+        i32 last=limit(fresh);
+        if (last<0 || last-fresh!=stop-expected || !sameRange(expected,stop,fresh)) { return 2; }
+        p=last+1;
+    }
     while (io_read(p)!=0) {
         i32 end=limit(p);
         if (end<0 || end-p>255 || seen==16384) { return 2; }
         if (suffix!=0) {
-            // NUL L frames cover every entry, including hidden files.
+            // A lock inventory covers every entry, including hidden files.
             if (end-p<=10 || triple(end-5,end)!=46108111 || triple(end-2,end)!=99107000) { return 2; }
             end=end-suffix;
         }
@@ -2068,9 +2082,19 @@ i32 catalogue() {
     while (i<n) {
         p=io_get(bank,i);
         if (i>0 && !catalogueEarlier(io_get(bank,i-1),p,suffix)) { return 2; }
-        copyRange(p,limit(p)-suffix);
-        put(10);
+        i32 end=limit(p)-suffix;
+        if (expected==0) { copyRange(p,end); put(10); }
+        else {
+            if (!sameRange(p,end,expected)) { return 2; }
+            expected=expected+end-p;
+            if (io_read(expected)!=10) { return 2; }
+            expected=expected+1;
+        }
         i=i+1;
+    }
+    if (expected>0) {
+        if (io_read(expected)!=0) { return 2; }
+        put(49); put(10);
     }
     return io_finish();
 }
@@ -4896,11 +4920,33 @@ i32 filePlan(i32 command, i32 end) {
 // then NUL. The reports bind the recheck to successful compiler
 // output. Revisions can detect edits to an otherwise valid root
 // during --verify. They never substitute for checking the lock bytes.
-i32 lockReceipts() {
-    i32 p=endDigits(2);
-    i32 n=natural(2,p);
+// NUL W action NUL count NUL previous NUL, then the same checks.
+// Existing sets require the complete first pass in the same order.
+// New sets require an empty baseline. Keep the summary private until
+// the launcher rechecks directory identities and commits publication.
+i32 lockReceipts(bool finalPass) {
+    i32 action=0;
+    i32 start=2;
+    if (finalPass) {
+        i32 end=limit(start);
+        if (end<0) { return 2; }
+        action=natural(start,end);
+        start=end+1;
+    }
+    i32 p=endDigits(start);
+    i32 n=natural(start,p);
     if (n<1 || n>4096 || io_read(p)!=0) { return 2; }
     p=p+1;
+    i32 previous=0;
+    bool suite=action==SUITE_LOCK || action==SUITE_VERIFY;
+    bool publish=action==SUITE_LOCK || action==APP_LOCK || action==API_LOCK_SET;
+    if (finalPass) {
+        if (!suite && (n!=1 || (action!=APP_LOCK && action!=APP_VERIFY &&
+            action!=API_LOCK_SET && action!=API_VERIFY_SET))) { return 2; }
+        if (!publish) { previous=p; p=p+16*n; }
+        if (io_read(p)!=0) { return 2; }
+        p=p+1;
+    }
     i32 i=0;
     while (i<n) {
         if (io_read(p)!=1) { return 2; }
@@ -4910,7 +4956,8 @@ i32 lockReceipts() {
         p=scheduleText(p,8346255529966508218);
         p=scheduleText(p,502561175746537);
         if (p<0 || !scheduleHex(p,p+16)) { return 2; }
-        i32 saved=io_set(0,i,p);
+        if (previous!=0 && !sameRange(p,p+16,previous+16*i)) { return 2; }
+        if (!finalPass) { i32 saved=io_set(0,i,p); }
         p=p+16;
         /* ","ok":true,"diagnostics":[]}\n */
         p=scheduleText(p,8280124198805345826);
@@ -4921,11 +4968,22 @@ i32 lockReceipts() {
         i=i+1;
     }
     if (io_read(p)!=0 || io_read(p+1)!= -1) { return 2; }
-    i=0;
-    while (i<n) {
-        p=io_get(0,i);
-        copyRange(p,p+16);
-        i=i+1;
+    if (finalPass) {
+        if (suite) {
+            if (publish) { /* Published  */ lit(7263078725709249232); lit(32); }
+            else { /* Verified  */ lit(2362585842628473558); }
+            i32 written=io_number(n);
+            /*  project lock */ lit(2371584109437564960); lit(226031596);
+            if (n!=1) { put(115); }
+            /*  in */ lit(1815712);
+        } else { put(45); } // Acknowledge a silent entry or API check.
+    } else {
+        i=0;
+        while (i<n) {
+            p=io_get(0,i);
+            copyRange(p,p+16);
+            i=i+1;
+        }
     }
     put(10);
     return io_finish();
@@ -5033,7 +5091,8 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
-        if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(); }
+        if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }
+        if (io_read(0)==0 && io_read(1)==87) { return lockReceipts(true); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
