@@ -548,7 +548,141 @@ pub u64 sign(u64 bits) {
             call("rebind_LLi", word, payload, payload, 1, 2)
 
 
+def export_nan_edges(folder, stream):
+    """Exercise eager fallback, single observers and unsupported call graphs."""
+    import ctypes as ct
+
+    # A private function also participates in the export profile. An
+    # arithmetic local cannot delay across suspension or a foreign call.
+    root = b"pub f64 ok(f64 x){f64 t=x+0.0;return t;}"
+    for extra, code in [
+            (b"async f64 job(f64 x){f64 t=x+0.0;await yield_now();return t;}", b"E0700"),
+            (b"#extern_c f64 foreign(f64 x);", b"E0700"),
+            (b"pub u64 alter(u64 bits){f64 x=f64_from_bits(bits)/1.0;"
+             b"auto p=&mut x;*p=f64_from_bits(bits);return f64_bits(x);}", b"E0600")]:
+        for mode in ("--c-api", "--c-api-header"):
+            out, err = run(stream, mode, data=b"module edges;"+extra+root, status=1, isolated=True)
+            assert not out and err.startswith(code+b" at ["), (out[:80], err)
+
+    # Other producers can actually cross these boundaries. The local
+    # value must already be canonical in the suspended frame and at the
+    # external ABI. The task runtime has a separate %delay parameter.
+    adapter = folder / "inspect.c"
+    adapter.write_text("""#include <stdint.h>
+#include <string.h>
+uint64_t c100_import_inspect(double x) {
+    uint64_t bits;
+    memcpy(&bits,&x,sizeof bits);
+    return bits;
+}
+""")
+    init = b"f64 t=f64_from_bits(9221120237041090591)/1.0;"
+    for flags, src in [
+            (("--async", "job", "--print-result"),
+             b"async i32 job(){"+init+b"await yield_now();#check(f64_bits(t)==9221120237041090560);return 42;}"),
+            (("--c-imports",),
+             b"#extern_c u64 inspect(f64 x);i32 main(){"+init+b"#check(inspect(t)==9221120237041090560);return 42;}")]:
+        ir = clean(stream, *flags, data=b"module edges;"+src, isolated=True)
+        assert not re.search(rb"%delay\d+ = ", ir)
+        assert re.search(rb"select i1 %x\d+, i64 9221120237041090560,", ir)
+        for level in ("0", "2"):
+            module = ir
+            if level == "2" and OPT:
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+            obj, exe = folder / "boundary.o", folder / "boundary"
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level, "-o", obj, "-", data=module)
+            if "--async" in flags:
+                clean(os.environ.get("C100_LD") or "ld", "-static", "-e", "_start", obj, "-o", exe)
+                assert clean(exe, isolated=True) == b"42\n"
+            else:
+                clean(CC, *WARNINGS, "-O"+level, adapter, obj, "-o", exe)
+                clean(exe, isolated=True, status=42)
+
+    prefix = """module edges;
+type Reader=fn(f64)->u64 #pure;
+u64 read(f64 x) { return f64_bits(x); }
+u64 invert(f64 x) { return f64_bits(-x); }
+f64 pass(f64 x) { return x; }
+u64 inspect(f64* p) { return f64_bits(*p); }
+u64 relay(f64* p) { return inspect(p); }
+"""
+    # Exactly one candidate per function. A borrow, a shared capture,
+    # any raw incoming edge (including a backedge) or a second observer
+    # forces eager selection for every path. Direct and indirect calls
+    # see canonical bits even when the sole observer is their argument.
+    cases = [
+        ("alias", 0, "if(n==1){return relay(&(x));} return read(x);"),
+        ("shared", 0, "auto f=fn[&x]()->u64{return f64_bits(x);}; return f();"),
+        ("join", 0, "if(n==1){x=f64_from_bits(bits);} return read(x);"),
+        ("through", 0, """u64 last=0; i32 i=0;
+            while(i<n){last=read(x);x=pass(f64_from_bits(bits));i=i+1;}
+            return last;"""),
+        ("observed", 0, "if(n==1){return read(x);} return invert(x);"),
+        ("signed", 0, "if(n==1){x=-x;} return read(x);"),
+        ("branches", 1, "if(n==1){x=x*1.0;}else{x=x/1.0;} return read(x);"),
+        ("indirect", 1, "Reader f=read; if(n==1){f=invert;} return f(x);"),
+        ("copied", 1, """f64[2] out=[0.0,0.0]; out[0]=x;
+            if(n==1){out[1]=f64_from_bits(bits);}
+            return read(out[cast<usize>(n)]);"""),
+    ]
+    source = prefix + "\n".join(
+        "pub u64 "+name+"(u64 bits,i32 n){f64 x=f64_from_bits(bits)/1.0;"+body+"}"
+        for name, _, body in cases) + """
+pub u64 commit(u64 bits,i32 n,slice_mut<f64> out){
+    f64 x=f64_from_bits(bits)/1.0;
+    out[0]=x;
+    #check(n==0);
+    return read(out[0]);
+}
+"""
+    for width, word, scalar, suffix, inf, canonical in [
+            (32, ct.c_uint32, ct.c_float, "IIiMf", 0x7f800000, 0x7fc00000),
+            (64, ct.c_uint64, ct.c_double, "LLiMd", 0x7ff0000000000000, 0x7ff8000000000000)]:
+        ir = clean(stream, "--c-api", data=source.replace("64", str(width)).encode(), isolated=True)
+        marks = re.findall(rb"%delay\d+ = or i1 false, ([01])", ir)
+        assert list(map(int, marks)) == [enabled for _, enabled, _ in cases]+[1]
+        sign = 1 << (width - 1)
+        for level in ("0", "2"):
+            module = ir
+            if level == "2" and OPT:
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+            obj = folder / f"edges-{width}-{level}.o"
+            library = obj.with_suffix(".so")
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level, "-o", obj, "-", data=module)
+            clean(os.environ.get("C100_LD") or "ld", "-shared", "-z", "defs", obj, "-o", library)
+            lib = ct.CDLL(str(library.resolve()))
+            commit = getattr(lib, "c100abi2_edges_6_commit_"+suffix)
+            commit.argtypes = (word, ct.c_int32, ct.c_void_p, ct.c_size_t, ct.POINTER(word))
+            commit.restype = ct.c_int32
+            for bits in (sign | (inf+17), canonical+31, sign, 1, inf):
+                packed = canonical if (bits & (sign-1)) > inf else bits
+                for name, _, _ in cases:
+                    fn = getattr(lib, "c100abi1_edges_"+name+"_"+suffix[:3])
+                    fn.argtypes = (word, ct.c_int32, ct.POINTER(word))
+                    fn.restype = ct.c_int32
+                    for n in ((1, 2) if name == "through" else (0, 1)):
+                        expected = packed
+                        if ((name in ("join", "copied") and n == 1) or
+                                (name == "through" and n == 2)):
+                            expected = bits
+                        if (name == "observed" and not n) or (name in ("indirect", "signed") and n):
+                            expected ^= sign
+                        result = word(19)
+                        assert not fn(bits, n, ct.byref(result))
+                        assert result.value == expected, (width, level, name, bits, n)
+                for trap in (1, 0):
+                    before = (word * 3)(7, canonical+9, 11)
+                    values = (scalar * 3).from_buffer_copy(before)
+                    result = word(23)
+                    status = commit(bits, trap, ct.byref(values, ct.sizeof(word)), 1, ct.byref(result))
+                    assert status == (3 if trap else 0) and result.value == (23 if trap else packed)
+                    if not trap:
+                        before[1] = packed
+                    assert bytes(values) == bytes(before)
+
+
 def floating_environment(folder, stream, zero):
+    export_nan_edges(folder, stream)
     export_guard_counts(folder, stream)
     guard_counts(folder, stream, zero)
     # A trusted C call changes just one control after an earlier valid
