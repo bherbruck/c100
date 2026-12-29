@@ -56,9 +56,9 @@ none was supplied. Both recheck the source bytes and imports after
 linking, before replacing an executable or launching it. Keep directories
 and tools stable throughout. Changes after the final check can go undetected.
 
-This profile accepts one optional runtime file path on `run` and rejects
-async tasks, result printing, executable caches, C API exports, certificate
-requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
+This profile accepts a runtime file path or [one TCP peer](#one-outbound-tcp-peer)
+on `run`. It rejects async tasks, result printing, executable caches,
+C API exports, certificate requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
 for an OpenSSL-backed example.
 
 ## Run from the checkout
@@ -118,10 +118,10 @@ descriptors on process exit.
 The [client example](../examples/network/peer.c100) imports the private
 `#extern_c i64 linux_peer(i64 until,i64 timer);` operation. Only a
 plaintext executable with this declaration accepts `--tcp-peer PIN`.
-The trusted launcher passes it **directly to the executable**, as the
-entire argument list. Ordinary `c100 run` supplies no peer. A file grant,
-environment variable, inherited socket, DNS result or application byte
-string cannot select a destination. There is no peer grant by default.
+Pass the option directly to the executable or to `c100 run` with
+`--linux-loopback`. A file grant, environment variable, inherited socket,
+DNS result or application byte string cannot select a destination. There
+is no peer grant by default.
 
 Build the example in an extracted installation. For a controlled local
 test, have a listener on 127.0.0.2 at the port in `PORT` read `ping` up
@@ -134,6 +134,26 @@ bin/c100 lock "$src" --linux-loopback -o build/peer.lock
 bin/c100 build "$src" --linux-loopback --locked build/peer.lock --opt 2 -o build/peer
 build/peer --tcp-peer "4:7f000002:${PORT:?set the test listener port}"
 ```
+
+To repeat the exchange through the installed CLI, start the listener
+for each run. Both forms allow a locked or unlocked graph.
+
+```sh
+peer="4:7f000002:${PORT:?set the test listener port}"
+bin/c100 run "$src" --linux-loopback --locked build/peer.lock --tcp-peer "$peer"
+mkdir -p build/client
+cp "$src" build/client/main.c100
+bin/c100 run --project build/client --linux-loopback --tcp-peer "$peer"
+```
+
+The C100 planner checks the pin before scheduling work and records its
+argument position. The launcher creates a private source and dependency
+snapshot for either form, checks it after linking, then passes exactly
+`--tcp-peer PIN` as the program arguments. The pin stays out of compiler
+and linker arguments, locks and build outputs. It may be visible to users
+who can inspect process arguments. A missing or malformed pin, a duplicate
+option or an incompatible mode fails with status 2. The option cannot accompany
+`lock`, `build`, file input, async tasks, TLS, worker selection or caching.
 
 A pin has family `4` or `6`, exactly 8 or 32 lowercase hex digits in
 network byte order and a decimal port from 1 through 65535 without
@@ -659,9 +679,11 @@ datagrams, truncation and unexpected senders. Outbound tests use only
 controlled local listeners on 127.0.0.2 and ::1. They check grant reuse,
 cancellation, failure to connect, late completion and injected peer
 identity mismatches before any application write. Nonlocal address
-fixtures only exercise argument parsing. The trace checks that each
-outbound socket closes once, that rejected peers receive no application
-bytes and that successful writes follow both peer checks.
+fixtures only exercise argument parsing. The [CLI tests](../tools/test_direct_commands.py)
+also check file and project runs, stale graph refusal and process
+arguments. The platform trace checks that each outbound socket closes
+once, that rejected peers receive no application bytes and that successful
+writes follow both peer checks.
 The connection tests suppress
 the first replies from `getsockname`, `getsockopt` and `getpeername`
 for IPv4 and IPv6. They verify the error, syscall order, subsequent reuse

@@ -3837,6 +3837,128 @@ def project_loopback(folder):
     print("Project loopback passed explicit grants, receipts, locked execution and rollback")
 
 
+def peer_commands(folder):
+    """The launch pin is runtime authority. Never persist it in the graph."""
+    import shutil
+    import socket
+
+    cli, planner = folder/"bin/c100", folder/"bin/c100-plan"
+    local = "--linux-loopback"
+    pin = "4:7f000002:257"
+    flag = "--tcp-peer"
+    root = folder/"peer $project"
+    root.mkdir()
+    entry = root/"main.c100"
+    example = folder/"examples/network/peer.c100"
+    entry.write_bytes(example.read_bytes())
+    file_lock, graph_lock = folder/"peer pin", folder/"peer pins"
+    env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/cc", CC="/missing/cc")
+
+    def request(args, code):
+        return invoke(planner, ("\0".join(args)+"\0\0").encode(), code)
+
+    def call(*args, status=0, **overrides):
+        p = subprocess.run([cli, *args], cwd=folder, env={**env, **overrides}, capture_output=True, timeout=30)
+        assert p.returncode == status and not p.stdout, (args, p.returncode, p.stderr[:300])
+        return p.stderr
+
+    # Only the slot number survives planning. Check both option orders
+    # and canonical boundaries without ever launching a nonlocal dial.
+    for project in (False, True):
+        where = ["--project", "d"] if project else ["src"]
+        for value in (pin, "4:c0000201:65535", "6:20010db8"+"0"*23+"1:1"):
+            for options in ([flag, value, local], [local, flag, value]):
+                args = ["run", *where, *options, "--opt", "2"]
+                role = f"312:{args.index(value)+1}"
+                expected = ([len(args), 3, 0, 0, "36:0", role, 61, 290] if project else
+                            [len(args), 0, 0, 0, role, 291])
+                assert request(args, 0).split() == [str(x).encode() for x in (*expected, 35, 9, 10, 12)]
+        for value in ("", "--input-file", "--tcp-peer", "-o", "4:7F000002:1", "4:7f000002:01",
+                      "4:7f000002:65536", "4:7f000002:0", "4:7f000002:1\n", "4:7f000002:1 x",
+                      "4:00000000:1", "4:e0000000:2", "6:"+"0"*32+":1", "6:ff02"+"0"*28+":1",
+                      "6:fe80"+"0"*28+":1", "6:"+"0"*20+"ffff7f000001:80"):
+            assert not request(["run", *where, local, flag, value], 2)
+        for extra in ([flag, pin], ["--input-file", "file"], ["--input-tcp", "3"], ["--stdin"],
+                      ["--async", "test"], ["--print-result"], ["--cache", "x"], ["--threads"],
+                      ["--require-cert", "main", "proof"], ["--c-api"], ["--tls", "ca", "cert", "key"]):
+            assert not request(["run", *where, local, flag, pin, *extra], 2)
+        for args in (["run", *where, local, flag], ["run", *where, flag, pin],
+                     ["run", *where, "--async", "job", flag, pin],
+                     ["run", *where, "--linux-loopback-tls", "--tls", "ca", "cert", "key", flag, pin],
+                     ["build", *where, local, flag, pin, "-o", "app"],
+                     ["lock", *where, *(["--entry"] if project else []), local, flag, pin, "-o", "file"]):
+            assert not request(args, 2)
+
+    no_peer = folder/"no-peer.c100"
+    no_peer.write_text("module local; #extern_c i64 linux_clock(); i32 main(){return 0;}")
+    call("run", no_peer, local, flag, pin, status=2)
+    call("lock", example, local, "-o", file_lock)
+    call("lock", "--project", root, "--entry", local, "-o", graph_lock)
+    graph = graph_lock/"main.c100.lock"
+    original = file_lock.read_bytes()
+    assert graph.read_bytes() == original
+    for selected, lock in (((example,), file_lock), (("--project", root), graph_lock)):
+        # Neither a pin in the environment nor the provider's lock is a grant.
+        call("run", *selected, local, "--locked", lock, status=3,
+             C100_TCP_PEER=pin, peer_slot="1", selected=pin)
+        for family, host, opt in ((socket.AF_INET, "127.0.0.2", "0"), (socket.AF_INET6, "::1", "2")):
+            with socket.socket(family, socket.SOCK_STREAM) as server:
+                server.bind((host, 0))
+                server.listen(1)
+                server.settimeout(30)
+                target = ("6:" if opt=="2" else "4:")+socket.inet_pton(family, host).hex()
+                target += ":"+str(server.getsockname()[1])
+                args = [cli, "run", *selected, flag, target, local, "--opt", opt]
+                if opt=="2":
+                    args.extend(["--locked", lock])
+                trace = folder/"peer exec"
+                if shutil.which("strace"):
+                    args = ["strace", "-qq", "-f", "-s", "512", "-e", "execve", "-o", trace, *args]
+                with subprocess.Popen(args, cwd=folder, env=env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as proc:
+                    with server.accept()[0] as conn:
+                        conn.settimeout(5)
+                        payload = b""
+                        while part := conn.recv(8):
+                            payload += part
+                            assert len(payload) <= 4
+                        assert payload == b"ping"
+                        conn.sendall(b"PING")
+                    output = proc.communicate(timeout=10)
+                    assert proc.returncode == 0 and output == (b"", b""), output
+                if trace.exists():
+                    passed = [line for line in trace.read_text().splitlines() if target in line]
+                    assert len(passed)==2 and "/product\"" in passed[1], passed
+                    assert f'"--tcp-peer", "{target}"' in passed[1]
+                assert target.encode() not in original
+                assert original == graph.read_bytes() == file_lock.read_bytes()
+
+    # Abort before launch if a linker changed an already pinned input.
+    linker = folder/"changed peer"
+    linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
+    linker.chmod(0o700)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.2", 0))
+        listener.listen(1)
+        listener.setblocking(False)
+        target = "4:7f000002:"+str(listener.getsockname()[1])
+        for selected, lock in (((entry,), file_lock), (("--project", root), graph_lock)):
+            for changed in (entry, file_lock if lock==file_lock else graph):
+                saved = changed.read_bytes()
+                try:
+                    call("run", *selected, local, "--locked", lock, flag, target, status=2,
+                         C100_LD=linker, REAL=env.get("C100_LD", "ld"), CHANGE=changed)
+                    assert changed.read_bytes()==saved+b" "
+                finally:
+                    changed.write_bytes(saved)
+        try:
+            listener.accept()[0].close()
+            raise AssertionError("stale graph made an outbound connection")
+        except BlockingIOError:
+            pass
+    print("Direct TCP peer grants passed file and project parsing, launch isolation and stale graph rejection")
+
+
 def loopback_commands(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
@@ -8898,7 +9020,7 @@ if __name__ == "__main__":
             catalogue = [Path(entry.name).relative_to(NAME) for entry in archive
                          if Path(entry.name).parent in (Path(NAME, "std"), Path(NAME, "examples"))
                          and entry.name.endswith(".c100")]
-            corpus = [Path("tests/manifest.json"), *catalogue,
+            corpus = [Path("tests/manifest.json"), Path("examples/network/peer.c100"), *catalogue,
                       *sorted(p.relative_to(BUILD.parent) for p in (BUILD.parent / "tests/cases").glob("*.c100"))]
             for rel in corpus:
                 entry = archive.getmember(f"{NAME}/{rel}")
@@ -8950,6 +9072,7 @@ if __name__ == "__main__":
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
         project_loopback(folder)
+        peer_commands(folder)
         certificate_cache(folder)
         proof_issue_schedule(folder)
         proof_publication_races(folder)
