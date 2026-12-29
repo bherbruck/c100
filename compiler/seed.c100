@@ -9291,6 +9291,23 @@ i32 rangeAtom(i32 t) {
     return s;
 }
 
+// For unsigned integer snapshots, c < x also proves c+1 <= x.
+// Subtract from the positive threshold so a maximal bound cannot wrap.
+bool strictFloor(i32 x,i32 y) {
+    if (!literalKey(y) || keyNumber(y)==0) { return false; }
+    u64 prior=keyNumber(y)-1;
+    i32 p=reg(RANGE_HEAD);
+    while (p!=0) {
+        proofStep(0);
+        if (reg(p+1)==2 && reg(p+3)==x) {
+            i32 bound=reg(p+2);
+            if (literalKey(bound) && keyNumber(bound)==prior) { return true; }
+        }
+        p=reg(p);
+    }
+    return false;
+}
+
 // If x < bound, then x+1 <= bound. The witness must fit the
 // destination width as well. Subtraction uses the dual inequality.
 void unitStep(i32 t, i32 x, bool up) {
@@ -9767,10 +9784,19 @@ i32 rangeExpr(i32 t, i32 depth) {
     if (k == 45) {
         if (kind(b) == INT && magnitude(b, 0) == 1) { unitStep(t, x, false); }
         else {
-            rangeRequire((literalKey(x) && unsignedMax(b, depth + 1) <= keyNumber(x)) ||
-                         ranged(y, x, false));
-            // A checked unsigned difference never exceeds its minuend.
-            rangeEdge(1, t, x);
+            bool safe=(literalKey(x) && unsignedMax(b, depth + 1) <= keyNumber(x)) ||
+                      ranged(y, x, false) || strictFloor(x,y);
+            if (!safe && reg(VARIANT)!=0) { pendingProof(TERM_OVERFLOW,t,finish(t)); }
+            rangeRequire(safe);
+            // A zero stride gives only a non-strict upper bound.
+            if (reg(VARIANT)!=0 && ranged(0,y,true)) {
+                rangeEdge(2,t,x);
+                // The proved subtraction also gives an exact, same-width
+                // witness (x-y)+y=x for a subsequent bounded increment.
+                if (x!=0 && literalKey(y) && keyNumber(y)>1) {
+                    i32 recorded=saveSum(t,y,x,valueType(t));
+                }
+            } else { rangeEdge(1, t, x); }
         }
         return t;
     }
@@ -9779,10 +9805,18 @@ i32 rangeExpr(i32 t, i32 depth) {
         // most x. Only the remainder is strictly below y. Use the
         // operand snapshots so later writes cannot move these bounds.
         rangeRequire(ranged(0, y, true));
-        rangeEdge(1, t, x);
+        // floor(x/y) < x requires both a positive x and y >= 2.
+        // x%y < y <= x also covers a guard expressed as y-1 < x.
+        if (reg(VARIANT)!=0 && ((k==47 && literalKey(y) && keyNumber(y)>1 &&
+            ranged(0,x,true)) || (k==37 && strictFloor(x,y)))) { rangeEdge(2,t,x); }
+        else { rangeEdge(1, t, x); }
         if (k == 37) { rangeEdge(2, t, y); }
         return t;
     }
+    // A same-width sum witness can prove (n-c)+d safe even when
+    // the framed n is a synthetic key without a type-bearing token.
+    if (k==43 && reg(VARIANT)!=0 && kind(a)==45 && kind(b)==INT &&
+        boundedStep(t,x,y,false)) { return t; }
     if (k == 43 && kind(b) == INT && magnitude(b, 0) == 1) {
         unitStep(t, x, true);
         rangeRequire(boundedStep(t, x, y, true));
@@ -10243,8 +10277,9 @@ void variantBounds(bool first) {
         noteProof(DECREASES);
         fail(701, start(clause), finish(clause));
     }
-    rangeRequire(ranged(reg(OLD_LO), lo, false) && ranged(hi, reg(OLD_HI), false) &&
-                 (ranged(reg(OLD_LO), lo, true) || ranged(hi, reg(OLD_HI), true)));
+    bool decreases=ranged(reg(OLD_LO), lo, false) && ranged(hi, reg(OLD_HI), false) &&
+                   (ranged(reg(OLD_LO), lo, true) || ranged(hi, reg(OLD_HI), true));
+    if (!decreases) { pendingProof(DECREASES,reg(VARIANT),finish(reg(VARIANT))); }
 }
 
 void backedge() {

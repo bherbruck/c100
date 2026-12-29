@@ -1935,6 +1935,86 @@ def short_ownership(cli, zero):
     print("Matched conditional-transfer diagnostics and skipped-path event ordering")
 
 
+def byte_progress(stream):
+    """Exhaust the admitted byte values, checking traps before strict progress."""
+    updates = []
+    for c in (0, 1, 2, 3, 4, 254, 255):
+        updates.append((f"n-{c}", lambda n, c=c: n-c))
+    for c in (2, 4, 255):
+        for d in sorted({1, c-1, c, c+1} - {256}):
+            # The intermediate must be representable before the add.
+            updates.append((f"(n-{c})+{d}", lambda n, c=c, d=d: n-c+d if n >= c else -1))
+    for c in (0, 1, 2, 4, 255):
+        updates.append((f"n/{c}", lambda n, c=c: n//c if c else -1))
+        updates.append((f"n%{c}", lambda n, c=c: n%c if c else -1))
+    passed = failed = 0
+    for op in (">", ">="):
+        for c in (0, 1, 2, 3, 4, 253, 254, 255):
+            first = c + int(op == ">")
+            if first == 256:
+                continue
+            for expr, update in updates:
+                valid = all(0 <= update(n) < n for n in range(first, 256))
+                program = (f"module steps;#terminates void f(u8 n){{while(n{op}{c})"
+                           f"#decreases(n){{n={expr};}}}}").encode()
+                p = subprocess.run([stream, "--check"], input=program, capture_output=True, timeout=10)
+                assert p.returncode == int(not valid) and not p.stdout, (program, valid, p)
+                if valid:
+                    assert not p.stderr, (program, p)
+                    passed += 1
+                else:
+                    assert p.stderr.startswith(b"E0700 at ["), (program, p)
+                    failed += 1
+    assert (passed, failed) == (160, 245), (passed, failed)
+
+
+def decreasing_strides(cli, zero):
+    """Distinguish safe arithmetic from strict progress using current values."""
+    program = """module strides;
+#terminates u8 step(u8 n){while(n>3)#decreases(n){n=n-4;}return n;}
+#terminates u32 half(u32 n){while(n>0)#decreases(n){n=n/2;}return n;}
+#terminates usize rem(usize n){while(n>=4)#decreases(n){n=(n-4)+1;}return n;}
+i32 main(){
+    #check(step(255)==3);
+    #check(half(4294967295)==0);
+    #check(rem(127)==1);
+    return 42;
+}"""
+    with tempfile.TemporaryDirectory() as folder:
+        src = Path(folder) / "strides.c100"
+
+        def compare(source, valid):
+            src.write_text(source)
+            args = ("check", src, "--json")
+            a, b = (json.loads(run(exe, *args, status=int(not valid))) for exe in (zero, cli))
+            assert a == b and a["ok"] == valid, (source, a, b)
+
+        compare(program, True)
+        assert run(cli, "interpret", src) == b"42\n"
+        for ty, maximum in (("u8", 255), ("u16", 65535), ("u32", 2**32-1),
+                            ("u64", 2**64-1), ("usize", 2**64-1)):
+            for condition, update, valid in (
+                    ("n>=2", "n-2", True), ("n>1", "n-2", True),
+                    ("n>=5", "n-4", True), ("n>0", "n-n", True),
+                    ("n>0", "n/2", True), ("n>=2", "n%2", True),
+                    (f"n>{maximum-1}", f"n-{maximum}", True),
+                    ("n>0", "n-2", False), ("n>=1", "n-2", False),
+                    ("n>=0", "n/2", False), ("n>0", "n/1", False),
+                    ("n>0", "n%2", False)):
+                compare(f"module strides;#terminates {ty} f({ty} n){{while({condition})"
+                        f"#decreases(n){{n={update};}}return n;}}", valid)
+        # Reassigning the divisor or decrement invalidates the old snapshot.
+        for update in ("n=n-0;", "n=n/0;", "u32 d=2;d=0;n=n-d;", "u32 d=2;d=1;n=n/d;",
+                       "u32 d=2;d=3;n=n-d;", "n=n-2;n=n+2;"):
+            src.write_text("module strides;#terminates void f(u32 n){while(n>=2)"
+                           "#decreases(n){" + update + "}}")
+            for exe in (zero, cli):
+                report = json.loads(run(exe, "check", src, "--json", status=1))
+                assert report["diagnostics"][0]["code"] == "E0700", (update, report)
+    byte_progress(cli.with_name("c100-ir"))
+    print("Checked strict subtraction and halving across all unsigned widths")
+
+
 def secondary_proof_messages(cli, zero):
     """The unproved summary and the underlying obligation are independent."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2079,6 +2159,7 @@ def secondary_proof_messages(cli, zero):
 
 def effect_obligation_messages(cli, zero):
     """The primary message must identify the obligation at the existing span."""
+    decreasing_strides(cli, zero)
     secondary_proof_messages(cli, zero)
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory) / "case.c100"
