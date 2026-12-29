@@ -903,12 +903,23 @@ def installed_exports(work, cli, stream, zero):
     (project/"main.c100").write_text(source)
     assert clean(cli, "c-header", "--project", project, "--export", "bump", "--c-api") == chosen
     picked = ["--c-api", "--export", "bump", "--c-declarations", work/"only/c100.h"]
+    with patch.dict(os.environ, C100_CC="/missing", C100_LLC="/missing", C100_LD="/missing"):
+        for graph in ([root, "--locked", pin], ["--project", project, "--entry"]):
+            assert not clean(cli, "check", *graph, *picked)
+            assert not clean(cli, "check", *graph, "--c-api", "--c-declarations", oracle/"c100.h")
+            assert not clean(cli, "check", *graph, "--c-api")
+            for bad in (["--json"], ["--export", "bump"], ["--c-api"], ["--c-declarations", root],
+                        ["--c-imports"], ["--freestanding"], ["--opt", "2"]):
+                assert not run(cli, "check", *graph, *picked, *bad, status=2)[0]
+        assert not run(cli, "check", "--project", project, *picked, status=2)[0]
     clean(cli, "build", "--project", project, *picked, "-o", work/"project lib")
     assert (work/"project lib/c100.h").read_bytes() == chosen
     stale = work/"stale.h"
     for changed in (wrong, chosen, header.replace(b"field_value", b"field_stale", 1)):
         assert changed != header
         stale.write_bytes(changed)
+        out, err = run(cli, "check", root, "--c-declarations", stale, "--c-api", status=2)
+        assert not out and b"C declarations differ" in err
         out, err = run(cli, "build", root, "--c-declarations", stale, "--c-api",
                        "-o", work/"missing", status=2)
         assert not out and b"C declarations differ" in err and not (work/"missing").exists()
@@ -1045,9 +1056,16 @@ def project_imports(work, cli, zero):
     with patch.dict(os.environ, C100_CC="/missing", C100_LLC="/missing", C100_LD="/missing"):
         for args in (graph, locked, [entry, "--root", root], [entry, "--locked", lock]):
             assert clean(cli, "emit-llvm", *args, "--c-imports") == module.read_bytes()
+            check = ["check", *args, "--c-imports"]
+            if args[0] == "--project":
+                check.append("--entry")
+            assert not clean(cli, *check)
+            assert not clean(cli, *check, "--c-declarations", header)
+            assert not run(cli, *check, "--json", status=2)[0]
             for invalid in (["--c-api"], ["--async", "main"], ["--print-result"], ["--export", "start"],
                             ["--c-imports"], ["--require-cert", "main", header], [adapter]):
                 assert not run(cli, "llvm", *args, "--c-imports", *invalid, status=2)[0]
+                assert not run(cli, *check, *invalid, status=2)[0]
     approved = ["--c-declarations", header]
     source, prebuilt = ["--c-imports", adapter], ["--c-object", obj]
     for level, flags in [("0", source), ("2", prebuilt)]:
@@ -1069,7 +1087,9 @@ def project_imports(work, cli, zero):
                     ["build", *locked, *source, "-o", adapter]):
         run(cli, *invalid, status=2)
     assert not (work/"denied").exists() and not (pins/"product").exists()
+    check = ["check", *locked, "--entry", "--c-imports", *approved]
     header.write_bytes(declaration+b"/* stale */")
+    assert b"C declarations differ" in run(cli, *check, status=2)[1]
     assert b"C declarations" in run(cli, *build, status=2)[1]
     header.write_bytes(declaration)
     for target in (entry, lock, obj):
@@ -1081,7 +1101,7 @@ def project_imports(work, cli, zero):
         moved.rename(target)
     saved = lib.read_bytes()
     lib.write_bytes(saved.replace(b"40", b"41"))
-    for args in ([*pin, "--verify", pins], ["c-header", *locked], ["llvm", *locked, "--c-imports"],
+    for args in ([*pin, "--verify", pins], ["c-header", *locked], ["llvm", *locked, "--c-imports"], check,
                  build, ["run", *locked, *source]):
         out, err = run(cli, *args, status=1)
         assert not out and b"E0304" in err, (args, out, err)
@@ -1113,15 +1133,23 @@ def project_imports(work, cli, zero):
     driver.chmod(0o700)
     saved = entry.read_bytes()
     for command, mode, empty in ((["c-header", *locked], "--c-header-project-locked", b"missing C declarations"),
+                                 (check, "--c-header-project-locked", b"missing C declarations"),
+                                 (check, "--c-imports-project-locked", b"missing C ABI module"),
                                  (["llvm", *locked, "--c-imports"], "--c-imports-project-locked", b"missing C ABI module")):
         for edit in ("", str(entry)):
             with patch.dict(os.environ, REAL=str(cli.with_name("c100-ir")), EDIT=edit, INTERCEPT=mode):
                 out, err = run(proxy/"c100", *command, status=2)
                 assert not out and (b"entry changed" if edit else empty) in err
             entry.write_bytes(saved)
+    with patch.dict(os.environ, REAL=str(cli.with_name("c100-ir")), EDIT=str(header),
+                    INTERCEPT="--c-imports-project-locked"):
+        out, err = run(proxy/"c100", *check, status=2)
+        assert not out and b"C declarations changed" in err and header.read_bytes() == declaration+b" "
+        header.write_bytes(declaration)
     # A header-only file can omit main. A project must have a valid entry.
     entry.write_text("module app; #extern_c i32 start(i32 n);")
     assert clean(cli, "c-header", entry)
+    assert not run(cli, "check", entry, "--c-imports", status=1)[0]
     assert not run(cli, "c-header", *graph, status=1)[0]
     rejected = work/"no-entry"
     run(cli, *pin, "-o", rejected, status=1)
