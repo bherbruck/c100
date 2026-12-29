@@ -781,22 +781,26 @@ exercise_cli() {
             editors++
             next
         }
-        if ($2=="/bin/stat" && $4=="stat" && $10=="--" && $8=="%d %i %f") {
-            if (NF==15 && $6=="-Lc" && $12=="./." && $14=="/proc/self/fd/5") publicationParents++
-            else if (NF==13 && $6=="-c" && $12=="/install/examples") issueRoots++
-            else if (NF==13 && $6=="-c" && $12=="local $src") pinRoots++
-            else if (NF==13 && $6=="-c" && $12==".") rejectedPinRoots++
+        # Entry publication binds the held parent and all three tools in
+        # one followed batch. The exact input batch must not dereference.
+        if ($2=="/bin/stat" && $4=="stat" && $6=="--dereference") {
+            if (NF!=21 || $8!="--printf=%n\\\\0%d %i %f %h %s %.9Y %.9Z\\\\n" || $10!="--" ||
+                $12!="./." || $14!="/proc/self/fd/5" || $16!="/install/bin/c100" ||
+                $18!="/install/bin/c100-plan" || $20!="/install/bin/c100-ir") reject()
+            publicationTools++
+            next
+        }
+        if ($2=="/bin/stat" && $4=="stat" && $6=="--printf=%n\\\\0%d %i %f %h %s %.9Y %.9Z\\\\n" && $8=="--") {
+            if (NF==13 && $10=="/install/examples" && $12=="/install/examples/midpoint.c100") issueSources++
+            else if (NF==13 && $10=="local $src" && $12=="entry\\nwith space $name.c100") pinSources++
+            else if (NF==15 && $10=="." && $12=="entry\\nwith space $name.c100" &&
+                $14=="/proc/self/fd/5/my lock") pinDestinations++
             else reject()
             next
         }
         if ($2=="/bin/stat" && $4=="stat" && $10=="--" && $8=="%d %i %f %h %s %.9Y %.9Z") {
-            if (NF==17 && $6=="-Lc" && $12=="/install/bin/c100" &&
-                $14=="/install/bin/c100-plan" && $16=="/install/bin/c100-ir") publicationTools++
-            else if (NF==13 && $6=="--format" && pinFile($12)) pinCandidates++
+            if (NF==13 && $6=="--format" && pinFile($12)) pinCandidates++
             else if (NF!=13 || $6!="-c") reject()
-            else if ($12=="entry\\nwith space $name.c100") pinSources++
-            else if ($12=="/proc/self/fd/5/my lock") pinDestinations++
-            else if ($12=="/install/examples/midpoint.c100") issueSources++
             else if (issueFile($12,"issued")) issueChecks++
             else if (issueFile($12,"product")) issueCandidates++
             else reject()
@@ -1184,8 +1188,7 @@ exercise_cli() {
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||
-            publicationParents!=5 || publicationTools!=5 || issueRoots!=2 || issueSources!=2 ||
-            pinRoots!=2 || rejectedPinRoots!=1 || pinSources!=3 || pinDestinations!=1 ||
+            publicationTools!=5 || issueSources!=2 || pinSources!=2 || pinDestinations!=1 ||
             pinCandidates!=2 || pinChecks!=1 || pinMoves!=1 || pinCommitted!=1 ||
             issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||

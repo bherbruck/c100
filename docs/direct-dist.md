@@ -611,15 +611,32 @@ staging, publication and cleanup through `/proc/self/fd`. A custom
 backend wrapper that forwards paths under `/proc/self/fd/5/` to another
 process must preserve file descriptor 5 for that process.
 
-The C100 planner checks raw GNU `stat` records before work starts and
-again before publication. It verifies directory identities for the
-project, optional locks and requested and opened output parent. For the
-launcher, planner, checker and any existing output, it compares device,
-inode, mode, link count, size and nanosecond modification and change
-times. Missing, malformed or changed records stop publication. For a
+The C100 planner checks two batches of raw GNU `stat` records before
+work starts and repeats both before publication. The first follows the
+requested and opened parent and the three installed tools. The second
+checks the project root, optional lock directory, original entry and pin,
+and any existing output without following symlinks. Each record must
+repeat the requested path in order, byte for byte. NUL delimiters keep
+newlines in paths unambiguous.
+
+The planner compares device, inode and mode for directories. It validates
+their remaining fields but leaves them out of the comparison because
+staging can change them. For files it also compares link count, size and
+nanosecond modification and change times. Missing, reordered, malformed
+or changed records and failed probes stop publication. For a
 new output the planner requires a no-clobber move, so a competing
 creator keeps its file. Keep these directories stable and trusted
 throughout. An existing file can still change after the last comparison.
+
+A locked two-module project with an existing output needed eight fewer
+process launches than at `f0ad4677`. The publication checks ran `stat`
+four times instead of twelve. In a Linux x86-64 trace with LLVM 19 and
+`build --project "$PWD" --locked pins --opt 0 -o app`, successful `execve`
+calls fell from 27 to 19. Adding `--cache cache` and repeating for a hit
+reduced the count from 54 to 46. Across 20 alternating runs per version
+on a busy shared CPU, the median fell from 698 to 495 ms uncached and
+from 795 to 674 ms on hits. These timings include launching the CLI and
+depend on host load. Both versions produced byte-identical executables.
 
 Run the shared entry checks from a checkout with the installed CLI.
 

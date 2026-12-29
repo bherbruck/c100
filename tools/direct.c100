@@ -8218,21 +8218,23 @@ i32 entryTime(i32 p) {
     return p;
 }
 
-// %d %i %f for a directory. Files add %h %s %.9Y %.9Z. On Linux
-// the first mode nibble is 4 for directories and 8 for regular files.
-// Only the destination must have one link. An installed executable
-// can itself be hard linked, but must have nonempty content.
-i32 entryFields(i32 p,bool directory,bool destination,bool allowEmpty) {
+// %d %i %f. Linux mode starts with 4 for a directory, 8 for a
+// regular file. Return the position of the separator after the mode.
+i32 entryIdentity(i32 p,bool directory) {
     p=scheduleNumber(p,18446744073709551615);
     if (p<0 || io_read(p)!=32 || io_read(p+1)==48) { return -1; }
     p=scheduleNumber(p+1,18446744073709551615);
     if (p<0 || io_read(p)!=32 || !scheduleHex(p+2,p+5)) { return -1; }
-    if (directory) {
-        if (io_read(p+1)!=52 || io_read(p+5)!=10) { return -1; }
-        return p+6;
-    }
-    if (io_read(p+1)!=56 || io_read(p+5)!=32) { return -1; }
-    p=p+6;
+    if (directory) { if (io_read(p+1)!=52) { return -1; } }
+    else { if (io_read(p+1)!=56) { return -1; } }
+    return p+5;
+}
+
+// Validate %h %s %.9Y %.9Z. Only the destination requires one link.
+// Empty source files must still reach the compiler for diagnostics.
+i32 entryAttributes(i32 p,bool destination,bool allowEmpty) {
+    if (p<0 || io_read(p)!=32) { return -1; }
+    p=p+1;
     if (io_read(p)==48 || (destination && (io_read(p)!=49 || io_read(p+1)!=32))) { return -1; }
     p=scheduleNumber(p,4294967295);
     if (p<0 || io_read(p)!=32 || (!allowEmpty && io_read(p+1)==48)) { return -1; }
@@ -8245,8 +8247,15 @@ i32 entryFields(i32 p,bool directory,bool destination,bool allowEmpty) {
     return p+1;
 }
 
+i32 entryFields(i32 p,bool destination,bool allowEmpty) {
+    return entryAttributes(entryIdentity(p,false),destination,allowEmpty);
+}
+
 i32 entryStamp(i32 p,bool directory,bool destination) {
-    return entryFields(p,directory,destination,destination);
+    if (!directory) { return entryFields(p,destination,destination); }
+    p=entryIdentity(p,true);
+    if (p<0 || io_read(p)!=10) { return -1; }
+    return p+1;
 }
 
 // The versioned prefix belongs to the planner. A new layout must not
@@ -8533,59 +8542,93 @@ i32 cachePublication() {
     return io_finish();
 }
 
-// Each snapshot starts with two flags (locked, existing output), then
-// the requested parent, held parent, root and optional lock directory,
-// three compiler executables, entry source, optional pin and optional
-// destination. '+' follows all completed probes. Directory times and sizes can
-// legitimately change when creating scratch space under the parent.
-i32 entrySnapshot(i32 p,bool file) {
+// Each batch starts with the literal requested paths, NUL terminated.
+// GNU stat repeats each name before its record. Validate names in order,
+// including embedded newlines, before saving a path-free receipt.
+i32 entrySnapshot(i32 p,bool file,i32 prior) {
+    i32 flags=p;
     i32 locked=io_read(p);
     i32 existing=io_read(p+1);
     if ((locked!=48 && locked!=49) || (existing!=48 && existing!=49)) { return -1; }
-    i32 parent=p+2;
-    i32 held=entryStamp(parent,true,false);
-    if (held<0 || !sameRange(parent,held,held)) { return -1; }
-    p=entryStamp(held+(held-parent),true,false);
-    if (p<0) { return -1; }
-    if (locked==49 && !file) {
-        if (sameRange(parent,held,p)) { return -1; }
-        p=entryStamp(p,true,false);
+    // Follow the requested and held parent and three installed tools.
+    // Never follow the root, optional pin directory, source, pin or output.
+    i32 firstInput=6;
+    if (locked==49 && !file) { firstInput=7; }
+    i32 count=firstInput+1;
+    if (locked==49) { count=count+1; }
+    if (existing==49) { count=count+1; }
+    p=p+2;
+    i32 row=0;
+    i32 name=0;
+    while (row<count) {
+        if (row==0 || row==5) {
+            name=p;
+            i32 i=row;
+            while (i<count && (row==5 || i<5)) {
+                p=limit(p);
+                if (p<0) { return -1; }
+                p=p+1;
+                i=i+1;
+            }
+        }
+        i32 next=limit(name)+1;
+        if (!sameRange(name,next,p)) { return -1; }
+        i32 start=p+next-name;
+        name=next;
+        bool directory=row<2 || (row>=5 && row<firstInput);
+        bool destination=existing==49 && row==count-1;
+        i32 identity=entryIdentity(start,directory);
+        p=entryAttributes(identity,destination,directory || row>=firstInput);
         if (p<0) { return -1; }
-    }
-    i32 i=0;
-    while (i<3) {
-        p=entryStamp(p,false,false);
-        if (p<0) { return -1; }
-        i=i+1;
-    }
-    // Compare these original input stamps again after any cache
-    // decision. A directory stamp alone misses an in-place edit or
-    // replacement. Keep empty files eligible for parser diagnostics.
-    p=entryFields(p,false,false,true);
-    if (p<0) { return -1; }
-    if (locked==49) {
-        p=entryFields(p,false,false,true);
-        if (p<0) { return -1; }
-    }
-    if (existing==49) {
-        p=entryStamp(p,false,true);
-        if (p<0) { return -1; }
+        // A scratch directory changes its parent's link count, size and
+        // times. Compare only device, inode and mode for directories.
+        i32 end=p;
+        if (directory) { end=identity+1; }
+        // The held descriptor must match the requested parent. The
+        // optional project pin directory must be a different directory.
+        if (row==1 || (row==6 && firstInput==7)) {
+            bool parent=sameRange(start,end,io_get(0,0));
+            if ((row==1)!=parent) { return -1; }
+        }
+        i32 saved=io_set(0,row,start);
+        saved=io_set(1,row,end);
+        row=row+1;
     }
     if (io_read(p)!=43) { return -1; }
+    if (prior==0) {
+        if (io_read(p+1)!= -1) { return -1; }
+        copyRange(flags,flags+2);
+    } else {
+        if (!sameRange(flags,flags+2,prior)) { return -1; }
+        prior=prior+2;
+    }
+    row=0;
+    while (row<count) {
+        i32 start=io_get(0,row);
+        i32 end=io_get(1,row);
+        if (prior==0) { copyRange(start,end); }
+        else {
+            if (!sameRange(start,end,prior)) { return -1; }
+            prior=prior+end-start;
+        }
+        row=row+1;
+    }
+    if (prior==0) { put(43); }
+    else { if (io_read(prior)!=43 || io_read(prior+1)!=0) { return -1; } }
     return p+1;
 }
 
 // The checker reads a bounded private copy. Compare it against the
 // file about to be renamed, including its actual size and link count.
 bool issuedBytes(i32 p) {
-    i32 checked=entryFields(p,false,true,false);
+    i32 checked=entryFields(p,true,false);
     if (checked<0) { return false; }
     /* C100-CERT 1\n */
     i32 head=scheduleText(scheduleText(checked,6099305574859282627),170144);
     i32 stop=limit(checked);
     if (head<0 || stop<=head || stop-checked>8192 || io_read(stop-1)!=10 ||
         entrySize(checked)!=cast<u64>(stop-checked)) { return false; }
-    i32 candidate=entryFields(stop+1,false,true,false);
+    i32 candidate=entryFields(stop+1,true,false);
     if (candidate<0 || entrySize(candidate)!=entrySize(checked) ||
         !sameRange(checked,stop+1,candidate)) { return false; }
     i32 end=candidate+stop+1-checked;
@@ -8596,7 +8639,7 @@ bool issuedBytes(i32 p) {
 // Bind the check to one nonempty single-link file, even when a large
 // dependency graph would not fit in a planner frame.
 i32 fileLockReceipt(i32 p) {
-    i32 check=entryFields(p,false,true,false);
+    i32 check=entryFields(p,true,false);
     if (check<0) { return -1; }
     i32 after=checkSuccessEnd(checkRevision(check));
     if (after<0 || !sameRange(p,check,after)) { return -1; }
@@ -8611,20 +8654,21 @@ i32 fileLockReceipt(i32 p) {
 // N requires a no-clobber move. R replaces an unchanged regular file.
 i32 entryPublication() {
     i32 op=io_read(2);
-    i32 stop=entrySnapshot(3,op==67 || op==68 || op==76);
-    if (stop<0) { return 2; }
-    if ((op==66 || op==67) && io_read(stop)== -1) {
-        copyRange(3,stop);
+    bool file=op==67 || op==68 || op==76;
+    if (op==66 || op==67) {
+        if (entrySnapshot(3,file,0)<0) { return 2; }
         return io_finish();
     }
+    i32 stop=limit(3);
+    if (stop<0) { return 2; }
     i32 current=stop+1;
-    if (io_read(stop)!=0) { return 2; }
     if (op==76) {
         if (io_read(3)!=48) { return 2; }
         current=fileLockReceipt(current);
     }
-    if (current<0 || !sameRange(3,stop,current)) { return 2; }
-    i32 end=current+(stop-3);
+    if (current<0) { return 2; }
+    i32 end=entrySnapshot(current,file,3);
+    if (end<0) { return 2; }
     if (op==70 || op==76) {
         if (io_read(end)!= -1) { return 2; }
     } else {

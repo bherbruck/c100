@@ -225,18 +225,25 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
         probe_dir.mkdir()
         probe = probe_dir / "stat"
         probe.write_text(r"""#!/bin/sh
-if [ "$1" = -Lc ] && [ "$2" = '%d %i %f %h %s %.9Y %.9Z' ]; then
+if [ "$1" = --dereference ]; then
     case $MODE in
         empty) exit 0 ;;
         nul) "$REAL_STAT" "$@"; printf '\000'; exit 0 ;;
         partial) "$REAL_STAT" "$@" | head -n2; exit 0 ;;
         failed) "$REAL_STAT" "$@"; exit 1 ;;
+        swapped) exec "$REAL_STAT" "$1" "$2" -- "$5" "$4" "$6" "$7" "$8" ;;
+    esac
+fi
+if [ "$1" = '--printf=%n\0%d %i %f %h %s %.9Y %.9Z\n' ]; then
+    case $MODE in
+        inputs) exec "$REAL_STAT" "$1" -- "$3" "$4" "$6" "$5" ;;
+        stale) "$REAL_STAT" "$@"; exit 1 ;;
     esac
 fi
 exec "$REAL_STAT" "$@"
 """)
         probe.chmod(0o700)
-        for mode in ("empty", "nul", "partial", "failed"):
+        for mode in ("empty", "nul", "partial", "failed", "swapped", "inputs", "stale"):
             broken = dict(guarded, PATH=str(probe_dir)+os.pathsep+guarded["PATH"],
                           MODE=mode, REAL_STAT=shutil.which("stat"))
             bad = run(*build, *locked, "-o", work / "unbuilt", env=broken, status=2)
@@ -249,34 +256,60 @@ exec "$REAL_STAT" "$@"
             result = subprocess.run([planner,"--interpret"],input=b"\0Z"+raw,env={"PATH":""},
                                     timeout=5,capture_output=True)
             assert (result.returncode,result.stdout,result.stderr)==(0 if expected else 2,expected,b""),result
-        parent = b"7 81 41c0\n"
-        folders = parent*2 + b"7 82 41c0\n7 83 41c0\n"
+        folder = b" 41c0 2 40 1.000000000 2.000000000\n"
         stamp = b" 81c0 1 42 -1.123456789 3.987654321\n"
-        binaries = b"".join(b"7 "+str(i).encode()+stamp for i in range(1,4))
-        inputs = b"7 5"+stamp+b"7 6"+stamp
-        new = b"10"+folders+binaries+inputs+b"+"
-        existing = b"11"+folders+binaries+inputs+b"7 4"+stamp+b"+"
-        for missing in (b"", b"7 5"+stamp, b"7 6"+stamp):
-            publication(b"B10"+folders+binaries+missing+b"+")
-        unlocked = b"00"+parent*2+b"7 82 41c0\n"+binaries+b"7 5"+stamp+b"+"
-        publication(b"B"+unlocked,unlocked)
-        publication(b"F"+unlocked+b"\0"+unlocked,b"N")
-        for snapshot, verdict in ((new,b"N"),(existing,b"R")):
-            publication(b"B"+snapshot,snapshot)
-            publication(b"F"+snapshot+b"\0"+snapshot,verdict)
-            for other in (snapshot[:-1],snapshot+b"x",snapshot.replace(b"456789",b"456788"),
-                          snapshot.replace(b"7 82",b"7 99"),snapshot.replace(b"7 83",b"7 99"),
-                          snapshot.replace(b"7 5",b"7 7"),snapshot.replace(b"7 6",b"7 8"),
-                          snapshot.replace(inputs,inputs.replace(b"987654321",b"987654322",1))):
-                publication(b"F"+snapshot+b"\0"+other)
-        publication(b"F"+new+b"\0"+existing)
+
+        def snapshot(locked, present):
+            def batch(rows):
+                names = [name+b"\0" for name, _ in rows]
+                return b"".join(names)+b"".join(n+r[1] for n,r in zip(names,rows))
+            parent = b"7 81"+folder
+            followed = [(b"./.",parent),(b"/proc/self/fd/5",parent),
+                        (b"c100",b"7 1"+stamp),(b"c100-plan",b"7 2"+stamp),(b"c100-ir",b"7 3"+stamp)]
+            files = [(b"source\nroot",b"7 82"+folder)]
+            if locked:
+                files.append((b"pins",b"7 83"+folder))
+            files.append((b"main",b"7 5"+stamp))
+            if locked:
+                files.append((b"pin",b"7 6"+stamp))
+            if present:
+                files.append((b"product",b"7 4"+stamp))
+            flags = bytes((48+locked,48+present))
+            raw = flags+batch(followed)+batch(files)+b"+"
+            # Directory size, links and timestamps change during staging.
+            receipt = flags+b"".join(row.replace(folder,b" 41c0 ") for _,row in followed+files)+b"+"
+            return raw,receipt
+
+        for is_locked in (False,True):
+            for present in (False,True):
+                raw,saved = snapshot(is_locked,present)
+                verdict = b"R" if present else b"N"
+                publication(b"B"+raw,saved)
+                publication(b"F"+saved+b"\0"+raw,verdict)
+                changed = raw.replace(folder,b" 41c0 3 4096 -42.000000000 32.000000000\n")
+                publication(b"F"+saved+b"\0"+changed,verdict)
+                for other in (raw[:-1],raw+b"x",raw.replace(b"456789",b"456788"),
+                              raw.replace(b"7 82",b"7 99"),raw.replace(b"7 83",b"7 99"),
+                              raw.replace(b"7 5",b"7 7"),raw.replace(b"7 6",b"7 8"),
+                              raw.replace(b"7 4",b"7 9"),raw.replace(b"7 5"+stamp,b"7 5"+stamp.replace(b"987654321",b"987654322")),
+                              raw.replace(b"41c0",b"41c1")):
+                    if other!=raw:
+                        publication(b"F"+saved+b"\0"+other)
+                for forged in (saved[:-1],saved+b"x",saved.replace(b"7 5",b"7 6"),saved.replace(b"41c0",b"41c1")):
+                    publication(b"F"+forged+b"\0"+raw)
+        new,receipt = snapshot(True,False)
+        existing,_ = snapshot(True,True)
+        publication(b"F"+receipt+b"\0"+existing)
         for invalid in (new.replace(b"7 83",b"7 81"),new.replace(b"7 81",b"7 80",1),
                         new.replace(b"7 82",b"7 0"),new.replace(b"7 82",b"7 18446744073709551616"),
                         new.replace(b"41c0",b"81c0"),new.replace(b"81c0",b"a1ff"),
                         new.replace(b".123456789",b".12345678"),new.replace(b" 42 ",b" 0 "),
+                        new.replace(b"7 5"+stamp,b""),new.replace(b"7 6"+stamp,b""),
+                        new.replace(b".000000000",b".00000000"),new.replace(b" 2 40 ",b" 0 40 "),
+                        new.replace(b"main\0pin\0",b"pin\0main\0"),new.replace(b"source\nroot",b"root",1),
                         existing.replace(b" 1 42",b" 2 42"),existing.replace(b" 42 ",b" \x0042 ")):
             publication(b"B"+invalid)
-            publication(b"F"+invalid+b"\0"+invalid)
+            publication(b"F"+receipt+b"\0"+invalid)
 
     # Simulate concurrent edits after IR generation. Produce an executable
     # in the private staging directory so the driver reaches publication.
