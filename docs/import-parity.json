@@ -25,10 +25,10 @@
     "callers": 5,
     "inputs": 4
   },
-  "corpusSHA256": "6a14f87d74869dde30ed455abd0586d632b53a0a8b8b007e9e317e9f1a11de74",
+  "corpusSHA256": "5cadd18f8d4879469786a6820a5e2efc8e90bb3d3e2b12897cf447290b59458e",
   "counts": {
     "accepted": 477,
-    "rejected": 963
+    "rejected": 992
   },
   "gaps": [],
   "groups": {
@@ -41,7 +41,7 @@
     },
     "literal": {
       "accepted": 402,
-      "rejected": 963
+      "rejected": 992
     },
     "std": {
       "accepted": 25
@@ -51,7 +51,7 @@
       "accepted": 5
     }
   },
-  "inputs": 1440,
+  "inputs": 1469,
   "installedCLI": true,
   "libraryLLVM": {
     "verified": 302
@@ -73,18 +73,18 @@
   "outcomes": {
     "reference": {
       "accepted": 477,
-      "rejected": 963
+      "rejected": 992
     },
     "standalone": {
       "accepted": 477,
-      "rejected": 963
+      "rejected": 992
     }
   },
   "primaryMessages": {
     "E0001": 24,
-    "E0100": 356,
+    "E0100": 377,
     "E0200": 12,
-    "E0301": 502,
+    "E0301": 510,
     "E0302": 19,
     "E0303": 15,
     "E0400": 34,
@@ -93,9 +93,9 @@
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1436,
+    "accepted": 1465,
     "rejected": 4,
-    "spans": 89714
+    "spans": 90781
   },
   "vm": {
     "matchedResult": 150,
