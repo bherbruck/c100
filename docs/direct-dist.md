@@ -820,8 +820,17 @@ printf '%s\n' 'module helper; import std.math; pub i32 value(i32 n){return math.
 printf '%s\n' 'module demo; import helper; pub i32 answer(i32 n){return helper.value(n);}' > build/exports/main.c100
 bin/c100 lock --project build/exports --entry --c-api -o build/api-pins
 bin/c100 lock --project build/exports --entry --c-api --verify build/api-pins
+bin/c100 c-header --project build/exports --c-api --locked build/api-pins > build/proposed.h
 bin/c100 build --project build/exports --c-api --locked build/api-pins -o build/demo
 ```
+
+Inspect the export declarations before building a library with
+`c-header --project DIR --c-api` or `c-header FILE --c-api [--root DIR]`.
+Use the same `--locked`, `--export` and `--require-cert` arguments as the
+build. The command checks the graph and replays required certificates
+before printing the header. It does not invoke LLVM or the linker.
+After review, use `build --c-api --c-declarations build/proposed.h` with
+the same inputs to reject any change to the approved declarations.
 
 Both forms use the normal project resolver and installed standard library.
 The adapter snapshots the entry and supplied pin, generating a private
@@ -2987,9 +2996,9 @@ with a separate tar reader. The full distribution remains unchanged.
 On Linux x86-64, pass `--c-declarations HEADER` once with an installed
 `build` or `run` that imports a C adapter. For an export library, use the
 same option with `build --c-api` on a file or a project. Keep the header
-from an approved build under version control. For imports use the exact
-output of `c-header`. For exports keep `c100.h` for the same selection of
-`--export` names.
+under version control once reviewed. For imports use the exact output
+of `c-header`. For exports use `c-header --c-api` or the built `c100.h`
+for the same selection of `--export` names.
 
 The planner rejects this option without a foreign adapter or an export
 build. The driver accepts a nonempty regular file up to 8 MiB, rejects

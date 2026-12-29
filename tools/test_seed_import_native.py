@@ -874,6 +874,7 @@ def installed_exports(work, cli, stream, zero):
     # builds. Production takes no C source or object from the caller.
     pin = work/"entry.lock"
     clean(cli, "lock", root, "-o", pin)
+    assert clean(cli, "c-header", root, "--c-api", "--locked", pin) == header
     for level in ("0", "2"):
         dest = work/("direct "+level)
         clean(cli, "build", root, "--c-api", "--locked", pin, "--opt", level, "-o", dest,
@@ -900,6 +901,7 @@ def installed_exports(work, cli, stream, zero):
     project = work/"pkg"
     project.mkdir()
     (project/"main.c100").write_text(source)
+    assert clean(cli, "c-header", "--project", project, "--export", "bump", "--c-api") == chosen
     picked = ["--c-api", "--export", "bump", "--c-declarations", work/"only/c100.h"]
     clean(cli, "build", "--project", project, *picked, "-o", work/"project lib")
     assert (work/"project lib/c100.h").read_bytes() == chosen

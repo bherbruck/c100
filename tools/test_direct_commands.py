@@ -1019,6 +1019,22 @@ int main(void) {
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
 
 
+def inspect_export_header(cli, *args, status=0, **tools):
+    """Inspection shares the export checks without invoking native tools."""
+    env = dict(os.environ, C100_CC="/missing", C100_CLANG="/missing", C100_LLC="/missing",
+               C100_LD="/missing", C100_OPT="/missing", **tools)
+    folder = cli.parent.parent
+    result = subprocess.run([cli, "c-header", *args], cwd=folder, env=env,
+                            capture_output=True, timeout=30)
+    assert result.returncode == status, (args, result)
+    assert not list(folder.rglob(".c100.*"))
+    if status:
+        assert not result.stdout, result
+        return result.stderr
+    assert result.stdout and not result.stderr, result
+    return result.stdout
+
+
 def export_projects(folder):
     """Check root-only exports, locked transitive imports and fail-closed publication."""
     import test_interop as interop
@@ -1068,11 +1084,18 @@ int main(void) {
                                  single, (*single,"--locked",pin))):
         dest = folder / f"export graph {i}"
         run(*command, "-o", dest, "--opt", "2" if i%2 else "0")
+        assert inspect_export_header(cli, *command[1:]) == (dest/"c100.h").read_bytes()
         names = interop.run("nm","-D","--defined-only",dest/"libc100.so").stdout.splitlines()
         assert len(names)==1 and names[0].endswith(" c100abi1_api_value_ii"), names
         interop.link(src, exe, dest)
         interop.run(exe)
 
+    for command in (build, single):
+        for extra in (("--opt", "0"), ("--export", "value")*2, ("--async", "task"),
+                      ("--c-api",), ("--c-imports", entry), ("-o", absent), ("--print-result",)):
+            inspect_export_header(cli, *command[1:], *extra, status=2)
+        inspect_export_header(cli, *command[1:], "--export", "missing", status=1)
+        inspect_export_header(cli, *command[1:-1], "--require-cert", "value", pin, status=2)
     # A lock file is not certificate evidence.
     assert run(*build, "-o", absent, "--require-cert", "value", pin,
                status=1, C100_LLC="/missing").startswith(b"E0700 ")
@@ -1086,6 +1109,7 @@ int main(void) {
     nested.write_bytes(saved+b"\n")
     assert run(*lock, "--verify", pins, status=1).startswith(b"E0304 ")
     for cmd, dependency in [(build,pins),(single,pin)]:
+        assert inspect_export_header(cli, *cmd[1:], "--locked", dependency, status=1).startswith(b"E0304 ")
         assert run(*cmd,"--locked",dependency,"-o",absent,status=1,
                    C100_LLC="/missing").startswith(b"E0304 ")
     nested.write_bytes(saved)
@@ -1115,6 +1139,11 @@ int main(void) {
                           'if [ "$1" = --c-api-header-project-locked ]; then printf "\\n" >> "$EDIT"; fi\n')
         engine.chmod(0o700)
         for command in (build, (*single, "--locked", pin)):
+            # A late dependency edit invalidates a fully generated header
+            # before a single byte reaches the caller.
+            error = inspect_export_header(cli, *command[1:], status=1, EDIT=str(nested), REAL_IR=str(real))
+            assert error.startswith(b"E0304 ") and nested.read_bytes() == saved+b"\n"
+            nested.write_bytes(saved)
             error = run(*command, "-o", absent, status=1, C100_LLC="/missing",
                         EDIT=str(nested), REAL_IR=str(real))
             assert error.startswith(b"E0304 ") and nested.read_bytes() == saved+b"\n"
@@ -1203,6 +1232,7 @@ int main(void) {
         header = (dest/"c100.h").read_bytes()
         assert b"c100_demo_mid(" not in header and b"c100_demo_midpoint(" in header
         assert header == (folder/"certified API 0/c100.h").read_bytes()
+        assert inspect_export_header(cli, *args, *gated) == header
         interop.link(caller,exe,dest)
         interop.run(exe)
     policy = ("--require-cert","midpoint@ordered-quotient-v1",public)
@@ -1215,6 +1245,8 @@ int main(void) {
     for repeated in ((*first,*policy),(*policy,*first),(*policy,*other_rule)):
         run(*locked,*repeated,"-o",absent,status=2)
     assert run(*locked,*other_rule,"-o",absent,status=1,C100_LLC="/missing").startswith(b"E0700 ")
+    assert inspect_export_header(cli, *locked[1:], *policy, *second) == (pinned/"c100.h").read_bytes()
+    assert inspect_export_header(cli, *locked[1:], *other_rule, status=1).startswith(b"E0700 ")
     # Requiring a private function alone leaves the default ABI intact.
     all_public = folder / "default API"
     run("build",entry,"--c-api","-o",all_public,*second)
@@ -1291,6 +1323,12 @@ exec "$REAL_IR" "$@"
         assert run(*refusal,status=1,REAL_IR=real,EDIT=dependency,**blocked).startswith(b"E0304 ")
         dependency.write_bytes(before)
         assert b"missing API proof" in run(*refusal,status=2,REAL_IR=real,EDIT="silent",**blocked)
+        assert b"missing API proof" in inspect_export_header(cli, *graph, *gated, status=2,
+                                                            REAL_IR=real, EDIT="silent")
+        before = public.read_bytes()
+        error = inspect_export_header(cli, *graph, *gated, status=2, REAL_IR=real, EDIT=public)
+        assert b"certificate changed" in error and public.read_bytes() == before+b"\n"
+        public.write_bytes(before)
     finally:
         real.replace(engine)
     # Late replacement of either proof must cancel publication.
