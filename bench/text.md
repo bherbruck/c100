@@ -158,3 +158,62 @@ edit. Hosted checked one per edit. This imported program exposes a
 reuse gap even when only the local classifier changes. The C, C++ and
 Rust controls have no corresponding incremental session here. The
 runner records fresh builds for those compilers.
+
+## Standard library changes
+
+The [paired runner](text-stdlib.py) tests just the two C100 standard
+modules with the same installed compiler, ABI, caller and inputs before
+and after the change. Use a Git checkout containing the original library
+at `e04863d`, a matching LLVM opt in `C100_OPT`, and a compiler for the
+measurement host. The runner works in a temporary copy of the installed
+bin and std directories, leaving the installed files unchanged.
+
+```sh
+python3 bench/text-stdlib.py --standalone bin/c100 --baseline e04863d \
+  --candidate 266996b --cpu 2 --output text-stdlib.json
+```
+
+The UTF-8 decoder checks each continuation byte as soon as it becomes
+available. This preserves the first error and avoids constructing an
+intermediate tagged result for each byte. The separate validation routine
+counts ASCII runs directly, retaining the number of continuation bytes
+seen so far. The JSON structural parser advances over punctuation with a
+known width and kind. The public tokenizer and parser share the same six
+punctuation mappings. The parser still checks forward progress, bounds,
+nesting and token order on each iteration.
+
+Both checked libraries run the original UTF-8 and JSON workloads.
+A separate exported wrapper measures `utf8.validate` on the same mixed
+text and an equal-length ASCII buffer. Compact and spaced JSON controls
+use 1,024 copies of the same nested value with and without whitespace.
+Each compiler mode verifies all outputs against the original oracles
+before timing. Each of 15 randomized rounds pairs the two libraries in
+random order, using two warmups and 16 calls per sample. The
+[raw results](text-stdlib.json) record the order within each pair and
+thread CPU nanoseconds per batch. No timings from the earlier run are
+used in this comparison.
+
+Median thread CPU µs per exported call, standalone 0.133 on CPU 2
+of the same shared Xeon host. The percentages compare medians within
+a compiler mode. The controls are different inputs, so compare each
+row only to its own baseline.
+
+| Workload | Fast before | Fast after | CPU saved | Full O2 before | Full O2 after | CPU saved |
+|---|---:|---:|---:|---:|---:|---:|
+| UTF-8 scalar output | 566.48 | 508.04 | 10.3% | 316.56 | 257.84 | 18.6% |
+| UTF-8 mixed count | 560.99 | 302.42 | 46.1% | 259.42 | 137.95 | 46.8% |
+| UTF-8 ASCII count | 562.81 | 130.58 | 76.8% | 269.84 | 53.33 | 80.2% |
+| JSON documents | 738.28 | 616.28 | 16.5% | 336.69 | 304.07 | 9.7% |
+| Compact JSON | 577.96 | 398.82 | 31.0% | 252.63 | 194.95 | 22.8% |
+| Spaced JSON | 677.33 | 552.56 | 18.4% | 291.55 | 242.72 | 16.7% |
+
+The [first experiment](text-stdlib-punctuation.json) used
+`--candidate 8675969`. It improved compact input but increased CPU on
+spaced JSON by 8.6% fast and 19.7% full. A space before a delimiter
+sent the parser back through token construction. The final version
+skips leading and interior whitespace directly. After the root closes,
+the tokenizer checks for trailing errors without extending the value's
+span. Both compilers proved all 440 obligations and 46 termination
+checks in a probe importing the two modules with a terminating main.
+The paired benchmark isolates library changes. A fresh cross-language
+run is required to assess the 2× goal on another host or release.
