@@ -146,7 +146,8 @@ with tempfile.TemporaryDirectory(prefix="project proof ") as tmp:
         shutil.copytree(CC.parent.parent / "std", install / "std")
         utilities = work / "file utilities"
         utilities.mkdir()
-        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm"):
+        # Single-file lock publication checks the source and destination with stat.
+        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm", "stat"):
             (utilities / name).symlink_to(shutil.which(name))
         publishing = dict(os.environ, PATH=str(utilities), TMPDIR=str(work))
     else:
