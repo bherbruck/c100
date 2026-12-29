@@ -556,6 +556,7 @@ i32 testPlan(i32 end) {
         return suiteRequest(2,INSTALLED_MATRIX);
     }
     i32 root = 0;
+    i32 pin = 0;
     i32 task = 0;
     i32 dataArg = 0;
     i32 opt = -1;
@@ -578,7 +579,12 @@ i32 testPlan(i32 end) {
             else { end=limit(start); }
             if (end < 0) { return 2; }
             index = index+1;
-            if (key == ROOT && root == 0) { root = index; continue; }
+            if (key == PIN || key == ROOT) {
+                if (!inputArgument(FILE_INPUT,start,end)) { return 2; }
+                if (key == PIN && pin == 0) { pin = index; continue; }
+                if (key == ROOT && root == 0) { root = index; continue; }
+                return 2;
+            }
             if (key==TASK && task==0 && taskName(start,end)) { task=index; continue; }
             if (key==HEX && dataArg==0 && script(start,end)) { dataArg=index; continue; }
             if (key != OPT || opt != -1 || end != start+1) { return 2; }
@@ -592,6 +598,9 @@ i32 testPlan(i32 end) {
     }
     if (io_read(end+2) != -1) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
+    // A file pin applies to one explicit graph, never to a list or
+    // the installed manifest. Suite lock directories use --project.
+    if (pin!=0 && count!=1) { return 2; }
     if (count == 0) {
         // Only a bare test or a single --opt can select the installed
         // suite. An empty explicit list or root never changes targets.
@@ -602,14 +611,17 @@ i32 testPlan(i32 end) {
     }
     send(index);
     send(root);
-    send(0);
+    send(pin);
     send(0);
     scriptedTask(task,dataArg);
     send(TEST_BATCH);
-    send(TRANSLATE_PRINT);
-    if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
-    send(LINK);
-    send(TEST_RESULT);
+    if (pin!=0 && opt<0) { send(TEST_VM); }
+    else {
+        if (pin!=0) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PRINT); }
+        if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
+        send(LINK);
+        send(TEST_RESULT);
+    }
     send(0);
     i32 i = 0;
     while (i < count) {
@@ -822,6 +834,17 @@ i32 batchSummary(bool matrix) {
     if (count<1 || count>4096 || io_read(p)!=0) { return 2; }
     if (matrix) { count=count*3; }
     return batchOutcomes(count,p,0);
+}
+
+// NUL j, two NUL-terminated locked snapshots and a single status.
+// Match the full snapshot, including the root and lock identities.
+// Bank 2 records the end of the first snapshot as for a project test.
+i32 pinnedTestOutcome() {
+    i32 width=suiteWidth(41);
+    i32 stop=2+width;
+    if (!suiteFields(2,stop) || io_read(stop)!=0 || !sameRange(2,stop+1,stop+1)) { return 2; }
+    i32 saved=io_set(2,0,stop);
+    return batchOutcomes(1,stop+1+width,width);
 }
 
 // Project tests append the same statuses after their paired graph
@@ -9088,6 +9111,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==82) { return batchValue(false); }
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
+        if (io_read(0)==0 && io_read(1)==106) { return pinnedTestOutcome(); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
         if (io_read(0)==0 && io_read(1)==116) { return scheduleStream(); }

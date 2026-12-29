@@ -137,6 +137,15 @@ def test_batch_protocol(planner):
                    b"00\n\00000\0",b"00\n\000256\0",b"04294967295\n\0000\0",
                    b"14294967296\n\0000\0",b"0-2147483649\n\0000\0"):
         native(broken)
+    stamp=b"0000"+b"a"*240+b"\0"
+    frame=b"j"+stamp*2
+    check(frame+b"0 \0",0,b"1 passed, 0 failed, 0 errors\n")
+    check(frame+b"101 \0",1,b"0 passed, 1 failed, 0 errors\n")
+    stale=frame.replace(b"0000",b"0304")
+    check(stale+b"1 \0",1,b"0 passed, 1 failed, 0 errors\n")
+    for bad in (stale,frame.replace(b"a",b"b",1),frame[:-1],frame+stamp,
+                frame.replace(b"a",b"z"),b"j"+stamp,frame+b"0 "):
+        check(bad+b"0 \0")
     check(b"B0\0", 0, b"PASS")
     check(b"B101\0", 0, b"FAIL (trap)")
     check(b"B255\0", 0, b"ERROR (tool or input)")
@@ -486,6 +495,9 @@ def input_selectors(folder):
         ("check --project root --entry --c-api --export hi --export there --c-declarations reviewed",
          "11 3 0 0 150:7 150:9 268:11 61 15 140 16 17 142"),
         ("test --async go --input-hex ff input", "6 0 0 0 23:3 13:5 13 6 8 10 14 0 6"),
+        ("test x --locked pin", "4 0 4 0 13 65 0 2"),
+        ("test --root lib --locked pin --opt 2 --async go --input-hex ff -- x",
+         "13 3 5 0 23:9 13:11 13 7 9 10 14 0 13"),
     ):
         data = ("\0".join(raw.split())+"\0\0").encode()
         assert invoke(planner, data, 0).split() == expected.encode().split(), raw
@@ -860,12 +872,87 @@ def exercise_programs(folder):
         out,err = batch(task,"--async","high",status=1,VALUE=r"4294967295\n",STATUS="0",**fake)
         assert out==b"0 passed, 1 failed, 0 errors\n" and b"Returned 4294967295\n" in err
     for args in (['--'], ['--root', '.'], [good, '--opt', '1'], [good, '--opt', '2', '--opt', '0'],
-                 [good, '--locked', 'pin'], [good, '-o', 'out'], [good, '--root', ''],
+                 [good, '--locked'], [good, '-o', 'out'], [good, '--root', ''],
                  [good, '--unknown'], [good, '--async', '1bad'], [good, '--async', 'go', '--stdin'],
                  [good, '--input-hex', 'ff'], [good] * 257):
         out, err = batch(*args, status=2)
         assert not out and b'TEST ' not in err and b'c100 test' in err
     print("Standalone tests passed case ordering, imports, full results, traps and cleanup")
+
+
+def pinned_file_tests(folder, zero):
+    """Match stage zero on a single locked test, including stale imports."""
+    cli=folder/"bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        work=Path(temp)
+        deps=work/"deps"
+        deps.mkdir()
+        source=work/"reader $test"
+        dep=deps/"value.c100"
+        pin=work/"test\nlock"
+        source.write_text("module reader; import value; i32 main(){return value.get();}")
+        dep.write_text("module value; pub i32 get(){return 0;}")
+        for tool,target in ((zero,work/"reference"),(cli,pin)):
+            subprocess.run([tool,"lock",source,"--root",deps,"-o",target],cwd=work,
+                           capture_output=True,timeout=20,check=True)
+        assert pin.read_bytes()==(work/"reference").read_bytes()
+
+        def test(*args,status=0,tool=cli,**changes):
+            env=dict(os.environ,TMPDIR=str(work))
+            if "--opt" not in args:
+                env.update(PATH="",C100_LLC="/missing",C100_LD="/missing",TMPDIR="/missing")
+            proc=subprocess.run([tool,"test",*args],cwd=work,env={**env,**changes},
+                                capture_output=True,timeout=30)
+            assert proc.returncode==status and not list(work.glob(".c100.*")),proc
+            return proc
+
+        locked=(source,"--locked",pin,"--root",deps)
+        passed=b"1 passed, 0 failed, 0 errors\n"
+        failed=b"0 passed, 1 failed, 0 errors\n"
+        test(*locked,tool=zero)
+        assert test(*locked).stdout==passed
+        for args in ((source,"--locked",work),(source,"--locked",work/"absent"),
+                     (*locked,source),(*locked,"--locked",pin),("--locked",pin),
+                     (source,"--locked","--root"),("--root","--locked",source)):
+            bad=test(*args,status=2)
+            assert not bad.stdout and b"TEST " not in bad.stderr,bad
+        alias=work/"alias"
+        alias.symlink_to(pin)
+        assert not test(source,"--locked",alias,status=2).stdout
+
+        # A stale file pin must reject before any LLVM process runs.
+        backend=work/"linker"
+        backend.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
+        backend.chmod(0o700)
+        original=dep.read_bytes()
+        dep.write_bytes(original+b" ")
+        assert b"E0304" in test(*locked,status=1,tool=zero).stderr
+        for flags in ((),("--opt","0"),("--opt","2")):
+            stale=test(*locked,*flags,status=1,C100_LLC=backend,C100_LD=backend)
+            assert stale.stdout==failed and b"E0304" in stale.stderr,stale
+            assert not (work/"invoked").exists()
+        dep.write_bytes(original)
+        backend.write_text('#!/bin/sh\nset -eu\n"$REAL" "$@"\nprintf " " >> "$EDIT"\n')
+        for target in (source,pin,dep):
+            before=target.read_bytes()
+            race=test(*locked,"--opt","0",status=2,C100_LD=backend,
+                      REAL=os.environ.get("C100_LD","ld"),EDIT=target)
+            assert not race.stdout and target.read_bytes()==before+b" ",race
+            target.write_bytes(before)
+        assert test(*locked,"--opt","0").stdout==passed
+
+        # The same import lock can check an edited task-only entry.
+        task=work/"-async\nreader"
+        task.write_text("""module reader; import value;
+            async i32 go(){match(await read_byte()){
+                Some(n)=>{return cast<i32>(n)-42+value.get();} None=>{return 256;}
+            }}""")
+        flags=("--async","go","--locked",pin,"--root",deps)
+        for level in ((),("--opt","0"),("--opt","2")):
+            assert test(*level,*flags,"--input-hex","2a","--",task.name).stdout==passed
+        large=test(*flags,"--",task.name,status=1)
+        assert large.stdout==failed and b"Returned 256" in large.stderr
+    print("Locked file tests passed VM, native, async, stale dependency and late edit cases")
 
 
 def test_pipeline_protocol(planner):
@@ -7492,6 +7579,7 @@ if __name__ == "__main__":
         exercise_tasks(folder)
         test_case_modes(folder)
         exercise_programs(folder)
+        pinned_file_tests(folder, BUILD / "c100")
         test_pipeline_protocol(folder / "bin/c100-plan")
         exercise_optimizer(folder)
         export_tests(folder)
