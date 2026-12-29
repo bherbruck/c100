@@ -555,7 +555,13 @@ def live_range_copy(folder):
     ir = subprocess.check_output([folder/"bin/c100-ir", "--compiler"],
                                  input=b"module probe; i32 main(){return 0;}", timeout=10)
     function = ir.split(b"define internal i32 @lex_range(", 1)[1].split(b"\n}", 1)[0]
+    policy = ir.split(b"define internal i64 @slide158(", 1)[1].split(b"\n}", 1)[0]
+    intrinsics = b"".join(s for s in ir.splitlines(keepends=True) if s.startswith(b"declare ") and b"@llvm." in s)
     probe = (b"@cells = global [67108864 x i8] zeroinitializer\n@live_table = global ptr null\n"
+             b"declare void @llvm.trap()\n"
+             b"define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {\n"
+             b"  call void @llvm.trap()\n  unreachable\n}\n" + intrinsics +
+             b"define internal i64 @slide158(" + policy + b"\n}\n"
              b"define i32 @lex_range(" + function + b"\n}\n")
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         obj, lib = Path(tmp)/"copy.o", Path(tmp)/"copy.so"
@@ -579,6 +585,18 @@ def live_range_copy(folder):
         active = old + 4096
         shadow = active + 53473280
         live.value = ct.addressof(ct.c_byte.from_buffer(work))
+        # The first candidate can save the lexical image before any
+        # previous bank exists. The saved upper bound protects reads.
+        for column in range(3):
+            cell(live.value + stride, column, 3).value = 100 + column
+        assert copy(43, 1, 3, None) == 1
+        assert cell(live.value + 53473280, 0, 0).value == 3
+        for column in range(3):
+            assert cell(live.value + 53473280, column, 3).value == 100 + column
+        for op in (42, 44, 45, 46, 47, 48):
+            assert copy(op, 1, 3, None) == 0
+        for op in (42, 48):
+            assert copy(op, 1, 3, old) == 0
         cell(shadow, 0, 0).value = rows-1
         for op, source in ((44, shadow), (46, active+stride), (47, active+13*stride)):
             # Instructions occupy only the lower half of each bank.
@@ -611,7 +629,10 @@ def live_range_copy(folder):
             assert copy(op, rows+1, 3, old) == 0
         cell(shadow, 0, 0).value = 2
         assert copy(44, rows+1, 3, old) == 0
-        for addr in (active, ct.addressof(ct.c_byte.in_dll(api, "cells"))):
+        cell(shadow, 1, 2).value = 73
+        assert copy(45, 2, 2, old) == 73
+        assert copy(45, 2, 3, old) == 0
+        for addr in (None, active, ct.addressof(ct.c_byte.in_dll(api, "cells"))):
             live.value = addr
             assert copy(46, rows+1, 3, old) == 0
             assert copy(47, rows+1, 3, old) == 0

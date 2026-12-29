@@ -639,10 +639,15 @@ and value with no callbacks. It checks editor and MCP operation
 permissions and byte access to the 64 MiB product buffer before the
 adapter dispatches a request. Rejected requests exit with status 2.
 For single-file and project live workers the same policy selects
-[range copies](direct-dist.md) for actions 43 through 47. The adapter
-still checks that the candidate is distinct from the active image and
-that both ranges fit. Other compiler and live actions continue through
-their own handlers.
+[range copies](direct-dist.md) for actions 43 through 47. The compiler-only
+`//+cols` block takes the operation, encoded first row, last row and
+prior-image presence bit. It checks the full source and destination
+ranges before any copy. The low 19 bits give the 1-based first row and
+the high 13 bits give the signed shift. Only restores can shift, only
+an initial save can run without a prior image, and instruction rows
+occupy half a column. The adapter protects the active image, checks
+the saved lexical upper bound and performs the bulk transfer.
+Other compiler and live actions continue through their own handlers.
 In particular, proof replay still reads evidence through action 21,
 which is a byte store only for the editor and MCP servers.
 
