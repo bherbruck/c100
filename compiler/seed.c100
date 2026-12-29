@@ -56948,46 +56948,235 @@ void irOpenSSL3() {
 void irOpenSSL4() {
     // SSL_set_fd creates a non-owning BIO. Every TLS close frees that BIO,
     // wipes staged application bytes and then retires the kernel descriptor.
+    //|define internal void @tls_detach(i32 %depth, i64 %address) {
+    //|  %slot = inttoptr i64 %address to ptr
+    //|  %where = getelementptr %Resource, ptr %slot, i32 0, i32 3
+    //|  store ptr null, ptr %where
+    //|  ret void
+    //|}
+    //|define internal void @tls_free(i32 %depth, i64 %handle) {
+    //|  %ssl = inttoptr i64 %handle to ptr
+    //|  call void @SSL_free(ptr %ssl)
+    //|  ret void
+    //|}
+    //|define internal void @tls_wipe(i32 %depth, i64 %address, i64 %n) {
+    //|  %slot = inttoptr i64 %address to ptr
+    //|  %buffer = getelementptr %Resource, ptr %slot, i32 0, i32 6
+    //|  call void @OPENSSL_cleanse(ptr %buffer, i64 %n)
+    //|  ret void
+    //|}
     //|define internal void @tls_release(ptr %slot) {
-    //|entry:
     //|  %where = getelementptr %Resource, ptr %slot, i32 0, i32 3
     //|  %ssl = load ptr, ptr %where
-    //|  %exists = icmp ne ptr %ssl, null
-    //|  br i1 %exists, label %free, label %done
-    //|free:
-    //|  store ptr null, ptr %where
-    //|  call void @SSL_free(ptr %ssl)
-    //|  %buffer = getelementptr %Resource, ptr %slot, i32 0, i32 6
-    //|  call void @OPENSSL_cleanse(ptr %buffer, i64 16384)
-    //|  br label %done
-    //|done:
+    //|  %handle = ptrtoint ptr %ssl to i64
+    //|  %address = ptrtoint ptr %slot to i64
+    //|  %released = call i64 @purge148(i32 0, i64 %address, i64 %handle, ptr @tls_detach, ptr @tls_free, ptr @tls_wipe)
+    //|  ret void
+    //|}
+    //|define internal void @tls_disarm(i32 %depth) {
+    //|  store i1 false, ptr @tls_started
+    //|  store ptr null, ptr @tls_ca
+    //|  store ptr null, ptr @tls_server
+    //|  ret void
+    //|}
+    //|define internal i64 @tls_drain(i32 %depth) {
+    //|  %status = call i64 @waits27(i32 %depth, ptr @slot_key, ptr @close_key)
+    //|  ret i64 %status
+    //|}
+    //|define internal void @tls_free_context(i32 %depth, i64 %handle) {
+    //|  %context = inttoptr i64 %handle to ptr
+    //|  call void @SSL_CTX_free(ptr %context)
+    //|  ret void
+    //|}
+    //|define internal void @tls_finish(i32 %depth) {
+    //|  call void @OPENSSL_cleanup()
     //|  ret void
     //|}
     //|define internal void @tls_cleanup() {
-    //|entry:
     //|  %started = load i1, ptr @tls_started
-    //|  br i1 %started, label %loop, label %done
-    //|loop:
-    //|  %ignored = call i64 @waits27(i32 0, ptr @slot_key, ptr @close_key)
-    //|  br label %free
-    //|free:
+    //|  %active = zext i1 %started to i64
     //|  %client = load ptr, ptr @tls_ca
     //|  %server = load ptr, ptr @tls_server
-    //|  call void @SSL_CTX_free(ptr %client)
-    //|  call void @SSL_CTX_free(ptr %server)
-    //|  call void @OPENSSL_cleanup()
-    //|  store i1 false, ptr @tls_started
-    //|  br label %done
-    //|done:
+    //|  %first = ptrtoint ptr %client to i64
+    //|  %second = ptrtoint ptr %server to i64
+    //|  %ignored = call i64 @purge149(i32 0, i64 %active, i64 %first, i64 %second, ptr @tls_disarm, ptr @tls_drain, ptr @tls_free_context, ptr @tls_finish)
     //|  ret void
-    irBlob(8430730262106260225,18187177688842597228,11532165173900254579,9972491812467734917,8247620834010759419,13991686361932260707,8319141414571224112,9730625140647649900,14512127095583631822,7843140257510028160,7316773360824928010,11629853787550868635);
-    irBlob(3387952496505833969,7376698635431421075,9775182234330621322,7278127817741989218,166146447487140406,287216023923286830,12120374289764556587,12926725881784246457,579412987880513893,515785808230179781,13732850085514024387,433127360129276418);
-    irBlob(11669562873565322651,9709871630094133639,13130018711217993616,6878295651339214988,7310359671875396971,14484572999057017090,272998645772346247,8552462716208505679,194501455209498032,3315459680181175215,1441758820102641320,10732544278639532809);
-    irBlob(165229545594250784,966385732259,0,0,0,0,0,0,0,0,0,0);
+    //|}
+    irBlob(8430730262106260225,13143974029215888236,11152434901570257036,755232724917389924,15669270681908769671,777391142479310728,5945028079954458503,11990098926191473509,13991611752860917107,7843139838171744819,9010270040563384998,6631099146446899210);
+    irBlob(7814689854366988136,11858921208735226628,8357603396874884095,7599616568165166195,319409833025734512,7378714105978362183,5720418385376910000,13240410723564012880,1688503698851652979,8357666977208757505,79605751596938397,17367228038819033934);
+    irBlob(8401141335356473991,9716833321194062025,8402894498195277578,9709957427722064899,3760898658807410832,202386212517623352,255300052241792577,18087027864154826249,7908729317136400663,2347767001068405262,11295473373887564646,7017470251843587684);
+    irBlob(1346706788800397587,8242736318753710338,8483538731444835937,8338521876230226035,8402999740043966258,8330924555436911455,2883060078012334693,6874052579492579846,231096953677329251,12394483512673240023,17510574428806386690,2451079939707393091);
+    irBlob(220521805782778135,8103597518237401754,3099063700825380648,17655118662757124999,9927187874649344770,147508292207562362,272998645772346255,2018188257638048546,7594906298811027205,228279238393763186,149750617679164212,7263583164442084133);
+    irBlob(14328204466012553745,3603659534859879540,8217385649855812867,229967323866568289,897730806286,0,0,0,0,0,0,0);
 }
 
-void irOpenSSL5() {
-    /* }\n */ irText(1405);
+void irProviderRetirement() {
+    //+wipe
+    /*|
+define internal i64 @purge148(i32 %depth, i64 %p31777, i64 %p31780, ptr %p31783, ptr %p31786, ptr %p31789) "no-builtins" {
+entry:
+  br label %frame
+body:
+%next = add i32 %depth, 1
+%x21130 = icmp ult i32 %depth, 512
+br i1 %x21130, label %b21131, label %b21132
+b21132:
+call void @guard(i1 false, i32 11, i32 157906, i32 158146)
+unreachable
+b21131:
+%out = alloca i64
+store i64 %p31777, ptr %v31777
+store i64 %p31780, ptr %v31780
+store ptr %p31783, ptr %v31783
+store ptr %p31786, ptr %v31786
+store ptr %p31789, ptr %v31789
+%x21136 = load i64, ptr %v31777
+%x21137 = or i64 0, 0
+%x21138 = icmp eq i64 %x21136, %x21137
+br i1 %x21138, label %b21140, label %b21139
+b21140:
+br label %b21142
+b21139:
+%x21143 = load i64, ptr %v31780
+%x21144 = or i64 0, 0
+%x21145 = icmp eq i64 %x21143, %x21144
+br label %b21141
+b21141:
+br label %b21142
+b21142:
+%x21146 = phi i1 [ %x21138, %b21140 ], [ %x21145, %b21141 ]
+br i1 %x21146, label %b21133, label %b21134
+b21133:
+%x21147 = or i64 0, 0
+store i64 %x21147, ptr %out
+br label %post
+b21134:
+br label %b21135
+b21135:
+%x21148 = load ptr, ptr %v31783
+%x21149 = load i64, ptr %v31777
+call void %x21148(i32 %next, i64 %x21149)
+%x21151 = load ptr, ptr %v31786
+%x21152 = load i64, ptr %v31780
+call void %x21151(i32 %next, i64 %x21152)
+%x21154 = load ptr, ptr %v31789
+%x21155 = load i64, ptr %v31777
+%x21156 = or i64 0, 16384
+call void %x21154(i32 %next, i64 %x21155, i64 %x21156)
+%x21158 = or i64 0, 1
+store i64 %x21158, ptr %out
+br label %post
+post:
+%answer = load i64, ptr %out
+ret i64 %answer
+frame:
+%v31789 = alloca ptr
+%v31786 = alloca ptr
+%v31783 = alloca ptr
+%v31780 = alloca i64
+%v31777 = alloca i64
+br label %body
+}
+define internal i64 @purge149(i32 %depth, i64 %p31841, i64 %p31844, i64 %p31847, ptr %p31850, ptr %p31853, ptr %p31856, ptr %p31859) "no-builtins" {
+entry:
+  br label %frame
+body:
+%next = add i32 %depth, 1
+%x21159 = icmp ult i32 %depth, 512
+br i1 %x21159, label %b21160, label %b21161
+b21161:
+call void @guard(i1 false, i32 11, i32 158394, i32 158756)
+unreachable
+b21160:
+%out = alloca i64
+store i64 %p31841, ptr %v31841
+store i64 %p31844, ptr %v31844
+store i64 %p31847, ptr %v31847
+store ptr %p31850, ptr %v31850
+store ptr %p31853, ptr %v31853
+store ptr %p31856, ptr %v31856
+store ptr %p31859, ptr %v31859
+%x21165 = load i64, ptr %v31841
+%x21166 = or i64 0, 1
+%x21167 = icmp ne i64 %x21165, %x21166
+br i1 %x21167, label %b21162, label %b21163
+b21162:
+%x21168 = or i64 0, 0
+store i64 %x21168, ptr %out
+br label %post
+b21163:
+br label %b21164
+b21164:
+%x21169 = load ptr, ptr %v31850
+call void %x21169(i32 %next)
+%x21171 = load ptr, ptr %v31853
+%x21172 = call i64 %x21171(i32 %next)
+store i64 %x21172, ptr %v31878
+%x21176 = load i64, ptr %v31844
+%x21177 = or i64 0, 0
+%x21178 = icmp ne i64 %x21176, %x21177
+br i1 %x21178, label %b21173, label %b21174
+b21173:
+%x21179 = load ptr, ptr %v31856
+%x21180 = load i64, ptr %v31844
+call void %x21179(i32 %next, i64 %x21180)
+br label %b21175
+b21174:
+br label %b21175
+b21175:
+%x21185 = load i64, ptr %v31847
+%x21186 = or i64 0, 0
+%x21187 = icmp ne i64 %x21185, %x21186
+br i1 %x21187, label %b21188, label %b21189
+b21189:
+br label %b21191
+b21188:
+%x21192 = load i64, ptr %v31847
+%x21193 = load i64, ptr %v31844
+%x21194 = icmp ne i64 %x21192, %x21193
+br label %b21190
+b21190:
+br label %b21191
+b21191:
+%x21195 = phi i1 [ %x21187, %b21189 ], [ %x21194, %b21190 ]
+br i1 %x21195, label %b21182, label %b21183
+b21182:
+%x21196 = load ptr, ptr %v31856
+%x21197 = load i64, ptr %v31847
+call void %x21196(i32 %next, i64 %x21197)
+br label %b21184
+b21183:
+br label %b21184
+b21184:
+%x21199 = load ptr, ptr %v31859
+call void %x21199(i32 %next)
+%x21201 = load i64, ptr %v31878
+store i64 %x21201, ptr %out
+br label %post
+post:
+%answer = load i64, ptr %out
+ret i64 %answer
+frame:
+%v31878 = alloca i64
+%v31859 = alloca ptr
+%v31856 = alloca ptr
+%v31853 = alloca ptr
+%v31850 = alloca ptr
+%v31847 = alloca i64
+%v31844 = alloca i64
+%v31841 = alloca i64
+br label %body
+}
+    |*/
+    irBlob(10414284422986253057,4049916276509930864,14224747450714852534,505308293484327792,505585163391348792,7935940854802744374,10841409403184360815,8756581017367618163,7881706607856368033,7936927461058503412,5837407719510340814,13000342897288411010);
+    irBlob(734703793169790168,11224799426432179893,18421026245464213119,7358936450567599463,3184381121565913995,159367859115733442,10006901847797872648,14159047570581711046,11352318418996897185,10377049868199158115,1154336590947301175,14546863432193486904);
+    irBlob(734948774414123904,1227008870194745606,6665086699368940601,2669006438751504098,9381033786521245823,6160836232013096407,9195040620133515182,11657144369718205383,14014932417355784373,159940481944331681,14015088929057872430,9161999509851663618);
+    irBlob(9289400361849751899,9393700438977433471,2360308066571747419,916622829416743517,388856742441918722,8462165119587049553,9154293498442089076,345055766937408440,3978807150108619651,10139386716694815754,12130586082367401600,2956954180173528869);
+    irBlob(1946132454446192440,3690190936745388038,376058632149873720,8120554280544437307,12715759303351440751,937504980720649954,154707218401528586,777398710097754208,1455522502367645188,1010079611178978817,835735167850329911,16429999000369399555);
+    irBlob(302080068958753337,15925585038281028615,879671914305172792,4103345561455358467,17866346107471339317,225162402593275685,3965422994732562672,4098279015008378677,17812924574368215348,2235531504135704325,220174129206133772,292229373003760350);
+    irBlob(1226121560010261009,4040014803484534274,147269927739591733,15276830301402435317,1109414783025873422,15781668702846245123,223250357213135627,219933846371811499,961365701417056346,871453361240227075,12146211560926266115,4050734991515037664);
+    irBlob(10882937514860220426,9161895048033272843,4540458568861156957,196191406224932610,12395323454440784035,79931209994339937,366263828234768237,699468671599969559,1521377880310095678,17727321353542704389,362823658797292546,1382045679987615333);
+    irBlob(1660201222705284866,13908259970410858498,1009845368142706488,293636918816805685,3835042699115051215,292509735634011149,3534763943816725711,1009385541125,0,0,0,0);
 }
 
 void irOpenSSL6() {
@@ -58162,7 +58351,7 @@ void irOpenSSL() {
     irOpenSSL2();
     irOpenSSL3();
     irOpenSSL4();
-    irOpenSSL5();
+    irProviderRetirement();
     irOpenSSL6();
     irSessionAdapters();
     irTlsRequest();
