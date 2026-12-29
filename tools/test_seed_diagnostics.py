@@ -1754,6 +1754,14 @@ def imported_names(cli, zero):
                 ["Name 'dup' is reserved or already visible"])
 
         compare("module app; pub import late;", ["Expected identifier"])
+        (root / "abitypes.c100").write_text(
+            "module abitypes; pub T inc<T>(T x){return x+1;} pub i32 ordinary(){return 1;}")
+        compare("module app; import abitypes; bool f(){return abitypes.inc::<bool>(true);}",
+                ["While specializing 'inc'", "Expected bool, got i32"])
+        compare("module app; import abitypes; i32 f(){return abitypes.inc(1);}",
+                ["Generic function 'inc' requires explicit type arguments"])
+        compare("module app; import abitypes; i32 f(){return abitypes.ordinary::<i32>();}",
+                ["Expected a named generic function"])
         compare("module app; import absent; i32 f(){return 0;} import late;", ["Expected identifier"])
         dep.write_text("module memberlib; pub i32 partial( {")
         compare("module app; import memberlib;", ["Expected identifier"])

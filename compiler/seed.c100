@@ -2116,8 +2116,9 @@ void checkEffects() {
             if (!sameSlot(element(-s), element(-dest))) { reject(400, t); }
             continue;
         }
-        if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s))) { reject(400, t); }
-        if (!directName(t) && !closure(-s) && !fitsBound(declaredBound(s), declaredBound(dest))) {
+        if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s)) ||
+            (!directName(t) && !closure(-s) && !fitsBound(declaredBound(s), declaredBound(dest)))) {
+            sourceReason(NEED_COMPATIBLE_FN);
             reject(400, t);
         }
     }
@@ -2889,6 +2890,7 @@ i32 commonType(i32 t, i32 a, i32 z) {
     if (x == INT && integerWidth(y) != 0) { return y; }
     if (y == INT && integerWidth(x) != 0) { return x; }
     if (x == INT) { reject(400, a); }
+    if (sourceDetail() && x==BOOL && y==INT) { rejectConversion(z,x,y); }
     reject(400, z);
     return 0;
 }
@@ -3487,6 +3489,20 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     }
 }
 
+void rejectArgument(i32 arg,i32 expected,i32 ty) {
+    if (sourceDetail()) {
+        if (loan(expected) || sliceType(expected)) { sourceReason(NEED_COMPATIBLE_BORROW); }
+        else {
+            if (batchScalar(expected) || (recordType(expected) &&
+                unresolvedIdentifier(start(expected-STRUCT_BASE),finish(expected-STRUCT_BASE)))) {
+                set(VM_FRAME,jsonTable()+JSON_EXPECTED,expected);
+                set(VM_FRAME,jsonTable()+JSON_ACTUAL,ty);
+            }
+        }
+    }
+    reject(400,arg);
+}
+
 void borrowArgument(i32 arg, i32 param) {
     if (kind(arg) == ERASE) {
         i32 source = io_get(LEFT, arg);
@@ -3518,7 +3534,9 @@ void borrowArgument(i32 arg, i32 param) {
         if (ownedPtr(ty) && kind(arg) == ID && samePointer(addressType(SHARED,pointee(ty)),expected)) {
             needOwner(arg);
         }
-        else { if (!loan(ty) || !samePointer(ty,expected)) { reject(400, arg); } }
+        else { if (!loan(ty) || !samePointer(ty,expected)) {
+            rejectArgument(arg,expected,ty);
+        } }
         if (kind(arg) == SCOPED) { return; }
         i32 source = borrowPath(arg);
         if (mutPtr(ty) && io_get(SYMBOL, source) != ID) { ownershipError(RES_CONST, arg); }
@@ -4506,7 +4524,13 @@ i32 primary() {
     if (peek() == APPLY) { return applyInstance(t,s,at()); }
     if (tag == ARENA) { reject(400, t); }
     if (tag == TYPE_ARG) { reject(301, t); }
-    if (tag == TEMPLATE) { reject(400, t); }
+    if (tag == TEMPLATE) {
+        if (sourceDetail() && unresolvedIdentifier(start(s),finish(s))) {
+            diagnosticName(s);
+            sourceReason(NEED_APPLICATION);
+        }
+        reject(400, t);
+    }
     if (peek() == 46 && (tag == ENUM || (alias(s) && enumType(io_get(TYPE_BINDING, s))))) {
         advance();
         i32 name = at();
@@ -4548,7 +4572,9 @@ i32 argument(i32 param) {
         // Preserve deferred callback checks when only aliases differ.
         i32 ty=valueType(arg);
         if (sliceType(ty) && ty!=expected &&
-            (!sliceType(expected) || !sequenceConversion(ty,expected))) { reject(400,arg); }
+            (!sliceType(expected) || !sequenceConversion(ty,expected))) {
+            rejectArgument(arg,expected,ty);
+        }
         if ((expected==BOOL && (ty==INT || floatHint(ty) || numberType(ty))) ||
             (ty==BOOL && numberType(expected))) { rejectConversion(arg,expected,ty); }
         return arg;
@@ -4598,6 +4624,7 @@ i32 argument(i32 param) {
 i32 invocation(i32 target) {
     if (valueType(target) >= 0 || reg(CLAUSE) != 0) {
         skipGroup();
+        if (valueType(target)>=0) { sourceReason(NEED_CALLABLE); }
         fail(400, start(target), finish(at() - 1));
     }
     i32 s = -valueType(target);
@@ -8068,7 +8095,7 @@ i32 matchStatement() {
     i32 root = tree(1);
     expect(41);
     i32 ty = valueType(root);
-    if (!tagged(ty)) { reject(400, root); }
+    if (!tagged(ty)) { sourceReason(NEED_TAGGED); reject(400, root); }
     permitWait(root);
     i32 v = emit(root, ty);
     obligation(matchToken, root);
@@ -17998,7 +18025,10 @@ bool platformSignature(i32 s, i32 ty, i32 count) {
 
 void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (loopbackMode() && !platformSignature(s,ty,count)) { fail(400,start(first),finish(at()-1)); }
-    if (reg(MODULE_ID) != 1 || mainName(s)) { fail(400,start(first),finish(at()-1)); }
+    if (reg(MODULE_ID) != 1 || mainName(s)) {
+        sourceReason(NEED_ROOT_IMPORT);
+        fail(400,start(first),finish(at()-1));
+    }
     if (sliceType(ty) || loan(ty) || callbackRef(ty)) { ownershipFailure(RES_RETURN,start(first),finish(at()-1)); }
     // A supplied pin authenticates the graph, not an implementation
     // of a foreign function. Keep every proof and coverage request independent
@@ -24718,6 +24748,19 @@ const i32 NEED_PATH_RETURN=3;
 const i32 NEED_VOID_STATEMENT=4;
 const i32 NEED_TYPE_CYCLE=5;
 const i32 NEED_UNSIGNED_VARIANT=6;
+const i32 NEED_CALLABLE=7;
+const i32 NEED_TEMPLATE=8;
+const i32 NEED_TAGGED=9;
+const i32 NEED_ROOT_IMPORT=10;
+const i32 NEED_COMPATIBLE_FN=11;
+const i32 NEED_COMPATIBLE_BORROW=12;
+const i32 NEED_APPLICATION=13;
+
+// Preserve the independent editor wire format. These reasons only
+// accompany installed source diagnostics and named proof failures.
+void sourceReason(i32 reason) {
+    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
+}
 
 // Save the reason only on the failing edge. Use the same code and
 // span as the stream checker. Nested instances share source context.
@@ -24728,6 +24771,30 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_CALLABLE) {
+        /* Expected a callable value */ irText3(2362586219771870277,7837819602090905697,448251983401061); return;
+    }
+    if (reason==NEED_TEMPLATE) {
+        /* Expected a named generic function */ irText4(2362586219771870277,7440389888865439841,8488303565215463269,3809589670382); return;
+    }
+    if (reason==NEED_TAGGED) {
+        /* match requires Option or Result */ irText4(8199868576522121453,8422079879452603637,7324123578375059433,245054195); return;
+    }
+    if (reason==NEED_ROOT_IMPORT) {
+        /* C imports must be private root declarations other than main */ irText6(8352430730486894659,2363133093960578720,8233028333547977072,7050824120499255279,8016916921657929970,7981402881051423860); irText(29749704352); return;
+    }
+    if (reason==NEED_COMPATIBLE_FN) {
+        /* Incompatible callable representation, signature, contracts or effects */ irText6(7631780056875464521,7050863565210220130,7342489374733989474,7989288595898479347,8496471114988179500,8280355540610790130); irText2(7296336596406448609,3982717711206); return;
+    }
+    if (reason==NEED_COMPATIBLE_BORROW) {
+        /* Incompatible borrow argument */ irText4(7631780056875464521,8063074450508707426,7983676724516245623,116); return;
+    }
+    if (reason==NEED_APPLICATION) {
+        /* Generic function ' */ irText2(7368328035570528967,2828748193466480501);
+        certReportName(io_get(VM_FRAME,jsonTable()+JSON_NAME));
+        /* ' requires explicit type arguments */ irText4(7342459138040696871,7622244955424641139,8269316103948013684,509790819941095);
+        return;
+    }
     if (reason==NEED_SYNC_MAIN) {
         /* Expected synchronous i32 main() */ irText4(2362586219771870277,8060809561385975027,7051090635988154869,86652777); return;
     }
@@ -24911,6 +24978,18 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if (code==400 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_EXPECTED)==VOID) {
         /* Parameter cannot be void */ irText3(8271937338812969168,7080172631312855456,3464394281061);
         return;
+    }
+    if (code==400 && sourceDetail()) {
+        i32 expected=io_get(VM_FRAME,jsonTable()+JSON_EXPECTED);
+        i32 actual=io_get(VM_FRAME,jsonTable()+JSON_ACTUAL);
+        if ((batchScalar(expected) || recordType(expected)) && (pointer(actual) || sliceType(actual))) {
+            /* Expected  */ irText(2362586219771870277);
+            if (recordType(expected)) { certReportName(expected-STRUCT_BASE); }
+            else { scalarSpelling(expected); }
+            if (pointer(actual)) { /* , got pointer */ irText2(7629028530906058796,240745070); }
+            else { /* , got slice */ irText2(7627352875185328172,13027); }
+            return;
+        }
     }
     if (code==400 && sourceDetail() && batchScalar(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED)) &&
         batchScalar(io_get(VM_FRAME,jsonTable()+JSON_ACTUAL))) {
@@ -31278,7 +31357,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(); }
     if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
         i32 status = loadPath(self, true);
-        if (status < 0) { fail(-status, 0, 0); }
+        if (status < 0) { diagnosticPath(self); fail(-status, 0, 0); }
     } else { if (depth==0 && libraryInventory()) { fail(302,0,0); } }
     if (request.first != 0 && !sameModule(self.first, request.first)) {
         fail(303, start(request.first - 1), finish(request.last + 1));
@@ -32168,7 +32247,7 @@ void discoverCalls(i32 depth,i32 parentItem) {
             if (s == 0 || io_get(PUBLIC, s) == 0) { diagnosticName(name); fail(301, start(base), finish(name)); }
         }
         if (s == 0) { reject(301, name); }
-        if (io_get(SYMBOL, s) != TEMPLATE) { badApplication(site); }
+        if (io_get(SYMBOL, s) != TEMPLATE) { sourceReason(NEED_TEMPLATE); badApplication(site); }
         if (jsonDiscovery()) {
             set(VM_FRAME,JSON_TEMPLATE,s);
             set(VM_FRAME,JSON_CALLER,parentItem);
