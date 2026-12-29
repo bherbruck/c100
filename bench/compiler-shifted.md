@@ -488,3 +488,45 @@ for n in (0, 32768, 131072):
 print(json.dumps(rows, indent=2))
 PY
 ```
+
+## Checking generation and mailbox coordinates
+
+The `//+prev` policy checks previous-generation bank and byte offsets
+and the separate shared mailbox range. The existing range copier and
+pair comparison paths are unchanged. We compared raw O0 compilers
+with and without the policy on one saved copy of the compiler source
+from `4ba7d8cc` (3,919,057 bytes). The replacement changed
+`48 <= c` to `(49)<=c` inside `digit`. This preserves the source size
+while adding tokens. Every measured edit reused 2,270 functions, and
+both hosts reported `[1, 0]` from the alternating calls.
+
+| Edits per run | Order | CPU ms per command, before / after | Median edit wall ms, before / after |
+|---:|---|---:|---:|
+| 3 | ABBA | 3,856.75 / 3,863.29 | 1,406.09 / 1,697.98 |
+| 8 | BAAB | 4,963.11 / 4,951.26 | 1,687.18 / 1,820.27 |
+
+Each letter represents a fresh process. A is the control and B the
+checked implementation. CPU numbers average two complete commands
+per host, including startup, two initial calls and one warm-up, using user plus system CPU
+from `getrusage(RUSAGE_CHILDREN)`. Wall medians pool the reported
+`times_us` for that host and row. The runs shared CPU 2 on Linux
+x86-64 with concurrent builds. Wall time varied substantially.
+
+For each revision, use its standalone compiler built at the fixed
+point with LLVM 19.1.7 `llc -filetype=obj -O=0` and GNU ld 2.44
+`-static -e _start --build-id=none --fatal-warnings`. Run the raw
+compiler on the same two files in the orders above, setting `n` to
+3 or 8 as appropriate.
+
+```sh
+printf 'call %s 1\ncall digit 48\n' "$n" |
+    taskset -c 2 "$host" --bench before.c100 edited.c100
+```
+
+Whole-command mean CPU moved by less than 0.3% in either order.
+Wall medians were higher with checked coordinates in both rows,
+by 20.8% and 7.9%. In the longer comparison the first checked run
+had all eight edits under 1.7 seconds, while the last checked run
+had all eight over 1.9 seconds. The CPU figures include setup, so
+they cannot rule out a per-edit regression. Repeat on a quiet CPU
+before attributing the wall difference to the new checks.
