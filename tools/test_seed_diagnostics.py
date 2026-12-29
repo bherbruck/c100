@@ -188,6 +188,171 @@ def resources(cli, zero):
     print("Verified E0200 capacities, spans, output suppression and live rollback")
 
 
+def local_declarations(cli, zero):
+    """A named declaration needs the complete prefix, including '='."""
+    stream = cli.with_name("c100-ir")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "main.c100"
+        (root / "types.c100").write_text("module types;pub type Count=i32;")
+
+        def compare(body, code=None, spelling=None):
+            header = "module app; // λ\r\n"
+            imported = "types." in body
+            if imported:
+                header += "import types;"
+            header += "type Count=i32;"
+            decl = "T f<T>(T x)" if generic else "i32 f(i32 x)"
+            call = "f::<i32>(42)" if generic else "f(42)"
+            text = (header + decl + "{" + body + "return x;}i32 main(){return " + call + ";}").encode()
+            source.write_bytes(text)
+            reports = []
+            expected = b""
+            status = int(code is not None)
+            for tool in (zero, cli):
+                result = json.loads(run(tool, "check", source, "--json", status=status))
+                assert result["ok"] == (not code), (tool, body, result)
+                errors = result["diagnostics"]
+                if code:
+                    bad = errors[0]
+                    assert bad["code"] == code and bad.pop("message"), (tool, body, result)
+                    lo, hi = bad["start"], bad["end"]
+                    assert text[lo:hi] == spelling.encode(), (tool, body, bad)
+                    expected = f"{code} at [{lo},{hi})\n".encode()
+                    if code == "E0100":
+                        assert len(errors) == 1, errors
+                reports.append(result)
+            assert reports[0] == reports[1], (body, reports)
+            if imported:
+                return
+            # Cold emission, checking and interpretation agree on the
+            # cause. Rejected inputs must publish no partial LLVM output.
+            for args in ((), ("--check",), ("--interpret",)):
+                p = subprocess.run([stream, *args], input=text, capture_output=True,
+                                   env={"PATH": ""}, timeout=10)
+                assert (p.returncode, p.stderr) == (status, expected), (body, p)
+                if not args and not code:
+                    assert b"target triple" in p.stdout
+                else:
+                    assert p.stdout == (b"42\n" if not code and args == ("--interpret",) else b"")
+
+        for generic in (False, True):
+            for ty in ["Count", "types.Count"] + (["T"] if generic else []):
+                compare(f"{ty} a=x;{ty}* p=&a;{ty}[2] b=[*p,a];x=b[0];")
+                compare(f"{ty} y;", "E0100", "y")
+                compare(f"{ty}[2] y;", "E0100", "y")
+                compare(f"{ty}* y;", "E0400", f"{ty}* y;")
+                compare(f"{ty} x=x;", "E0302", f"{ty} x=x;")
+            compare("x y;", "E0100", "y")
+            compare("unknown y;", "E0100", "y")
+            compare("auto a=[1];a[0] y;", "E0100", "y")
+            compare("auto a=fn()->i32{Count y;return 0;};", "E0100", "y")
+            compare("auto f=fn(i32 n)->i32{n y;return n;};", "E0100", "y")
+            compare("x*y;", "E0400", "x*y;")
+            compare("x*y();", "E0400", "x*y();")
+            compare("auto y=2;x*y+1;", "E0400", "x*y+1;")
+            compare("x*y=z;", "E0400", "x")
+            compare("x y=1;", "E0400", "x")
+            compare("const Count y;", "E0100", ";")
+            compare("Count y=x;Count y=x;", "E0302", "Count y=x;")
+            compare("Count y=x;auto a=[y];a[0]=x;x=a[0]*1;")
+            compare("i32 Option=x;#check(Option<43);Option=x;")
+            compare("Option<i32> y=Some(x);match(y){Some(n)=>{x=n;}None=>{x=0;}}")
+    print("Named local declarations matched ordinary, generic and lifted body parsing")
+
+
+def generic_contexts(cli, zero):
+    """Compare all caller frames, including order around the underlying error."""
+    with tempfile.TemporaryDirectory(prefix='generic "λ" ') as directory:
+        root = Path(directory)
+        source = root / "@entry.c100"
+
+        def compare(body, code, frames, span=None):
+            source.write_bytes(("module test; // λ\r\n" + body).encode())
+            reports = []
+            for tool in (zero, cli):
+                data = json.loads(run(tool, "check", source, "--json", status=1))
+                assert not data["ok"], data
+                errors = []
+                notes = []
+                for row in data["diagnostics"]:
+                    assert row["severity"] == "error"
+                    if row["message"].startswith("While specializing '"):
+                        assert row["code"] == "E0400"
+                        notes.append(row)
+                    else:
+                        errors.append(row)
+                error, = errors
+                assert error["code"] == code and error.pop("message"), (tool, body, data)
+                if span is not None:
+                    text = Path(error["file"]).read_bytes()
+                    assert text[error["start"]:error["end"]] == span.encode(), (tool, error)
+                assert [n["message"] for n in notes] == [
+                    f"While specializing '{name}'" for name in frames], (tool, body, notes)
+                reports.append(data)
+            # Retain exact file, byte coordinates, revision, frame position
+            # and caller wording. Only the underlying prose can differ.
+            assert reports[0] == reports[1], (body, reports)
+            return reports[0]["diagnostics"]
+
+        # The first root call precedes the cause. A second use of the same
+        # instance must neither replace that span nor add another frame.
+        call = "wrap::<bool>(true)"
+        main = f"bool bad(){{return ({call}) && {call};}}"
+        wrap = "T wrap<T>(T x){return ((leaf))::<T>(x);}"
+        for statement, code, span in (
+            ("return x+1;", "E0400", "1"),
+            ("return missing;", "E0301", "missing"),
+            ("T y=x;T y=x;return y;", "E0302", "T y=x;"),
+            ("return leaf::<T,T>(x);", "E0400", "T"),
+            ("return leaf::<Unknown>(x);", "E0301", "Unknown"),
+            ("return leaf::<T*>(x);", "E0500", "T*"),
+            ("return (fn()->T{return (fn()->T{return missing;})();})();", "E0301", "missing"),
+        ):
+            rows = compare(main + "T leaf<T>(T x){" + statement + "}" + wrap,
+                           code, ["wrap", "leaf"], span)
+            assert rows[0]["start"] == source.read_bytes().index(call.encode())
+        compare("T leaf<T>(T x){return 300;}" + wrap + "u8 entry(){return wrap::<u8>(1);}",
+                "E0401", ["leaf", "wrap"], "300")
+        compare("Unknown leaf<T>(T x){return x;}" + wrap + main,
+                "E0301", ["leaf", "wrap"], "Unknown")
+
+        # The first use in a lifted closure still belongs to the concrete
+        # enclosing function. Check path sorting and UTF-8 offsets too.
+        dep = root / "math.c100"
+        dep.write_bytes("module math; // Ω\r\npub T leaf<T>(T x){return missing;}".encode())
+        compare("import math;" + main +
+                "T wrap<T>(T x){auto f=fn[x]()->T{return math.leaf::<T>(x);};return f();}",
+                "E0301", ["wrap", "leaf"], "missing")
+
+        # Also compare a project entry, including the unknown-name prose.
+        entry = root / "main.c100"
+        entry.write_text("module app;import math;" + wrap.replace("((leaf))", "math.leaf") +
+                         "i32 main(){return wrap::<i32>(42);}")
+        args = ("check", "--project", root, "--entry", "--json")
+        reports = [json.loads(run(tool, *args, status=1)) for tool in (zero, cli)]
+        assert reports[0] == reports[1], reports
+        assert [r["code"] for r in reports[0]["diagnostics"]] == ["E0400", "E0400", "E0301"]
+
+        # Retain the eight innermost applications. Consecutive identical
+        # sites in a recursive expansion produce a single caller frame.
+        chain = "".join(f"T f{i}<T>(T x){{return f{i+1}::<T>(x);}}" for i in range(9))
+        compare(chain + "T f9<T>(T x){return missing;}i32 go(){return f0::<i32>(0);}",
+                "E0301", [f"f{i}" for i in range(2, 10)], "missing")
+        compare("void grow<T>(){grow::<Option<T>>();}void go(){grow::<u8>();}",
+                "E0400", ["grow", "grow"], "grow::<Option<T>>()")
+
+        # A caller argument failure, an unrelated closure and a loan
+        # conflict from the separate ownership pass have no use notes.
+        identity = "T id<T>(T x){return x;}"
+        compare(identity + "i32 bad(){return id::<i32>(true);}", "E0400", [], "true")
+        compare(identity + "i32 ok(){return id::<i32>(1);}"
+                "i32 bad(){auto f=fn()->i32{return missing;};return f();}", "E0301", [], "missing")
+        compare("T leaf<T>(T x){auto a=[x];auto s=view(a,0,1);a[0]=x;return s[0];}" +
+                wrap + main, "E0500", [], "a[0]")
+    print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
+
+
 def tag_theorems(cli, zero):
     """Revalidate straight-line tag changes and helper exits on every edit."""
     with tempfile.TemporaryDirectory() as directory:
@@ -1252,6 +1417,8 @@ if __name__ == "__main__":
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
     resources(args.cli.resolve(), args.zero.resolve())
+    local_declarations(args.cli.resolve(), args.zero.resolve())
+    generic_contexts(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())
     short_ownership(args.cli.resolve(), args.zero.resolve())

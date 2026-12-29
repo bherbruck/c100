@@ -42,9 +42,11 @@ declaration tests run separately.
 The [independent literal comparison](../tools/test_seed_parity.py)
 measures acceptance and primary errors. For generic instantiations it
 compares the ordered JSON caller frames separately, including spans and
-messages. The stream reports only the failing call or body. The optional execution checks run
-synchronous and async entries through both interpreters and an
-optimized standalone build.
+messages. The installed `check --json` reports up to eight caller frames
+for a failing specialization in one file or an imported graph. These
+include calls inside lifted lambdas. The raw stream's `--check` reports
+only the underlying failure. The optional execution checks run synchronous
+and async entries through both interpreters and an optimized standalone build.
 Its totals change as the validation suite grows. A matching count alone
 cannot establish equivalent traps, resource bounds or code generation.
 
