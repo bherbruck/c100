@@ -167,6 +167,8 @@
 - bench/live-declarations.json
 - bench/live-mixed.json
 - bench/live-mixed.md
+- bench/live-prefixes.json
+- bench/live-prefixes.md
 - bench/live-previous-instructions.json
 - bench/live-previous-literal.json
 - bench/live-proof-coverage.json
@@ -556,6 +558,7 @@
 - docs/0.20.md
 - docs/0.200.md
 - docs/0.201.md
+- docs/0.202.md
 - docs/0.21.md
 - docs/0.22.md
 - docs/0.23.md
