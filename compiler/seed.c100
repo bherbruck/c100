@@ -3174,8 +3174,16 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
         }
         token = link / 8;
     }
+    // The live index covers top-level names only. A module cannot
+    // declare an ID binding and constant() requires scalar values.
+    // Walk every parameter, capture and local before the exact
+    // module head, even beyond the bounded loan tracking table.
+    i32 globals=0;
+    if (liveMode() && io_get(VM_FRAME,LIVE_ROOT)==io_get(SYMBOL,reg(MODULE_ID))) {
+        globals=io_get(VM_FRAME,LIVE_ROOT);
+    }
     i32 local = reg(SCOPE);
-    while (local != 0) {
+    while (local != 0 && local != globals) {
         i32 tag = io_get(SYMBOL, local);
         if ((tag == ID || tag == CONST) &&
             (loan(bindingType(local)) || sliceType(bindingType(local))) &&

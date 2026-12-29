@@ -255,6 +255,13 @@ if no other owner or handle would escape cleanup.
   temporary budget also covers other expressions, so a function
   with 1,019 shared loans can use all 1,024 slots.
 
+The live checker visits every local binding, capture and parameter
+when looking for a conflicting pointer or slice loan. It stops at the
+indexed module scope only if that scope matches the current module's
+declaration list. A module-level constant must be scalar. A local
+constant can still carry a loan and participates in the same checks as
+other local bindings.
+
 ## Fields and array elements
 
 A named pointer to a struct supports both `p.field` and `(*p).field`.

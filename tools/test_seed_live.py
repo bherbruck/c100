@@ -115,6 +115,7 @@ i32 main(){return read();}
     declaration_blocks(folder)
     live_classifier_edits(folder)
     live_wide_arrays(folder)
+    live_scope_loans(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -275,6 +276,57 @@ i32 main(){{return prefix()+tail(511);}}
                     assert (issue["resource"], issue["limit"], issue["requested"]) == ("cells-per-array",2048,2049)
                     assert ask("call "+target+" 511")["value"] == 41
     print("Live wide arrays preserved rank identity, handles, bounds spans and rollback")
+
+
+def live_scope_loans(folder):
+    """The indexed module boundary must never hide local loans."""
+    from test_seed_native import tool_env
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    cli = folder / "bin/c100"
+    base = """module loans;
+const i32 answer=42;
+i32 echo(slice_mut<i32> p,i32 n){return p[0]+n;}
+i32 helper(slice_mut<i32> p){auto q=view_mut(p,0,1);return q[0];}
+i32 main(){auto a=[answer];return helper(view_mut(a,0,1));}
+"""
+    # Leave q just beyond the 64 tracked loans. Both the earlier
+    # bindings near the module head and the untracked tail must count.
+    locals64 = "".join(f"auto a{i}=[{i}];auto p{i}=view_mut(a{i},0,1);" for i in range(64))
+    wide = base.replace("auto q", locals64+"auto q")
+    rejected = [
+        base.replace("return q", "p[0]=0;return q"),
+        base.replace("auto q=view_mut", "const auto q=view").replace("return q", "p[0]=0;return q"),
+        wide.replace("return q", "p[0]=0;return q"),
+        wide.replace("return q", "a0[0]=0;return p0[0]+q"),
+        base.replace("return q[0];", "i32 n=0;while(n<2){n=q[0];p[0]=0;}return n;"),
+        base.replace("helper(view_mut(a,0,1))", "echo(view_mut(a,0,1),a[0])"),
+        base.replace("return helper(view_mut(a,0,1));",
+                     "auto v=view(a,0,1);auto f=fn[v]()->i32{return v[0];};a[0]=0;return f();"),
+    ]
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"loans.c100"
+        for backend in ([], native):
+            src.write_text(base)
+            with live_session(cli, src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                src.write_text(wide)
+                assert ask("reload 1")["revision"] == 2
+                # The module boundary relies on rejecting nonscalar
+                # globals. A local const can still bind a slice.
+                invalid_global = base.replace("const i32 answer", "const slice<i32> answer")
+                for text, code in [(case, "E0500") for case in rejected] + [(invalid_global, "E0400")]:
+                    src.write_text(text)
+                    cold = subprocess.run([cli, "interpret", src], capture_output=True,
+                                          text=True, env={"PATH": ""}, timeout=10)
+                    failed = ask("reload 2", False)
+                    issue, = failed["diagnostics"]
+                    assert issue["code"] == code and cold.returncode == 1, (cold, failed)
+                    assert cold.stderr == f'{code} at [{issue["start"]},{issue["end"]})\n', (cold, failed)
+                    assert failed["revision"] == 2 and ask("call main")["value"] == 42
+                # Once the last use is past, a write through the parent is legal.
+                src.write_text(base.replace("return q[0];", "i32 saved=q[0];p[0]=0;return saved+1;"))
+                assert ask("reload 2")["revision"] == 3 and ask("call main")["value"] == 43
 
 
 def live_classifier_edits(folder):
