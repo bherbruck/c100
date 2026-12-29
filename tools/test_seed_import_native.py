@@ -937,6 +937,101 @@ int main(void) {
         clean(exe, isolated=True)
 
 
+def export_page_flags(work, stream):
+    # Replace only the syscall instructions in a second test module.
+    # Observe flags, size, acquisition and release after real validation.
+    source = b"""module pages;
+pub i32 write_cells(slice_mut<f64> cells, bool reject) {
+    if(cells.len!=0) {
+        cells[0]=3.0;
+        cells[cells.len-1]=4.0;
+    }
+    #check(!reject);
+    return 42;
+}
+pub i32 packed(slice_mut<f64> cells, slice<u8> bytes) {
+    cells[0]=5.0;
+    return cast<i32>(bytes[0]);
+}
+"""
+    (work/"c100.h").write_bytes(clean(stream, "--c-api-header", data=source, isolated=True))
+    unit = clean(stream, "--c-api", data=source, isolated=True)
+    observed, maps = re.subn(
+        rb'%handle = call i64 asm sideeffect "syscall"[^\n]+i64 %flags, i64 -1, i64 0\)',
+        b'%handle = call i64 @reserve_pages(i64 %size, i64 %flags)', unit)
+    observed, drops = re.subn(
+        rb'%rc = call i64 asm sideeffect "syscall"[^\n]+i64 11, i64 %handle, i64 %size\)',
+        b'%rc = call i64 @release_pages(i64 %handle, i64 %size)', observed)
+    assert maps==drops==1
+    observed += b"declare i64 @reserve_pages(i64,i64)\ndeclare i64 @release_pages(i64,i64)\n"
+    host, obj, exe = work/"pages.c", work/"pages.o", work/"pages"
+    host.write_text("""#include "c100.h"
+#include <assert.h>
+static double values[1048576];
+#ifdef OBSERVE
+static uint64_t storage[1048576], expected_size, expected_flags;
+static int acquired, released, refused;
+int64_t reserve_pages(uint64_t bytes, uint64_t flags) {
+    assert(bytes==expected_size && flags==expected_flags && ++acquired==1);
+    return refused ? -12 : (intptr_t)storage;
+}
+int64_t release_pages(int64_t base, uint64_t bytes) {
+    assert(base==(intptr_t)storage && bytes==expected_size && ++released==1);
+    return 0;
+}
+#endif
+int main(void) {
+    static const size_t lengths[]={0,512,513,131072,131073,1048576};
+    int32_t out=7;
+    for(size_t i=0;i<sizeof lengths/sizeof *lengths;i++){
+        size_t n=lengths[i];
+#ifdef OBSERVE
+        expected_size=n ? n*8 : 8;
+        expected_flags=(n==513 || n==131072) ? 32802 : 34;
+#endif
+        for(int reject=0;reject<2;reject++){
+            out=7;values[0]=1.0;
+            if(n) values[n-1]=2.0;
+#ifdef OBSERVE
+            acquired=released=0;
+#endif
+            assert(c100_pages_write_cells(values,n,reject,&out)==(reject ? 3 : 0));
+            assert(out==(reject ? 7 : 42) && values[0]==(reject || !n ? 1.0 : 3.0));
+            if(n) assert(values[n-1]==(reject ? 2.0 : 4.0));
+#ifdef OBSERVE
+            assert(acquired==1 && released==1);
+#endif
+        }
+    }
+    uint8_t bytes[]={12,13};
+#ifdef OBSERVE
+    acquired=released=0;expected_size=515*8;expected_flags=34;
+#endif
+    assert(!c100_pages_packed(values,513,bytes,2,&out) && values[0]==5.0 && out==12);
+#ifdef OBSERVE
+    assert(acquired==1 && released==1);
+    acquired=released=0;refused=1;
+    expected_size=513*8;expected_flags=32802;
+    assert(c100_pages_write_cells(values,1048577,0,&out)==C100_CALL_BAD_VIEW);
+    assert(c100_pages_write_cells(values,513,0,(int32_t *)values)==C100_CALL_ALIAS);
+    assert(!acquired && !released);
+    assert(c100_pages_write_cells(values,513,0,&out)==C100_CALL_NO_MEMORY);
+    assert(acquired==1 && !released && values[0]==5.0 && out==12);
+#endif
+    return 0;
+}
+""")
+    for original, flags in ((unit, ()), (observed, ("-DOBSERVE",))):
+        for level in ("0", "2"):
+            module = original
+            if level=="2" and OPT:
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=module)
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level,
+                  "-o", obj, "-", data=module)
+            clean(CC, *WARNINGS, *flags, "-O"+level, host, obj, "-o", exe)
+            clean(exe, isolated=True)
+
+
 def installed_views(work, cli, stream, zero):
     work.mkdir()
     source, caller = view_cases()
@@ -957,6 +1052,7 @@ def installed_views(work, cli, stream, zero):
         clean(CC, *WARNINGS, "-O"+level, "-I", oracle, host, dest/"libc100.so", "-pthread", "-o", client)
         clean(client, "mapping-pressure", isolated=True)
     export_guard_faults(work, stream)
+    export_page_flags(work, stream)
     print("Installed borrowed views passed register, alias, rollback, guard and resource checks")
 
 
