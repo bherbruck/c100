@@ -10481,10 +10481,9 @@ void loopStart(i32 s) {
     }
 }
 
-// Only exact branch inputs can prove an arm unreachable. Use current
-// snapshots after loop framing and before adding facts for either arm.
-// The regular range stack discards the marker at a two-way join, an
-// alternate arm, a break and the loop exit.
+// Prove the opposite of this arm from unsigned snapshots that
+// dominate the branch. Do not learn from the branch itself or from
+// another read of an effectful expression. A join drops the marker.
 bool excludedArm(i32 t,bool yes) {
     i32 k=kind(t);
     if (k==TRUE || k==FALSE) { return yes!=(k==TRUE); }
@@ -10493,14 +10492,7 @@ bool excludedArm(i32 t,bool yes) {
     i32 a=io_get(LEFT,t);
     i32 b=io_get(RIGHT,t);
     if ((kind(a)!=ID && kind(a)!=INT) || (kind(b)!=ID && kind(b)!=INT)) { return false; }
-    i32 x=rangeAtom(a);
-    i32 y=rangeAtom(b);
-    if (!literalKey(x) || !literalKey(y)) { return false; }
-    u64 u=keyNumber(x);
-    u64 v=keyNumber(y);
-    bool truth=(k==EQ && u==v) || (k==NE && u!=v) || (k==60 && u<v) ||
-        (k==62 && u>v) || (k==LE && u<=v) || (k==GE && u>=v);
-    return truth!=yes;
+    return knownRange(t,!yes,false,0);
 }
 
 void branchFacts(i32 t,bool yes) {
@@ -10587,7 +10579,8 @@ bool emptyLoopTest(i32 test) {
 const i32 EMPTY_LOOP_HEADER= -2;
 
 void backedge(i32 loop) {
-    if (reg(LOOP_HEADER)==EMPTY_LOOP_HEADER) { return; }
+    if (reg(LOOP_HEADER)==EMPTY_LOOP_HEADER ||
+        (terminating(reg(CURRENT)) && prunedAssertion())) { return; }
     invariants(false);
     variantBounds(false,loop);
 }
@@ -11643,8 +11636,8 @@ i32 valueStatement(i32 t, i32 k) {
                 // Keep the write log, ownership checks and emitted guards
                 // even when no iteration reaches the assignment.
                 i32 key=reg(LAST_EXPR);
-                if (reg(LOOP_TOKEN)==0 || reg(LOOP_HEADER)!=EMPTY_LOOP_HEADER ||
-                    access!=0 || integerWidth(valueType(target))<=0) { key=rangeExpr(key,0); }
+                if (reg(LOOP_TOKEN)==0 || access!=0 || integerWidth(valueType(target))<=0 ||
+                    !terminating(reg(CURRENT)) || !prunedAssertion()) { key=rangeExpr(key,0); }
                 if (access == 0 && tracked(valueType(target))) {
                     rangeEdge(0, s, key);
                     // Semicolons identify the ordered log of typed writes.

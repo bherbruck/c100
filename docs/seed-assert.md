@@ -221,12 +221,16 @@ the subtraction gets an `overflow refuted` diagnostic. The order of the
 two factors does not affect this witness. Intervening statements, entry
 contracts or an unverified guard prevent this refutation.
 
-Inside loops the forward checker can exclude a return after a Boolean
-literal or an exact unsigned comparison rules out its branch. The loop
-header first discards values that a backedge could change. A two-way
-join discards any exclusion specific to either arm. The checker still
-type-checks the return and emits its ordinary runtime checks. More
-complex unreachable paths can still be rejected.
+Inside loops the forward checker can exclude a return, an unsigned
+scalar assignment or a backedge when a Boolean literal or an unsigned
+comparison proves that the path cannot execute. In a loop with
+`while (n > m)`, an immediate `if (n > m) { break; }` excludes the
+remaining statements in that iteration. The proof uses only facts
+available before the branch. Framing discards values the loop can
+change. Reassignment invalidates the previous binding and a two-way
+join discards exclusions specific to either arm. The checker still
+checks types, ownership and names and emits ordinary runtime guards.
+More complex unreachable paths can still be rejected.
 
 Proof of safety uses a separate rule. In a terminating function the
 forward checker can use current literal values for unsigned addition
