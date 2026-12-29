@@ -3054,6 +3054,21 @@ does not establish that a program has the expected outcome.
 A valid suite prints `Linted N cases, 0 failures`. Invalid inputs exit 2.
 The `--lint` and `--opt` options are mutually exclusive.
 
+On Linux x86-64, each manifest interpretation and native test program
+arms a 15-second wall clock alarm before executing the fixture. Each
+can write up to 1 MiB per regular output file. A lower inherited limit
+still applies. A signal termination or setup failure exits the suite
+with status 2. The compiler's private `--test-interpret` and
+`--test-print-result` modes select this behavior. The latter puts
+the guard in the test executable. Ordinary builds stay unchanged.
+
+The Linux startup adapter restores the default alarm and file-size
+signal handlers, unblocks both signals and sets the file limit in
+the child. The limit applies to the regular output files used for
+manifest results. It does not bound pipes, compiler IR, LLVM or
+linker processes. Explicit file lists and project suites do not
+install this guard. Use only trusted local inputs.
+
 The C100 planner checks the installed names against its own list.
 Renaming both a case and its manifest entry cannot replace an installed
 test. The manifest controls order and expectations. Use

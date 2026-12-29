@@ -672,5 +672,9 @@ The direct planner accepts up to 4,096 entries and 1 MiB of JSON using
 the plain ASCII names above without JSON escapes. Use nonblank UTF-8
 files up to 4 MiB each. It checks coverage and snapshots the sources
 in a private directory before the first compiler invocation. Provide
-trusted local fixtures only. This command does not isolate native
-programs or enforce the host runner's child time or output limits.
+trusted local fixtures only. The standalone Linux runner gives the VM
+and each native manifest program a [15-second deadline and a 1 MiB
+regular-file limit](direct-dist.md#acceptance-cases). The host runner
+also watches the compiler process group and drains its pipes. These
+additional protections and native program isolation remain outside
+the direct runner's coverage.

@@ -1596,11 +1596,11 @@ manifest_suite() {
         local_case=$work/cases/$name
         bytes=$(wc -c < "$local_case")
         status=0
-        "$bin/c100-ir" --interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
+        "$bin/c100-ir" --test-interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
         case_result I 0
         case $actions in 111|132) continue ;; esac
         status=0
-        "$bin/c100-ir" --print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
+        "$bin/c100-ir" --test-print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
         if [ "$status" = 0 ]; then
             extra=$(wc -c < "$work/stderr")
             case $actions in 112|133) lower -O=0 ;; 113|134) lower -O=2 ;; esac

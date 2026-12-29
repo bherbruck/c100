@@ -1,6 +1,9 @@
 """Exercise the installed single-module compiler without a C runtime."""
 import json
 import os
+import resource
+import signal
+import time
 import struct
 from pathlib import Path
 import subprocess
@@ -49,6 +52,7 @@ def check(folder, first, source, level, tools):
     specializations(folder, exe, level, tools)
     tagged_callbacks(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
+    fixture_limits(folder, exe, level, tools)
 
     # The last executable has no host driver. Require the same result
     # on an ordinary input and the exact diagnostic on rejection.
@@ -67,6 +71,53 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     source_limits(folder, exe, level)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def fixture_limits(folder, compiler, level, tools):
+    zero = (ROOT / "tests/cases/zero.c100").read_bytes()
+    raw = command([compiler, "--print-result"], zero)
+    guarded = command([compiler, "--test-print-result"], zero)
+    assert b"c100_fixture" not in raw and b"callq c100_fixture" in guarded
+    _, product = compile_module(folder, "guarded", guarded, level, tools)
+    assert command([product]) == command([compiler, "--test-interpret"], zero) == b"0\n"
+
+    def inherited():
+        # Neither an ignored signal nor a blocked signal may suppress a limit.
+        for sig in (signal.SIGALRM, signal.SIGXFSZ):
+            signal.signal(sig, signal.SIG_IGN)
+        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM, signal.SIGXFSZ])
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+    # A stricter caller limit must win. Test each path with regular output.
+    for args in ([product], [compiler, "--test-interpret"]):
+        with (folder / "fixture.out").open("wb") as out:
+            result = subprocess.run(args, input=zero, stdout=out, stderr=subprocess.PIPE,
+                                    preexec_fn=inherited, timeout=20)
+            assert result.returncode == -signal.SIGXFSZ, result
+            assert out.tell() == 0
+
+    if level != 2:
+        return
+    # Stall the compiler before EOF. Run a busy native fixture concurrently.
+    src = b"module busy; i32 main(){while(true){}return 1;}"
+    _, busy = compile_module(folder, "busy-guarded",
+                             command([compiler, "--test-print-result"], src), level, tools)
+    workers = []
+    try:
+        for args in ([compiler, "--test-interpret"], [busy]):
+            start = time.monotonic()
+            child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, preexec_fn=inherited)
+            workers.append((start, child))
+        for start, child in workers:
+            assert child.wait(timeout=25) == -signal.SIGALRM, (child.args, child.returncode)
+            assert time.monotonic() - start >= 14
+            assert child.communicate() == (b"", b"")
+    finally:
+        for _, child in workers:
+            if child.poll() is None:
+                child.kill()
+            child.communicate()
 
 
 def frame_limit(folder, compiler, level, tools):

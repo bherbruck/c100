@@ -381,7 +381,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                         $20 !~ /^469331376167347814[67]$/ || witnesses[$20]++) reject()
                     trials++
                 }
-                else if (mode=="--interpret" && NF==7 && $4==$2) suite++
+                else if (mode=="--test-interpret" && NF==7 && $4==$2) suite++
                 else if (mode=="--format-map") maps++
                 else if (mode=="--lock-project" && NF==7 && $4==$2) lock++
                 else if (mode=="--inventory-strict-locked" && NF==7 && $4==$2) strict++
@@ -569,6 +569,11 @@ exercise_cli() {
         }
         if ($2=="/install/bin/c100-ir") {
             compiles++
+            if ($6=="--test-interpret" || $6=="--test-print-result") {
+                if (NF!=7 || $4!=$2) reject()
+                if ($6=="--test-interpret") boundedVM++
+                else boundedNative++
+            }
             if ($6=="--replay-proof-project-locked" && $8=="midpoint@ordered-quotient-v1") {
                 if ($4!=$2 || NF!=9) reject()
                 pinnedProofs++
@@ -683,7 +688,7 @@ exercise_cli() {
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
-            fixtures!=78 || verdicts!=136 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
+            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*
