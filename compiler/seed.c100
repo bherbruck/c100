@@ -10440,7 +10440,31 @@ void variantBounds(bool first,i32 loop) {
     }
 }
 
+// Test the actual operand width. For an unsigned comparison x<y,
+// no value can make the test true when x is MAX or y is zero.
+// Only direct identifiers and literals qualify. Both operands and
+// all header obligations have already been checked.
+bool emptyLoopTest(i32 test) {
+    i32 op=kind(test);
+    if (op!=60 && op!=62) { return false; }
+    i32 ty=io_get(OPERAND,test);
+    if (integerWidth(ty)<=0) { return false; }
+    i32 x=io_get(LEFT,test);
+    i32 y=io_get(RIGHT,test);
+    if (op==62) { i32 swap=x; x=y; y=swap; }
+    if (kind(x)==INT && kind(y)==ID) { return magnitude(x,0)==literalLimit(ty,0); }
+    if (kind(y)==INT && kind(x)==ID) { return magnitude(y,0)==0; }
+    return false;
+}
+
+// LOOP_HEADER normally holds a range snapshot, with -1 marking a
+// break. A separate sentinel records an impossible header without a
+// scan of the fact stack on each assignment. Nested loops save and
+// restore this slot, so neither arm facts nor inner breaks can set it.
+const i32 EMPTY_LOOP_HEADER= -2;
+
 void backedge(i32 loop) {
+    if (reg(LOOP_HEADER)==EMPTY_LOOP_HEADER) { return; }
     invariants(false);
     variantBounds(false,loop);
 }
@@ -10530,11 +10554,16 @@ void loopHeader(i32 test) {
     i32 ignored = rangeExpr(test, 0);
     save(LOOP_HEADER, reg(RANGE_HEAD));
     branchFacts(test,true);
+    if (terminating(reg(CURRENT)) && emptyLoopTest(test)) {
+        save(LOOP_HEADER,EMPTY_LOOP_HEADER);
+        rangeEdge(DEAD_ARM,0,0);
+    }
 }
 
 void loopExit(i32 test, i32 leaves, i32 framed,i32 loop) {
     if (leaves == 0) { backedge(loop); }
     // A break can bypass the next invariant check and false loop test.
+    // An impossible test also discards every body fact.
     if (reg(LOOP_HEADER) < 0) { save(RANGE_HEAD, framed); return; }
     save(RANGE_HEAD, reg(LOOP_HEADER));
     rangePredicate(test, false, true, 0);
@@ -11059,8 +11088,9 @@ i32 statement() {
             reject(400, t);
         }
         if (provingLoop()) {
-            if (k == BREAK) { save(LOOP_HEADER, -1); }
-            else { backedge(reg(LOOP_TOKEN)); }
+            if (k == BREAK) {
+                if (reg(LOOP_HEADER)!=EMPTY_LOOP_HEADER) { save(LOOP_HEADER, -1); }
+            } else { backedge(reg(LOOP_TOKEN)); }
         }
         if (k == CONTINUE) { loopLoans(reg(LOOP_TOKEN), true, false); }
         saveLoans(io_get(LINK, reg(LOOP_TOKEN)), exitLoans(), true);
@@ -11487,7 +11517,11 @@ i32 valueStatement(i32 t, i32 k) {
                     rangeEdge(ASSERT_TAG,s,reg(LAST_EXPR));
                     rangeEdge(ASSERT_NEXT,0,at()+1);
                 }
-                i32 key = rangeExpr(reg(LAST_EXPR), 0);
+                // Keep the write log, ownership checks and emitted guards
+                // even when no iteration reaches the assignment.
+                i32 key=reg(LAST_EXPR);
+                if (reg(LOOP_TOKEN)==0 || reg(LOOP_HEADER)!=EMPTY_LOOP_HEADER ||
+                    access!=0 || integerWidth(valueType(target))<=0) { key=rangeExpr(key,0); }
                 if (access == 0 && tracked(valueType(target))) {
                     rangeEdge(0, s, key);
                     // Semicolons identify the ordered log of typed writes.

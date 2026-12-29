@@ -155,6 +155,14 @@ zero resets the value, so a subsequent decrement needs a new lower
 bound. The checker still verifies both operands of the multiplication.
 For example, `(n - 2) * 0` can trap when `n == 1`.
 
+A strict comparison of an unsigned identifier against the endpoints
+can rule out all iterations. Examples are `n > 255` for a byte and
+`n < 0` for any unsigned width. The checker still checks the header,
+types, names and ownership, and emits ordinary runtime guards. It
+can omit progress obligations and proofs for unsigned assignments
+and returns on this unreachable path. The exclusion expires on loop
+exit. A non-strict comparison at the same bound can reach the body.
+
 Unsigned division by a constant greater than one gives strict progress
 only when the dividend is positive. Modulo by a positive divisor
 produces a result below the divisor, which proves progress if the
