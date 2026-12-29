@@ -115,8 +115,7 @@ before checking the imported bodies must match byte for byte, including
 the exact set of written pages across all 23 banks. A new worker starts
 with zero-filled banks. It restores the saved state after import checking,
 checks every entry body and runs the remaining whole-program checks.
-An invalid edit cannot publish the worker's snapshot. Native, guarded
-and generic compilations use their existing paths. The scalar project
+An invalid edit cannot publish the worker's snapshot. Guarded and generic compilations use their existing paths. The scalar project
 path above is unchanged.
 
 The two snapshots share the existing 6 MiB lexical storage with the
@@ -139,3 +138,32 @@ python3 bench/import-prefix.py "$BEFORE/bin/c100" "$AFTER/bin/c100"
 python3 bench/live-compiler.py "$BEFORE/bin/c100-ir" "$AFTER/bin/c100-ir" \
     build/subject.c100 --reuse-both --rounds 31
 ```
+
+## Native projects
+
+The [first series](import-native.json) and [repeat](import-native-repeat.json)
+used the same classifier with the 0.134 library. This version imports 45
+functions and defines five. Each compiler processed 72 measured edits in
+eight commands, each with two warmups and nine samples. We used the VM
+protocol above with native tools enabled. Both versions emitted one
+function and reused 49 native bodies on **every** edit.
+
+| Compiler | Checked | Median ms | P95 ms | Mean body phase ms | Mean native phase ms | CPU ms per command |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| dbba1c8 | 50 | 183.65 | 269.84 | 39.82 | 118.60 | 1,313.72 |
+| e086128 | 5 | 135.67 | 197.41 | 6.30 | 113.34 | 1,153.83 |
+
+The body phase includes comparing and restoring pages. The native phase
+includes LLVM and the linker. It dominates the remaining time. Peak
+process memory was 47,612 KiB for both. This shared host ran concurrent
+builds, so the measurements do not establish an isolated throughput rate.
+Build both revisions using the same procedure as above. Run this twice.
+
+```sh
+python3 bench/import-prefix.py "$BEFORE/bin/c100" "$AFTER/bin/c100" \
+    --native "$C100_LLC" "$C100_LD"
+```
+
+The [native test](../tools/test_seed_live.py) also restricts file
+descriptors during a patch. The worker fails without replacing the
+previous callable, leaking a descriptor or poisoning the next reload.

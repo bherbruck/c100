@@ -484,8 +484,10 @@ bin/c100 live --project hot --locked pins --native /usr/bin/llc /usr/bin/ld
 The [interpreter's project rules](direct-dist.md#reload-a-project-in-the-interpreter)
 also apply here. Every candidate reloads the full graph through the
 original directory grants. The checker can [reuse scalar bodies across
-imports](direct-dist.md#reuse-scalar-bodies-across-imports). Other graphs
-receive full body checks. A stale dependency lock rejects an edit even
+imports](direct-dist.md#reuse-scalar-bodies-across-imports). The native checker
+can also [restore checked imports](../bench/project-reuse.md#native-projects)
+for a same-width decimal return edit in a complex entry. The native
+patch planner independently compares the resulting definitions. A stale dependency lock rejects an edit even
 when its machine code would be unchanged.
 Only a fresh `main.c100.lock` in the granted directory can authorize
 changed dependencies. The interface comparison checks module names,

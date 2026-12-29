@@ -1862,8 +1862,15 @@ instructions when an imported implementation changes but its interface
 stays the same. Only the entry module can publish handles.
 A failed edit leaves the last published graph available for reuse.
 
+Complex unguarded graphs without templates have a separate
+[import cache](../bench/project-reuse.md#what-qualifies-for-reuse).
+Both VM and native project sessions can restore the state after checking
+the imports when only decimal digits in simple entry return statements
+change. Width, the rest of the source and every input bank must match.
+All entry bodies and the final proof and effect passes still run.
+
 Static proofs, termination claims, templates, records, borrowing and
-tasks keep the graph on the full checking path. An inferred callback
+tasks exclude the per-function scalar path. An inferred callback
 can also exclude a snapshot from future reuse. Contracts require full
 checking with one exception. A single guarded ordered quotient over
 its two parameters and a positive literal can retain other scalar
