@@ -451,7 +451,7 @@ def exercise(folder, archive):
     publication_manifest(install, original)
     tools = folder / "unix tools"
     tools.mkdir()
-    for name in ("mkdir", "mktemp", "rm", "cp", "mv", "cmp", "cat", "wc"):
+    for name in ("mkdir", "mktemp", "rm", "cp", "mv", "cmp", "cat"):
         (tools / name).symlink_to(shutil.which(name))
     ld = shutil.which(os.environ.get("C100_LD", "ld"))
     llc = shutil.which(os.environ.get("C100_LLC", "llc"))
@@ -590,7 +590,10 @@ esac
     assert denied.returncode == 2 and not proof.exists() and not denied.stdout, denied
     assert b"invalid project publication inputs" in denied.stderr, denied
     (tools / "stat").symlink_to(shutil.which("stat"))
+    # Only the native translation checks in the CI suite still need wc.
+    (tools / "wc").symlink_to(shutil.which("wc"))
     installed_ci(folder, dest, env)
+    (tools / "wc").unlink()
     (tools / "stat").unlink()
     (tools / "dd").unlink()
     assert inventory(dest) == original

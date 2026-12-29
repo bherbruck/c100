@@ -4252,6 +4252,22 @@ i32 manifestPlan(i32 start) {
     return suiteRequest(count,action);
 }
 
+// Before copying the manifest or a case, bound its original raw bytes.
+// A NUL is data here. Only the parser or UTF-8 validator of the private
+// copy can accept it for execution and must confirm the same length.
+i32 suiteSize() {
+    i32 lo=1;
+    i32 hi=4194304;
+    if (io_read(0)<0 || io_read(hi)>=0) { return 2; }
+    while (lo<hi) {
+        i32 mid=(lo+hi)/2;
+        if (io_read(mid)<0) { hi=mid; }
+        else { lo=mid+1; }
+    }
+    i32 written=io_number(lo);
+    return io_finish();
+}
+
 // Accept a nonblank UTF-8 fixture even when a lexer error is the test.
 i32 fixture() {
     i32 p=0;
@@ -8574,6 +8590,7 @@ i32 main() {
         if (io_read(0)==67) { return scheduleWords(); }
         return witnessWords();
     }
+    if (io_mode()==149) { return suiteSize(); }
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
         if (io_read(0)==33 && (io_read(1)==88 || io_read(1)==120)) {

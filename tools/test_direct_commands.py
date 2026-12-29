@@ -5726,6 +5726,23 @@ exec "${0%/*}/c100-plan.saved" "$@"
             for receipt in ("", size, "0+", size + "++", size + "+extra"):
                 for options in ((), ("--lint",)):
                     assert not run(2, *options, RECEIPT=receipt).stdout
+            # An independent pre-copy measurement must agree with the
+            # parser for the manifest and the validator for each fixture.
+            planner.write_text("""#!/bin/sh
+if [ "${1-}" = --editor-buffer ]; then
+    if [ "$MEASURE" = manifest ] || [ -e measured ]; then
+        printf '%s' "$SIZE"
+        exit 0
+    fi
+    : > measured
+fi
+exec "${0%/*}/c100-plan.saved" "$@"
+""")
+            for measured in ("manifest", "fixture"):
+                for value in ("", "0", "1", "+1", "4194305", size + "x"):
+                    for options in ((), ("--lint",)):
+                        assert not run(2, *options, MEASURE=measured, SIZE=value).stdout
+                        (folder/"measured").unlink(missing_ok=True)
             planner.write_text("""#!/bin/sh
 if [ "${1-}" = --project-locked ]; then printf '%s' "$PLAN"; exit 0; fi
 exec "${0%/*}/c100-plan.saved" "$@"
@@ -5784,6 +5801,12 @@ exec "$tool" "$@"
 def manifest_protocol(folder, entry):
     planner = folder/"bin/c100-plan"
     valid = '[' + entry + ']'
+
+    for raw, expected in ((b"", b""), (b"a\0b", b"3"), (b"x"*4194304, b"4194304"),
+                          (b"x"*4194305, b"")):
+        p = subprocess.run([planner, "--editor-buffer"], input=raw, env={"PATH":""},
+                           capture_output=True, timeout=10)
+        assert p.returncode == (0 if expected else 2) and p.stdout == expected, p
 
     def check(raw, status=0):
         p = subprocess.run([planner, "--symbols"], input=raw, env={"PATH":""},

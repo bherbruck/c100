@@ -1793,7 +1793,7 @@ manifest_current() {
         cmp -s -- "$source" "$work/manifest" || fail 'manifest or suite directory changed'
     (directory_names "$cases") > "$work/current"
     cmp -s -- "$work/current" "$work/names" || fail 'fixture directory changed during test'
-    while IFS="$tab" read -r want offset name; do
+    while IFS="$tab" read -r want offset bytes name; do
         [ -f "$cases/$name" ] && [ ! -L "$cases/$name" ] &&
             cmp -s -- "$cases/$name" "$work/cases/$name" || fail "fixture changed: $name"
     done < "$work/list"
@@ -1841,14 +1841,20 @@ case_translation() {
         *) fail 'invalid native test action' ;;
     esac
 }
+# Keep the pre-copy cap independent of the private copy's validator.
+suite_size() {
+    length=$("$bin/c100-plan" --editor-buffer < "$1") || fail "cannot inspect $1"
+    case $length in ''|0*|*[!0-9]*) fail 'invalid byte count' ;; esac
+    [ "$length" -le "$2" ] || fail "oversized suite input $1"
+}
 manifest_suite() {
     scratch
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'expected a regular manifest'
     directory "$root/cases"
     cases=$path
     exec 7< "$root" 8< "$cases"
-    manifest_bytes=$(wc -c < "$source")
-    [ "$manifest_bytes" -le 1048576 ] || fail 'oversized manifest'
+    suite_size "$source" 1048576
+    manifest_bytes=$length
     cp -P -- "$source" "$work/manifest" || fail 'cannot snapshot manifest'
     [ -f "$work/manifest" ] && [ ! -L "$work/manifest" ] || fail 'invalid manifest snapshot'
     (directory_names "$cases") > "$work/names"
@@ -1859,32 +1865,32 @@ manifest_suite() {
 '
     rows=${plan##*:}
     case $plan in *"$lf=$actions:$manifest_route:$rows") ;; *) fail 'incomplete test plan' ;; esac
-    printf '%s\n' "${plan%"$lf"*}" > "$work/list"
+    printf '%s\n' "${plan%"$lf"*}" > "$work/request"
     seen=0
     mkdir "$work/cases"
     : > "$work/results"
     tab=$(printf '\t')
+    : > "$work/list"
     while IFS="$tab" read -r want offset name; do
         case $name in */*|'') fail 'invalid case name' ;; esac
         input=$cases/$name
         local_case=$work/cases/$name
         [ ! -e "$local_case" ] || fail 'duplicate case name'
         [ -f "$input" ] && [ ! -L "$input" ] || fail "invalid fixture $name"
-        length=$(wc -c < "$input") || fail "cannot inspect fixture $name"
-        [ "$length" -le 4194304 ] || fail "oversized fixture $name"
+        suite_size "$input" 4194304
         cp -P -- "$input" "$local_case" || fail 'cannot snapshot fixture'
         [ -f "$local_case" ] && [ ! -L "$local_case" ] || fail 'invalid snapshot'
         receipt=$("$bin/c100-plan" --format-map < "$local_case") || fail "invalid source bytes in $name"
         [ "$receipt" = "$length+" ] || fail "incomplete fixture check for $name"
+        printf '%s\t%s\t%s\t%s\n' "$want" "$offset" "$length" "$name" >> "$work/list"
         if [ "$manifest_route" = 0 ]; then printf '\001%s\000' "$name" >> "$work/results"; fi
         seen=$((seen+1))
-    done < "$work/list"
+    done < "$work/request"
     [ "$seen+" = "$rows" ] && [ "$seen" -gt 0 ] || fail 'incomplete fixture set'
     manifest_current
-    while IFS="$tab" read -r want offset name; do
+    while IFS="$tab" read -r want offset bytes name; do
         if [ "$manifest_route" = 0 ]; then break; fi
         local_case=$work/cases/$name
-        bytes=$(wc -c < "$local_case")
         status=0
         "$bin/c100-ir" --test-interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
         if [ "$manifest_route" = 1 ]; then case_result I 0 >> "$work/results"; continue; fi
