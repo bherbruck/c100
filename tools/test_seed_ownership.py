@@ -57,6 +57,57 @@ i32 main(){
 }
 """
 
+# All outer slots use A, while their implementations refer to B.
+# Shared pointers preserve the read contract, owners transfer once, and
+# editing through a borrowed callback writes to the original binding.
+POINTER_ALIASES = """module nested;
+type A=fn(i32 n)->i32 #requires(n>0);
+type B=fn(i32 x)->i32 #requires(x>0);
+type Inspect=fn(A*)->i32;
+type Consume=fn(own A*)->i32;
+type Edit=fn(mut Option<A>*)->i32;
+type Other=fn(mut Option<B>*)->i32;
+type Borrow=fn_ref(mut A*)->i32;
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+i32 read(B* p){return (*p)(41);}
+i32 take(own B* p){auto saved=*p;free(p);return saved(41);}
+i32 replace(mut B* p){*p=dec;return (*p)(43);}
+i32 apply(Borrow f,mut A* p){return f(p);}
+i32 clear(mut Option<B>* p){
+    match(*p){
+        Some(f)=>{*p=None;return f(41);}
+        None=>{return 0;}
+    }
+}
+T id<T>(T f){return f;}
+i32 main(){
+    A op=inc;
+    Inspect peek=read;
+    #check(peek(&op)==42);
+    Consume consume=id::<Consume>(take);
+    auto heap=alloc(op);
+    #check(consume(move heap)==42);
+    Option<Other> saved=Some(clear);
+    Option<Edit> active=id::<Option<Edit>>(saved);
+    auto again=id::<Option<Other>>(active);
+    Option<A> slot=Some(op);
+    match(active){
+        Some(f)=>{#check(f(&mut slot)==42 && f(&mut slot)==0);}
+        None=>{return -1;}
+    }
+    match(again){
+        Some(f)=>{#check(f(&mut slot)==0);}
+        None=>{return -2;}
+    }
+    auto update=replace;
+    #check(apply(borrow_fn(update),&mut op)==42);
+    return op(43);
+}
+"""
+POINTER_ALIAS_TRAP = POINTER_ALIASES.replace("saved(41)", "saved(0)")
+
+
 POINTER_TRAP = """module callback_trap;
 type Read=fn(i32* p,i32 n)->i32 #requires(n>0);
 i32 get(i32* p,i32 n)#requires(n>0){return *p;}
@@ -65,6 +116,19 @@ i32 main(){i32 x=42;Read f=get;return f(&x,0);}
 
 POINTER_ERRORS = {
     "E0400": [
+        "type A=fn(i32 n)->i32 #requires(n>0);type B=fn(i32 x)->i32 #requires(x>1);"
+        "type F=fn(mut Option<A>*)->i32;i32 sink(mut Option<B>* p){return 0;}"
+        "i32 main(){F f=sink;return 0;}",
+        "type A=fn(i32)->i32 #pure;type B=fn(i32)->i32;"
+        "type F=fn(mut A*)->i32;i32 sink(mut B* p){return 0;}i32 main(){F f=sink;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32 #terminates;"
+        "type F=fn(A*)->i32;i32 sink(B* p){return 0;}i32 main(){F f=sink;return 0;}",
+        "type A=fn(i32)->i32;type B=async fn(i32)->i32;"
+        "type F=fn(A*)->i32;i32 sink(B* p){return 0;}i32 main(){F f=sink;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32;"
+        "type F=fn(A*)->i32;i32 sink(mut B* p){return 0;}i32 main(){F f=sink;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(mut A*)->i32;"
+        "i32 sink(own B* p){free(p);return 0;}i32 main(){F f=sink;return 0;}",
         "type F=fn(F*)->void;",
         "type F=fn(G*)->void;type G=fn(F*)->void;",
         "i32 main(){Read f=take;return 0;}",
@@ -72,6 +136,9 @@ POINTER_ERRORS = {
         "void put(i32* x){}i32 main(){Write f=put;return 0;}",
     ],
     "E0500": [
+        "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(own A*)->i32;"
+        "i32 sink(own B* p){free(p);return 0;}i32 add(i32 n){return n+1;}"
+        "i32 main(){F f=sink;own A* p=alloc(add);auto loan=&*p;auto n=f(move p);return (*loan)(n);}",
         "type F=async fn(own i32*)->i32;",
         "type Ref=i32*;type F=fn()->Ref;",
         "type F=fn(Peek*)->i32;",
@@ -587,6 +654,8 @@ TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
 def thin_checks(src, out):
     compare(src, out, POINTER_CALLS)
     compare(src, out, POINTER_LAYOUTS)
+    compare(src, out, POINTER_ALIASES)
+    compare(src, out, POINTER_ALIAS_TRAP, b"T0004")
     compare(src, out, POINTER_TRAP, b"T0004")
     for code, cases in POINTER_ERRORS.items():
         for text in cases:

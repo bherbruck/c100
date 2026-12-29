@@ -2002,10 +2002,7 @@ bool tagSlotShape(i32 a, i32 b) {
 // Different spellings require full signature equality, including every
 // positional predicate. All alias contracts are bound before bodies.
 bool samePointer(i32 a, i32 b) {
-    if (a == b) { return true; }
-    if (!pointer(a) || !pointer(b) ||
-        (a-PTR_BASE)/PTR_STRIDE != (b-PTR_BASE)/PTR_STRIDE) { return false; }
-    return sameSlot(pointee(a),pointee(b));
+    return pointer(a) && pointer(b) && sameSlot(a,b);
 }
 
 // Only distinct callback aliases can require deferred checks for a
@@ -2233,6 +2230,13 @@ bool cachedSignature(i32 s) {
 
 bool slotMatch(i32 a, i32 b, bool layout) {
     if (a == b) { return true; }
+    // Inside a callback signature, compare pointer parameters just
+    // like ordinary arguments. Keep the access mode invariant. The
+    // pointee can itself be a callback or a tag containing one.
+    if (pointer(a) && pointer(b)) {
+        if ((a-PTR_BASE)/PTR_STRIDE != (b-PTR_BASE)/PTR_STRIDE) { return false; }
+        return slotMatch(pointee(a),pointee(b),layout);
+    }
     if (a >= 0 || b >= 0) { return sameTag(a,b,layout); }
     if (callbackRef(a) != callbackRef(b)) { return false; }
     if (!layout && (io_get(LINK,-a-1) != io_get(LINK,-b-1) ||

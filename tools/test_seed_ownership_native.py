@@ -57,6 +57,8 @@ def fixtures():
     yield scalar.IMMEDIATE_TRAP, b"T0006"
     yield scalar.POINTER_CALLS, 42
     yield scalar.POINTER_LAYOUTS, 42
+    yield scalar.POINTER_ALIASES, 42
+    yield scalar.POINTER_ALIAS_TRAP, b"T0004"
     yield scalar.POINTER_TRAP, b"T0004"
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42
@@ -235,7 +237,8 @@ def check(folder, compiler, tools):
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
         if source in (scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP,
-                      scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP):
+                      scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP,
+                      scalar.POINTER_ALIASES, scalar.POINTER_ALIAS_TRAP):
             assert command([compiler, "--interpret"], source.encode(), status) == reference[1 if status else 0]
         if source == PACKED:
             assert b"getelementptr i8, ptr %x" in ir
