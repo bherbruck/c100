@@ -5073,6 +5073,51 @@ def cache_admission(planner):
     check(b"IF"+header+debug+full)
 
 
+def native_records(planner, slot, image):
+    """Descriptor boundaries are strict. The record format and slot hash stay fixed."""
+    saved = slot.read_bytes()
+    digits, body = saved.split(b"\n", 1)
+    key = body[:int(digits)]
+    number = slot.name.split("-")[-1].encode()
+    assert body[len(key):] == image*2
+
+    with tempfile.TemporaryDirectory(dir=slot.parent) as tmp:
+        def joined(op, raw=key, payload=None, header=digits+b"\n", status=0):
+            launch = 'exec "$1" --lock-project'
+            for fd, data in enumerate((raw, payload), 3):
+                if isinstance(data, bytes):
+                    (Path(tmp)/str(fd)).write_bytes(data)
+                    launch += f' {fd}<{fd}'
+                elif data is None:
+                    launch += f' {fd}<&-'
+                else:
+                    launch += f' {fd}<{data}'
+            p = subprocess.run(["/bin/sh", "-c", launch, "sh", planner], input=b"\0"+op+header,
+                               cwd=tmp, env={"PATH":""}, capture_output=True, timeout=15)
+            assert p.returncode==status and not p.stderr and (not status or not p.stdout), (op, p)
+            return p.stdout
+
+        for op, payload, expected in ((b"K", None, number), (b"W", image, saved), (b"R", saved, image)):
+            packed = op+digits+b"\n"+key+(payload or b"")
+            p = subprocess.run([planner, "--compiler"], input=packed, env={"PATH":""},
+                               capture_output=True, timeout=15)
+            assert (p.returncode, p.stdout, p.stderr)==(0, expected, b""), op
+            assert joined(op, key, payload)==expected
+            for bad in (None, "/dev/null", ".", key[:-1], key+b"\0"):
+                joined(op, bad, payload, status=2)
+            for bad in (b"", b"0\n", b"0"+digits+b"\n", digits, digits+b"\n\0", b"512001\n"):
+                joined(op, key, payload, bad, status=2)
+            if payload:
+                # Same bytes if concatenated, wrong descriptor boundaries.
+                joined(op, key[:-1], key[-1:]+payload, status=2)
+                joined(op, key+payload[:1], payload[1:], status=2)
+                for missing in (None, "/dev/null", "."):
+                    joined(op, key, missing, status=2)
+        joined(b"W", key, image[:64], status=2)
+        for damaged in (b"", saved[:-1], saved+b"\0", b"x"+saved[1:]):
+            joined(b"R", key, damaged, status=3)
+
+
 def native_publication(planner, slot, image):
     """Neither a stale slot nor a prefix of a product can authorize a rename."""
     def check(raw, expected=b""):
@@ -5276,6 +5321,7 @@ exec "$REAL_LLC" "$@"
     original = build("miss")
     record, = cache.iterdir()
     saved = record.read_bytes()
+    native_records(folder/"bin/c100-plan",record,original)
     native_publication(folder/"bin/c100-plan",record,original)
     assert record.stat().st_mode & 0o777 == 0o600
     assert out.stat().st_ino != record.stat().st_ino

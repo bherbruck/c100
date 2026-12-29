@@ -1038,6 +1038,8 @@ exercise_cli() {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         # A hit checks both tool snapshots and the cached executable.
         # A miss repeats its publication checks after the output rename.
+        # Each cached build uses two descriptor requests: slot number
+        # and either the existing record or the new executable.
         # The compiler edit benchmark makes one separate --compiler call.
         # Five campaign reports use the planner. Offline fuzz and
         # enumeration each check the graph before and after the run.
@@ -1053,7 +1055,7 @@ exercise_cli() {
         # initial snapshot before the rejected source. Issuance adds two
         # more snapshots of the tools and the same output parent.
         baseProjectPlans=36+3
-        print projectPlans, "project plans,", reviewPlans, "proof and dispatch plans,", cachePlans, "cache plans"
+        print projectPlans, "project plans,", reviewPlans, "descriptor plans,", cachePlans, "cache plans"
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
@@ -1067,10 +1069,10 @@ exercise_cli() {
             plainFuzz!=1 || plainFinite!=1 || midpointChecks!=4 || finiteChecks!=2 ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
-            reviewPlans!=1+1+2*2+boundedNative || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
+            reviewPlans!=1+1+2*2+boundedNative+2*cacheLocks || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
-            cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||
+            cacheLocks!=2 || cacheHits!=1 || cachePlans!=10+8+1 || benchmarks!=1 ||
             keySizes!=2 || productSizes!=1 || apiInputs!=4 ||
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||

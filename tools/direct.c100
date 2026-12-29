@@ -1812,16 +1812,21 @@ bool staticImage(i32 base,i32 bytes) {
 }
 
 // The key includes its canonical decimal length and newline.
-i32 nativeKeyEnd(i32 first) {
+i32 nativePrefix(i32 first) {
     i32 stop=scheduleNumber(first,cast<u64>(CACHE_BYTES));
     if (stop<0 || io_read(first)==48 || io_read(stop)!=10) { return -1; }
-    i32 size=natural(first,stop);
-    if (size<1 || io_read(stop+size)<0) { return -1; }
-    return stop+1+size;
+    return stop+1;
 }
 
-i32 nativeSlot(i32 first,i32 end) {
-    i32 slot=1;
+i32 nativeKeyEnd(i32 first) {
+    i32 start=nativePrefix(first);
+    if (start<0) { return -1; }
+    i32 size=natural(first,start-1);
+    if (size<1 || io_read(start+size-1)<0) { return -1; }
+    return start+size;
+}
+
+i32 nativeSlot(i32 slot,i32 first,i32 end) {
     while (first<end) {
         slot=(slot*257+io_read(first))%65521;
         first=first+1;
@@ -1829,18 +1834,43 @@ i32 nativeSlot(i32 first,i32 end) {
     return slot;
 }
 
+// K selects a slot, R reads a candidate and W stages a record. Keep
+// the packed protocol for independent callers. The installed adapter
+// sends NUL op length LF, then separate regular files on 3 (key) and
+// 4 (record or product). Descriptor boundaries never enter the hash,
+// serialized record or executable, and cannot complete a short key.
 i32 nativeRecord(i32 op) {
-    i32 end=nativeKeyEnd(1);
-    if (end<0) { return 2; }
+    bool files=io_mode()==17;
+    i32 first=1;
+    if (files) { first=2; }
+    i32 prefix=nativePrefix(first);
+    if (prefix<0) { return 2; }
+    i32 size=natural(first,prefix-1);
+    if (size<1) { return 2; }
+    i32 key=prefix;
+    if (files) {
+        if (io_read(prefix)!= -1) { return 2; }
+        key=plannerFile(3);
+        if (key<0 || io_read(-2)!=key+size) { return 2; }
+    }
+    i32 end=key+size;
+    if (io_read(end-1)<0) { return 2; }
     if (op==75) {
         if (io_read(end)!= -1) { return 2; }
-        i32 done=io_number(nativeSlot(1,end));
+        i32 slot=nativeSlot(1,first,prefix);
+        i32 done=io_number(nativeSlot(slot,key,end));
         return io_finish();
     }
     i32 base=end;
+    if (files) {
+        base=plannerFile(4);
+        if (base!=end+1) { return 2; }
+    }
     if (op==82) {
-        if (!sameRange(1,end,end)) { return 3; }
-        base=end+end-1;
+        if (!sameRange(first,prefix,base)) { return 3; }
+        base=base+prefix-first;
+        if (!sameRange(key,end,base)) { return 3; }
+        base=base+size;
     }
     i32 finish=base;
     while (io_read(finish)>=0) { finish=finish+1; }
@@ -1851,7 +1881,9 @@ i32 nativeRecord(i32 op) {
         copyRange(base,base+bytes/2);
     } else {
         if (!staticImage(base,bytes)) { return 2; }
-        copyRange(1,finish);
+        copyRange(first,prefix);
+        copyRange(key,end);
+        copyRange(base,finish);
         copyRange(base,finish);
     }
     return io_finish();
@@ -7964,7 +7996,7 @@ i32 cachePublication() {
         io_read(stop)!=0 || !sameRange(2,stop,stop+1)) { return 2; }
     i32 key=stop+stop-1;
     i32 record=nativeKeyEnd(key);
-    if (record<0 || nativeSlot(key,record)!=natural(3,endDigits(3)) ||
+    if (record<0 || nativeSlot(1,key,record)!=natural(3,endDigits(3)) ||
         !sameRange(key,record,record)) { return 2; }
     i32 base=record+record-key;
     i32 end=base;
@@ -8604,7 +8636,9 @@ i32 entryFailure() {
 i32 main() {
     if (io_mode()==17) {
         if (io_read(0)!=0) { return 2; }
-        if (io_read(1)==65) { return caseTranslation(); }
+        i32 op=io_read(1);
+        if (op==75 || op==82 || op==87) { return nativeRecord(op); }
+        if (op==65) { return caseTranslation(); }
         if (io_read(1)==110) { return normalizeSchedule(); }
         if (io_read(1)==84 || io_read(1)==80) { return scheduleFiles(io_read(1)==80); }
         return guardInputs();
