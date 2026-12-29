@@ -926,9 +926,9 @@ compilers with different analysis reasons.
 
 ### Standard library coverage
 
-Stage zero and the standalone compiler both prove all 1,976 obligations
+Stage zero and the standalone compiler both prove all 1,977 obligations
 for an entry importing all 26 standard modules. The test compares each
-source occurrence. The worker policy adds 56 obligations. Eight obligations come from `std.net.with_connection`
+source occurrence. The worker policy adds 57 obligations. Eight obligations come from `std.net.with_connection`
 and six from `std.net.with_datagrams`. The new `std.net.with_peer` adds
 three indirect calls for dialing, handling the connection and closing it. The bounded server loop adds
 two thin callback checks and one counter overflow check. Its shared

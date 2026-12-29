@@ -139,6 +139,8 @@ both optimization settings. Keep timing separate from CI correctness.
 - [ ] [#10](https://github.com/bherbruck/c100/issues/10) The
   [opt-in C100 policy](seed-parallel-map.md#opt-in-cpu-limits) caps
   workers from caller-supplied limits, including affinity and quota.
+  [Measured per-lane minimums](../bench/worker-grain.md) can keep
+  cheap maps on the caller. The best width depends on worker cost.
   [Range claims](../bench/map-ranges.md) reduce queue traffic on large
   uniform integer maps. Variable-cost jobs retain per-item scheduling.
   Measure the serial crossover with uncontended CPUs, coordinate

@@ -346,6 +346,8 @@
 - bench/watch-compiler.json
 - bench/watch-compiler.py
 - bench/watch-incremental.json
+- bench/worker-grain.json
+- bench/worker-grain.md
 - bench/worker_limits.py
 - bench/worker_sample.c100
 - bench/worker_sample.ll

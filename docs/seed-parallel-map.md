@@ -178,7 +178,7 @@ of each staged word and leaves neighboring bytes untouched.
 
 Add `import std.workers;` to a module to choose a worker count from
 a caller-supplied snapshot. The [policy](../std/workers.c100) is part
-of the standard library. Its seven functions are pure and terminating.
+of the standard library. Its eight functions are pure and terminating.
 No C frontend or host calls are needed by the policy. For example,
 on a host with eight CPUs online, a six-CPU mask and 3.5 CPUs of quota,
 one synchronous caller can use three lanes.
@@ -200,6 +200,17 @@ zero or inconsistent observations select serial execution. The
 budget is divided among the declared concurrent callers, rounding
 down with a minimum of one lane per caller. The final width cannot
 exceed the request or the number of elements.
+
+For cheap workers, call `workers.plan_grain(count, requested, limits, minimum)`
+with a measured minimum number of elements per lane. A minimum of zero or
+one keeps the original plan. Otherwise the cap is
+`max(1, count / minimum)` with integer division. For 192 elements and
+three available lanes, a minimum of 96 permits two lanes and 128 selects
+the caller alone. Only a reduction changes the reason to `Grain`.
+Invalid, empty and already serial plans keep their width and reason.
+This controls dispatch width. Queue claims and logical indices stay the
+same. See the [measurements](../bench/worker-grain.md) before picking a
+minimum for a particular worker.
 
 - `width` goes into `parallel_map` or `parallel_try_map`. Empty work
   passes one and launches nothing. Invalid requests pass through even
@@ -251,7 +262,7 @@ checking results. Timing covers the map, excluding selection.
 ```sh
 python3 tools/test_worker_limits.py --stream build/c100-ir
 taskset -c 0-2 python3 bench/worker_limits.py --stream build/c100-ir \
-  --backend threads --case geometry --limit 4 --request 8 --callers 2
+  --backend threads --case geometry --limit 4 --request 8 --callers 2 --minimum 96
 ```
 
 #### Standalone CPU observation probe

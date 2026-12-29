@@ -15,7 +15,7 @@ POLICY = Path(__file__).resolve().parents[1] / "std/workers.c100"
 MODES = {"threads": "--threads-result", "pool": "--print-result",
          "serial": "--serial-result", "isolated": "--isolated-result"}
 REASONS = ("Invalid", "Empty", "Serial", "Missing", "Requested", "Online",
-           "Affinity", "Quota", "User", "Shared", "Length")
+           "Affinity", "Quota", "User", "Shared", "Length", "Grain")
 
 
 def stream_policy():
@@ -85,14 +85,14 @@ def snapshot_source(snapshot, user, callers, serial):
     return "\n    ".join(lines), limits(online, affinity, quota, period, unlimited, user, callers, serial)
 
 
-def program(case, request, setup):
+def program(case, request, setup, minimum=1):
     count, rounds = pool.CASES[case]
     # Keep the checked policy and the timed loop in one stream module so
     # even --isolated-result runs the exact requested backend.
     src = pool.program(case, "choice.width", rounds + 1).decode()
     start = "module jobs;"
     assert src.startswith(start) and src.count("i32 main(){") == src.count("return 42;") == 1
-    selection = setup + f"\n    auto choice = plan({count}, {request}, observed);"
+    selection = setup + f"\n    auto choice = plan_grain({count}, {request}, observed, {minimum});"
     # Emit the count and reason after every map and result check completes.
     report = "\n".join(f"if (choice.reason == Reason.{reason}) {{ "
                        f"return {32*i} + cast<i32>(choice.active); }}"
@@ -104,7 +104,7 @@ def program(case, request, setup):
 def measure(args, folder):
     snapshot = observe()
     setup, facts = snapshot_source(snapshot, args.limit, args.callers, args.backend == "serial")
-    source = program(args.case, args.request, setup)
+    source = program(args.case, args.request, setup, args.minimum)
     module = subprocess.check_output([args.stream, MODES[args.backend]], input=source)
     calls = pool.CASES[args.case][1] + 1
     tools = pool.native_tools()
@@ -131,7 +131,7 @@ def measure(args, folder):
     if not 1 <= active <= 16 or not 2 <= reason < len(REASONS):
         raise ValueError("invalid worker plan")
     return {"case": args.case, "backend": args.backend, "requested": args.request,
-            "limits": facts, "affinity": snapshot[1], "active": active, "reason": REASONS[reason],
+            "minimum": args.minimum, "limits": facts, "affinity": snapshot[1], "active": active, "reason": REASONS[reason],
             "compiler": pool.digest(args.stream.read_bytes()), "source": pool.digest(source),
             "cold": pool.summary([x[0] for x in samples]),
             "warm": pool.summary([t for x in samples for t in x[1:]]), "raw_ns": samples}
@@ -145,11 +145,12 @@ def main():
     parser.add_argument("--request", type=int, default=16)
     parser.add_argument("--limit", type=int, default=16)
     parser.add_argument("--callers", type=int, default=1)
+    parser.add_argument("--minimum", type=int, default=1, help="minimum items per active lane")
     parser.add_argument("--trials", type=int, default=9)
     args = parser.parse_args()
     if not (1 <= args.request <= 16 and 1 <= args.limit < 1 << 64
-            and 1 <= args.callers < 1 << 64 and args.trials > 0):
-        parser.error("request must be 1..16, limit and callers positive usize, trials positive")
+            and 1 <= args.callers < 1 << 64 and 0 <= args.minimum < 1 << 64 and args.trials > 0):
+        parser.error("request must be 1..16, limit and callers positive usize, minimum a usize, trials positive")
     with tempfile.TemporaryDirectory() as folder:
         print(json.dumps(measure(args, Path(folder))))
 

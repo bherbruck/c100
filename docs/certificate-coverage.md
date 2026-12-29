@@ -47,8 +47,8 @@ specific proofs use [the publication gate](build-certificates.md).
 
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
-replay operations in stage zero. Of 199 named functions across 26 standard modules,
-42 have replayable claims and 157 remain unsupported, including the eight
+replay operations in stage zero. Of 200 named functions across 26 standard modules,
+42 have replayable claims and 158 remain unsupported, including the eight
 TLS control, transfer and budget helpers,
 `std.real.sqrt` and the `std.net` functions `with_connection`, `with_peer`, `with_datagrams` and
 `after_close`. The additional
@@ -60,7 +60,7 @@ the ASCII scan and JSON punctuation helpers are tested separately. All eight
 functions in [std.io](../std/io.c100) have replayable claims.
 
 The [standalone checker](seed-certificates.md) matches the stage-zero
-classification on all 199 declarations, including the eight typed reads
+classification on all 200 declarations, including the eight typed reads
 and writes in `std.io`. These counts are separate from the symbolic
 safety inventory.
 

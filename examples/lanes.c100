@@ -12,6 +12,11 @@ i32 main() {
     // With 3.5 CPUs of quota, cap four requested workers at three.
     auto choice = workers.plan(5, 4, limits);
     #check(choice.width == 3 && choice.reason == workers.Reason.Quota);
+    // For a cheap worker, request at least three items per lane.
+    auto small = workers.plan_grain(5, 4, limits, 3);
+    #check(small.active == 1 && small.reason == workers.Reason.Grain);
+    auto larger = workers.plan_grain(8, 4, limits, 3);
+    #check(larger.active == 2 && larger.reason == workers.Reason.Grain);
     // An empty batch still needs a valid width. It runs no jobs.
     auto empty = workers.plan(0, 4, limits);
     #check(empty.width == 1 && empty.active == 0);
