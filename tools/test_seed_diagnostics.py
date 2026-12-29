@@ -1867,6 +1867,76 @@ def manifest_diagnostics(cli, zero):
     print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
 
 
+def statement_errors(cli, zero):
+    """Compare complete reports including syntax priority and dead statement ranges."""
+    discard = "Expression statement must be a void call or void await"
+    missing = "Return value required"
+    dead = "Unreachable statement"
+    loop = "Expected an enclosing loop"
+    writable = "Expected a writable place"
+    cases = [
+        ("i32 f(){return;}", missing),
+        ("async bool f(){return;}", missing),
+        ("i32 f(bool c){if(c){return;}return 2;}", missing),
+        ("void f(){auto g=fn()->i32{return;};}", missing),
+        ("void f(){break;}", loop),
+        ("void f(){if(true){continue;}}", loop),
+        ("void f(){while(true){break;}continue;}", loop),
+        ("void f(){while(true){auto g=fn()->void{break;};break;}}", loop),
+        ("void f(){return;missing();}", dead),
+        ("void f(){if(true){return;}else{return;}i32 x=1;}", dead),
+        ("void f(){while(true){continue;i32 x=1;}}", dead),
+        ("void f(){while(true){break;continue;}}", dead),
+        ("void f(){return;while(true){break;}}", dead),
+        ("void f(){return;{i32 x=1;}}", dead),
+        ("void f(){return;#check(false);}", dead),
+        ("void f(){i32 x=1;x+1;}", discard),
+        ("void f(){missing+unknown;}", discard),
+        ("void f(){missing;}", discard),
+        ("void f(){None;}", discard),
+        ("void f(){1=2;}", writable),
+        ("void f(){const i32 a=1;a=2;}", writable),
+        ("void f(){i32 a=1;(a+1)=2;}", writable),
+        ("void f(){i32 a=1;auto p=&a;*p=2;}", writable),
+        ("void f(){i32 a=1;*(&mut a)=2;}", writable),
+        ("void f(){return (1+2);}", "Expected void, got i32"),
+        ("void f(){return true;}", "Expected void, got bool"),
+        ("void f(){return 1.0;}", "Expected void, got f64"),
+        ("void f(){return [1,2];}", "Expected void, got array"),
+        ("void f(){i32 a=1;return &a;}", "Expected void, got pointer"),
+        ("void f(){i32[2] a=[1,2];return view(a,0,1);}", "Expected void, got slice"),
+        ("i32 g(){return 1;} void f(){return g();}", "Expected void, got i32"),
+        ("void f(){return fn()->i32{return 2;};}", "Expected void, got function"),
+        ("void g(){} i32 f(){return g();}", "Expected i32, got void"),
+        ("void g(){} void f(){auto x=g();}", "Expected a value"),
+        ("void g(){} void f(){return g();}", "Expected a value"),
+        ("void f(){return Some(1);}", "Expected an Option or Result type for 'Some'"),
+        ("void f(){auto x=None;}", "Expected an Option or Result type for 'None'"),
+        ("i32 f(){return Err(1);}", "Expected an Option or Result type for 'Err'"),
+        ("void f(){return f(1);}", "Too many arguments"),
+    ]
+    priority = [
+        ("void f(){return missing;}", "E0301", "Unknown name 'missing'"),
+        ("void f(){break x;}", "E0100", "Expected ';'"),
+        ("i32 f(){return}", "E0100", "Expected expression"),
+        ("void f(){return;return (1+;}", "E0100", "Expected expression"),
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "statements.c100"
+        for body, code, message in [(b, "E0400", m) for b, m in cases] + priority:
+            src.write_text("module demo; /* α */\r\n" + body)
+            reports = [json.loads(run(tool, "check", src, "--json", status=1)) for tool in (zero, cli)]
+            assert reports[0] == reports[1], (body, reports)
+            d, = reports[0]["diagnostics"]
+            assert (d["code"], d["message"]) == (code, message), (body, d)
+
+        src.write_text("module demo; void f(){return;} i32 main(){i32 n=0;"
+                       "while(true){n=n+1;if(n<2){continue;}f();break;}return n+40;}")
+        for tool in (zero, cli):
+            assert json.loads(run(tool, "check", src, "--json"))["ok"]
+        assert run(zero, "run", src, "--print-result") == run(cli, "interpret", src) == b"42\n"
+
+
 def project_main_diagnostics(cli, zero):
     """Entry requirements follow syntax and declarations, preceding body checks."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2704,6 +2774,7 @@ if __name__ == "__main__":
     forbidden_expressions(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
+    statement_errors(args.cli.resolve(), args.zero.resolve())
     project_main_diagnostics(args.cli.resolve(), args.zero.resolve())
     qualified_value_errors(args.cli.resolve(), args.zero.resolve())
     imported_names(args.cli.resolve(), args.zero.resolve())

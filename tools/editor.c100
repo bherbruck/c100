@@ -1055,7 +1055,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
     if (code==301) { limit=1; }
-    if (code==400) { limit=33; }
+    if (code==400) { limit=41; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1129,10 +1129,12 @@ Label readLabel(NoteSource src,i32 note,i32 index,i32 pos) {
     if (io_read(pos)!=64) {
         bool function=noteWord(pos,62416317159553766);
         i32 end=pos+8;
-        if (!function) { end=scalarEnd(pos,false); }
+        bool empty=noteWord(pos,/* void */ 211449846);
+        if (empty) { end=pos+4; }
+        if (!function && !empty) { end=scalarEnd(pos,false); }
         if (end<0) { return bad; }
         saveLabel(note,index,pos,end-pos,true);
-        return Label{next:end,file:0,scalar:!function};
+        return Label{next:end,file:0,scalar:!function && !empty};
     }
     i32 off=noteDecimal(pos+1);
     if (off<0 || src.base==0 || !src.declarations) { return bad; }
@@ -1164,6 +1166,7 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
     i32 item=noteFile(src,low,high);
     if (item<0 || high==low) { return false; }
     pos=pos+1;
+    bool expectedVoid=kind==84 && noteWord(pos,211449846);
     auto x=Label{next:0,file:0,scalar:false};
     auto y=x;
     if (kind!=86) {
@@ -1174,6 +1177,9 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
     }
     i32 mark=TYPE_MARK;
     if (kind==84) {
+        // A void expression in a void return uses the value-required
+        // rule. There is no valid void-to-void conversion failure.
+        if (expectedVoid && noteWord(pos,211449846)) { return false; }
         y=readLabel(src,note,1,pos);
         if (y.next<0 || (x.scalar && y.scalar)) { return false; }
         pos=y.next;
@@ -1421,6 +1427,14 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     }
     if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
+        if (reason==34) { /* Return value required */ lit(7056159264091222738); lit(7632412998792477420); lit(1651442); return; }
+        if (reason==35) { /* Expected an enclosing loop */ lit(2362586219771870277); lit(8349589179569026913); lit(63542420936718185); return; }
+        if (reason==36) { /* Unreachable statement */ lit(7116711185901991765); lit(7911649233099829996); lit(1914725); return; }
+        if (reason==37) { /* Expected a writable place */ lit(2362586219771870277); lit(7837819876199485537); lit(447630578290789); return; }
+        if (reason==38) { /* Expected a value */ lit(2362586219771870277); lit(448251983401057); return; }
+        if (reason==39) { /* Expected void, got array */ lit(2362586219771870277); lit(8421622463554287606); lit(4183807537312); return; }
+        if (reason==40) { /* Expected void, got pointer */ lit(2362586219771870277); lit(8421622463554287606); lit(64624512867235872); return; }
+        if (reason==41) { /* Expected void, got slice */ lit(2362586219771870277); lit(8421622463554287606); lit(3497130670496); return; }
         if (reason==33) { /* Only ordinary named functions may be generic */ lit(7622847569403262799); lit(7339608941682012398); lit(8058016288103567460); lit(7333131014550075886); lit(56197784626885536); return; }
         if (reason==26) { /* Expected a constant */ lit(2362586219771870277); lit(7981455644181450849); lit(116); return; }
         if (reason==28) { /* Expected array or slice */ lit(2362586219771870277); lit(2370508619264080225); lit(27321333363); return; }
