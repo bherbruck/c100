@@ -1,8 +1,10 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.176 is the C99 driver `build/c100`.
-The separate [standalone installation](direct-dist.md) uses
-`bin/c100` and rebuilds without the C99 driver. The
+The Linux x86-64 [standalone installation](direct-dist.md) uses
+`bin/c100`. The first installation with `sh bootstrap/stage0.sh --install`
+uses the C99 driver `build/c100` for a verified cold bootstrap and the stage
+3 compiler to generate the standalone toolchain. Later installations
+use `c100 self-rebuild --from` without the C99 driver. The
 [cutover checklist](production.md#cutover-checks) tracks
 [issue #6](https://github.com/bherbruck/c100/issues/6).
 

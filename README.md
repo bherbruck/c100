@@ -1,6 +1,6 @@
 # C100
 
-C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. On Linux x86-64 the standalone compiler, written in C100, rebuilds itself and its tools using LLVM and GNU ld. The C99 driver remains the default while [full parity](docs/production.md#cutover-checks) is in progress.
+C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. On Linux x86-64 the standalone compiler, written in C100, rebuilds itself and its tools using LLVM and GNU ld. The installed `bin/c100` uses this compiler. The source bootstrap retains its C99 reference driver during [parity testing](docs/production.md#cutover-checks).
 
 ```c
 module demo;
@@ -70,7 +70,27 @@ The build uses LLVM and GNU ld. Its `bin/c100` uses the self-hosted compiler.
 ../c100-next/bin/c100 test
 ```
 
-### From a fresh checkout or the source distribution
+### First installation from source
+
+If you have no previous C100 installation, run the cold bootstrap once
+from the root of a trusted Linux x86-64 checkout. It needs a C99 compiler,
+Clang with opaque pointers, LLVM `llc`, matching `opt` and GNU ld.
+Choose a fresh checkout with no existing `build/c100-ir-linux-x86_64`.
+
+```sh
+sh bootstrap/stage0.sh --install
+export C100_HOME="$PWD/build/c100-ir-linux-x86_64"
+export PATH="$C100_HOME/bin:$PATH"
+c100 --version
+c100 run examples/midpoint.c100
+```
+
+This checks the independent bootstrap stages and runs the installed
+manifest before publishing the directory. Only the standalone tree
+needs to travel to the next machine. Its launcher never falls back to
+`build/c100`. Use the C100 upgrade command above for later checkouts.
+
+### Working on the reference compiler and source distribution
 
 Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.176 distribution](docs/0.176.md), skip the first command.
 
@@ -89,7 +109,7 @@ build/c100 prove examples/midpoint.c100 --strict
 build/c100 test --lint
 ```
 
-The default build and cold bootstrap commands below need Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. From a trusted checkout, run the [acceptance tests](docs/acceptance.md) and compile the example with both the development compiler and the self-hosted compiler.
+The reference compiler and cold bootstrap commands below need Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. From a trusted checkout, run the [acceptance tests](docs/acceptance.md) and compile the example with both the development compiler and the self-hosted compiler.
 
 ```sh
 build/c100 test

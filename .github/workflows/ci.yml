@@ -509,16 +509,29 @@ jobs:
           sudo apt-get install -y llvm-18 strace lld qemu-user libssl-dev openssl
           "$C100_LLC" --version
           "$C100_LD" --version
-          sh bootstrap/stage0.sh
-          build/c100 bootstrap --verify
+          sh bootstrap/stage0.sh --install
+          build/c100-ir-linux-x86_64/bin/c100 --version
+          # Existing installs are never overwritten, including by a
+          # retry of the cold bootstrap entry point.
+          if sh bootstrap/stage0.sh --install 2>build/install.err; then exit 1; fi
+          grep -F 'refusing to replace build/c100-ir-linux-x86_64' build/install.err
+          if sh tools/package-ir.sh --install-tree 2>build/install.err; then exit 1; fi
+          grep -F 'installation already exists' build/install.err
       - name: Package the standalone compiler from the verified bootstrap
         run: sh tools/package-ir.sh
-      - name: Identify and extract the standalone compiler
+      - name: Compare the cold installation with an independent extraction
         id: unpack
         run: |
           digest=$(sha256sum build/c100-ir-linux-x86_64.tar)
           echo "archive=${digest%% *}" >> "$GITHUB_OUTPUT"
-          tar -xf build/c100-ir-linux-x86_64.tar -C build
+          mkdir build/reference
+          (umask 077 && tar --no-same-permissions -xf build/c100-ir-linux-x86_64.tar -C build/reference)
+          name=c100-ir-linux-x86_64
+          diff -r --no-dereference "build/$name" "build/reference/$name"
+          for dir in build build/reference; do
+            (cd "$dir/$name" && find . -mindepth 1 ! -type d -printf '%y %m %P\n' | LC_ALL=C sort) > "$dir/layout"
+          done
+          cmp build/layout build/reference/layout
       - name: Compare isolated sources and generated cases
         run: |
           direct=build/c100-ir-linux-x86_64/bin/c100-ir
