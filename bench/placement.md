@@ -50,3 +50,5 @@ select both groups. This experiment doesn't distinguish hardware
 decode, fetch or cache effects. It doesn't establish a penalty on
 other CPUs. It does explain why changing unrelated wrapper code can
 move this workload by hundreds of microseconds.
+
+See the [short-transfer comparison](short.md) for the next paired run, guard-page tests, code size and build cost.
