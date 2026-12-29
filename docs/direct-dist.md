@@ -3288,12 +3288,16 @@ approved paths govern directory publication. During an upgrade, the
 previous planner only needs to understand the original rebuild request.
 Its compiler must still accept the stage 1 sources.
 
-The C100 archive writer receives the ordered manifest and length-prefixed
-bytes, validates the names and emits a deterministic ustar archive with
-zero timestamps. Its input
-limit with `--archive` is 8 MiB including the manifest and framing. Each
-member is limited to 4 MiB. Compiler source and project inputs keep
-their separate 4 MiB limit.
+For each staged file the newly built C100 archive writer reads one
+bounded binary snapshot on standard input. Its private `--check` mode
+emits a decimal size, a newline and the bytes it just counted. This
+keeps the length and contents together across renames. The writer
+receives the ordered manifest and all length-prefixed members in
+`--archive` mode, validates the names and emits a deterministic ustar
+archive with zero timestamps. The complete input, including the
+manifest and framing, must fit in 8 MiB. Each member is limited to
+4 MiB. Compiler source and project inputs keep their separate 4 MiB
+limit.
 
 The adapter requires a POSIX shell and Linux utilities `mkdir`, `mktemp`,
 `cp`, `cmp`, `cat`, `wc`, `mv` with `-T`, and `rm`. Set `C100_LLC` and

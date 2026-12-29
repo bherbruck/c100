@@ -227,10 +227,24 @@ reject '- a\n- a\n\00000\n0\n'
 reject '- b\n- a\n\00000\n0\n'
 reject '- a/../b\n\00000\n'
 
+# The private member operation emits one size and the very input it
+# counted. Exercise the binary boundary and the empty member separately.
+"$root/writer" --check < /dev/null > "$root/framed"
+printf '0\n' | cmp - "$root/framed"
+printf 'a\000\377b\n' | "$root/writer" --check > "$root/framed"
+printf '5\na\000\377b\n' | cmp - "$root/framed"
+status=0
+"$root/writer" --check < "$root" > "$root/unpublished" || status=$?
+[ "$status" = 2 ] && [ ! -s "$root/unpublished" ] || exit 1
+
 # An archive stream can hold multiple members without increasing the
 # language input budget or the limit on one member.
 dd if=/dev/zero of="$root/large" bs=1048576 count=4 status=none
-{ printf '%b' '- a\n- b\n\00004194304\n'; cat "$root/large"; printf '1\nB'; } > "$root/input"
+{ printf '%b' '- a\n- b\n\0000'; "$root/writer" --check < "$root/large"; printf '1\nB'; } > "$root/input"
+{ printf '%b' '- a\n- b\n\00004194304\n'; cat "$root/large"; printf '1\nB'; } | cmp - "$root/input"
+status=0
+{ cat "$root/large"; printf X; } | "$root/writer" --check > "$root/unpublished" || status=$?
+[ "$status" = 2 ] && [ ! -s "$root/unpublished" ] || exit 1
 "$root/writer" --archive < "$root/input" > "$root/two.tar"
 tar -xOf "$root/two.tar" a | cmp - "$root/large"
 tar -xOf "$root/two.tar" b > "$root/member"
@@ -306,7 +320,7 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
 cmp "$archive" "$root/work/$name.tar"
 audit_rebuild() {
 awk -v libraries="$root/backend-libraries" -f .github/backend-inputs.awk "${3:-$root/work}/$2".*
-awk -F'"' -v self="$1" -v catalog="$root/standard" '
+awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/expected")" '
     BEGIN {
         while ((getline path < catalog) > 0) { known[path]=1; count++ }
         if (!count) exit 1
@@ -316,7 +330,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|gzip|package)$/
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
-    FNR==1 { linker=compiler=first=formatter=verifier=libraryStage=0 }
+    FNR==1 { linker=compiler=first=formatter=verifier=libraryStage=framing=0 }
+    framing && /^(execve|fork|vfork|clone)/ { reject() }
     /^execve/ {
         print
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
@@ -400,9 +415,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 else reject()
             }
             if ($2 ~ /\/(compare-)?(package|gzip)$/) {
-                if (NF!=7 || $4!=$2 || $6!="--archive") reject()
+                if (NF!=7 || $4!=$2) reject()
                 verifier=1
-                if ($2 ~ /gzip$/) gzipRuns++
+                if ($2 ~ /\/package$/ && $6=="--check") { framing=1; memberRuns++ }
+                else if ($6!="--archive") reject()
+                else if ($2 ~ /gzip$/) gzipRuns++
                 else tarRuns++
             }
             if (self && $2 ~ /\/compare-pack$/) {
@@ -498,14 +515,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                     libraryReads[stage,"--project-locked-emit-llvm",path]!=1) bad=1
         }
         if (published!=(self==2 ? 1 : 0)) bad=1
-        if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
+        if (memberRuns!=members || gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         # Both later stages scan the entire installation and perform three
         # separate acceptance passes (check, interpret and print-result).
         replays=2*(97+3*26)
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 37+replays : 19)+89) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 37+replays : 19)+89) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
