@@ -2090,6 +2090,17 @@ i32 badLink(i32 i,i32 end,i32 fresh){if(end>8){return 0;}end=fresh;if(i<0 || i>=
 i32 inverse(i32 x){if(x>= -1073741823&&x<=1073741824){return x*(-2);}return 0;}
 i32 below(i32 x){if(x>= -1073741824&&x<=1073741824){return x*(-2);}return 0;}
 i8 narrow(i64 x,i64 d){return cast<i8>(x/d%128);}
+i8 large(i64 x,i64 d){return cast<i8>(x/d% -129);}
+i8 badWidth(i64 x,i64 d){return cast<i8>(x/d% -4294967296);}
+i8 minWidth(i64 x,i64 d){return cast<i8>(x/d% -9223372036854775808);}
+i8 one(i64 x){return cast<i8>(x% -1);}
+u8 neg(i64 x){return cast<u8>(x% -128);}
+i32 hiword(i64 x){if(x<0||x>4294967295){return 0;}return cast<i32>(x/65536);}
+i8 sbyte(i64 x){if(x< -1289||x>1279){return 0;}return cast<i8>(x/10);}
+i8 high(i64 x){if(x< -1289||x>1280){return 0;}return cast<i8>(x/10);}
+i8 lower(i64 x){if(x< -1290||x>1279){return 0;}return cast<i8>(x/10);}
+i8 replace(i64 x,i64 y){if(x< -1289||x>1279){return 0;}x=y;return cast<i8>(x/10);}
+i8 negativeQuot(i64 x){if(x< -1289||x>1279){return 0;}return cast<i8>(x/ -10);}
 i8 signed(i64 x,i64 d){return cast<i8>(x/d% -128);}
 i8 trap(i64 x,i64 d){return cast<i8>(x/d%129);}
 u64 wide(u64 x){if(x>=9223372036854775808){return 0;}return x*2;}
@@ -2113,7 +2124,11 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
                        "skipped", "stale", "badLink", "below", "trap", "wideBad"):
                 assert rows(data, fn)[-1]["enforcement"] == mode, fn
             assert [g["status"] for g in rows(data, "linked")] == ["proved", "proved"]
-        assert rows(results[1], "signed")[-1]["status"] == "proved"
+            for fn in ("signed", "one", "hiword", "sbyte"):
+                assert rows(data, fn)[-1]["status"] == "proved", fn
+            assert rows(data, "one")[1]["enforcement"] == mode
+            for fn in ("large", "badWidth", "minWidth", "neg", "high", "lower", "replace", "negativeQuot"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
 
     for data in compare(path, "--timeout", "0"):
         assert data["timeout"] and not data["proved"] and not data["refuted"]
@@ -2122,12 +2137,15 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
                  "weakLink 1073741824 1073741824", "unsafe -1073741825 -1073741825",
                  "weak 1073741824", "tooLow -1073741825", "weakOr 1073742336",
                  "skipped 1073742336 false", "stale 512 1073742336", "badLink 1073741824 1 2147483647",
+                 "one -9223372036854775808", "large 128 1", "badWidth 128 1", "minWidth 128 1",
+                 "neg -1", "high 1280", "lower -1290", "replace 0 1280", "negativeQuot -1280",
                  "below -1073741824", "trap 128 1", "wideBad 9223372036854775808",
                  "narrow 1 0", "narrow -9223372036854775808 -1"):
         runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
                                timeout=15) for cc in (cli, zero)]
         assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
-        code = b"T0009" if call.startswith("trap") else b"T0002" if call == "narrow 1 0" else b"T0001"
+        cast_traps = ("trap", "large", "badWidth", "minWidth", "neg", "high", "lower", "replace", "negativeQuot")
+        code = b"T0009" if call.split()[0] in cast_traps else b"T0002" if call == "narrow 1 0" else b"T0001"
         trap = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
         assert trap, call
         for data in results:
@@ -2136,6 +2154,8 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
 
     for expr, site, code in (("overflow(0,536870735)", "704+4*(3*x+y)+4", b"T0001"),
                              ("cast<i32>(narrow(1,0))", "x/d", b"T0002"),
+                             ("cast<i32>(one(-9223372036854775808))", "x% -1", b"T0001"),
+                             ("cast<i32>(negativeQuot(-1280))", "cast<i8>(x/ -10)", b"T0009"),
                              ("cast<i32>(trap(128,1))", "cast<i8>(x/d%129)", b"T0009")):
         start = source.index(site)
         result = traps(source + "i32 main(){return " + expr + ";}", code)

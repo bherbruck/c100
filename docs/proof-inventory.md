@@ -931,6 +931,28 @@ satisfiability and implication checks. These are loop products in
 Stage zero still cannot establish those bounds. The comparison now
 has 80 stage-zero-only and 51 standalone-only proofs.
 
+### Signed quotient and remainder bounds
+
+For an exact positive divisor the standalone checker divides the
+known lower and upper bounds of the signed dividend by that constant.
+Truncation toward zero preserves their order. A dividend in
+[−1289, 1279] therefore fits an `i8` cast after division by ten.
+Either −1290 or 1280 can make the cast trap. A negative quotient
+divisor cannot use the same ordering.
+
+For a signed remainder, the bound uses the magnitude of an exact
+nonzero divisor up to `UINT32_MAX`. For instance, `x % -128` is in
+[−127, 127] whenever the remainder succeeds. `MIN % -1` retains its
+signed division trap, and the result of `-1 % -128` cannot be cast
+to `u8`. The tests also exercise an unknown divisor, an overwritten
+dividend and divisors outside the small constant range.
+
+On the same input this adds six standalone proofs, five matching
+stage zero. All six pass the independent graph checks above. Of
+10,017 visits, 5,176 are proved, five refuted and 4,836 unknown.
+The remaining differences are 75 stage-zero-only proofs and 52
+standalone-only proofs.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and

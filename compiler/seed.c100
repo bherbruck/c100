@@ -30009,6 +30009,15 @@ i32 ivCastRange(i32 ref,bool intoSigned) {
     return 0;
 }
 
+// For a defined remainder only the dividend controls the sign.
+// Reverse the divisor sign only for a small exact negative constant.
+// A quotient still requires a positive divisor for monotonicity.
+i64 ivRangeDivisor(i32 op,i32 ref) {
+    i64 n=ivSmallConstant(ref);
+    if (op==37 && n!=IV_ABSENT && n<0) { return -n; }
+    return n;
+}
+
 IvRange ivLimits(i32 ref,i32 depth,bool link) {
     IvRange missing=IvRange{lo:1,hi:0};
     if (ref==0 || depth>6) { return missing; }
@@ -30033,7 +30042,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
     // preserves order and cannot trigger MIN / -1. Only operand nodes
     // tagged by the typed expression walk have this width guarantee.
     if ((op==47 || op==37) && integerWidth(ivTerm(ref,4))<0) {
-        i64 divisor=ivKnown(ivTerm(ref,2));
+        i64 divisor=ivRangeDivisor(op,ivTerm(ref,2));
         if (divisor<1) { return missing; }
         i32 ty=ivTerm(ref,4);
         IvRange r=ivInputBounds(ref,ty,false);
@@ -30042,6 +30051,13 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
         if (op==47) {
             lo=ivSignedMin(ty)/divisor;
             hi=cast<i64>(literalLimit(ty,0))/divisor;
+            i32 x=ivTerm(ref,1);
+            if (ivTerm(x,0)==IV_VAR && ivTerm(x,4)==ty) {
+                IvRange before=ivInputBounds(x,ty,false);
+                if (before.lo>before.hi) { return missing; }
+                lo=before.lo/divisor;
+                hi=before.hi/divisor;
+            }
         }
         if (r.lo<lo) { r.lo=lo; }
         if (r.hi>hi) { r.hi=hi; }
@@ -31525,7 +31541,8 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
             if (ivLiteral(divCheck)==0) { return 0; }
             // Qualify only this fresh operation after emitting both
             // guards. A folded literal already carries its own bound.
-            if (ivTerm(termRef,0)==op && ivKnown(y)>0) {
+            if (ivTerm(termRef,0)==op && ivTerm(termRef,1)==x && ivTerm(termRef,2)==y &&
+                ivRangeDivisor(op,y)>0) {
                 set(VM_SITE,IV_TERM_BASE+termRef,ty);
             }
         } else { if (op==47 && termRef!=0) {
