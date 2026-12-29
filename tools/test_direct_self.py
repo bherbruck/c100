@@ -1,6 +1,7 @@
 """Run from the checkout against a trusted, freshly built direct tarball."""
 from pathlib import Path
 import gzip
+import json
 import os
 import shutil
 import subprocess
@@ -255,6 +256,36 @@ def distribution(folder, install, archive, env):
     print("Compressed standalone packaging, independent decode, mismatch and exclusive publication passed")
 
 
+def strict_midpoint_ci(folder, install, env):
+    """A valid midpoint certificate alone cannot authorize the CI replay job."""
+    cli = install / "bin/c100"
+    source = install / "examples/midpoint.c100"
+    original = source.read_bytes()
+    modified = original + b"\ni32 unchecked(i32 x){return x+1;}\n"
+    proof = folder / "ordinary.cert"
+    try:
+        source.write_bytes(modified)
+        # Establish that ordinary issuance still succeeds for this input.
+        ordinary = subprocess.run([cli, "prove", source, "--certify", "midpoint", "-o", proof, "--json"],
+                                  env=env, cwd=folder, capture_output=True, check=True, timeout=30)
+        assert json.loads(ordinary.stdout)["rule"] == "ordered-quotient-v1" and proof.stat().st_size
+        proof.unlink()
+        result = subprocess.run([cli, "ci"], env={**env, "C100_LLC": "/missing"}, cwd=folder,
+                                capture_output=True, timeout=60)
+        assert result.returncode == 1, result
+        progress, report = result.stderr.rsplit(b"CI issue\n", 1)
+        assert progress.endswith(b"CI fuzz\n") and b"CI replay" not in report
+        failure = json.loads(report)
+        diagnostic, = failure["diagnostics"]
+        assert not failure["ok"] and diagnostic["code"] == "E0700", failure
+        assert Path(diagnostic["file"]).resolve() == source.resolve()
+        assert modified[diagnostic["start"]:diagnostic["end"]] == b"x+1", failure
+        assert not list(folder.rglob(".c100.*"))
+    finally:
+        source.write_bytes(original)
+        proof.unlink(missing_ok=True)
+
+
 def installed_ci(folder, install, env):
     """The real CLI validates the finite schedule before starting any job."""
     before = inventory(install)
@@ -288,6 +319,7 @@ def installed_ci(folder, install, env):
         assert b"E0304" in p.stderr and b"CI examples" not in p.stderr
     finally:
         lock.write_bytes(saved)
+    strict_midpoint_ci(folder, install, env)
     # Trigger an error after issuing and replaying evidence. Check cleanup
     # above and require that self-verification was never entered.
     p = invoke(status=2, C100_LLC="/missing")

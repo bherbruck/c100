@@ -3159,7 +3159,10 @@ selects the full sequence before the launcher starts the first job.
 1. Check the packaged modules example against its import lock.
 2. Resolve and run all published standard library examples.
 3. Run 1,000 deterministic midpoint trials with seed 84.
-4. Produce a midpoint certificate in private temporary storage.
+4. Issue a midpoint certificate with `--strict` in private temporary
+   storage. An unproved obligation anywhere in the example, including an
+   unused function outside the midpoint proof, stops CI before replay.
+   The launcher sends the failure report to standard error.
 5. Replay it, compare the reports and require the ordered quotient rule.
 6. Check the installed acceptance manifest with native application
    optimization levels 0 and 2. Each run also uses the interpreter.

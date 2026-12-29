@@ -142,7 +142,12 @@ case $actions in
                 222) "$bin/c100" check "$bin/../examples/modules.c100" --locked "$bin/../examples/modules.lock" ;;
                 223) "$bin/c100" test --examples ;;
                 224) "$bin/c100" fuzz "$sample" midpoint --seed 84 --runs 1000 ;;
-                225) "$bin/c100" prove "$sample" --certify midpoint -o "$work/mid.cert" --json > "$work/issued" ;;
+                225)
+                    "$bin/c100" prove "$sample" --strict --certify midpoint -o "$work/mid.cert" --json > "$work/issued" || {
+                        status=$?
+                        cat "$work/issued" >&2
+                        exit "$status"
+                    } ;;
                 226)
                     "$bin/c100" replay-proof "$sample" midpoint "$work/mid.cert" --json > "$work/replayed"
                     cmp -s -- "$work/issued" "$work/replayed" || fail 'certificate reports disagree'
