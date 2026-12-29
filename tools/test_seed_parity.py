@@ -76,6 +76,14 @@ def sources():
     for origin, data in isolated_files():
         seen.add(data.decode())
         yield origin, data
+    # Computed strings do not appear as complete Python literals.
+    # Keep the capacity cases in the full differential pass, including
+    # token positions, bindings and verified library IR.
+    for index, data in enumerate(ARRAY_PARAMETERS):
+        if data.decode() not in seen:
+            seen.add(data.decode())
+            yield f"generated-array-{index}", data
+    yield "generated-accessors", accessor_library()
     for path in sorted((ROOT / "tools").glob("test*.py")):
         for origin, text in literals(path):
             if isinstance(text, bytes):
@@ -709,6 +717,15 @@ def compare_index(zero, cli, source, origin, totals, flags=()):
 # indexing and token checks as well as the generated capacity probes.
 ARRAY_PARAMETERS = tuple(f"module app; void f(u8[{n}] a){{}}".encode()
                          for n in (2049, 4096, 4097, 8192))
+
+
+def accessor_library():
+    """Cross the 2048 boundary for public declarations and forward calls."""
+    functions = "".join(
+        f"pub #pure i32 read{i}(slice<i32> values){{return access(values,{i});}}\n"
+        for i in range(2049))
+    return ("module pages;\n" + functions +
+            "#pure i32 access(slice<i32> values,usize index){return values[index];}\n").encode()
 
 
 def array_capacity(zero, stream, cli, source):
