@@ -1304,9 +1304,10 @@ bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
         // A void expression in a void return uses the value-required
         // rule. There is no valid void-to-void conversion failure.
         if (expectedVoid && noteWord(pos,211449846)) { return false; }
-        // Record offsets are valid only when paired with a task.
+        // A record destination must be paired with a task. A record
+        // value can also be rejected in a void return or initializer.
         if (record && taskLabelLength(pos)==0) { return false; }
-        if (io_read(pos)==37 && !task) { return false; }
+        if (io_read(pos)==37 && !task && !expectedVoid) { return false; }
         y=readLabel(src,note,1,pos);
         if (y.next<0 || (x.scalar && y.scalar)) { return false; }
         pos=y.next;

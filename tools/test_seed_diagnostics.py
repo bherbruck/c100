@@ -489,7 +489,7 @@ def local_declarations(cli, zero):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         source = root / "main.c100"
-        (root / "types.c100").write_text("module types;pub type Count=i32;")
+        (root / "types.c100").write_text("module types;pub type Count=i32;pub type V=void;pub void flush(){}")
 
         def compare(body, code=None, spelling=None):
             header = "module app; // λ\r\n"
@@ -549,6 +549,11 @@ def local_declarations(cli, zero):
             compare("x*y=z;", "E0400", "x")
             compare("x y=1;", "E0400", "x")
             compare("const Count y;", "E0100", ";")
+            compare("void y=x;", "E0400", "x")
+            compare("void y;", "E0100", ";")
+            compare("const void y=1;", "E0400", "1")
+            compare("types.V y=types.flush();", "E0400", "types.flush()")
+            compare("types.flush();")
             compare("Count y=x;Count y=x;", "E0302", "Count y=x;")
             compare("Count y=x;auto a=[y];a[0]=x;x=a[0]*1;")
             compare("i32 Option=x;#check(Option<43);Option=x;")
@@ -838,6 +843,29 @@ def numeric_contexts(cli, zero):
                 d, = b["diagnostics"]
                 assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
 
+        # A void initializer must fail before any slot or store is
+        # emitted, after resolving the expression and its own errors.
+        for free in (True, False):
+            compare("type V=void;type End=V;type F=fn()->End;V flush(){}i32 main(){F f=flush;f();return 42;}",
+                    free=free)
+            if not free:
+                assert run(cli, "interpret", src) == b"42\n"
+                assert b"target triple" in run(cli, "emit-llvm", src)
+            for body, site in (("type P=V*;", "V*"), ("struct S{V x;};", "V x;"),
+                               ("type F=fn(V x)->i32;", "V x"), ("type A=V[1];", "V[1]")):
+                compare("type V=void;" + body + "i32 main(){return 42;}", site, free=free)
+            compare("type V=void;V main(){}", "V main(){}", free=free)
+            for ty in ("void", "const V"):
+                for rhs, site, code in (
+                        ("(flush())", "flush()", "E0400"), ("1", "1", "E0400"),
+                        ("missing()", "missing", "E0301"), ("2147483648", "2147483648", "E0401"),
+                        ("-2147483649", "-2147483649", "E0401"), ("-2147483648", "-2147483648", "E0400"),
+                        ("1+2147483648", "2147483648", "E0401"), ("-2147483649+1", "-2147483649", "E0401"),
+                        ("Row{n:1}", "Row{n:1}", "E0400"),
+                        ("[1,2]", "[1,2]", "E0400"), ("Some(1)", "Some(1)", "E0400")):
+                    compare("struct Row{i32 n;};type V=void;void flush(){}i32 main(){" +
+                            ty + " value=" + rhs + ";return 1;}",
+                            site, code, free)
         # Reject decimal magnitudes beyond u64 before applying a
         # destination limit. Preserve the sign and the entire array type.
         for free in (True, False):

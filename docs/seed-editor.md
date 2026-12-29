@@ -412,8 +412,9 @@ can also be exactly `cold task` or `join handle`. Only with those two
 actual labels can the expected label be `Option`, `Result` or `array`.
 An inferred task expectation in a binary expression uses the explicit
 marker `!`, as in `T!cold task i32`. A record name is encoded as
-`%offset` only when paired with a task label. Two `void` labels cannot
-describe a conversion failure. Enum and record offsets point to the
+`%offset` when paired with a task label or when a record value appears
+in a `void` return or initializer (`Tvoid %offset`). Two `void` labels
+cannot describe a conversion failure. Enum and record offsets point to the
 `enum` and `struct` keywords in the checked snapshot. The editor
 validates the keyword, scanner trivia, name and opening brace within one
 file. It quotes only ASCII identifiers up to 4,096 bytes. Notes carry
