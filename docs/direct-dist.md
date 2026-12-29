@@ -3616,6 +3616,14 @@ alongside it to supply one extra object. With `--c-object` alone the
 driver runs no C frontend. The caller must have built the adapter
 against the exact declarations.
 
+File builds and runs with `--locked`, `--c-imports ADAPTER.c` or
+`--c-declarations` compare the original C100 entry and any supplied
+pin to their private copies after linking. The planner also checks a
+fresh compiler report for that locked dependency graph. A mismatch
+stops publication and execution. This check excludes foreign inputs
+and an unpinned object-only request without a reviewed header. Keep
+all inputs stable through the last read and publication.
+
 For a project, put the synchronous application entry in `app/main.c100`.
 Use the directory itself as the import root and pass the lock directory
 containing `main.c100.lock` to each command. For example, with an
