@@ -416,6 +416,54 @@ int test_runner(void) {
 """.replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["descend"]))
 
 
+GRID = """module grid;
+struct Head { i32 count; };
+struct Row { Head h; u8[3] bytes; };
+struct Grid { Row[2] rows; };
+Grid write(Grid g, usize row, usize col) {
+    g.rows[row].bytes[col] = 41;
+    g.rows[row].h.count = 1;
+    return g;
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 11;
+    auto blank = Row{h: Head{count: 0}, bytes: [1, 2, 3]};
+    auto g = Grid{rows: [blank, blank]};
+    usize r = cast<usize>(src[0]);
+    usize c = cast<usize>(src[1]);
+    auto copy = write(g, r, c);
+    copy.rows[1-r] = copy.rows[r];
+    copy.rows[r].bytes[c] = 5;
+    #check(g.rows[r].h.count == 0 && g.rows[r].bytes[c] == cast<u8>(c + 1));
+    dst[0] = copy.rows[r].bytes[c];
+    return cast<i32>(copy.rows[1-r].bytes[c]) + copy.rows[1-r].h.count;
+}
+"""
+
+
+def grid_budget(frames):
+    # The host contributes two input bytes and one transactional output byte.
+    # Independently fail the outer record array and its packed inner row.
+    return """
+int test_runner(void) {
+    const uint8_t cases[][2] = {{0,0}, {1,2}, {2,0}, {1,3}, {0,1}};
+    for (unsigned i = 0; i < 5; ++i) {
+        for (size_t n = NEED-1; n <= NEED; ++n) {
+            int32_t result = 19;
+            uint8_t dst = 23;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,cases[i],2,&dst,1,&result);
+            CHECK(trap == (n < NEED ? 7 : i == 2 || i == 3 ? 6 : 0));
+            CHECK(dst == (trap ? 23 : 5));
+            CHECK(result == (trap ? 19 : 42));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("NEED", str(3 + sum(frames.values())))
+
+
 DISPATCH = """module dispatch;
 type Op = fn(slice_mut<u8>, i32) -> i32;
 struct Driver { Op call; };
@@ -549,6 +597,8 @@ def example_budget(frames):
                  "ready_with", "poll", "wait")
     elif "text_header" in frames:
         calls = ("main", "text_header", "parse_header", "finish")
+    elif "append" in frames:
+        calls = ("main", "append")
     else:
         calls = ("main", "increase")
     return """
@@ -1176,7 +1226,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed", "nested", "dispatch"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed", "nested", "dispatch", "grid"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1346,10 +1396,13 @@ def reject(stream):
         ("E0500", "type F=fn(slice_mut<u8>,slice_mut<u8>)->i32;i32 bad(F f){"
                   "u8[2] a=[1,2];return f(view_mut(a,0,1),view_mut(a,0,1));}"),
         ("E0500", "type F=fn(i32)->i32; i32 bad(F[2] a){auto v=view(a,0,1);a[0]=a[1];return v[0](1);}"),
-        ("E0700", "struct T { i32[2] n; }; i32 f(T[2] a){return a[0].n[0];}"),
+        ("E0700", "type A=i32[2];struct T { A[2] n; }; i32 f(T a){return a.n[0][0];}"),
         ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
-        ("E0700", "struct T { u8[3] b; }; i32 f(T x){return cast<i32>(x.b[0]);}"),
-        ("E0700", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){return x.t.n;}"),
+        ("E0500", "struct T { u8[3] b; }; i32 f(T x){auto b=view(x.b,0,2);"
+                  "x.b[1]=7;return cast<i32>(b[1]);}"),
+        ("E0500", "struct T { i32 n; }; struct U { T[2] t; }; i32 f(U x){"
+                  "auto b=view_mut(x.t,0,2);x.t[1].n=5;return b[1].n;}"),
+        ("E0400", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){x.t.n=true;return x.t.n;}"),
         ("E0700", "struct T { Option<i32[2]> o; }; Option<T> f(){return None;}"),
         ("E0700", "Result<i32, Option<u8[2]>> f(){return Ok(42);}"),
         ("E0400", "Option<i32> f(Result<i32,u8> x){return Some(x?);}"),
@@ -1433,12 +1486,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "grid", GRID, grid_budget)
         probe(tmp, args, "dispatch", DISPATCH, dispatch_budget)
         for name in ("seed_dispatch", "seed_lambdas"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "nested", NESTED_TAGS, nested_budget)
-        for name in ("seed_tags", "ws", "partial", "seed_structs"):
+        for name in ("seed_tags", "ws", "partial", "seed_structs", "seed_nested"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   example_budget, "c100_run")
         probe(tmp, args, "typed", TYPED_VIEWS, typed_view_budget)

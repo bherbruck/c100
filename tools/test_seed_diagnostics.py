@@ -1595,7 +1595,7 @@ def freestanding(cli, zero):
         return reports[0]
 
     for example in ("packet", "modules", "ledger", "seed_slices", "seed_mutable", "seed_tags", "ws",
-                    "callback", "seed_dispatch", "seed_enums", "seed_lambdas", "seed_structs", "partial"):
+                    "callback", "seed_dispatch", "seed_enums", "seed_lambdas", "seed_structs", "partial", "seed_nested"):
         compare(ROOT / "examples" / (example + ".c100"), "--json", "--freestanding")
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
@@ -1652,11 +1652,14 @@ def freestanding(cli, zero):
             source.write_text("module sample; " + body)
             compare(source, *flags, code=code)
 
-        # A hosted check accepts this helper. The direct transform
-        # emitter rejects its layout while charging the function frame.
         data = ("module sample; struct Pair { i32 n; }; struct Outer { Pair p; };"
                 "i32 helper(slice<Outer> words){return 0;}"
                 "i32 bytes_main(slice<u8> a){return 1;}")
+        source.write_text(data)
+        compare(source, *flags)
+        # Hosted code also accepts an array payload under the tag.
+        # Transforms reject this layout when charging the function frame.
+        data = data.replace("i32 n;", "Option<i32[2]> n;")
         source.write_text(data)
         assert json.loads(run(cli, "check", source, "--json"))["ok"]
         report = json.loads(run(cli, "check", source, *flags, status=1))

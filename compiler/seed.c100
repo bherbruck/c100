@@ -32117,8 +32117,10 @@ bool irCorePayload(i32 k) {
     i32 field = io_get(ARITY,k-STRUCT_BASE);
     while (field != 0) {
         i32 ty=valueType(field);
-        bool table = arrayType(ty) && irCoreThin(arrayElement(ty));
-        if (!table && !irCoreScalar(ty) && !(tagged(ty) && irCorePayload(ty))) { return false; }
+        // defineRecord has already bounded the layout height and
+        // checked each array edge, including forward references.
+        if (arrayType(ty)) { ty=arrayElement(ty); }
+        if (!irCorePayload(ty)) { return false; }
         field = io_get(LINK,field);
     }
     return true;
@@ -36525,6 +36527,12 @@ i32 irFieldAddress(i32 t, i32 depth) {
             irCoreCharge(1);
             return irOffset(irIndex(base,depth+1),offset);
         }
+        // Each further projection adds an offset to the same place.
+        // Do not charge a value copy of the intermediate record.
+        if (kind(base)==46) {
+            irCoreCharge(1);
+            return irOffset(irFieldAddress(base,depth+1),offset);
+        }
         // Both reads and writes form the base address and the field
         // offset. Only a temporary base evaluates a record value.
         irCoreCharge(2);
@@ -36631,6 +36639,9 @@ i32 irRecordLiteral(i32 t, i32 depth) {
         i32 ty = valueType(name);
         i32 root = io_get(RIGHT,name);
         if (literalTable(root,ty)) {
+            // The native initializer writes directly into the field.
+            // The checked frame still owns a full literal temporary.
+            if (irTransform()) { irCoreCharge(irCoreWidth(ty,root)); }
             irArrayInto(root,depth+1,irOffset(dst,offset));
         } else {
             i32 v = irExpr(root,depth+1);

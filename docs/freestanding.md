@@ -207,9 +207,11 @@ The language function receives no arguments. A `transform_main` object
 exports only `c100_transform`.
 
 The direct profile covers integer and Boolean calculations, enums,
-records with scalar or tagged fields, direct calls, checked casts,
-contracts, loops and bounded call depth. Fixed arrays and shared or
-mutable slices can hold scalars or records in this profile. The
+nested records, direct calls, checked casts, contracts, loops and
+bounded call depth. A record can contain scalars, tagged values, other
+records and fixed arrays. The [queue example](../examples/seed_nested.c100)
+updates a header and a byte array within an array of frames. Fixed
+arrays and shared or mutable slices can hold scalars or records. The
 [ledger](../examples/ledger.c100) updates a field through a mutable
 view, then sums the records through a shared view.
 Only byte slices cross the embedding boundary.
@@ -230,9 +232,8 @@ All targets come from checked code in the object. No callback pointer
 crosses the embedding boundary.
 
 The direct profile excludes captures, `fn_ref`, callable or array
-payloads of tagged types, fields that store a record directly, array
-fields other than thin function tables, nested arrays, allocation,
-pointer operations, floating point, workers and tasks. Unsupported
+payloads of tagged types, arrays of arrays, allocation, pointer
+operations, floating point, workers and tasks. Unsupported
 operations in unused concrete functions also cause rejection. The wider
 language profile remains available through the stage-zero driver.
 
@@ -244,8 +245,10 @@ argument copies and passes the same remaining depth and scratch budget
 as a direct call.
 Reading or writing a field charges the base address and field offset.
 In `rows[i].count` the checked index provides that address. There is no
-intermediate copy of the row. A temporary base also pays for evaluating
-the complete record.
+intermediate copy of the row. Each additional field projection costs
+one offset. A temporary base also pays for evaluating the complete
+record. An inline array initializer reserves the full logical width of
+its temporary even when LLVM writes the elements directly into a field.
 A tagged value holds a discriminant and space for its largest payload.
 Each `?` evaluates its operand once and reserves a success slot and
 a separate failure result at the enclosing function's full width.
@@ -317,8 +320,8 @@ python3 tools/test_seed_transform_native.py --stream bin/c100-ir --zero build/c1
 
 A fixed array of integers, Booleans or enum members supports literals,
 indexing, assignment, copies, by-value parameters and returns. The
-[normal array and aggregate limits](seed-native.md) still apply. Only
-byte arrays can become slices in this profile. Bounds apply to the
+[normal array and aggregate limits](seed-native.md) still apply. Shared
+and mutable views retain their element type. Bounds apply to the
 complete `usize` index. Assignment checks its destination before
 evaluating the right-hand side. Arguments receive private copies,
 including two uses of the same array in a single call.
