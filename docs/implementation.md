@@ -138,8 +138,9 @@ for those exports, the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. For loopback
 programs the [resource policy](seed-platform.md#ownership-and-waiting)
 checks keys, kinds, bind and connection setup, pending TCP errors,
-peer confirmation, publication, cancellation priority and cleanup.
-The Linux adapter decodes socket addresses and issues the queries.
+IPv4 and IPv6 endpoint identity, publication, cancellation priority and
+cleanup. The Linux adapter exposes fixed socket address fields and issues
+the queries.
 [The C100 TLS policy](seed-tls.md) checks verification, retry,
 read publication and shutdown. The OS adapter invokes OpenSSL.
 The templates still implement task field access, stack switching, descriptor

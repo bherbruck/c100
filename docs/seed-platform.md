@@ -83,7 +83,7 @@ descriptors on process exit.
 
 ### Ownership and waiting
 
-Both plaintext and TLS programs include ten checked resource functions from
+Both plaintext and TLS programs include eleven checked resource functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
@@ -102,14 +102,23 @@ for validating requests and committing provider results.
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
 | `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
 | `confirmStream` | `@dials65` | Check the pending error and the connected peer before reporting success. |
+| `endpointIdentity` | `@dials66` | Validate a returned TCP or UDP address before using its family and port. |
+
+`endpointIdentity` checks the private address slot and the returned length
+before reading any fields. It accepts only 16-byte IPv4 addresses at
+`127.0.0.1` and 28-byte IPv6 addresses at `::1` with scope ID zero. Both
+require a matching family and a nonzero port. IPv6 flow information does
+not participate in identity. The Linux adapter exposes the family and
+port together, the IPv4 address, the two halves of the IPv6 address and
+the scope ID. On Linux x86-64 the returned identity has the family in
+the low 16 bits and the port bytes in network order in the next 16 bits.
+Zero indicates rejection.
 
 For a bind the adapter constructs a loopback address. For a connection
 `dialStream` borrows a live listener and calls `getsockname` through
-the adapter. The decoder checks the address length, family and loopback
-address. It returns zero on rejection or a word containing the family and
-port. C100 checks the family and a nonzero port before requesting a
-16-byte IPv4 or 28-byte IPv6 connection. A missing or invalid address
-returns `-13` without creating a socket.
+the adapter. It checks the identity before requesting a 16-byte IPv4
+or 28-byte IPv6 connection. A missing or invalid address returns `-13`
+without creating a socket.
 
 After write readiness, `confirmStream` borrows the stream. It propagates
 a failed `getsockopt`, returns the negative of a pending `SO_ERROR` in
@@ -129,8 +138,7 @@ Installation takes ownership on entry. A full table or a TLS setup failure
 cannot cause the caller to close the same descriptor twice.
 
 Accepting a connection borrows the listener for one `accept4` call.
-The adapter decodes the address returned by Linux. If the peer address
-is missing, malformed or outside loopback, `acceptStream` closes the
+If `endpointIdentity` rejects the returned address, `acceptStream` closes the
 peer once and returns `-13`, even if close fails. A valid peer transfers
 to the installer. Failure to install the peer leaves the listener usable.
 
@@ -288,10 +296,10 @@ kernel address length and exact loopback address before use.
 
 The plaintext loopback profile adds a checked C100 function,
 `transferPacket` (`@dgram49`). The Linux adapter owns the socket
-address storage, decodes IPv4 and IPv6 loopback addresses and issues
-the system calls. The policy receives opaque handles and the decoded
-family and port. It resolves both keys and checks the peer address
-before permitting one send or receive.
+address storage and issues the system calls. The policy resolves both
+keys and uses `endpointIdentity` to check the peer’s bound address before
+permitting one send or receive. It uses the same check on the sender
+address returned by a receive.
 
 The UDP operations require two live datagram keys, even for a zero-length
 view. Invalid keys return `-9` before touching the queue. The kernel supplies
@@ -359,4 +367,7 @@ a low descriptor limit, scripted short writes, partial failures, empty
 datagrams, truncation and unexpected senders. The connection tests suppress
 the first replies from `getsockname`, `getsockopt` and `getpeername`
 for IPv4 and IPv6. They verify the error, syscall order, subsequent reuse
-of both handles and exactly one close per descriptor.
+of both handles and exactly one close per descriptor. A separate test
+clears the returned port after two real `accept4` calls on each family.
+The trace must show each accepted descriptor closing immediately and the
+listener remaining usable after the first rejection.

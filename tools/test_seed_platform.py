@@ -180,6 +180,26 @@ i32 main(){
 """ % (b",".join([b"42"] * 512),)
 
 
+# Corrupt only the returned address, after a real successful accept4.
+# The peer is never published. Both borrowed handles remain usable.
+ZERO_PORT = b"module zeroport;\n" + declarations(APP) + b"""
+i32 main(){
+    i64 listener=linux_listen();
+    #check(listener>0);
+    i32 attempts=0;
+    while(attempts<2){
+        i64 client=linux_connect(listener);
+        #check(client>0 && linux_wait(listener,0,0,2000)==0);
+        #check(linux_accept(listener)==-13);
+        #check(linux_close(client)==0);
+        attempts=attempts+1;
+    }
+    #check(linux_close(listener)==0);
+    return 0;
+}
+"""
+
+
 # Suppress the first response to each socket query. A failed lookup must
 # leave the listener usable and a failed probe must leave the stream live.
 DIAL_ROLLBACK = b"module dialing;\n" + declarations(APP) + b"""
@@ -501,6 +521,24 @@ def trace_dial_rollback(folder, app):
     assert len(opened) == 3 and opened[::-1] == closed, calls
 
 
+def missing_port(ir):
+    start = ir.index(b"define internal i64 @peer_accept(")
+    end = ir.index(b"  ret i64 %peer\n", start)
+    return ir[:end] + b"""  %port = getelementptr i16, ptr %addr, i32 1
+  store i16 0, ptr %port
+""" + ir[end:]
+
+
+def trace_missing_port(folder, app):
+    log = folder / "missing-port.trace"
+    run(shutil.which("strace"), "-qq", "-o", log, app)
+    calls = log.read_text()
+    assert len(re.findall(r"^accept4\(.*\) += (\d+)\nclose\(\1\) += 0$", calls, re.M)) == 2, calls
+    opened = re.findall(r"^(?:socket|accept4)\(.*\) += (\d+)$", calls, re.M)
+    closed = re.findall(r"^close\((\d+)\) += 0$", calls, re.M)
+    assert len(opened) == 5 and sorted(opened) == sorted(closed), calls
+
+
 def trace_stream_rollback(folder, app):
     # First accept returns no sockaddr and an unused descriptor number.
     # The attempted close fails, preserving the original denial. Then
@@ -621,6 +659,9 @@ def main():
             if args.trace:
                 for source in (DIAL_ROLLBACK, ipv6(DIAL_ROLLBACK)):
                     trace_dial_rollback(folder, build("dial", command([args.stream, MODE], source)))
+                for source in (ZERO_PORT, ipv6(ZERO_PORT)):
+                    ir = command([args.stream, MODE], source)
+                    trace_missing_port(folder, build("missing-port", missing_port(ir)))
                 for source in (STREAM_ROLLBACK, ipv6(STREAM_ROLLBACK)):
                     trace_stream_rollback(folder, build("stream", command([args.stream, MODE], source)))
                 for source in (MISSING_ADDRESS, ipv6(MISSING_ADDRESS)):
