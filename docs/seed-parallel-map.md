@@ -373,6 +373,20 @@ still drain every thread before releasing stack and shared mappings.
 A final shutdown error reports `T0007` at the last pooled call.
 Already committed batches stay committed.
 
+The `//+ftex` group in [the checked runtime](../tools/pack-ir.c100)
+implements both waits. `joinTicket` reloads the TID after a wake,
+`EINTR` or `EAGAIN`. The join has no timeout. Any other error, including
+an unexpected `ETIMEDOUT`, irrevocably fails the join. The owner still
+pauses and polls until the kernel clears the TID before it can free
+the stack. A normal join also requires the acknowledgment to equal one.
+
+`waitTicket` checks a reusable slot's phase before the TID, so a
+published completion remains observable even if the worker exits.
+A private wait timeout rechecks the phase and TID. Other permanent
+errors fail the exchange. The LLVM adapters for these policies supply
+acquire loads, the two Linux futex operations and the processor pause.
+The C100 code makes the retry, completion and failure decisions.
+
 Use stream options `--threads-once` or `--threads-once-result` to
 compare fresh teams on the same single module. These workers read
 input directly under the caller's loan and exit before the map
