@@ -418,6 +418,28 @@ accumulator by its initial value plus 65,025 per remaining iteration.
 If either proof fails the original loop runs from the original counter,
 preserving the first trap and all earlier effects.
 
+An ABI 2 transform can fill a mutable byte slice at a fixed or
+loop-invariant stride. The selector checks the resolved cursor and
+slice bindings, the expression tree and the complete loop body. The
+cursor, upper bound and stride are `usize`. The bound can also be the
+destination length. The value must be a literal or invariant `u8` name.
+
+```c100
+while (i < limit) {
+    bytes[i] = value;
+    i = i + step;
+}
+```
+
+An empty interval leaves the cursor unchanged. Otherwise `limit > 0`.
+The guarded loop requires `limit <= bytes.len` and evaluates
+`(limit - 1) + step` modulo 2⁶⁴ in its guard. A sum below `limit`
+means either a zero stride or an overflow. Both cases use the ordinary
+checked loop, as do oversized bounds and loops with contracts. When the
+guard succeeds, every index is at most `limit - 1` and every increment
+fits, including the last one. The final cursor can overshoot the bound.
+The logical scratch charge and first trap stay the same.
+
 An ABI 2 transform can shift bytes toward the right while walking
 backwards over a mutable slice. The selector checks the exact loop body,
 expression tree and resolved bindings. This example uses a `usize` cursor
