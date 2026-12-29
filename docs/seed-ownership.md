@@ -160,6 +160,35 @@ Here `consume(p)` would copy an owner and fails checking. After
 signatures reject pointer parameters. Borrowed pointers cannot be
 returned, and callback aliases cannot declare a pointer result.
 
+The pointed-to type can itself be a callback. Two different aliases
+can name the same signature, including a function inside an `Option`
+or `Result`. The comparison checks the nested parameter types, return
+type, calling convention, effects, termination and contracts. Parameter
+names may differ. A mutable pointer still requires a mutable parameter.
+
+```c100
+module dispatch;
+type Op = fn(i32 n) -> i32 #requires(n > 0);
+type Step = fn(i32 x) -> i32 #requires(x > 0);
+type Edit = fn(mut Op*) -> void;
+
+i32 add(i32 x) #requires(x > 0) { return x + 1; }
+i32 sub(i32 x) #requires(x > 0) { return x - 1; }
+void install(mut Step* p) { *p = sub; }
+
+i32 main() {
+    Op current = add;
+    Edit change = install;
+    change(&mut current);
+    return current(43);
+}
+```
+
+Requiring `x > 1` on both `Step` and `sub` would make the assignment
+to `change` invalid. For a callback signature containing an array or
+slice of functions, the seed still requires the same element
+declaration on both sides. See [callback storage](seed-callable-fields.md#seed-limits).
+
 ## Owned options and results
 
 A pointer can refer to a complete `Option<T>` or `Result<T, E>`. This
@@ -572,9 +601,8 @@ is not a writable place.
   support scalar, enum or struct elements and nested rows of those
   types. Individual thin callback elements can be borrowed separately.
 - Pointer arithmetic, nested pointers and storing pointers in aggregates
-  are outside this profile. Use named function declarations for pointer
-  parameters and owner results. A callback type alias cannot contain
-  pointer slots.
+  are outside this profile. A synchronous callback may take pointer
+  parameters. Use a named function to return an owner.
 - At most 30 owner and task handle declarations, including parameters,
   may be in scope at once. Leaving a block recycles its declaration slots.
 - Pointer operations remain outside the seed's proof profiles for
