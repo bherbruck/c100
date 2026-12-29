@@ -100,13 +100,16 @@ adapter requirements and unbounded loops separately from matching runs.
 
 For the first command, the [recorded report](check-parity.json)
 lists the remaining differences and the SHA-256 of each differing input. The corpus digest covers the concatenated
-binary digests of the unique inputs in scan order. Compare digests before
-comparing totals across versions. The inputs are static, import-free
-module literals from the Python validation sources. Some are deliberately
+binary digests of the inputs in scan order. Compare digests before
+comparing totals across versions. The scan includes every
+example without imports, then unique import-free module literals from the
+Python validation sources. An identical literal cannot double-count an
+example. Each group has its own acceptance and rejection coverage gate.
+The two suites together cover every example file. Some literals are deliberately
 unfinished or malformed. The initial checker comparison excludes generated cases, imports,
 runtime behavior, additional diagnostics and message wording.
 
-With `--cli`, each accepted literal also goes through
+With `--cli`, each accepted input also goes through
 `index --bindings` in the installed compiler. The import comparison
 does the same for every accepted graph with `--verify-llvm`. The job compares
 revision, executor, target and runtime ABI with stage zero, then

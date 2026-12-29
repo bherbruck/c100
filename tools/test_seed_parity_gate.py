@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import enforce_baseline
+from test_seed_parity import enforce_baseline, import_cases, isolated_examples
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 LITERALS = json.loads((DOCS / "check-parity.json").read_bytes())
@@ -70,6 +70,32 @@ class ParityGate(unittest.TestCase):
             enforce_baseline(baseline, report)
         del report["async"]
         with self.assertRaisesRegex(SystemExit, "Missing async"):
+            enforce_baseline(baseline, report)
+
+    def test_all_examples(self):
+        paths = {str(path.relative_to(DOCS.parent))
+                 for path in (DOCS.parent / "examples").rglob("*.c100")}
+        isolated = {name for name, data in isolated_examples()}
+        imported = set()
+        for group, origin, _ in import_cases():
+            if group == "literal":
+                break
+            if group == "example":
+                imported.add(origin.split(" + ")[0])
+        self.assertFalse(isolated & imported)
+        self.assertEqual(isolated | imported, paths)
+
+    def test_isolated_groups(self):
+        baseline = deepcopy(LITERALS)
+        baseline["groups"] = {"example": {"accepted": 2}, "literal": {"rejected": 2}}
+        for group, key in (("example", "accepted"), ("literal", "rejected")):
+            report = deepcopy(baseline)
+            report["groups"][group][key] -= 1
+            report["groups"]["example" if group == "literal" else "literal"][key] = 1
+            with self.assertRaisesRegex(SystemExit, "isolated " + group):
+                enforce_baseline(baseline, report)
+        del report["groups"]
+        with self.assertRaisesRegex(SystemExit, "Missing isolated"):
             enforce_baseline(baseline, report)
 
     def test_groups(self):

@@ -1,4 +1,4 @@
-"""Check isolated module literals or imported graphs from the independent suite.
+"""Check isolated examples, module literals or imported graphs from the independent suite.
 
 These are static test inputs, including incomplete source fragments. Never
 import Python test modules. Execution is opt-in. The interpreters and
@@ -55,8 +55,20 @@ def literals(path):
             yield f"{path.name}:{node.lineno}", node.value
 
 
+def isolated_examples():
+    for path in sorted((ROOT / "examples").rglob("*.c100")):
+        data = path.read_bytes()
+        if not headers(data)[1]:
+            yield str(path.relative_to(ROOT)), data
+
+
 def sources():
+    # Count each example at its own path. Give examples precedence over
+    # identical test literals, which have no separate file identity.
     seen = set()
+    for origin, data in isolated_examples():
+        seen.add(data.decode())
+        yield origin, data
     for path in sorted((ROOT / "tools").glob("test*.py")):
         for origin, text in literals(path):
             if isinstance(text, bytes):
@@ -644,7 +656,9 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     libraries = Counter()
     gaps = []
     corpus = hashlib.sha256()
+    groups = {"example": Counter(), "literal": Counter()}
     for origin, data in sources():
+        group = "example" if origin.startswith("examples/") else "literal"
         digest = hashlib.sha256(data).digest()
         corpus.update(digest)
         source.write_bytes(data)
@@ -680,7 +694,9 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         if vm and got is None and expected is None:
             compare_tasks(zero, stream, cli, opt, source, data, origin, digest.hex(), native, tasks, names)
         if got == expected:
-            counts["rejected" if got else "accepted"] += 1
+            verdict = "rejected" if got else "accepted"
+            counts[verdict] += 1
+            groups[group][verdict] += 1
             continue
         if not got:
             kind = "unexpected acceptance"
@@ -693,9 +709,9 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         counts[kind] += 1
         gaps.append(dict(origin=origin, sha256=digest.hex(), kind=kind, reference=expected, standalone=got))
         print(origin, "stage zero", expected, "standalone", got)
-    print(sum(counts.values()), "unique module literals", json.dumps(counts, sort_keys=True))
+    print(sum(counts.values()), "isolated examples and module literals", json.dumps(counts, sort_keys=True))
     report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
-                  inputs=sum(counts.values()), counts=counts, gaps=gaps)
+                  inputs=sum(counts.values()), counts=counts, gaps=gaps, groups=groups)
     if cli:
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
@@ -740,6 +756,10 @@ def enforce_baseline(previous, report):
                 raise SystemExit(f"Reduced {label} coverage for {key}")
 
     imported = report.get("mode") == "imports"
+    if not imported and "groups" in previous:
+        for group in ("example", "literal"):
+            require("isolated " + group, previous["groups"][group],
+                    report.get("groups", {}).get(group), ("accepted", "rejected"))
     if imported:
         for group in ("std", "example", "literal"):
             require("imported " + group, previous["groups"][group],
