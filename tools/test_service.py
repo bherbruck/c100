@@ -105,6 +105,8 @@ def discovery(folder):
         ("describe", {"id": "std.fs.read"}),
         ("describe", {"id": "std.real.sqrt"}),
         ("examples", {"id": "std.real"}),
+        ("search", {"query": "read file"}),
+        ("search", {"query": "write file"}),
     ]
     cli = []
     for command, params in queries:
@@ -115,7 +117,7 @@ def discovery(folder):
         cli.append(json.loads(run(command, *args, "--json", cwd=folder, status=int(unavailable))))
     editor = lsp_exchange([msg("initialize", 0)] +
                           [msg("c100/" + cmd, i, **args) for i, (cmd, args) in enumerate(queries, 1)] +
-                          [msg("shutdown", 9), msg("exit")])
+                          [msg("shutdown", len(queries)+1), msg("exit")])
     assert "c100/search" in editor[0]["result"]["capabilities"]["experimental"]["c100"]["methods"]
     assert [item["result"] for item in editor[1:-1]] == cli
     # Standalone offers a separate server catalogue for the same tool names.
@@ -124,7 +126,7 @@ def discovery(folder):
              for i, (cmd, args) in enumerate(queries)]
     replies = run("mcp", folder, data=b"\n".join(agent) + b"\n").splitlines()
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
-    hits, entry, examples, caps, wasm, missing, sqrt, real = cli
+    hits, entry, examples, caps, wasm, missing, sqrt, real, readers, writers = cli
     assert sqrt["result"] == "f64" and sqrt["capabilities"] == ["core"]
     assert sqrt["verification"] == "unknown" and sqrt["examples"] == ["examples/radical.c100"]
     assert [e["id"] for e in real["examples"]] == sqrt["examples"]
@@ -139,7 +141,8 @@ def discovery(folder):
     assert entry["modes"] == ["shared"] and entry["parameters"][0]["type"] == "slice<u8>"
     assert entry["result"] == "bool" and entry["effects"] == [] and entry["allocation"] == "none"
     assert entry["ensures"] == ["result == (bytes.len == 0)"] and entry["documentation"]
-    assert not json.loads(run("search", "read file", "--json"))["matches"]
+    assert [row["id"] for row in readers["matches"]] == ["std.net.read_file"]
+    assert not writers["matches"]
     code = "module demo; import std.slice; bool empty(slice<u8> b) { return slice.is_empty(b); }"
     doc = {"uri": (folder / "demo.c100").as_uri()}
     position = {"line": 0, "character": code.index("is_empty")}
