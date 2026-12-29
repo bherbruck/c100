@@ -3396,6 +3396,17 @@ def packet_row_reload(exe, source, tools):
     ), ("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])", "rows[1][2]"), ("7,42]", "7,43]"))
 
 
+def inbox_reload(exe, source, tools):
+    from test_seed_record_native import INBOX_ROWS
+
+    tagged_row_edits(exe, source, tools, INBOX_ROWS, (
+        ("make(42)", "make(true)", "E0400"),
+        ("Grid before", "box.grid[0]=Err(9);Grid before", "E0500"),
+        ("struct Item {", "struct Item {Grid nested;", "E0400"),
+    ), ("box.grid[1]=Err(8)", "box.grid[2]=Err(1/0)", "box.grid[2]"),
+        ("make(42)", "make(43)"))
+
+
 def reading_reload(exe, source, tools):
     from test_seed_record_native import READING_ROWS
 
@@ -3474,6 +3485,7 @@ def loan_reload(exe, source, tools):
     tag_row_reload(exe, source, tools)
     packet_row_reload(exe, source, tools)
     reading_reload(exe, source, tools)
+    inbox_reload(exe, source, tools)
     frame_reader_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]

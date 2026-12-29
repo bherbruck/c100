@@ -136,6 +136,44 @@ i32 main() {
 """
 
 
+INBOX_TYPES = """module inbox;
+struct Inbox {u8 head; Grid grid; u8 tail;};
+type Grid=Row[2];
+type Row=Result<Pair,u8>;
+type Pair=Slot[2];
+type Slot=Option<Item>;
+struct Item {u8[9] data; bool valid;};
+Item make(u8 n){return Item{data:[255,1,2,3,4,5,6,7,n],valid:true};}
+i32 read(Row row) {
+    match(row) {
+        Err(code)=>{return -cast<i32>(code);}
+        Ok(slots)=>{match(slots[1]) {
+            None=>{return 1;}
+            Some(item)=>{#check(item.valid && item.data[0]==255);return cast<i32>(item.data[8]);}
+        }}
+    }
+}
+void fill(slice_mut<Row> g){g[1]=Ok([None,Some(make(42))]);}
+"""
+
+INBOX_ROWS = INBOX_TYPES + """
+i32 main() {
+    Inbox box=Inbox{head:7,grid:[Ok([Some(make(9)),None]),Err(17)],tail:19};
+    auto p=&mut box.grid;
+    Grid before=*p;
+    fill(view_mut(*p,0,2));
+    auto snapshot=fn[box]()->i32{return read(box.grid[1]);};
+    box.grid[1]=Err(8);
+    auto ptr=alloc(box.grid);
+    Grid copy=*ptr;
+    free(ptr);
+    #check(read(before[0])==1 && read(before[1])== -17);
+    #check(box.head==7 && box.tail==19 && read(copy[1])== -8);
+    return snapshot();
+}
+"""
+
+
 RECORD_MATRIX = """module lookup;
 struct Op {fn(i32)->i32 apply;};
 i32 add(i32 n){return n+1;}
@@ -884,6 +922,9 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "tag_rows_inbox", INBOX_ROWS, 42
+    yield "tag_rows_inbox_trap", INBOX_ROWS.replace("box.grid[1]=Err(8)", "box.grid[2]=Err(1/0)"), (
+        "T0006", "box.grid[2]")
     yield "tag_rows_record_matrix", RECORD_MATRIX, 42
     yield "tag_rows_record", READING_ROWS, 42
     yield "tag_rows_record_trap", READING_ROWS.replace("b.entries[1]=Err(make(8))", "b.entries[2]=Err(make(1/0))"), (

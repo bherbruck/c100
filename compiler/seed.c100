@@ -1422,7 +1422,13 @@ i32 unpackElement(i32 k) {
     if (k > CALLBACK_BASE && k < CALLBACK_BASE + TOKEN_CELLS) { return CALLBACK_BASE - k; }
     return k;
 }
-bool elementType(i32 k) { return k < 0 || rowPayload(k) || recordType(k) || arrayType(k); }
+void checkElement(i32 k,i32 t) {
+    if (k<0 || rowPayload(k) || recordType(k) || arrayType(k)) { return; }
+    if (tagged(k) && elementClass(k)!=0) {
+        exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,elementDepth(k));
+    }
+    reject(200,t);
+}
 i32 arrayElement(i32 k) {
     i32 rank=(k-ARRAY_BASE)/256;
     if (wideArray(k)) { rank=rank-8192; }
@@ -1473,7 +1479,7 @@ i32 cells(i32 k) {
 
 i32 arrayID(i32 elem, i32 count, i32 t) {
     if (elem == VOID) { reject(400, t); }
-    if (!elementType(elem)) { reject(200,t); }
+    checkElement(elem,t);
     // Array dimensions now consume only the ordinary resolved type
     // budget. Reject the outermost overflowing spelling before packing.
     if (dimensionsOf(elem)>=TYPE_EDGES) {
@@ -1511,25 +1517,40 @@ const i32 TAG_LINK_RADIX = 16384;
 const i32 TAG_SCALAR = 65536;
 const i32 TAG_ROWS = 131072;
 const i32 TAG_RECORDS = 262144;
+// Row depth counts discriminants even across fixed arrays. Keep it
+// separate from the consecutive tag depth used by ordinary payloads,
+// so e.g. a scalar tag at depth 48 can still be boxed as a row in a
+// standalone Option. Check the aggregate bound upon element use.
+const i32 TAG_HEIGHT_UNIT = 524288;
 const i32 SCALAR_TAG_DEPTH = 48;
+i32 elementDepth(i32 k) {
+    if (arrayType(k)) { k=sequenceLeaf(k); }
+    if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)/TAG_HEIGHT_UNIT; }
+    return 0;
+}
 i32 elementClass(i32 k) {
     if (arrayType(k)) {
         k=sequenceLeaf(k);
+        if (tagged(k)) {
+            if (nominalTag(k)) { return TAG_RECORDS; }
+            if (rowPayload(k)) { return TAG_ROWS; }
+        }
         if (scalar(k)) { return TAG_ROWS; }
         if (recordType(k)) { return TAG_RECORDS; }
         return 0;
     }
     if (recordType(k)) { return TAG_RECORDS; }
     if (scalar(k)) { return TAG_SCALAR; }
-    if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)/TAG_SCALAR*TAG_SCALAR; }
+    if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)%TAG_HEIGHT_UNIT/TAG_SCALAR*TAG_SCALAR; }
     return 0;
 }
 bool rowPayload(i32 k) {
-    if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)>=TAG_SCALAR; }
-    return scalar(k);
+    if (!tagged(k)) { return scalar(k); }
+    i32 flag=elementClass(k);
+    return flag==TAG_SCALAR || (flag!=0 && elementDepth(k)<=32);
 }
 bool nominalTag(i32 k) {
-    return tagged(k) && io_get(PATH_BYTES,tagIndex(k)+3)>=TAG_RECORDS;
+    return tagged(k) && elementClass(k)==TAG_RECORDS;
 }
 
 // During field collection the records may be forward references.
@@ -1635,7 +1656,12 @@ i32 internTag(i32 a, i32 b, i32 t) {
     set(PATH_BYTES, index, a);
     set(PATH_BYTES, index + 1, b);
     set(PATH_BYTES, index + 2, depth + 1);
-    set(PATH_BYTES, index + 3, flag + io_get(PATH_BYTES, bucket));
+    i32 height=depth+1;
+    if (flag==TAG_ROWS || flag==TAG_RECORDS) {
+        height=elementDepth(a)+1;
+        if (elementDepth(b)>=height) { height=elementDepth(b)+1; }
+    }
+    set(PATH_BYTES, index + 3, height*TAG_HEIGHT_UNIT + flag + io_get(PATH_BYTES, bucket));
     set(PATH_BYTES, TAG_ORIGINS + n, t);
     if (a < 0 || b < 0 || callbackSequence(a) || callbackSequence(b) ||
         callbackTag(a) || callbackTag(b)) {
@@ -2069,7 +2095,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         else { item=resolveBase(t + 2, scope, depth, false); }
         if (item == VOID) { fail(400, start(t), finish(end)); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
-        if (!elementType(item)) { reject(200, t); }
+        checkElement(item,t);
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
         return SLICE_BASE + packElement(item);
     }

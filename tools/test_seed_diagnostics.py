@@ -175,6 +175,11 @@ def resources(cli, zero):
             f"type X{i}=Result<X{i-1},X{i-1}>;" for i in range(1, 12))
         arrays_ok(aliases + "type Both=X11[1260];struct R{i32 data;};")
         arrays_refused(aliases + "type Both=X11[1261];struct R{i32 data;};", b"X11", 16393)
+        arrays_ok("struct B{Option<Option<R>[2]>[3276] slots;};struct R{i32 data;};")
+        arrays_refused("struct B{Option<Option<R>[2]>[3277] slots;};struct R{i32 data;};",
+                       b"slots", 16385)
+        arrays_ok("type T=Option<i32>[2];type Both=Result<T,T>[3276];")
+        arrays_refused("type T=Option<i32>[2];void f(Result<T,T>[3277] rows){}", b"Result", 16385)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -264,6 +269,19 @@ def resources(cli, zero):
         capacity(check("void f(" + "Option<"*33 + "u8[1]" + ">"*33 + " x){}"), "tagged-type-depth", 32, 33)
         arrays_ok("void f(" + "Option<"*32 + "u8[1]" + ">"*32 + "[2] x){}")
         capacity(check("void f(" + "Option<"*33 + "u8[1]" + ">"*33 + "[2] x){}"), "tagged-type-depth", 32, 33)
+        # A fixed row must not reset aggregate tag depth. A scalar tag
+        # chain still admits up to 48 consecutive discriminants.
+        levels = "type X0=i32;" + "".join(
+            f"type X{i}=Option<X{i-1}[1]>;" for i in range(1, 33))
+        arrays_ok(levels + "type Table=X32[1];")
+        levels += "type X33=Option<X32[1]>;"
+        for suffix, token in (("type Table=X33[1];", b"X33"), ("void f(slice<X33> rows){}", b"slice")):
+            issue = check(levels + suffix)
+            capacity(issue, "tagged-type-depth", 32, 33)
+            assert src.read_bytes()[issue["start"]:issue["end"]] == token
+        scalar = "type Leaf=" + "Option<"*48 + "u8" + ">"*48 + ";type Row=Leaf[1];"
+        arrays_ok(scalar + "type Box=Option<Row>;")
+        capacity(check(scalar + "type Box=Option<Row>[1];"), "tagged-type-depth", 32, 49)
         grid = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(32))
         check(grid, status=0)
         grid += "type A33=A32[1];"
@@ -372,9 +390,10 @@ def resources(cli, zero):
             expected = f'E0200 at [{generic["start"]},{generic["end"]})\n'.encode()
             assert (proc.returncode, proc.stdout, proc.stderr) == (1, b"", expected), (mode, proc)
 
-        # Keep the last valid program live after either failed edit.
+        # Keep the last valid program live after each failed edit.
         for edit, resource, limit, requested in (
                 (at_limit.replace("void f", "i32 main") + "return 0;}", slots, 1024, 1025),
+                (levels + "type Table=X33[1];i32 main(){return 0;}", "tagged-type-depth", 32, 33),
                 ("void f(u8[16385] a){} i32 main(){return 0;}", "cells-per-array", 16384, 16385)):
             check("i32 main(){return 42;}", status=0)
             with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -389,6 +408,8 @@ def resources(cli, zero):
                     capacity(issue, resource, limit, requested)
                     if resource == "cells-per-array":
                         assert src.read_bytes()[issue["start"]:issue["end"]] == b"u8"
+                    if resource == "tagged-type-depth":
+                        assert src.read_bytes()[issue["start"]:issue["end"]] == b"X33"
                     assert called["ok"] and called["revision"] == 1 and called["value"] == 42
                 finally:
                     if child.poll() is None:
@@ -878,6 +899,8 @@ def callback_syntax(cli, zero):
                     issue, = failed["diagnostics"]
                     assert (issue["code"], issue["start"], issue["end"]) == (
                         "E0100", start, start + 1), failed
+                    if resource == "tagged-type-depth":
+                        assert src.read_bytes()[issue["start"]:issue["end"]] == b"X33"
                     assert called["ok"] and called["revision"] == 1 and called["value"] == 42
                 finally:
                     if child.poll() is None:
@@ -902,6 +925,9 @@ def layout_cycles(cli, zero):
                 ("type P=F[2];type F=fn(P)->void;", "type P=F[2];"),
                 ("type P=Option<F>;type F=fn(P)->void;", "type P=Option<F>;"),
                 ("type P=own R*;" + f + "struct R{F f;};", "type P=own R*;"),
+                ("type A=Option<Option<R>[1]>[2];struct R{A a;};", "type A=Option<Option<R>[1]>[2];"),
+                ("struct R{Option<Option<T>[1]>[2] x;};struct T{Option<Option<R>[2]>[1] y;};",
+                 "struct R{Option<Option<T>[1]>[2] x;};"),
                 ("type A=Option<R>[2];struct R{A a;};", "type A=Option<R>[2];"),
                 ("struct R{A a;};type A=Option<R>[2];", "struct R{A a;};"),
                 ("struct R{Option<T>[2] x;};struct T{Option<R>[1] y;};", "struct R{Option<T>[2] x;};"),
