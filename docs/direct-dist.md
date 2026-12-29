@@ -1338,6 +1338,20 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
+For a synchronous function with an `f32` or `f64` parameter or result,
+use `call NAME --bits ARG ...` in an interactive or named session.
+Place the flag immediately after the name or handle, even when the
+only floating-point value is the result. Pass eight hexadecimal digits
+for each binary32 and sixteen for each binary64, most significant
+digit first. Both cases work. Omit any sign or prefix. Integer and
+Boolean arguments keep their usual syntax. A floating-point response
+contains `"type":"f32"` or `"type":"f64"` and a fixed-width lowercase
+`result_bits` string in place of `value`. This preserves signed zeros
+and NaN payloads across the protocol. See the
+[worked example](seed-live-native.md#floating-point-calls).
+The flag requires a floating-point signature and is unavailable to
+automatic calls, benchmarks and `step`.
+
 In interactive VM and native sessions, `call` can return a handle to
 a named function in the root module. For example, save this program
 and open it with `c100 live`.
@@ -1631,7 +1645,7 @@ Use `start @2` to run the task. A synchronous factory can return an async
 function handle only when its target already has a root command slot.
 Imported targets can be invoked inside the program but cannot be returned
 through this interface. The result grants no additional call forms.
-Command arguments are still integers or booleans, and `start` still
+The `--bits` option applies only to synchronous calls. The `start` command
 requires a zero-argument async root returning `i32` or `u32`. Reloads
 preserve handles even when `extend` inserts a helper before the factory.
 Edits to async bodies receive a full check. Native live, foreground

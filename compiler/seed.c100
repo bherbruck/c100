@@ -9715,7 +9715,7 @@ void vmProfile(i32 t) {
 }
 
 // Both execution modes carry enum ordinals and raw float bits in
-// checked cells. liveTarget and liveScalarSignature keep both types
+// checked cells. liveTarget and livePacketSignature keep both types
 // internal to the guest, outside the command protocol.
 void vmScalar(i32 k, i32 t) {
     if (!scalar(k)) { reject(700,t); }
@@ -11030,8 +11030,23 @@ bool liveValueSignature(i32 s,bool records) {
     return true;
 }
 
-// Entry arguments remain scalars, even for one-cell records.
-bool liveScalarSignature(i32 s) { return liveValueSignature(s,false); }
+// The public packet has one cell per scalar, including IEEE bits.
+// Keep this decision independent of the stricter body reuse rules.
+bool livePacketSignature(i32 s,bool handles) {
+    i32 ty=io_get(SYMBOL,s);
+    if (irThin(ty)) {
+        if (!handles || asyncDecl(-ty)) { return false; }
+    } else { if (ty!=VOID && !liveInteger(ty) && !floatType(ty)) { return false; } }
+    i32 count=io_get(ARITY,s);
+    i32 p=firstType(s);
+    while (count>0) {
+        i32 item=bindingType(typeEnd(p)+1);
+        if (!liveInteger(item) && !floatType(item)) { return false; }
+        p=nextType(p);
+        count=count-1;
+    }
+    return true;
+}
 
 // Check both syntax and lowered operations. In particular, auto or an
 // alias can hide a callback or an aggregate behind an identifier.
@@ -11544,7 +11559,7 @@ i32 liveReturned(i32 owner) {
             if (expr>0 && kind(expr)==FN) {
                 i32 literal=io_get(LEFT,expr);
                 if (literal<=0 || kind(literal)!=FN || io_get(ARITY,literal+1)!=expr ||
-                    found!=0 || firstCapture(literal)!=0 || !liveScalarSignature(literal)) { return 0; }
+                    found!=0 || firstCapture(literal)!=0 || !livePacketSignature(literal,false)) { return 0; }
                 found=literal;
             }
         }
@@ -12032,6 +12047,26 @@ void liveWait(bool initial) {
     }
 }
 
+// Explicit --bits on interactive calls exposes IEEE representations.
+// No decimal parser or host floating-point conversion is involved.
+bool liveBits(i32 pos) {
+    return vmByte(pos)==45 && vmByte(pos+1)==45 && vmByte(pos+2)==98 &&
+        vmByte(pos+3)==105 && vmByte(pos+4)==116 && vmByte(pos+5)==115 &&
+        vmByte(pos+6)==0;
+}
+
+i32 liveFloatArgument(i32 pos,i32 ty,i32 index) {
+    u64 bits=0;
+    i32 end=pos+floatWidth(ty)/4;
+    while (pos<end) {
+        bits=bits*16+cast<u64>(vmHex(vmByte(pos)));
+        pos=pos+1;
+    }
+    if (vmByte(pos)!=0) { fail(0,0,0); }
+    vmPut(index,Number{negative:false,size:bits});
+    return pos+1;
+}
+
 i32 liveTarget() {
     i32 s = liveRead(4);
     i32 ty = io_get(SYMBOL,s);
@@ -12055,7 +12090,13 @@ i32 liveTarget() {
         vmPut(0,vmGet(262143));
         return s;
     }
-    if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) {
+    bool bits=liveBits(pos);
+    bool floating=floatType(ty);
+    if (bits) {
+        if (liveRead(5)!=1 || (io_lock(23,0,0)!=0 && !namedLive())) { fail(0,0,0); }
+        pos=pos+7;
+    }
+    if (ty != VOID && ty != BOOL && integerWidth(ty) == 0 && !(bits && floating)) {
         // Only interactive call commands can return a handle. Timings,
         // automatic calls and state transitions still require scalar data.
         if (liveRead(5)!=1 || !irThin(ty) || (io_lock(23,0,0)!=0 && !namedLive()) ||
@@ -12063,11 +12104,15 @@ i32 liveTarget() {
     }
     i32 i = 0;
     while (i < count) {
-        pos = vmArgument(pos,bindingType(typeEnd(p)+1),i);
+        i32 item=bindingType(typeEnd(p)+1);
+        if (bits && floatType(item)) {
+            floating=true;
+            pos=liveFloatArgument(pos,item,i);
+        } else { pos=vmArgument(pos,item,i); }
         p = nextType(p);
         i = i+1;
     }
-    if (pos != io_async(-2,-2)) { fail(0,0,0); }
+    if (pos!=io_async(-2,-2) || (bits && !floating)) { fail(0,0,0); }
     return s;
 }
 
@@ -13331,22 +13376,8 @@ void nativeFunction(i32 s) {
     /* }\n */ irText(1405);
 }
 
-bool nativeCommandSignature(i32 s) {
-    i32 ty=io_get(SYMBOL,s);
-    if (!irThin(ty)) { return liveScalarSignature(s); }
-    if (asyncDecl(-ty)) { return false; }
-    i32 count=io_get(ARITY,s);
-    i32 p=firstType(s);
-    while (count>0) {
-        if (!liveInteger(bindingType(typeEnd(p)+1))) { return false; }
-        p=nextType(p);
-        count=count-1;
-    }
-    return true;
-}
-
 void nativeEntry(i32 s,i32 id) {
-    if (!nativeCommandSignature(s)) { return; }
+    if (!livePacketSignature(s,true)) { return; }
     i32 ty = io_get(SYMBOL,s);
     // Thin values use a single cell containing the declaration ID.
     // Keep trap codes separate from negative callable types.
@@ -13364,12 +13395,15 @@ void nativeEntry(i32 s,i32 id) {
     /* call void @clean(i32  */ irText3(7265361395332100323,7589052517470232608,530739); nativeSpan(s); /* )\n */ irText(1321);
     i32 v = 0;
     if (ty != VOID) {
-        v = irReadCell(nativePop(),ty);
-        if (integerWidth(ty) != 64 && integerWidth(ty) != -64) {
+        // Return the unsigned encoding without changing the checked type
+        // in the result packet. In particular a binary64 already fills it.
+        i32 cell=storageKind(ty);
+        v = irReadCell(nativePop(),cell);
+        if (integerWidth(cell) != 64 && integerWidth(cell) != -64) {
             i32 wide = irFresh();
             irDef(wide);
             if (integerWidth(ty) < 0) { /* sext  */ irText(8835183347); } else { /* zext  */ irText(8835183354); }
-            irValue(ty,v); /*  to i64\n */ irText(5860081633327648);
+            irValue(cell,v); /*  to i64\n */ irText(5860081633327648);
             v = wide;
         }
     }
@@ -13618,7 +13652,7 @@ void nativeGeneration() {
     nativeDispatch();
     i = 0;
     while (i < count) {
-        if (nativeCommandSignature(io_get(VM_FRAME,LIVE_NAMES+i))) {
+        if (livePacketSignature(io_get(VM_FRAME,LIVE_NAMES+i),true)) {
             /* i32  */ irText(67934697); irNum(i+1); /* , label %run */ irText2(2684623863781462060,1817330); irNum(i+1); irByte(10);
         }
         i = i+1;
@@ -13836,6 +13870,16 @@ void liveAnswer(i32 rev,i32 cmd,i32 status) {
         else { vmPut(262143,vmGet(0)); }
     }
     liveHeader(rev,true);
+    if (floatType(liveRead(0))) {
+        Number n=vmGet(0);
+        /* ,"type":"f */ irText(2482762328823370028); irText(102);
+        irNum(floatWidth(liveRead(0)));
+        /* ","result_bits":" */ irText(8419998053532472866); irText(19396584460153183);
+        if (liveRead(0)==F64) { revisionWord(n.size/4294967296); }
+        revisionWord(n.size%4294967296);
+        irByte(34);
+        return;
+    }
     /* ,"value": */ irText(4198929004599546156);
     if (liveRead(0) == VOID) { /* null */ irText(228276974); }
     else { vmPrint(liveRead(0)); }

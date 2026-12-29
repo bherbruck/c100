@@ -53,7 +53,8 @@ Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
 
-The command packet accepts only integer and Boolean arguments. Results
+The command packet accepts integers, Booleans and explicit
+[floating-point encodings](#floating-point-calls). Results
 can also be void or a [function handle](direct-dist.md#keep-a-checked-program-running).
 For a thin function result the wrapper writes its declaration number
 as a 64-bit unsigned value in the private result packet. The worker
@@ -110,6 +111,8 @@ changes the interface, even if the total size stays the same. Start
 a fresh session for those changes. The live protocol rejects record
 arguments and results, including records with just one field.
 
+### Floating-point calls
+
 For a floating-point example, save the following file. The command
 `call scale 20` returns 42. The command `call adjust 20` reports invalid
 scalar arguments because the helper takes and returns `f64`.
@@ -120,12 +123,21 @@ f64 adjust(f64 x){return fma(x,2.0,2.0);}
 i32 scale(i32 n){return cast<i32>(adjust(cast<f64>(n)));}
 ```
 
+Use `call adjust --bits 4034000000000000` to pass the binary64 encoding
+of 20 directly. The VM and native replies both include
+`"type":"f64","result_bits":"4045000000000000"`, the encoding of 42.
+The [same syntax](direct-dist.md#keep-a-checked-program-running) works
+with a stable handle. A missing digit, extra argument or malformed
+encoding fails before the call begins.
+
 Each floating-point value uses one cell holding its exact IEEE bits.
 Copies preserve signed zeros and NaN payloads. The compiler uses the
 same conversion, arithmetic and environment checks as direct native
 builds. Arithmetic NaNs are canonical. A fused multiply-add rounds once.
 A failed integer conversion traps with `T0009`. An incompatible floating
 environment traps with `T0014`. Neither trap advances step state.
+
+### Borrowed views
 
 For a borrowed view, save the following module and try `call tick 41`.
 The helper changes a single element of the original array. The separate
