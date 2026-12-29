@@ -164,6 +164,17 @@ def resources(cli, zero):
         arrays_refused("void f(Option<u8[16384]>[1] a){}", b"Option", 16385)
         arrays_ok("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[2340] a){}")
         arrays_refused("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[2341] a){}", b"R", 16387)
+        # Forward references inside tagged rows must be costed after
+        # their record layouts resolve, even for unused callback aliases.
+        arrays_ok("struct B{Option<R>[8192] slots;};struct R{i32 data;};")
+        arrays_refused("struct B{Option<R>[8193] slots;};struct R{i32 data;};", b"slots", 16386)
+        arrays_refused("struct B{Option<R[2]>[5462] slots;};struct R{i32 data;};", b"slots", 16386)
+        arrays_ok("type Read=fn(Option<R>[8192])->i32;struct R{i32 data;};")
+        arrays_refused("type Read=fn(Option<R>[8193])->i32;struct R{i32 data;};", b"Read", 16386)
+        aliases = "type X0=Option<R>;" + "".join(
+            f"type X{i}=Result<X{i-1},X{i-1}>;" for i in range(1, 12))
+        arrays_ok(aliases + "type Both=X11[1260];struct R{i32 data;};")
+        arrays_refused(aliases + "type Both=X11[1261];struct R{i32 data;};", b"X11", 16393)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -891,6 +902,9 @@ def layout_cycles(cli, zero):
                 ("type P=F[2];type F=fn(P)->void;", "type P=F[2];"),
                 ("type P=Option<F>;type F=fn(P)->void;", "type P=Option<F>;"),
                 ("type P=own R*;" + f + "struct R{F f;};", "type P=own R*;"),
+                ("type A=Option<R>[2];struct R{A a;};", "type A=Option<R>[2];"),
+                ("struct R{A a;};type A=Option<R>[2];", "struct R{A a;};"),
+                ("struct R{Option<T>[2] x;};struct T{Option<R>[1] y;};", "struct R{Option<T>[2] x;};"),
                 ("type P=R;struct R{P self;};", "type P=R;")):
             for imported in (True, False):
                 src.write_text("module demo; /* λ */\r\n" + ("import dep;" if imported else body))

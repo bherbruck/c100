@@ -175,7 +175,10 @@ alternatives with oversized scalar or thin callback arrays. Each stored
 fixed array occupies at most 16,384 guest cells, counting the full width
 of records and nested arrays. A tagged element reserves the full width
 of its larger payload and one discriminant. This includes packed byte
-arrays inside `Option` or `Result` slots.
+arrays and record fields inside `Option` or `Result` slots. Record
+layouts count at their full logical width even for an inactive payload.
+A rejected recursive layout or conflicting loan on reload leaves the
+previous generation callable.
 Tasks, async callbacks, async templates and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 

@@ -3332,30 +3332,48 @@ def frame_reader_reload(exe, source, tools):
             assert ask("call main")["value"] == 43
 
 
-def packet_row_reload(exe, source, tools):
+def tagged_row_edits(exe, source, tools, rows, failures, fault, repair):
     from test_seed_native import ZERO
-    from test_seed_record_native import PACKET_ROWS
 
     for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
-        source.write_text(PACKET_ROWS)
+        source.write_text(rows)
         with loan_session(args) as ask:
             assert ask("call main")["value"] == 42
-            for old, new, code in (
-                    ("7,42]", "7,true]", "E0400"),
-                    ("Table before", "b.entries[0]=Ok(None);Table before", "E0500")):
-                source.write_text(PACKET_ROWS.replace(old, new))
+            for old, new, code in failures:
+                source.write_text(rows.replace(old, new))
                 error = ask("reload 1")
                 assert not error["ok"] and error["revision"] == 1, error
                 assert error["diagnostics"][0]["code"] == code, error
                 assert ask("call main")["value"] == 42
-            broken = PACKET_ROWS.replace("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])")
+            old, new, site = fault
+            broken = rows.replace(old, new)
             source.write_text(broken)
             assert ask("reload 1")["revision"] == 2
             trap = ask("call main")
-            assert trap["trap"] == "T0006" and broken[trap["start"]:trap["end"]] == "rows[1][2]", trap
-            source.write_text(PACKET_ROWS.replace("7,42]", "7,43]"))
+            assert trap["trap"] == "T0006" and broken[trap["start"]:trap["end"]] == site, trap
+            source.write_text(rows.replace(*repair))
             assert ask("reload 2")["revision"] == 3
             assert ask("call main")["value"] == 43
+
+
+def packet_row_reload(exe, source, tools):
+    from test_seed_record_native import PACKET_ROWS
+
+    tagged_row_edits(exe, source, tools, PACKET_ROWS, (
+        ("7,42]", "7,true]", "E0400"),
+        ("Table before", "b.entries[0]=Ok(None);Table before", "E0500"),
+    ), ("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])", "rows[1][2]"), ("7,42]", "7,43]"))
+
+
+def reading_reload(exe, source, tools):
+    from test_seed_record_native import READING_ROWS
+
+    tagged_row_edits(exe, source, tools, READING_ROWS, (
+        ("make(42)", "make(true)", "E0400"),
+        ("Log before", "b.entries[0]=Ok(None);Log before", "E0500"),
+        ("struct Reading {", "struct Reading {Entry[1] list;", "E0400"),
+    ), ("b.entries[1]=Err(make(8))", "b.entries[2]=Err(make(1/0))", "b.entries[2]"),
+        ("make(42)", "make(43)"))
 
 
 def tag_row_reload(exe, source, tools):
@@ -3424,6 +3442,7 @@ def loan_reload(exe, source, tools):
     owner_callback_reload(exe, source, tools)
     tag_row_reload(exe, source, tools)
     packet_row_reload(exe, source, tools)
+    reading_reload(exe, source, tools)
     frame_reader_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]

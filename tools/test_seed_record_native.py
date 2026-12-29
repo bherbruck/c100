@@ -136,6 +136,58 @@ i32 main() {
 """
 
 
+RECORD_MATRIX = """module lookup;
+struct Op {fn(i32)->i32 apply;};
+i32 add(i32 n){return n+1;}
+i32 sub(i32 n){return n-1;}
+i32 main() {
+    Op[2] ops=[Op{apply:sub},Op{apply:add}];
+    Option<Op[2]>[2] table=[None,Some(ops)];
+    ops[1]=ops[0];
+    match(table[1]) {
+        None=>{return 0;}
+        Some(row)=>{return row[1].apply(41);}
+    }
+}
+"""
+
+
+READING_TYPES = """module readings;
+struct Batch {u8 head; Log entries; u8 tail;};
+type Log=Entry[2];
+type Entry=Result<Option<Reading>,Reading>;
+struct Reading {u8[9] sample; bool valid;};
+Reading make(u8 n){return Reading{sample:[255,1,2,3,4,5,6,7,n],valid:true};}
+i32 read(Entry entry) {
+    match(entry) {
+        Ok(value)=>{match(value) {
+            None=>{return 1;}
+            Some(row)=>{#check(row.valid && row.sample[0]==255);return cast<i32>(row.sample[8]);}
+        }}
+        Err(row)=>{return -cast<i32>(row.sample[8]);}
+    }
+}
+void fill(slice_mut<Result<Option<Reading>,Reading>> slots){slots[1]=Ok(Some(make(42)));}
+"""
+
+READING_ROWS = READING_TYPES + """
+i32 main() {
+    Batch b=Batch{head:7,entries:[Err(make(17)),Ok(None)],tail:19};
+    auto root=&mut b.entries;
+    Log before=*root;
+    fill(view_mut(*root,0,2));
+    auto snapshot=fn[b]()->i32{return read(b.entries[1]);};
+    b.entries[1]=Err(make(8));
+    auto p=alloc(b.entries);
+    Log copy=*p;
+    free(p);
+    #check(read(before[0])== -17 && read(before[1])==1);
+    #check(b.head==7 && b.tail==19 && read(copy[1])== -8);
+    return snapshot();
+}
+"""
+
+
 PACKET_TYPES = """module packed_rows;
 type Entry=Result<Option<u8[9]>,u16[2]>;
 type Table=Entry[2];
@@ -832,6 +884,10 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "tag_rows_record_matrix", RECORD_MATRIX, 42
+    yield "tag_rows_record", READING_ROWS, 42
+    yield "tag_rows_record_trap", READING_ROWS.replace("b.entries[1]=Err(make(8))", "b.entries[2]=Err(make(1/0))"), (
+        "T0006", "b.entries[2]")
     yield "tag_rows_packed", PACKET_ROWS, 42
     yield "tag_rows_packed_trap", PACKET_ROWS.replace("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])"), (
         "T0006", "rows[1][2]")
