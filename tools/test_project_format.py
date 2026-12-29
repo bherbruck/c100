@@ -33,6 +33,41 @@ def image():
             for f in work.rglob("*")}
 
 
+def project_reports():
+    def check(mode, data, status=2, output=b""):
+        p = subprocess.run([driver.with_name("c100-plan"), "--format-project", mode],
+                           cwd=work, env=offline, input=data, timeout=30, capture_output=True)
+        assert (p.returncode, p.stdout, p.stderr) == (status, output, b""), (
+            mode, data[:100], p.returncode, p.stdout[:100], p.stderr[:100])
+
+    trailer = b"\0000\000+"
+    clean = b"=1 0\n"
+    name = b"tests/a b.c100\n"
+    dirty = name + b"=1 1\n"
+    check("P", b"\0001\000+", 1)
+    check("P", clean + trailer, 0, clean + b"+")
+    check("P", dirty + trailer, 3, dirty + b"+")
+    check("D", b"$app\0" + dirty + b"+", 0, b"c100 fmt: would reformat $app/" + name)
+    check("S", clean + b"+", 0, b"Checked 1 project file, 0 formatting failures\n")
+    check("S", dirty + b"+\0" + dirty + trailer, 1, b"Checked 1 project file, 1 formatting failure\n")
+    for bad in (b"", b"=0 0\n", b"=01 0\n", b"=16385 0\n", clean[:-1], clean + b"\n",
+                clean + clean, clean + b"\0", name + clean, name * 2 + b"=2 2\n",
+                name + b"=1 2\n", b"/" + dirty, b"./" + dirty, b"tests/../" + dirty,
+                b"tests//" + dirty, b"a\t" + dirty, b"bad.txt\n=1 1\n"):
+        check("P", bad + trailer)
+    for bad in (b"", trailer[:-1], trailer + b"+", b"\0001\000+", b"\0002\000+"):
+        check("P", dirty + bad)
+        check("S", dirty + b"+\0" + dirty + bad)
+    check("D", b"root\0" + dirty + b"++")
+    check("S", dirty + b"+")
+    check("S", dirty + b"+\0" + dirty.replace(b"a b", b"b a") + trailer)
+    # Two valid reports may exceed the ordinary 4 MiB input limit.
+    many = b"".join(f"tests/{i:05d}".encode() + b"x" * 130 + b".c100\n"
+                    for i in range(16384)) + b"=16384 16384\n"
+    check("S", many + b"+\0" + many + trailer, 1,
+          b"Checked 16384 project files, 16384 formatting failures\n")
+
+
 with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
     work = Path(tmp)
     install = work / "tools installed"
@@ -228,6 +263,20 @@ with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
         run("fmt", first, status=2)
         run(*locked, status=2)
         (work / "saved").replace(engine)
+        project_reports()
+        # Keep the real graph and formatter. Corrupt only their final report.
+        saved_fmt = formatter.with_name("saved-fmt")
+        formatter.rename(saved_fmt)
+        prefix = '#!/bin/sh\n"${0%/*}/saved-fmt" "$@" >/dev/null || exit 2\n'
+        for response in (r"tests/z.c100\n=5 0\n", r"=5 \0000\n", r"=5 0", r"=5 0\n\n"):
+            formatter.write_text(prefix + f"printf '{response}'\n")
+            formatter.chmod(0o700)
+            assert b"would reformat" not in run(*locked, status=2).stderr
+        # Shell command substitution would lose an extra LF on the second pass.
+        formatter.write_text(prefix + "printf 'tests/z.c100\\n=5 1\\n'\n"
+                             "if [ -e seen ]; then printf '\\n'; else : > seen; fi\n")
+        assert b"would reformat" in run(*locked, status=2).stderr
+        saved_fmt.replace(formatter)
     else:
         original = planner.read_text()
         for expr in ("0", "io_format(id + 1)"):

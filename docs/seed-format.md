@@ -46,10 +46,14 @@ The launcher adds one byte per expected root so the compiler can reject
 an omitted report even when both passes skip the same root.
 Each pass can contain 16,384 module visits and up to 4 MiB minus one byte
 of framed data, including repeated imports. Each graph has the usual
-4 MiB source and compiler token limits. Both checks finish before any
-mismatch is printed. When any files differ, the launcher repeats
-the two passes after printing the paths. A stale lock, changed inventory
-or changed report suppresses the summary. Use a stable checkout because
+4 MiB source and compiler token limits. The C100 planner checks the
+formatter's exit status, distinct relative paths, counts and exact end
+of the report before printing any mismatches. The paths are for display
+only. The planner buffers up to 64 MiB of diagnostics including the
+project root on each line. When files differ, the launcher repeats the two passes after
+printing the paths. The planner requires the same report byte for byte
+before printing the summary. A stale lock, changed inventory or changed
+report suppresses the summary. Use a stable checkout because
 an edit preserving the same report on an unlocked graph or a change
 after the last read can escape detection. The standalone formatter receives the first
 map for each physical project file and compares it in place.
