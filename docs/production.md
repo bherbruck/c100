@@ -156,7 +156,9 @@ both optimization settings. Keep timing separate from CI correctness.
   CPU work with linear handles, bounded admission and replay. Keep the
   cooperative executor responsive while joining.
 - [ ] [#14](https://github.com/bherbruck/c100/issues/14) Support [whole-array and slice calls](parallel-map.md#whole-arrays-and-slices)
-  to both map variants with an optional count. The current default is one
+  to both map variants with an optional count. A named fixed array can
+  also initialize a new result with `auto output = parallel_map(input, worker);`.
+  The current default is one
   worker. Host-aware selection under #10 remains open. Dynamic results
   require explicit storage.
 - [ ] [#15](https://github.com/bherbruck/c100/issues/15) Combine monotonic
