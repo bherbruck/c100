@@ -88,8 +88,10 @@ cannot establish that an arbitrary signed subtraction fits.
 After an ordinary call specializes a pure return with no contract
 clauses, the standalone checker can retain a chain of up to 32 integer
 arithmetic guards from that helper. The whole chain must belong to the
-same helper and caller context. A later guard can use the original
-predicate only with matching endpoint types and the same arithmetic
+same helper and caller context when retained at return. Within that
+caller context a specialized helper can also use a dominating guard
+from its caller or a previously returned helper. A later guard can use
+the original predicate only with matching endpoint types and the same arithmetic
 on the same operand snapshots. Structural comparison follows up to
 four levels of sums, products and differences in operand order. Adding
 zero to a previously checked value preserves its range. For example,
@@ -699,6 +701,50 @@ The two checkers agree on every visit and all five refutations for
 this input. Proof differences remain. Stage-zero-only proofs fell from
 369 to 362 and standalone-only proofs from 131 to 126. Unproved
 checks remain guarded in ordinary mode and block strict verification.
+
+### Signed offsets after a checked product
+
+If the signed product `4*row` and then `80+4*row` both succeed, the
+second result is a multiple of four in the destination range. For
+`i32` it can be at most 2,147,483,644. Adding 3 always fits. Adding
+4 can trap at `row=536870891`. Both earlier checks retain their own
+obligations.
+
+The standalone checker uses the result type recorded after an
+arithmetic guard. It can follow up to four signed constant additions
+or subtractions back to a product of the same type. Each constant
+magnitude is at most `UINT32_MAX`. It computes the distance from the
+appropriate type endpoint to the nearest possible value using
+remainders, so it never has to negate `INT64_MIN`. It also recognizes
+a result between two previously checked signed values. The independent
+bootstrap uses its integer linearizer with a 16-visit budget and
+coefficient limit of 16,000. It rounds a bound on the exact earlier term
+inward using signed-magnitude arithmetic. This extra bound applies
+only to compiler-generated range checks. The checkers can therefore
+differ on large factors and expressions with several variables.
+
+To reproduce the comparison, save `git show 8ba14685:compiler/seed.c100`
+as a regular file and run `prove FILE --json` before and after the
+change with each compiler. All four runs select 8,952 sites and
+generate 7,274 of them. The same 10,017 symbolic visits include the
+same five refutations. The counts include each caller occurrence.
+
+| Checker | Proved | Unknown | Proved only by this checker |
+| --- | ---: | ---: | ---: |
+| Stage zero before | 4,852 | 5,160 | 362 |
+| Standalone before | 4,616 | 5,396 | 126 |
+| Stage zero after | 5,068 | 4,944 | 271 |
+| Standalone after | 4,912 | 5,100 | 115 |
+
+Neither checker lost a proof. All gains concern overflow. Among
+stage-zero-only proofs, 223 concern overflow, 21 concern division,
+13 concern casts, 12 concern preconditions and two concern indexing.
+Standalone-only proofs cover 108 overflow checks and seven casts.
+The inventory tests exhaust all 256 inputs for each of 375 signed
+`i8` expressions. They also check stale reads and skipped calls,
+signed `i32` and `i64` boundaries, strict failures and trap spans.
+These ordinary decisions preserve runtime checks and supply no replay
+certificate.
 
 ### Running the inventory comparisons
 

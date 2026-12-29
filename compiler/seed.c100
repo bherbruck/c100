@@ -29183,13 +29183,18 @@ bool ivSameMath(i32 x,i32 y,i32 depth) {
 // A previous successful runtime guard must dominate this site. Compare
 // both endpoints with the destination type. Limit the path search even
 // for large straight-line functions containing repeated expressions.
+// The path belongs to the caller. A specialized helper can consume a
+// dominating caller guard, and ivReturnGuards checks which guards can
+// outlive the helper. Compare exact snapshots across that boundary.
+// Never match the spelling of a formal or repeat an assumption about
+// a different call, loan or read.
 bool ivEarlierGuard(i32 ty,i32 ref) {
     i32 f=iv(IV_CHAIN);
     i32 left=32;
     while (f!=0 && left>0) {
         i32 test=ivFact(f,1);
         if (ivFact(f,0)==IV_SAFE && ivFact(f,7)==1 &&
-            ivFact(f,5)==iv(IV_CONTEXT) && ivFact(f,6)==iv(IV_OWNER) && ivTerm(test,0)==AND) {
+            ivFact(f,5)==iv(IV_CONTEXT) && ivTerm(test,0)==AND) {
             i32 lo=ivTerm(test,1);
             i32 hi=ivTerm(test,2);
             if (ivTerm(lo,0)==LE && ivTerm(hi,0)==LE &&
@@ -29883,6 +29888,59 @@ bool ivFitsRange(i32 ty,IvRange r) {
     return r.hi<=0 || cast<u64>(r.hi)<=literalLimit(ty,0);
 }
 
+// Once a signed product and its shifts have passed their guards, the
+// value is both representable and congruent to the shift modulo the
+// factor. Bound one more literal offset by the distance to the nearest
+// representable endpoint in that residue class. The earlier operations
+// retain all their own obligations. No narrowing or widening can supply
+// a guard from a different type.
+bool ivScaledOffset(i32 ty,i32 ref) {
+    i32 op=ivTerm(ref,0);
+    i32 inner=ivTerm(ref,1);
+    i64 shift=ivSmallConstant(ivTerm(ref,2));
+    if (op==43 && shift==IV_ABSENT) {
+        shift=ivSmallConstant(inner);
+        inner=ivTerm(ref,2);
+    }
+    if (shift==IV_ABSENT || !ivSignedEndpoint(inner,ty)) { return false; }
+    if (shift==0) { return true; }
+    if (op==45) { shift= -shift; }
+    i64 offset=0;
+    i32 steps=0;
+    while (steps<=4 && ivTerm(inner,5)==ty) {
+        ivTick();
+        i32 tag=ivTerm(inner,0);
+        if (tag!=43 && tag!=45 && tag!=42) { return false; }
+        i32 x=ivTerm(inner,1);
+        i64 k=ivSmallConstant(ivTerm(inner,2));
+        if (k==IV_ABSENT && tag!=45) {
+            k=ivSmallConstant(x);
+            x=ivTerm(inner,2);
+        }
+        if (k==IV_ABSENT) { return false; }
+        if (tag==42) {
+            if (k<0) { k= -k; }
+            if (k<2) { return false; }
+            // Each literal magnitude is at most UINT32_MAX. The sum of
+            // four shifts and three remainders fits in i64. Reduce both
+            // endpoints before combining, including INT64_MIN.
+            if (shift>0) {
+                i64 top=cast<i64>(literalLimit(ty,0));
+                return shift<=(top%k-offset%k+k)%k;
+            }
+            return -shift<=(offset%k-ivSignedMin(ty)%k+k)%k;
+        }
+        if (tag==45) { k= -k; }
+        offset=offset+k;
+        // The proposed result lies between two checked values.
+        if (ivSignedEndpoint(x,ty) && ((shift>0 && shift<= -offset) ||
+            (shift<0 && -shift<=offset))) { return true; }
+        inner=x;
+        steps=steps+1;
+    }
+    return false;
+}
+
 // Keep the original direct bound when it suffices. The optional
 // one-hop retry shares a bounded relation budget across both operands.
 bool ivRangeFits(i32 ty,i32 ref) {
@@ -29890,7 +29948,7 @@ bool ivRangeFits(i32 ty,i32 ref) {
     if (ivFitsRange(ty,ivLimits(ref,0,false))) { return true; }
     if (integerWidth(ty)>=0 || (ivTerm(ref,0)!=43 && ivTerm(ref,0)!=45)) { return false; }
     ivSet(IV_RELATIONS,96);
-    return ivFitsRange(ty,ivLimits(ref,0,true));
+    return ivFitsRange(ty,ivLimits(ref,0,true)) || ivScaledOffset(ty,ref);
 }
 
 // Prove a nonnegative signed input or result on the continuing path,

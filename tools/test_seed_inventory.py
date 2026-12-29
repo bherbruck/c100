@@ -1560,9 +1560,11 @@ i32 identity(i32 r){return layout.field(r,0);}
         def verdicts(name):
             return [g["status"] for g in data["obligations"] if g["function"] == name]
 
-        assert verdicts("same") == ["unknown"] * 3 + ["proved"] * 3
-        assert verdicts("adjusted") == ["unknown"] * 4 + ["proved"] * 4
-        assert verdicts("lane") == ["unknown"] * 3 + ["proved"] * 2 + ["unknown"]
+        # After 80+4*row succeeds, the largest possible value ends
+        # three units below INT32_MAX. Adding 2 or 3 fits, 4 can trap.
+        assert verdicts("same") == ["unknown"] * 2 + ["proved"] * 4
+        assert verdicts("adjusted") == ["unknown"] * 3 + ["proved"] * 5
+        assert verdicts("lane") == ["unknown"] * 2 + ["proved"] * 3 + ["unknown"]
         assert verdicts("identity") == ["unknown", "unknown", "proved"]
         graph = data["inventory"]["formulas"]
         roots = [graph["roots"][g["id"] - 1] for g in data["obligations"] if g["function"] == "same"]
@@ -1815,6 +1817,116 @@ i32 rewritten(i32 p,i32 q,i32 a,i32 b,i32 t){
         start = source.index(site, source.index("i32 " + expr.split("(")[0] + "("))
         result = traps(source + "i32 main(){return " + expr + ";}", code)
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+
+def guarded_offsets(path, compare, cli, zero, traps):
+    # A guard can cross a pure helper boundary in either direction, but
+    # needs the same range and operands on every path reaching its use.
+    source = """module guards;
+i32 sub(i32 x){return x-1;}
+i32 next(i32 x){return x-1;}
+i32 before(i32 x){i32 first=x-1;return sub(x);}
+i32 after(i32 x){i32 first=sub(x);return x-1;}
+i32 sibling(i32 x){i32 first=sub(x);return next(x);}
+i32 other(i32 x,i32 y){i32 first=sub(x);return next(y);}
+i32 branch(bool run,i32 x){if(run){i32 first=sub(x);}return next(x);}
+i32 rewrite(i32 x){i32 first=sub(x);x= -2147483648;return next(x);}
+i32 borrow(slice_mut<i32> a){i32 first=sub(a[0]);a[0]= -2147483648;return next(a[0]);}
+i16 half(i16 x){return x*x;}
+i16 mixed(i16 x){i32 first=cast<i32>(x)*cast<i32>(x);return half(x);}
+i32 forward(i32 x){return 12*x+7;}
+i32 beyond(i32 x){return 12*x+8;}
+i32 below(i32 x){return x*12-8;}
+i32 under(i32 x){return x*12-9;}
+i32 slots(i32 x){return 704+4*x+3;}
+i32 danger(i32 x){return 704+4*x+4;}
+i32 adjust(i32 x){return (x+7)-6;}
+i32 outside(i32 x){return (x+7)-8;}
+i32 flipped(i32 x){return 5+(x-7);}
+i32 large(i32 x){return 8+(x-7);}
+i32 narrowed(i32 x){return cast<i32>(cast<i64>(x)*12+7);}
+i64 high(i64 x){return 12*x+7;}
+i64 low(i64 x){return 12*x-8;}
+i64 topError(i64 x){return 12*x+8;}
+i64 baseError(i64 x){return 12*x-9;}
+i64 maxFactor(i64 x){return x*4294967295+2147483647;}
+i64 tooMuch(i64 x){return x*4294967295+2147483648;}
+i64 tooLow(i64 x){return x*4294967295-2147483649;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("before", "after", "sibling", "forward", "below", "adjust", "flipped", "high", "low"):
+                first, last = rows(data, fn)
+                assert (first["enforcement"], last["status"]) == (mode, "proved"), fn
+            assert [g["status"] for g in rows(data, "slots")] == ["unknown", "unknown", "proved"]
+            for fn in ("other", "branch", "rewrite", "borrow", "mixed", "beyond", "under", "danger",
+                       "outside", "large", "narrowed", "topError", "baseError", "tooMuch", "tooLow"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+        # UINT32_MAX is the largest multiplier accepted by the direct
+        # residue rule. The bootstrap linearizer has a lower limit.
+        assert [g["status"] for g in rows(results[0], "maxFactor")] == ["unknown", "proved"]
+
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    # Keep the first guard, both signed endpoints and a narrower cast.
+    for call in ("before -2147483648", "other 5 -2147483648", "branch false -2147483648", "rewrite 5",
+                 "forward 178956971", "beyond 178956970", "under -178956970", "danger 536870735",
+                 "outside -2147483648", "large 2147483647", "narrowed 2147483647",
+                 "topError 768614336404564650", "baseError -768614336404564650",
+                 "tooMuch 2147483648", "tooLow -2147483648"):
+        fn = call.split()[0]
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        code = b"T0009" if fn == "narrowed" else b"T0001"
+        trap = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == tuple(map(int, trap.groups()))
+                       for g in rows(data, fn)), call
+
+    for expr, site in (("forward(178956971)", "12*x"), ("danger(536870735)", "704+4*x+4"),
+                       ("cast<i32>(mixed(182))", "x*x")):
+        start = source.index(site)
+        result = traps(source + "i32 main(){return " + expr + ";}", b"T0001")
+        assert result.strip() == f"T0001 at [{start},{start+len(site)})".encode()
+
+    # Being representable does not imply a tighter user assertion.
+    # At x=536870891, v+3 is exactly INT32_MAX.
+    path.write_text("module assertion;i32 f(i32 x){i32 v=80+4*x;#prove(v+3<=2147483646);return v;}")
+    for cc in (cli, zero):
+        run = subprocess.run([cc, "prove", path, "--json"], capture_output=True, timeout=15)
+        assert run.returncode == 1
+        diag, = json.loads(run.stdout)["diagnostics"]
+        assert diag["code"] == "E0700" and diag["start"] == path.read_bytes().index(b"#prove")
+
+    # Exhaust every input for each i8 expression. A later obligation
+    # only needs to hold if the earlier arithmetic actually succeeded.
+    import itertools
+    factors = (-127, -16, -12, -5, -3, -2, -1, 1, 2, 3, 8, 12, 16, 31, 127)
+    cases = list(itertools.product(factors, (-15, -1, 0, 1, 14), (-8, -1, 0, 1, 8)))
+    path.write_text("module residue;\n" + "".join(
+        f"i8 f{i}(i8 x){{return x* {m}{base:+d}{d:+d};}}\n" for i, (m, base, d) in enumerate(cases)))
+    for data in compare(path):
+        proved = 0
+        for i, (m, base, d) in enumerate(cases):
+            goals = rows(data, f"f{i}")
+            assert len(goals) == 3
+            for x in range(-128, 128):
+                for g, v in zip(goals, (m*x, m*x + base, m*x + base + d)):
+                    if not -128 <= v <= 127:
+                        assert g["enforcement"] == "guarded", (g, x)
+                        break
+            if d and goals[-1]["status"] == "proved":
+                proved += 1
+        assert proved >= 100, proved
 
 
 def reachable_arms(path, compare, cli, zero):
@@ -2549,6 +2661,7 @@ def exercise(folder, cli, zero):
         return oracle.stderr
 
     guarded_paths(path, compare, cli, zero, traps)
+    guarded_offsets(path, compare, cli, zero, traps)
 
     # An exact array extent, the lengths of its projected views and
     # fresh payloads from each read are distinct pieces of evidence.
