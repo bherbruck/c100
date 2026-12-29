@@ -13025,6 +13025,7 @@ void liveRestoreState() {
 // Negative codes never dispatch a task. The socket layer reserves
 // -1 for failure and -2 for a timeout.
 const i32 LIVE_DEFINITION = -3;
+const i32 LIVE_CALLERS = -4;
 
 // A named scheduler sends only a suspension acknowledgement, then
 // blocks until the server resumes it or closes the private channel.
@@ -13052,7 +13053,7 @@ void liveWait(bool initial) {
             if (cmd==10) { jobSet(LIVE_DRAIN,1); }
             return;
         }
-        if (cmd==LIVE_DEFINITION) { liveDefinition(rev); continue; }
+        if (cmd==LIVE_DEFINITION || cmd==LIVE_CALLERS) { liveQuery(rev,cmd); continue; }
         if (cmd==4) { liveStatus(rev); }
         else {
             if (cmd>=1 && cmd<=3) { liveCall(rev,cmd); }
@@ -13177,6 +13178,9 @@ i32 liveCommand() {
     if (vmByte(0)==100 && vmByte(1)==101 && vmByte(2)==102 && vmByte(3)==105 &&
         vmByte(4)==110 && vmByte(5)==105 && vmByte(6)==116 && vmByte(7)==105 &&
         vmByte(8)==111 && vmByte(9)==110 && vmByte(10)==0) { return LIVE_DEFINITION; }
+    // callers NAME|@HANDLE [REVISION [CURSOR]]
+    if (vmByte(0)==99 && vmByte(1)==97 && vmByte(2)==108 && vmByte(3)==108 &&
+        vmByte(4)==101 && vmByte(5)==114 && vmByte(6)==115 && vmByte(7)==0) { return LIVE_CALLERS; }
     // "extend REV" is an explicit, single-publication opt-in.
     if (vmByte(0)==101 && vmByte(1)==120 && vmByte(2)==116 && vmByte(3)==101 &&
         vmByte(4)==110 && vmByte(5)==100 && vmByte(6)==0) { return 5; }
@@ -15087,27 +15091,79 @@ void liveReplyHandle(i32 rev,i32 index) {
     /* ,"handle":"@ */ irText2(2507294597315170604,1052986); irNum(liveHandle(index)); irByte(34);
 }
 
+void liveRanges(i32 s) {
+    /* ,"start": */ irText(4198994869305004332); irNum(start(ivStart(s)));
+    /* ,"end": */ irText(256282004640044); irNum(finish(io_get(VALUE,s+1)));
+    /* ,"nameStart": */ irText2(7055257353934573868,122206834); irNum(start(s));
+    /* ,"nameEnd": */ irText2(7267990863676674348,7458); irNum(finish(s));
+}
+
+// VM_END marks the beginning of the postconditions. Include their
+// direct calls too, up to the unique synchronous or async terminator.
+// Use relocated declaration IDs, never textual names or dynamic targets.
+i32 liveCallCount(i32 owner,i32 target) {
+    i32 pc=io_get(VM_ADDR,owner);
+    i32 count=0;
+    while (pc<VM_CODE_CELLS) {
+        i32 op=io_get(VM_OP,pc);
+        if (op==VM_RETURN || op==VM_FINISH) { break; }
+        if (op==VM_CALL && io_get(VM_ARG,pc)==target) { count=count+1; }
+        pc=pc+1;
+    }
+    return count;
+}
+
+// Scan root declarations in source order. The cursor names the first
+// unreported match, so even a final full page has no empty successor.
+// A fixed row cap bounds the packet without copying names or snippets.
+void liveCallers(i32 target,i32 cursor) {
+    i32 stop=liveRoots();
+    i32 n=cursor;
+    i32 rows=0;
+    /* ,"callers":[ */ irText2(8351247551797186860,1498402);
+    while (n<stop) {
+        i32 owner=io_get(VM_FRAME,LIVE_NAMES+n);
+        i32 count=liveCallCount(owner,target);
+        if (count>0) {
+            if (rows==16) { break; }
+            if (rows!=0) { irByte(44); }
+            /* {"handle":"@ */ irText2(2507294597315170683,1052986); irNum(liveHandle(n+1)); irByte(34);
+            liveRanges(owner);
+            /* ,"calls": */ irText(4198990268012745004); irNum(count);
+            irByte(125);
+            rows=rows+1;
+        }
+        n=n+1;
+    }
+    /* ],"next": */ irText(4198995076523267677);
+    if (n<stop) { irNum(n); } else { /* null */ irText(228276974); }
+}
+
 // Use only the published root declaration table. Never reopen the file,
 // run guest code or expose private returned-function slots. Spans remain
 // bounded on the wire even for declarations larger than a socket packet.
-void liveDefinition(i32 rev) {
+void liveQuery(i32 rev,i32 cmd) {
     i32 size=io_async(-2,-2);
     i32 target=liveAfter(0);
     if (target>=size) { liveError(rev,6); return; }
     i32 revisionArg=liveAfter(target);
+    i32 cursor=0;
     if (revisionArg<size) {
         i32 expected=liveNumber(revisionArg);
-        if (expected<0 || liveAfter(revisionArg)!=size) { liveError(rev,6); return; }
+        i32 cursorArg=liveAfter(revisionArg);
+        if (expected<0 || (cursorArg<size && cmd!=LIVE_CALLERS)) { liveError(rev,6); return; }
         if (expected!=rev) { liveError(rev,1); return; }
+        if (cursorArg<size) {
+            cursor=liveNumber(cursorArg);
+            if (cursor<0 || cursor>=liveRoots() || liveAfter(cursorArg)!=size) { liveError(rev,6); return; }
+        }
     }
     i32 index=liveIndex();
     if (index==0 || index>65536) { liveError(rev,2); return; }
     i32 s=liveCommandTarget(index);
     liveReplyHandle(rev,index);
-    /* ,"start": */ irText(4198994869305004332); irNum(start(ivStart(s)));
-    /* ,"end": */ irText(256282004640044); irNum(finish(io_get(VALUE,s+1)));
-    /* ,"nameStart": */ irText2(7055257353934573868,122206834); irNum(start(s));
-    /* ,"nameEnd": */ irText2(7267990863676674348,7458); irNum(finish(s));
+    if (cmd==LIVE_CALLERS) { liveCallers(s,cursor); return; }
+    liveRanges(s);
     /* ,"arity": */ irText(4199016930400031020); irNum(io_get(ARITY,s));
     /* ,"async": */ irText(4198919971515420972); ivBool(asyncDecl(s));
 }
@@ -15668,7 +15724,7 @@ i32 liveSession() {
             if (cmd==6) { return 0; }
         }
         if (cmd == 0) { liveError(rev,6); }
-        if (cmd==LIVE_DEFINITION) { liveDefinition(rev); }
+        if (cmd==LIVE_DEFINITION || cmd==LIVE_CALLERS) { liveQuery(rev,cmd); }
         if (cmd == 4) {
             liveStatus(rev);
             if (role==3 && liveRead(14)!=3) { watchFields(); }

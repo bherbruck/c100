@@ -520,6 +520,9 @@ i32 main(){return first(39);}
                     assert edit["semantic_reused"] >= 3, edit
                     assert ask("call main")["value"] == 42
                     assert ask("call "+target+" 41")["value"] == 42
+                    edge, = ask("callers " + target)["callers"]
+                    assert edge["handle"] == "@1" and edge["calls"] == 1
+                    assert not ask("callers pad")["callers"]
                 src.write_text(base.replace("n+1", "n+missing"))
                 assert ask("reload 5", False)["revision"] == 5
                 assert ask("call main")["value"] == 42
@@ -913,8 +916,10 @@ T late<T>(T n){return n;}
             assert ask("status")["semantic_checked"] == 6
             assert ask("handle tick")["handle"] == "@3"
             assert ask("handle main")["handle"] == "@4"
-            for hidden in ("handle identity", "handle late", "call identity 1", "call @5", "step @6"):
+            for hidden in ("handle identity", "handle late", "call identity 1", "call @5", "step @6",
+                           "callers identity", "callers @5", "callers @6"):
                 assert ask(hidden, False)["error"] == "unknown function"
+            assert not ask("callers plus")["callers"]  # Passed through a generic as a value.
             assert ask("step @3")["value"] == 1 and ask("call main")["value"] == 42
             assert cold().stdout == b"42\n"
 
@@ -1166,6 +1171,8 @@ i32 sync(){return 7;}
             assert ask("start job")["function_id"] == 1
             item = ask("definition @1 1")
             assert item["pending"] and item["async"] and item["arity"] == 0
+            empty = ask("callers job 1")
+            assert empty["pending"] and empty["callers"] == []
             assert src.read_bytes()[item["start"]:item["end"]] == body.encode()
             src.write_text("module grow;async i32 earlier(){return 41;}" + body)
             assert ask("extend 1", False)["error"] == "busy"
@@ -2035,9 +2042,15 @@ i32 main(){return tick(40);}
                 assert client("definition", *bad)["error"] == "invalid command"
             for bad in ("plus", "helper.next", "@0", "@3", "@65537"):
                 assert client("definition", bad)["error"] == "unknown function"
+                assert client("callers", bad)["error"] == "unknown function"
+            users = client("callers", handle)
+            assert users == client("callers", "tick", "1") and users["next"] is None
+            main, = users["callers"]
+            assert app[main["nameStart"]:main["nameEnd"]] == "main" and main["calls"] == 1
             # A query reads only the published image even if the source disappears.
             entry.unlink()
             assert client("definition", handle) == item
+            assert client("callers", handle) == users
             save(entry, app)
             assert client("step", handle)["value"] == 2
             assert client("call", "plus")["error"] == "unknown function"
@@ -2052,11 +2065,45 @@ i32 main(){return tick(40);}
             save(entry, app.replace("tick(i32 n)", "tick(i32 n) #requires(n>0)"))
             assert client("reload", "2")["error"] == "incompatible interface"
             assert client("definition", handle, "2") == dict(item, revision=2)
+            assert client("callers", handle, "2") == dict(users, revision=2)
             stale = client("definition", "tick", "1")
             assert stale["error"] == "stale revision" and "start" not in stale
             assert client("call", "main")["value"] == 43
             save(entry, app)
             save(dep, base)
+        # Two exactly full pages separated by a non-caller. A rejected
+        # replacement preserves the page token, a successful one expires it.
+        many = "module many; i32 tick(i32 n){return n+1;}\n"
+        for i in range(32):
+            if i == 16:
+                many += "i32 unrelated(){return 0;}\n"
+            many += f"i32 f{i}(){{return tick(tick({i}));}}\n"
+        many += "i32 main(){return f0();}"
+        save(entry, many)
+        with shared(*backend):
+            page = client("callers", "tick")
+            assert len(page["callers"]) == 16 and page["next"] is not None
+            more = ("callers", page["handle"], "1", str(page["next"]))
+            rest = client(*more)
+            assert len(rest["callers"]) == 16 and rest["next"] is None
+            for i, row in enumerate(page["callers"] + rest["callers"]):
+                assert row["calls"] == 2
+                assert many[row["nameStart"]:row["nameEnd"]] == f"f{i}"
+                assert many[row["start"]:row["end"]].startswith(f"i32 f{i}()")
+            for bad in ((), ("tick", "1", "-1"), ("tick", "1", "35"),
+                        ("tick", "1", "2147483648"), ("tick", "1", "0", "1")):
+                assert client("callers", *bad)["error"] == "invalid command"
+            save(entry, many.replace("tick(tick(0))", "missing()"))
+            assert not client("reload", "1")["ok"] and client(*more) == rest
+            save(entry, many.replace("tick(tick(0))", "42"))
+            assert client("reload", "1")["revision"] == 2
+            stale = client(*more)
+            assert stale["error"] == "stale revision" and "callers" not in stale
+            fresh = client("callers", "tick", "2")
+            assert len(fresh["callers"]) == 16 and fresh["callers"][0]["handle"] == "@3"
+            assert len(client("callers", "@1", "2", str(fresh["next"]))["callers"]) == 15
+            assert client("call", "main")["value"] == 42
+        save(entry, app)
         with shared("--watch", *backend) as initial:
             save(dep, base.replace("n+2", "true"))
             assert update(1, False)["diagnostics"]
@@ -2655,6 +2702,8 @@ i32 bad(i32 n){return n/0;}
             assert fds(proc) == initial + 1
             item = request("definition", handle, "1")
             assert item["async"] and data[item["nameStart"]:item["nameEnd"]] == "answer"
+            caller, = request("callers", "identity", "1")["callers"]
+            assert caller["handle"] == handle and caller["calls"] == 2
             assert request("status") == pending and children(proc) == [worker]
             first = request("poll")
             assert first["task"] == 1 and first["slot"] == int(handle[1:])
@@ -3044,6 +3093,9 @@ def helper_growth(folder):
                     new = ask("definition @1 2")
                     assert new == ask("definition main") and new["start"] > old["start"]
                     assert more[new["start"]:new["end"]] == "i32 main(){return helper();}"
+                    edge, = ask("callers @2 2")["callers"]
+                    assert edge["handle"] == "@1" and edge["start"] == new["start"]
+                    assert not ask("callers @1")["callers"]
                     src.write_text(base)
                     assert ask("reload 2",False)["revision"] == 2
                     assert ask("definition @1") == new

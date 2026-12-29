@@ -2045,6 +2045,11 @@ i32 main(){return pick(true)(40);}
             selected = ask("call pick true")["handle"]
             assert selected == "@65538" and ask(f"call {selected} 1")["value"] == 3
             assert ask(f"definition {selected}")["error"] == "unknown function"
+            assert ask(f"callers {selected}")["error"] == "unknown function"
+            # Returning a function value is not a direct call.
+            assert not ask("callers plus")["callers"]
+            caller, = ask("callers pick")["callers"]
+            assert caller["handle"] == "@3" and caller["calls"] == 1
             assert ask("call pick false")["handle"] == ask("handle plus")["handle"]
             assert not ask(f"call {selected} false")["ok"]
             edited = base.replace("n+2", "n+4").replace("n+1", "n+1+5")
