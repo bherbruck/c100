@@ -217,6 +217,59 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     linked.unlink()
     assert not sentinel.exists() and not shadow.exists() and output.read_bytes() == original
 
+    if STANDALONE:
+        # Raw stat output must reach the planner unchanged. A valid
+        # prefix or a successful exit cannot make an incomplete probe
+        # authorize the backend, even for a previously absent product.
+        probe_dir = work / "probe tools"
+        probe_dir.mkdir()
+        probe = probe_dir / "stat"
+        probe.write_text(r"""#!/bin/sh
+if [ "$1" = -Lc ] && [ "$2" = '%d %i %f %h %s %.9Y %.9Z' ]; then
+    case $MODE in
+        empty) exit 0 ;;
+        nul) "$REAL_STAT" "$@"; printf '\000'; exit 0 ;;
+        partial) "$REAL_STAT" "$@" | head -n2; exit 0 ;;
+        failed) "$REAL_STAT" "$@"; exit 1 ;;
+    esac
+fi
+exec "$REAL_STAT" "$@"
+""")
+        probe.chmod(0o700)
+        for mode in ("empty", "nul", "partial", "failed"):
+            broken = dict(guarded, PATH=str(probe_dir)+os.pathsep+guarded["PATH"],
+                          MODE=mode, REAL_STAT=shutil.which("stat"))
+            bad = run(*build, *locked, "-o", work / "unbuilt", env=broken, status=2)
+            assert "invalid project publication inputs" in bad.stderr
+            assert not sentinel.exists() and not (work / "unbuilt").exists()
+
+        # Exercise exact frame bounds, including device IDs, subsecond
+        # changes, link counts, directory grants and no-clobber selection.
+        def publication(raw, expected=b""):
+            result = subprocess.run([planner,"--interpret"],input=b"\0Z"+raw,env={"PATH":""},
+                                    timeout=5,capture_output=True)
+            assert (result.returncode,result.stdout,result.stderr)==(0 if expected else 2,expected,b""),result
+        parent = b"7 81 41c0\n"
+        folders = parent*2 + b"7 82 41c0\n7 83 41c0\n"
+        stamp = b" 81c0 1 42 -1.123456789 3.987654321\n"
+        binaries = b"".join(b"7 "+str(i).encode()+stamp for i in range(1,4))
+        new = b"10"+folders+binaries+b"+"
+        existing = b"11"+folders+binaries+b"7 4"+stamp+b"+"
+        for snapshot, verdict in ((new,b"N"),(existing,b"R")):
+            publication(b"B"+snapshot,snapshot)
+            publication(b"F"+snapshot+b"\0"+snapshot,verdict)
+            for other in (snapshot[:-1],snapshot+b"x",snapshot.replace(b"456789",b"456788"),
+                          snapshot.replace(b"7 82",b"7 99"),snapshot.replace(b"7 83",b"7 99")):
+                publication(b"F"+snapshot+b"\0"+other)
+        publication(b"F"+new+b"\0"+existing)
+        for invalid in (new.replace(b"7 83",b"7 81"),new.replace(b"7 81",b"7 80",1),
+                        new.replace(b"7 82",b"7 0"),new.replace(b"7 82",b"7 18446744073709551616"),
+                        new.replace(b"41c0",b"81c0"),new.replace(b"81c0",b"a1ff"),
+                        new.replace(b".123456789",b".12345678"),new.replace(b" 42 ",b" 0 "),
+                        existing.replace(b" 1 42",b" 2 42"),existing.replace(b" 42 ",b" \x0042 ")):
+            publication(b"B"+invalid)
+            publication(b"F"+invalid+b"\0"+invalid)
+
     # Simulate concurrent edits after IR generation. Produce an executable
     # in the private staging directory so the driver reaches publication.
     fake = work / "backend"
@@ -237,6 +290,29 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
         assert not list(root.glob(".c100.*"))
 
     if STANDALONE:
+        # A replacement root or lock directory can contain the same
+        # bytes. A renamed parent must still receive scratch cleanup.
+        product_dir = work / "products"
+        product_dir.mkdir()
+        swap = work / "replace during link"
+        swap.write_text("""#!/bin/sh
+set -eu
+cp /bin/true "$7"
+mv -- "$SWAP" "$SAVED"
+if [ "$SWAP" = "$PRODUCTS" ]; then mkdir "$SWAP"; else cp -a "$SAVED" "$SWAP"; fi
+""")
+        swap.chmod(0o700)
+        for changed in (root, pins, product_dir):
+            saved = work / "previous tree"
+            env = dict(native,C100_LD=str(swap),SWAP=str(changed),SAVED=str(saved),PRODUCTS=str(product_dir))
+            rejected = run(*build,*locked,"-o",product_dir/"new",env=env,status=2)
+            assert "project destination or compiler changed" in rejected.stderr, rejected
+            assert not list(product_dir.iterdir())
+            if changed == product_dir:
+                assert not list(saved.iterdir())
+            shutil.rmtree(changed)
+            saved.rename(changed)
+
         # Insert a competing output after the final stat, at the actual
         # rename. A skipped no-clobber move is not a successful publish.
         competitor = work / "competing product"

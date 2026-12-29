@@ -847,30 +847,35 @@ if [ "$outarg" != 0 ]; then
     fi
 fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
-# Project products can reach imports known only to the checker. Deny
-# multiply linked destinations, including aliases with a different suffix.
-# Check the installed planner, checker and destination again before rename.
+# Send raw utility output through a pipe. Append '+' only after every
+# probe succeeds, so empty, partial or failed probes cannot authorize a
+# rename. The C100 planner validates identity and decides whether the
+# original file may be replaced.
 entry_publication() {
-    if [ -n "$pins" ] && [ "$parent" -ef "$pins" ]; then
-        fail 'cannot publish a project product in the lock directory'
-    fi
-    [ ! -L "$out" ] || fail 'symlink output'
-    set -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"
-    if [ -e "$out" ]; then
-        [ -f "$out" ] || fail 'invalid destination'
-        links=$(stat -c '%h:%s' -- "$out") || fail 'cannot inspect destination'
-        [ "${links%%:*}" = 1 ] || fail 'multiply linked destination'
-        set -- "$@" "$out"
-    fi
-    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" || fail 'cannot identify project publication inputs'
+    [ ! -L "$out" ] || return 2
+    if [ -n "$pins" ]; then printf 1; else printf 0; fi
+    if [ -e "$out" ]; then printf 1; else printf 0; fi
+    LC_ALL=C stat -Lc '%d %i %f' -- "$entry_parent" "$parent" || return 2
+    LC_ALL=C stat -c '%d %i %f' -- "$root" || return 2
+    if [ -n "$pins" ]; then LC_ALL=C stat -c '%d %i %f' -- "$pins" || return 2; fi
+    LC_ALL=C stat -Lc '%d %i %f %h %s %.9Y %.9Z' -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" || return 2
+    if [ -e "$out" ]; then LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$out" || return 2; fi
+    printf +
 }
 # A benchmark can end with argv index 11, the same number as the
 # publish action. Only builds and certificate issuers publish products.
 case "$project/$1/$actions" in
     '61/build/'*' 11'|'61/prove/39 11'|'61/prove/39 11 41')
-        entry_new=0
-        if [ ! -e "$out" ]; then entry_new=1; fi
-        entry_before=$(entry_publication) || exit 2 ;;
+        # Pin staging and cleanup to the same directory as publication.
+        # Only child compiler invocations temporarily redirect fd 5.
+        entry_parent=$parent
+        [ -d "$entry_parent" ] || fail 'missing project output directory'
+        exec 5< "$entry_parent"
+        parent=/proc/self/fd/5
+        out=$parent/${out##*/}
+        entry_before=$({ printf '\000ZB' && entry_publication; } | "$bin/c100-plan" --interpret) ||
+            fail 'invalid project publication inputs'
+        case $entry_before in *+) ;; *) fail 'missing project publication snapshot' ;; esac ;;
 esac
 # Keep original argv for guarded library builds until publication.
 # Separate the planner's positional requirements between the lock and
@@ -2128,10 +2133,11 @@ perform() {
                 if [ -n "$native_cache" ]; then build_stage; fi
                 validate_guards "$@"
                 if [ "$project" = 61 ]; then
-                    entry_after=$(entry_publication) || exit 2
-                    [ "$entry_before" = "$entry_after" ] || fail 'project destination or compiler changed'
+                    disposition=$({ printf '\000ZF%s\000' "$entry_before" && entry_publication; } |
+                        "$bin/c100-plan" --interpret) || fail 'project destination or compiler changed'
+                    case $disposition in N|R) ;; *) fail 'invalid publication decision' ;; esac
                 fi
-                if [ "$project" = 61 ] && [ "$entry_new" = 1 ]; then
+                if [ "$project" = 61 ] && [ "$disposition" = N ]; then
                     # A new destination can still appear after inspection.
                     # GNU mv -n also returns success when it skips the move.
                     mv -Tn -- "$work/product" "$out" || fail 'publication failed'

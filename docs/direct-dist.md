@@ -521,15 +521,24 @@ separately at execution. Only scripts allow `--print-result`. Async project
 builds reject `--cache` and `--c-api`. Project interpretation, tests and
 LLVM inspection remain script-only.
 
-For project executables, choose an output outside the selected lock
-directory. Its parent can contain that directory. An existing output
-must be a regular file with one link, so another name for an imported
-source is never a valid destination. The launcher uses GNU `stat` before
-compilation and again before publication. It checks the device, inode,
-size and modification and change times of the output, launcher, planner
-and checker. A change stops publication and leaves any intervening edit
-in place. Keep these directories stable and trusted throughout. These
-checks cannot exclude writes after the last comparison.
+For project executables, freestanding objects and entry certificates,
+choose an output outside the selected lock directory. Its parent can
+contain that directory. An existing output must be a regular file with
+one link, so another name for an imported source is never a valid
+destination. The Linux launcher holds the output directory open for
+staging, publication and cleanup through `/proc/self/fd`. A custom
+backend wrapper that forwards paths under `/proc/self/fd/5/` to another
+process must preserve file descriptor 5 for that process.
+
+The C100 planner checks raw GNU `stat` records before work starts and
+again before publication. It verifies directory identities for the
+project, optional locks and requested and opened output parent. For the
+launcher, planner, checker and any existing output, it compares device,
+inode, mode, link count, size and nanosecond modification and change
+times. Missing, malformed or changed records stop publication. For a
+new output the planner requires a no-clobber move, so a competing
+creator keeps its file. Keep these directories stable and trusted
+throughout. An existing file can still change after the last comparison.
 
 Run the shared entry checks from a checkout with the installed CLI.
 
