@@ -316,24 +316,73 @@ static Verdict known(Term *premise, bool positive, Term *want, int *budget) {
     return UNKNOWN;
 }
 
+/* Only use facts selected on the continuing path. For i < end, a
+ * direct bound on end may narrow i. Do not chase a second link, read
+ * a different variable version, or split a positive disjunction.
+ * Empty intersections give no bound. */
+typedef struct { Z lo, hi; } Interval;
+static Interval variable_interval(Term *v, Fact *facts, bool link, int *budget);
+static void narrow(Interval *range, Term *v, Term *test, bool positive,
+                   Fact *facts, bool link, int *budget) {
+    if (--*budget < 0) return;
+    if (test->op == S_NOT) {
+        narrow(range, v, test->a, !positive, facts, link, budget);
+        return;
+    }
+    if ((positive && test->op == S_AND) || (!positive && test->op == S_OR)) {
+        narrow(range, v, test->a, positive, facts, link, budget);
+        narrow(range, v, test->b, positive, facts, link, budget);
+        return;
+    }
+    bool eq = positive && test->op == S_EQ;
+    if (!eq && test->op != S_LT && test->op != S_LE) return;
+    Term *a = positive ? test->a : test->b, *b = positive ? test->b : test->a;
+    if ((a != v && b != v) || a == b) return;
+    Term *other = a == v ? b : a;
+    Interval cap;
+    if (other->op == S_NUM) cap = (Interval){other->z, other->z};
+    else if (link && other->op == S_VAR && other->type && other->type->kind == TY_INT)
+        cap = variable_interval(other, facts, false, budget);
+    else return;
+    bool strict = positive ? test->op == S_LT : test->op == S_LE;
+    Z lo = strict ? add(cap.lo, one) : cap.lo;
+    Z hi = strict ? add(cap.hi, neg(one)) : cap.hi;
+    if ((eq || b == v) && lo.sign && smaller(range->lo, lo)) range->lo = lo;
+    if ((eq || a == v) && hi.sign && smaller(hi, range->hi)) range->hi = hi;
+}
+static Interval variable_interval(Term *v, Fact *facts, bool link, int *budget) {
+    Interval r = {bound(v->type, false), bound(v->type, true)};
+    if (!r.lo.sign || !r.hi.sign) return (Interval){invalid,invalid};
+    for (Fact *f = facts; f && *budget > 0; f = f->next)
+        narrow(&r, v, f->test, f->positive, facts, link, budget);
+    return smaller(r.hi, r.lo) ? (Interval){invalid,invalid} : r;
+}
+
 /* Endpoint arithmetic can prove bounds when the linear eliminator would
  * have to scale a row by a large coefficient (e.g. packing four bytes).
- * Return no fact when a signed magnitude or the traversal budget runs out. */
-static Z endpoint(Term *x, bool upper, int *budget) {
+ * The first query uses only declared ranges. A retry for a generated
+ * range check may also intersect selected facts. When the budget runs
+ * out ignore unseen facts and reject unfinished arithmetic. */
+static Z endpoint(Term *x, bool upper, int *budget, Fact *facts) {
     if (--*budget < 0) return invalid;
     switch (x->op) {
     case S_NUM: return x->z;
-    case S_VAR: return bound(x->type,upper);
+    case S_VAR:
+        if (facts && x->type && x->type->kind == TY_INT) {
+            Interval v = variable_interval(x, facts, true, budget);
+            return upper ? v.hi : v.lo;
+        }
+        return bound(x->type,upper);
     case S_ADD: case S_SUB: {
-        Z a = endpoint(x->a,upper,budget);
-        Z b = endpoint(x->b,x->op == S_SUB ? !upper : upper,budget);
+        Z a = endpoint(x->a,upper,budget,facts);
+        Z b = endpoint(x->b,x->op == S_SUB ? !upper : upper,budget,facts);
         return add(a,x->op == S_SUB ? neg(b) : b);
     }
     case S_MUL:
         if (x->a->op == S_NUM || x->b->op == S_NUM) {
             Term *f = x->a->op == S_NUM ? x->a : x->b;
             Term *v = f == x->a ? x->b : x->a;
-            return mul(f->z,endpoint(v,f->z.sign > 0 ? upper : !upper,budget));
+            return mul(f->z,endpoint(v,f->z.sign > 0 ? upper : !upper,budget,facts));
         }
         /* A bilinear product takes its extrema at rectangle corners.
          * Both dimensions can refer to the same value. Treating them as
@@ -341,8 +390,8 @@ static Z endpoint(Term *x, bool upper, int *budget) {
         {
             Z a[2], b[2], best = invalid;
             for (int i=0; i<2; ++i) {
-                a[i] = endpoint(x->a,i!=0,budget);
-                b[i] = endpoint(x->b,i!=0,budget);
+                a[i] = endpoint(x->a,i!=0,budget,facts);
+                b[i] = endpoint(x->b,i!=0,budget,facts);
             }
             for (int i=0; i<2; ++i) for (int j=0; j<2; ++j) {
                 Z product = mul(a[i],b[j]);
@@ -359,7 +408,11 @@ static Z endpoint(Term *x, bool upper, int *budget) {
          * the sign of the remainder determined by the dividend. */
         if (x->b->op != S_NUM || !x->b->z.n) return invalid;
         Z d = x->b->z;
-        Z a = endpoint(x->a,x->op==S_DIV && d.sign<0 ? !upper : upper,budget);
+        Z a = endpoint(x->a,x->op==S_DIV && d.sign<0 ? !upper : upper,budget,facts);
+        /* A defined remainder has magnitude below |d| even if its
+         * dividend has no usable bound (e.g. an opaque quotient). */
+        if (!a.sign && facts && x->op == S_REM)
+            return upper ? pos(d.n-1) : neg(pos(d.n-1));
         if (!a.sign) return invalid;
         if (x->op == S_DIV) {
             uint64_t q = a.n / d.n;
@@ -392,8 +445,8 @@ static bool nonnegative_factor(Fact *facts, Term *v) {
 }
 
 /* After a checked v, the bound on v+d can be tighter than bound(v)+d.
- * If v expands to a single integer row k*x+b, round the applicable
- * endpoint of its earlier guard inward to a value congruent to b mod |k|.
+ * For a row sum(k[i]*x[i])+b, round the applicable endpoint of its
+ * earlier guard inward to a value congruent to b modulo gcd(|k[i]|).
  * Use the actual bound, even for a guard of a different integer width.
  * An unrepresentable intermediate simply loses this derivation. */
 static Z guarded_offset(Fact *facts, Term *sum, bool upper) {
@@ -403,9 +456,17 @@ static Z guarded_offset(Fact *facts, Term *sum, bool upper) {
     if (d->op != S_NUM) return invalid;
     Row row = {.k = zero};
     int visits = 16;
-    if (!expand(&row, v, 1, &visits) || row.count != 1) return invalid;
-    int k = row.coeff[0];
-    uint64_t m = (uint64_t)(k < 0 ? -k : k);
+    if (!expand(&row, v, 1, &visits)) return invalid;
+    uint64_t m = 0;
+    for (int i = 0; i < row.count; ++i) {
+        int k = row.coeff[i];
+        uint64_t b = (uint64_t)(k < 0 ? -k : k);
+        while (b) {
+            uint64_t r = m % b;
+            m = b;
+            b = r;
+        }
+    }
     if (m < 2) return invalid;
     int remaining = 32;
     for (Fact *f = facts; f && remaining-- > 0; f = f->next) {
@@ -420,6 +481,8 @@ static Z guarded_offset(Fact *facts, Term *sum, bool upper) {
         uint64_t r = delta.n % m;
         if (r && (upper ? delta.sign < 0 : delta.sign > 0)) r = m - r;
         Z adjusted = add(edge, upper ? neg(pos(r)) : pos(r));
+        if (!adjusted.sign || smaller(adjusted, lo->a->z) || smaller(hi->b->z, adjusted))
+            return invalid;
         return add(adjusted, sum->op == S_ADD ? d->z : neg(d->z));
     }
     return invalid;
@@ -458,7 +521,7 @@ static Verdict query(Fact *facts, Term *x, int *budget) {
             if (contradict(facts, a, b, true) || contradict(facts, b, a, true)) return REFUTED;
         } else {
             int visits = VISITS;
-            Z hi = endpoint(a,true,&visits), lo = endpoint(b,false,&visits);
+            Z hi = endpoint(a,true,&visits,NULL), lo = endpoint(b,false,&visits,NULL);
             if (hi.sign && lo.sign && (x->op == S_LT ? smaller(hi,lo) : !smaller(lo,hi)))
                 return PROVED;
             if (contradict(facts, a, b, x->op == S_LT)) return PROVED;
@@ -468,6 +531,10 @@ static Verdict query(Fact *facts, Term *x, int *budget) {
                 if (!upper && !a->z.n && b->op == S_MUL &&
                     nonnegative_factor(facts, b->a) && nonnegative_factor(facts, b->b)) return PROVED;
                 Z edge = guarded_offset(facts, upper ? a : b, upper);
+                if (!edge.sign || (upper ? smaller(b->z,edge) : smaller(edge,a->z))) {
+                    visits = VISITS;
+                    edge = endpoint(upper ? a : b,upper,&visits,facts);
+                }
                 if (edge.sign && !(upper ? smaller(b->z,edge) : smaller(edge,a->z))) return PROVED;
             }
         }

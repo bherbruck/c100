@@ -2066,6 +2066,96 @@ i8 narrow(i16 x){return -cast<i8>(-x);}
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def guarded_intervals(path, compare, cli, zero, traps):
+    source = """module interval;
+i32 rowIndex(i32 x){if(x<512||8704<=x){return 0;}return 270336+2*(x-512);}
+i32 byteIndex(i32 x){if(512<=x&&x<8704){return 270336+2*(x-512);}return 0;}
+i32 offset(i32 x,i32 y){return 704+4*(3*x+y)+3;}
+i32 under(i32 x,i32 y){return -701+4*(3*x-y)-3;}
+i32 overflow(i32 x,i32 y){return 704+4*(3*x+y)+4;}
+i32 negative(i32 x,i32 y){return -701+4*(3*x-y)-4;}
+i32 coprime(i32 x,i32 y){return 704+4*x+3*y+1;}
+i32 low(i32 x){if(x< -1073741824 || x>=1073741824){return 0;}return x*2;}
+i32 weak(i32 x){if(x<= -1073741824 || x>1073741824){return 0;}return x*2;}
+i32 tooLow(i32 x){if(x< -1073741825 || x>=1073741824){return 0;}return x*2;}
+i32 weakOr(i32 x){if(512<=x || x<8704){return 270336+2*(x-512);}return 0;}
+i32 skipped(i32 x,bool run){if(run){if(x<512||x>=8704){return 0;}}return 270336+2*(x-512);}
+i32 stale(i32 x,i32 y){if(x<512||x>=8704){return 0;}x=y;return 270336+2*(x-512);}
+i32 linked(i32 i,i32 end){if(i<0 || i>=end || end>8){return 0;}return 100+2*i;}
+i32 badLink(i32 i,i32 end,i32 fresh){if(end>8){return 0;}end=fresh;if(i<0 || i>=end){return 0;}return 100+2*i;}
+i32 inverse(i32 x){if(x>= -1073741823&&x<=1073741824){return x*(-2);}return 0;}
+i32 below(i32 x){if(x>= -1073741824&&x<=1073741824){return x*(-2);}return 0;}
+i8 narrow(i64 x,i64 d){return cast<i8>(x/d%128);}
+i8 signed(i64 x,i64 d){return cast<i8>(x/d% -128);}
+i8 trap(i64 x,i64 d){return cast<i8>(x/d%129);}
+u64 wide(u64 x){if(x>=9223372036854775808){return 0;}return x*2;}
+u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("rowIndex", "byteIndex", "low", "inverse", "wide"):
+                expected = 3 if fn in ("rowIndex", "byteIndex") else 1
+                assert [g["status"] for g in rows(data, fn)] == ["proved"] * expected, fn
+            for fn in ("under", "offset", "narrow"):
+                goals = rows(data, fn)
+                assert goals[0]["enforcement"] == mode and goals[-1]["status"] == "proved", fn
+            for fn in ("overflow", "negative", "coprime", "weak", "tooLow", "weakOr",
+                       "skipped", "stale", "badLink", "below", "trap", "wideBad"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+        # Signed negative divisors and linked bounds on a product
+        # are still less precise in the standalone checker.
+        assert rows(results[1], "signed")[-1]["status"] == "proved"
+        assert [g["status"] for g in rows(results[1], "linked")] == ["proved", "proved"]
+
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("overflow 0 536870735", "negative 0 536870736", "coprime 536870735 1",
+                 "weak 1073741824", "tooLow -1073741825", "weakOr 1073742336",
+                 "skipped 1073742336 false", "stale 512 1073742336", "badLink 1073741824 1 2147483647",
+                 "below -1073741824", "trap 128 1", "wideBad 9223372036854775808",
+                 "narrow 1 0", "narrow -9223372036854775808 -1"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        code = b"T0009" if call.startswith("trap") else b"T0002" if call == "narrow 1 0" else b"T0001"
+        trap = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == tuple(map(int, trap.groups()))
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, site, code in (("overflow(0,536870735)", "704+4*(3*x+y)+4", b"T0001"),
+                             ("cast<i32>(narrow(1,0))", "x/d", b"T0002"),
+                             ("cast<i32>(trap(128,1))", "cast<i8>(x/d%129)", b"T0009")):
+        start = source.index(site)
+        result = traps(source + "i32 main(){return " + expr + ";}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+    # Exhaust both signed byte inputs, accepting the first trap alone.
+    # Coefficients include matching, mixed and coprime magnitudes. Both
+    # positive and negative offsets can cross a signed endpoint.
+    cases = [(a,b,d) for a,b in [(4,12), (-6,4), (-3,-9), (3,-2)] for d in (-3,-1,1,3,4)]
+    path.write_text("module lattice;\n" + "".join(
+        f"i8 f{i}(i8 x,i8 y){{return x* {a}+y* {b}{d:+d};}}\n" for i,(a,b,d) in enumerate(cases)))
+    for data in compare(path):
+        for i, (a,b,d) in enumerate(cases):
+            goals = rows(data, f"f{i}")
+            assert len(goals) == 4
+            for x in range(-128,128):
+                for y in range(-128,128):
+                    for g, v in zip(goals, (a*x, b*y, a*x+b*y, a*x+b*y+d)):
+                        if not -128 <= v <= 127:
+                            assert g["enforcement"] == "guarded", (g, x, y)
+                            break
+
+
 def guarded_offsets(path, compare, cli, zero, traps):
     # A guard can cross a pure helper boundary in either direction, but
     # needs the same range and operands on every path reaching its use.
@@ -2937,6 +3027,7 @@ def exercise(folder, cli, zero):
         return oracle.stderr
 
     guarded_paths(path, compare, cli, zero, traps)
+    guarded_intervals(path, compare, cli, zero, traps)
     guarded_offsets(path, compare, cli, zero, traps)
     nested_casts(path, compare, cli, zero, traps)
     paired_guards(path, compare, cli, zero, traps)
