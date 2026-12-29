@@ -87,17 +87,20 @@ static bool host_signatures(Context *c, Program *p, const char *host) {
     return !c->errors && !c->failed;
 }
 
-static Ins *unsupported_core_instruction(Program *p) {
+static bool unsupported_core_instruction(Program *p, Span *where) {
     for (Function *f=p->first; f; f=f->next)
         for (unsigned i=0; i<f->count; ++i) {
             Ins *x=f->code+i;
-            if (x->op==K_ALLOC || x->op==K_FREE || x->op==K_MARK || x->op==K_RELEASE) return x;
+            if (x->op==K_ALLOC || x->op==K_FREE || x->op==K_MARK || x->op==K_RELEASE) {
+                if (where) *where=instruction_span(f,x);
+                return true;
+            }
         }
-    return NULL;
+    return false;
 }
 
 bool core_ops(Program *p) {
-    return !p->tasks && !unsupported_core_instruction(p);
+    return !p->tasks && !unsupported_core_instruction(p,NULL);
 }
 
 static bool byte_slice(Node *arg, unsigned flags) {
@@ -150,9 +153,9 @@ bool core_profile(Context *c, Program *p, const char *target) {
         diagnose(c,(Span){c->modules->source,0,0},"E0301","Missing freestanding entry main, bytes_main or transform_main");
         return false;
     }
-    Ins *x = unsupported_core_instruction(p);
-    if (x) {
-        diagnose(c,x->span,"E0600","Freestanding code cannot use allocation, free or arenas on %s. Supply caller-owned storage",target);
+    Span where;
+    if (unsupported_core_instruction(p,&where)) {
+        diagnose(c,where,"E0600","Freestanding code cannot use allocation, free or arenas on %s. Supply caller-owned storage",target);
         return false;
     }
     return true;

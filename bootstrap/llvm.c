@@ -85,7 +85,7 @@ static void move_bytes(Emitter *e, Pointer dst, Pointer src, uint64_t bytes) {
     }
 }
 
-static void fail_if(Emitter *e, unsigned bad, unsigned code, Span sp) {
+static void fail_if(Emitter *e, unsigned bad, unsigned code, InsRange sp) {
     line("  br i1 %%v%u, label %%fail%u, label %%ok%u\nfail%u:\n", bad, bad, bad, bad);
     line("  call void @rt_fail(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n  unreachable\nok%u:\n",
          code, (size_t)sp.start, (size_t)sp.end, bad);
@@ -954,7 +954,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
              * reserved for function entry. patch_resolve maps the location to
              * the current source even if this machine code predates edits. */
             Ins x = f->code[i];
-            if (selected) x.span = (Span){NULL,f->id,i+1};
+            if (selected) x.span = (InsRange){f->id,i+1};
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      (size_t)x.span.start, (size_t)x.span.end);

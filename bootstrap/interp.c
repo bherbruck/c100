@@ -7,9 +7,10 @@
 typedef struct {
     Machine m;
     Outcome out;
-    /* A checked instruction or function outlives the current dispatch. Keep a pointer
-     * across longjmp and copy the span once when reporting the outcome. */
-    const Span *last;
+    /* The program outlives a dispatch and its trap boundary. Entry can
+     * fail before the callee reaches its first instruction. */
+    const Function *owner;
+    const Ins *last;
     uint64_t fuel;
     Function **table;
     ToolIO *tool;
@@ -18,7 +19,8 @@ typedef struct {
 static void poll_frame(Machine *, uint64_t *, uint64_t *);
 
 static uint64_t create(VM *vm, Function *fn, const uint64_t *in) {
-    vm->last = &fn->origin;
+    vm->owner=fn;
+    vm->last=NULL;
     return rt_create(&vm->m,poll_frame,fn->id,in,fn->input,fn->slots,fn->result,
                      fn->origin.start,fn->origin.end);
 }
@@ -38,7 +40,8 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
     if (!v) {
         /* Entry can trap before the first instruction. Report the callee
          * that failed to obtain a frame, as in the native backend. */
-        vm->last = &fn->origin;
+        vm->owner=fn;
+        vm->last=NULL;
         v = rt_enter(m,fn->slots,origin.start,origin.end);
         memcpy(v,args,fn->input*sizeof(*v));
     }
@@ -47,7 +50,8 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
         const Ins *x = &fn->code[pc++];
         uint64_t *d = v+x->dst, *a = v+x->a;
         size_t s = x->span.start, e = x->span.end;
-        vm->last = &x->span;
+        vm->owner=fn;
+        vm->last=x;
         if (!vm->fuel--) rt_fail(m, FUEL, s, e);
         switch (x->op) {
         case K_PACK:
@@ -178,7 +182,7 @@ static Outcome evaluate_cells(Function *fn, const uint64_t *args, unsigned count
     run_vm(vm, fn, in);
     vm->out.trap = vm->m.trap;
     vm->out.depth = vm->m.depth;
-    if (vm->last) vm->out.span = *vm->last;
+    if (vm->owner) vm->out.span = vm->last ? instruction_span(vm->owner,vm->last) : vm->owner->origin;
     Outcome out = vm->out;
     rt_clear(&vm->m);
     free(vm); free(in);
@@ -265,7 +269,7 @@ int async_step(AsyncRun *run, Outcome *out, uint64_t *task, uint64_t *clock, uns
     if (setjmp(m->unwind)) {
         status = -1;
         vm->out.trap = m->trap;
-        if (vm->last) vm->out.span.source = vm->last->source;
+        if (vm->owner) vm->out.span.source = vm->owner->origin.source;
         vm->out.span.start = m->start;
         vm->out.span.end = m->end;
     } else {
@@ -276,8 +280,9 @@ int async_step(AsyncRun *run, Outcome *out, uint64_t *task, uint64_t *clock, uns
             rt_start(m,handle);
         }
         status = rt_step(m,&vm->out.value);
-        if (vm->last) vm->out.span = *vm->last;
+        if (vm->owner) vm->out.span = vm->last ? instruction_span(vm->owner,vm->last) : vm->owner->origin;
     }
+    vm->owner = NULL;
     vm->last = NULL;
     if (status) run->finished = true;
     *out = vm->out;

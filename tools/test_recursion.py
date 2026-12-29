@@ -36,7 +36,6 @@ static void expect(int index,Ins replacement,bool expected) {
     Ins old=seq[index];
     seq[index]=replacement;
     for (unsigned i=0; i<fn.count; ++i) {
-        seq[i].span.source=&source;
         assert(valid(&fn,seq[i]));
     }
     Leaf leaf;

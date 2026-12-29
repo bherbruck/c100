@@ -184,7 +184,7 @@ Outcome patch_resolve(NativePatch *patch, Outcome out) {
     size_t id=out.span.start, pc=out.span.end;
     Function *f=id && id<=patch->program->count ? patch->program->first->table[id] : NULL;
     if (!f || pc>f->count) out.trap=-1;
-    else out.span=pc ? f->code[pc-1].span : f->origin;
+    else out.span=pc ? instruction_span(f,&f->code[pc-1]) : f->origin;
     return out;
 }
 

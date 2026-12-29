@@ -34,11 +34,16 @@ static void *test_alloc(size_t count, size_t size) {
 #include "bootstrap/llvm.c"
 #undef calloc
 static Source src;
+#ifdef BASELINE
+#define RANGE {&src,0,0}
+#else
+#define RANGE {0,0}
+#endif
 static Ins body[] = { INPUT };
 static Ins code[4097];
 static unsigned n;
 static void put(Op op, unsigned d, unsigned a, unsigned b, uint64_t imm) {
-    code[n++]=(Ins){op,d,a,b,imm,{&src,0,0}};
+    code[n++]=(Ins){op,d,a,b,imm,RANGE};
 }
 int main(int argc, char **argv) {
     assert(argc==4);
@@ -55,9 +60,9 @@ int main(int argc, char **argv) {
     Node helper={.type=&fn,.kind=N_FUNC};
     /* The empty-input call reaches an acyclic helper. A jump bypasses
        the only definition of its scalar and the next read needs zero. */
-    Ins extra[]={{K_JUMP,0,0,0,2,{&src,0,0}}, {K_CONST,2,0,0,1,{&src,0,0}},
-                 {K_GUARD,0,2,1,CHECK,{&src,0,0}}, {K_CONST,1,0,0,42,{&src,0,0}},
-                 {K_RET,0,1,0,1,{&src,0,0}}};
+    Ins extra[]={{K_JUMP,0,0,0,2,RANGE}, {K_CONST,2,0,0,1,RANGE},
+                 {K_GUARD,0,2,1,CHECK,RANGE}, {K_CONST,1,0,0,42,RANGE},
+                 {K_RET,0,1,0,1,RANGE}};
     Function h={.decl=&helper,.name="empty",.id=2,.input=1,.result=1,.slots=3,.count=5,
                 .origin={&src,0,0},.code=extra};
     Function f={.decl=&entry,.name="transform_main",.id=1,.input=5,.result=1,.slots=slots,
@@ -188,7 +193,7 @@ def boundary(tmp, cc, tree, baseline):
     entries = []
     for line in ir.splitlines()[1:]:
         _, op, d, a, b, imm, _ = line.split()
-        entries.append(f"{{K_{op.upper()},{d},{a},{b},{imm},{{&src,0,0}}}},")
+        entries.append(f"{{K_{op.upper()},{d},{a},{b},{imm},RANGE}},")
     probe, host, exe = tmp/"probe.c", tmp/"host.c", tmp/"probe"
     probe.write_text(("#define BASELINE\n" if baseline else "") + PROBE.replace(" INPUT ", "\n".join(entries)))
     host.write_text(HOST)

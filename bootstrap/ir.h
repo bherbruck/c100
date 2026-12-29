@@ -14,11 +14,15 @@ typedef enum {
     K_FLOAT, K_FLOAT_CAST, K_PARALLEL
 } Op;
 
+/* Every operation belongs to its function's source. Store the source once
+ * in Function.origin and retain both full file-relative byte offsets. */
+typedef struct { uint32_t start, end; } InsRange;
+
 typedef struct {
     Op op;
     unsigned dst, a, b;
     uint64_t imm;
-    Span span;
+    InsRange span;
 } Ins;
 
 typedef struct Function {
@@ -30,6 +34,10 @@ typedef struct Function {
     Ins *code;
     struct Function *next;
 } Function;
+
+static inline Span instruction_span(const Function *fn, const Ins *x) {
+    return (Span){fn->origin.source,x->span.start,x->span.end};
+}
 
 typedef struct {
     Function *first, *last, *entry;

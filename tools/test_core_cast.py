@@ -43,7 +43,7 @@ int main(void) {
             code[i][0] = (Ins){.op=K_CALL,.dst=2,.a=0,.b=0,.imm=2};
         else
             code[i][0] = (Ins){.op=K_CAST,.dst=2,.a=1,.b=types[i/N],.imm=types[i%N],
-                               .span={NULL,10+i,300+i}};
+                               .span={10+i,300+i}};
         code[i][1] = (Ins){.op=K_RET,.a=2,.imm=1};
     }
     Program p = {.first=f,.entry=&f[PAIRS],.count=PAIRS+1};
