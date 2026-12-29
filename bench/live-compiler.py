@@ -33,10 +33,15 @@ def finish(child):
     raise subprocess.TimeoutExpired(child.args, 5)
 
 
-def measure(path, original, rounds, reuse=False, reuse_both=False):
+def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal"):
     plain = original.read_bytes()
-    changed = plain.replace(b"48 <= c", b"49 <= c", 1)
-    assert plain != changed and plain.count(b"48 <= c") == 1
+    if edit == "literal":
+        changed = plain.replace(b"48 <= c", b"49 <= c", 1)
+        assert plain != changed and plain.count(b"48 <= c") == 1
+    else:
+        from compiler_edits import ORIGINAL, EDITS
+        assert plain.count(ORIGINAL.encode()) == 1
+        changed = plain.replace(ORIGINAL.encode(), EDITS[edit].encode(), 1)
     counts = {}
     count = None
     cold = {}
@@ -107,7 +112,7 @@ def measure(path, original, rounds, reuse=False, reuse_both=False):
                      sha256=hashlib.sha256(path[key].read_bytes()).hexdigest(),samples_ms=v)
             for key,v in samples.items()}
     return dict(functions=count,source_bytes=len(plain),sha256=hashlib.sha256(plain).hexdigest(),
-                rounds=rounds,results=rows)
+                rounds=rounds,edit=edit,results=rows)
 
 
 if __name__ == "__main__":
@@ -116,6 +121,7 @@ if __name__ == "__main__":
     parser.add_argument("after",type=Path)
     parser.add_argument("source",type=Path)
     parser.add_argument("--rounds",type=int,default=21)
+    parser.add_argument("--edit", choices=("literal", "longer", "parentheses", "signature"), default="literal")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--reuse-both", action="store_true", help="require semantic reuse from both builds")
     modes.add_argument("--reuse",action="store_true",help="require body reuse in the second compiler")
@@ -123,4 +129,4 @@ if __name__ == "__main__":
     if args.rounds<1:
         parser.error("positive rounds required")
     print(json.dumps(measure(dict(before=args.before.resolve(),after=args.after.resolve()),
-                             args.source,args.rounds,args.reuse,args.reuse_both),indent=2))
+                             args.source,args.rounds,args.reuse,args.reuse_both,args.edit),indent=2))
