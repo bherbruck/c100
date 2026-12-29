@@ -48,7 +48,7 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations in stage zero. Of 214 named functions across 26 standard modules,
-47 have replayable claims and 167 remain unsupported. These include
+48 have replayable claims and 166 remain unsupported. These include
 `std.real.sqrt`, the TLS control, transfer and budget helpers,
 `std.net.with_connection`, `with_peer`, `with_datagrams`, `serve_peers`,
 `serve_tls` and the three private service helpers. The [status rule](#status-selection) covers only
@@ -75,9 +75,9 @@ python3 tools/test_certificate_matrix.py build/c100
 ```
 
 The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
-For each of the 32 current issuance rules it compares individual issuance,
+For each of the 33 current issuance rules it compares individual issuance,
 module coverage and independent replay. The remaining rule, `slice-scan-v1`,
-only replays [frozen evidence](../tests/replay/scan-v1.json). For all 33
+only replays [frozen evidence](../tests/replay/scan-v1.json). For all 34
 it compares the bound goals with the reported claims and checks the
 profile, evidence format and rule pin. It rejects a wrong pin, an
 extra goal and a modified proof row in separate trials. The linked suites
@@ -92,6 +92,7 @@ exercise additional source mutations and boundary cases separately.
 | `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. | [greatest](../tests/replay/scalars.c100) |
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. | [select_u32](../std/core.c100) |
 | `unsigned-sum-v1` | [Optional sums](certificate-coverage.md#optional-sums) for two unsigned inputs. Check the exact overflow decision, arithmetic safety and the successful payload. | [All 96 guard and binder combinations](../tools/test_seed_certificates.py) and [replay and cache tests](../tools/test_selection_certificate.py) reject a false cutoff, stale operands and forged coefficients. | [checked_sum](../std/workers.c100) |
+| `unsigned-pack-v1` | [Packing three fields](certificate-coverage.md#packing-three-fields) into a wider unsigned word. Check both multipliers, all four arithmetic operations, each result bit and zero padding. | [All 4,452 legal layouts](../tools/test_seed_certificates.py) and [cache and pin attacks](../tools/test_selection_certificate.py) cover gaps, high bits, stale shifts, overlapping fields and tampered evidence. | [make_job](../std/workers.c100) |
 | `unsigned-field-v1` | [Packed fields](certificate-coverage.md#packed-fields) of a wider unsigned integer. Check the exact source of every result bit, cast safety and full range. | [All 190 placements](../tools/test_seed_certificates.py) and [stale cache and forged constants](../tools/test_selection_certificate.py). | [job_kind](../std/workers.c100) |
 | `guarded-share-v1` | [Guarded division](certificate-coverage.md#guarded-division) over two `usize` inputs. Prove division safety, exact quotient selection and both result bounds. | [Guard combinations](../tools/test_seed_certificates.py) and [replay and cache tests](../tools/test_selection_certificate.py) reject swapped operands, a missing zero exit and forged ranks. | [share](../std/workers.c100) |
 | `status-selection-v1` | [Status selection](certificate-coverage.md#status-selection) for two signed 64-bit inputs. Preserve the primary failure, fall back to close status on success and map positive codes to −5. | [Sign and exit combinations](../tools/test_seed_certificates.py) and [stale and forged evidence](../tools/test_selection_certificate.py). | [after_close](../std/net.c100) |
@@ -258,6 +259,54 @@ build/c100 prove std/workers.c100 --certify checked_sum -o build/sum.cert --json
 build/c100 replay-proof std/workers.c100 checked_sum build/sum.cert --json
 ```
 
+## Packing three fields
+
+The `unsigned-pack-v1` rule proves that [`std.workers.make_job`](../std/workers.c100)
+stores the ordinal in bits 48–63, leaves bits 40–47 clear, places the
+operation in bits 32–39 and preserves the payload in bits 0–31.
+The separate [extraction proofs](#packed-fields) select the same bits
+for the operation and payload. These are individual function claims.
+They do not certify reply construction, joining or scheduling.
+
+A candidate is a `#pure #terminates` function without additional
+contracts. Its three unsigned inputs x, y and z have widths X, Y
+and Z from 8, 16 and 32. The result width N is 32 or 64. Each
+input is narrower than the result. The only statement is equivalent
+up to grouping and binder names to the following expression with
+the indicated left association. A and B are positive literals in
+the result type.
+
+```text
+return (cast<uN>(x)*A + cast<uN>(y)*B) + cast<uN>(z)
+```
+
+Replay reconstructs A = 2^S and B = 2^T limb by limb. It requires
+Z ≤ T, T + Y ≤ S and S + X ≤ N. Widening preserves the original
+values. Multiplication places each input in its own range of binary
+digits. The ranges are disjoint, so neither addition generates a carry.
+The all-ones inputs attain the maximum result. Checking the complete
+mapping also accounts for gaps and any unused high bits.
+
+There are 3 + N/4 rows tagged `pck`. Fields use unsigned decimal
+integers. Bit zero is the least significant bit.
+
+| Row | Four fields |
+| --- | --- |
+| 0 | X, S, Y, T |
+| 1 | Z, N, gap S − T − Y, gap T − Z |
+| 2 through 1 + N/4 | Four consecutive result bits per row, starting at bit 0. Code 0 means a zero bit. Bit I of x, y or z has code 1 + I, 33 + I or 65 + I, respectively. |
+| 2 + N/4 | Maximum result, as four least-significant-first 16-bit limbs |
+
+Only a checked artifact reports `inputWidths` and `bitOffsets`.
+A caller can pin all six values `N:X:S:Y:T:Z`. A different valid
+layout then fails publication. Both live engines keep the last
+accepted revision on a failed supplied or rederived proof.
+
+```sh
+build/c100 prove std/workers.c100 --certify make_job -o build/job.cert --json
+build/c100 check std/workers.c100 --require-cert make_job@unsigned-pack-v1=64:16:48:8:32:32 build/job.cert --json
+```
+
 ## Packed fields
 
 The `unsigned-field-v1` rule covers a single `#pure #terminates` return
@@ -289,8 +338,8 @@ against the proposed offset and the result type.
 Successful reports include `inputWidth`, `bitOffset` and `width`.
 For [the worker helpers](../std/workers.c100), `job_kind` selects
 bits 32 through 39 and `job_data` selects bits 0 through 31. These
-are payload field claims. No assertion covers the message phase,
-ordinal, packing function or worker scheduler.
+are payload field claims. [Packing](#packing-three-fields) has its own
+rule for the complete request layout.
 
 ```sh
 build/c100 prove std/workers.c100 --certify job_data -o build/data.cert --json

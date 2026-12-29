@@ -139,6 +139,46 @@ def mutate(rule, test):
     assert art.read_bytes() == evidence
 
 
+def pack_cases():
+    original = ("module job; #pure #terminates u64 f(u16 x,u8 y,u32 z){"
+                "return cast<u64>(x)*281474976710656+cast<u64>(y)*4294967296+cast<u64>(z);}")
+    src.write_text(original)
+    args = [*issue,"--proof-cache",folder/"pack-cache"]
+    assert not run(*args)["cacheHit"] and run(*args)["cacheHit"]
+    proof = art.read_bytes()
+    gate = ("check",src,"--require-cert")
+    pin = "f@unsigned-pack-v1="
+    layout = "64:16:48:8:32:32"
+    assert run(*gate,pin+layout,art)["requiredRule"]==pin[2:]+layout
+    for other in ("64:16:47:8:32:32","64:16:48:8:33:32","64:8:48:8:32:32","32:8:16:8:8:8"):
+        refused = run(*gate,pin+other,art,status=1)
+        assert refused["certificate"]=="rejected" and not refused.get("checked")
+    for bad in ("64:16:49:8:32:32","64:16:48:8:31:32","64:16:39:8:32:32","64:16:048:8:32:32",
+                "64:16:48:0:32:32","64:16:48:8::32","64:16:48:8:32","64:16:48:8:32:32:",
+                "64:16:-1:8:32:32","64:16:4294967344:8:32:32","16:8:8:8:0:8"):
+        invalid = subprocess.run([CC,*gate,pin+bad,art],cwd=folder,capture_output=True,timeout=10)
+        assert invalid.returncode==2,invalid
+    slot, = (folder/"pack-cache").iterdir()
+    cached = slot.read_bytes()
+    assert b"pck 0 0 0 0" in cached
+    slot.write_bytes(cached.replace(b"pck 0 0 0 0",b"pck 1 0 0 0"))
+    assert not run(*args)["cacheHit"] and art.read_bytes()==proof
+    for old,new in (("281474976710656","281474976710655"),("4294967296","2147483648")):
+        src.write_text(original.replace(old,new))
+        refused = run(*args,status=1)
+        assert refused["certificate"]=="rejected" and not refused["checked"]
+        assert "inputWidths" not in refused and "bitOffsets" not in refused
+        assert art.read_bytes()==proof
+        art.write_bytes(proof.replace(old.encode(),new.encode()))
+        assert run(*replay,status=1)["certificate"]=="rejected"
+        art.write_bytes(proof)
+    src.write_text(original.replace("281474976710656","140737488355328"))
+    assert run(*replay,status=1)["certificate"]=="rejected"
+    assert not run(*args)["cacheHit"] and art.read_bytes()!=proof
+    assert run(*gate,pin+layout,art,status=1)["certificate"]=="rejected"
+    assert run(*gate,pin+"64:16:47:8:32:32",art)["ok"]
+
+
 def sum_cases():
     original = ("module sums; #pure #terminates Option<u8> f(u8 x,u8 y){"
                 "if(x>255-y){return None;}return Some(x+y);}")
@@ -334,6 +374,7 @@ with tempfile.TemporaryDirectory(prefix="selection proofs ") as tmp:
     oracle()
     for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
         mutate(rule, test)
+    pack_cases()
     sum_cases()
     field_cases()
     share_cases()

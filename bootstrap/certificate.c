@@ -21,7 +21,7 @@ typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
     BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT,
-    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE, UNSIGNED_FIELD, UNSIGNED_SUM
+    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE, UNSIGNED_FIELD, UNSIGNED_SUM, UNSIGNED_PACK
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -38,6 +38,10 @@ static const RuleInfo rules[]={
     [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
         "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]",
         "natural-division-v1","nonnegative-linear-v1"},
+    [UNSIGNED_PACK]={"unsigned-pack-v1","checked-unsigned-v1","pck",0,9,
+        "[\"exact-widening\",\"products-safe\",\"fields-disjoint\",\"sums-safe\","
+        "\"exact-bits\",\"unused-zero\",\"termination\"]",
+        "radix-expansion-v1","disjoint-binary-sum-v1"},
     [UNSIGNED_SUM]={"unsigned-sum-v1","checked-unsigned-v1","sum",7,9,
         "[\"sub-safe\",\"overflow-iff-none\",\"add-safe\",\"some-exact\",\"termination\"]",
         "integer-total-order-v1","nonnegative-linear-v1"},
@@ -310,6 +314,47 @@ static bool select_status(Node *fn,ProofData *d) {
  * No arithmetic, literal, local, call or side effect can occur in this
  * rule. Both branches have one return and the final return is mandatory. */
 static const char *const comparisons[]={"<","<=",">",">=","==","!="};
+
+/* Keep the two complete constants and three input widths. Each term
+ * must widen its own parameter to the result type before arithmetic.
+ * Replaying the bit layout proves both products and both sums fit. */
+static bool unsigned_pack(Node *fn,ProofData *d) {
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_TERMINATES) || !(fn->flags&F_PURE) || node_extra(fn)->clauses ||
+        fn->type->effects.inferred || !fn->body) return false;
+    Type *word=fn->type->elem;
+    Node *ret=fn->body->body;
+    if (word->kind!=TY_INT || word->is_signed || (word->bits!=32 && word->bits!=64) ||
+        !strcmp(word->name,"usize") || !ret || ret->kind!=N_RETURN || ret->next ||
+        !op(ret->left,"+") || !same_type(ret->left->type,word) ||
+        !op(ret->left->left,"+") || !same_type(ret->left->left->type,word)) return false;
+    Node *parts[]={ret->left->left->left,ret->left->left->right,ret->left->right};
+    Node *arg=node_extra(fn)->params;
+    unsigned fields[9]={0};
+    for (unsigned i=0;i<3;i++) {
+        Node *value=parts[i];
+        if (!arg || arg->type->kind!=TY_INT || arg->type->is_signed || arg->type->bits>=word->bits ||
+            !strcmp(arg->type->name,"usize")) return false;
+        fields[0]=100*fields[0]+arg->type->bits;
+        if (i<2) {
+            if (!op(value,"*") || !same_type(value->type,word)) return false;
+            Node *factor=value->right;
+            if (factor->kind!=N_INT || !same_type(factor->type,word) ||
+                !factor->value || factor->name[0]=='-') return false;
+            for (unsigned j=0;j<4;j++)
+                fields[1+4*i+j]=(factor->value>>(16*j))&65535;
+            value=value->left;
+        }
+        if (!value || value->kind!=N_CAST || !same_type(value->type,word) ||
+            !ref(value->left,arg)) return false;
+        arg=arg->next;
+    }
+    if (arg) return false;
+    memcpy(d->branch,fields,sizeof fields);
+    d->width=word->bits;
+    d->rule=UNSIGNED_PACK;
+    return true;
+}
 
 /* Match both Option constructors and the precise unsigned word type.
  * The checker separately verifies the bound, both binder permutations
@@ -1755,7 +1800,8 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
         memset(g,0,sizeof *g);
     }
     ProofData *d=g->entries;
-    if (!(unsigned_sum(fn,d) || unsigned_field(fn,d) || guarded_share(fn,d) || select_status(fn,d) ||
+    if (!(unsigned_pack(fn,d) || unsigned_sum(fn,d) || unsigned_field(fn,d) ||
+          guarded_share(fn,d) || select_status(fn,d) ||
           select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
           affine_function(g,fn) || byte_map(fn,d) || byte_fold(fn,d))) {
@@ -1770,6 +1816,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==UNSIGNED_PACK) return 3+d->width/4;
     if (d->rule==UNSIGNED_FIELD) return 2+d->width/2;
     if (d->rule==LITERAL_WINDOW) return 13+d->literal[6];
     if (d->rule==FOLD) return 2*d->branch[0];
@@ -2378,6 +2425,15 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "ensures x<=result<=y\n"
             "goals sub-safe divisor-nonzero add-safe range\n",d->width,d->divisor);
         break;
+    case UNSIGNED_PACK:
+        n=snprintf(body,space,
+            "forall x:u%u y:u%u z:u%u\nrequires true\n"
+            "return cast<u%u>(x)*%" PRIu64 "+cast<u%u>(y)*%" PRIu64 "+cast<u%u>(z)\n"
+            "ensures result=pack(x,y,z) && unused=0\n"
+            "goals exact-widening products-safe fields-disjoint sums-safe exact-bits unused-zero termination\n",
+            r[0]/10000,r[0]/100%100,r[0]%100,d->width,field_literal(r+1),
+            d->width,field_literal(r+5),d->width);
+        break;
     case UNSIGNED_SUM:
         n=snprintf(body,space,
             "forall x y %s%u\nrequires true\nif %c%s%" PRIu64 "-%c return None\n"
@@ -2634,7 +2690,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
     if (calls(d) || numerical_rule(d->rule) || d->rule==STATUS_SELECTION ||
-        d->rule==UNSIGNED_SUM || d->rule==GUARDED_SHARE || d->rule==UNSIGNED_FIELD ||
+        d->rule==UNSIGNED_PACK || d->rule==UNSIGNED_SUM || d->rule==GUARDED_SHARE || d->rule==UNSIGNED_FIELD ||
         d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
         d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
@@ -2948,6 +3004,9 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",(size_t)fn->span.start,(size_t)fn->span.end);
+        if (d.rule==UNSIGNED_PACK && !status)
+            fprintf(out,",\"inputWidths\":[%u,%u,%u],\"bitOffsets\":[%u,%u,0]",
+                    d.steps[0][0],d.steps[0][2],d.steps[1][0],d.steps[0][1],d.steps[0][3]);
         if (d.rule==UNSIGNED_FIELD && !status)
             fprintf(out,",\"inputWidth\":%u,\"bitOffset\":%u",d.branch[0],d.steps[0][0]);
         if (d.rule==LITERAL_WINDOW && !status) {
@@ -3161,25 +3220,39 @@ static bool pinned_fold(const char *name,Rule rule,ProofData *d) {
     return !strcmp(p+1,values);
 }
 
-/* Bind the layout to checked source widths and the bit offset proved
- * by the kernel. Only canonical decimal input:offset:result is valid. */
-static bool pinned_field(const char *name,ProofData *d) {
-    const char *base=rules[UNSIGNED_FIELD].name;
+/* Bind layouts to the actual widths and kernel-checked offsets. */
+static bool layout_values(const char *name,Rule rule,unsigned *values,unsigned count) {
+    const char *base=rules[rule].name;
     size_t n=strlen(base);
     if (strncmp(name,base,n) || name[n]!='=') return false;
     const char *p=name+n+1;
-    unsigned values[3]={0};
-    for (unsigned i=0;i<3;i++) {
+    for (unsigned i=0;i<count;i++) {
+        values[i]=0;
         const char *start=p;
         while (*p>='0' && *p<='9') {
             values[i]=10*values[i]+(unsigned)(*p++-'0');
             if (values[i]>64) return false;
         }
         if (p==start || (*start=='0' && p!=start+1)) return false;
-        if (i!=2 && *p++!=':') return false;
+        if (i+1<count && *p++!=':') return false;
     }
+    return !*p;
+}
+
+static bool pinned_pack(const char *name,ProofData *d) {
+    unsigned v[6];
+    if (!layout_values(name,UNSIGNED_PACK,v,6) || (v[0]!=32 && v[0]!=64)) return false;
+    for (unsigned i=1;i<6;i+=2) if (v[i]!=8 && v[i]!=16 && v[i]!=32) return false;
+    if (v[1]+v[2]>v[0] || v[3]+v[4]>v[2] || v[5]>v[4]) return false;
+    return !d || (v[0]==d->width && v[1]==d->steps[0][0] && v[2]==d->steps[0][1] &&
+                  v[3]==d->steps[0][2] && v[4]==d->steps[0][3] && v[5]==d->steps[1][0]);
+}
+
+static bool pinned_field(const char *name,ProofData *d) {
+    unsigned values[3];
+    if (!layout_values(name,UNSIGNED_FIELD,values,3)) return false;
     unsigned input=values[0],offset=values[1],width=values[2];
-    if (*p || (input!=16 && input!=32 && input!=64) ||
+    if ((input!=16 && input!=32 && input!=64) ||
         (width!=8 && width!=16 && width!=32) || width>=input || offset+width>input) return false;
     return !d || (input==d->branch[0] && offset==d->steps[0][0] && width==d->width);
 }
@@ -3233,7 +3306,8 @@ static bool pinned_product(const char *name,Rule rule,ProofData *root) {
 bool certificate_rule(const char *name) {
     if (pinned_product(name,IEEE_PRODUCT,NULL) || pinned_product(name,IEEE_FMA,NULL) ||
         pinned_product(name,IEEE_MUL_ADD,NULL) || pinned_product(name,IEEE_PRODUCT_ADD,NULL)) return true;
-    if (pinned_field(name,NULL) || pinned_literal(name,NULL) || pinned_set(name,ALL_BYTES,0)) return true;
+    if (pinned_pack(name,NULL) || pinned_field(name,NULL) || pinned_literal(name,NULL) ||
+        pinned_set(name,ALL_BYTES,0)) return true;
     if (pinned_fold(name,FOLD,NULL) || pinned_fold(name,MAPPED_FOLD,NULL)) return true;
     if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
         pinned_set(name,PREFIX,1) || pinned_map(name,BYTE_MAP,NULL) ||
@@ -3255,6 +3329,7 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
         if (numerical_rule(root->rule)) return pinned_product(rule,root->rule,root) ? 0 : 1;
+        if (root->rule==UNSIGNED_PACK) return pinned_pack(rule,root) ? 0 : 1;
         if (root->rule==UNSIGNED_FIELD) return pinned_field(rule,root) ? 0 : 1;
         if (root->rule==LITERAL_WINDOW) return pinned_literal(rule,root) ? 0 : 1;
         if (root->rule==FOLD || root->rule==MAPPED_FOLD)
