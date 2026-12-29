@@ -1,0 +1,346 @@
+{
+  "samples": 7,
+  "warmups": 1,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "affinity": [
+    2
+  ],
+  "builds": {
+    "O0": {
+      "sha256": {
+        "before": "93a23fb493798530c8a44eb338a76d2b3346e72c4c5318ddb3205426cd0aba4b",
+        "after": "e613ba4549a1bc1f37a0aaff6b93ff9b2637742b20a264167720935b04b8fc0e"
+      },
+      "cases": [
+        {
+          "dependency_bytes": 80,
+          "lock_bytes": 153,
+          "cpu_us": {
+            "--check-project": {
+              "before": [
+                1897,
+                1964,
+                2040,
+                2482,
+                2014,
+                2053,
+                1966
+              ],
+              "after": [
+                2017,
+                1882,
+                2531,
+                2226,
+                2213,
+                1961,
+                1997
+              ]
+            },
+            "--lock-project": {
+              "before": [
+                1866,
+                1983,
+                1848,
+                1952,
+                1993,
+                2232,
+                8475
+              ],
+              "after": [
+                1499,
+                1971,
+                2067,
+                1806,
+                3802,
+                2541,
+                2484
+              ]
+            },
+            "--check-project-locked": {
+              "before": [
+                2242,
+                1915,
+                1818,
+                2479,
+                2070,
+                4796,
+                2164
+              ],
+              "after": [
+                2220,
+                2019,
+                1872,
+                2159,
+                2199,
+                3270,
+                2947
+              ]
+            }
+          },
+          "median_us": {
+            "--check-project": {
+              "before": 2014,
+              "after": 2017
+            },
+            "--lock-project": {
+              "before": 1983,
+              "after": 2067
+            },
+            "--check-project-locked": {
+              "before": 2164,
+              "after": 2199
+            }
+          }
+        },
+        {
+          "dependency_bytes": 262144,
+          "lock_bytes": 262221,
+          "cpu_us": {
+            "--check-project": {
+              "before": [
+                9444,
+                8190,
+                21088,
+                9360,
+                8669,
+                6033,
+                8666
+              ],
+              "after": [
+                8555,
+                8999,
+                12310,
+                9148,
+                9493,
+                8460,
+                11291
+              ]
+            },
+            "--lock-project": {
+              "before": [
+                18954,
+                20820,
+                19675,
+                20316,
+                20247,
+                18842,
+                25146
+              ],
+              "after": [
+                16369,
+                15683,
+                19047,
+                16006,
+                15723,
+                15508,
+                15865
+              ]
+            },
+            "--check-project-locked": {
+              "before": [
+                49787,
+                49889,
+                52109,
+                52144,
+                55809,
+                50441,
+                49531
+              ],
+              "after": [
+                19364,
+                19098,
+                20013,
+                21690,
+                25344,
+                18508,
+                19862
+              ]
+            }
+          },
+          "median_us": {
+            "--check-project": {
+              "before": 8669,
+              "after": 9148
+            },
+            "--lock-project": {
+              "before": 20247,
+              "after": 15865
+            },
+            "--check-project-locked": {
+              "before": 50441,
+              "after": 19862
+            }
+          }
+        }
+      ]
+    },
+    "O2": {
+      "sha256": {
+        "before": "5abf0aeee15be83e02302745d2d7f4aa8acef092d3fa1b4aed0873db5b17d679",
+        "after": "675f5bd045edc131faf62fe083c567edbc9e835b1060e94b0d8404acd2dbfdf0"
+      },
+      "cases": [
+        {
+          "dependency_bytes": 80,
+          "lock_bytes": 153,
+          "cpu_us": {
+            "--check-project": {
+              "before": [
+                1824,
+                1743,
+                1919,
+                1824,
+                2285,
+                1686,
+                1943
+              ],
+              "after": [
+                1731,
+                1816,
+                1741,
+                1662,
+                1661,
+                1819,
+                1693
+              ]
+            },
+            "--lock-project": {
+              "before": [
+                1829,
+                1760,
+                2337,
+                2467,
+                1750,
+                1857,
+                1685
+              ],
+              "after": [
+                1992,
+                1783,
+                1843,
+                2235,
+                1661,
+                1628,
+                1936
+              ]
+            },
+            "--check-project-locked": {
+              "before": [
+                1888,
+                1896,
+                1748,
+                2092,
+                1943,
+                1671,
+                1646
+              ],
+              "after": [
+                1702,
+                1728,
+                1767,
+                1866,
+                1772,
+                1777,
+                1682
+              ]
+            }
+          },
+          "median_us": {
+            "--check-project": {
+              "before": 1824,
+              "after": 1731
+            },
+            "--lock-project": {
+              "before": 1829,
+              "after": 1843
+            },
+            "--check-project-locked": {
+              "before": 1888,
+              "after": 1767
+            }
+          }
+        },
+        {
+          "dependency_bytes": 262144,
+          "lock_bytes": 262221,
+          "cpu_us": {
+            "--check-project": {
+              "before": [
+                3491,
+                3541,
+                3491,
+                3972,
+                4021,
+                3925,
+                3411
+              ],
+              "after": [
+                3458,
+                3410,
+                3945,
+                3550,
+                3980,
+                3649,
+                3892
+              ]
+            },
+            "--lock-project": {
+              "before": [
+                5917,
+                5759,
+                5564,
+                5933,
+                5765,
+                5696,
+                5416
+              ],
+              "after": [
+                5420,
+                5799,
+                3594,
+                5330,
+                5348,
+                5463,
+                5774
+              ]
+            },
+            "--check-project-locked": {
+              "before": [
+                7748,
+                8371,
+                7853,
+                7746,
+                7731,
+                7277,
+                7349
+              ],
+              "after": [
+                5569,
+                5210,
+                7519,
+                5387,
+                5414,
+                5404,
+                5318
+              ]
+            }
+          },
+          "median_us": {
+            "--check-project": {
+              "before": 3541,
+              "after": 3649
+            },
+            "--lock-project": {
+              "before": 5759,
+              "after": 5420
+            },
+            "--check-project-locked": {
+              "before": 7746,
+              "after": 5404
+            }
+          }
+        }
+      ]
+    }
+  }
+}
