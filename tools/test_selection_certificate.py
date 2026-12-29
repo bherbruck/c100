@@ -147,6 +147,14 @@ def field_cases():
     proof = art.read_bytes()
     report = run(*replay)
     assert (report["inputWidth"],report["bitOffset"],report["width"])==(64,32,8)
+    gate = ("check",src,"--require-cert")
+    selector = "f@unsigned-field-v1="
+    assert run(*gate,selector+"64:32:8",art)["requiredRule"]==selector[2:]+"64:32:8"
+    for layout in ("64:31:8","64:32:16","32:23:8"):
+        assert run(*gate,selector+layout,art,status=1)["certificate"]=="rejected"
+    for layout in ("64:032:8","64:57:8","64:32","64:8:8:","16:0:16","64:-1:8","64:0:0"):
+        invalid = subprocess.run([CC,*gate,selector+layout,art],cwd=folder,capture_output=True,timeout=10)
+        assert invalid.returncode==2,invalid
     slot, = (folder/"bit-cache").iterdir()
     slot.write_bytes(slot.read_bytes().replace(b"bit 0 0 255 0",b"bit 0 0 254 0"))
     assert not run(*args)["cacheHit"] and art.read_bytes()==proof
@@ -163,6 +171,7 @@ def field_cases():
     src.write_text(original.replace("4294967296","65536"))
     assert run(*replay,status=1)["certificate"]=="rejected"
     assert not run(*args)["cacheHit"] and run(*replay)["bitOffset"]==16
+    assert run(*gate,selector+"64:32:8",art,status=1)["certificate"]=="rejected"
 
 
 def share_cases():

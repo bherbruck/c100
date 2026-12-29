@@ -3105,6 +3105,29 @@ static bool pinned_fold(const char *name,Rule rule,ProofData *d) {
     return !strcmp(p+1,values);
 }
 
+/* Bind the layout to checked source widths and the bit offset proved
+ * by the kernel. Only canonical decimal input:offset:result is valid. */
+static bool pinned_field(const char *name,ProofData *d) {
+    const char *base=rules[UNSIGNED_FIELD].name;
+    size_t n=strlen(base);
+    if (strncmp(name,base,n) || name[n]!='=') return false;
+    const char *p=name+n+1;
+    unsigned values[3]={0};
+    for (unsigned i=0;i<3;i++) {
+        const char *start=p;
+        while (*p>='0' && *p<='9') {
+            values[i]=10*values[i]+(unsigned)(*p++-'0');
+            if (values[i]>64) return false;
+        }
+        if (p==start || (*start=='0' && p!=start+1)) return false;
+        if (i!=2 && *p++!=':') return false;
+    }
+    unsigned input=values[0],offset=values[1],width=values[2];
+    if (*p || (input!=16 && input!=32 && input!=64) ||
+        (width!=8 && width!=16 && width!=32) || width>=input || offset+width>input) return false;
+    return !d || (input==d->branch[0] && offset==d->steps[0][0] && width==d->width);
+}
+
 static bool pinned_literal(const char *name,ProofData *d) {
     const char *base=rules[LITERAL_WINDOW].name;
     size_t n=strlen(base);
@@ -3154,7 +3177,7 @@ static bool pinned_product(const char *name,Rule rule,ProofData *root) {
 bool certificate_rule(const char *name) {
     if (pinned_product(name,IEEE_PRODUCT,NULL) || pinned_product(name,IEEE_FMA,NULL) ||
         pinned_product(name,IEEE_MUL_ADD,NULL) || pinned_product(name,IEEE_PRODUCT_ADD,NULL)) return true;
-    if (pinned_literal(name,NULL) || pinned_set(name,ALL_BYTES,0)) return true;
+    if (pinned_field(name,NULL) || pinned_literal(name,NULL) || pinned_set(name,ALL_BYTES,0)) return true;
     if (pinned_fold(name,FOLD,NULL) || pinned_fold(name,MAPPED_FOLD,NULL)) return true;
     if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
         pinned_set(name,PREFIX,1) || pinned_map(name,BYTE_MAP,NULL) ||
@@ -3176,6 +3199,7 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
         if (numerical_rule(root->rule)) return pinned_product(rule,root->rule,root) ? 0 : 1;
+        if (root->rule==UNSIGNED_FIELD) return pinned_field(rule,root) ? 0 : 1;
         if (root->rule==LITERAL_WINDOW) return pinned_literal(rule,root) ? 0 : 1;
         if (root->rule==FOLD || root->rule==MAPPED_FOLD)
             return pinned_fold(rule,root->rule,root) ? 0 : 1;

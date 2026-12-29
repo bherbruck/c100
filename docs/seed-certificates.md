@@ -51,6 +51,7 @@ the same rational with a different numerator and denominator.
 
 | Rule | Parameters |
 | --- | --- |
+| `unsigned-field-v1` | `INPUT_WIDTH:BIT_OFFSET:WIDTH` |
 | `byte-predicate-v1`, `byte-range-v1` | `MASK` |
 | `byte-prefix-v1` | `bounded:MASK` or `clamped:MASK` for the effective accepted set |
 | `byte-literal-v1` | 1 through 16 bytes in order, two hex digits per byte |
@@ -61,6 +62,13 @@ the same rational with a different numerator and denominator.
 | `ieee-product-v1` | `WIDTH:NUM:DEN` |
 | `ieee-fma-v1`, `ieee-mul-add-v1` | `WIDTH:X:Y:Z:NUM:DEN` |
 | `ieee-product-add-v1` | `WIDTH:X:Y:Z:NUM:DEN:CHILD_NUM:CHILD_DEN` including the called product's bound |
+
+Field positions count from zero at the least significant bit. All
+three parameters are canonical decimal numbers. For example,
+`job_kind@unsigned-field-v1=64:32:8` requires bits 32 through 39 of
+a 64-bit input. With `--derive-cert`, changing the offset to 16 fails
+this pin even when a valid proof exists for the new offset. The live
+session retains its previous revision.
 
 Hexadecimal uses lowercase. `MASK` has 64 digits with bit zero at
 the right. `TABLE` and `CODES` contain results for inputs 0 through

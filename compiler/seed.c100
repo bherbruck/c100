@@ -27151,6 +27151,11 @@ i32 policyMap(i32 p, bool mapped) {
 }
 
 i32 policyFields(i32 p,i32 rule) {
+    if (rule==CERT_BITS) {
+        p=policyNumber(p,cast<u64>(certGoal(3)));
+        p=policyNumber(policyByte(p,58),cast<u64>(certField(0,0)));
+        return policyNumber(policyByte(p,58),cast<u64>(certGoal(0)));
+    }
     if (certNumerical(rule)) { return policyNumeric(p,rule); }
     if (rule==CERT_MAP) { return policyMap(p,false); }
     if (rule==CERT_MAPPED || rule==CERT_FOLD) {

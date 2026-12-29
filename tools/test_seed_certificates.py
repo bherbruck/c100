@@ -295,6 +295,46 @@ def local_product():
     return local + helper.split(b";", 1)[1]
 
 
+def field_publication(stream,zero):
+    # A new proof for a different bit offset is valid in isolation.
+    # A pinned session must still keep the previous image and revision.
+    pin = "pick@unsigned-field-v1=64:32:8"
+    data = b"module packed;"+extract_bits(64,8,32)+b"i32 revision(){return 1;}"
+    with tempfile.TemporaryDirectory(prefix="field guards ") as tmp:
+        src,proof = Path(tmp)/"packed.c100",Path(tmp)/"field.cert"
+
+        def update(body):
+            src.write_bytes(body)
+            proof.write_bytes(run(tmp,stream,"--certify","pick",data=body))
+
+        def request(line=None):
+            if line:
+                proc.stdin.write(line.encode()+b"\n")
+                proc.stdin.flush()
+            return json.loads(proc.stdout.readline())
+
+        for driver,command in ((stream,"--live"),(zero,"live")):
+            for guard in (("--derive-cert",pin),("--require-cert",pin,proof)):
+                update(data)
+                with subprocess.Popen([driver,command,src,*guard],stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={"PATH":""}) as proc:
+                    try:
+                        assert request()["revision"]==1
+                        assert request("call pick 4294967296")["value"]==1
+                        update(data.replace(b"/4294967296",b"/65536"))
+                        assert not request("reload 1")["ok"]
+                        assert request("call pick 4294967296")["value"]==1
+                        update(data.replace(b"return 1;",b"return 2;"))
+                        assert request("reload 1")["revision"]==2
+                        assert request("call revision")["value"]==2
+                        proc.stdin.write(b"quit\n")
+                        proc.stdin.flush()
+                        assert proc.wait(timeout=5)==0 and not proc.stderr.read()
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+
 def guarded_replay(stream):
     def request(command=None):
         if command:
@@ -1660,6 +1700,10 @@ def check_bits(issue,replay,interchange):
     for n,m,shift in ((16,8,8),(32,16,13),(64,8,32),(64,32,0),(64,32,32)):
         src = prefix+extract_bits(n,m,shift,divide=shift!=0)
         good = interchange(src,"pick")
+        pin = f"unsigned-field-v1={n}:{shift}:{m}"
+        assert json.loads(replay(src,good,"pick@"+pin))["requiredRule"]==pin
+        wrong = f"pick@unsigned-field-v1={n}:{0 if shift else 1}:{m}"
+        assert replay(src,good,wrong,1).startswith(b"E0700")
         assert interchange(src.replace(b" x)",b" word)").replace(b"(x",b"(word"),"pick")==good
         shifted = prefix+extract_bits(n,m,(shift+1)%(n-m+1))
         assert replay(shifted,good,"pick",1).startswith(b"E0700")
@@ -2199,6 +2243,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="proof interchange ") as tmp:
         exercise(Path(tmp), args.stream.resolve(strict=True), args.zero.resolve(strict=True))
     if args.guarded_live:
+        field_publication(args.stream.resolve(strict=True),args.zero.resolve(strict=True))
         guarded_replay(args.stream.resolve(strict=True))
     print("standalone integer and numerical certificates passed")
 

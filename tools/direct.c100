@@ -1423,6 +1423,18 @@ bool policyTagged(i32 p,i32 end) {
     return io_read(p)==58 && policyHex(p+1,end,768,true);
 }
 
+bool policyBits(i32 p,i32 end) {
+    i32 first=endDigits(p);
+    if (first>=end || io_read(first)!=58) { return false; }
+    i32 second=endDigits(first+1);
+    if (second>=end || io_read(second)!=58) { return false; }
+    i32 input=natural(p,first);
+    i32 offset=natural(first+1,second);
+    i32 width=natural(second+1,end);
+    return (input==16 || input==32 || input==64) &&
+           (width==8 || width==16 || width==32) && width<input && offset>=0 && offset<=input-width;
+}
+
 bool policyFold(i32 p,i32 end,bool mapped) {
     i32 q=endDigits(p);
     i32 radix=natural(p,q);
@@ -1503,7 +1515,7 @@ bool policyRule(i32 start,i32 stop) {
     if (a==7342757754787363170 && b==8528616471857263340 && c==49) { return unbound; } // branch-selection-v1
     if (a==7880115373536524137 && b==3597451891303937897 && c==0) { return unbound; } // integer-minimum-v1
     if (a==7880115373536524137 && b==3597451891303939169 && c==0) { return unbound; } // integer-maximum-v1
-    if (a==3299334737188681589 && b==28105090465887462 && c==0) { return unbound; } // unsigned-field-v1
+    if (a==3299334737188681589 && b==28105090465887462 && c==0) { return unbound || policyBits(p,stop); } // unsigned-field-v1
     if (a==8312399364334582503 && b==219571021459688 && c==0) { return unbound; } // guarded-share-v1
     if (a==7342758137588906611 && b==8528616471857263340 && c==49) { return unbound; } // status-selection-v1
     if (a==8312443207616821218 && b==3305008048866162277 && c==6390) { return unbound; } // boolean-selection-v1
