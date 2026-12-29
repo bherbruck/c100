@@ -88,8 +88,8 @@ async u32 verify() {
             env=native if STANDALONE else OFFLINE)
     passed = ["PASS tests/first byte.c100", "PASS tests/message.c100"]
     if STANDALONE:
-        # Each installed request selects one executor. Validate the exact
-        # sorted test set on every pass, even when the arguments are reordered.
+        # Validate the exact sorted test set in single mode and across
+        # the installed VM, native debug and native optimized matrix.
         expected = [line for case in (local, message)
                     for line in (f"TEST {case} --async verify", f"PASS {case}")]
         for extra, env in modes:
@@ -97,6 +97,11 @@ async u32 verify() {
             assert passed_run.stdout == "2 passed, 0 failed, 0 errors\n", passed_run
             assert passed_run.stderr.splitlines() == expected, passed_run
         assert run(*args, *SCRIPT, *TASK).stderr.splitlines() == expected
+        report = run(*pinned, "--all-backends", env=native)
+        assert report.stdout == "6 passed, 0 failed, 0 errors\n", report
+        assert report.stderr.splitlines() == [
+            line for mode in ("VM", "O0", "O2") for case in (local, message)
+            for line in (f"TEST [{mode}] {case} --async verify", f"PASS [{mode}] {case}")]
         assert not run(*pinned, *ALL, status=2).stdout
     else:
         assert run(*pinned).stdout.splitlines() == [*passed, "Ran 2 project tests, 0 failures"]
@@ -129,6 +134,8 @@ async u32 verify() {
         assert "tool failure" in broken.stderr, broken
     dep.write_text(dep.read_text() + " ")
     if STANDALONE:
+        rejected = run(*pinned, "--all-backends", env=native, status=1)
+        assert not rejected.stdout and "TEST " not in rejected.stderr and "E0304" in rejected.stderr, rejected
         for extra, env in modes:
             stale = run(*pinned, *extra, env=env, status=1)
             assert stale.stdout == "1 passed, 1 failed, 0 errors\n", stale

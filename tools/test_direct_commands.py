@@ -127,6 +127,11 @@ def test_batch_protocol(planner):
     check(b"J4\0000 1 3 101 \0", 1, b"1 passed, 3 failed, 0 errors\n")
     check(b"J5\0000 1 3 101 2 \0", 2, b"1 passed, 3 failed, 1 errors\n")
     check(b"J4096\0" + b"0 " * 4096 + b"\0", 0, b"4096 passed, 0 failed, 0 errors\n")
+    check(b"N1\0000 3 101 \0", 1, b"1 passed, 2 failed, 0 errors\n")
+    check(b"N1\0000 1 2 \0", 2, b"1 passed, 1 failed, 1 errors\n")
+    check(b"N4096\0" + b"0 " * 12288 + b"\0", 0, b"12288 passed, 0 failed, 0 errors\n")
+    for invalid in (b"N1\0000 0 \0", b"N1\0000 0 0 0 \0", b"N0\0\0", b"N4097\0\0"):
+        check(invalid)
     for data in (b"J0\0\0", b"J1\0\0", b"J2\0000 \0", b"J1\0000 0 \0", b"J1\0000 ",
                  b"J1\0000 \0x", b"J1\00000 \0", b"J1\000256 \0", b"B256\0", b"B1\0x"):
         check(data)
@@ -3180,6 +3185,93 @@ async i32 reader(){
     print("Project evaluation passed locked calls, script traces, VM limits, stale pins and traps")
 
 
+def project_backend_matrix(folder):
+    """Pin one source set across VM, native debug and native optimized runs."""
+    cli = folder/"bin/c100"
+    root, pins = folder/"matrix $(false)", folder/"reviewed pins"
+    base = root/"tests"
+    base.mkdir(parents=True)
+    helper, entry = root/"helper.c100", base/"call me.c100"
+    helper.write_text("module helper; pub i32 value(){return 0;}")
+    valid = "module test; import helper; i32 main(){return helper.value();}"
+    entry.write_text(valid)
+    graph = ("--project", root)
+    modes = ("test", *graph, "--all-backends")
+    pin = pins/(entry.name+".lock")
+    locked = (*modes, "--locked", pins)
+
+    def run(*args, status=0, **changes):
+        env = dict(os.environ, C100_CLANG="/missing", C100_CC="/missing", TMPDIR=str(folder))
+        p = subprocess.run([cli,*args], cwd=folder, env={**env, **changes}, timeout=45, capture_output=True)
+        assert p.returncode == status, (args, p.returncode, p.stdout, p.stderr[:500])
+        assert not list(folder.glob(".c100.*"))
+        return p
+
+    run("lock", *graph, "-o", pins)
+    expected = b"3 passed, 0 failed, 0 errors\n"
+    for args in (modes, locked):
+        passed = run(*args)
+        assert passed.stdout == expected
+        assert passed.stderr.splitlines() == [
+            f"{tag} [{mode}] {entry}".encode() for mode in ("VM", "O0", "O2") for tag in ("TEST", "PASS")]
+    for args in ((*modes, "--opt", "2"), ("test", *graph, "--opt", "0", "--all-backends"),
+                 (*modes, "--all-backends"), ("test", "--all-backends", entry),
+                 (*modes, "--stage", "all"), ("check", *graph, "--all-backends")):
+        bad = run(*args, status=2)
+        assert not bad.stdout and b"TEST " not in bad.stderr
+
+    # Incomplete action streams must not run the VM three times.
+    planner = cli.with_name("c100-plan")
+    real = planner.with_suffix(".real")
+    planner.rename(real)
+    try:
+        planner.write_text('#!/bin/sh\nif [ "$#" = 0 ]; then cat >/dev/null; echo "$PLAN"; exit 0; fi\n'
+                           'exec "$REAL" "$@"\n')
+        planner.chmod(0o700)
+        for tail in ("", " 65", " 65 0 65 0 65"):
+            malformed = run(*modes, status=2, REAL=real, PLAN="4 3 0 0 62 277"+tail)
+            assert not malformed.stdout and b"TEST " not in malformed.stderr
+            assert b"incomplete project test plan" in malformed.stderr
+    finally:
+        real.replace(planner)
+
+    # An ordinary program result of 101 is distinct from a trap.
+    entry.write_text(valid.replace("helper.value()", "101"))
+    failed = run(*locked, status=1)
+    assert failed.stdout == b"0 passed, 3 failed, 0 errors\n"
+    assert failed.stderr.count(b"Returned 101\n") == failed.stderr.count(b"FAIL (result)") == 3
+    entry.write_text(valid.replace("helper.value()", "1/helper.value()"))
+    trapped = run(*locked, status=1)
+    assert trapped.stdout == failed.stdout and trapped.stderr.count(b"FAIL (trap)") == 3
+    broken = run(*locked, status=2, C100_LLC="/missing/llc")
+    assert broken.stdout == b"0 passed, 1 failed, 2 errors\n" and broken.stderr.count(b"ERROR (tool or input)") == 2
+    entry.write_text(valid)
+
+    # A mutation while linking must not change the input for O2 or allow
+    # a clean summary after the final locked recheck.
+    wrapper = folder/"changing linker"
+    wrapper.write_text('#!/bin/sh\nset -eu\n"$REAL" "$@"\nprintf " " >> "$EDIT"\n')
+    wrapper.chmod(0o700)
+    added = base/"late.c100"
+    for file, error in ((entry, b"test changed"), (pin, b"test lock changed"),
+                        (helper, b"graph changed"), (added, b"inventory changed")):
+        before = file.read_bytes() if file.exists() else None
+        p = run(*locked, status=2, C100_LD=wrapper, EDIT=file, REAL=os.environ.get("C100_LD", "ld"))
+        assert not p.stdout and error in p.stderr, p
+        if file != helper:
+            assert b"PASS [O2]" in p.stderr
+        if before is None:
+            file.unlink()
+        else:
+            assert before != file.read_bytes()
+            file.write_bytes(before)
+    wrapper.write_text('#!/bin/sh\nset -eu\n"$REAL" "$@"\ntouch "$EDIT"\n')
+    p = run(*locked, status=2, C100_LD=wrapper, EDIT=cli.with_name("c100-ir"), REAL=os.environ.get("C100_LD", "ld"))
+    assert not p.stdout and b"project test tools changed" in p.stderr
+    assert run(*locked).stdout == expected
+    print("Project backend matrix passed ordered runs, results, trap separation and final graph validation")
+
+
 def project_commands(folder):
     """Exercise the actual launcher, including directory discovery without PATH."""
     cli=folder/"bin/c100"
@@ -5330,6 +5422,7 @@ if __name__ == "__main__":
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)
+        project_backend_matrix(folder)
         project_eval(folder)
         freestanding_projects(folder)
         project_lock_edits(folder)
