@@ -1,75 +1,82 @@
 {
   "async": {
-    "matchedResult": 36,
-    "matchedTrap": 5,
-    "nativeResult": 36,
-    "nativeTrap": 5,
-    "verified": 41
+    "matchedResult": 38,
+    "matchedTrap": 7,
+    "nativeResult": 38,
+    "nativeTrap": 7,
+    "verified": 45
   },
   "bindings": {
     "accuracyNames": 3,
-    "api": 595,
+    "api": 719,
     "arenaNames": 2,
-    "calls": 802,
-    "modules": 415,
-    "projectReferences": 510,
-    "standardReferences": 719,
-    "symbols": 5716,
-    "taskEvents": 107,
+    "calls": 1134,
+    "modules": 429,
+    "projectReferences": 524,
+    "standardReferences": 935,
+    "symbols": 9073,
+    "taskEvents": 109,
     "templateNames": 16,
     "templates": 16
   },
-  "corpusSHA256": "92f5db622f2b772bd0f6746f429a00ac2e8e34c1830c8acc5ce053059bf54d32",
+  "corpusSHA256": "c43846426917d31c3040480b74a1654111f27b0641aedb8661ec199c09f1992e",
   "counts": {
-    "accepted": 415,
-    "rejected": 760
+    "accepted": 429,
+    "rejected": 769
   },
   "gaps": [],
   "groups": {
+    "benchmark": {
+      "accepted": 2
+    },
     "example": {
       "accepted": 43
     },
     "literal": {
-      "accepted": 347,
-      "rejected": 760
+      "accepted": 354,
+      "rejected": 769
     },
     "std": {
       "accepted": 25
+    },
+    "test": {},
+    "tool": {
+      "accepted": 5
     }
   },
-  "inputs": 1175,
+  "inputs": 1198,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 255
+    "verified": 264
   },
   "llvm": {
-    "explicitAdapter": 7,
-    "verified": 153
+    "explicitAdapter": 8,
+    "verified": 157
   },
   "mode": "imports",
   "nativeO2": {
-    "matchedResult": 138,
+    "matchedResult": 142,
     "matchedTrap": 15
   },
   "outcomes": {
     "reference": {
-      "accepted": 415,
-      "rejected": 760
+      "accepted": 429,
+      "rejected": 769
     },
     "standalone": {
-      "accepted": 415,
-      "rejected": 760
+      "accepted": 429,
+      "rejected": 769
     }
   },
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1171,
+    "accepted": 1194,
     "rejected": 4,
-    "spans": 61814
+    "spans": 77903
   },
   "vm": {
-    "matchedResult": 138,
+    "matchedResult": 142,
     "matchedTrap": 15
   }
 }
