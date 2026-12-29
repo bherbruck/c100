@@ -16,7 +16,7 @@ import test_compress as compression
 import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
-from test_seed_ownership import MATRIX_ALIASES, THIN_SLOTS
+from test_seed_ownership import MATRIX_ALIASES, THIN_SLOTS, deep_callbacks
 from test_seed_record_native import TAG_NESTED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2396,18 +2396,19 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
 
         # A loan is only one slot, but the complete referent must still
         # respect the array rank and logical cell limits, even for u8.
-        for depth in (32, 33):
+        for depth in (128, 129):
             rows = "type A0=i32;" + "".join(
                 f"type A{i}=A{i-1}[1];" for i in range(1, depth+1))
-            put = f"void put(mut A{depth}* p){{(*p)" + "[0]" * depth + "=42;}"
+            put = (f"void put(mut A{depth}* p){{auto row=&mut (*p)" + "[0]" * 64 +
+                   ";(*row)" + "[0]" * (depth-64) + "=42;}")
             data = ("module ranks;" + rows + put + main).encode()
-            assert bool(run(stream, mode, data=data, status=int(depth > 32))) == (depth == 32)
+            assert bool(run(stream, mode, data=data, status=int(depth > 128))) == (depth == 128)
             # Alias comparison follows the same rank limit as indexing.
             rows = "type A0=fn(i32)->i32;type B0=fn(i32)->i32;" + "".join(
                 f"type A{i}=A{i-1}[1];type B{i}=B{i-1}[1];" for i in range(1, depth+1))
             convert = f"B{depth} convert(A{depth} x){{return x;}}"
             data = ("module ranks;" + rows + convert + main).encode()
-            assert bool(run(stream, mode, data=data, status=int(depth > 32))) == (depth == 32)
+            assert bool(run(stream, mode, data=data, status=int(depth > 128))) == (depth == 128)
         for width in (1024, 1025):
             rows = f"type Row=u8[{width}];type Table=Row[2];"
             put = "void put(mut Table* p){(*p)[1][0]=42;}"
@@ -2683,6 +2684,7 @@ def main():
         probe(tmp, args, "inactive", INACTIVE_SLOTS, inactive_slot_budget)
         probe(tmp, args, "tag_slots", TAGGED_SLOTS, tagged_slot_budget)
         probe(tmp, args, "matrix_alias", MATRIX_TRANSFORM, matrix_alias_budget)
+        probe(tmp, args, "deep_callbacks", deep_callbacks(128), cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "nested_slots", TAG_NESTED, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "rows", ROW_LOANS, row_loan_budget)
         for name, source in (("matrix", array_tests.MATRIX), ("packed", array_tests.PACKED)):

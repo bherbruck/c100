@@ -312,7 +312,7 @@ An indexed read computes the address before evaluating the index, then
 checks the bound and loads the element from the original storage.
 
 Use a type alias for each row shape. Materialized arrays allow up to
-32 dimensions and 2,048 logical cells across all dimensions. Each
+128 dimensions and 2,048 logical cells across all dimensions. Each
 subscript checks its own bound before evaluating the next index. The
 following function takes an exclusive loan of a complete table and
 writes through a view of its second row.

@@ -2540,11 +2540,15 @@ For a nested array the limit covers the entire value, including all
 rows. With `type Row=i32[3]; type Table=Row[2];`, a table uses six slots.
 Each index has its own bounds check. Assigning `auto row=a[1];` copies
 three cells. A slice such as `view_mut(a[1],0,3)` borrows those cells.
-Stored values allow at most 32 dimensions. Nested array and slice
+Stored values allow at most 128 dimensions. Nested array and slice
 element types share the 8,192-entry row table with the element types of
 arrays longer than 256 elements, keyed by element and upper length bits.
-Unused scalar and thin callback
-array aliases can describe up to 256 dimensions and `2^60 - 1` cells.
+Unused array aliases can describe up to `2^60 - 1` cells. A scalar
+array alias allows 256 dimensions. Each callback, record field, tag,
+pointer or slice along the same path also counts toward the 256-edge
+type limit. For example, an array of `fn(i32)->i32` can have 255
+dimensions in an alias. C99 can store some values above the standalone
+compiler's 128-dimensional storage limit.
 The compiler checks layout arithmetic even if no value is ever stored.
 For example,
 `struct Row { u8[2] bytes; bool valid; };` uses three slots, so an array

@@ -186,11 +186,49 @@ def resources(cli, zero):
         check(grid, status=0)
         grid += "type A33=A32[1];"
         check(grid, status=0)
-        capacity(check(grid + "void use(A33 x){}"), "array-dimensions", 32, 33)
-        grid += "".join(f"type A{i+1}=A{i}[1];" for i in range(33, 256))
+        arrays_ok(grid + "void use(A33 x){}")
+        grid += "".join(f"type A{i+1}=A{i}[1];" for i in range(33, 128))
+        arrays_ok(grid + "void use(A128 x){}")
+        grid += "type A129=A128[1];"
+        capacity(check(grid + "void use(A129 x){}"), "array-dimensions", 128, 129)
+        grid += "".join(f"type A{i+1}=A{i}[1];" for i in range(129, 256))
         check(grid, status=0)
         d = check(grid + "type A257=A256[1];")
         assert d["code"] == "E0400" and src.read_bytes()[d["start"]:d["end"]] == b"A256[1]"
+        # Chains that fit individually can exceed the language's resolved
+        # depth through a field, alias or callback. Compare the failing
+        # declaration span as well as the status against stage zero.
+        def too_deep(body):
+            d = check(body)
+            expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
+            assert d == expected and d["message"] == "Resolved type nesting limit exceeded", (d, expected)
+
+        callbacks = grid.replace("A0=u8", "A0=fn(i32)->i32")
+        arrays_ok(callbacks.split("type A256=")[0])
+        too_deep(callbacks)
+        inner = callbacks.split("type A129=")[0] + "struct Mid{A128 v;};type B0=Mid;"
+        outer = inner + "".join(f"type B{i+1}=B{i}[1];" for i in range(126))
+        for form, last in (("struct End{B@ v;};", 125), ("type F=fn(B@)->i32;", 125),
+                           ("type F=fn()->B@;", 125), ("void take(B@ p){}", 125),
+                           ("type F=fn(mut B@*)->i32;", 124), ("void take(B@* p){}", 124),
+                           ("type F=fn(slice<B@>)->i32;", 124), ("type Loan=B@*;", 125),
+                           ("type T=Option<B@>;", 125), ("type T=Result<B@,B@>;", 125)):
+            arrays_ok(outer + form.replace("@", str(last)))
+            too_deep(outer + form.replace("@", str(last+1)))
+        # A forward alias has unresolved syntax nodes in addition to
+        # the eventual type height. Reversing these rows hits that
+        # separate limit at 85, before the 128-dimensional value cap.
+        for leaf in ("i32", "fn(i32)->i32"):
+            tail = f"type A0={leaf};"
+            chain = "".join(f"type A{i}=A{i-1}[1];" for i in range(84, 0, -1))
+            arrays_ok(chain + tail + "void use(A84 x){}")
+            d = check("type A85=A84[1];" + chain + tail + "void use(A85 x){}")
+            expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
+            assert d == expected and d["message"] == "Recursive or excessively nested type"
+        # Keep all three high length bits separate from cached row rank.
+        wide = grid.split("type A128=")[0]
+        arrays_ok(wide + "void use(A127[2048] x){}")
+        capacity(check(wide + "void use(A127[2049] x){}"), "cells-per-array", 2048, 2049)
         rows = "type Row=u8[129];type Grid=Row[2];"
         check(rows, status=0)
         arrays_ok(rows + "void use(Grid x){}")
@@ -215,7 +253,7 @@ def resources(cli, zero):
             "pub type L=u8[1048576];pub type T=Option<L>;type P=T*;",
             "type T=Result<i32,u8[1152921504606846974]>;struct Box{T v;};",
             "struct Box{u8[1152921504606846975] v;};",
-            grid + "struct Box{A33 v;};type T=Option<Box>;",
+            grid + "struct Box{A129 v;};type T=Option<Box>;",
         )
         for prefix in declarations:
             arrays_ok(prefix + "i32 main(){return 42;}")

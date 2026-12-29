@@ -834,9 +834,9 @@ i32 main(){return tick(41);}
     # Recheck the logical size of opaque fields in the native planner.
     # The second layout fits in one cell but has too many dimensions to
     # store. Neither a failed edit nor its oversized layout can be used.
-    rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(33))
+    rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(129))
     for decl in ("type L=u8[1152921504606846974];struct Box{Result<i32,L> value;};",
-                 rank + "struct Box{A33 value;};"):
+                 rank + "struct Box{A129 value;};"):
         text = "module sizes;" + decl + "i32 main(){return 42;}"
         edited = text + "void take(Box x){}"
         for args in (vm, compiled):
