@@ -431,11 +431,23 @@ checks for stale encodings and never rewrites sources. For changes to
 the checked runtime functions, follow the [two-input regeneration
 procedure](seed-parallel-map.md#regenerate-the-checked-functions).
 
-The fixed dictionary uses codes 128 through 255 for pairs of smaller
-codes. A word stores eight little-endian codes. Only the final word
-can need zero padding, followed by zero words to fill the call. The
-compiler expands these constants into the same bytes as the literal
-text. This convention applies only to the emitter source.
+The first pass maps common pairs to codes 128 through 255. The
+second pass copies repeated sequences within a single run. Control
+byte 1 starts a fresh history. Bytes 11 through 31 copy 4 through
+24 pair codes from an earlier position. The next two bytes encode
+the distance as `255 * (high - 1) + low`, with both bytes in 1..255.
+A copy may overlap its source. The decoder copies forward and never
+reads before the start of the run. The largest distance is 65,025.
+Line feed and codes 32 through 255 are literals.
+
+Each generated call carries twelve little-endian 64-bit words. Commands
+can cross call boundaries. Zero padding fills the end of the last call.
+During LLVM emission the decoder uses a 65,536-cell ring and three
+state cells after the root lookup table in compiler scratch storage.
+The C backend uses this region for its file-wide array wrappers in a
+separate mode. Neither encoding changes the LLVM template text.
+The [packer tests](../tools/test_seed_parallel_native.py) independently
+expand every generated call and compare the bytes with the comments.
 
 ## Use a project directory
 

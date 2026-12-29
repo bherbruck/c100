@@ -3485,10 +3485,53 @@ def pair_equivalence(pack, source):
         assert data.endswith(b"\n")
         return prefix + data[:-1].replace(b"\n", b"\n" + prefix) + b"\n"
 
+    def matches(data):
+        # Equivalent greedy parser with a dictionary per block. Keep
+        # starts inside a match available to the next search.
+        latest = {}
+        out = bytearray([1])
+        start = 0
+        while start < len(data):
+            stop = start + 1
+            out.append(data[start])
+            if start + 4 <= len(data):
+                def bucket(i):
+                    a, b, c, d = data[i:i+4]
+                    return (257**3*a + 257**2*b + 257*c + d) % 65536
+                prev = latest.get(bucket(start))
+                if prev is not None and start - prev <= 65025:
+                    for length in range(min(24, len(data) - start), 3, -1):
+                        if data[prev:prev+length] == data[start:start+length]:
+                            hi, lo = divmod(start - prev - 1, 255)
+                            out[-1:] = bytes((length+7, hi+1, lo+1))
+                            stop = start + length
+                            break
+                for i in range(start, min(stop, len(data)-3)):
+                    latest[bucket(i)] = i
+            start = stop
+        return bytes(out)
+
+    def expand(data):
+        assert data[0] == 1 and 0 not in data
+        window = bytearray()
+        stream = iter(data[1:])
+        for code in stream:
+            if 11 <= code <= 31:
+                back = 255*(next(stream)-1) + next(stream)
+                assert 1 <= back <= len(window)
+                for _ in range(code-7):
+                    window.append(window[-back])
+            else:
+                assert code == 10 or code >= 32
+                window.append(code)
+        return b"".join(raw[c] for c in window)
+
     def canonical(data):
         result = block(data)
         for code, pair in enumerate(pairs, 128):
             data = data.replace(pair, bytes([code]))
+        data = matches(data)
+        assert block(expand(data)) == result
         data += bytes(-len(data) % 96)
         lines = (b",".join(str(word).encode() for word in row)
                  for row in struct.iter_unpack("<12Q", data))
@@ -3499,6 +3542,19 @@ def pair_equivalence(pack, source):
     sep = b"// next block\n"
     inputs = [b"\n", b"~"*95+b"\n", b"~"*96+b"\n", b"\n".join(samples)+b"\n",
               b"i32 "*65535 + b"   \n", b"end\n"]
+    # The longest representable back-reference and the first
+    # disallowed distance. Repetition crosses a complete ring wrap.
+    for distance in (255, 256, 65025, 65026):
+        inputs.append(b"~|{}" + b"!"*(distance-4) + b"~|{}\n")
+    inputs.append(b"!"*262143 + b"\n")
+    # Check every packed word in the installed source independently.
+    seed = (ROOT / "compiler/seed.c100").read_bytes()
+    blocks = re.findall(rb"((?:^    //\|[^\n]*\n)+)((?:    irBlob\([0-9,]+\);\n)+)", seed, re.M)
+    assert blocks
+    assert sum(body.count(b"irBlob(") for _, body in blocks) == seed.count(b"    irBlob(")
+    for lines, body in blocks:
+        encoded = b"".join(int(n).to_bytes(8, "little") for n in re.findall(rb"[0-9]+", body))
+        assert block(expand(encoded.rstrip(b"\0"))) == lines
     expected = sep.join(map(canonical, inputs))
     assert command([pack], sep.join(map(block, inputs))) == expected
     assert command([pack], expected) == expected
