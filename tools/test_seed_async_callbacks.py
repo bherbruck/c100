@@ -21,6 +21,40 @@ async i32 answer(){
 }
 """
 
+# A thin function may cross suspension as a value. Its own parameters
+# and result still participate in recursive signature comparison.
+HIGHER = """module higher;
+type Run=async fn(Op, i32)->i32;
+type Factory=async fn()->Op;
+type Op=fn(i32)->i32 #pure;
+#pure i32 inc(i32 x){return x+1;}
+async Op make(){await yield_now();return inc;}
+async i32 run(Op op,i32 x){await yield_now();return op(x);}
+async i32 answer(){
+    Run apply=run;
+    Factory build=make;
+    Op f=await build();
+    return await apply(f,41);
+}
+"""
+
+# Capture the original constructor before reassigning its source.
+RELAY = """module relay;
+type Task=async fn(i32)->i32 #effects(suspend);
+type Forward=async fn(Task)->Task;
+async i32 inc(i32 n){await yield_now();return n+1;}
+async i32 twice(i32 n){return 2*n;}
+async Task hold(Task f){await yield_now();return f;}
+async i32 answer(){
+    Forward relay=hold;
+    Task next=inc;
+    auto pending=relay(next);
+    next=twice;
+    Task saved=await pending;
+    return await next(await saved(20));
+}
+"""
+
 MATRIX = """module matrix;
 async i32 answer(){
     auto a=[[1,2,3],[4,5,42]];
@@ -258,6 +292,13 @@ INVALID = {
         "type Sync=fn(i32)->i32;struct Box{Sync item;};void f(){auto b=Box{item:id};}",
         "type Ref=fn_ref(i32)->i32;void take(Ref u){} void f(){Step s=id;take(borrow_fn(s));}",
         "type Bad=async fn()->i32 #terminates;",
+        "type Cycle=async fn()->Cycle;",
+        "type Sync=fn(i32)->i32;type Run=async fn(Step)->i32;"
+        "async i32 run(Sync op){return op(42);}void test(){Run x=run;}",
+        "type Sync=fn(i32)->i32;type Make=async fn()->Sync;"
+        "async Step make(){return id;}void test(){Make x=make;}",
+        "type Bound=fn(i32)->i32 #pure;type Arg=fn(i32)->i32;type Higher=async fn(Arg)->i32;"
+        "async i32 run(Bound op){return op(42);}void test(){Higher x=run;}",
         "type Bad=async fn(i32 n)->i32 #ensures(result);",
         "void f(){Step s=id;auto t=s(1);}",
         "async i32 f(){Step s=id;return await s(true);}",
@@ -283,6 +324,7 @@ INVALID = {
         "type Ref=fn_ref(i32)->i32;i32 use(Ref op,i32 n){return op(n);}"
         "async i32 f(){i32 n=1;auto g=fn[n](i32 x)->i32{return x+n;};return use(borrow_fn(g),await id(1));}",
         "type Ref=fn_ref(i32)->i32;type Bad=async fn(Ref u)->i32;",
+        "type Ref=fn_ref(i32)->i32;type Bad=async fn()->Ref;",
         "type Bad=async fn(i32* p)->i32;",
         "type Bad=async fn(slice<i32> p)->i32;",
         "type Bad=async fn(own i32* p)->i32;",
@@ -323,7 +365,7 @@ def main():
         folder = Path(temp)
         src, exe = folder / "callbacks.c100", folder / "program"
         (folder / "workers.c100").write_text(WORKERS)
-        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE, MATRIX, GENERIC):
+        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE, MATRIX, GENERIC, HIGHER, RELAY):
             src.write_text(source)
             execute(src, exe, "answer", 42)
             strict(src, "--async", "answer")

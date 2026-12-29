@@ -603,10 +603,22 @@ can take and return thin pointers, including across suspension. Use a
 declared alias or write the signature directly on a local or function
 parameter. For example, `async fn(i32) -> i32 #effects(suspend) op = increment;`
 is equivalent to the `Step op` declaration above. Inline signatures use
-the same rules for effects and contracts as aliases. Callback aliases
-taking or returning another function directly remain outside this profile.
-Async signatures exclude borrowed parameters and results, owners, `fn_ref`
-and `#terminates`.
+the same rules for effects and contracts as aliases. An async callback can
+take or return a thin function, including another async constructor.
+Use named aliases for the nested signatures.
+
+```c100
+type Task=async fn(i32)->i32 #effects(suspend);
+type Forward=async fn(Task)->Task;
+async Task hold(Task f){await yield_now();return f;}
+```
+
+Calling `hold` copies the selected constructor into the new task.
+Reassigning the original variable while the task is suspended cannot
+change which function it returns. The nested calling convention,
+effects and contracts are still checked. A thin pointer carries no
+borrowed environment. Async signatures exclude borrowed parameters
+and results, owners, `fn_ref` and `#terminates`.
 
 Assignments require the same async calling convention, parameter and
 result types, and matching contracts after renaming parameters by position.

@@ -833,9 +833,11 @@ roots. Native live still rejects them, including unused declarations.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
 selected concrete exports. Some inline callback types remain outside
 the unused-template parser. A template can wrap a thin
-callback in `Option<T>` or either slot of `Result<T,E>`. General nested
-callable signatures still require [stage zero](../docs/generics.md),
-which reports the instantiation chain for more kinds of errors.
+callback in `Option<T>` or either slot of `Result<T,E>`. Use named
+aliases for nested callable signatures. [Async callbacks](../docs/seed-async.md)
+can take or return a thin callback across suspension. The independent
+[stage zero](../docs/generics.md) reports the instantiation chain for
+more kinds of errors.
 
 The installed compiler's `check --json` reports expanding recursion
 as `E0400` at the triggering call. It follows the actual parent chain
