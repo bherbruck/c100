@@ -11261,9 +11261,8 @@ bool liveScalarToken(i32 t) {
 // The mixed path is limited to unguarded snapshots without
 // cross-body proofs. A proof can depend on the structure of a helper
 // even when its signature and inferred effects are unchanged.
-bool liveMixed() {
-    i32 t=1;
-    while (kind(t)!=0) {
+bool liveMixed(i32 t,i32 stop) {
+    while (t<stop && kind(t)!=0) {
         i32 k=kind(t);
         // Private capture declarations and stack loans use frame
         // offsets outside the scalar relocation table. Recheck all.
@@ -11400,9 +11399,8 @@ bool liveScalarGraph() {
     return true;
 }
 
-bool liveSimple() {
-    i32 t = 1;
-    while (kind(t) != 0) {
+bool liveSimple(i32 t,i32 stop) {
+    while (t<stop && kind(t) != 0) {
         if (!liveScalarToken(t)) { return false; }
         t = t+1;
     }
@@ -14006,30 +14004,44 @@ i32 liveLexPrefix(i32 prior,i32 prefix) {
     return lo;
 }
 
+// A classifier reads its token, the spelling and at most one
+// neighboring kind on either side (pointer stars, tags, captures).
+// Include both neighbors of every rescanned interval. Only a previous
+// positive decision for the SAME classifier covers the remaining raw
+// tokens. This is never an authorization to reuse checked code.
+struct LiveWindow { i32 first; i32 stop; };
+
 // Begin at a complete token boundary, before any changed trivia.
 // Rejoin only at matching token counts and byte positions beyond
 // the entire edit. Otherwise scan normally to EOF, including limits.
-i32 liveLexEdit(i32 prior,i32 prefix,i32 suffix) {
+LiveWindow liveLexEdit(i32 prior,i32 prefix,i32 suffix) {
     i32 t=liveLexPrefix(prior,prefix);
+    i32 first=t;
+    if (first==0) { first=1; }
     i32 pos=0;
     if (t!=0) { pos=finish(t); }
     while (true) {
         t=t+1;
         i32 k=scan(t,trivia(pos));
-        if (k==0) { return t; }
+        if (k==0) {
+            save(LEX_NEXT,t+1);
+            return LiveWindow{first:first,stop:t};
+        }
         set(KIND,t,k);
         if (t>=TOKEN_LIMIT) { fail(100,start(t),finish(t)); }
         pos=finish(t);
         if (pos>=suffix && t<prior && io_lock(45,t,t)==pos) {
             if (io_lock(44,t+1,prior)!=1) { fail(0,0,0); }
-            return prior;
+            save(LEX_NEXT,prior+1);
+            return LiveWindow{first:first,stop:t+2};
         }
     }
-    return t;
+    return LiveWindow{first:1,stop:TOKEN_CELLS};
 }
 
-i32 liveLex(i32 rev,bool guarded) {
-    if (liveProject() || guarded || io_read(16383)<0) { return lex(0); }
+LiveWindow liveLex(i32 rev,bool guarded) {
+    LiveWindow all=LiveWindow{first:1,stop:TOKEN_CELLS};
+    if (liveProject() || guarded || io_read(16383)<0) { i32 initial=lex(0); return all; }
     i32 prior=0;
     i32 size=0;
     if (rev!=0) {
@@ -14044,11 +14056,10 @@ i32 liveLex(i32 rev,bool guarded) {
         // Optimize clustered edits without trusting an edit description.
         i32 suffix=prefix+128;
         if (suffix>=size || !liveBytes(suffix,size,suffix)) { suffix=size+1; }
-        i32 last=liveLexEdit(prior,prefix,suffix);
-        save(LEX_NEXT,last+1);
+        all=liveLexEdit(prior,prefix,suffix);
     } else { i32 first=lex(0); }
     i32 saved=io_lock(43,1,reg(LEX_NEXT)-1);
-    return 1;
+    return all;
 }
 
 i32 liveReload(i32 rev,bool grow) {
@@ -14080,7 +14091,7 @@ i32 liveReload(i32 rev,bool grow) {
         if (!liveProject() && !guarded && rev != 0 && liveIdentical()) { liveReject(10004,0,0); }
         save(LEX_NEXT,1);
         benchStamp(800);
-        i32 first = liveLex(rev,guarded);
+        LiveWindow scanRange = liveLex(rev,guarded);
         benchStamp(801);
         set(VM_FRAME,1024,start(reg(LEX_NEXT)-1));
         // This hit retains the entire checked binding graph. A changed
@@ -14088,9 +14099,15 @@ i32 liveReload(i32 rev,bool grow) {
         if (rev!=0 && !liveProject() && !guarded && liveInteractive() &&
             liveOld(0,TEMPLATES)!=0) { liveTriviaProbe(); }
         if (guarded) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
-        if (!liveProject() && !guarded && liveSimple()) { set(VM_FRAME,LIVE_SIMPLE,1); }
-        else {
-            if (!liveProject() && !guarded && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
+        if (!liveProject() && !guarded) {
+            LiveWindow simple=LiveWindow{first:1,stop:reg(LEX_NEXT)};
+            LiveWindow mixed=simple;
+            if (rev!=0 && liveOld(VM_FRAME,LIVE_SIMPLE)==1) { simple=scanRange; }
+            if (rev!=0 && liveOld(VM_FRAME,LIVE_MIXED)==1) { mixed=scanRange; }
+            if (liveSimple(simple.first,simple.stop)) { set(VM_FRAME,LIVE_SIMPLE,1); }
+            else {
+                if (liveMixed(mixed.first,mixed.stop)) { set(VM_FRAME,LIVE_MIXED,1); }
+            }
         }
         compile();
         // Certificate replay is mandatory before interface comparison
@@ -16231,6 +16248,21 @@ void constants() {
         line();
         p = io_get(LINK, p);
     }
+}
+
+// The declaration passes repeatedly skip complete blocks in one
+// immutable candidate. Record only balanced blocks, keyed by opening
+// token, never by a byte offset or by a token from the old generation.
+// Live workers start with empty instruction columns. Emission writes
+// nonnegative sites, superseding any temporary negative end marker.
+// The interpreter heap uses VM_OP and VM_ARG, not VM_SITE.
+void skipDeclarationBlock() {
+    i32 open=at();
+    if (!liveMode() || peek()!=123 || open<vmHere()) { skipBlock(); return; }
+    i32 cached=io_get(VM_SITE,open);
+    if (cached<0) { save(CURSOR,-cached); return; }
+    skipBlock();
+    set(VM_SITE,open,-at());
 }
 
 void skipBlock() {
@@ -28791,7 +28823,8 @@ void function(i32 pass) {
             set(VM_SIZE,s+1,at());
         }
         i32 bodyStart=at();
-        skipBlock();
+        if (pass==0) { skipDeclarationBlock(); }
+        else { skipBlock(); }
         if (polling) { taskSignature(s, first, k, count); }
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
         if (reg(MODULE_ID) == 1 && mainName(s)) {
@@ -29542,7 +29575,7 @@ void resolveLayouts(bool define) {
                 skipType();
             } else { recordLayout(); }
         } else {
-            if (peek() == 123) { skipBlock(); }
+            if (peek() == 123) { skipDeclarationBlock(); }
             else { advance(); }
         }
     }
@@ -29593,7 +29626,7 @@ void collectTypes() {
             if (peek() == 123) {
                 // An opening brace cannot start a parameter list.
                 if (kind(at()-1)==40) { reject(100,at()); }
-                skipBlock();
+                skipDeclarationBlock();
             }
             else { advance(); }
         }
@@ -29642,7 +29675,7 @@ void collectTemplates() {
                 if (peek() == 40) { skipGroup(); }
                 else { advance(); }
             }
-            skipBlock();
+            skipDeclarationBlock();
             continue;
         }
         save(CURSOR, s + 2);
@@ -29674,7 +29707,7 @@ void collectTemplates() {
             if (polling) { set(VM_SIZE,s,1); }
         }
         i32 opening=at();
-        skipBlock();
+        skipDeclarationBlock();
         if (liveMode()) {
             // The original template has no instructions. A negative
             // VM_END at its outer brace names the lexical closing brace.
@@ -30751,7 +30784,7 @@ void resolveSequences() {
     while (peek() != 0) {
         if (peek()==TYPE && largeArray(io_get(TYPE_BINDING,at()+1))) { skipType(); continue; }
         if (skipTemplate()) { continue; }
-        if (peek() == 123) { skipBlock(); }
+        if (peek() == 123) { skipDeclarationBlock(); }
         else {
             if (peek() == REQUIRES || peek() == ENSURES) {
                 advance();
@@ -30783,7 +30816,7 @@ void resolveAliases(bool predicates) {
                 skipType();
             }
         } else {
-            if (peek() == 123) { skipBlock(); }
+            if (peek() == 123) { skipDeclarationBlock(); }
             else { advance(); }
         }
     }
@@ -56643,7 +56676,7 @@ void compile() {
         // Always resolve imports and verify the current lock before
         // considering reuse. Guarded scalar reuse requires livePlan's
         // closed-goal check. The proof function is always checked anew.
-        if (singleLiveModule() && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
+        if (singleLiveModule() && liveMixed(1,reg(LEX_NEXT))) { set(VM_FRAME,LIVE_MIXED,1); }
         if ((reg(MODULE_HEAD)!=1 || liveRequired()) && liveScalarGraph()) {
             set(VM_FRAME,LIVE_SIMPLE,1);
         }
