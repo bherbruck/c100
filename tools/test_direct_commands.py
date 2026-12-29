@@ -3536,6 +3536,69 @@ def exact_pins(folder):
     print("Exact byte, map, fold, tagged enum and numerical policies passed")
 
 
+def installed_status_guards(folder):
+    """Keep installed identity through guarded checks, including plain output."""
+    import json
+    import shutil
+
+    root = folder / "installed guards"
+    tools = root / "bin"
+    tools.mkdir(parents=True)
+    (root/"std").mkdir()
+    net = root/"std"/"net.c100"
+    original = (folder/"std"/"net.c100").read_bytes()
+    net.write_bytes(original)
+    shadow = root/"net.c100"
+    shadow.write_bytes(original)
+    cli = tools/"c100"
+    for name in ("c100","c100-plan"):
+        shutil.copy2(folder/"bin"/name,tools/name)
+    worker = tools/"c100-ir"
+    worker.write_text("""#!/bin/sh
+set -eu
+"$REAL" "$@"
+if [ "$1" = --replay-proof-project-locked ]; then
+    case "$EDIT" in
+        inode) cp std/net.c100 twin && mv -T twin std/net.c100 ;;
+        proof) printf x >> proof ;;
+        lock) printf x >> lock ;;
+    esac
+fi
+""")
+    worker.chmod(0o700)
+
+    def command(*args, edit="", status=0):
+        env = dict(os.environ,REAL=str(folder/"bin/c100-ir"),EDIT=edit)
+        result = subprocess.run([cli,*args],cwd=root,env=env,capture_output=True,timeout=20)
+        assert result.returncode == status, (args,edit,result)
+        if status == 2 or "--json" not in args:
+            assert not result.stdout, (args,edit,result)
+            return
+        return json.loads(result.stdout)
+
+    proof, lock = root/"proof", root/"lock"
+    command("lock",net,"-o",lock)
+    gate = ("--require-cert","after_close@status-selection-v1",proof)
+    issue = ("prove",net,"--certify","after_close","-o",proof,"--proof-cache",root/"cache","--json")
+    assert not command(*issue)["cacheHit"] and command(*issue)["cacheHit"]
+    good = proof.read_bytes()
+    pin = lock.read_bytes()
+    for output in ((),("--json",)):
+        for flags in ((),("--locked",lock)):
+            result = command("check",net,*gate,*flags,*output)
+            if output:
+                assert result["certificate"]=="checked" and result["requiredRule"]=="status-selection-v1"
+        for edit in ("inode","proof","lock"):
+            command("check",net,*gate,"--locked",lock,*output,edit=edit,status=2)
+            proof.write_bytes(good)
+            lock.write_bytes(pin)
+    wrong = command("check",net,gate[0],"after_close@branch-selection-v1",proof,"--json",status=1)
+    assert wrong["certificate"]=="rejected" and wrong["diagnostics"][0]["code"]=="E0700"
+    invalid = command("check",shadow,*gate,"--json",status=1)
+    assert invalid["diagnostics"][0]["code"]=="E0302"
+    assert net.read_bytes()==shadow.read_bytes()==original
+
+
 def certificates(folder):
     import json
 
@@ -9301,6 +9364,7 @@ if __name__ == "__main__":
         proof_issue_schedule(folder)
         proof_publication_races(folder)
         certificate_publication(folder)
+        installed_status_guards(folder)
         certificates(folder)
         rule_pins(folder)
         exact_pins(folder)
