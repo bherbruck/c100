@@ -9,7 +9,7 @@ build/c100 dist --check
 ```
 
 The first command supplies the driver. An extracted installation already
-has one. The second writes `build/c100-0.142-linux-x86_64.tar.gz`. The last
+has one. The second writes `build/c100-0.143-linux-x86_64.tar.gz`. The last
 repeats the entire build in a new directory and compares the bytes with
 the saved archive. It never replaces that archive. A successful command
 prints the archive path on standard output. Progress and diagnostics go
