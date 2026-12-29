@@ -1949,6 +1949,42 @@ def short_ownership(cli, zero):
     print("Matched conditional-transfer diagnostics and skipped-path event ordering")
 
 
+def stalled_backedge(cli, zero):
+    """Refute a reachable unchanged counter, keeping uncertain paths unknown."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        src, dep = root / "entry.c100", root / "stalled.c100"
+        clause = "#decreases(n)"
+        for condition, assignment in (("n>0", ""), ("n>=4", "n=n;"), ("n>0", "n=n-0;"),
+                                      ("n==0", "n=n-0;"), ("n<2", "n=n-0;"),
+                                      ("n>0", "n=n+0;"), ("n>0", "n=n*1;"),
+                                      ("n>1", "n=n-0;continue;")):
+            code = ("module stalled;/* λ */#terminates void f(u8 n){while(" +
+                    condition + ")" + clause + "{" + assignment + "}}")
+            for imported in (False, True):
+                src.write_text("module entry;import stalled;" if imported else code)
+                dep.write_text(code)
+                args = ("check", src, "--root", root, "--json")
+                a, b = (json.loads(run(exe, *args, status=1)) for exe in (zero, cli))
+                assert a == b, (code, a, b)
+                summary, detail = a["diagnostics"]
+                assert summary["code"] == "E0700" and detail["code"] == "E0701"
+                assert detail["message"] == "decreases refuted"
+                assert code.encode()[detail["start"]:detail["end"]] == clause.encode()
+        for body in ("#requires(n==0){while(n>0)#decreases(n){n=n-0;}}",
+                     "{n=0;while(n>0)#decreases(n){n=n-0;}}",
+                     "{while(n==42)#decreases(n){n=n-0;}}",
+                     "{while(n>0)#decreases(n){if(n>1){n=n-1;continue;}n=n-0;}}",
+                     "{while(n>0)#decreases(n){n=n/1;}}",
+                     "{while(n>0)#decreases(n){n=n-0;n=n-1;}}"):
+            src.write_text("module stalled;#terminates void f(u8 n)" + body)
+            p = subprocess.run([cli, "check", src, "--json"], capture_output=True, timeout=10)
+            data = json.loads(p.stdout)
+            assert p.returncode in (0, 1) and data["ok"] == (p.returncode == 0)
+            assert not any(d["code"] == "E0701" for d in data["diagnostics"]), (body, data)
+    print("Stalled first backedges matched stage zero and excluded unverified paths")
+
+
 def byte_progress(stream):
     """Exhaust the admitted byte values, checking traps before strict progress."""
     updates = []
@@ -2173,6 +2209,7 @@ def secondary_proof_messages(cli, zero):
 
 def effect_obligation_messages(cli, zero):
     """The primary message must identify the obligation at the existing span."""
+    stalled_backedge(cli, zero)
     decreasing_strides(cli, zero)
     secondary_proof_messages(cli, zero)
     with tempfile.TemporaryDirectory() as directory:

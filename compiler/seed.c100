@@ -9562,31 +9562,34 @@ const i32 JSON_TRIAL_THEN=5147;
 const i32 JSON_TRIAL_PREDICATE=5148;
 struct TrialValue { bool known; u64 n; };
 
-TrialValue trialOperand(i32 t,i32 loop) {
+TrialValue trialOperand(i32 t,i32 loop,bool low) {
     TrialValue unknown=TrialValue{known:false,n:0};
     if (integerWidth(valueType(t))<=0) { return unknown; }
     if (kind(t)==INT) { return TrialValue{known:true,n:magnitude(t,0)}; }
     if (kind(t)!=ID) { return unknown; }
     i32 name=io_get(LEFT,t);
     if (name<=reg(CURRENT) || name>=loop || kind(name)!=ID) { return unknown; }
-    if (io_get(ARITY,name)>0) { return TrialValue{known:true,n:literalLimit(valueType(t),0)}; }
+    if (io_get(ARITY,name)>0) {
+        if (low) { return TrialValue{known:true,n:0}; }
+        return TrialValue{known:true,n:literalLimit(valueType(t),0)};
+    }
     if (kind(name+1)!=61 || kind(name+2)!=INT) { return unknown; }
     return TrialValue{known:true,n:magnitude(name+2,0)};
 }
 
-TrialValue trialBound(i32 t,i32 loop) {
-    if (kind(t)!=45) { return trialOperand(t,loop); }
+TrialValue trialBound(i32 t,i32 loop,bool low) {
+    if (kind(t)!=45) { return trialOperand(t,loop,low); }
     TrialValue unknown=TrialValue{known:false,n:0};
     if (integerWidth(valueType(t))<=0 || io_get(LEFT,t)==0) { return unknown; }
-    TrialValue a=trialOperand(io_get(LEFT,t),loop);
-    TrialValue b=trialOperand(io_get(RIGHT,t),loop);
+    TrialValue a=trialOperand(io_get(LEFT,t),loop,low);
+    TrialValue b=trialOperand(io_get(RIGHT,t),loop,low);
     if (!a.known || !b.known || a.n<b.n) { return unknown; }
     return TrialValue{known:true,n:a.n-b.n};
 }
 
 // Return -1 for an unsupported or trapping guard. Evaluate only the
 // selected side of a short circuit, including when a bound underflows.
-i32 trialGuard(i32 t,i32 loop,i32 depth) {
+i32 trialGuard(i32 t,i32 loop,i32 depth,bool low) {
     if (depth>8) { return -1; }
     i32 k=kind(t);
     if (k==TRUE) { return 1; }
@@ -9594,25 +9597,20 @@ i32 trialGuard(i32 t,i32 loop,i32 depth) {
     i32 a=io_get(LEFT,t);
     i32 b=io_get(RIGHT,t);
     if (k==AND || k==OR) {
-        i32 first=trialGuard(a,loop,depth+1);
+        i32 first=trialGuard(a,loop,depth+1,low);
         if (first<0 || (k==AND && first==0) || (k==OR && first==1)) { return first; }
-        return trialGuard(b,loop,depth+1);
+        return trialGuard(b,loop,depth+1,low);
     }
     if (k!=EQ && k!=NE && k!=60 && k!=62 && k!=LE && k!=GE) { return -1; }
-    TrialValue x=trialBound(a,loop);
-    TrialValue y=trialBound(b,loop);
+    TrialValue x=trialBound(a,loop,low);
+    TrialValue y=trialBound(b,loop,low);
     if (!x.known || !y.known) { return -1; }
     if ((k==EQ && x.n==y.n) || (k==NE && x.n!=y.n) || (k==60 && x.n<y.n) ||
         (k==62 && x.n>y.n) || (k==LE && x.n<=y.n) || (k==GE && x.n>=y.n)) { return 1; }
     return 0;
 }
 
-bool trialOverflow(i32 t) {
-    i32 loop=reg(LOOP_TOKEN);
-    i32 s=reg(CURRENT);
-    if (loop==0 || reg(LOOPS)!=1 || reg(INVARIANTS)!=0 || !terminating(s) ||
-        io_get(ARITY,s-1)!=0 || reg(LAST_EXPR)!=t || t<4 || at()!=t+2 ||
-        kind(t-2)!=RETURN || kind(t+2)!=59 || io_get(LEFT,t)!=t-1 || io_get(RIGHT,t)!=t+1) { return false; }
+bool trialPrefix(i32 s,i32 loop) {
     // No contracts, captures, callbacks, parameter aliases or prior
     // control flow. Only literal local initializers precede the loop.
     i32 p=s+2;
@@ -9628,16 +9626,58 @@ bool trialOverflow(i32 t) {
             kind(p+2)!=61 || kind(p+3)!=INT || kind(p+4)!=59) { return false; }
         p=p+5;
     }
+    return true;
+}
+
+// Replay only a reachable first backedge. There must be no earlier
+// statement in the loop other than an identity assignment to the
+// measure. The trial can refine a rejection but never prove progress.
+bool stalledTrial(i32 loop) {
+    i32 s=reg(CURRENT);
+    i32 clause=reg(VARIANT);
+    if (loop==0 || !terminating(s) || reg(INVARIANTS)!=0 ||
+        io_get(ARITY,s-1)!=0 || !trialPrefix(s,loop)) { return false; }
+    i32 body=io_get(PUBLIC,loop);
+    if (body!=clause+4 || kind(body)!=123 || kind(body-2)!=ID) { return false; }
+    i32 p=body+1;
+    if (p<at() && kind(p)==ID) {
+        if (at()-p<4 || equal(p,body-2)!=1 || kind(p+1)!=61 ||
+            kind(p+2)!=ID || equal(p+2,body-2)!=1) { return false; }
+        p=p+3;
+        if (p<at() && kind(p)!=59) {
+            if (at()-p<3 || kind(p+1)!=INT) { return false; }
+            u64 n=magnitude(p+1,0);
+            if (!(((kind(p)==43 || kind(p)==45) && n==0) ||
+                (kind(p)==42 && n==1))) { return false; }
+            p=p+2;
+        }
+        if (p>=at() || kind(p)!=59) { return false; }
+        p=p+1;
+    }
+    if (!((p+1==at() && kind(p)==125 && reg(LOOPS)==0) ||
+        (p==at() && kind(p)==CONTINUE && reg(LOOPS)==1))) { return false; }
+    i32 test=io_get(VM_FRAME,jsonTable()+JSON_TRIAL_TEST);
+    return trialGuard(test,loop,0,false)==1 || trialGuard(test,loop,0,true)==1;
+}
+
+bool trialOverflow(i32 t) {
+    i32 loop=reg(LOOP_TOKEN);
+    i32 s=reg(CURRENT);
+    if (loop==0 || reg(LOOPS)!=1 || reg(INVARIANTS)!=0 || !terminating(s) ||
+        io_get(ARITY,s-1)!=0 || reg(LAST_EXPR)!=t || t<4 || at()!=t+2 ||
+        kind(t-2)!=RETURN || kind(t+2)!=59 || io_get(LEFT,t)!=t-1 || io_get(RIGHT,t)!=t+1) { return false; }
+    if (!trialPrefix(s,loop)) { return false; }
+    i32 p=0;
     i32 body=io_get(PUBLIC,loop);
     i32 base=jsonTable();
     if (body<=loop || body>=t-2 || kind(body)!=123 || kind(body-4)!=DECREASES ||
-        kind(body-2)!=ID || trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_TEST),loop,0)!=1) { return false; }
+        kind(body-2)!=ID || trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_TEST),loop,0,false)!=1) { return false; }
     p=body+1;
     if (kind(p)==IF) {
         i32 opening=io_get(VM_FRAME,base+JSON_TRIAL_THEN);
         if (opening<=p || opening>=t-2 || kind(opening)!=123 ||
             io_get(VM_FRAME,base+JSON_TRIAL_BRANCH)!=p ||
-            trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_PREDICATE),loop,0)!=0) { return false; }
+            trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_PREDICATE),loop,0,false)!=0) { return false; }
         // The entire then block is skipped. Require its matching brace
         // to immediately precede the return. No else or intervening write.
         i32 nesting=1;
@@ -9650,8 +9690,8 @@ bool trialOverflow(i32 t) {
         if (nesting!=0) { return false; }
     }
     if (p!=t-2) { return false; }
-    TrialValue x=trialOperand(t-1,loop);
-    TrialValue y=trialOperand(t+1,loop);
+    TrialValue x=trialOperand(t-1,loop,false);
+    TrialValue y=trialOperand(t+1,loop,false);
     return x.known && y.known && !fitsUnsigned(kind(t),x.n,y.n,literalLimit(valueType(t),0));
 }
 
@@ -10285,7 +10325,7 @@ void invariants(bool learn) {
 
 // Flatten V to hi-lo (or hi-0). On every backedge the new interval
 // must be contained in the old one, with at least one strict endpoint.
-void variantBounds(bool first) {
+void variantBounds(bool first,i32 loop) {
     i32 t = io_get(LEFT, reg(VARIANT));
     i32 lo = 0;
     if (kind(t) == 45) {
@@ -10303,12 +10343,15 @@ void variantBounds(bool first) {
     }
     bool decreases=ranged(reg(OLD_LO), lo, false) && ranged(hi, reg(OLD_HI), false) &&
                    (ranged(reg(OLD_LO), lo, true) || ranged(hi, reg(OLD_HI), true));
-    if (!decreases) { pendingProof(DECREASES,reg(VARIANT),finish(reg(VARIANT))); }
+    if (!decreases) {
+        if (jsonDiscovery() && stalledTrial(loop)) { set(VM_FRAME,JSON_REFUTATION,reg(VARIANT)); }
+        pendingProof(DECREASES,reg(VARIANT),finish(reg(VARIANT)));
+    }
 }
 
-void backedge() {
+void backedge(i32 loop) {
     invariants(false);
-    variantBounds(false);
+    variantBounds(false,loop);
 }
 
 // Every fresh key is an arbitrary value of its binding's type. Its register slot
@@ -10392,14 +10435,14 @@ void confirmBindings(i32 token, i32 prior, i32 entry, i32 framed) {
 
 void loopHeader(i32 test) {
     invariants(true);
-    variantBounds(true);
+    variantBounds(true,0);
     i32 ignored = rangeExpr(test, 0);
     save(LOOP_HEADER, reg(RANGE_HEAD));
     branchFacts(test,true);
 }
 
-void loopExit(i32 test, i32 leaves, i32 framed) {
-    if (leaves == 0) { backedge(); }
+void loopExit(i32 test, i32 leaves, i32 framed,i32 loop) {
+    if (leaves == 0) { backedge(loop); }
     // A break can bypass the next invariant check and false loop test.
     if (reg(LOOP_HEADER) < 0) { save(RANGE_HEAD, framed); return; }
     save(RANGE_HEAD, reg(LOOP_HEADER));
@@ -10806,7 +10849,7 @@ i32 loopStatement(i32 t) {
     if (interpreting()) { vmLoopEnd(t); }
     if (provingLoop()) {
         confirmBindings(t, writes, incoming, framed);
-        loopExit(test, ignored, framed);
+        loopExit(test, ignored, framed,t);
         if (certificateMode() || liveRequired()) {
             set(LEFT,t,test);
             set(RIGHT,t,reg(INVARIANTS));
@@ -10926,7 +10969,7 @@ i32 statement() {
         }
         if (provingLoop()) {
             if (k == BREAK) { save(LOOP_HEADER, -1); }
-            else { backedge(); }
+            else { backedge(reg(LOOP_TOKEN)); }
         }
         if (k == CONTINUE) { loopLoans(reg(LOOP_TOKEN), true, false); }
         saveLoans(io_get(LINK, reg(LOOP_TOKEN)), exitLoans(), true);
@@ -26370,6 +26413,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if ((code==700 || code==701) && jsonDiscovery() && io_get(VM_FRAME,JSON_REFUTATION)!=0) {
         if (code==700) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); }
         else { i32 op=kind(io_get(VM_FRAME,JSON_REFUTATION));
+        if (op==DECREASES) { /* decreases refuted */ irText2(8343990395253355236,56743215391930656); return; }
         if (op==43 || op==42) { /* overflow refuted */ irText2(2373325975306468207,443306370249458); return; }
         if (op==ENSURES) {
             /* ensures refuted */ irText2(8233089395364525925,3463331017573);
