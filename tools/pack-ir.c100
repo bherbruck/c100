@@ -1430,6 +1430,37 @@ usize endpointIdentity(usize address,usize width,AddressWord fetch) {
     return word;
 }
 
+// The counter counts both real jobs and terminal claims. The highest
+// real job remains in its owner's slot. Other workers keep their last
+// index (or zero if idle) when their terminal claim finds no job.
+bool checkClaims(usize count,usize width,usize claims,usize records,OutcomeWord wordAt) {
+    if (width<2 || width>16 || width>count || count>65536 ||
+        records==0 || claims>4294967295) { return false; }
+    usize highest=0;
+    usize failed=0;
+    usize i=0;
+    while (i<width) {
+        usize code=wordAt(records,i,1);
+        usize index=wordAt(records,i,0);
+        if (index>=count) { return false; }
+        if (index>highest) { highest=index; }
+        if (code!=0) {
+            // Even at index zero a failed job has only one owner.
+            if (failed!=0) {
+                usize prior=0;
+                while (prior<i) {
+                    if (wordAt(records,prior,1)!=0 && wordAt(records,prior,0)==index) { return false; }
+                    prior=prior+1;
+                }
+            }
+            failed=failed+1;
+        }
+        i=i+1;
+    }
+    if ((claims>=2147483648)!=(failed!=0)) { return false; }
+    return claims%2147483648==highest+1+(width-failed);
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1560,7 +1591,8 @@ void emit(i32 size) {
 // @audit60 for parallel outcome validation,
 // @roots61..62 for task reservations and root ownership,
 // @lease63 for the fixed owner slots and mapping fallback,
-// @dials64..66 for TCP setup and shared endpoint identity.
+// @dials64..66 for TCP setup and shared endpoint identity,
+// @audit67 for terminal claim accounting.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1647,6 +1679,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+root\n */ 753349562125201199)) { return 46; }
     if (bytesAt(p+4,/* //+bank\n */ 750815127425199919)) { return 47; }
     if (bytesAt(p+4,/* //+dial\n */ 751082343144042287)) { return 48; }
+    if (bytesAt(p+4,/* //+jobs\n */ 753053793363111727)) { return 49; }
     return 0;
 }
 
@@ -1730,6 +1763,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==63) { ints=4; limit=8; }
     if (index==64 || index==65) { ints=2; limit=6; }
     if (index==66) { ints=2; limit=3; }
+    if (index==67) { ints=4; limit=5; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1889,6 +1923,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==46) { first=61; limit=63; prefix=495874699122; }
     if (policy==47) { first=63; limit=64; prefix=435727459692; }
     if (policy==48) { first=64; limit=67; prefix=495739562340; }
+    if (policy==49) { first=67; limit=68; prefix=499984397665; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1919,7 +1954,7 @@ i32 policyBytes(i32 p,i32 policy) {
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=66) {
+        if (index>=36 && index<=67) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -2042,7 +2077,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[48] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[49] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -2109,7 +2144,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=48)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=49)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

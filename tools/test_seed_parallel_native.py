@@ -408,20 +408,28 @@ def malformed_outcomes(folder, stream, tools):
     # write immediately before the owner reads them. Even staging is illegal.
     inspect = b"  %counter = load atomic i32, ptr %shared acquire, align 4\n"
     stage = b"define internal void @batchStage(i32 %depth, i64 %token, i64 %addr) {\n"
-    inject = b"""  %len = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 0, i64 0, ptr %shared, i64 56)
+    # Keep the test reader in its own function. Splitting the entry
+    # block would change the predecessors of the outcome PHI.
+    inject = b"""define internal void @testReadReports(ptr %shared) {
+entry:
+  %len = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 0, i64 0, ptr %shared, i64 56)
   %ready = icmp eq i64 %len, 56
   br i1 %ready, label %scan, label %short
 short:
   call void @exit(i32 98)
   unreachable
 scan:
+  ret void
+}
 """
     start = BATCH.index("parallel_map")
     stop = BATCH.index(";", start)
     expected = (101, b"", f"T0007 at [{start},{stop})\n".encode())
     empty = (0, 0, 0, 0)
     trap = (0, 4, 1, 9)
-    stopped = 2**31 + 5
+    # Match the claim count to each malformed record so independent
+    # status, span and origin checks still execute after reconciliation.
+    stopped = 2**31 + 3
     reports = [
         (stopped, (65536, 4, 1, 9), empty),  # old success sentinel
         (stopped, (5, 4, 1, 9), empty),
@@ -434,13 +442,18 @@ scan:
         (stopped, (0, 4, 0, 0), empty),
         (stopped, (0, 4, 1, len(BATCH) + 1), empty),
         (stopped, (0, 2**32 - 1, 0, 0), empty),  # plain map cannot cancel
-        (stopped, trap, (3, 15, 1, 9)),  # losing slot still matters
+        (2**31 + 5, trap, (3, 15, 1, 9)),  # losing slot still matters
         (stopped, empty, empty),
         (2**31 + 3, (3, 4, 1, 9), empty),  # index not claimed
         (8, trap, empty),
-        (8, (0, 0, 8, 10), empty),
+        (8, (0, 0, 8, 10), (4, 0, 0, 0)),
         (8, (5, 0, 0, 0), empty),
-        (7, empty, empty),  # incomplete claims
+        (8, empty, empty),  # no worker reports the final job
+        (8, (3, 0, 0, 0), empty),  # one job missing despite a full counter
+        (2**31 + 5, (3, 4, 1, 9), empty),  # two terminal claims leave three jobs
+        (2**31 + 5, (3, 4, 1, 9), (3, 4, 2, 8)),  # duplicate failures, valid counter
+        (2**31 + 8, (4, 4, 1, 9), empty),  # a failed claimant cannot drain
+        (7, (3, 0, 0, 0), empty),  # incomplete claims
         (9, empty, empty),
     ]
     log = folder / "outcomes.log"
@@ -449,7 +462,8 @@ scan:
         first = b"  %unchanged = icmp eq i64 %first, 0"
         assert ir.count(inspect) == ir.count(stage) == ir.count(first) == 1
         ir = ir.replace(first, b"  %all = load i320, ptr %watched, align 8\n  %unchanged = icmp eq i320 %all, 0")
-        ir = ir.replace(inspect, inject + inspect).replace(stage, stage + b"  call void @exit(i32 97)\n")
+        ir = ir.replace(inspect, b"  call void @testReadReports(ptr %shared)\n" + inspect)
+        ir = ir.replace(stage, inject + stage + b"  call void @exit(i32 97)\n")
         for level in (0, 2):
             _, exe = compile_module(folder, "outcomes", ir, level, tools)
             for claims, a, b in reports:
@@ -1038,6 +1052,7 @@ void wirePolicy(){
 }
 usize doneReport(usize records,usize slot,usize field){
     #check(records==8 && slot<2 && field<4);
+    if(slot==0 && field==0){return 65535;}
     return 0;
 }
 usize lastReport(usize records,usize slot,usize field){
@@ -1068,17 +1083,39 @@ usize taggedReport(usize records,usize slot,usize field){
     if(field==2){return 1;}
     return records;
 }
+usize cancelAndTrap(usize records,usize slot,usize field){
+    if(slot==0){
+        if(field==1){return 4294967295;}
+        return 0;
+    }
+    if(field==0){return 0;}
+    if(field==1){return 23*256+4;}
+    if(field==2){return 1;}
+    return records;
+}
 usize takeTagged(usize records,usize slot,usize target){
     #check(records==10 && slot==0 && target==24);
     return 23*256+4;
 }
+void claimsPolicy(){
+    #check(checkClaims(65536,2,65538,8,doneReport));
+    #check(checkClaims(65536,2,2147549185,8,lastReport));
+    #check(!checkClaims(65536,2,2147549184,8,lastReport));
+    #check(!checkClaims(65536,2,2147549186,8,lastReport));
+    #check(!checkClaims(2,2,2147483649,10,cancelAndTrap));
+    #check(!checkClaims(65536,2,65537,8,lastReport));
+    #check(!checkClaims(65536,2,2147549186,8,doneReport));
+    #check(!checkClaims(65536,17,65538,8,doneReport));
+    #check(!checkClaims(65536,2,65538,0,doneReport));
+}
 void auditPolicy(){
-    #check(auditOutcomes(65536,2,2147549184,0,10,16,24,exactOrigin,taggedReport,lastRank,pickFirst,takeTagged)==4);
-    #check(auditOutcomes(65536,2,2147549184,0,11,16,24,exactOrigin,taggedReport,onlyDone,pickFirst,skipTake)==2147483648);
+    claimsPolicy();
+    #check(auditOutcomes(65536,2,2147549185,0,10,16,24,exactOrigin,taggedReport,lastRank,pickFirst,takeTagged)==4);
+    #check(auditOutcomes(65536,2,2147549185,0,11,16,24,exactOrigin,taggedReport,onlyDone,pickFirst,skipTake)==2147483648);
     #check(auditOutcomes(65536,2,65538,0,8,16,24,noOrigin,doneReport,onlyDone,pickDone,skipTake)==0);
-    #check(auditOutcomes(65536,2,2147549184,1,8,16,24,noOrigin,lastReport,lastRank,pickFirst,takeLast)==4294967295);
-    #check(auditOutcomes(65536,2,2147549184,1,9,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
-    #check(auditOutcomes(65536,2,2147549184,0,8,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549185,1,8,16,24,noOrigin,lastReport,lastRank,pickFirst,takeLast)==4294967295);
+    #check(auditOutcomes(65536,2,2147549185,1,9,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
+    #check(auditOutcomes(65536,2,2147549185,0,8,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
     #check(auditOutcomes(65536,2,2147549183,1,8,16,24,noOrigin,lastReport,onlyDone,pickFirst,skipTake)==2147483648);
 }
 void workers(){
@@ -1826,7 +1863,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 67
+    assert len(definitions) >= 68
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -1863,7 +1900,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1888,7 +1925,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1919,11 +1956,11 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095"), (66, b"16777343")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2006,7 +2043,7 @@ def checked_policy(folder, stream, tools):
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
-                     (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial")):
+                     (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

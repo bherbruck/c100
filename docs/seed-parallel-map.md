@@ -331,10 +331,19 @@ join or release raises T0007 at the map call and prevents publication.
 
 Both parallel paths audit every quiescent slot, including those that
 cannot win. Job indices must be below the input count and the number
-of claims. A completed batch includes one final out-of-range claim
-per worker. An interrupted batch has the stop bit set and at least
-one failed job. Only `parallel_try_map` can report cancellation. Success
-and cancellation carry zero span words.
+of claims. The worker that ran the highest job retains its index in
+its slot. Each worker that neither trapped nor cancelled makes one
+final claim after the queue empties or stops, even if it ran no job.
+The low 31 counter bits must therefore equal the highest index plus
+one, plus the number of workers reporting success. This rejects a
+full counter with no record of the final job before staging output.
+
+The stop bit must agree with the presence of failed jobs. Two failures
+cannot claim the same index, even when one cancelled and the other
+trapped. Idle workers may share index zero with a real job. The owner
+only rescans earlier slots on a second or later failure, with at most
+120 comparisons for 16 workers. Only `parallel_try_map` can report
+cancellation. Success and cancellation carry zero span words.
 
 A trap's private status word stores the public number (1 through 14)
 in the low byte. The upper 24 bits hold the defining file's start
@@ -469,8 +478,9 @@ output and result only after a successful call.
 The `//+isol` and `//+send` blocks supply isolated batch setup and shared
 [publication policy](#checked-scheduling-policy). Persistent pools use
 `//+team` to acquire or reuse shared storage, `//+fork` for worker
-launch and `//+halt` for teardown. The `//+scan` block validates worker
-reports in both parallel modes.
+launch and `//+halt` for teardown. Both parallel modes use `//+jobs` to reconcile
+the claim counter with the slots and `//+scan` to validate individual
+reports and select the winner.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -487,7 +497,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all sixty-seven runtime
+The two-input verification additionally checks all sixty-eight runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
