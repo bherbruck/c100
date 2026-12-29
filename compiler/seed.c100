@@ -29956,6 +29956,7 @@ void aliasName() {
     i32 s = at();
     expect(ID);
     expect(61);
+    if (peek()==0 || peek()==59) { reject(100,at()); }
     if (asyncModifier()) {
         if (kind(at() + 1) != FN) { reject(200, at()); }
         set(KIND, at(), ASYNC_SIG);
@@ -32240,6 +32241,10 @@ void irProfile(i32 first) {
         }
         if (k == C_IMPORT && (loopbackMode() || foreignProgram())) { i = i+1; continue; }
         if ((irTransform() || irApi()) && (k == ALLOC || k == FREE || k == OWN || k == ARENA)) { reject(700,i); }
+        // A missing alias target is a syntax error. Leave the empty
+        // production to aliasName instead of reporting an unsupported ABI.
+        if (k==TYPE && kind(i+1)==ID && kind(i+2)==61 &&
+            (kind(i+3)==0 || kind(i+3)==59)) { i=i+1; continue; }
         bool sliceAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           sliceKeyword(kind(i+3)) && kind(i+4) == 60 &&
                           (kind(i+5) == BOOL || kind(i+5) == ID || numberType(kind(i+5))) && kind(i+6) == 62 && kind(i+7) == 59;
