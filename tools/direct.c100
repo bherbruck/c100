@@ -5966,6 +5966,283 @@ i32 lockReceipts(bool finalPass) {
     return io_finish();
 }
 
+// The checker owns proof validity. The command planner requires its
+// complete, selector-bound receipt before reporting a successful guard.
+// Proof fields contain plain ASCII. Only diagnostic paths need escapes.
+i32 guardString(i32 p,bool path) {
+    if (p<0 || io_read(p)!=34) { return -1; }
+    p=p+1;
+    while (io_read(p)!=34) {
+        i32 c=io_read(p);
+        if (c<32 || (!path && c>126)) { return -1; }
+        if (c==92) {
+            if (!path) { return -1; }
+            p=p+1;
+            c=io_read(p);
+            if (c==117) {
+                if (!scheduleHex(p+1,p+5)) { return -1; }
+                p=p+4;
+            } else {
+                if (c!=34 && c!=92 && c!=98 && c!=102 && c!=110 && c!=114 && c!=116) { return -1; }
+            }
+        }
+        p=p+1;
+    }
+    return p+1;
+}
+
+// Rule-specific metadata can include dependency objects and integer
+// arrays. Only skip complete values, never search for a suffix in them.
+i32 guardValue(i32 p,i32 depth) {
+    if (p<0 || depth>8) { return -1; }
+    i32 c=io_read(p);
+    if (c==34) { return guardString(p,false); }
+    if (c==116) { return scheduleText(p,/* true */ 213743988); }
+    if (c==102) { return scheduleText(p,/* false */ 27354935526); }
+    if (c!=91 && c!=123) {
+        if (c==45) { p=p+1; }
+        if (!caseDigit(io_read(p))) { return -1; }
+        if (io_read(p)==48) { return p+1; }
+        return endDigits(p);
+    }
+    p=p+1;
+    if (io_read(p)==c+2) { return p+1; }
+    while (true) {
+        if (c==123) {
+            p=guardString(p,false);
+            if (p<0 || io_read(p)!=58) { return -1; }
+            p=p+1;
+        }
+        p=guardValue(p,depth+1);
+        if (p<0) { return -1; }
+        if (io_read(p)==c+2) { return p+1; }
+        if (io_read(p)!=44) { return -1; }
+        p=p+1;
+    }
+    return -1;
+}
+
+// Checked facts and trust assumptions are nonempty lists of names.
+i32 guardFacts(i32 p) {
+    if (p<0 || io_read(p)!=91) { return -1; }
+    while (true) {
+        i32 end=guardString(p+1,false);
+        if (end<=p+3) { return -1; }
+        if (io_read(end)==93) { return end+1; }
+        if (io_read(end)!=44) { return -1; }
+        p=end;
+    }
+    return -1;
+}
+
+i32 guardSpan(i32 p) {
+    /* ,"start": */ p=scheduleText(p,4198994869305004332);
+    i32 low=p;
+    p=scheduleNumber(p,4194304);
+    if (p<0) { return -1; }
+    i32 first=natural(low,p);
+    /* ,"end": */ p=scheduleText(p,256282004640044);
+    i32 high=p;
+    p=scheduleNumber(p,4194304);
+    if (p<0 || natural(high,p)<first) { return -1; }
+    return p;
+}
+
+// Match only a replay report, never an inventory, cache hit or issue
+// failure. Keep the exact @RULE=value spelling alongside the base rule.
+i32 guardReplay(i32 p,i32 selector,i32 nameEnd,i32 stop) {
+    /* {"schema":1,"ok":true,"certificate":"checked","scope":"typed-ast","profile": */
+    p=scheduleText(p,2505047228301496699); p=scheduleText(p,8391485245639825594);
+    p=scheduleText(p,8423304816622140146); p=scheduleText(p,4198928967291007849);
+    p=scheduleText(p,2506701098609947042); p=scheduleText(p,4198928833610305836);
+    p=scheduleText(p,8341430835259275810); p=scheduleText(p,7623960399541113204);
+    p=scheduleText(p,122204908);
+    i32 profile=p;
+    p=guardString(p,false);
+    if (p<=profile+2) { return -1; }
+    /* ,"rule": */ p=scheduleText(p,32804130451657004);
+    i32 rule=p+1;
+    p=guardString(p,false);
+    if (p<0 || !policyRule(rule,p-1)) { return -1; }
+    if (nameEnd!=stop) {
+        i32 base=nameEnd+1;
+        while (base<stop && io_read(base)!=61) { base=base+1; }
+        if (p-1-rule!=base-nameEnd-1 || !sameRange(nameEnd+1,base,rule)) { return -1; }
+        /* ,"requiredRule":" */ p=scheduleText(p,7342459138040697132); p=scheduleText(p,19396580685474148);
+        if (p<0 || !sameRange(nameEnd+1,stop,p)) { return -1; }
+        p=p+stop-nameEnd-1;
+        if (io_read(p)!=34) { return -1; }
+        p=p+1;
+    }
+    /* ,"function":" */ p=scheduleText(p,8058016288103567660); p=scheduleText(p,72257902);
+    if (p<0 || !sameRange(selector,nameEnd,p)) { return -1; }
+    p=p+nameEnd-selector;
+    if (io_read(p)!=34) { return -1; }
+    p=guardSpan(p+1);
+    /* ,"width": */ p=scheduleText(p,4198942162248651052);
+    p=scheduleNumber(p,64);
+    while (p>=0 && io_read(p)==44 && scheduleText(p+1,/* "checked" */ 2506701098609947042)<0) {
+        i32 key=p+1;
+        p=guardString(key,false);
+        if (p<0 || io_read(p)!=58 || !taskName(key+1,p-1)) { return -1; }
+        // Prevent a second top-level binding or verdict.
+        if (scheduleText(key,/* "ok" */ 73070498)==p || scheduleText(key,/* "schema" */ 19570681471105442)==p ||
+            scheduleText(key,/* "rule" */ 1195571509538)==p || scheduleText(key,/* "scope" */ 153034214144418)==p ||
+            scheduleText(key,/* "profile" */ 2507294766995912738)==p || scheduleText(key,/* "start" */ 153550118009250)==p ||
+            scheduleText(key,/* "width" */ 153138344131490)==p || scheduleText(key,/* "end" */ 9338335906)==p ||
+            scheduleText(scheduleText(key,/* "function */ 7989288596422882082),34)==p ||
+            scheduleText(scheduleText(key,/* "required */ 7263122365808736546),/* Rule" */ 9340402386)==p ||
+            scheduleText(scheduleText(key,/* "certific */ 7193263794760020386),/* ate" */ 72972897)==p ||
+            scheduleText(scheduleText(key,/* "whole_pr */ 8278037429084634018),/* ogram" */ 1197695874031)==p ||
+            scheduleText(scheduleText(key,/* "native_c */ 7187630340907235106),/* ode" */ 72970863)==p ||
+            scheduleText(key,/* "trusted" */ 2506701412176280098)==p) { return -1; }
+        p=guardValue(p+1,0);
+    }
+    /* ,"checked": */ p=scheduleText(p,7263091369010843948); p=scheduleText(p,7458);
+    p=guardFacts(p);
+    /* ,"trusted": */ p=scheduleText(p,7263131505501475116); p=scheduleText(p,7458);
+    p=guardFacts(p);
+    /* ,"whole_program":false,"native_code":false}\n */
+    p=scheduleText(p,8124378721388712236); p=scheduleText(p,7382678994238961650);
+    p=scheduleText(p,8413772019253704289); p=scheduleText(p,2507259787943181161);
+    p=scheduleText(p,6182756779848506);
+    if (p<0 || io_read(p)!=0) { return -1; }
+    return p+1;
+}
+
+// NUL H selector NUL replay NUL, for a guard without a JSON summary.
+i32 guardReceipt() {
+    i32 stop=limit(2);
+    if (stop<0) { return 2; }
+    i32 nameEnd=requirementName(2,stop);
+    if (nameEnd<0) { return 2; }
+    i32 p=guardReplay(stop+1,2,nameEnd,stop);
+    if (p<0 || io_read(p)!= -1) { return 2; }
+    /* ok\n */ lit(177647);
+    return io_finish();
+}
+
+void guardStatus(i32 status) {
+    if (status==0) { /* checked */ lit(443303916565603); }
+    if (status==1) { /* rejected */ lit(56743210558075634); }
+    if (status==2) { /* tool failure */ lit(7841760025228605428); lit(1669493); }
+    if (status==3) { /* skipped */ lit(443305286071795); }
+}
+
+i32 guardFailure(i32 p,i32 revision,i32 row,i32 status) {
+    /* 700\n */ p=scheduleText(p,21764151);
+    i32 start=p;
+    if (p<0 || !sameRange(2,revision,p)) { return -1; }
+    p=p+revision-2;
+    /* ","ok":false,"diagnostics":[{"code":"E0700","severity":"error","file": */
+    p=scheduleText(p,7047263800812672546); p=scheduleText(p,7477003571466697196);
+    p=scheduleText(p,4198989958009911278); p=scheduleText(p,4198928421292129755);
+    p=scheduleText(p,2474879191089947298); p=scheduleText(p,2518588953636745971);
+    p=scheduleText(p,3190179658160755002); p=scheduleText(p,256282268955426);
+    p=guardString(p,true);
+    if (p<0) { return -1; }
+    p=guardSpan(p);
+    /* ,"message":"Required certificate  */
+    p=scheduleText(p,7336231435998286124); p=scheduleText(p,8274193946809769250);
+    p=scheduleText(p,7409498454703485541); p=scheduleText(p,1126868480489);
+    if (status==1) { /* rejected */ p=scheduleText(p,56743210558075634); }
+    else { /* tool failure */ p=scheduleText(p,7841760025228605428); p=scheduleText(p,1669493); }
+    /*  for  */ p=scheduleText(p,8830841632);
+    i32 name=io_get(4,row);
+    i32 end=io_get(5,row);
+    if (p<0 || !sameRange(name,end,p)) { return -1; }
+    p=p+end-name;
+    /* "}]}\n */ p=scheduleText(p,2948038306);
+    if (p<0 || io_read(p)!=0 || io_read(p+1)!=0 || io_read(p+2)!= -1) { return -1; }
+    return start;
+}
+
+// NUL U check NUL selectors (NUL terminated) NUL, followed by one
+// 0 replay NUL per success. At most one terminal failure has status
+// 1 or 2, R NUL stderr NUL (rejected) or M NUL (missing input),
+// then the E0700 diagnostic NUL. Final NUL required.
+// Derive every skipped row here. Never accept a caller-supplied verdict.
+i32 guardSummary() {
+    i32 p=2;
+    /* {"schema":1,"revision":"r */
+    p=scheduleText(p,2505047228301496699); p=scheduleText(p,8346255529966508218);
+    p=scheduleText(p,502561175746537);
+    if (p<0 || !scheduleHex(p,p+16)) { return 2; }
+    p=p+16;
+    i32 revision=p;
+    /* ","ok":true,"diagnostics":[]}\n */
+    p=scheduleText(p,8280124198805345826); p=scheduleText(p,7984749434574156533);
+    p=scheduleText(p,6590045666498394607); p=scheduleText(p,179933);
+    if (p<0 || io_read(p)!=0) { return 2; }
+    i32 report=2;
+    i32 reportEnd=p-2;
+    p=p+1;
+    i32 count=0;
+    while (io_read(p)!=0) {
+        i32 stop=limit(p);
+        if (stop<0 || !addSelector(count,stop,p,stop)) { return 2; }
+        count=count+1;
+        p=stop+1;
+    }
+    if (count==0 || !distinctRequirements(count)) { return 2; }
+    p=p+1;
+    i32 row=0;
+    i32 status=0;
+    while (row<count) {
+        status=io_read(p)-48;
+        if (status==1 || status==2) {
+            if (io_read(p+1)==82 && io_read(p+2)==0) {
+                i32 end=limit(p+3);
+                if (status!=1 || end<0 || caseVerdict(REJECT_CODE+700,1,4194304,p+2,end+1)!=0) { return 2; }
+                p=end+1;
+            } else {
+                if (io_read(p+1)!=77 || io_read(p+2)!=0) { return 2; }
+                p=p+3;
+            }
+            report=guardFailure(p,revision,row,status);
+            if (report<0) { return 2; }
+            reportEnd=limit(report)-2;
+            break;
+        }
+        if (status!=0) { return 2; }
+        p=guardReplay(p+1,io_get(4,row),io_get(5,row),io_get(0,row));
+        if (p<0) { return 2; }
+        row=row+1;
+    }
+    if (status==0 && (io_read(p)!=0 || io_read(p+1)!= -1)) { return 2; }
+    copyRange(report,reportEnd);
+    /* ,"certificate":" */ lit(7623934080659804460); lit(151535786733795);
+    guardStatus(status);
+    /* ","scope":"typed-ast","whole_program":false,"native_code":false, */
+    lit(2507312564542150178); lit(7015362674888085818); lit(7845169095791655539); lit(7909388842008588261); lit(2475176178503752994); lit(8054546300248338670); lit(7343034591894614756); lit(44);
+    if (count>1) { /* "certificates":[ */ lit(7193263794760020386); lit(402224466983521); }
+    i32 i=0;
+    while (i<count) {
+        if (i>0) { put(44); }
+        if (count>1) { put(123); }
+        /* "function":" */ lit(7989288596422882082); lit(564514);
+        i32 end=io_get(5,i);
+        copyRange(io_get(4,i),end);
+        put(34);
+        if (end!=io_get(0,i)) {
+            /* ,"requiredRule":" */ lit(7342459138040697132); lit(19396580685474148);
+            copyRange(end+1,io_get(0,i));
+            put(34);
+        }
+        if (count>1) {
+            /* ,"status":" */ lit(2515216025387847980); lit(4410);
+            if (i<row) { guardStatus(0); }
+            if (i==row) { guardStatus(status); }
+            if (i>row) { guardStatus(3); }
+            put(34); put(125);
+        }
+        i=i+1;
+    }
+    if (count>1) { put(93); }
+    put(125); put(10);
+    return io_finish();
+}
+
 // Strict certificate rejection before issuer or scanner selection.
 // The inventory compiler emitted its own diagnostics and returned 1.
 // Retain the schema, revision and exact diagnostic array, including
@@ -6099,6 +6376,8 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
+        if (io_read(0)==0 && io_read(1)==72) { return guardReceipt(); }
+        if (io_read(0)==0 && io_read(1)==85) { return guardSummary(); }
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }
         if (io_read(0)==0 && io_read(1)==87) { return lockReceipts(true); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }

@@ -1773,6 +1773,58 @@ def rule_pins(folder):
                                     capture_output=True,timeout=10)
             assert result.returncode == 2 and not result.stdout and change.read_bytes() == old+b"x", result
             change.write_bytes(old)
+    # A replay worker returning success must supply exactly the receipt
+    # bound to this selector. The outer summary consumes all rows in order.
+    checked = run("check",source,"--json").stdout
+    receipt = run("replay-proof",source,valid,proof).stdout
+    approved = run("check",source,"--json",*good).stdout
+    def frame(*selectors):
+        return b"\0U"+checked+b"\0"+b"".join(s.encode()+b"\0" for s in selectors)+b"\0"
+    def summary(raw, expected=b""):
+        result = subprocess.run([folder/"bin/c100-plan","--interpret"],input=raw,
+                                capture_output=True,timeout=5,env={"PATH":""})
+        assert (result.returncode,result.stdout,result.stderr)==(0 if expected else 2,expected,b""),result
+
+    row = b"0"+receipt+b"\0"
+    target = frame(valid)
+    summary(target+row+b"\0",approved)
+    for invalid in (target+b"\0",target+row,target+row*2+b"\0",target+b"1R\0\0\0",
+                    frame(valid,valid)+row*2+b"\0",frame(valid,"other")+row+b"\0",
+                    frame("other",valid)+row*2+b"\0",target.replace(checked,checked*2)+row+b"\0"):
+        summary(invalid)
+
+    rejected = run("check",source,"--json",*bad,status=1).stdout
+    diagnostic = b"700\n"+rejected.split(b',"certificate":')[0]+b"}\n"
+    failure = b"1R\0"+run("replay-proof",source,wrong,proof,status=1).stderr+b"\0"
+    summary(frame(wrong)+failure+diagnostic+b"\0\0",rejected)
+    for stale in (diagnostic.replace(b'"revision":"r',b'"revision":"rx'),
+                  diagnostic.replace(b'E0700',b'E0301'),diagnostic.replace(b'for midpoint',b'for other'),
+                  diagnostic+diagnostic):
+        summary(frame(wrong)+failure+stale+b"\0\0")
+    summary(frame(wrong)+b"2M\0"+diagnostic+b"\0\0")
+    summary(frame(wrong)+failure+diagnostic+b"\0"+row+b"\0")
+
+    # Preserve the old output and keep the backend idle on malformed
+    # receipts, even with a valid, independently issued proof.
+    engine.write_text('#!/bin/sh\nset -eu\n'
+                      'if [ "$1" = --replay-proof-project-locked ]; then exec cat "$REPORT"; fi\n'
+                      'exec "$ENGINE" "$@"\n')
+    payload = root/"worker report"
+    for broken in (receipt[:-1],receipt+b"x",receipt+receipt,receipt.replace(b"midpoint",b"wrong"),
+                   receipt.replace(b'"requiredRule"',b'"rule"'),
+                   receipt.replace(b'ordered-quotient-v1',b'ordered-calls-v1',1),
+                   receipt.replace(b'"width":32',b'"width":32,"ok":false'),
+                   receipt.replace(b'"checked":[',b'"checked":[],"ignored":['),
+                   receipt.replace(b"false}",b"true}")):
+        assert broken!=receipt
+        payload.write_bytes(broken)
+        for request in (("check","--project",root,"--entry","--json"),("check",source),
+                        ("build",source,"-o",previous)):
+            attempt = subprocess.run([proxy/"c100",*request,*good],
+                                     env=dict(env,ENGINE=str(cli.with_name("c100-ir")),REPORT=str(payload),
+                                              C100_LLC="/missing"),capture_output=True,timeout=10)
+            assert attempt.returncode==2 and not attempt.stdout and b"report" in attempt.stderr,attempt
+            assert previous.read_bytes()==b"keep"
     run("prove",source,"--certify",valid,"-o",proof,status=2)
     assert proof.read_bytes()==evidence
     run("check",source,*good)
