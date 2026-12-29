@@ -794,6 +794,37 @@ only by stage zero and 115 only by the standalone checker. The
 guarded overflow of the product and final sum, and byte spans across
 modules in both interpreters and optimized and unoptimized native code.
 
+### Linked counters, shifted products and repeated divisors
+
+A checked loop bound can constrain a counter even when that bound
+came from an opaque call. For example, `i < end` and `end <= 4` give
+`i <= 3`. The comparison uses the current versions of both variables,
+one link and the existing 96-step budget. A reassignment to `end`
+breaks the link.
+
+The offset rule also compares up to four nested shifts over identical
+arithmetic on the same snapshots. After `640+(3+3*n)` succeeds,
+`3*n` and `643+3*n` are both representable, so `4+3*n` fits.
+The `paired_guards` tests check all 256 signed byte inputs for each of
+225 such expressions, including offsets beyond both endpoints.
+
+For division and remainder a successful nonzero check applies to the
+same divisor. The signed overflow check additionally requires the same
+dividend and destination minimum. The search covers up to 32 prior
+facts. An unsigned remainder by a known positive divisor up to
+`UINT32_MAX` is in [0, divisor − 1] on the continuing path. For
+`n/d%10`, this bounds the final digit independently of the numerator.
+The original check on `d` still traps if it is zero.
+
+On the frozen `8ba14685` input these rules add 84 standalone proofs
+and lose none. The standalone report has 5,137 proved, five refuted
+and 4,875 unknown out of 10,017 visits. Stage zero has the same
+5,092 proofs as above. Of the 93 stage-zero-only proofs, 64 concern
+overflow, 12 preconditions, eight casts, seven division checks and
+two index bounds. Standalone-only proofs rise from 115 to 138.
+The additional cases include loop counters bounded by earlier checks
+in `certCheckCalls` and `affCheck`.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and

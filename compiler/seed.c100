@@ -29201,6 +29201,27 @@ IvLine ivSignedShift(i32 ty,i32 ref) {
     return IvLine{atom:inner,offset:shift};
 }
 
+// Up to four typed shifts, each at most UINT32_MAX in magnitude,
+// can be reassociated without approaching either i64 endpoint.
+// Stop at the first non-shift. Do not exchange operands of a difference.
+IvLine ivShiftBase(i32 ty,IvLine moved) {
+    i32 steps=1;
+    while (steps<4 && moved.atom>0) {
+        IvLine prior=ivSignedShift(ty,moved.atom);
+        if (prior.atom<=0) { return moved; }
+        moved.atom=prior.atom;
+        moved.offset=moved.offset+prior.offset;
+        steps=steps+1;
+    }
+    return moved;
+}
+
+bool ivBetweenOffsets(IvLine moved,IvLine old) {
+    return ((moved.offset>=0 && moved.offset<=old.offset) ||
+            (moved.offset<=0 && moved.offset>=old.offset)) &&
+           ivSameMath(moved.atom,old.atom,0);
+}
+
 // A previous successful runtime guard must dominate this site. Compare
 // both endpoints with the destination type. Limit the path search even
 // for large straight-line functions containing repeated expressions.
@@ -29211,6 +29232,7 @@ IvLine ivSignedShift(i32 ty,i32 ref) {
 // a different call, loan or read.
 bool ivEarlierGuard(i32 ty,i32 ref) {
     IvLine moved=ivSignedShift(ty,ref);
+    IvLine base=ivShiftBase(ty,moved);
     i32 f=iv(IV_CHAIN);
     i32 left=32;
     while (f!=0 && left>0) {
@@ -29229,9 +29251,8 @@ bool ivEarlierGuard(i32 ty,i32 ref) {
                 // them fits. Match x by its exact captured term.
                 if (moved.atom>0) {
                     IvLine old=ivSignedShift(ty,prior);
-                    if (old.atom==moved.atom &&
-                        ((moved.offset>=0 && moved.offset<=old.offset) ||
-                         (moved.offset<=0 && moved.offset>=old.offset))) { return true; }
+                    if (old.atom>0 && (ivBetweenOffsets(moved,old) ||
+                        ivBetweenOffsets(base,ivShiftBase(ty,old)))) { return true; }
                 }
             }
         }
@@ -29634,11 +29655,11 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth,bool link) {
     i32 other=a;
     if (a==ref) { other=b; }
     IvRange point=ivPoint(other);
-    // Follow at most one comparison between distinct input snapshots
+    // Follow at most one comparison between distinct signed snapshots
     // of the same signed type. For x < y use y's upper endpoint to
     // bound x, and x's lower endpoint to bound y, never the converse.
     if (link && ref!=other && ivTerm(ref,0)==IV_VAR && ivTerm(other,0)==IV_VAR &&
-        ivTerm(ref,1)>=0 && ivTerm(other,1)>=0 && ivTerm(ref,3)==ivTerm(other,3) &&
+        ivTerm(ref,3)==ivTerm(other,3) &&
         ivTerm(ref,4)==ivTerm(other,4) && integerWidth(ivTerm(ref,4))<0) {
         point=ivInputBounds(other,ivTerm(other,4),false);
     }
@@ -29869,6 +29890,11 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
         i32 signedType=ivCastRange(ref,true);
         if (signedType!=0) { return IvRange{lo:0,hi:cast<i64>(literalLimit(signedType,0))}; }
     }
+    // A typed unsigned remainder has a nonnegative numerator.
+    // The divisor still has its own nonzero obligation.
+    if (op==37 && integerWidth(ivTerm(ref,4))>0 && ivKnown(ivTerm(ref,2))>0) {
+        return IvRange{lo:0,hi:ivKnown(ivTerm(ref,2))-1};
+    }
     // Signed division truncates toward zero. A positive denominator
     // preserves order and cannot trigger MIN / -1. Only operand nodes
     // tagged by the typed expression walk have this width guarantee.
@@ -29888,7 +29914,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
         return r;
     }
     if (op==IV_VAR && ivTerm(ref,1)== -5 && integerWidth(ivTerm(ref,4))<0) {
-        IvRange bounds=ivInputBounds(ref,ivTerm(ref,4),false);
+        IvRange bounds=ivInputBounds(ref,ivTerm(ref,4),link);
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
             ivTick();
@@ -30254,11 +30280,41 @@ bool ivExcludes(i32 ref,i64 target) {
     return false;
 }
 
+// A prior successful division or remainder can exclude zero for
+// this exact divisor. The signed overflow predicate additionally
+// requires the same dividend and signed minimum.
+bool ivEarlierDivision(i32 x,i32 y,i32 ty) {
+    i32 f=iv(IV_CHAIN);
+    i32 left=32;
+    while (f!=0 && left>0) {
+        ivTick();
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_SAFE && ivFact(f,7)==1 && ivFact(f,5)==iv(IV_CONTEXT) &&
+            ivTerm(test,0)==33) {
+            i32 a=ivTerm(test,1);
+            if (ty==0 && ivTerm(a,0)==EQ && ivTerm(a,1)==y && ivLiteral(ivTerm(a,2))==0) { return true; }
+            if (ty!=0 && ivTerm(a,0)==AND) {
+                i32 first=ivTerm(a,1);
+                i32 second=ivTerm(a,2);
+                i32 low=ivTerm(first,2);
+                if (ivTerm(first,0)==EQ && ivTerm(first,1)==x &&
+                    ivTerm(low,0)==IV_LOW && ivTerm(low,4)==ty &&
+                    ivTerm(second,0)==EQ && ivTerm(second,1)==y &&
+                    ivSmallConstant(ivTerm(second,2))== -1) { return true; }
+            }
+        }
+        f=ivFact(f,4);
+        left=left-1;
+    }
+    return false;
+}
+
 bool ivDivisor(i32 predicate) {
     if (ivTerm(predicate,0)!=33) { return false; }
     i32 eq=ivTerm(predicate,1);
     i32 y=ivTerm(eq,1);
-    return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 && (ivLower(y,1) || ivExcludes(y,0));
+    return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 &&
+        (ivLower(y,1) || ivExcludes(y,0) || ivEarlierDivision(0,y,0));
 }
 
 // The nonzero check is a separate obligation for both / and %.
@@ -30281,7 +30337,8 @@ bool ivDivisionSafe(i32 t,i32 predicate) {
     i32 low=ivTerm(left,2);
     if (ivTerm(left,0)!=EQ || ivTerm(right,0)!=EQ || ivTerm(low,0)!=IV_LOW ||
         ivTerm(low,4)!=ty || ivSmallConstant(ivTerm(right,2))!= -1) { return false; }
-    return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1);
+    return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1) ||
+        ivEarlierDivision(ivTerm(left,1),ivTerm(right,1),ty);
 }
 
 // x+y fits if both are nonnegative and the checked continuation
@@ -31327,6 +31384,10 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
         } else { if (op==47 && termRef!=0) {
             ivLearn(IV_BOUND,ivOp(LE,ivNumber(0),termRef),0,t,true);
             ivLearn(IV_BOUND,ivOp(LE,termRef,x),0,t,true);
+        } else {
+            if (op==37 && ivTerm(termRef,0)==37 && ivTerm(termRef,1)==x && ivTerm(termRef,2)==y) {
+                set(VM_SITE,IV_TERM_BASE+termRef,ty);
+            }
         } }
     }
     return termRef;
