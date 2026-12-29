@@ -2570,6 +2570,35 @@ scan:
                 assert trace.count("munmap(") == 1 and trace.rindex("wait4(") < trace.index("munmap("), trace
 
 
+def publication_faults(folder, stream, tools):
+    # Replace the owner's private descriptor after the workers and the
+    # shared-record audit. Serial mode reaches this same publication point.
+    detail = b"  %detail = load [4 x i32], ptr %failed"
+    inject = b"""  %read = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 0, i64 0, ptr %failed, i64 16)
+  %full = icmp eq i64 %read, 16
+  call void @guard(i1 %full, i32 9, i32 0, i32 0)
+"""
+    commit = b"define internal void @batchCommit(i32 %depth, i64 %output, i64 %staged, i64 %n, i64 %layout) {\ncommit:\n"
+    start = BATCH.index("parallel_map")
+    stop = BATCH.index(";", start)
+    invalid = f"T0007 at [{start},{stop})\n".encode()
+    bad = [(5, 0, 0, 0), (0, 0, 0, 1), (0, 0, 1, 0),  # success cannot carry a span
+           (1, 2**32-1, 0, 0),  # ordinary map cannot cancel
+           (2, 15, 1, 9), (2, 260, 1, 9),  # unknown or still tagged trap
+           (2, 4, 8, 8), (2, 4, 9, 8), (2, 4, 1, 4194305)]
+    for mode in ("--serial-result", "--print-result", "--isolated-result", "--threads-result", "--threads-once-result"):
+        ir = watch_output(command([stream, mode], BATCH.encode()))
+        assert ir.count(detail) == ir.count(commit) == 1
+        ir = ir.replace(detail, inject + detail)
+        ir = ir.replace(commit, commit + b"  call void @exit(i32 97)\n")
+        for level in (0, 2):
+            _, exe = compile_module(folder, "private-report", ir, level, tools)
+            for record in bad + [(2, 4, 1, 9)]:
+                expected = b"T0004 at [1,9)\n" if record == (2, 4, 1, 9) else invalid
+                p = subprocess.run([exe], input=struct.pack("<4I", *record), capture_output=True, timeout=15)
+                assert (p.returncode, p.stdout, p.stderr) == (101, b"", expected), (mode, level, record, p)
+
+
 def pool_pressure(folder, stream, tools):
     short = repeated(3).encode()
     long = repeated(1024).encode()
@@ -6457,7 +6486,33 @@ void rejectTrap(usize record,usize code,usize start,usize end){#check(false);}
 void taggedTrap(usize record,usize code,usize start,usize end){
     #check(record==9 && code==260 && start==30 && end==34);
 }
+void noBatchTrap(usize code,usize low,usize high){#check(false);}
+void mapTrap(usize code,usize low,usize high){
+    #check(code==7 && low==50 && high==70);
+}
+void jobTrap(usize code,usize low,usize high){
+    #check(code==4 && low==20 && high==30);
+}
+void publishWords(usize output,usize scratch,usize count,usize packed){
+    #check(output==8 && scratch==48 && count==5 && packed==0);
+}
+void publishBytes(usize output,usize scratch,usize count,usize packed){
+    #check(output==11 && scratch==16 && count==5 && packed==1);
+}
+void publicationPolicy(){
+    #check(finishBatch(8,48,5,0,4,0,0,0,0,50,70,validBatchRanges,resolveBatch,publishWords,noBatchTrap)==5);
+    #check(finishBatch(11,16,5,1,0,0,1,0,0,50,70,validBatchRanges,resolveBatch,publishBytes,noBatchTrap)==5);
+    #check(finishBatch(8,48,5,0,3,4294967295,1,0,0,50,70,validBatchRanges,resolveBatch,noCommit,noBatchTrap)==3);
+    #check(finishBatch(8,48,5,0,3,4,0,20,30,50,70,validBatchRanges,resolveBatch,noCommit,jobTrap)==65537);
+    #check(finishBatch(8,40,5,0,4,0,0,0,0,50,70,validBatchRanges,resolveBatch,noCommit,mapTrap)==65538);
+    #check(finishBatch(12,16,5,1,0,0,1,0,0,50,70,validBatchRanges,resolveBatch,noCommit,mapTrap)==65538);
+    #check(finishBatch(8,49,5,0,0,0,0,0,0,50,70,validBatchRanges,resolveBatch,noCommit,mapTrap)==65538);
+    #check(finishBatch(8,18446744073709551608,5,0,0,0,0,0,0,50,70,validBatchRanges,resolveBatch,noCommit,mapTrap)==65538);
+    #check(finishBatch(8,48,5,0,0,4294967295,1,1,2,50,70,validBatchRanges,resolveBatch,noCommit,mapTrap)==65538);
+    #check(finishBatch(8,48,5,0,0,0,2,0,0,50,70,validBatchRanges,resolveBatch,noCommit,mapTrap)==65538);
+}
 void batchPolicy(){
+    publicationPolicy();
     #check(routeBatchTrap(0,260,30,34,yesInput,badAction,rejectTrap)==4);
     #check(routeBatchTrap(0,260,30,34,noInput,badAction,rejectTrap)==7);
     #check(routeBatchTrap(9,260,30,34,badInput,idle,taggedTrap)==256);
@@ -7364,7 +7419,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 179
+    assert len(definitions) >= 180
     job = b"module job;async i32 test(){return 0;}"
     threaded = [command([stream, mode], BATCH.encode())
                 for mode in ("--threads-result", "--threads-once-result")]
@@ -7406,7 +7461,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print", "exact", "slide", "split", "futex", "futex"] + ["crews"] * 3 + ["posts"] * 4 + ["gated", "birth", "fresh", "taddr", "fiber", "fiber", "vtime", "vtime", "trecd", "audit"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print", "exact", "slide", "split", "futex", "futex"] + ["crews"] * 3 + ["posts"] * 4 + ["gated", "birth", "fresh", "taddr", "fiber", "fiber", "vtime", "vtime", "trecd", "audit", "apply"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps", "extra", "taddr", "trecd"):
@@ -7428,7 +7483,7 @@ def checked_policy(folder, stream, tools):
             assert count == (10 if prefix == "range" else 2)
         if prefix in ("gated", "fresh"):
             assert expected not in threaded[0] and threaded[1].count(expected) == 1, i
-        if prefix in ("futex", "birth", "taddr", "trecd", "audit"):
+        if prefix in ("futex", "birth", "taddr", "trecd", "audit", "apply"):
             assert all(unit.count(expected) == 1 for unit in threaded), i
         if prefix in ("crews", "posts"):
             assert threaded[0].count(expected) == 1 and expected not in threaded[1], i
@@ -7446,7 +7501,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt", b"word", b"cols", b"eofs", b"ftex", b"crew", b"post", b"poll", b"born", b"once", b"seek", b"fibr", b"jump", b"lane", b"owns")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt", b"word", b"cols", b"eofs", b"ftex", b"crew", b"post", b"poll", b"born", b"once", b"seek", b"fibr", b"jump", b"lane", b"owns", b"seal")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -7508,11 +7563,11 @@ def checked_policy(folder, stream, tools):
                        (165, b" -4\n"), (166, b" 3\n"), (167, b" 2\n"), (168, b" 2\n"),
                        (169, b" 1\n"), (170, b" 8388608\n"), (171, b" 16777216\n"), (172, b" 16777184\n"),
                        (173, b" 8392704\n"), (174, b" 8392704\n"),
-                       (175, b" 4294967295\n"), (176, b" 1\n"), (177, b" 16777184\n"), (178, b" 2147483648\n")):
+                       (175, b" 4294967295\n"), (176, b" 1\n"), (177, b" 16777184\n"), (178, b" 2147483648\n"), (179, b" 4194304\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -7610,7 +7665,7 @@ def checked_policy(folder, stream, tools):
                      (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet"), (118, b"sopt"), (119, b"mopt"), (120, b"srvc"), (121, b"srvc"), (122, b"sget"), (123, b"targ"), (124, b"imgs"), (125, b"pbuf"), (126, b"pbuf"), (127, b"path"), (128, b"exec"), (129, b"tool"), (130, b"tool"), (131, b"tick"), (132, b"rept"), (133, b"rept"), (134, b"pull"), (135, b"pull"), (136, b"cert"), (137, b"cert"), (138, b"memo"), (139, b"boot"), (140, b"caps"), (141, b"nctl"), (142, b"dmsg"), (143, b"derr"), (144, b"test"), (145, b"nums"), (146, b"prev"), (147, b"main"), (148, b"wipe"), (149, b"wipe"), (150, b"step"), (151, b"bind"), (152, b"msec"), (153, b"rarg"), (154, b"rkey"), (155, b"proj"), (156, b"prnt"), (157, b"word"), (158, b"cols"), (159, b"eofs"), (160, b"ftex"), (161, b"ftex"),
                      (162, b"crew"), (163, b"crew"), (164, b"crew"),
                      (165, b"post"), (166, b"post"), (167, b"post"), (168, b"post"), (169, b"poll"), (170, b"born"), (171, b"once"), (172, b"seek"),
-                     (173, b"fibr"), (174, b"fibr"), (175, b"jump"), (176, b"jump"), (177, b"lane"), (178, b"owns")):
+                     (173, b"fibr"), (174, b"fibr"), (175, b"jump"), (176, b"jump"), (177, b"lane"), (178, b"owns"), (179, b"seal")):
         original = definitions[i]
         # Some policies have no callback pointer to corrupt.
         wrong_type = (original.replace(b"i64 %p", b"i32 %p", 1) if i in (115, 140, 145, 146, 158, 159, 165, 172, 177)
@@ -7620,8 +7675,8 @@ def checked_policy(folder, stream, tools):
                       else original.replace(b"ptr %p", b"i32 %p", 1))
         changes = [wrong_type, other_type,
                    original.replace(b"@guard", b"@f1", 1), b""]
-        if 160 <= i <= 178:
-            result, wrong = (b"i64", b"i1") if i in (161, 166, 170, 172, 173, 177, 178) else (b"i1", b"i64")
+        if 160 <= i <= 179:
+            result, wrong = (b"i64", b"i1") if i in (161, 166, 170, 172, 173, 177, 178, 179) else (b"i1", b"i64")
             changes.append(original.replace(b"internal " + result, b"internal " + wrong, 1))
         if i in (142, 145):
             changes.append(original.replace(b"{ ptr, i64 }", b"i64", 1))
@@ -7696,6 +7751,7 @@ def main():
         session_setup(folder, compiler, tools)
         session_exchange(folder, compiler, tools)
         malformed_outcomes(folder, stream, tools)
+        publication_faults(folder, stream, tools)
         pool_pressure(folder, stream, tools)
         checked_policy(folder, stream, tools)
     print("Checked C100 policy, serial, pooled and isolated workers, ordered cancellation, traps, cleanup and rollback passed")

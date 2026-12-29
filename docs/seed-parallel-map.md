@@ -606,6 +606,7 @@ job adapter passes the original caller depth unchanged.
 | `auditOutcomes` | `@audit60` | Validate every worker report and the final claim counter before ranking failures or staging output. |
 | `checkClaims` | `@audit67` | Reconcile the stop bit, terminal claims and highest reported index. |
 | `inspectBatch` | `@audit178` | Check that each positive index has one owner and validate the selected status before publication. |
+| `finishBatch` | `@apply179` | Check the owner's private descriptor and copy ranges, resolve the batch and route errors to the correct span. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -747,11 +748,24 @@ without staging any words. The worker queue assigns each index and
 only runtime adapters record cancellation or a trap. Checked source
 has no interface to supply a report.
 
-The serial, threaded, isolated and pooled paths all pass their selected outcome
-to `resolveBatch`. It calls the private copy adapter only for success.
-A cancellation returns an index strictly below the count. A worker trap
-keeps its code and span. The internal statuses 65537 and 65538 distinguish
-a trap from an invalid descriptor and cannot collide with a valid count.
+Every nonempty batch ready for publication goes through `finishBatch`,
+including serial execution. It validates the owner's private record
+before calling `resolveBatch`.
+The index must be strictly below the count even on success. For example,
+an index of five in a five-job batch fails with `T0007` at the map call.
+Success and cancellation require zero span words. Only `parallel_try_map`
+may cancel. A selected worker trap must already carry a public number from
+1 through 14 and a nonempty span inside the 4 MiB source ceiling. The
+earlier shared-record audit checks the exact defining module.
+
+The final copy reads aligned eight-byte scratch words. The destination
+can use bytes or words. The owner reuses `validBatchRanges` to check
+alignment, exclusive ends and disjointness for this second pair of
+ranges. Only success reaches the copy adapter. Cancellation returns
+its index and a worker trap keeps its code and span. Internal statuses
+65537 and 65538 distinguish traps from invalid descriptors. They cannot
+collide with a valid count. The native guard adapter receives the code
+and span chosen in C100 and uses the existing teardown path.
 
 Each isolated child drops its copy of the writer before reading. It
 retries interrupted reads and closes its reader after any other result.
@@ -1307,8 +1321,10 @@ branches using the same rules as for exports. Each failure returns zero
 budget so the entry rejects with status 7 before accessing caller memory.
 The native wrapper still copies the validated bytes and publishes the
 output and result only after a successful call.
-The `//+isol` and `//+send` blocks supply isolated batch setup and shared
-[publication policy](#checked-scheduling-policy). Persistent pools use
+The `//+isol` block supplies isolated batch setup. All modes share
+the [publication policy](#checked-scheduling-policy) in `//+seal`
+and `//+send`. The packer checks eleven scalar arguments and four
+callbacks for `//+seal`. Persistent pools use
 `//+team` to acquire or reuse shared storage, `//+fork` for worker
 launch and `//+halt` for teardown. In all four parallel modes, the
 `//+owns` block takes seven scalar arguments and seven callbacks.
