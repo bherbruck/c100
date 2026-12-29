@@ -415,7 +415,7 @@ UTF-16 coordinates relative to each file.
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
 | `textDocument/hover` | Plain-text function signature and documentation, inferred local type and name, or written declaration prefix, with a range on the selected occurrence |
-| `textDocument/completion` | Prefix matches for an existing reference to a declaration in the open module, with UTF-16 replacement edits |
+| `textDocument/completion` | Prefix matches for a checked reference or a partially typed name in the open module, with UTF-16 replacement edits |
 | `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
 | `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
 | `textDocument/prepareRename` | Selected identifier range for a local or parameter that can be renamed |
@@ -428,19 +428,32 @@ see both functions and their signatures. Selecting `plane` replaces
 the whole name, including `us`, to produce `plane(42)`. The client
 applies the edit and the next change notification checks it.
 
-Suggestions use the same validated binding and dependency snapshot
-as hover. They match the identifier prefix exactly and stay within
-the selected declaration kind. A function match does not guarantee
-that its parameter types fit the call. Declarations, local bindings,
-fields, imported names, unbound positions and invalid documents
-return an empty list. The server never uses the last successful
-document to suggest edits to a failed revision. Stage zero has no
-completion method.
-
+For a valid document, suggestions use the same validated binding
+and dependency snapshot as hover. They match the identifier prefix
+exactly and stay within the selected declaration kind. A function
+match does not guarantee that its parameter types fit the call.
 Matches follow source order. The server marks the result incomplete
 when there are further matches after 128 items or after the response
-has passed 900,000 bytes. Function details include written signatures
-up to 512 source bytes. Longer signatures are omitted.
+has passed 900,000 bytes.
+
+If typing `pl(42)` instead gives an unresolved name (`E0301`), request
+completion immediately after `pl`. The server tries the first eight
+distinct longer spellings with that prefix found in the open text.
+It marks the result incomplete if more spellings remain. Each edit
+must pass a full check and bind that exact occurrence to the proposed
+module declaration. In this case, a function with the wrong number
+of arguments cannot qualify. Each project check must agree on imported
+paths, directories and source bytes, allowing only the offset shift
+from the longer name. The server probes the original graph again before
+returning suggestions. The legacy project profile without graph
+snapshots skips this recovery.
+
+These trials leave the open version and diagnostics unchanged.
+Suggestions never use the last successful document after a failed edit.
+Other errors, unbound positions, declarations, local bindings, fields
+and imported names return an empty list. Function details include
+written signatures up to 512 source bytes. Longer signatures are
+omitted. Stage zero has no completion method.
 
 Selecting a name highlights only occurrences bound to that declaration.
 For example, highlighting `x` in one function skips identically named
