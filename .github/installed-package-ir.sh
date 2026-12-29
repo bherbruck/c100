@@ -856,6 +856,13 @@ exercise_cli() {
             else if (NF==13 && $10=="local $src" && $12=="entry\\nwith space $name.c100") pinSources++
             else if (NF==15 && $10=="." && $12=="entry\\nwith space $name.c100" &&
                 $14=="/proc/self/fd/5/my lock") pinDestinations++
+            else if (NF==11 && $10=="case.json") caseFacts++
+            else if ($10=="/install/bin/c100" && $12=="/install/bin/c100-plan" && $14=="/install/bin/c100-ir") {
+                if (NF==17 && $16=="./main.c100") saveFacts++
+                else if (NF==19 && $16=="./main.c100" && $18=="case.json") replayFacts++
+                else if (NF==17 && $16=="main.c100") resumeFacts++
+                else reject()
+            }
             else reject()
             next
         }
@@ -1238,6 +1245,10 @@ exercise_cli() {
         # planner to normalize the source listing on either pass.
         # The wide scanner handles four summaries and all final
         # probes. Each suite has one ordinary preflight before execution.
+        # Snapshot the tools and inputs before and after all three
+        # campaigns. Replay and resume also check immediately after
+        # reading case.json. File mode probes its witness separately.
+        trialFacts=saveFacts+replayFacts+resumeFacts+caseFacts
         baseProjectPlans=22+3-4+testInventories
         print projectPlans, "project plans,", reviewPlans, "descriptor plans,", cachePlans, "cache plans"
         for (dir in runStage) {
@@ -1262,7 +1273,8 @@ exercise_cli() {
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
             testInventories!=4 || demoProbes!=2 || eventProbes!=6 ||
             reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1+lockedChecks ||
-            projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
+            saveFacts!=2 || replayFacts!=3 || resumeFacts!=3 || caseFacts!=3 ||
+            projectPlans!=trialFacts+baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             lockedChecks!=2 || lockedLocal!=1 || lockedModules!=1 ||
