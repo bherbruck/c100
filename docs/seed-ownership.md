@@ -76,7 +76,10 @@ from before the test so the guard can run again. A `break` must match
 the live set after the test, just like the false exit. Nested loops
 check their own targets. The same rule applies to task handles consumed
 by `await`. The conditional side of a short-circuit expression still
-cannot consume an owner from the surrounding scope.
+cannot consume an owner from the surrounding scope. Both compilers
+report `E0500` for that transfer. The standalone checker points to the
+logical expression. The hosted checker may first visit the path that
+skips the move and point to the overwrite or return with a live owner.
 
 ## Thin function slots
 
@@ -226,9 +229,13 @@ if no other owner or handle would escape cleanup.
   through invocation, including evaluation of later arguments and
   [borrowed callbacks](seed-borrowed.md). Owners and mutable pointers
   cannot be captured.
-- As with slices, last use is conservative. A later occurrence in a
-  different branch can extend a loan. A use earlier in a loop guard
-  or body is considered reachable on the next iteration.
+- Last use is conservative. A later occurrence in a different branch
+  can extend a loan. For pointer and slice accesses, an earlier use in
+  a loop guard or body extends the loan across a later `continue` or
+  fallthrough. A loop that only breaks or returns has no next iteration.
+  A loan declared inside a loop starts fresh on each trip, but a nested
+  loop can still revisit that loan. Closure capture and suspension checks
+  continue to assume the outer loop can repeat.
 
 ## Fields and array elements
 

@@ -2909,6 +2909,25 @@ void hold(i32 token, i32 action) {
     save(HELD, token);
 }
 
+// Later uses conflict immediately. An earlier use in a loop matters
+// only if the access can reach a backedge that revisits that use before
+// the binding is defined again. Keep the first potential conflict on
+// each such loop. An inner break need not rule out an outer backedge.
+void checkLoanUse(i32 local, i32 node, i32 from) {
+    i32 last = lastUse(local);
+    if (last >= from) { reject(500, node); return; }
+    i32 loop = reg(LOOP_TOKEN);
+    while (loop > local) {
+        if (last >= loop && io_get(SYMBOL, loop) == 0) { set(SYMBOL, loop, node); }
+        loop = io_get(LINK, loop);
+    }
+}
+
+void checkLoanBackedge(i32 loop) {
+    i32 node = io_get(SYMBOL, loop);
+    if (node != 0) { reject(500, node); }
+}
+
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     i32 root = origin(path);
     // A shared capture can keep even a slice parameter borrowed via
@@ -2943,16 +2962,13 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
         }
         token = link / 8;
     }
-    // The guard itself repeats. LOOPS counts bodies only, whereas
-    // LOOP_TOKEN also covers the guard of the outermost loop.
-    if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
     i32 local = reg(SCOPE);
     while (local != 0) {
         i32 tag = io_get(SYMBOL, local);
         if ((tag == ID || tag == CONST) &&
             (loan(bindingType(local)) || sliceType(bindingType(local))) &&
             origin(local) == root && conflicts(mode(bindingType(local)), action) &&
-            !via(path, local) && lastUse(local) >= from) { reject(500, node); }
+            !via(path, local)) { checkLoanUse(local, node, from); }
         local = io_get(LINK, local);
     }
 }
@@ -8754,6 +8770,10 @@ i32 loopStatement(i32 t) {
     i32 priorHi = reg(OLD_HI);
     i32 outerOwners = reg(LOOP_OWNED);
     i32 outerToken = reg(LOOP_TOKEN);
+    // The guard itself is part of the loop. While tokens do not bind
+    // names, so their scope link and symbol are free during the walk.
+    set(LINK, t, outerToken);
+    set(SYMBOL, t, 0);
     save(LOOP_TOKEN, t);
     if (irMode()) { irLoopHead(t); }
     if (interpreting()) { set(VM_ADDR,t,vmHere()); }
@@ -8866,6 +8886,9 @@ i32 loopStatement(i32 t) {
         ivSet(IV_LOOP,outerClauses);
         ivNote(-2,t,test,0);
     }
+    if (ignored == 0) { checkLoanBackedge(t); }
+    set(LINK, t, 0);
+    set(SYMBOL, t, 0);
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
     save(OWNED, exitOwners);
     save(LOOP_OWNED, outerOwners);
@@ -8949,6 +8972,7 @@ i32 statement() {
             if (k == BREAK) { save(LOOP_HEADER, -1); }
             else { backedge(); }
         }
+        if (k == CONTINUE) { checkLoanBackedge(reg(LOOP_TOKEN)); }
         if (inventoryMode() && k==CONTINUE) { ivRepeat(t); }
         if (inventoryMode() && k==BREAK) { set(VM_OP,reg(LOOP_TOKEN),-1); }
         advance();
