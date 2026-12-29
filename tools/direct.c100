@@ -1440,6 +1440,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 task=0;
     i32 dataArg=0;
     i32 exports=0;
+    bool derive=false;
     i32 guards=0;
     i32 root = 0;
     i32 pin = 0;
@@ -1593,10 +1594,17 @@ i32 streamPlan(i32 command, i32 cursor) {
             i32 mode = keyword(flag,end);
             if (mode==ROOT || mode==PIN) { return watchPlan(cursor,true); }
             if (mode==EXTEND && count==2) { grow=true; count=count+1; continue; }
-            if (mode != REQUIRE_CERT && mode != NATIVE_FLAG) { return 2; }
+            if (mode != REQUIRE_CERT && mode != DERIVE_CERT && mode != NATIVE_FLAG) { return 2; }
             i32 name = end+1;
             end = limit(name);
             if (end < 0) { return 2; }
+            if (mode==DERIVE_CERT) {
+                if (guards!=0 || !addSelector(0,count+2,name,end)) { return 2; }
+                guards=1;
+                derive=true;
+                count=count+2;
+                continue;
+            }
             if (mode==REQUIRE_CERT) {
                 if (guards!=0 || !addRequirement(0,count+2,name,end)) { return 2; }
                 guards=1;
@@ -1709,7 +1717,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (command==LIVE) {
         send(count); send(0); send(0); send(0);
-        return servicePlan(action,grow,backend,0,guards,false,0,0,count);
+        return servicePlan(action,grow,backend,0,guards,derive,0,0,count);
     }
     if ((exports!=0 || guards!=0) && action!=LLVM_EXPORTS) { return 2; }
     if (target!=0 && !core) { return 2; }
@@ -3505,7 +3513,7 @@ i32 projectPlan(i32 command,i32 start) {
             if (opt!=0 && opt!=2) { return 2; }
             continue;
         }
-        if (key==DERIVE_CERT && command==SERVE && guards==0) {
+        if (key==DERIVE_CERT && (command==LIVE || command==SERVE) && guards==0) {
             if (!addSelector(0,index,start,end)) { return 2; }
             derive=true;
             guards=1;
@@ -3608,7 +3616,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==LIVE) {
         i32 service=PROJECT_LIVE;
         if (backend!=0) { service=PROJECT_NATIVE; }
-        return servicePlan(service,grow,backend,0,guards,false,0,0,index);
+        return servicePlan(service,grow,backend,0,guards,derive,0,0,index);
     }
     if (matrix) {
         // Each child gets its own bounded test process. Pin the same
@@ -4706,6 +4714,7 @@ i32 watchPlan(i32 cursor,bool manual) {
     i32 action=WATCH_STATUS;
     i32 tail=0;
     i32 task=0;
+    bool derive=false;
     i32 guards=0;
     i32 backend=0;
     bool grow=false;
@@ -4734,6 +4743,15 @@ i32 watchPlan(i32 cursor,bool manual) {
             if (end<0) { return 2; }
             backend=count+1;
             count=count+2;
+            continue;
+        }
+        if (manual && flag==DERIVE_CERT && guards==0) {
+            i32 name=end+1;
+            end=limit(name);
+            if (end<0 || !addSelector(0,count+1,name,end)) { return 2; }
+            guards=1;
+            derive=true;
+            count=count+1;
             continue;
         }
         if (flag==REQUIRE_CERT && guards==0) {
@@ -4786,7 +4804,7 @@ i32 watchPlan(i32 cursor,bool manual) {
         action=0;
     }
     send(count); send(root); send(pin); send(0);
-    return servicePlan(service,grow,backend,task,guards,false,action,tail,count);
+    return servicePlan(service,grow,backend,task,guards,derive,action,tail,count);
 }
 
 // --navigation emits only the compact witness. The installed replay

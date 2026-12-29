@@ -750,6 +750,9 @@ i32 main(){
         check(2, "--stdio", stream, folder, "extra")
         check(56, "--live", "app")
         check(64, "--live", "app", *proof)
+        check(72, "--live", "app", "--derive-cert", "name")
+        check(2, "--live", "app", "--derive-cert", "")
+        check(2, "--live", "app", "--derive-cert", "name", "artifact")
         check(2, "--live", "app", *proof[:-1])
         check(2, "--live", "app", "--require", "name", "artifact")
         check(60, "--client", "name", "stop")
@@ -1002,8 +1005,13 @@ i32 main(){
 
         for suffix, profile in (("", 90), ("-locked", 91)):
             check(profile + 16, "--live-project" + suffix, *proof)
-            for proof_args in ([], proof):
-                bonus = 16 if proof_args else 0
+            check(profile + 32, "--live-project" + suffix, *derive)
+            check(2, "--live-project" + suffix, "--derive-cert", "")
+            names = ["app", "pins"] if suffix else ["app"]
+            for options in ([], ["--native", compiler, linker]):
+                check(profile + 32 + (4 if options else 0), "--live-file" + suffix, *names, *options, *derive)
+                check(2, "--live-file" + suffix, *names, *options, "--derive-cert", "")
+            for bonus, proof_args in ((0, []), (16, proof), (32, derive)):
                 check(profile + 4 + bonus, "--live-project-native" + suffix,
                       compiler, linker, *proof_args)
                 check(56 + 4 + bonus, "--live-native", "file", compiler, linker, *proof_args)
@@ -1026,7 +1034,7 @@ i32 main(){
                 check(2, project, *side, *bad)
         check(2, "--live-project", "--require-cert", "fn")
         check(2, "--live-project-native", compiler)
-        check(2, "--live-native", "file", compiler, linker, *derive)
+        check(2, "--live-native", "file", compiler, linker, "--derive-cert", "")
         check(2, "--bench-native", "before", "after", "relative", linker)
         check(2, "--bench-native", "before", "after", compiler, folder)
         # Failed start/stop samples and peak RSS queries must terminate
@@ -3022,23 +3030,23 @@ void watchPolicy(){
     #check(watchLeaf(3,watchChar) && watchLeaf(4,watchChar));
     #check(!watchLeaf(5,watchChar) && !watchLeaf(6,watchChar) && !watchLeaf(7,watchChar));
     #check(!watchLeaf(8,watchChar) && !watchLeaf(9,watchChar));
-    #check(!watchArgs(9,0,1,1,1,noArgument,noArgument,noWatchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,77,1,1,0,noArgument,noArgument,noWatchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,3,0,0,1,noArgument,noArgument,noWatchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,4,1,1,1,invalidPin,watchChar,watchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,6,1,0,0,watchWord,watchChar,watchLeaf,asyncBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,4,0,0,0,noArgument,noArgument,noWatchLeaf,watchTask,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,7,1,1,0,watchWord,watchChar,watchLeaf,watchTools,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,10,1,1,0,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,11,1,1,1,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,69,0,0,0,noArgument,noArgument,noWatchLeaf,plainAction,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,3,0,0,0,noArgument,noArgument,noWatchLeaf,plainAction,noServerSlot,noServerSlot,noServerSlot,failWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,8,0,1,0,watchWord,watchChar,noWatchLeaf,watchTask,noServerSlot,noServerSlot,denySlot,noWatchAction,noSelector,prepareWatch,noWatch));
-    #check(!watchArgs(9,8,0,1,0,watchWord,watchChar,noWatchLeaf,watchTask,noServerSlot,noServerSlot,thirdSlot,taskAction,badSelector,prepareWatch,noWatch));
-    #check(watchArgs(9,3,1,0,1,watchWord,watchChar,watchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,watchSource));
-    #check(watchArgs(9,10,1,1,1,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,sixthSlot,noWatchAction,noSelector,prepareWatch,watchLocked));
-    #check(watchArgs(9,76,1,1,0,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,sixthSlot,fullAction,validSelector,prepareWatch,watchLocked));
-    #check(watchArgs(9,8,0,1,0,watchWord,watchChar,noWatchLeaf,watchTask,noServerSlot,noServerSlot,thirdSlot,taskAction,validSelector,prepareWatch,watchProjectTask));
+    #check(!watchArgs(9,0,1,1,1,noArgument,noArgument,noWatchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,77,1,1,0,noArgument,noArgument,noWatchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,3,0,0,1,noArgument,noArgument,noWatchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,4,1,1,1,invalidPin,watchChar,watchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,6,1,0,0,watchWord,watchChar,watchLeaf,asyncBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,4,0,0,0,noArgument,noArgument,noWatchLeaf,watchTask,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,7,1,1,0,watchWord,watchChar,watchLeaf,watchTools,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,10,1,1,0,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,11,1,1,1,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,69,0,0,0,noArgument,noArgument,noWatchLeaf,plainAction,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,3,0,0,0,noArgument,noArgument,noWatchLeaf,plainAction,noServerSlot,noServerSlot,noServerSlot,failWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,8,0,1,0,watchWord,watchChar,noWatchLeaf,watchTask,noServerSlot,noServerSlot,denySlot,noWatchAction,noSelector,prepareWatch,noWatch,noDerivation));
+    #check(!watchArgs(9,8,0,1,0,watchWord,watchChar,noWatchLeaf,watchTask,noServerSlot,noServerSlot,thirdSlot,taskAction,badSelector,prepareWatch,noWatch,noDerivation));
+    #check(watchArgs(9,3,1,0,1,watchWord,watchChar,watchLeaf,noBackend,noServerSlot,noServerSlot,noServerSlot,noWatchAction,noSelector,prepareWatch,watchSource,noDerivation));
+    #check(watchArgs(9,10,1,1,1,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,sixthSlot,noWatchAction,noSelector,prepareWatch,watchLocked,noDerivation));
+    #check(watchArgs(9,76,1,1,0,watchWord,watchChar,watchLeaf,watchTools,sixthSlot,seventhSlot,sixthSlot,fullAction,validSelector,prepareWatch,watchLocked,noDerivation));
+    #check(watchArgs(9,8,0,1,0,watchWord,watchChar,noWatchLeaf,watchTask,noServerSlot,noServerSlot,thirdSlot,taskAction,validSelector,prepareWatch,watchProjectTask,noDerivation));
 }
 isize probeCount(isize table){#check(table==7);return 2052;}
 isize corruptCount(isize table){return 2053;}
@@ -3689,17 +3697,17 @@ void servicePolicy(){
     #check(editorService(85,4,multiKey,denyLaunchCall,rejectChild,noFrontProof,noEditorQuery)==-1);
     #check(editorService(17,3,multiKey,denyLaunchCall,denyLaunchCall,rejectedFrontProof,noEditorQuery)==-1);
     #check(editorService(14,3,multiKey,denyLaunchCall,denyLaunchCall,skipFrontProof,frontQuery)==1);
-    #check(liveService(9,2,noBackend,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==-1);
-    #check(liveService(86,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==-1);
-    #check(liveService(86,4,multiKey,denyLaunchCall,denySlot,noServerSlot,badLink,noWatchRequest)==-1);
-    #check(liveService(86,4,multiKey,denyLaunchCall,clientWords,noServerSlot,clientRole,noWatchRequest)==2);
-    #check(liveService(40,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==1);
-    #check(liveService(40,6,multiKey,denyLaunchCall,noServerSlot,denySlot,badLink,noWatchRequest)==-1);
-    #check(liveService(51,3,multiKey,followLocked,noServerSlot,noServerSlot,badLink,noWatchRequest)==4);
-    #check(liveService(24,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==0);
-    #check(liveService(90,4,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==-1);
-    #check(liveService(90,5,multiKey,launchRooted,noServerSlot,noServerSlot,badLink,pinRooted)==4);
-    #check(liveService(87,4,multiKey,launchRooted,noServerSlot,noServerSlot,badLink,pinRooted)==3);
+    #check(liveService(9,2,noBackend,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==-1);
+    #check(liveService(86,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==-1);
+    #check(liveService(86,4,multiKey,denyLaunchCall,denySlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==-1);
+    #check(liveService(86,4,multiKey,denyLaunchCall,clientWords,noServerSlot,clientRole,noWatchRequest,noDerivation,noArgument,noArgument)==2);
+    #check(liveService(40,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==1);
+    #check(liveService(40,6,multiKey,denyLaunchCall,noServerSlot,denySlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==-1);
+    #check(liveService(51,3,multiKey,followLocked,noServerSlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==4);
+    #check(liveService(24,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==0);
+    #check(liveService(90,4,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest,noDerivation,noArgument,noArgument)==-1);
+    #check(liveService(90,5,multiKey,launchRooted,noServerSlot,noServerSlot,badLink,pinRooted,noDerivation,noArgument,noArgument)==4);
+    #check(liveService(87,4,multiKey,launchRooted,noServerSlot,noServerSlot,badLink,pinRooted,noDerivation,noArgument,noArgument)==3);
 }
 isize narrowFrame(isize offset,isize space){
     #check(offset>=0 && space==4194305-offset);

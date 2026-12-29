@@ -523,9 +523,10 @@ The basename policy takes a text address and a byte reader. The action
 policy takes four scalars and callbacks to match a proof flag, check
 its arguments, stage the action and allocate watch storage. The option
 policy takes five scalars for the stack, argument count and three mode
-flags. Its eleven callbacks include both policies, word and byte reads,
-option matching, two tool pins, the proof, action and storage callbacks
-and final publication of the selected names.
+flags. Its twelve callbacks include both policies, word and byte reads,
+option matching, two tool pins, proof, action and storage callbacks,
+capture of an interactive derivation selector and publication of
+the selected names. Foreground watches keep the action bytes intact.
 The compiler-only `//+prob` block controls watch table queries.
 Five scalars identify the table, row, field, source directory and
 editor mode. Ten callbacks read and clear the count, wait, read
@@ -638,8 +639,9 @@ The compiler-only `//+duet` block checks live native requests, guarded
 VM project sessions and edit benchmarks. It selects the reader, service
 profile, certificate arguments and native tool indices. A project pair
 uses a locked graph. A rooted pair instead supplies a validated leaf for
-the entry grant on descriptor 6 and retains the graph lock. Only
-non-rooted project pairs accept proof derivation. Both native tool pins
+the entry grant on descriptor 6 and retains the graph lock. Live
+sessions accept proof derivation on both backends. Benchmark pairs
+accept it only for non-rooted projects. Both native tool pins
 must succeed before publishing a leaf grant or benchmark state.
 
 The compiler-only `//+sopt` block recognizes 72 single options. It
@@ -661,7 +663,9 @@ The compiler-only `//+srvc` block selects LSP, MCP and checker sessions
 before ordinary compiler requests. A denied checker or proof request
 cannot fall through to another command. Its second function distinguishes
 manual file reload, named file sessions and project servers, including
-watch and lock selection. Rooted named files pass their entry and
+watch and lock selection. The manual file path checks a terminal
+derivation selector for a nonempty name before capturing the argument.
+Rooted named files pass their entry and
 optional pin through the manual file-watch basename checks before
 staging a session name, tools or certificate. Only project servers can
 select an async task at startup. Client arguments must be staged before
