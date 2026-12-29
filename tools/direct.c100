@@ -1328,7 +1328,18 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 guards=0;
     i32 root = 0;
     i32 pin = 0;
-    i32 prefix = 2;
+    // Eval uses the same bounded call parser for FILE and --project DIR.
+    // An explicit directory already supplies the root. Its PIN names
+    // a lock directory resolved by the ordinary entry adapter.
+    bool project=command==EVAL && keyword(cursor+1,end)==PROJECT;
+    if (project) {
+        end=limit(end+1);
+        if (end<0) { return 2; }
+        root=3;
+        count=3;
+    }
+    i32 initialCount=count;
+    i32 prefix=count;
     i32 nameBytes=0;
     bool grow=false;
     if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == CHECKED_IR || command == INTERPRET) {
@@ -1337,7 +1348,7 @@ i32 streamPlan(i32 command, i32 cursor) {
             if (next < 0) { return 2; }
             // Stage zero accepts graph options immediately after the
             // function. Keep its argv position and consume only one name.
-            if (command==EVAL && count==2 && io_read(end+1)!=45) {
+            if (command==EVAL && count==initialCount && io_read(end+1)!=45) {
                 nameBytes=next-end;
                 end=next;
                 count=count+1;
@@ -1413,7 +1424,7 @@ i32 streamPlan(i32 command, i32 cursor) {
             nameBytes=end-name+1;
             count=count+1;
         } else {
-            if (root==0 && pin==0) { prefix=2; }
+            if (count==initialCount+1) { prefix=initialCount; }
             else { action=VM_EVAL_NAME_FIRST; }
         }
         // Count only words sent to the VM, including their NULs. The
@@ -1427,7 +1438,14 @@ i32 streamPlan(i32 command, i32 cursor) {
             count=count+1;
             if (end<0 || nameBytes+end-tail>32768) { return 2; }
             i32 key=keyword(arg,end);
-            if (key==ROOT || key==PIN) { return 2; }
+            if (key==ROOT || key==PIN || key==PROJECT) { return 2; }
+            // An explicit empty script is one more argument, separate
+            // from the terminating NUL of the complete request.
+            if (key==HEX && io_read(end+1)==0) {
+                end=end+1;
+                count=count+1;
+                if (nameBytes+end-tail>32768) { return 2; }
+            }
             if (key==FUEL_ARG) {
                 end=limit(end+1);
                 count=count+1;
@@ -1576,6 +1594,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
     }
     send(count); send(root); send(pin); send(0); emitExports(exports);
+    if (project) { send(APP); }
     if (grow) { send(EXTEND); send(3); }
     scriptedTask(task,dataArg);
     send(action);
