@@ -254,6 +254,21 @@ forbidden calls, indexing, member access, propagation, unary operations
 and invalid uses of `result`. The editor distinguishes a forbidden call
 to a user function named `Some` from a misplaced `Some` constructor.
 The constructor name comes from a fixed rule, never from worker text.
+For a bad subscript on a scalar, syntax errors in the index take
+precedence. Otherwise the editor reports that the base requires an
+array or slice before trying to resolve an index name.
+
+An enum alias reports the canonical declaration name. For example,
+an invalid member of `palette.Shade`, an alias of `palette.Color`, can
+produce `Unknown member 'Blue' of Color`. The private `M@offset length`
+and `Vlength` notes identify the final member or non-value identifier
+within the diagnostic span. A `Texpected actual` note names a fixed
+scalar, `function` or an enum by `@offset`. Each enum offset points to
+the `enum` keyword in the same checked source snapshot. The editor
+validates the keyword, scanner trivia, name and opening brace within one
+file. It quotes only ASCII identifiers up to 4,096 bytes. Notes carry
+no user identifier text. Older project modes without the necessary
+snapshots retain generic diagnostics.
 
 A missing type argument list names the generic function. The
 editor validates the identifier in the checked document, skipping a module
@@ -418,11 +433,16 @@ or invalid type, or oversized row invalidates the response. NAV2 and
 NAV3 remain valid for documents without inferred locals.
 
 For graph queries the checker includes the original dependency bytes
-and relative module paths from the same snapshot. Diagnostics include
-only the affected dependency. The private GRF1 format carries navigation
-snapshots or a dependency error without a note. GRF2 carries exactly
-one dependency, the original error code and a required, code-specific
-note. The editor validates file boundaries, identifier paths, record
+and relative module paths from the same snapshot. The private GRF1
+format carries navigation snapshots or a dependency error without a
+note. GRF2 carries exactly one dependency, the original error code and a
+required, code-specific note. GRF3 carries a typed diagnostic requiring
+an imported enum declaration. It includes the dependency containing the
+error, if any, and the dependencies declaring the named types, at most
+three distinct files in graph order. Unreferenced files and offsets
+in the gaps between files invalidate the reply. A root error keeps
+its original range even when the type was declared in a dependency.
+The editor validates file boundaries, identifier paths, record
 bounds and the complete note before using them. It never opens a
 path from this metadata. It indexes line and column positions every 256
 source bytes, resetting the counts at each file boundary. This avoids rescanning the entire source for

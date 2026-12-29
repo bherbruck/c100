@@ -226,6 +226,9 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
     }
     if (editorProject() && code > 0) {
         if (editorChanged()) { i32 stale=io_error(0,0,0); return; }
+        if ((code==301 || code==400) && editorOverlay() && editorTypeGraph(code,begin,end,id,limit,requested)) {
+            return;
+        }
         i32 n=io_get(CERT_STATE,EDITOR_EDGES);
         while (n>0) {
             n=n-1;
@@ -282,6 +285,7 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
 }
 
 bool diagnosticNote(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+    if ((code==301 || code==400) && editorDetails() && editorTypeNote(code)) { return true; }
     if (code==301 || code==302) {
         editorNameNote(begin,end);
         return reg(SPILLS)>0;
@@ -2142,12 +2146,21 @@ bool sequenceConversion(i32 ty,i32 want) {
     return ty<0 && want<0;
 }
 
+// The disk-free editor worker has no module table or project length
+// query. Only a scanner identifier can supply a declaration offset.
+// The editor independently checks the bytes in its own snapshot.
+bool declarationLabel(i32 name) {
+    if (io_mode()==EDITOR_BUFFER) {
+        return kind(name)==ID && finish(name)>start(name) && finish(name)-start(name)<=4096;
+    }
+    return unresolvedIdentifier(start(name),finish(name));
+}
+
 // Negative checked types denote functions. Report an enum's canonical
 // declaration even when the expression used an imported type alias.
 bool conversionLabel(i32 ty) {
     if (!enumType(ty)) { return batchScalar(ty) || ty<0; }
-    i32 name=ty-ENUM_BASE;
-    return unresolvedIdentifier(start(name),finish(name));
+    return declarationLabel(ty-ENUM_BASE);
 }
 
 void rejectConversion(i32 t,i32 want,i32 ty) {
@@ -2159,9 +2172,14 @@ void rejectConversion(i32 t,i32 want,i32 ty) {
             diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
             return;
         }
-        if (sourceDetail() && conversionLabel(want) && conversionLabel(actual)) {
-            set(VM_FRAME,jsonTable()+JSON_EXPECTED,want);
-            set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
+        if (conversionLabel(want) && conversionLabel(actual)) {
+            if (editorDetails()) {
+                set(CERT_STATE,EDITOR_EXPECTED,want);
+                set(CERT_STATE,EDITOR_ACTUAL,actual);
+            } else {
+                set(VM_FRAME,jsonTable()+JSON_EXPECTED,want);
+                set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
+            }
         }
     }
     reject(400,t);
@@ -4757,6 +4775,10 @@ i32 namedValue(i32 t,i32 s) {
                 set(VM_FRAME,jsonTable()+JSON_NAME,name);
                 set(VM_FRAME,jsonTable()+JSON_EXPECTED,ty);
             }
+            if (editorDetails() && conversionLabel(ty) && finish(name)-start(name)<=4096) {
+                set(CERT_STATE,EDITOR_EXPECTED,ty);
+                set(CERT_STATE,EDITOR_NAME,name);
+            }
             reject(301,t);
         }
         if (bindingIndex()) { bindingUseSpan(name,start(t),finish(t)); }
@@ -4768,9 +4790,12 @@ i32 namedValue(i32 t,i32 s) {
     }
     set(LEFT, t, s);
     if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) {
-        if (sourceDetail() && unresolvedIdentifier(start(s),finish(s))) {
-            set(VM_FRAME,jsonTable()+JSON_NAME,s);
-            set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,NEED_VALUE);
+        if ((sourceDetail() || editorDetails()) && declarationLabel(s)) {
+            if (editorDetails()) { set(CERT_STATE,EDITOR_VALUE,finish(s)-start(s)); }
+            else {
+                set(VM_FRAME,jsonTable()+JSON_NAME,s);
+                set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,NEED_VALUE);
+            }
         }
         reject(400,t);
     }
@@ -25025,18 +25050,16 @@ const i32 CLAUSE_UNARY=21;
 const i32 CLAUSE_SOME=22;
 const i32 CLAUSE_NONE=23;
 const i32 CLAUSE_OK=24;
-const i32 NEED_MORE_ARGUMENTS=30;
-const i32 NEED_FEWER_ARGUMENTS=31;
 const i32 CLAUSE_ERR=25;
-
-// Source reports only. The stream editor accepts a fixed set of notes.
 const i32 NEED_CONSTANT=26;
 const i32 NEED_VALUE=27;
 const i32 NEED_SEQUENCE=28;
 const i32 NEED_PROPAGATION_RETURN=29;
+const i32 NEED_MORE_ARGUMENTS=30;
+const i32 NEED_FEWER_ARGUMENTS=31;
 
 void sourceTypeError(i32 t,i32 reason) {
-    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
+    typeReason(reason);
     reject(400,t);
 }
 
@@ -29797,31 +29820,70 @@ void editorGraph(i32 first,i32 last,i32 version) {
     navOffset(last-first+1);
     i32 i=first;
     while (i<=last) {
-        i32 base=editorField(3*i);
-        i32 end=io_read(-2);
-        if (i<editorField(0)) { end=editorField(3*i+3)-1; }
-        navOffset(base); navOffset(end);
-        i32 t=editorField(3*i+1);
-        i32 final=editorField(3*i+2);
-        if (t!=final && word(t,115116100,0)==1) { irByte(STD_ROOT); }
-        else { irByte(PROJECT_ROOT); }
-        while (t<=final) {
-            if (kind(t)==46) { irByte(47); }
-            else { indexName(t); }
-            t=t+1;
-        }
-        irByte(0);
-        while (base<end) { irByte(io_read(base)); base=base+1; }
+        editorGraphFile(i);
         i=i+1;
     }
+}
+
+void editorGraphFile(i32 i) {
+    i32 base=editorField(3*i);
+    i32 end=io_read(-2);
+    if (i<editorField(0)) { end=editorField(3*i+3)-1; }
+    navOffset(base); navOffset(end);
+    i32 t=editorField(3*i+1);
+    i32 final=editorField(3*i+2);
+    if (t!=final && word(t,115116100,0)==1) { irByte(STD_ROOT); }
+    else { irByte(PROJECT_ROOT); }
+    while (t<=final) {
+        if (kind(t)==46) { irByte(47); }
+        else { indexName(t); }
+        t=t+1;
+    }
+    irByte(0);
+    while (base<end) { irByte(io_read(base)); base=base+1; }
+}
+
+i32 editorFileAt(i32 pos) {
+    i32 i=editorField(0);
+    while (i>0 && editorField(3*i)>pos) { i=i-1; }
+    return i;
+}
+
+i32 enumFile(i32 ty) {
+    if (!enumType(ty)) { return 0; }
+    return editorFileAt(start(ty-ENUM_BASE-1));
+}
+
+// GRF3 supplies only the dependency snapshots needed to locate an
+// imported enum declaration or the offending expression. A root
+// diagnostic retains its root span, even with an imported type.
+bool editorTypeGraph(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+    i32 x=enumFile(io_get(CERT_STATE,EDITOR_EXPECTED));
+    i32 y=enumFile(io_get(CERT_STATE,EDITOR_ACTUAL));
+    if (x==0 && y==0) { return false; }
+    i32 item=editorFileAt(begin);
+    i32 count=0;
+    if (x>0) { count=count+1; }
+    if (y>0 && y!=x) { count=count+1; }
+    if (item>0 && item!=x && item!=y) { count=count+1; }
+    if (!diagnosticNote(code,begin,end,id,limit,requested)) { return false; }
+    irByte(71); irByte(82); irByte(70); irByte(3);
+    navOffset(count);
+    i32 i=1;
+    while (i<=editorField(0)) {
+        if (i==x || i==y || i==item) { editorGraphFile(i); }
+        i=i+1;
+    }
+    if (editorChanged() || io_finish()!=0) { i32 stale=io_error(0,0,0); return true; }
+    i32 sent=io_error(code,begin,end);
+    return true;
 }
 
 // GRF2 carries one dependency followed by the original diagnostic code
 // and its bounded detail. The plain reporter accepts notes only for
 // original codes. GRF1 retains the +5000 marker for errors without notes.
 void editorDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
-    i32 item=editorField(0);
-    while (item>0 && editorField(3*item)>begin) { item=item-1; }
+    i32 item=editorFileAt(begin);
     if (item==0) { i32 invalid=io_error(0,0,0); return; }
     i32 version=1;
     if (diagnosticNote(code,begin,end,id,limit,requested)) { version=2; }
@@ -69135,12 +69197,59 @@ const i32 EDITOR_RULE=445072;
 const i32 EDITOR_PROOF=445073;
 const i32 EDITOR_REFUTATION=445074;
 const i32 EDITOR_NAME=445075;
+const i32 EDITOR_EXPECTED=445076;
+const i32 EDITOR_ACTUAL=445077;
+const i32 EDITOR_VALUE=445078;
+
+// Labels are fixed scalars, functions or the byte offset of an enum
+// keyword in the checked snapshot. Never interpolate an identifier.
+void editorTypeLabel(i32 ty) {
+    if (enumType(ty)) {
+        noteByte(64,true);
+        noteNumber(cast<u64>(start(ty-ENUM_BASE-1)),true);
+    } else {
+        if (ty<0) { /* function */ noteWord(62416317159553766,true,false); }
+        else { noteWord(scalarWord(ty),true,false); }
+    }
+}
+
+bool editorTypeNote(i32 code) {
+    i32 expected=io_get(CERT_STATE,EDITOR_EXPECTED);
+    i32 actual=io_get(CERT_STATE,EDITOR_ACTUAL);
+    i32 length=io_get(CERT_STATE,EDITOR_VALUE);
+    if (length==0 && expected==0) { return false; }
+    // Legacy workers have no dependency snapshot. MCP entry workers
+    // also load their own root, unlike disk-free and file requests.
+    if ((enumType(expected) || enumType(actual)) && io_mode()!=EDITOR_BUFFER && !editorOverlay() &&
+        (editorEntry() || io_get(CERT_STATE,EDITOR_EDGES)!=0)) { return false; }
+    save(SPILLS,0);
+    if (code==301) {
+        i32 name=io_get(CERT_STATE,EDITOR_NAME);
+        if (!enumType(expected) || name<=0) { return false; }
+        noteByte(77,true);
+        editorTypeLabel(expected);
+        noteByte(32,true);
+        noteNumber(cast<u64>(finish(name)-start(name)),true);
+    } else {
+        if (length>0) {
+            noteByte(86,true);
+            noteNumber(cast<u64>(length),true);
+        } else {
+            noteByte(84,true);
+            editorTypeLabel(expected);
+            noteByte(32,true);
+            editorTypeLabel(actual);
+        }
+    }
+    noteByte(10,true);
+    return true;
+}
 
 // Never send source text. The client can quote only an identifier
 // contained in the reported span of its own source snapshot.
 void editorNameNote(i32 begin,i32 end) {
     save(SPILLS,0);
-    if (!editorDetails()) { return; }
+    if (!editorDetails() || io_get(CERT_STATE,EDITOR_EXPECTED)!=0) { return; }
     i32 t=io_get(CERT_STATE,EDITOR_NAME);
     if (t<=0 || start(t)<begin || finish(t)>end ||
         finish(t)<=start(t) || finish(t)-start(t)>4096) { return; }

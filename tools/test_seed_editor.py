@@ -271,7 +271,7 @@ def specialized_types(exe, stream, folder, level, tools):
               "void note(i32 i,i32 v){i32 n=io_set(0,4096+i,v);}"
               "i32 main(){"
               # Forge a private E0400 note in the same bounded SPILLS buffer
-              # as the real checker. The second source byte selects R13 or R26.
+              # as the real checker. The second source byte selects R13 or reserved R27.
               "if(io_mode()==149 && io_read(0)==95){"
               "note(0,4);note(1,82);if(io_read(1)==51){note(2,49);}else{note(2,50);}"
               "note(3,io_read(1));note(4,10);"
@@ -341,7 +341,7 @@ def specialized_types(exe, stream, folder, level, tools):
             c.change(uri, 109, "_3x." + boundary)
             issue, = c.diagnostics(uri, 109)
             assert issue["message"] == f"Generic function '{boundary}' requires explicit type arguments", issue
-            c.change(uri, 110, "_6name")
+            c.change(uri, 110, "_7name")
             issue, = c.diagnostics(uri, 110)
             assert issue["message"] == "Compiler unavailable", issue
             c.request("shutdown")
@@ -359,22 +359,50 @@ def specialized_types(exe, stream, folder, level, tools):
     invalid = [header + issue, valid.replace(b"GRF\2", b"GRF\1"), valid.replace(b"GRF\2", b"GRF\3"),
                valid.replace(b"E0400", b"E5400"), valid.replace(b"E0400", b"E0401"),
                valid.replace(b"120,", b"119,"), valid.replace(b"124)", b"125)"),
-               valid.replace(b"R13", b"R26"), valid + b"trailing", valid.replace(b"leaf", b"../x")]
+               valid.replace(b"R13", b"R27"), valid.replace(b"R13", b"R32"), valid + b"trailing", valid.replace(b"leaf", b"../x")]
+    # No arbitrary type label, enum name bytes, unused graph files or
+    # offsets into a gap, the wrong file, or a previous response.
+    enum = b"enum Color{Red};"
+    item = offset(100) + offset(100+len(enum)) + b"\3leaf\0" + enum
+    graph = b"GRF\3" + offset(1) + item
+    typed = graph + b"E0400 at [0,1)\nTi32 @100\n"
+    invalid += [
+        typed.replace(b"@100", replacement) for replacement in
+        (b"@0", b"@99", b"@101", b"@116", b"@0100", b"@-1", b"@999999999999999", b"@", b"Color",
+         b'Color"', b"function", b"@100 ", b"@100\nextra")
+    ] + [
+        typed.replace(enum, text) for text in
+        (b"enux Color{Red};", b"enum 0olor{Red};", b'enum C"lor{Red};', b"enum Color;Red};")
+    ] + [
+        typed.replace(b"Ti32", b"Ti33"), typed.replace(b"Ti32", b"Si32"),
+        typed.replace(b"E0400", b"E0301"), typed.replace(b"E0400", b"E5400"),
+        typed.replace(b"[0,1)", b"[0,0)"), typed.replace(b"[0,1)", b"[99,100)"),
+        typed.replace(b"[0,1)", b"[0,101)"), typed.replace(b"GRF\3", b"GRF\2"),
+        typed.replace(graph, b"GRF\3" + offset(2) + item + offset(120) + offset(121) + b"\3extra\0a"),
+        typed.replace(graph, b"GRF\3" + offset(4) + item*4),
+        graph + b"E0301 at [0,1)\nM@100 2\n", graph + b"E0301 at [0,1)\nM@100 01\n",
+        graph + b"E0301 at [0,1)\nM@100 1", graph + b"E0400 at [0,1)\nV1\n",
+        header + issue + b"V3\n", header + issue + b"V04\n", header + issue + b"V5\n",
+        header + issue + b"Ti32 @1\n", header + issue + b"Ti32 @120\n",
+    ]
     with subprocess.Popen([exe, "--stdio", fake, folder, ROOT, "--graph"], env={"PATH": ""},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             c = Client(proc)
             c.request("initialize")
             c.open(uri, "ok")
-            for version, data in enumerate(invalid + [valid], 2):
+            for version, data in enumerate([typed, *invalid, valid], 2):
                 c.change(uri, version, "_" + data.decode("ascii"))
                 row, = c.diagnostics(uri, version)
-                if data == valid:
+                if data == typed:
+                    assert row["code"] == "E0400" and row["message"] == "Expected i32, got Color", row
+                    assert "relatedInformation" not in row
+                elif data == valid:
                     related, = row["relatedInformation"]
                     assert row["message"] == related["message"] == "Generic function 'name' requires explicit type arguments"
                     assert related["location"] == dict(uri=(folder/"leaf.c100").as_uri(), range=span("name", "name"))
                 else:
-                    assert row["message"] == "Project inputs unavailable or changed" and "code" not in row, row
+                    assert row["message"] == "Project inputs unavailable or changed" and "code" not in row, (data, row)
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -818,6 +846,10 @@ def diagnostic_details(launch, folder, reference=False):
          "E0400", "A255[1]", "Resolved type nesting limit exceeded"),
         ("i32 f(){}", "E0400", "i32 f(){}", "Missing return on a reachable path"),
         ("i32 f(){return true;}", "E0400", "true", "Expected i32, got bool"),
+        ("enum /* α */ Hue{Red}; type Shade=Hue; i32 f(){return Shade.Red;}",
+         "E0400", "Shade.Red", "Expected i32, got Hue"),
+        ("enum Hue{Red}; type Shade=Hue; i32 f(){return Shade.Blue;}",
+         "E0301", "Shade.Blue", "Unknown member 'Blue' of Hue"),
         ("void f(){auto x=alloc(1);}", "E0500", "auto x=alloc(1);", "Live owner at scope exit"),
         ("#pure void f(){free(alloc(1));}", "E0600", "#pure void f(){free(alloc(1));}",
          "Function violates its #pure promise"),
@@ -862,6 +894,69 @@ def diagnostic_details(launch, folder, reference=False):
                 proc.kill()
 
 
+def qualified_reports(launch, folder):
+    """Keep imported labels canonical across aliases, groups and document versions."""
+    lib = folder / "palette.c100"
+    definitions = ("module palette; pub type Num=i32; pub enum /* 🌙 */ Color {Red,Green};"
+                   "pub type Shade=Color; pub const Color GOOD=Color.Green;"
+                   "pub const Num K=40; pub Num add(Num x){return x+K;}")
+    lib.write_text(definitions)
+    prefix = "module entry; import palette; /* α */\r\n"
+    main = "i32 main(){return 1;}"
+    entry = folder / "main.c100"
+    entry.write_text(prefix + main)
+    cases = []
+
+    def uses(expr, msg, compared=None, returned=None, code="E0400"):
+        cases.extend([(f"const i32 V={expr};" + main, code, msg),
+                      (f"void f() #requires({expr}==palette.K){{}}" + main, code, compared or msg),
+                      (f"i32 main(){{return {expr};}}", code, returned or msg)])
+
+    uses("palette.add", "Expected a constant", "Expected function, got i32", "Expected i32, got function")
+    for expr in ("palette", "palette.Num", "palette.Color"):
+        uses(expr, f"Expected a value for '{expr.split('.')[-1]}'")
+    for expr in ("palette.Color.Blue", "palette.Shade.Blue"):
+        uses(expr, "Unknown member 'Blue' of Color", code="E0301")
+    for expr in ("palette.Color.Green", "palette.Shade.Green", "palette.GOOD", "(palette).Color.Green",
+                 "(palette.Color).Green", "((palette).Shade).Green"):
+        uses(expr, "Expected i32, got Color", "Expected Color, got i32")
+    for expr in ("palette.K?", "palette.GOOD?", "(palette.GOOD)?"):
+        cases.append((f"i32 main(){{return {expr};}}", "E0400",
+                      "Propagation requires an Option or Result return type"))
+    cases.append(("i32 main(){return palette.K[bad];}", "E0400", "Expected array or slice"))
+
+    reports = []
+    with subprocess.Popen(launch, cwd=folder, env={"PATH": ""}, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            uri = entry.as_uri()
+            c.open(uri, prefix + main)
+            for version, (body, code, message) in enumerate(cases, 2):
+                c.change(uri, version, prefix + body)
+                issue, = c.diagnostics(uri, version)
+                assert (issue["code"], issue["message"]) == (code, message), (body, issue)
+                assert "relatedInformation" not in issue
+                reports.append((code, issue["range"], message))
+
+            # Same root, same offsets and same alias. Re-read the new
+            # declaration name from the fresh checker's snapshot on pull.
+            c.change(uri, 100, prefix + "i32 main(){return palette.Shade.Blue;}")
+            issue, = c.diagnostics(uri, 100)
+            assert issue["message"] == "Unknown member 'Blue' of Color", issue
+            lib.write_text(definitions.replace("Color", "Paint"))
+            issue, = c.request("textDocument/diagnostic", textDocument=dict(uri=uri))["items"]
+            assert issue["message"] == "Unknown member 'Blue' of Paint", issue
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    return reports
+
+
 def dependency_details(launch, folder, reference=False):
     """Compare transitive push and pull reports with a fixed root buffer."""
     cases = [
@@ -879,6 +974,11 @@ def dependency_details(launch, folder, reference=False):
         ("pub i32 get(){#prove(false);return 3;}", "E0701", "#prove(false);", "prove refuted"),
         ("pub i32 get(){return 3;} void f(bool b){#prove(b);}", "E0700", "#prove(b);", "prove unknown"),
         ("pub i32 get(){return missing;}", "E0301", "missing", "Unknown name 'missing'"),
+        ("import tones; pub i32 get(){return tones.GOOD;}", "E0400", "tones.GOOD", "Expected i32, got Hue"),
+        ("import tones; pub i32 get(){return tones.Shade.Blue;}",
+         "E0301", "tones.Shade.Blue", "Unknown member 'Blue' of Hue"),
+        ("import tones; import sizes; pub i32 get(){tones.Hue h=sizes.Size.Big;return 0;}",
+         "E0400", "sizes.Size.Big", "Expected Hue, got Size"),
     ]
     if not reference:
         cases.append(("pub i32 get(){return 42;} void f(u8[2049] a){}", "E0200", "u8",
@@ -887,6 +987,9 @@ def dependency_details(launch, folder, reference=False):
     source = "module app; import helper; i32 main(){return helper.get();}"
     entry.write_text(source)
     (folder / "helper.c100").write_text("module helper; import leaf; pub i32 get(){return leaf.get();}")
+    (folder / "tones.c100").write_text(
+        "module tones; pub enum Hue{Green}; pub type Shade=Hue; pub const Hue GOOD=Hue.Green;")
+    (folder / "sizes.c100").write_text("module sizes; pub enum Size{Big};")
     leaf = folder / "leaf.c100"
     prefix = "module leaf;\r\n/*🌙α*/ "
     clean = prefix + "pub i32 get(){return 42;}"
@@ -1733,6 +1836,7 @@ def main():
         reference = None
         imports = folder / "import reports 🌙"
         imports.mkdir()
+        qualified = None
         if args.zero:
             command([args.zero, "check", SOURCE, "--json"])
             reference = session([args.zero.resolve(), "lsp"], folder, False)
@@ -1740,6 +1844,7 @@ def main():
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
             diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
             dependency_details([args.zero.resolve(), "lsp", "--project", imports], imports, reference=True)
+            qualified = qualified_reports([args.zero.resolve(), "lsp", "--project", imports], imports)
         for level in (0, 2):
             _, exe = compile_module(folder, "editor", module, level, tools)
             launch = [exe, "--stdio", stream]
@@ -1749,6 +1854,10 @@ def main():
             diagnostic_details(launch, folder)
             dependency_details([*launch, imports, ROOT, "--graph"], imports)
             dependency_details([*launch, imports, ROOT, "--entry"], imports)
+            for mode in ("--graph", "--entry"):
+                observed = qualified_reports([*launch, imports, ROOT, mode], imports)
+                if qualified is not None:
+                    assert observed == qualified
             inferred_locals(launch, folder, True)
             if reference is not None:
                 assert actual == reference and symbols == outline

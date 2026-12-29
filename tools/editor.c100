@@ -577,6 +577,7 @@ const i32 LIBRARY_SIZE=14;
 const i32 GRAPH_COUNT=15;
 const i32 NAV_START=16;
 const i32 GRAPH_LENGTH=17;
+const i32 GRAPH_ISSUE=18;
 const i32 GRAPH_FILES=9;
 bool graphMode() { return get(ENTRY_SIZE)>0; }
 void stale(i32 id) {
@@ -890,17 +891,20 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
 }
 
 // A private GRF snapshot comes from the same checked process as the
-// following error or navigation table. GRF2 is only for an imported
-// error with a detail note. Paths are series of ASCII identifiers.
+// following error or navigation table. GRF2 carries one dependency
+// with a note. GRF3 includes the imported enum declaration(s) and
+// the offending dependency if any. Paths are ASCII identifiers.
 // Retain the path indices only until this response has been published.
 i32 graphFirst(i32 i) { return coord(io_get(GRAPH_FILES,i)); }
 i32 graphLast(i32 i) { return coord(io_get(GRAPH_FILES,i)+3); }
 
 i32 graphRead(i32 size,bool complete) {
     if (io_read(0)!=71 || io_read(1)!=82 || io_read(2)!=70 || io_read(6)<0) { return -1; }
-    if (io_read(3)!=1 && (complete || io_read(3)!=2)) { return -1; }
+    bool labels=!complete && io_read(3)==3;
+    if (io_read(3)!=1 && (complete || (!labels && io_read(3)!=2))) { return -1; }
     i32 count=coord(4);
-    if (count>1023 || (!complete && count!=1)) { return -1; }
+    if (labels) { if (count<1 || count>3) { return -1; } }
+    else { if (count>1023 || (!complete && count!=1)) { return -1; } }
     i32 at=7;
     i32 prev=size;
     i32 i=1;
@@ -932,7 +936,7 @@ i32 graphRead(i32 size,bool complete) {
         put(GRAPH_BYTES+low-1,0);
         while (low<high) {
             i32 c=io_read(at);
-            if (c<0 || (complete && c==0)) { return -1; }
+            if (c<0 || ((complete || labels) && c==0)) { return -1; }
             put(GRAPH_BYTES+low,c);
             low=low+1;
             at=at+1;
@@ -959,7 +963,7 @@ void graphUri(i32 item) {
 }
 
 // The checker emits exactly one Edddd at [a,b) diagnostic on rejection.
-// Root and GRF2 errors can carry one code-specific, bounded note.
+// Root, GRF2 and GRF3 errors can carry one code-specific, bounded note.
 // Treat every other child failure as an infrastructure error. Never turn
 // a broken checker invocation into an empty diagnostic list.
 struct Diagnostic { i32 code; i32 low; i32 high; };
@@ -1049,7 +1053,7 @@ bool nameNote(i32 first,i32 span,i32 note) {
 }
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
-    if (code==400) { limit=25; }
+    if (code==400) { limit=31; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1057,9 +1061,142 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     if (n<1 || n>9) { return false; }
     i32 end=first+2;
     if (digit(io_read(end))) { n=n*10+io_read(end)-48; end=end+1; }
-    if (code==400 && (n==30 || n==31)) { limit=31; }
+    if (code==400 && n==27) { return false; } // Requires a checked value name.
     if (n>limit || io_read(end)!=10 || io_read(end+1)!=-1) { return false; }
     if (note!=0) { put(note,RULE_MARK); put(note+1,n); }
+    return true;
+}
+
+// Type notes contain only fixed labels or decimal offsets. Resolve
+// enum offsets against exactly the source checked by this worker.
+// Copy the two validated spellings per open slot into the remaining
+// NOTES bank. 64 * 8192 + 16384 bytes fit below BASELINE.
+const i32 TYPE_MARK=253;
+const i32 MEMBER_MARK=252;
+const i32 VALUE_MARK=251;
+struct NoteSource { i32 base; i32 root; i32 files; bool declarations; };
+struct Label { i32 next; i32 file; bool scalar; };
+
+i32 noteFile(NoteSource src,i32 low,i32 high) {
+    if (high<=src.root) { return 0; }
+    i32 i=1;
+    while (i<=src.files) {
+        if (low>=graphFirst(i) && high<=graphLast(i)) { return i; }
+        i=i+1;
+    }
+    return -1;
+}
+
+i32 labelBase(i32 note,i32 index) {
+    return NOTES+16384+(note-NOTES)/128*8192+index*4096;
+}
+
+void saveLabel(i32 note,i32 index,i32 first,i32 len,bool fixed) {
+    if (note==0) { return; }
+    put(note+1+index*2,len%256);
+    put(note+2+index*2,len/256);
+    i32 dest=labelBase(note,index);
+    if (fixed) {
+        i32 i=0;
+        while (i<len) { put(dest+i,io_read(first+i)); i=i+1; }
+    } else { copy(dest,first,len); }
+}
+
+void displayLabel(i32 note,i32 index) {
+    i32 n=byte(note+1+index*2)+256*byte(note+2+index*2);
+    i32 start=labelBase(note,index);
+    i32 i=0;
+    while (i<n) { emit(byte(start+i)); i=i+1; }
+}
+
+i32 noteDecimal(i32 pos) {
+    if (!digit(io_read(pos)) || (io_read(pos)==48 && digit(io_read(pos+1)))) { return -1; }
+    i32 n=0;
+    while (digit(io_read(pos))) {
+        n=n*10+io_read(pos)-48;
+        if (n>LIMIT) { return -1; }
+        pos=pos+1;
+    }
+    return n;
+}
+
+bool labelByte(i32 ch) { return libraryWord(ch) || ch==95; }
+
+Label readLabel(NoteSource src,i32 note,i32 index,i32 pos) {
+    auto bad=Label{next: -1,file:0,scalar:false};
+    if (io_read(pos)!=64) {
+        bool function=noteWord(pos,62416317159553766);
+        i32 end=pos+8;
+        if (!function) { end=scalarEnd(pos,false); }
+        if (end<0) { return bad; }
+        saveLabel(note,index,pos,end-pos,true);
+        return Label{next:end,file:0,scalar:!function};
+    }
+    i32 off=noteDecimal(pos+1);
+    if (off<0 || src.base==0 || !src.declarations) { return bad; }
+    i32 file=noteFile(src,off,off+4);
+    if (file<0) { return bad; }
+    i32 start=src.base+off;
+    i32 end=src.base+src.root;
+    if (file>0) { end=src.base+graphLast(file); }
+    if ((off>0 && labelByte(byte(start-1))) || packed(start,start+4)!=230520677) { return bad; }
+    i32 name=triviaEnd(start+4,end);
+    if (name<=start+4) { return bad; }
+    i32 last=name;
+    while (last<end && labelByte(byte(last))) { last=last+1; }
+    if (!identifier(name,last-name,4096)) { return bad; }
+    i32 brace=triviaEnd(last,end);
+    if (brace<0 || brace>=end || byte(brace)!=123) { return bad; }
+    saveLabel(note,index,name,last-name,false);
+    pos=pos+1;
+    while (digit(io_read(pos))) { pos=pos+1; }
+    return Label{next:pos,file:file,scalar:false};
+}
+
+// T<label> <label> is a conversion. M@<enum> <length> names an
+// unknown member. V<length> names a non-value. Both names must be
+// the complete final identifier of the diagnostic span.
+bool typeNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos) {
+    i32 kind=io_read(pos);
+    if ((kind==77 && code!=301) || (kind!=77 && code!=400)) { return false; }
+    i32 item=noteFile(src,low,high);
+    if (item<0 || high==low) { return false; }
+    pos=pos+1;
+    auto x=Label{next:0,file:0,scalar:false};
+    auto y=x;
+    if (kind!=86) {
+        if (kind==77 && io_read(pos)!=64) { return false; }
+        x=readLabel(src,note,0,pos);
+        if (x.next<0 || io_read(x.next)!=32) { return false; }
+        pos=x.next+1;
+    }
+    i32 mark=TYPE_MARK;
+    if (kind==84) {
+        y=readLabel(src,note,1,pos);
+        if (y.next<0 || (x.scalar && y.scalar)) { return false; }
+        pos=y.next;
+    } else {
+        i32 len=noteDecimal(pos);
+        if (len<1 || len>4096 || len>high-low) { return false; }
+        mark=VALUE_MARK;
+        if (kind==77) { mark=MEMBER_MARK; }
+        if (src.base!=0) {
+            i32 first=src.base+high-len;
+            if ((high-len>low && labelByte(byte(first-1))) || !identifier(first,len,4096)) { return false; }
+            saveLabel(note,1,first,len,false);
+        } else { note=0; }
+        while (digit(io_read(pos))) { pos=pos+1; }
+    }
+    if (io_read(pos)!=10 || io_read(pos+1)!=-1) { return false; }
+    if (src.files>0) {
+        if (x.file==0 && y.file==0) { return false; }
+        i32 i=1;
+        while (i<=src.files) {
+            if (i!=item && i!=x.file && i!=y.file) { return false; }
+            i=i+1;
+        }
+    }
+    if (note!=0) { put(note,mark); }
     return true;
 }
 
@@ -1117,16 +1254,28 @@ Diagnostic check(i32 base, i32 size,i32 slot) {
     set(NAV_SLOT,0);
     i32 note=NOTES+128*slot;
     put(note,0);
-    return diagnostic(checker(22,base,size),size,note);
+    return diagnostic(checker(22,base,size),base,size,note);
 }
-Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
+Diagnostic diagnostic(i32 rc,i32 base,i32 size,i32 note) {
     if (rc==0) { return Diagnostic{code:0,low:0,high:0}; }
     auto bad=Diagnostic{code:-1,low:0,high:0};
     i32 start=0;
+    auto src=NoteSource{base:base,root:size,files:0,declarations:true};
     if (rc==1 && graphMode() && io_read(0)==71) {
         start=graphRead(size,false);
         if (start<0) { return bad; }
-        size=graphLast(1);
+        src.base=GRAPH_BYTES;
+        if (io_read(3)==3) {
+            src.files=get(GRAPH_COUNT);
+            copy(GRAPH_BYTES,base,size);
+        } else {
+            set(GRAPH_ISSUE,1);
+            // GRF2 grants the reported span only. Never resolve a
+            // declaration against a gap before that module.
+            src.declarations=false;
+            src.root=graphLast(1);
+        }
+        size=graphLast(get(GRAPH_COUNT));
     }
     if (rc!=1 || io_read(start)!=69) { return bad; }
     i32 code=0;
@@ -1159,21 +1308,33 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
     // Validate the original code and all of the note before restoring
     // the internal dependency marker. GRF1 errors never carry a note.
     bool detailed=start>0 && io_read(3)==2;
-    if (io_read(i+2)!=-1) {
+    i32 marker=io_read(i+2);
+    bool typed=marker==77 || marker==84 || marker==86;
+    if (src.files>0) {
+        if (!typed || !typeNote(src,code,low,high,note,i+2)) { return bad; }
+        i32 item=noteFile(src,low,high);
+        set(GRAPH_ISSUE,item);
+        if (item>0) { code=code+5000; }
+        return Diagnostic{code:code,low:low,high:high};
+    }
+    if (start>0 && low<graphFirst(1)) { return bad; }
+    if (marker!=-1) {
         if (start>0 && !detailed) { return bad; }
-        if (code==301 || code==302) {
+        if (typed) {
+            if ((detailed && marker==77) || !typeNote(src,code,low,high,note,i+2)) { return bad; }
+        } else { if (code==301 || code==302) {
             if (io_read(i+2)!=78 || !nameNote(i+2,high-low,note)) { return bad; }
         } else { if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
         else {
             if (io_read(i+2)==82) { if (!ruleNote(code,i+2,note)) { return bad; } }
             else { if (!conversionNote(code,i+2,note)) { return bad; } }
-        } }
+        } } }
     }
     if (detailed) {
         if (code>=5000 || io_read(i+2)==-1) { return bad; }
         code=code+5000;
     }
-    if (graphMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
+    if (graphMode() && ((code>=5000)!=(start>0))) { return bad; }
     return Diagnostic{code:code,low:low,high:high};
 }
 
@@ -1233,6 +1394,9 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
 // be quoted. Workers never supply identifier bytes in this protocol.
 void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     if (code==400) {
+        if (reason==26) { /* Expected a constant */ lit(2362586219771870277); lit(7981455644181450849); lit(116); return; }
+        if (reason==28) { /* Expected array or slice */ lit(2362586219771870277); lit(2370508619264080225); lit(27321333363); return; }
+        if (reason==29) { /* Propagation requires an Option or Result return type */ lit(7631779744418888016); lit(8274193946876852079); lit(8422079878100695525); lit(7324123578375059433); lit(8496488825577224947); lit(448083712817010); return; }
         if (reason==30) { /* Too few arguments */ lit(18541263827236820); lit(65789479553202529); lit(115); return; }
         if (reason==31) { /* Too many arguments */ lit(68604091703228372); lit(62372474410283168); lit(14836); return; }
         if (reason==1) { /* Expected synchronous i32 main() */ lit(2362586219771870277); lit(8060809561385975027); lit(7051090635988154869); lit(86652777); return; }
@@ -1332,6 +1496,20 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
 }
 
 void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
+    if (byte(note)==TYPE_MARK) {
+        /* Expected  */ lit(2362586219771870277); displayLabel(note,0);
+        /* , got  */ lit(1130884616236); displayLabel(note,1);
+        return;
+    }
+    if (byte(note)==MEMBER_MARK) {
+        /* Unknown member ' */ lit(7872780052597503829); lit(172654140634853); displayLabel(note,1);
+        /* ' of  */ lit(8805666855); displayLabel(note,0);
+        return;
+    }
+    if (byte(note)==VALUE_MARK) {
+        /* Expected a value for ' */ lit(2362586219771870277); lit(7368337242361532513); lit(82327919); displayLabel(note,1); emit(39);
+        return;
+    }
     if (byte(note)==NAME_MARK && (code==301 || code==302) && base>0) {
         i32 off=0;
         i32 k=4;
@@ -1379,10 +1557,10 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
     diagnosticText(code,source,low,high,NOTES+slot*128);
     emit(34);
     if (related) {
-        /* ,"relatedInformation":[{"location":{"uri": */ lit(7263130884582969644); lit(7631779955138475849); lit(8059345317558531951); lit(8895888507134619875); lit(2002213714594); graphUri(1);
+        /* ,"relatedInformation":[{"location":{"uri": */ lit(7263130884582969644); lit(7631779955138475849); lit(8059345317558531951); lit(8895888507134619875); lit(2002213714594); graphUri(get(GRAPH_ISSUE));
         /* ,"range": */ lit(4198928524100014380);
-        i32 origin=graphFirst(1);
-        sourceRange(GRAPH_BYTES+origin,graphLast(1)-origin,low-origin,high-origin);
+        i32 origin=graphFirst(get(GRAPH_ISSUE));
+        sourceRange(GRAPH_BYTES+origin,graphLast(get(GRAPH_ISSUE))-origin,low-origin,high-origin);
         /* },"message":" */ lit(7477048085448267389); lit(72257893);
         diagnosticText(code,GRAPH_BYTES,low,high,NOTES+slot*128);
         emit(34); emit(125); emit(93);
@@ -1664,7 +1842,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     if (hit==1) { return get(NAV_LIMIT); }
     set(NAV_SLOT,0);
     i32 rc=checker(27,base,size);
-    if (rc==1 && diagnostic(rc,size,0).code>0) { return 0; }
+    if (rc==1 && diagnostic(rc,base,size,0).code>0) { return 0; }
     if (rc!=0) { return -1; }
     i32 header=0;
     if (graphMode()) {
@@ -2936,7 +3114,9 @@ void resourceFields() {
 
 void checked(i32 id,i32 rc,i32 size,i32 file) {
     put(NOTES,0);
-    Diagnostic diag=diagnostic(rc,size,NOTES);
+    i32 checkedBase=SOURCE;
+    if (mcpEntry()) { checkedBase=0; }
+    Diagnostic diag=diagnostic(rc,checkedBase,size,NOTES);
     if (diag.code<0 || diag.code==5000 || (rc==0 && io_read(0)>=0)) { failure(id,32603); return; }
     if (diag.code==0) { /* {"schema":1,"ok":true,"diagnostics":[]} */ lit(2505047228301496699); lit(8391485245639825594); lit(7477003571466697458); lit(4198989958009911278); lit(2059995); }
     else {
