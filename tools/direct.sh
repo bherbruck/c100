@@ -1260,6 +1260,43 @@ build_request() {
     shift
     cat "$work/key" "$@" >> "$work/request" || fail 'cannot stage native input'
 }
+# Reopen the supplied path one component at a time, independently of
+# the descriptor locked by this build. Only the C100 planner validates
+# both directory identities and the original slot state.
+build_slot_facts() (
+    case $cache_path in */*) container=${cache_path%/*}; container=${container:-/} ;; *) container=. ;; esac
+    open_parent "$container"
+    current=/proc/self/fd/6/${cache_path##*/}
+    exists=0
+    if [ -e "$slot" ] || [ -L "$slot" ]; then exists=1; fi
+    printf '%s%s\n%s\n' "$exists" "$number" "$owner" || exit 2
+    LC_ALL=C stat -c '%u %d %i %f' -- "$current" || exit 2
+    LC_ALL=C stat -Lc '%u %d %i %f' -- "$cache" || exit 2
+    if [ "$exists" = 1 ]; then
+        LC_ALL=C stat -c '%u %d %i %f %h %s %.9Y %.9Z' -- "$slot" || exit 2
+    fi
+    printf +
+)
+# Verify the staged bytes against the selected key and executable, even
+# after the executable rename. An unsuccessful producer omits the '+'.
+build_decision() {
+    {
+        case $cache_result in
+            hit) printf UH || exit 2 ;;
+            miss) printf UM || exit 2 ;;
+            *) exit 2 ;;
+        esac
+        printf '%s\000' "$slot_before" && build_slot_facts || exit 2
+        printf '%s\n' "$key_size" && cat "$work/key" || exit 2
+        [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$1" ] && [ ! -L "$1" ] || exit 2
+        dd if="$candidate" iflag=nofollow,nonblock,fullblock bs=1536011 count=1 status=none || exit 2
+        printf '\000' || exit 2
+        dd if="$1" iflag=nofollow,nonblock,fullblock bs=512001 count=1 status=none || exit 2
+        [ -f "$candidate" ] && [ ! -L "$candidate" ] &&
+            admission=$(cache_admit P "$candidate") && [ "$admission" = P ] || exit 2
+        printf +
+    } | "$bin/c100-plan" --compiler
+}
 build_lookup() {
     cache_level=$1
     if [ "$cache_level" = -O=2 ]; then
@@ -1293,11 +1330,19 @@ build_lookup() {
     case $number in ''|*[!0-9]*) fail 'invalid native slot' ;; esac
     slot=$cache/c100-native-$number
     cache_result=miss
-    if [ ! -e "$slot" ] && [ ! -L "$slot" ]; then return 0; fi
-    [ -f "$slot" ] && [ ! -L "$slot" ] || fail 'unsafe native cache entry'
+    slot_before=$({ printf UB && build_slot_facts; } | "$bin/c100-plan" --compiler) ||
+        fail 'unsafe native cache entry'
+    case $slot_before in 0*+) return 0 ;; 1*+) ;; *) fail 'missing native slot snapshot' ;; esac
+    for input in "$out" "$cache_source" "$cache_pin" "$codegen" "$optimizer" "$cache_ld" \
+        "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"; do
+        if [ -n "$input" ] && [ "$slot" -ef "$input" ]; then fail 'cache slot aliases build input or output'; fi
+    done
     admission=$(cache_admit R "$slot") || fail 'unsafe native cache entry'
     case $admission in M) return 0 ;; R) ;; *) fail 'missing cache record plan' ;; esac
-    build_request R "$slot"
+    candidate=$work/observed
+    dd if="$slot" of="$candidate" iflag=nofollow,nonblock,fullblock conv=excl bs=1536011 count=1 status=none ||
+        fail 'cannot read native cache entry'
+    build_request R "$candidate"
     if "$bin/c100-plan" --compiler < "$work/request" > "$work/product"; then
         [ -s "$work/product" ] || fail 'empty native cache result'
         chmod 700 "$work/product" || fail 'cannot set product permissions'
@@ -1314,7 +1359,8 @@ build_stage() {
             B) cache_result=bypass ;;
             W) cache_staging
                build_request W "$work/product"
-               "$bin/c100-plan" --compiler < "$work/request" > "$staging/record" ||
+               candidate=$staging/record
+               "$bin/c100-plan" --compiler < "$work/request" > "$candidate" ||
                    fail 'invalid native executable' ;;
             *) fail 'missing cache publication plan' ;;
         esac
@@ -1334,9 +1380,17 @@ build_stage() {
     [ ! -L "$out" ] || fail 'symlink output'
     [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
 }
+build_commit() {
+    current=$(build_decision "$out") && [ "$current" = "$slot_plan" ] || return 2
+    case $current in
+        N) mv -Tn -- "$candidate" "$slot" && [ ! -e "$candidate" ] && [ ! -L "$candidate" ] ;;
+        R) mv -T -- "$candidate" "$slot" ;;
+        *) return 2 ;;
+    esac
+}
 build_save() {
     if [ "$cache_result" = miss ]; then
-        mv -T -- "$staging/record" "$slot" || printf 'c100: cannot update native cache\n' >&2
+        build_commit || printf 'c100: cannot update native cache\n' >&2
     fi
     if [ "${C100_REPORT_CACHE:-}" = 1 ]; then
         printf '{"schema":1,"nativeCache":"%s"}\n' "$cache_result" >&2
@@ -2140,6 +2194,13 @@ perform() {
                 fi
                 if [ -n "$native_cache" ]; then build_stage; fi
                 validate_guards "$@"
+                if [ -n "$native_cache" ] && [ "$cache_result" != bypass ]; then
+                    slot_plan=$(build_decision "$work/product") || fail 'native cache changed before publication'
+                    case $cache_result/$slot_plan in
+                        hit/H|miss/N|miss/R) ;;
+                        *) fail 'missing native cache publication plan' ;;
+                    esac
+                fi
                 if [ "$project" = 61 ]; then
                     disposition=$({ printf '\000ZF%s\000' "$entry_before" && entry_publication; } |
                         "$bin/c100-plan" --interpret) || fail 'project destination or compiler changed'

@@ -4257,6 +4257,157 @@ def cache_admission(planner):
     check(b"IF"+header+debug+full)
 
 
+def native_publication(planner, slot, image):
+    """Neither a stale slot nor a prefix of a product can authorize a rename."""
+    def check(raw, expected=b""):
+        result = subprocess.run([planner,"--compiler"], input=b"U"+raw, capture_output=True,
+                                env={"PATH":""}, timeout=10)
+        assert (result.returncode,result.stdout,result.stderr)==(0 if expected else 2,expected,b""),result
+
+    saved = slot.read_bytes()
+    size, _ = saved.split(b"\n",1)
+    key = saved[:len(size)+1+int(size)]
+    number = slot.name.split("-")[-1].encode()
+    folder = b"42 7 81 41c0\n"
+    prefix = number+b"\n42\n"+folder*2
+    empty = b"0"+prefix+b"+"
+    existing = b"1"+prefix+f"42 7 82 8180 1 {len(saved)} 1.123456789 2.123456789\n+".encode()
+    payload = key+saved+b"\0"+image+b"+"
+    for before, verdict in ((empty,b"N"),(existing,b"R")):
+        check(b"B"+before,before)
+        check(b"M"+before+b"\0"+before+payload,verdict)
+        check(b"H"+before+b"\0"+before+payload,b"H" if verdict==b"R" else b"")
+        for invalid in (before[:-1], before+b"\0", before.replace(b"41c0",b"41ed"),
+                        before.replace(b"42 7",b"43 7"),before.replace(b"7 81",b"7 83",1),
+                        before[:1]+b"65521"+before[1+len(number):]):
+            check(b"B"+invalid)
+            check(b"M"+invalid+b"\0"+invalid+payload)
+    for changed in (existing.replace(b"8180",b"a1ff"),existing.replace(b"8180 1 ",b"8180 2 "),
+                    existing.replace(b"42 7 82",b"99 7 82")):
+        check(b"B"+changed)
+    for fresh in (empty,existing.replace(b"456789",b"456788"),existing.replace(b"7 82",b"7 83")):
+        check(b"M"+existing+b"\0"+fresh+payload)
+    longer = existing.replace(b"8180 1 ",b"8180 1 1")
+    check(b"H"+longer+b"\0"+longer+payload)
+    other = b"0"+str((int(number)+1)%65521).encode()+empty[1+len(number):]
+    check(b"M"+other+b"\0"+other+payload)
+    for damaged in (payload[:-1], payload+b"+", payload[:-2]+b"+", b"0"+payload,
+                    key+saved[:-1]+bytes([saved[-1]^1])+b"\0"+image+b"+", key+saved+b"x"+image+b"+",
+                    payload[:-2]+bytes([payload[-2]^1])+b"+"):
+        check(b"M"+empty+b"\0"+empty+damaged)
+
+
+def native_publication_races(folder):
+    import shutil
+    import time
+    root = folder/"native slot races"
+    tools, cache, out = root/"tools", root/"cache", root/"app"
+    tools.mkdir(parents=True)
+    (root/"main.c100").write_text("module app; i32 main(){return 42;}")
+    ready, go = root/"ready", root/"go"
+    command = [folder/"bin/c100", "build", "--project", root, "--cache", cache, "-o", out]
+    env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ["PATH"],
+               C100_LD=str(tools/"linker"), REAL_LD=shutil.which(os.environ.get("C100_LD","ld")),
+               REAL_MV=shutil.which("mv"), REAL_DD=shutil.which("dd"), C100_REPORT_CACHE="")
+    # Pause the actual linker while a separate writer changes the
+    # filesystem after lookup, without participating in the cache flock.
+    (tools/"linker").write_text("""#!/bin/sh
+set -eu
+if [ "$FAULT" = wait ]; then
+    : > ready
+    n=0
+    while [ ! -e go ]; do
+        [ "$n" -lt 3000 ] || exit 42
+        n=$((n+1))
+        sleep 0.01
+    done
+fi
+exec "$REAL_LD" "$@"
+""")
+    # Change the cache again after the output rename, or at the actual
+    # cache rename after the final check. Never replace a competing file.
+    (tools/"mv").write_text("""#!/bin/sh
+set -eu
+case "$4" in
+    */app)
+        "$REAL_MV" "$@"
+        case $FAULT in
+            late) printf winner > "$SLOT" ;;
+            damage) for file in cache/.c100.*/record; do printf x >> "$file"; done ;;
+        esac
+        exit 0 ;;
+    */c100-native-*)
+        if [ "$FAULT" = commit ]; then printf winner > "$4"; fi ;;
+esac
+exec "$REAL_MV" "$@"
+""")
+    (tools/"dd").write_text("""#!/bin/sh
+set -eu
+"$REAL_DD" "$@"
+case "$1" in
+    if=*/c100-native-*) if [ "$FAULT" = hit ]; then printf winner > "$SLOT"; fi ;;
+    if=*/record)
+        case $FAULT in
+            truncate) printf x ;;
+            hardlink) ln "${1#if=}" duplicate ;;
+        esac ;;
+esac
+""")
+    for path in tools.iterdir():
+        path.chmod(0o700)
+    def run(fault,status=0):
+        result = subprocess.run(command,cwd=root,capture_output=True,timeout=60,env=dict(env,FAULT=fault))
+        assert result.returncode==status and not result.stdout,(fault,result)
+        assert not list(root.rglob(".c100.*"))
+        return result.stderr
+    assert not run("initial")
+    slot, = cache.iterdir()
+    env.update(SLOT=str(slot))
+    out.write_bytes(b"previous")
+    assert b"changed before publication" in run("hit",2)
+    assert out.read_bytes()==b"previous" and slot.read_bytes()==b"winner"
+    for conflict in ("absent","replaced","directory"):
+        slot.unlink()
+        if conflict!="absent":
+            slot.write_bytes(b"stale")
+        with subprocess.Popen(command,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=dict(env,FAULT="wait")) as proc:
+            try:
+                deadline = time.monotonic()+25
+                while not ready.exists() and proc.poll() is None and time.monotonic()<deadline:
+                    time.sleep(.01)
+                assert ready.is_file(),conflict
+                if conflict=="directory":
+                    cache.rename(root/"old")
+                    shutil.copytree(root/"old",cache)
+                if conflict=="replaced":
+                    slot.rename(root/"old slot")
+                slot.write_bytes(b"winner")
+            finally:
+                go.touch()
+                stdout,stderr = proc.communicate(timeout=30)
+            assert proc.returncode==2 and not stdout and b"changed before publication" in stderr,(conflict,stderr)
+        assert out.read_bytes()==b"previous" and slot.read_bytes()==b"winner"
+        assert not list(root.rglob(".c100.*"))
+        ready.unlink()
+        go.unlink()
+    slot.unlink()
+    for fault in ("truncate","hardlink"):
+        assert b"changed before publication" in run(fault,2)
+        assert out.read_bytes()==b"previous" and not slot.exists()
+    (root/"duplicate").unlink()
+    for fault in ("late","commit","damage"):
+        assert b"cannot update native cache" in run(fault)
+        assert subprocess.run([out],timeout=10).returncode==42
+        if fault=="damage":
+            assert not slot.exists()
+        else:
+            assert slot.read_bytes()==b"winner"
+            slot.unlink()
+    assert not run("retry") and slot.is_file()
+    assert not run("reuse")
+    print("Native cache races preserved competing slots and respected the executable commit point")
+
+
 def native_cache(folder):
     from concurrent.futures import ThreadPoolExecutor
     import json
@@ -4309,6 +4460,7 @@ exec "$REAL_LLC" "$@"
     original = build("miss")
     record, = cache.iterdir()
     saved = record.read_bytes()
+    native_publication(folder/"bin/c100-plan",record,original)
     assert record.stat().st_mode & 0o777 == 0o600
     assert out.stat().st_ino != record.stat().st_ino
     out.write_bytes(b"edited")
@@ -5705,6 +5857,7 @@ if __name__ == "__main__":
         installed_commands(folder)
         cache_admission(folder/"bin/c100-plan")
         native_cache(folder)
+        native_publication_races(folder)
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)

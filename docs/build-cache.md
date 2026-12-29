@@ -106,11 +106,26 @@ shared libraries, object-only builds and `run` reject the cache option.
 
 Use a private, trusted directory owned by the current user with mode 0700.
 Its parent must exist. Keep output files outside it. The file adapter
-uses Linux directory descriptors, `flock`, `stat`, `id` and `chmod` in
-addition to the regular build utilities. It serializes access and publishes
-by rename. A failed build leaves the old output and cache record in place.
-The output is committed first. If only the final cache rename fails the
-command warns and retains the built executable.
+uses Linux directory descriptors, `flock`, `stat`, `id`, `chmod` and
+bounded `dd` reads in addition to the regular build utilities. All writers
+must respect the directory lock. A failed build leaves the old output
+and cache record in place.
+
+The C100 planner checks the requested directory against the held grant
+and records the selected slot's original state. It requires an existing
+slot to be a regular file with one link and the same owner as the cache.
+Before publishing a cache hit or miss, it checks those observations
+again, recomputes the slot from the complete key, and compares both
+copies of the executable in the record with the proposed output.
+A changed directory, changed slot or inconsistent record at this point
+cancels publication.
+
+The output is committed first. On a miss, the planner checks the slot
+and staged record again against the published output. A new slot uses a
+no-clobber rename to preserve a competing record. If this final step
+fails, the command warns and leaves the completed executable in place.
+An existing slot uses an ordinary rename under the lock. A writer
+ignoring the lock can still race that rename after the last check.
 
 The [C100 planner](../tools/direct.c100) selects one of 65,521 slots.
 It checks the full key, two matching copies of the executable and the
