@@ -61,12 +61,20 @@ def verify(planner):
     for invalid in (frame + b"--require-cert\0more\0other\0", frame[:-1],
                     frame.replace(b"f31", b"f0"), frame.replace(b"f7", b"bad@pin")):
         assert not invoke(planner, head + invalid + b"\0", 2)
+    # Enumeration must replay evidence, check the locked main and
+    # only then enumerate the selected function on the same graph.
+    args = ["exhaustive", "--project", "app", "probe", "--fuel", "1024",
+            "--locked", "pins", "--require-cert", "x", "proof", "--json"]
+    frame = ("\0".join(args) + "\0\0").encode()
+    assert list(map(int, invoke(planner, frame, 0).split())) == [
+        12, 3, 8, 0, 61, 47, 10, 11, 64, 50, 0, 0, 6, 0]
     # Reject missing evidence paths before emitting any project, lock,
     # proof or publication actions. Do not swallow the next graph flag.
     for args in (("check", "src"), ("check", "--project", "dir", "--entry"),
                  ("build", "src", "-o", "out", "--c-api"),
                  ("build", "--project", "dir", "-o", "out"),
                  ("run", "src"), ("live", "src"), ("fuzz", "src", "f"),
+                 ("exhaustive", "--project", "dir", "f"),
                  ("watch", "src"), ("serve", "src", "--session", "demo")):
         prefix = ("\0".join([*args, "--require-cert", "f"]) + "\0").encode()
         assert invoke(planner, prefix + b"./--locked\0\0", 0), args

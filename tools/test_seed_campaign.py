@@ -129,7 +129,9 @@ def campaigns(cli, zero):
         # Resolve only main.c100. Never run its trapping entry, hooks or
         # malformed tests. Pin validation must precede the first trial.
         entry = folder/"main.c100"
-        entry.write_text(path.read_text().replace("return 0;", "return 1/0;"))
+        entry.write_text(path.read_text().replace("return 0;", "return 1/0;") +
+                         "#pure i32 probe(u8 n){return lib.divide(cast<i32>(n));}" +
+                         "#pure bool blocked(bool b) #requires(b && !b){return b;}")
         tests = folder/"tests"
         tests.mkdir()
         (tests/"bad.c100").write_text("invalid")
@@ -144,6 +146,31 @@ def campaigns(cli, zero):
             assert json.loads(direct)["witness"][key] == ref["witness"][key]
         run(cli,*project,"--root",folder,status=2)
         run(cli,*project,"--locked",lock,status=2)
+        # Compare every field with file enumeration, then independently
+        # check the finite verdict and the failing imported instruction.
+        enumeration = ("exhaustive", "--project", folder)
+        probe = (*enumeration, "probe", "--locked", pins)
+        failure = run(cli, *probe, "--json", status=1, native=True).stdout
+        assert failure == run(cli, *enumeration, "probe", status=1, native=True).stdout
+        assert failure == run(cli, "exhaustive", entry, "probe", status=1).stdout
+        case = json.loads(failure)
+        reference = json.loads(run(zero, "prove", entry, "--exhaustive", "probe", "--json",
+                                   "--locked", pins/"main.c100.lock").stdout)
+        for key in ("backend", "status", "domain", "accepted", "rejected"):
+            assert case[key] == reference[key], (key, case, reference)
+        for key in ("args", "origin", "start", "end", "trap"):
+            assert case["witness"][key] == reference["witness"][key]
+        assert case["status"] == "refuted" and case["witness"]["origin"] == "lib"
+        empty = run(cli, *enumeration, "blocked", status=1, native=True)
+        assert json.loads(empty.stdout)["status"] == "infeasible"
+        starved = run(cli, *probe, "--fuel", "1", status=1, native=True)
+        assert json.loads(starved.stdout)["status"] == "unknown"
+        for flag, value in (("--runs", "1"), ("--seed", "1"), ("--save", missing),
+                            ("--from", invalid), ("--root", folder), ("--fuel", "0"),
+                            ("--locked", pins)):
+            run(cli, *probe, flag, value, status=2, native=True)
+        assert not missing.exists()
+        run(cli, *enumeration, "target", status=2, native=True)
         # A project failure can be replayed against the exact root file.
         # Saving is exclusive even on filesystems where rename replaces.
         saved = folder/"case $ space.json"
@@ -283,8 +310,11 @@ exit "$rc"
         assert not prior.exists()
         for src in (entry, imported, pins/"main.c100.lock"):
             changed_during_run(src, locked)
+            changed_during_run(src, probe)
         imported.write_text(imported.read_text().replace("42/d","43/d"))
         assert not run(cli,*locked,status=1,native=True).stdout
+        stale = run(cli, *probe, status=1, native=True)
+        assert not stale.stdout and b"E0304" in stale.stderr
         backup = entry.read_bytes()
         entry.unlink()
         entry.symlink_to(path)
@@ -293,6 +323,7 @@ exit "$rc"
         for invalid in ("", "async i32 main(){return 0;}", "i32 main(i32 x){return x;}"):
             entry.write_text("module m;#pure i32 target(i32 a){return a;}"+invalid)
             assert not run(cli,*project,status=1,native=True).stdout
+            assert not run(cli,*enumeration,"target",status=1,native=True).stdout
         entry.write_bytes(backup)
         assert not run(cli,*args,status=1).stdout
 
@@ -301,6 +332,17 @@ exit "$rc"
         run(cli,"prove",path,"--certify","midpoint","-o",cert,native=True)
         gated = ("fuzz",path,"midpoint","--require-cert","midpoint",cert)
         assert json.loads(run(cli,*gated,native=True).stdout)["ok"]
+        entry.write_bytes(path.read_bytes() + b"#pure bool truth(bool b){return b;}")
+        finite_cert = folder/"project cert"
+        run(cli,"prove",entry,"--certify","midpoint","-o",finite_cert,native=True)
+        finite = (*enumeration,"truth","--require-cert","midpoint",finite_cert)
+        proved = json.loads(run(cli,*finite,native=True).stdout)
+        assert proved["domain"] == proved["accepted"] == 2 and proved["status"] == "proved"
+        assert json.loads(run(cli,"exhaustive",entry,"truth","--require-cert","midpoint",
+                              finite_cert,native=True).stdout) == proved
+        changed_during_run(finite_cert, finite)
+        finite_cert.write_bytes(finite_cert.read_bytes()[:-1])
+        assert not run(cli,*finite,status=1,native=True).stdout
         entry.write_bytes(path.read_bytes())
         guarded = ("fuzz","--project",folder,"midpoint","--require-cert","midpoint",cert)
         assert json.loads(run(cli,*guarded,"--save",prior,native=True).stdout)["ok"]
