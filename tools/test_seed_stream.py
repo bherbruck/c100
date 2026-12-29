@@ -44,6 +44,7 @@ def check(folder, first, source, level, tools):
 
     frame_limit(folder, exe, level, tools)
     cell_bounds(folder, first, level, tools)
+    snapshot_reads(folder, first, level, tools)
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
     services(folder, exe)
@@ -135,6 +136,104 @@ def frame_limit(folder, compiler, level, tools):
             assert command([exe]) == b"42\n"
         else:
             assert command([exe], status=101) == b"T0011 at [13,35)\n"
+
+
+def snapshot_reads(folder, module, level, tools):
+    """Inject one interruption after a short read and inspect the exact output."""
+    def function(name):
+        line = next(s for s in module.splitlines() if s.startswith(b"define internal ") and b"@"+name+b"(" in s)
+        start = module.index(line)
+        return module[start:module.index(b"\n}", start)+3]
+
+    probe = module[:module.index(b"@fixture_default =")]
+    probe += b"".join(s for s in module.splitlines(keepends=True)
+                      if s.startswith((b"declare ", b"@meta =")))
+    for name in (b"exit", b"snaps75", b"snapshot_read", b"snapshot_kind", b"snapshot_close",
+                 b"read_regular_fd", b"read_stream_fd"):
+        probe += function(name)
+    probe += function(b"live_sys").replace(b"@live_sys(", b"@kernel(")
+    probe += b"""
+@calls = internal global i64 0
+@closes = internal global i32 0
+@fault = internal global i1 false
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 99)
+  unreachable
+}
+define internal i64 @live_sys(i64 %nr, i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f) {
+  switch i64 %nr, label %stat [ i64 0, label %read i64 3, label %close ]
+stat:
+  %mode = call i64 @kernel(i64 %nr, i64 %a, i64 %b, i64 %c, i64 0, i64 0, i64 0)
+  ret i64 %mode
+read:
+  %index = load i64, ptr @calls
+  %next = add i64 %index, 1
+  store i64 %next, ptr @calls
+  %second = icmp eq i64 %index, 1
+  br i1 %second, label %interrupted, label %partial
+interrupted:
+  ret i64 -4
+partial:
+  %large = icmp ugt i64 %c, 3
+  %limit = select i1 %large, i64 3, i64 %c
+  %got = call i64 @kernel(i64 0, i64 %a, i64 %b, i64 %limit, i64 0, i64 0, i64 0)
+  ret i64 %got
+close:
+  %old = load i32, ptr @closes
+  %total = add i32 %old, 1
+  store i32 %total, ptr @closes
+  %closed = call i64 @kernel(i64 3, i64 %a, i64 0, i64 0, i64 0, i64 0, i64 0)
+  %fail = load i1, ptr @fault
+  %status = select i1 %fail, i64 -4, i64 %closed
+  ret i64 %status
+}
+define void @c100_start(ptr %stack) noreturn {
+  %buffer = alloca [8 x i8]
+  %argc = load i64, ptr %stack
+  %inject = icmp eq i64 %argc, 2
+  store i1 %inject, ptr @fault
+  %file = icmp eq i64 %argc, 3
+  br i1 %file, label %regular, label %stream
+regular:
+  %a = call i32 @read_regular_fd(i64 0, ptr %buffer, i64 8)
+  br label %check
+stream:
+  %b = call i32 @read_stream_fd(i64 0, ptr %buffer, i64 8)
+  br label %check
+check:
+  %size = phi i32 [%a, %regular], [%b, %stream]
+  %closed = load i32, ptr @closes
+  %once = icmp eq i32 %closed, 1
+  br i1 %once, label %result, label %bad
+result:
+  %reject = icmp eq i32 %size, -1
+  br i1 %reject, label %failed, label %write
+failed:
+  call void @exit(i32 2)
+  unreachable
+write:
+  %addr = ptrtoint ptr %buffer to i64
+  %length = zext i32 %size to i64
+  %sent = call i64 @kernel(i64 1, i64 1, i64 %addr, i64 %length, i64 0, i64 0, i64 0)
+  call void @exit(i32 0)
+  unreachable
+bad:
+  call void @exit(i32 98)
+  unreachable
+}
+"""
+    _, exe = compile_module(folder, "snapshot", probe, level, tools)
+    for data in (b"", b"abc", b"1234567"):
+        assert command([exe], data) == data
+        command([exe, "close-error"], data, 2)
+    command([exe], b"12345678", 2)
+    command([exe, "regular", "pipe"], b"data", 2)
+    path = folder/"regular"
+    path.write_bytes(b"regular")
+    with path.open("rb") as src:
+        accepted = subprocess.run([exe, "regular", "file"], stdin=src, capture_output=True,
+                                  env={"PATH": ""}, check=True, timeout=10)
+    assert accepted.stdout == b"regular" and not accepted.stderr
 
 
 def cell_bounds(folder, module, level, tools):

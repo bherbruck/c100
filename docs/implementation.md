@@ -33,7 +33,11 @@ transactional checks and execution. In [project modes](direct-dist.md#project-in
 the same emitter also supplies a Linux x86-64 adapter for fstat, openat2,
 read and close. It resolves beneath the supplied directories with
 RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS. The C100 resolver selects
-the directory, validates identities and compares locks. The caller invokes llc and ld.
+the directory, validates identities and compares locks. The checked
+[snapshot reader](direct-dist.md#reading-compiler-snapshots) owns regular
+file checks, read progress, byte limits and descriptor cleanup for live
+files, explicit proofs and the editor catalogue. The caller invokes llc
+and ld.
 The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
 The [standalone CLI](direct-dist.md) can also execute checked
 programs inside the static compiler. Only that interpreter uses the
