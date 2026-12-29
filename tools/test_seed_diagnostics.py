@@ -2001,7 +2001,8 @@ def incomplete_files(cli, zero):
             assert compare(src)["message"] == "Duplicate function flag"
 
         # No file lookup may supersede an incomplete importer's error.
-        for tail in ("i32 ", "pub i32 ", "i32 f", "i32 f()", "i32 f(i32 n) "):
+        for tail in ("i32 ", "pub i32 ", "i32 f", "i32 f()", "i32 f(i32 n) ",
+                     "bool k(", "i32 f(i32 n,", "pub i32 f<T>(T ", "i32 f(i32 n"):
             src.write_text("module entry; import dep; " + tail)
             before = compare(src, "--root", root)
             dep.write_text("module dep; pub i32 other(){return ")

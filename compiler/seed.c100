@@ -33327,6 +33327,14 @@ void syntaxDeclarations(bool bound) {
         i32 header=at();
         // As in collectTemplates, ignore braces inside contracts.
         while (peek()!=123 && peek()!=0) {
+            // Only this pre-import walk may lack the closing group.
+            // Keep the cursor on the declaration until recovery can
+            // distinguish a missing type, name or closing delimiter.
+            if (!bound && peek()==40 && kind(recoverGroup(at(),40,41))==0) {
+                save(CURSOR,header);
+                recoverDeclaration();
+                reject(100,at());
+            }
             if (peek()==40) { skipGroup(); }
             else { advance(); }
         }
