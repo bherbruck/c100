@@ -244,12 +244,48 @@ order, overlapping admission, interrupted and failed polls, partial
 launch, two failing workers and reap before unmap. It also replays the
 ordinary one-worker pair using the cold interpreter.
 
-The private entry lacks a cold or staged nonblocking join, a replay
-format for external CPU readiness, live generation pinning, general
-admission and a shared-memory implementation. It uses virtual timers,
-with no bound on elapsed time. Public suspension syntax needs these
-backend and ownership checks first. The separate thread prototype below
-still uses test-only callbacks.
+#### Hosted pair continuations
+
+The cold LLVM and staged C backends share the [hosted scheduler](../runtime/task.c).
+A [private harness](../tools/test_pair_wait.c) provides the two
+continuation sites for the same fixture's generated scalar workers.
+Neither compiler emits those sites in ordinary application code.
+
+1. A running task submits a fixed pair with `rt_submit_pair` and
+   returns to the driver. Only two scalar cells, the worker addresses
+   and caller depth enter the [worker adapter](../runtime/map.c).
+   The root task cannot be awaited, so its existing destination slot
+   owns the registration. No frame grows. The adapter reserves one
+   fixed pair record, two close-on-exec local socket endpoints and
+   two fresh POSIX threads with 8 MiB stacks. Partial creation admits
+   neither job. Existing maps cannot enter during an active pair.
+2. The last worker closes its endpoint after both private machines
+   have drained. A hangup persists even if the jobs finished before
+   the owner parked. The driver polls this endpoint alongside input,
+   preserving the same timer, reader and owner order. It rejects an
+   unexpected event and removes a notified pair from subsequent polls.
+3. Only the resumed owner may call `rt_take_pair`. It joins both
+   threads, releases the channel and reports the earliest failed job
+   before checking cancellation. On cancellation neither result cell
+   changes. An unrelated trap or executor teardown also drains workers
+   before releasing any task storage. POSIX cancellation stays disabled
+   on the dispatcher thread throughout the wait. C100 cancellation
+   remains a cooperative request.
+
+Run `python3 tools/test_parallel_map.py build/c100` and
+`python3 tools/test_seed_parallel_map.py` after building the hosted
+stages. The harness tests both generated worker ABIs at O0 and O2.
+It forces two pending claims, a descriptor reader and a seven-tick
+timer, then checks missing, duplicate, premature and wrong-owner
+takes, descriptor reuse, stale readiness, overlapping admissions,
+partial launch, interrupted and failed polls, failed join, unrelated
+traps, cancellation and deterministic failure spans.
+
+Public suspension syntax still requires compiler-generated continuations
+with checked spills and loan lifetimes, replay of external readiness,
+live-generation pinning, general admission and installed shared-memory
+support. These private paths use virtual timers with no wall-clock bound.
+The separate thread prototype below still uses test-only callbacks.
 
 #### Waiting for shared-memory work
 

@@ -4,7 +4,6 @@
 
 /* Only the scheduler owns runnable frames. Poll functions execute the
  * segment beginning at rt_pc and return after one suspension or completion. */
-typedef void (*Poll)(Machine *, uint64_t *out, uint64_t *cells);
 uint64_t rt_create(Machine *, Poll, unsigned id, const uint64_t *input,
                    unsigned argcells, unsigned framesize, unsigned resultsize,
                    uint64_t start, uint64_t end);
@@ -22,6 +21,11 @@ void rt_stdin(Machine *);
 int rt_input_file(Machine *, const char *);
 int rt_input_tcp(Machine *, const char *);
 void rt_read_byte(Machine *, unsigned resume, uint64_t *out, uint64_t start, uint64_t end);
+/* Private continuation ABI. Submission copies both arguments, then
+ * returns to the driver. Resume by taking once into two private slots. */
+void rt_submit_pair(Machine *, unsigned resume, PairFactory, unsigned depth,
+                    MapJob, MapJob, uint64_t, uint64_t, uint64_t start, uint64_t end);
+int rt_take_pair(Machine *, uint64_t *out);
 void rt_start(Machine *, uint64_t handle);
 int rt_step(Machine *, uint64_t *out);
 void rt_drive(Machine *, uint64_t handle, uint64_t *out);

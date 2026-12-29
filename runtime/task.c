@@ -10,17 +10,7 @@
 #include <poll.h>
 #include <unistd.h>
 
-typedef enum { INITIAL, COLD, READY, RUNNING, WAITING, SLEEPING, READING, COMPLETE } State;
-struct Task {
-    Task *next, *parent;
-    Poll poll;
-    State state;
-    unsigned fn, pc, resultsize;
-    uint64_t number, wake, read_start, read_end;
-    uint64_t *destination, *read;
-    int cancelled;
-    uint64_t cells[]; /* result followed by persistent local slots */
-};
+enum { INITIAL, COLD, READY, RUNNING, WAITING, SLEEPING, READING, COMPLETE, JOINING };
 
 static void require(Machine *m, int ok) {
     if (!ok) rt_fail(m,EXECUTOR,0,0);
@@ -103,7 +93,7 @@ static void consume(Machine *m, Task *child, uint64_t *out) {
 int rt_await(Machine *m, uint64_t handle, unsigned resume, uint64_t *out) {
     Task *child = (Task *)(uintptr_t)handle;
     Task *parent = m->current;
-    require(m,child && !child->parent && parent->state == RUNNING && child != parent);
+    require(m,child && child != m->root && !child->parent && parent->state == RUNNING && child != parent);
     if (child->state == COMPLETE) {
         consume(m,child,out);
         return 1;
@@ -113,7 +103,7 @@ int rt_await(Machine *m, uint64_t handle, unsigned resume, uint64_t *out) {
     parent->state = WAITING;
     parent->pc = resume;
     child->parent = parent;
-    child->destination = out;
+    child->sink.destination = out;
     return 0;
 }
 
@@ -215,22 +205,71 @@ void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, ui
     m->read_tail = t;
 }
 
+/* No application pointers cross this wait. Even after cancellation
+ * the owner remains parked through the last worker's completion. */
+void rt_submit_pair(Machine *m, unsigned resume, PairFactory start_pair, unsigned depth,
+                    MapJob first, MapJob second, uint64_t a, uint64_t b,
+                    uint64_t start, uint64_t end) {
+    Task *t = m->current;
+    require(m,m->root && t && t->state==RUNNING && resume && start_pair);
+    if (!first || !second) rt_fail(m,BOUNDS,start,end);
+    if (depth>512) rt_fail(m,STACK,start,end);
+    if (rt_pending_pair(m)) rt_fail(m,ALLOCATION,start,end);
+    PairWait *job = start_pair(depth,first,second,a,b);
+    if (!job) rt_fail(m,ALLOCATION,start,end);
+    job->owner = t;
+    job->start = start;
+    job->end = end;
+    m->root->sink.pair = job;
+    t->state = JOINING;
+    t->pc = resume;
+    m->transition = "cpu";
+}
+
+int rt_take_pair(Machine *m, uint64_t *out) {
+    PairWait *job = rt_pending_pair(m);
+    Task *t = m->current;
+    require(m,job && job->owner==t && job->ready && t->state==RUNNING && out);
+    m->root->sink.pair = NULL;
+    PairOutcome result = job->retire(job);
+    if (result.trap) rt_fail(m,result.trap,result.start,result.end);
+    if (t->cancelled) return 0;
+    memcpy(out,result.cells,sizeof result.cells);
+    return 1;
+}
+
 /* Hosted input has one consumer. Preserve its descriptor flags. An
  * idle machine sleeps in poll. Runnable tasks and timers never wait for
- * input. The default scripted machine performs no system I/O. */
-static void notify_reader(Machine *m) {
-    if (!m->readers || m->notified) return;
-    Task *t = m->readers;
-    if (!m->eof) {
-        struct pollfd fd = {input_fd(m), POLLIN, 0};
+ * input. A scripted machine without CPU jobs performs no system I/O. */
+static void notify_waiters(Machine *m) {
+    Task *t = m->notified ? NULL : m->readers;
+    PairWait *job = rt_pending_pair(m);
+    if (job && job->ready) job = NULL;
+    if (!t && !job) return;
+    struct pollfd fds[2] = {{t && !m->eof ? input_fd(m) : -1, POLLIN, 0},
+                            {job ? job->fd : -1, 0, 0}};
+    if (job || !m->eof) {
         int status;
-        do { status = poll(&fd,1,m->head || m->timers ? 0 : -1); }
+        int idle = !m->head && !m->timers && !(t && m->eof);
+        do { status = poll(fds,job ? 2 : 1,idle ? -1 : 0); }
         while (status<0 && errno==EINTR);
-        if (!status) return;
-        if (status<0) rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+        if (status<0) {
+            if (job) rt_fail(m,ALLOCATION,job->start,job->end);
+            rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+        }
     }
-    m->notified = t;
-    unqueue_reader(m,t);
+    /* Existing runnable tasks and tied timers precede one reader, then
+     * the pair owner. Only that owner may consume its private results. */
+    if (t && (m->eof || fds[0].revents)) {
+        m->notified = t;
+        unqueue_reader(m,t);
+    }
+    if (job && fds[1].revents) {
+        if (fds[1].revents!=POLLHUP) rt_fail(m,ALLOCATION,job->start,job->end);
+        require(m,job->owner->state==JOINING);
+        job->ready = 1;
+        enqueue(m,job->owner);
+    }
 }
 
 static int complete_read(Machine *m, Task *t) {
@@ -282,7 +321,7 @@ retry:
             enqueue(m,t);
         }
     }
-    notify_reader(m);
+    notify_waiters(m);
     require(m,m->head && m->ready);
     m->choice = 0;
     if (m->rng && m->ready > 1) {
@@ -307,10 +346,12 @@ retry:
     m->last_fn = t->fn;
     m->last_task = t->number;
     poll_task(m,t);
+    PairWait *job = rt_pending_pair(m);
+    if (job && job->owner==t) require(m,t->state==JOINING && !job->ready);
     if (t->state != RUNNING) return 0;
     t->state = COMPLETE;
     if (t == m->root) {
-        require(m,!m->head && !m->timers && !m->readers && !m->notified);
+        require(m,!m->head && !m->timers && !m->readers && !m->notified && !job);
         consume(m,t,out);
         m->root = NULL;
         return 1;
@@ -318,7 +359,7 @@ retry:
     if (t->parent) {
         Task *parent = t->parent;
         require(m,parent->state == WAITING);
-        consume(m,t,t->destination);
+        consume(m,t,t->sink.destination);
         enqueue(m,parent);
     }
     return 0;

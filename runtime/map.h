@@ -8,7 +8,9 @@
 #define C100_MAP_MAX_WORKERS 16u
 #define C100_MAP_MAX_JOBS 65536u
 
-typedef void (*MapJob)(Machine *, uint64_t *result, uint64_t *args);
+/* Factory passed to rt_submit_pair by the private hosted adapter.
+ * Keep task-only programs independent of pthreads and worker code. */
+PairWait *rt_pair_threads(unsigned depth, MapJob, MapJob, uint64_t, uint64_t);
 
 /* args = { input, input length, output, output length, worker count }.
  * Publish output only after success. Propagate the trap and span of the

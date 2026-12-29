@@ -907,6 +907,8 @@
 - tests/parallel/async_jobs.ll
 - tests/parallel/async_process.ll
 - tests/parallel/async_threads.ll
+- tests/parallel/cpu_barrier.ll
+- tests/parallel/cpu_pair.c100
 - tests/replay/scalars.c100
 - tests/replay/scan-v1.json
 - tests/replay/scan.c100
@@ -1055,6 +1057,7 @@
 - tools/test_package.py
 - tools/test_package_gzip.py
 - tools/test_packed.py
+- tools/test_pair_wait.c
 - tools/test_parallel.c
 - tools/test_parallel.py
 - tools/test_parallel_map.py
