@@ -615,10 +615,17 @@ The initial object reserves private storage for heap owners. The
 allocator itself is linked once, in the first image or compatible patch
 that needs it. Its presence is part of the publication snapshot. A failed
 patch cannot mark the allocator as linked or expose new code.
-A floating-point literal written with integer syntax, such as `42`
-returned by an `f64` function, still needs its rounded payload. The
-checker skips integer-only relocation for such snapshots. Unchanged
-machine code remains reusable after checking.
+
+The mixed cache also retains checked scalar binary32 and binary64
+operations. Moving a literal copies all three words of the rounded
+encoding, including the sign of zero. This includes integer syntax
+such as `42` returned by an `f64` function. Named constants follow
+their checked declarations instead. The compiler uses the same rules
+for a bulk move and a move outside the packed offset range. A change
+to a body with this marker disables dispatcher reuse. The
+[relocation test](../tools/test_seed_live_native.py) moves constants,
+checks the exact bits in both engines and rejects invalid updates while
+keeping the old handles callable.
 
 Moving a declaration that qualifies for reuse needs no machine-code
 changes. The worker reports traps by function ordinal and
