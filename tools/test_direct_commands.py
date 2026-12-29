@@ -4291,11 +4291,14 @@ def project_bindings(folder):
                    b"E0301 at [0,0)\nN0 0", b"E0400 at [0,1)\nTbool i32\x1b",
                    b"E0301 at [0,1)\nD0 1", b"E0302 at [0,1)\nD0 0", b"E0302 at [0,1)\nD1",
                    b"E0302 at [0,1)\nD1 1", b"E0302 at [0,5000)\nD0 4097",
+                   b"E0400 at [0,1)\nR27", b"E0400 at [0,1)\nR32",
+                   b"E0400 at [0,1)\nR72", b"E0400 at [0,1)\nR067",
                    b"E0400 at [0,1)\nT"+b"a"*127):
         result = diagnostic(reason)
         assert result.returncode == 2 and not result.stdout, result
     for code, note in (("0301", "R1"), ("0301", "N0 7"), ("0302", "N1 4"), ("0302", "D3 4"),
-                       ("0400", "Tbool i32"), ("0400", "R2"), ("0701", "R1")):
+                       ("0400", "Tbool i32"), ("0400", "R2"), ("0400", "R67"), ("0400", "R68"),
+                       ("0400", "R69"), ("0400", "R70"), ("0400", "R71"), ("0701", "R1")):
         line = f"E{code} at [0,9)".encode()
         result = diagnostic(line + b"\n" + note.encode())
         assert result.returncode == 0 and result.stdout == line + b"\n", result

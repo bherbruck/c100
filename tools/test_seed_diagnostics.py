@@ -506,6 +506,44 @@ def generic_contexts(cli, zero):
     print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
 
 
+def async_contexts(cli, zero):
+    """The enclosing body determines task legality before operand lookup."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "main.c100"
+
+        def compare(body, site=None, code="E0400"):
+            src.write_text("module demo; /* λ */\r\n" + body)
+            a, b = (json.loads(run(tool, "check", src, "--json", status=int(bool(site))))
+                    for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            if site:
+                d = b["diagnostics"][0]
+                assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
+
+        task = "async T work<T>(T x){return x;}"
+        for operand in ("work::<i32>(42)", "await work::<i32>(42)", "await missing()[0]",
+                        "await lib.work()", "spawn unknown", "await !true", "await x?",
+                        "cancelled()", "now_ticks(x)"):
+            compare(task + "i32 f(){return " + operand + ";}", operand)
+        for keyword in ("await", "spawn"):
+            call = keyword + " work::<fn(i32)->i32>(f)"
+            compare(task + "i32 f(i32 x){return x;}i32 run(){return " + call + ";}", call)
+        compare("async i32 run(){scope {auto h=spawn run();auto j=spawn h;return await j;}}", "h")
+        compare("async i32 run(){return await value();}i32 value(){return 42;}", "value()")
+        compare("async i32 run(){scope {auto h=work();auto j=spawn h;return await j;}}"
+                "async i32 work(){return 42;}")
+        compare("type Task=async fn()->i32;i32 run(Task f){return f();}", "f()")
+        compare("void f(){request_cancel(missing);}", "request_cancel(missing)")
+        compare("i32 f(){scope {return 42;}}", "scope {return 42;}")
+        compare("async i32 f(){return (fn()->i32{return await missing();})();}", "await missing()")
+        compare("async i32 f(){return spawn missing();}", "spawn missing()")
+        compare("async i32 f(){return await 42;}", "42")
+        compare("T f<T>(T x){return await x;}i32 main(){return f::<i32>(42);}", "await x")
+        compare("i32 f(){return await missing(1+);}", ")", "E0100")
+        compare("async i32 f(){scope {return spawn missing();}}", "missing", "E0301")
+        compare("i32 await(i32 x){return x;}i32 cancelled(){return 42;}i32 f(){return await(cancelled());}")
+
+
 def async_templates(cli, zero):
     """Parse unused async bodies without enabling tasks or certifying them."""
     from test_seed_generics import UNUSED_ASYNC
@@ -3355,6 +3393,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
+    async_contexts(args.cli.resolve(), args.zero.resolve())
     async_templates(args.cli.resolve(), args.zero.resolve())
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())

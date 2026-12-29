@@ -281,9 +281,16 @@ without the checked bytes keeps a generic message.
 
 For `E0400`, push and pull diagnostics distinguish invalid calls, generic
 applications, match subjects, C imports, callable signatures and borrow
-arguments. In specifications and constants, the compiler also reports
-forbidden calls, indexing, member access, propagation, unary operations
-and invalid uses of `result`. The editor distinguishes a forbidden call
+arguments. Task diagnostics distinguish a missing async body, a spawn
+outside a scope, invalid operand syntax, the wrong handle type, and an
+attempt to spawn a join handle. A rejected prefix such as
+`await work::<i32>(42)` spans the whole operand. An unknown generic
+callee can still fail during specialization discovery before the task
+context is checked. For `await task()?`, the installed compiler can
+report a propagation error in place of the bootstrap's grouping hint.
+In specifications and constants, the compiler also reports forbidden
+calls, indexing, member access, propagation, unary operations and
+invalid uses of `result`. The editor distinguishes a forbidden call
 to a user function named `Some` from a misplaced `Some` constructor.
 The constructor name comes from a fixed rule, never from worker text.
 Missing return values and out-of-loop `break` and `continue` highlight

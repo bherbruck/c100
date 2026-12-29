@@ -8223,7 +8223,9 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
     if (tag==82) {
         i32 rule=natural(p+1,end);
         if (code==301) { return rule==1; }
-        return rule>0 && (code==400 || code==401 || code==500 || code==600 || code==700 || code==701);
+        // Keep the E0400 rule set in sync with editor.ruleNote.
+        if (code==400) { return rule>0 && rule<=71 && rule!=27 && rule!=32; }
+        return rule>0 && (code==401 || code==500 || code==600 || code==700 || code==701);
     }
     if (tag==78 || tag==77 || (tag==68 && code==302)) {
         if (code!=301 && code!=302) { return false; }

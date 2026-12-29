@@ -4440,7 +4440,7 @@ i32 cancellation(i32 t) {
     i32 a = t + 2;
     skipGroup();
     set(END, t, finish(at() - 1));
-    if (reg(POLLING) == 0 || reg(CLAUSE) != 0) { reject(400, t); }
+    if (reg(POLLING) == 0 || reg(CLAUSE) != 0) { sourceTypeError(t,NEED_ASYNC_BODY); }
     if (cancel) {
         i32 last = at() - 2;
         while (kind(a) == 40 && kind(last) == 41) {
@@ -4530,10 +4530,14 @@ i32 taskExpr(i32 t) {
     bool launch = word(t, /* spawn */ 115112097, 119110000) == 1;
     advance();
     i32 name = at();
-    if (reg(POLLING) == 0 || reg(CLAUSE) != 0) {
-        if (peek() == ID && kind(name + 1) == 40) { advance(); skipGroup(); }
-        else { advance(); }
-        fail(400, start(t), finish(at() - 1));
+    // An invalid task context precedes name resolution. Parse the
+    // complete prefix operand for the original span, including generic
+    // calls and projections, without consuming a handle or recording effects.
+    if (reg(POLLING)==0 || reg(CLAUSE)!=0 || (launch && reg(JOB_SCOPE)==0)) {
+        i32 reason=NEED_ASYNC_BODY;
+        if (reg(POLLING)!=0 && reg(CLAUSE)==0) { reason=NEED_SPAWN_SCOPE; }
+        i32 height=syntaxTree(7);
+        typeFailure(reason,start(t),finish(at()-1));
     }
     if (launch) { includeEffects(reg(CURRENT), 16); }
     else {
@@ -4550,10 +4554,9 @@ i32 taskExpr(i32 t) {
     i32 a = tree(7);
     i32 ty = valueType(a);
     set(END, t, finish(at() - 1));
-    if (launch && reg(JOB_SCOPE) == 0) { reject(400, t); }
-    if (!handle(ty) || (kind(a) != ID && kind(a) != 40) || (launch && joinHandle(ty))) {
-        reject(400, a);
-    }
+    if (kind(a) != ID && kind(a) != 40) { sourceTypeError(a,NEED_HANDLE_EXPRESSION); }
+    if (!handle(ty)) { sourceTypeError(a,NEED_TASK_HANDLE); }
+    if (launch && joinHandle(ty)) { sourceTypeError(a,NEED_COLD_TASK); }
     if (kind(a) == ID) {
         i32 binding = io_get(LEFT, a);
         if (!liveOwner(binding)) { ownershipError(RES_TASK_USED, t); }
@@ -4971,7 +4974,8 @@ i32 primary() {
     if (s == 0 && peek() == 40 && longWord(t, /* now_ticks */ 110111119, 95116105, 99107115) == 1) {
         skipGroup();
         set(END, t, finish(at() - 1));
-        if (reg(POLLING) == 0 || reg(CLAUSE) != 0 || at() != t + 3) { reject(400, t); }
+        if (reg(POLLING) == 0 || reg(CLAUSE) != 0) { sourceTypeError(t,NEED_ASYNC_BODY); }
+        if (at() != t + 3) { reject(400, t); }
         set(KIND, t, NOW_TICKS);
         if (bindingIndex()) { bindingSite(t,true); }
         set(VALUE, t, U64);
@@ -5171,7 +5175,7 @@ i32 invocation(i32 target) {
     if (jsonDiscovery()) { jsonApplication(t,s); }
     recordCall(at() - 1, target, t);
     if (asyncDecl(s)) {
-        if (reg(POLLING) == 0) { reject(400, t); }
+        if (reg(POLLING) == 0) { sourceTypeError(t,NEED_ASYNC_BODY); }
         includeEffects(reg(CURRENT), 1);
         set(VALUE, t, TASK_BASE + s);
     } else { set(VALUE, t, io_get(SYMBOL, s)); }
@@ -10425,7 +10429,7 @@ i32 statement() {
         advance();
         if (reg(POLLING) == 0) {
             skipBlock();
-            fail(400, start(t), finish(at() - 1));
+            typeFailure(NEED_ASYNC_BODY,start(t),finish(at()-1));
         }
         save(JOB_SCOPE, reg(JOB_SCOPE) + 1);
         i32 leaves = block();
@@ -25461,6 +25465,11 @@ const i32 BAD_NE_OPERANDS=63;
 const i32 EMPTY_ALLOC=64;
 const i32 EMPTY_FREE=65;
 const i32 NEED_ARENA_ALLOC=66;
+const i32 NEED_ASYNC_BODY=67;
+const i32 NEED_SPAWN_SCOPE=68;
+const i32 NEED_HANDLE_EXPRESSION=69;
+const i32 NEED_TASK_HANDLE=70;
+const i32 NEED_COLD_TASK=71;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -25489,6 +25498,11 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_ASYNC_BODY) { /* This operation requires an async function body */ irText6(8271920069592380500,8199868578157722209,2368195245197014261,7992650215785920993,7268678986454694499,121); return; }
+    if (reason==NEED_SPAWN_SCOPE) { /* spawn requires an enclosing scope */ irText4(8199868578174367859,2368195245197014261,7484322457060964197,3500632766880); return; }
+    if (reason==NEED_HANDLE_EXPRESSION) { /* Expected a named handle or a cold call */ irText5(2362586219771870277,7512447482903367777,2370508613918209889,7045462869755351137,13932); return; }
+    if (reason==NEED_TASK_HANDLE) { /* Expected a task or join handle */ irText4(2362586219771870277,8277197610209316961,7981400015752656160,1668708); return; }
+    if (reason==NEED_COLD_TASK) { /* spawn requires a cold task */ irText3(8199868578174367859,7152143949371323637,60744784466753135); return; }
     if (reason==EMPTY_ALLOC) { /* Missing argument to alloc */ irText3(7008057826979149005,8377209287218131954,439249754673263); return; }
     if (reason==EMPTY_FREE) { /* Missing argument to free */ irText3(7008057826979149005,8377209287218131954,3497686306927); return; }
     if (reason==NEED_ARENA_ALLOC) { /* Expected alloc(arena, value) */ irText4(2362586219771870277,7342421304231540321,7344160496042062062,41); return; }
@@ -33968,8 +33982,14 @@ void syntaxPath() {
 
 void syntaxArguments() {
     syntaxNeed(60);
-    syntaxType();
-    while (syntaxTake(44)) { syntaxType(); }
+    while (true) {
+        // Discovery can already have checked an inline argument when
+        // diagnosing the surrounding expression. Only synthetic tokens
+        // have this kind. Raw input still takes the full syntax walk.
+        if (peek()==INLINE_REF) { save(CURSOR,io_get(OPERAND,at())+1); }
+        else { syntaxType(); }
+        if (!syntaxTake(44)) { break; }
+    }
     syntaxNeed(62);
 }
 

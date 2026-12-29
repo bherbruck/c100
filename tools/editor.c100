@@ -1057,7 +1057,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
     if (code==301) { limit=1; }
-    if (code==400) { limit=66; }
+    if (code==400) { limit=71; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1455,6 +1455,11 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==63) { /* Incompatible operands for '!=' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646817); return; }
         if (reason==64) { /* Missing argument to alloc */ lit(7008057826979149005); lit(8377209287218131954); lit(439249754673263); return; }
         if (reason==65) { /* Missing argument to free */ lit(7008057826979149005); lit(8377209287218131954); lit(3497686306927); return; }
+        if (reason==67) { /* This operation requires an async function body */ lit(8271920069592380500); lit(8199868578157722209); lit(2368195245197014261); lit(7992650215785920993); lit(7268678986454694499); lit(121); return; }
+        if (reason==68) { /* spawn requires an enclosing scope */ lit(8199868578174367859); lit(2368195245197014261); lit(7484322457060964197); lit(3500632766880); return; }
+        if (reason==69) { /* Expected a named handle or a cold call */ lit(2362586219771870277); lit(7512447482903367777); lit(2370508613918209889); lit(7045462869755351137); lit(13932); return; }
+        if (reason==70) { /* Expected a task or join handle */ lit(2362586219771870277); lit(8277197610209316961); lit(7981400015752656160); lit(1668708); return; }
+        if (reason==71) { /* spawn requires a cold task */ lit(8199868578174367859); lit(7152143949371323637); lit(60744784466753135); return; }
         if (reason==66) { /* Expected alloc(arena, value) */ lit(2362586219771870277); lit(7342421304231540321); lit(7344160496042062062); lit(41); return; }
         if (reason==34) { /* Return value required */ lit(7056159264091222738); lit(7632412998792477420); lit(1651442); return; }
         if (reason==35) { /* Expected an enclosing loop */ lit(2362586219771870277); lit(8349589179569026913); lit(63542420936718185); return; }
