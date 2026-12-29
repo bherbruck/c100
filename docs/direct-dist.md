@@ -10,9 +10,9 @@ The C100 planner selects the project lock writer and assigns optional
 inputs to their roles before listing executable actions. Each private
 `role:slot` field refers to an original argument. Slot zero is reserved
 for fixed profiles and modes that need no argument. For example, a
-script for an async task goes to the compiler, while a file supplied
-to `run --input-file` or an endpoint supplied to `run --tcp-peer` goes
-to the executable. The launcher resolves the
+script for an async task goes to the compiler. The executable receives
+a file supplied to `run --input-file` or an endpoint supplied to
+`run --tcp-peer` or `run --tcp-listen`. The launcher resolves the
 positions without interpreting names as shell text. Appending C exports
 cannot make another position valid. Filesystem checks, proof replay and
 publication checks still apply to the selected inputs. Keep the installed
@@ -1573,7 +1573,10 @@ file. Programs that import `linux_peer` can also request one
 [outbound TCP connection](seed-platform.md#one-outbound-tcp-peer) to a
 numeric endpoint. Use `run FILE --linux-loopback --tcp-peer PIN` or
 `run --project DIR --linux-loopback --tcp-peer PIN`. A lock alone grants
-no peer. This option excludes file input, tasks, caches and TLS.
+no peer. Programs that import `linux_incoming` can use `--tcp-listen PIN`
+instead to [accept one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection).
+It grants access to any client that can reach that local endpoint.
+Both TCP options exclude file input, tasks, caches and TLS.
 No foreign adapter or C compiler is needed. For TLS, use the separate
 [OpenSSL 3 profile](seed-tls.md#use-a-project-entry) and explicit certificate grants.
 For an [outbound TLS client](seed-tls.md#outbound-tls-client), use

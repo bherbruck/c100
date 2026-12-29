@@ -56,8 +56,9 @@ none was supplied. Both recheck the source bytes and imports after
 linking, before replacing an executable or launching it. Keep directories
 and tools stable throughout. Changes after the final check can go undetected.
 
-This profile accepts a runtime file path or [one TCP peer](#one-outbound-tcp-peer)
-on `run`. It rejects async tasks, result printing, executable caches,
+On `run` this profile accepts a runtime file path,
+[one TCP peer](#one-outbound-tcp-peer) or
+[one incoming connection](#one-inbound-tcp-connection). It rejects async tasks, result printing, executable caches,
 C API exports, certificate requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
 for an OpenSSL-backed example.
 
@@ -192,6 +193,102 @@ confidentiality. Only authorize a known endpoint appropriate for the
 protocol. No listener, arbitrary destination selection, DNS, UDP or
 TLS privilege follows from this grant.
 
+### One inbound TCP connection
+
+An installed plaintext program can import
+`#extern_c i64 linux_incoming(i64 until,i64 timer);`. This authorizes
+**no bind by itself**. The launcher must supply `--tcp-listen PIN` using
+the [exact numeric format](#one-outbound-tcp-peer) above. Here the pin
+identifies a **local** address and nonzero port. Wildcards, mapped IPv6,
+multicast and scoped addresses are excluded. Only an executable declaring
+this operation accepts the flag. It cannot also declare `linux_peer`.
+TLS, DNS, inherited descriptors and outbound peer flags confer no
+listener authority. File input and listener grants cannot be combined.
+
+The grant admits **any reachable client** to that endpoint. Use a trusted
+network and firewall rules appropriate for the protocol. There is no
+remote identity check, authentication, encryption or protection against
+a client taking the sole connection. The listener can queue connections
+briefly. It closes after the first accept and drops the rest.
+
+Save the following as `main.c100`. The example expects four bytes
+`ping`, replies with `PING` and half-closes the write side. Start a new
+instance for each connection.
+
+```c100
+module incoming;
+import std.net;
+
+#extern_c i64 linux_clock();
+#extern_c i64 linux_incoming(i64 until,i64 timer);
+#extern_c i64 linux_wait(i64 key,i64 timer,i32 direction,i32 ms);
+#extern_c i64 linux_read(i64 key,slice_mut<u8> bytes);
+#extern_c i64 linux_write(i64 key,slice<u8> bytes);
+#extern_c i64 linux_shutdown(i64 key);
+#extern_c i64 linux_close(i64 key);
+
+i64 respond(i64 stream,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    u8[4] request=[0,0,0,0];
+    auto got=net.read_exact(io,stream,view_mut(request,0,4),budget);
+    if (got.error!=0) { return got.error; }
+    if (got.count!=4 || request[0]!=112 || request[1]!=105 || request[2]!=110 || request[3]!=103) { return -5; }
+    u8[4] reply=[80,73,78,71];
+    auto sent=net.write_all(io,stream,view(reply,0,4),2,budget);
+    if (sent.error!=0) { return sent.error; }
+    return linux_shutdown(stream);
+}
+
+i32 main() {
+    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_incoming,
+                           close:linux_close,handle:respond};
+    auto budget=net.deadline_with(linux_clock,5000,0);
+    i64 outcome=net.with_peer(server,budget);
+    if (outcome==0) { return 0; }
+    if (outcome==-13) { return 3; }
+    return 1;
+}
+```
+
+Use either file or project mode. These examples grant only the IPv4
+loopback address 127.0.0.2 at port 9000. A client must connect within
+five seconds and complete the exchange under that same deadline.
+
+```sh
+bin/c100 run main.c100 --linux-loopback --tcp-listen 4:7f000002:9000
+bin/c100 run --project . --linux-loopback --tcp-listen 4:7f000002:9000
+```
+
+Both forms use the same source snapshot, lock checks and final launch
+review as `--tcp-peer`. The command planner forwards only the argument
+position until launch. A separately built executable accepts the same
+flag. Never store a grant in a dependency lock. Invalid arguments exit 2.
+The example exits 3 for absent authority or an address mismatch and 1
+for other failures.
+
+The first call spends the grant, including on bind failure. A missing
+or spent grant returns `-13`. The deadline and cancellation errors match
+the outbound operation. Socket setup uses nonblocking close-on-exec TCP
+with IPv6-only mode for IPv6. The C100 worker checks the address,
+length, port and scope from `getsockname` before listening, then waits
+under one absolute deadline of at most 60 seconds. It retries interrupted
+waits, transient accepts and aborted connections. Timer readiness takes
+priority. After `accept4` the worker closes the listener, checks the
+accepted socket's local endpoint and rechecks cancellation and time
+before returning the stream key. A failure retires every acquired
+descriptor once. Cancellation is cooperative and cannot undo a bind or
+accept that has already happened.
+
+The key is an ordinary plaintext stream. The caller owns it and must
+close it. The example passes `linux_incoming` as the acquisition callback
+of `net.with_peer` so the library handles stream cleanup on normal returns
+and errors. The listener deadline does not revoke a returned stream.
+The handler uses the same deadline and timer for its own I/O.
+`net.serve` works with a borrowed listener and multiple accepts. Its Linux
+listener keys remain loopback-only. A reusable non-loopback listener,
+a remote acceptance policy and server-side TLS remain separate work.
+
 ### Ownership and waiting
 
 Both plaintext and TLS programs include the shared checked resource functions from
@@ -216,6 +313,9 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `transportClock` | `@stamp152` | Validate monotonic time and convert to whole milliseconds. |
 | `startTimer` | `@times48` | Validate the delay, arm a one-shot timer and transfer ownership or close on error. |
+| `incomingAddress` | `@incom185` | Match the local socket address to the grant. |
+| `incomingWindow` | `@incom186` | Check elapsed time and cancellation before proceeding. |
+| `incomingStream` | `@incom187` | Bind once, accept under a deadline, then close the listener before publishing the stream. |
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
 | `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
 | `confirmStream` | `@dials65` | Check the pending error and the connected peer before reporting success. |
@@ -279,7 +379,8 @@ If `endpointIdentity` rejects the returned address, `acceptStream` closes the
 peer once and returns `-13`, even if close fails. A valid peer transfers
 to the installer. Failure to install the peer leaves the listener usable.
 
-Aside from the explicit [peer option](#one-outbound-tcp-peer), a plaintext
+Aside from the explicit [peer](#one-outbound-tcp-peer) and
+[listener](#one-inbound-tcp-connection) grants, a plaintext
 program may start with no arguments or with exactly
 `--input-file PATH`. Other argument lists exit silently with status 2
 before opening a path. An invalid file reports the regular-file error
@@ -330,6 +431,7 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_listen()` | Bind nonblocking TCP to 127.0.0.1 on a kernel-selected port, listen with backlog 16 and return a listener key. |
 | `linux_listen6()` | Bind nonblocking TCP to `::1` on a kernel-selected port and return a listener key. |
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
+| `linux_incoming(until, timer)` | Consume one [listener grant](#one-inbound-tcp-connection) and return an accepted stream after closing the listener. |
 | `linux_peer(until, timer)` | Consume one [outbound grant](#one-outbound-tcp-peer) and return a confirmed TCP stream. |
 | `linux_connected(stream)` | After loopback write readiness, check SO_ERROR and getpeername. Success is 0. |
 | `linux_accept(listener)` | Return a stream key for a loopback peer in the listener’s address family or `-11` when the queue is empty. |
@@ -448,7 +550,7 @@ ordinary return, even after a handler error. A handler error takes
 precedence over a close error. Zero keys, a repeated listener key or
 positive completion statuses give `-5`. Drivers must supply fresh
 keys and handlers must leave closure to the loop. The listener grants
-no peer authentication. The Linux adapter still binds only to loopback.
+no peer authentication. The listener keys used with this helper bind only to loopback.
 
 The [platform test](../tools/test_seed_platform.py) queues two clients,
 cancels an empty wait, reuses the listener and checks a partial batch
@@ -662,7 +764,8 @@ search domains, DNSSEC, retries over TCP, caching or arbitrary name servers.
 Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. Plaintext programs need an explicit
 [peer grant](#one-outbound-tcp-peer) for an outbound remote connection.
-They have no system resolver, TLS or filesystem writes. The
+A separate [listener grant](#one-inbound-tcp-connection) permits one
+inbound connection. Plaintext programs have no system resolver, TLS or filesystem writes. The
 [separate TLS grant](seed-tls.md) supports a loopback pair or a
 [verified outbound client](seed-tls.md#outbound-tls-client). Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
