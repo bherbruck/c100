@@ -29001,6 +29001,19 @@ bool ivEnumPath(i32 test) {
     return false;
 }
 
+// Preserve only a simple lower bound on a signed integer snapshot,
+// or a conjunction of two such bounds. No field, conditional operand,
+// mutable name, exit condition or callee result is substituted here.
+bool ivEntryLower(i32 test) {
+    i32 x=ivTerm(test,2);
+    return ivTerm(test,0)==LE && ivKnown(ivTerm(test,1))==0 &&
+        ivTerm(x,0)==IV_VAR && integerWidth(ivTerm(x,4))<0;
+}
+bool ivEntryRange(i32 test) {
+    return ivEntryLower(test) || (ivTerm(test,0)==AND &&
+        ivEntryLower(ivTerm(test,1)) && ivEntryLower(ivTerm(test,2)));
+}
+
 // The current chain is newest first. Chase only facts about these
 // exact terms. A verified lo <= r <= hi can strengthen x <= y into
 // hi <= y or x <= lo. Never infer equality or a rounding direction
@@ -29043,6 +29056,16 @@ bool ivCan(i32 test,i32 depth) {
             i32 relation=ivTerm(prior,0);
             i32 a=ivTerm(prior,1);
             i32 b=ivTerm(prior,2);
+            // A successful entry guard on x also covers x+k after
+            // its addition succeeds, for k >= 0. Keep both obligations.
+            if (role==IV_REQUIRES && op==LE && ivKnown(x)==0 && ivEntryRange(prior)) {
+                i32 base=y;
+                if (ivTerm(y,0)==43) {
+                    if (ivKnown(ivTerm(y,1))>=0) { base=ivTerm(y,2); }
+                    else { if (ivKnown(ivTerm(y,2))>=0) { base=ivTerm(y,1); } }
+                }
+                if (ivLowerFact(prior,true,base,0,0,false)) { return true; }
+            }
             // A fresh usize result bounded above by zero is zero.
             // Match the exact call, even when several share a callee.
             if (op==EQ && role==IV_ENSURES && relation==LE && ivKnown(b)==0 &&
@@ -29280,7 +29303,17 @@ bool ivFits(i32 t,i32 predicate) {
     i32 ref=ivTerm(upper,1);
     if (ivRangeFits(ty,ref)) { return true; }
     if ((op==43 || op==42 || op==45) && ivEarlierGuard(ty,ref)) { return true; }
-    if (op==45) { return false; }
+    if (op==45) {
+        // The inner negation still traps on MIN. On continuation a
+        // second negation recovers the original mathematical operand.
+        i32 inner=ivTerm(ref,2);
+        if (integerWidth(ty)<0 && ivTerm(ref,0)==45 && ivKnown(ivTerm(ref,1))==0 &&
+            ivTerm(inner,0)==45 && ivKnown(ivTerm(inner,1))==0) {
+            i32 x=ivTerm(inner,2);
+            return ivSignedEndpoint(x,ty) || ivEarlierGuard(ty,x);
+        }
+        return false;
+    }
     if (op==43 && ivTerm(ref,0)==43 && ivLiteral(ivTerm(ref,2))==0 &&
         ivEarlierGuard(ty,ivTerm(ref,1))) { return true; }
     if (op==43 && ivSpace(ty,ref,0)) { return true; }
@@ -30056,6 +30089,10 @@ bool ivLowerFact(i32 test,bool yes,i32 ref,i64 need,i32 depth,bool link) {
     }
     if (op!=60 && op!=LE) { return false; }
     if (!yes) { i32 tmp=a; a=b; b=tmp; }
+    // a <= b gives b-a >= 0. The subtraction's own guard is
+    // independent. Only a strict order gives a positive distance.
+    if (ivTerm(ref,0)==45 && ivTerm(ref,1)==b && ivTerm(ref,2)==a &&
+        (need==0 || (need==1 && (op==60)==yes))) { return true; }
     if (b!=ref) { return false; }
     if (ivKnown(a)<0) {
         return link && a!=ref && ivMinimum(a,need,false);
@@ -30071,7 +30108,8 @@ bool ivMinimum(i32 ref,i64 need,bool link) {
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0) {
         ivTick();
-        if (ivFact(f,0)==IV_SOURCE &&
+        if ((ivFact(f,0)==IV_SOURCE ||
+            (ivFact(f,0)==IV_REQUIRES && ivEntryRange(ivFact(f,1)))) &&
             ivLowerFact(ivFact(f,1),ivFact(f,7)!=0,ref,need,0,link)) { return true; }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
@@ -30881,6 +30919,13 @@ i32 ivCall(i32 t,i32 depth) {
         }
         q=io_get(RIGHT,q);
     }
+    // The entry predicate was checked before the call. Retain it
+    // only if it is the sole new fact on this path. Returning restores
+    // this prefix and discards any other assumptions made in the body.
+    i32 entry=iv(IV_CHAIN);
+    if (fresh && outer && pure && entry!=saved && entry!=0 && !ivExpired() &&
+        ivFact(entry,4)==saved && ivFact(entry,0)==IV_REQUIRES && ivFact(entry,7)==1 &&
+        ivFact(entry,2)==t && ivEntryRange(ivFact(entry,1))) { saved=entry; }
     i32 value=0;
     i32 level=iv(IV_INLINE_DEPTH);
     bool inlineCall=fresh && pure && ivFn(child,9)>0 &&
