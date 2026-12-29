@@ -8856,11 +8856,24 @@ void proveTermination() {
     }
     s = reg(TERMS);
     i32 failed = 0;
+    i32 cycleHead = 0;
     while (s != 0) {
-        if (io_get(OPERAND, s + 1) != 0) { failed = s; }
+        if (io_get(OPERAND, s + 1) != 0) {
+            failed = s;
+            // Reuse the exhausted ready queue to restore declaration
+            // order. Inferred helpers have no declaration promise.
+            if (jsonDiscovery() && io_get(TYPE_BINDING,s+1)/256%128 == 0) {
+                set(PUBLIC,s+1,cycleHead);
+                cycleHead=s;
+            }
+        }
         s = io_get(LINK, s + 1);
     }
-    if (failed != 0) { noteProof(TERM_CYCLE); unproved(failed); }
+    if (failed != 0) {
+        if (jsonDiscovery()) { save(TERMS,cycleHead); }
+        noteProof(TERM_CYCLE);
+        unproved(failed);
+    }
     // A reached helper can depend on facts at its incoming calls. Its
     // private proof is not a declaration promise or a global proof of
     // the helper's own arithmetic for inventory or unrelated callers.
@@ -27673,6 +27686,24 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
                 irByte(44);
                 set(VM_FRAME,base+JSON_OBLIGATION,TERMINATES);
                 jsonDiagnostic(700,begin,end,0,0,0,note,0);
+                // The first pair is already written. Match the reference
+                // diagnostic cap of 100 reports, including that pair.
+                i32 cycleItem=reg(TERMS);
+                i32 pairs=1;
+                while (cycleItem!=0 && pairs<50) {
+                    cycleItem=io_get(PUBLIC,cycleItem+1);
+                    if (cycleItem!=0) {
+                        i32 first=start(io_get(ARITY,cycleItem+1));
+                        i32 last=finish(io_get(VALUE,cycleItem+1));
+                        irByte(44);
+                        set(VM_FRAME,base+JSON_OBLIGATION,TERM_CYCLE);
+                        jsonDiagnostic(700,first,last,0,0,0,note,0);
+                        irByte(44);
+                        set(VM_FRAME,base+JSON_OBLIGATION,TERMINATES);
+                        jsonDiagnostic(700,first,last,0,0,0,note,0);
+                        pairs=pairs+1;
+                    }
+                }
             } else { if (site!=0) {
                 irByte(44);
                 set(VM_FRAME,base+JSON_OBLIGATION,io_get(VM_FRAME,base+JSON_PENDING_KIND));

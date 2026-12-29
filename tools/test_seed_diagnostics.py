@@ -2797,6 +2797,44 @@ i32 main(){
     print("Checked strict subtraction and halving across all unsigned widths")
 
 
+def termination_cycles(cli, zero):
+    """Report all blocked promises, in source order, up to 100 rows."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "app.c100"
+
+        def compare(body, count):
+            path.write_text("module app; /* λ */\r\n" + body)
+            expected, actual = [json.loads(run(cc, "check", path, "--json", status=int(count>0)))
+                                for cc in (zero, cli)]
+            assert expected == actual, (body[:150], expected["diagnostics"][:6], actual["diagnostics"][:6])
+            rows = actual["diagnostics"]
+            assert len(rows) == min(count * 2, 100)
+            for graph, term in zip(rows[::2], rows[1::2]):
+                assert graph["message"] == "acyclic call graph unknown"
+                assert term["message"] == "termination unknown"
+                assert (graph["start"], graph["end"]) == (term["start"], term["end"])
+
+        def worker(name, expr, promised=True):
+            flags = "#pure #terminates " if promised else "#pure "
+            return f"{flags}u32 {name}(u32 x){{return {expr};}}\n"
+
+        a, b = worker("a", "b(x)"), worker("b", "a(x)")
+        compare(a + b, 2)
+        compare(b + worker("id", "x") + a, 2)
+        compare(worker("caller", "a(x)") + a + b, 3)
+        compare(a + worker("b", "a(x)", False), 1)
+        compare(a + worker("b", "x"), 0)
+        for n in (49, 50, 51):
+            compare("".join(worker(f"f{i}", f"f{i}(x)") for i in range(n)), n)
+        # A cycle in a dependency and another in its importer retain
+        # independent file-relative spans and the graph's report order.
+        path.with_name("graph.c100").write_text("module graph; " + a + b)
+        path.write_text("module app; import graph; " + worker("local", "local(x)"))
+        expected, actual = [json.loads(run(cc, "check", path, "--json", "--root", path.parent, status=1))
+                            for cc in (zero, cli)]
+        assert actual == expected and len(actual["diagnostics"]) == 6
+
+
 def secondary_proof_messages(cli, zero):
     """The unproved summary and the underlying obligation are independent."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2945,6 +2983,7 @@ def effect_obligation_messages(cli, zero):
     empty_guards(cli, zero)
     divisor_trials(cli, zero)
     decreasing_strides(cli, zero)
+    termination_cycles(cli, zero)
     secondary_proof_messages(cli, zero)
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory) / "case.c100"
