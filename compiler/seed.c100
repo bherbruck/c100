@@ -8846,10 +8846,11 @@ i32 loopStatement(i32 t) {
     // The condition is inside the generated for loop, so continue
     // reevaluates it and both jumps target the innermost loop.
     set(PUBLIC, t, at());
-    if (reg(LOOP_OWNED) != reg(OWNED)) {
-        skipBlock();
-        fail(500, start(t), finish(at() - 1));
-    }
+    // A guard can transfer ownership on both outcomes. Backedges
+    // target the state before it runs. Breaks join its false edge.
+    // Index the latter by the while token so nested loops are separate.
+    i32 exitOwners = reg(OWNED);
+    set(OPERAND, t, exitOwners);
     save(LOOPS, reg(LOOPS) + 1);
     i32 ignored = block();
     if (deferred) {
@@ -8866,7 +8867,7 @@ i32 loopStatement(i32 t) {
         ivNote(-2,t,test,0);
     }
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
-    save(OWNED, reg(LOOP_OWNED));
+    save(OWNED, exitOwners);
     save(LOOP_OWNED, outerOwners);
     save(LOOP_TOKEN, outerToken);
     if (irMode()) { irLoopEnd(t,ignored); }
@@ -8952,7 +8953,9 @@ i32 statement() {
         if (inventoryMode() && k==BREAK) { set(VM_OP,reg(LOOP_TOKEN),-1); }
         advance();
         expect(59);
-        if (reg(OWNED) != reg(LOOP_OWNED)) {
+        i32 expected = reg(LOOP_OWNED);
+        if (k == BREAK) { expected = io_get(OPERAND, reg(LOOP_TOKEN)); }
+        if (reg(OWNED) != expected) {
             save(CURSOR, io_get(PUBLIC, reg(LOOP_TOKEN)));
             skipBlock();
             fail(500, start(reg(LOOP_TOKEN)), finish(at() - 1));
