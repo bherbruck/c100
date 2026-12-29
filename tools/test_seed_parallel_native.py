@@ -208,7 +208,7 @@ def closed_fds(trace):
     return re.findall(r"^close\((\d+)\)", trace, re.M)
 
 
-def inject(folder, exe, fault, workers, text, *, pooled=False):
+def inject(folder, exe, fault, workers, text, *, pooled=False, trap_span=None):
     # Observe just the parent, including repeated waits on the same PID.
     log = folder / "trace"
     # A sibling exiting can cause a kernel restart of wait4. strace
@@ -263,8 +263,11 @@ def inject(folder, exe, fault, workers, text, *, pooled=False):
     if "EINTR" in fault:
         assert (attempt.returncode, attempt.stdout, attempt.stderr) == (0, b"0\n", b"")
     else:
-        start = text.index("parallel_")
-        end = text.index(";", start)
+        if trap_span is None:
+            start = text.index("parallel_")
+            end = text.index(";", start)
+        else:
+            start, end = trap_span
         expected = f"T0007 at [{start},{end})\n".encode()
         assert (attempt.returncode, attempt.stdout, attempt.stderr) == (101, b"", expected), (
             fault, attempt, trace)
@@ -358,6 +361,51 @@ def counts(folder, exe, expected, wanted, isolated=False):
         assert trace.count("socketpair(") == trace.count("shutdown(") == wanted, trace
         assert trace.count("close(") == 2 * wanted, trace
         assert trace.count("mmap(") == trace.count("munmap(") == int(wanted > 0), trace
+
+
+def trap_routing(folder, stream, tools):
+    # With a single failing input, no other job can set the stop bit
+    # on behalf of the failing worker. Observe it before publication.
+    contract = "#requires(x != 1)"
+    text = ORDERED.replace(" #requires(x != 4)", "")
+    first = text.index(contract)
+    last = first + len(contract)
+    src = folder / "route.c100"
+    src.write_text(text)
+    expected = run(ZERO, "run", src, "--print-result", status=101)
+    assert expected == (b"", f"T0004 at [{first},{last})\n".encode())
+    publish = b"define internal void @trapPublish(i32 %depth, i64 %slot, i64 %tag, i64 %first, i64 %last) {\n"
+    check = b"""  %counter = load ptr, ptr @jobClaims
+  %claim = load atomic i32, ptr %counter acquire, align 4
+  %stopped = icmp slt i32 %claim, 0
+  br i1 %stopped, label %publish, label %premature
+premature:
+  call void @exit(i32 98)
+  unreachable
+publish:
+"""
+    for mode in ("--print-result", "--isolated-result"):
+        ir = watch_output(command([stream, mode], text.encode()))
+        assert ir.count(publish) == 1
+        ir = ir.replace(publish, publish + check)
+        for level in (0, 2):
+            _, exe = compile_module(folder, "worker-trap", ir, level, tools)
+            assert run(exe, status=101) == expected
+            if mode == "--print-result":
+                # Cleanup failure wins over the worker's trap but keeps
+                # its source span. Still close, reap and unmap everything.
+                inject(folder, exe, "shutdown:error=EIO:when=2", 3, text,
+                       pooled=True, trap_span=(first, last))
+
+    # Force just the handler's own depth check on a serial failure.
+    # It must return a resource error without calling @guard recursively.
+    serial = text.replace("add_five, 3", "add_five, 1")
+    ir = watch_output(command([stream, "--print-result"], serial.encode()))
+    entry = b"call i64 @traps79(i32 0,"
+    assert ir.count(entry) == 1
+    broken = ir.replace(entry, entry.replace(b"i32 0", b"i32 512"))
+    _, exe = compile_module(folder, "trap-depth", broken, 0, tools)
+    assert run(exe, status=101) == (b"", expected[1].replace(b"T0004", b"T0007"))
 
 
 def imported_outcome(folder, stream, tools):
@@ -1878,7 +1926,14 @@ void pooledPolicy(){
     #check(!retirePool(304,3,idle,startPool,failedDrop));
     #check(!retirePool(304,3,idle,failPool,unmapPool));
 }
+void rejectTrap(usize record,usize code,usize start,usize end){#check(false);}
+void taggedTrap(usize record,usize code,usize start,usize end){
+    #check(record==9 && code==260 && start==30 && end==34);
+}
 void batchPolicy(){
+    #check(routeBatchTrap(0,260,30,34,yesInput,badAction,rejectTrap)==4);
+    #check(routeBatchTrap(0,260,30,34,noInput,badAction,rejectTrap)==7);
+    #check(routeBatchTrap(9,260,30,34,badInput,idle,taggedTrap)==256);
     pooledPolicy();
     #check(!isolatedBatch(0,5,3,badRead,unexpected,forbidStart,noOutcome,discardCopy));
     #check(!isolatedBatch(8,5,1,badRead,unexpected,forbidStart,noOutcome,discardCopy));
@@ -1992,6 +2047,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("trap-publish", POLICY_CASE.replace("badInput,idle,taggedTrap", "badInput,idle,rejectTrap")),
         ("packet-duplicate", POLICY_CASE.replace("denyPacketRun,noTransfer,snapshotRelease", "denyPacketRun,noTransfer,forbiddenInput")),
         ("snapshot-stat", POLICY_CASE.replace("errorInput,denyFetch,snapshotRelease", "errorInput,denyFetch,forbiddenInput")),
         ("snapshot-partial", POLICY_CASE.replace("brokenFetch,snapshotRelease", "brokenFetch,forbiddenInput")),
@@ -2120,11 +2176,11 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 79
+    assert len(definitions) >= 80
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
-               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "solos", "doors", "teams", "apply", "audit"}),
+    modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
+               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "traps", "reaps", "gates", "works", "solos", "doors", "teams", "apply", "audit"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
                         ("--input-tcp", {"socks", "tcpin", "pinip", "pinok", "drops"})):
@@ -2158,11 +2214,14 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
-        if prefix in ("range", "stage", "admit", "plain"):
+        if prefix in ("range", "stage", "admit", "plain", "traps"):
             expected = expected.replace(b'"no-builtins" {', b'"no-builtins" "warn-stack-size"="8192" {', 1)
+        if prefix == "traps":
+            expected, count = re.subn(rb"call void @guard\([^\n]+\)\nunreachable\n", b"ret i64 7\n", expected)
+            assert count == 2
         if prefix in ("admit", "plain"):
             expected, count = re.subn(rb"call void @guard\([^\n]+\)\nunreachable\n", b"ret i64 0\n", expected)
             assert count == (14 if prefix == "admit" else 27)
@@ -2183,7 +2242,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2240,11 +2299,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2315,6 +2374,16 @@ def checked_policy(folder, stream, tools):
         invalid = core_first + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
+    original = definitions[79]
+    for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
+                     original.replace(b"i64 %p", b"ptr %p", 1),
+                     original.replace(b"i1 false, i32 2,", b"i1 false, i32 1,", 1),
+                     original.replace(b"unreachable", b"ret i64 7", 1),
+                     original.replace(b"@guard", b"@f1", 1), b""):
+        assert modified != original
+        invalid = starting_at(b"fail") + b"\0" + pack_ir.replace(original, modified)
+        assert command([pack, "--modules"], invalid, 2) == b""
+        assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     original = definitions[47]
     for modified in (original.replace(b"{ ptr, i64 }", b"i64", 1),
                      original.replace(b"i1 false, i32 6,", b"i1 false, i32 1,", 1),
@@ -2357,6 +2426,7 @@ def main():
         exercise(folder, stream, tools)
         inherited_links(folder, stream, tools)
         imported_outcome(folder, stream, tools)
+        trap_routing(folder, stream, tools)
         malformed_outcomes(folder, stream, tools)
         pool_pressure(folder, stream, tools)
         checked_policy(folder, stream, tools)

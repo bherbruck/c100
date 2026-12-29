@@ -245,6 +245,7 @@ job adapter passes the original caller depth unchanged.
 | `stopChild` | `@stops19` | Shut down one pool endpoint, close it and join its worker even on error. |
 | `runClaims` | `@works20` | Claim a shared index, invoke its job and stop on exhaustion or cancellation. |
 | `runSerial` | `@solos70` | Invoke each job in order and stop immediately on cancellation. |
+| `routeBatchTrap` | `@traps79` | Stop claims and publish a worker failure, or drain the owner's pool and choose the public trap number. |
 | `validBatchRanges` | `@works21` | Check nonempty addresses, alignment, exclusive end overflow and overlap. |
 | `awaitStart` | `@doors22` | In an isolated child, close the writer, await EOF and check the start decision. |
 | `isolatedBatch` | `@teams45` | Reserve shared storage, launch and join workers, stage successful words and release the mapping. |
@@ -353,6 +354,15 @@ trapped. Idle workers may share index zero with a real job. The owner
 only rescans earlier slots on a second or later failure, with at most
 120 comparisons for 16 workers. Only `parallel_try_map` can report
 cancellation. Success and cancellation carry zero span words.
+
+On a failed guard the checked `routeBatchTrap` policy uses the presence
+of a private record to identify a worker. It requests an atomic stop
+before publishing the span and full tagged code with release ordering.
+It returns 256 to the adapter, which exits an isolated worker or resets
+the pooled worker's stack. The owner, including a serial caller with an
+idle pool, drains the pool before reporting the low byte of the code.
+The isolated owner has already joined its children. If cleanup fails,
+`T0007` replaces the original trap while retaining its source span.
 
 A trap's private status word stores the public number (1 through 14)
 in the low byte. The upper 24 bits hold the defining file's start
@@ -516,7 +526,11 @@ The `//+isol` and `//+send` blocks supply isolated batch setup and shared
 `//+team` to acquire or reuse shared storage, `//+fork` for worker
 launch and `//+halt` for teardown. Both parallel modes use `//+jobs` to reconcile
 the claim counter with the slots and `//+scan` to validate individual
-reports and select the winner.
+reports and select the winner. The `//+fail` block routes failures in
+both modes. The packer checks its four scalar arguments, three callbacks
+and exact depth and remainder guard sequences. It translates the two
+failure exits to `ret i64 7` so the handler cannot call `@guard`
+recursively. The condition checks and branch targets remain intact.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
