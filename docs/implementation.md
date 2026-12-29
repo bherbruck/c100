@@ -280,9 +280,10 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | examples | `gunzip.c100` | C100 | Decode the gzip stream with std.compress for package verification. |
 | tools | `gzip_host.c verify_package.c` | Port | Replace hosted file streaming and tar comparison with C100 file APIs. |
 | std | `async.c100 channels.c100 core.c100 io.c100 mem.c100 net.c100 slice.c100 stream.c100` | C100 | Library types, memory, tasks and stream operations. |
-| std | `workers.c100` | C100 | Compute bounded worker counts from explicit host limits, requested parallelism and batch size. The library makes no platform calls. |
+| std | `workers.c100` | C100 | Compute bounded worker counts from explicit host limits, requested parallelism and batch size. Encode scalar jobs and validate ordered replies. The library makes no platform calls. |
 | std | `base64.c100 compress.c100 csv.c100 dns.c100 http.c100 json.c100 position.c100 text.c100 url.c100 utf8.c100 ws.c100` | C100 | Codecs, source positions and protocol parsing. |
 | std | `fuzz.c100 math.c100 proof.c100 real.c100 search.c100 test.c100` | C100 | Algorithms, proofs and independent test utilities. |
+| tests/parallel | `async_jobs.ll` | Test | Private binding between the async join prototype and the installed LLVM worker pool. |
 | examples/c-api | `caller.c` | Test | External C consumer of the generated header. |
 | examples/c-imports | `adapter.c` | Test | Explicit foreign import implementation. |
 | examples/network | `deadline_host.c deadline_script.c loopback.c script.c` | Test | Trusted loopback grants and deterministic socket fixtures. |
