@@ -459,11 +459,17 @@ but borrowing any element from it traps with `T0006` at the subscript.
 A bad range traps first, before the index expression runs. Indexing
 a mutable slice counts as an external effect even for a shared loan.
 
-The seed reserves a temporary view while computing a subscript. If the
-index expression must also borrow the source for mutation, use a named
-mutable slice and pass that same slice to the index function, or
-compute the index before creating the view. Stage zero accepts some
-such expressions directly.
+In `view(p, 0, 1)[choose(p)]`, a temporary borrow of the named slice
+`p` by `choose` ends before the element access. If `choose` changes an
+element, the read sees that change. Using the backing array through a
+conflicting path while computing the index still fails. Views of deeper
+projections keep the conservative reservation.
+
+When a subview directly initializes a local, the source stays reserved
+while both bounds are evaluated. In `auto q = view_mut(p, 0, a.len);`
+the last use of `p` can precede the read of its backing array's length.
+A later use of `p` can make the same read a loan conflict. Passing that
+view to another function also keeps the parent live through the bounds.
 
 ## Allocation and effects
 

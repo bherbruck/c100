@@ -337,11 +337,14 @@ def main():
         src.write_text(PREFIX+"i32 main(){"+LOCAL+"auto q=&c.items;"
                        "auto f=fn[q]()->u8{return (*q)[1];};auto value=f();return 0;}")
         check(src)
-        # The seed conservatively reserves an immediate view across
-        # its subscript. The same read via a named slice works above.
-        src.write_text(PREFIX+"i32 main(){"+MUT+"auto p=&mut view_mut(s,0,2)[slot(&s[0])];return 0;}")
-        check(src, stages=STAGES[:1])
-        check(src, "E0500", STAGES[1:])
+        # A temporary shared read through s ends before the exclusive
+        # element address forms. Reading through its root is a conflict.
+        body = PREFIX+"i32 main(){"+MUT+"auto p=&mut view_mut(s,0,2)[slot(&s[0])];"
+        src.write_text(body+"return 0;}")
+        check(src)
+        compare(src, out, body+"*p=42;return cast<i32>(a[1]);}")
+        src.write_text(body.replace("slot(&s", "slot(&a")+"return 0;}")
+        check(src, "E0500")
         # A rejected move during indexing never reaches the C backend.
         src.write_text(PREFIX+"i32 main(){"+HEAP+"auto p=&c.items[release(move c)];return 0;}")
         out.write_bytes(b"previous")
