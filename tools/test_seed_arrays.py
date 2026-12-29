@@ -114,6 +114,26 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
     path.write_text(SCOPES)
     compare(path, out, 42)
 
+    # The first inferred matrix with three rows has type 3301378.
+    # Its file-wide C typedef starts at late slot 28722. These two
+    # names hash to that same slot in the completed root index.
+    # Force lookup of both the displaced name and the next probe,
+    # then redeclare the matrix in a different function.
+    filler = "".join(f"i32 padding{i}(){{return {i};}}" for i in range(140))
+    matrix = "auto rows=[[10,11],[12,13],[14,15]];"
+    prefix = ("module overlap;" + filler +
+              "i32 A0Ik(i32 x){return x+10;}i32 AVbE(i32 x){return x+17;}"
+              "i32 answer(){" + matrix + "return A0Ik(AVbE(rows[2][1]));}")
+    path.write_text(prefix + "i32 main(){" + matrix + "return answer()+rows[0][0]-10;}")
+    compare(path, out, 42)
+    for bad, code in [("return BUMa(0);", "E0301"), ("i32 AVbE=0;return 0;", "E0302"),
+                      ("return A0Ik();", "E0400")]:
+        path.write_text(prefix + "i32 main(){" + bad + "}")
+        check(path, code)
+        for stage in STAGES[1:]:
+            failure = run(stage, "emit-c", path, status=1)
+            assert code.encode() in failure.stderr and not failure.stdout, failure
+
     items = ",".join(str(i) for i in range(256))
     path.write_text("module limit; i32 main(){u8[256] bytes=[" + items + "];"
                     "bytes[255]=42;#check(bytes.len==256);return cast<i32>(bytes[255]);}")

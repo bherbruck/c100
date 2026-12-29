@@ -1258,6 +1258,23 @@ layouts in the host and stream adapters. An installed compiler must
 still be able to read the compiler source used for the upgrade. Build
 an intermediate release first if that source exceeds its token budget.
 
+### Root name lookup during C generation
+
+After declaration checking, the compiler indexes the completed root
+scope of large programs in the late array typedef table. This avoids
+scanning thousands of declarations per body reference when regenerating
+the compiler. Only an exact match of the linked scope head enters the
+index. Local bindings and earlier scopes retain their original order.
+A probe cluster exceeding 64 entries leaves the entire index unpublished.
+
+Each slot holds zero, a declaration token, or an array type ID. The
+ranges are disjoint. A new file-wide wrapper can replace a declaration
+token just as it can occupy an empty slot. If lookup encounters a
+wrapper, it restarts at the original root scope. This preserves all
+typedef slots and the order and meaning of generated C. The
+[array regression](../tools/test_seed_arrays.py) forces two names
+and a matrix wrapper into the same bucket.
+
 ## Host boundary
 
 The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.

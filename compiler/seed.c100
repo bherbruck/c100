@@ -903,10 +903,11 @@ i32 equal(i32 a, i32 z) {
     return 1;
 }
 
-// Non-C checks can use the dormant late-typedef region after the
-// complete root scope is fixed. A negative head publishes the table.
-// C emission uses a positive flag and live snapshots have their own
-// index. Empty or partially constructed tables never affect lookup.
+// Publish the completed root index as -head. When C emission starts
+// hoisting wrappers it changes that marker to 1+head. In either phase
+// head zero means no index, including partially constructed tables.
+// Root entries are token IDs. Larger array type IDs may evict them.
+// Live snapshots retain their own index.
 const i32 ROOT_SLOTS=131071;
 const i32 ROOT_PROBES=64;
 
@@ -922,7 +923,7 @@ i32 rootBucket(i32 t) {
 }
 
 void indexRootScope() {
-    if (cTranslation() || liveMode() || reg(LEX_NEXT)<1024) { return; }
+    if (liveMode() || reg(LEX_NEXT)<1024) { return; }
     i32 head=io_get(SYMBOL,1);
     i32 s=head;
     i32 count=0;
@@ -950,6 +951,9 @@ i32 rootLookup(i32 t) {
     while (probes<ROOT_PROBES) {
         i32 s=io_get(PATH_BYTES,LATE_ARRAYS+1+nameSlot);
         if (s==0) { return 0; }
+        // A wrapper may have displaced any member of the probe chain.
+        // Retry the exact linked scope rather than inferring absence.
+        if (s>=ARRAY_BASE) { return -1; }
         if (equal(t,s)==1) {
             if (navigating()) { navUse(t,s); }
             return s;
@@ -964,11 +968,15 @@ i32 lookupIn(i32 t, i32 s) {
     i32 indexed = 0;
     if (liveMode()) { indexed = io_get(VM_FRAME,LIVE_ROOT); }
     i32 root= -io_get(PATH_BYTES,LATE_ARRAYS);
+    if (root<0) { root= -root-1; }
     while (s != 0) {
         if (s == indexed) { return liveLookup(t); }
         // Local prefixes, earlier snapshots, imported scopes and
         // record fields use the original links until this exact head.
-        if (s == root) { return rootLookup(t); }
+        if (s == root) {
+            i32 found=rootLookup(t);
+            if (found>=0) { return found; }
+        }
         if (equal(t, s) == 1) {
             if (navigating()) { navUse(t,s); }
             return s;
@@ -2642,7 +2650,9 @@ bool newArrayWrapper(i32 k) {
         i32 here=LATE_ARRAYS+1+rowSlot;
         i32 prev=io_get(PATH_BYTES,here);
         if (prev==k) { return false; }
-        if (prev==0) { set(PATH_BYTES,here,k); return true; }
+        // The typedef set owns every slot. An index entry has the
+        // same insertion semantics as an empty slot, even on fallback.
+        if (prev<ARRAY_BASE) { set(PATH_BYTES,here,k); return true; }
         rowSlot=(rowSlot+1)%LATE_SLOTS;
         if (rowSlot==startSlot) { reject(200,at()); }
     }
@@ -74774,7 +74784,10 @@ void compile(i32 profileFirst,i32 profileStop) {
     set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
     // Channel 260 defers the generated C suffix until all the
     // file-level wrappers have been written on channel 261.
-    if (cTranslation()) { set(PATH_BYTES,LATE_ARRAYS,1); put(260); }
+    if (cTranslation()) {
+        set(PATH_BYTES,LATE_ARRAYS,1-io_get(PATH_BYTES,LATE_ARRAYS));
+        put(260);
+    }
     visitModules(Phase.Bodies);
     benchStamp(804);
     // Specialized copies are private. A command can only address root declarations.
