@@ -14202,7 +14202,7 @@ i32 liveReload(i32 rev,bool grow) {
     if (status == 0) {
         // Start tracking before the first store. Older adapters do not
         // offer page enumeration, so visitModules falls back to full checks.
-        if (liveProject() && !native && !liveRequired()) { i32 tracking=io_lock(56,-1,0); }
+        if (liveProject() && !liveRequired()) { i32 tracking=io_lock(56,-1,0); }
         // A watched server probes the last attempt, including missing
         // dependencies of a rejected candidate. Start the new list in
         // the worker so failed fork or tool setup keeps the prior list.
@@ -31079,7 +31079,7 @@ void visitModules(Phase phase) {
     i32 before=0;
     bool hit=false;
     if (phase==Phase.Bodies && liveProject() && m!=1 && !liveRequired() &&
-        !liveNative() && reg(TEMPLATES)==0 && io_get(VM_FRAME,LIVE_SIMPLE)==0 &&
+        reg(TEMPLATES)==0 && io_get(VM_FRAME,LIVE_SIMPLE)==0 &&
         io_get(VM_FRAME,LIVE_MIXED)==0 && io_lock(56,11776,0)==11776) {
         before=projectSave(0);
         hit=before!=0 && projectMatch(before);

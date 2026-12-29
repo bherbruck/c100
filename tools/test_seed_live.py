@@ -221,6 +221,7 @@ def live_session(cli, *args):
 
         try:
             assert query()["revision"] == 1
+            query.pid = proc.pid
             yield query
             out, err = proc.communicate("quit\n", timeout=10)
             assert proc.returncode == 0 and not out and not err
@@ -1284,9 +1285,22 @@ i32 main(){u8[2] a=[literal(),0];return lib.inc(cast<i32>(a[0]));}
             assert ask("call main")["value"] == 102
             for rev, number in enumerate((102, 103), 1):
                 entry.write_text(original.replace("101", str(number)))
+                if backend and rev == 2:
+                    # Exhaust the worker's descriptors during a patch.
+                    # Neither the new image nor its prefix may be published.
+                    from test_seed_live_native import limit_fds
+                    files = Path(f"/proc/{ask.pid}/fd")
+                    count = len(list(files.iterdir()))
+                    with limit_fds(ask.pid, count + 4):
+                        failed = ask("reload 2", False)
+                    assert failed["error"] == "worker failed", failed
+                    assert failed["revision"] == 2 and ask("call main")["value"] == 103
+                    assert len(list(files.iterdir())) == count
                 reply = ask(f"reload {rev}")
-                assert reply["semantic_reused"] == (0 if backend else 1), reply
-                assert reply["semantic_checked"] == (3 if backend else 2), reply
+                if backend:
+                    assert reply["native_emitted"] == 1 and reply["native_reused"] == 2, reply
+                assert reply["semantic_reused"] == 1, reply
+                assert reply["semantic_checked"] == 2, reply
                 assert ask("call main")["value"] == number + 1
 
             # A bad literal has the same width and passes the edit filter.
@@ -1297,7 +1311,7 @@ i32 main(){u8[2] a=[literal(),0];return lib.inc(cast<i32>(a[0]));}
             assert ask("call main")["value"] == 104
             entry.write_text(original.replace("101", "104"))
             again = ask("reload 3")
-            assert again["semantic_reused"] == (0 if backend else 1), again
+            assert again["semantic_reused"] == 1, again
             assert ask("call main")["value"] == 105
 
             # Same-length dependency edits and invalid dependencies must
