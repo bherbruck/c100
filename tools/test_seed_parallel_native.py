@@ -6859,6 +6859,11 @@ def pair_equivalence(pack, source):
     samples = [raw[a] + raw[b] + raw[c] for a, b in pairs for other, c in pairs if b == other]
     samples.extend(symbol * 7 for symbol in raw[128:])
     samples.extend([b" " * n for n in (1, 2, 3, 4, 5, 191, 192, 193)])
+    # Stress second-pass matches on both sides of protected operands.
+    # b99999 uses tag 511 and each repeated operand encodes a zero delta.
+    for symbol in raw[128:]:
+        samples.extend([symbol + b"b99999b99999" + symbol,
+                        symbol * 2 + b"x50176x50121" + symbol * 3])
     prefix = b"    //|"
 
     def block(data):

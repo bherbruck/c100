@@ -5240,6 +5240,9 @@ bool generated(i32 p) {
 // Each pass is then a set of independent rules, with repeated matches
 // of the same pair still resolved left to right. The frozen dictionary
 // uses 13 passes. Bank 1 slots 0..3 belong to the archive protocol.
+// Rows and columns are 9-bit symbols, including tagged label bytes.
+// Only ordinary byte pairs have rules. All other cells remain zero.
+// The largest lookup index is 4 + 511 + 512*511 = 262147.
 i32 pairPasses() {
     auto dict=irPairs();
     i32 passes=0;
@@ -5250,18 +5253,18 @@ i32 pairPasses() {
         i32 right=pair/256;
         // Raw templates are ASCII. Every other input must be created
         // by an earlier rule. Untouched entries in this bank are zero.
-        if (left==127 || right==127 || left>=code || right>=code || io_get(1,4+pair)!=0) { return 0; }
+        if (left==127 || right==127 || left>=code || right>=code || io_get(1,4+left+512*right)!=0) { return 0; }
         i32 pass=1;
         i32 prior=128;
         while (prior<code) {
             i32 earlier=dict[cast<usize>(prior-128)];
             if (left==prior || right==prior || left==earlier/256 || right==earlier%256) {
-                i32 level=io_get(1,4+earlier)/256;
+                i32 level=io_get(1,4+earlier%256+512*(earlier/256))/256;
                 if (pass<=level) { pass=level+1; }
             }
             prior=prior+1;
         }
-        i32 ignored=io_set(1,4+pair,pass*256+code);
+        i32 ignored=io_set(1,4+left+512*right,pass*256+code);
         if (passes<pass) { passes=pass; }
         code=code+1;
     }
@@ -5316,28 +5319,46 @@ i32 labelDeltas(i32 size) {
 
 // The write cursor never overtakes the read cursor. An unchanged
 // prefix is already in place. A missing pair has pass zero.
+// Stream two consecutive passes together. Hold the first pass's
+// pending symbol in left. Feed each finalized symbol to the second
+// pass, which can only replace the latest output (last) or append.
+// A new code cannot participate again in the pass that made it.
+// Keep last tagged even when the final store strips the label tag.
+// If the pass count is odd, the final second pass has no rules.
 i32 encode(i32 size,i32 passes) {
     size=labelDeltas(size);
     i32 pass=1;
     while (pass<=passes && size>1) {
-        i32 i=0;
+        i32 i=1;
         i32 n=0;
-        while (i<size) {
-            i32 value=io_get(0,i);
-            i=i+1;
-            if (value<256 && i<size && io_get(0,i)<256) {
-                i32 rule=io_get(1,4+value+256*io_get(0,i));
-                if (rule/256==pass) {
+        i32 left=io_get(0,0);
+        i32 last=0;
+        while (i<=size) {
+            i32 value=left;
+            if (i<size) {
+                left=io_get(0,i);
+                i32 pair=io_get(1,4+value+512*left);
+                if (pair/256==pass) {
+                    left=pair%256;
                     i=i+1;
-                    value=rule%256;
+                    continue;
                 }
             }
+            if (n>0) {
+                i32 rule=io_get(1,4+last+512*value);
+                if (rule/256==pass+1) {
+                    value=rule%256;
+                    n=n-1;
+                }
+            }
+            last=value;
+            if (pass+1>=passes) { value=value%256; }
+            if (n+1<i || value!=last) { i32 ignored=io_set(0,n,value); }
             n=n+1;
-            if (pass==passes && value>=256) { value=value-256; i32 ignored=io_set(0,n-1,value); }
-            else { if (n<i) { i32 ignored=io_set(0,n-1,value); } }
+            i=i+1;
         }
         size=n;
-        pass=pass+1;
+        pass=pass+2;
     }
     return size;
 }

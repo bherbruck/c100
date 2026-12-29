@@ -580,6 +580,37 @@ object. The CPU measurement sums user and system time for each of
 six runs per packer in three rounds of old, new, new, old on a shared
 host. Every run reproduced its respective source byte for byte.
 
+The packer now runs the 13 ordered dictionary passes in seven scans.
+It holds the first pass's unfinished symbol, then feeds each final
+symbol to the second pass in order. That pass can replace only the most
+recent output or append a new one. The result of a rule is ineligible
+for any other rule in the same pass. A 512-column lookup keeps tagged
+operands separate from ordinary bytes, even when a tag would collide
+with a dictionary byte after truncation. The extra cells fit the
+existing bank. The decoder and packed format are unchanged.
+
+The following medians use the same 0.197 archive input for both
+encoders on a shared Xeon Platinum 8573C running Linux x86-64.
+CPU is user plus system time in the packer process. Wall time
+includes subprocess launch and pipe transfers.
+
+| Operation | Previous CPU ms | Paired CPU ms | Previous wall ms | Paired wall ms |
+| --- | ---: | ---: | ---: | ---: |
+| Verify, llc O2 | 507 | 420 | 540 | 433 |
+| Regenerate, llc O2 | 468 | 396 | 489 | 408 |
+| Verify, llc O0 | 1,105 | 988 | 1,144 | 1,063 |
+
+To repeat, use the installed 0.197 stream compiler to translate
+`tools/pack-ir.c100` at `f11c4f6c` and at the revision introducing
+the paired passes. Compile both with LLVM 19 llc at the indicated
+level and link statically with GNU ld. Use the original 0.197 seed
+and original packer LLVM bytes for both framed inputs described
+above. Pipe each input to `--archive` on the same CPU, alternating
+order over ten pairs. Time successful runs only and require silent
+PKC1 verification and exact PKE1 reproduction on every run.
+The optimized packer object text grew from 255,316 to 255,860 bytes.
+These measurements cover the packer alone.
+
 Each generated call carries twelve little-endian 64-bit words. Commands
 can cross call boundaries. Zero padding fills the end of the last call.
 During LLVM emission the decoder uses a 65,536-cell ring and four
