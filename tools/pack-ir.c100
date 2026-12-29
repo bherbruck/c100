@@ -4457,6 +4457,44 @@ bool retireFrame(usize task,FrameDrop drop,PageOp release) {
     return drop(cast<isize>(base),release);
 }
 
+// Only an idle driver may advance virtual time. A positive u32 delay
+// bounds the largest possible jump, even when the u64 clock is near
+// its limit. Check the complete tie group and its boundary before
+// publishing the clock. A second cursor detects cycles without storage.
+bool advanceTimers(usize now,usize target,usize first,usize ready,usize tail,
+                   ReadTask state,ReadTask due,ReadTask next,TaskAction publish) {
+    if (ready!=0 || tail!=0 || first==0 || target<=now || target-now>4294967295) {
+        return false;
+    }
+    usize cursor=first;
+    usize slow=first;
+    bool step=false;
+    while (cursor!=0) {
+        if (state(cursor)!=3) { return false; }
+        usize wakeTick=due(cursor);
+        if (wakeTick!=target) {
+            if (cursor==first || wakeTick<target) { return false; }
+            break;
+        }
+        cursor=next(cursor);
+        if (cursor==slow) { return false; }
+        if (step) { slow=next(slow); }
+        step=!step;
+    }
+    publish(target);
+    return true;
+}
+
+// A dispatch cannot advance virtual time. Reject a damaged status or
+// clock before driveTasks can select a parent or make another turn.
+bool pollResult(isize status,usize before,usize after,NotifyInput fault) {
+    if (status<0 || status>1 || before!=after) {
+        fault();
+        return false;
+    }
+    return status==1;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -4819,6 +4857,7 @@ void emit(i32 size) {
 // @fresh171 reserves and releases the stack range for a fresh team.
 // @taddr172 locates a thread ticket by stack address or owner slot.
 // @fiber173 and @fiber174 initialize and retire cooperative task frames.
+// @vtime175 and @vtime176 validate virtual time and poll results.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -4993,6 +5032,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+once\n */ 749114238989709103)) { return 134; }
     if (bytesAt(p+4,/* //+seek\n */ 750805249285631791)) { return 135; }
     if (bytesAt(p+4,/* //+fibr\n */ 752772292549488431)) { return 136; }
+    if (bytesAt(p+4,/* //+jump\n */ 752221488830689071)) { return 137; }
     return 0;
 }
 
@@ -5182,6 +5222,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==172) { ints=4; limit=4; }
     if (index==173) { ints=1; limit=6; }
     if (index==174) { ints=1; limit=3; }
+    if (index==175) { ints=5; limit=9; }
+    if (index==176) { ints=3; limit=4; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -5444,6 +5486,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==134) { first=171; limit=172; prefix=448612627046; }
     if (policy==135) { first=172; limit=173; prefix=491310571892; }
     if (policy==136) { first=173; limit=175; prefix=491327220070; }
+    if (policy==137) { first=175; limit=177; prefix=435627324534; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -5491,7 +5534,7 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79 || index==142 || index==172;
         i32 calls=0;
-        if (index>=36 && index<=174) {
+        if (index>=36 && index<=176) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -5670,9 +5713,9 @@ bool renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[136] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[137] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[176] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[178] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -5713,7 +5756,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,176));
+            n=policyBytes(p,policy,view_mut(starts,0,178));
             if (n<0 || !renderPolicy(n)) { return 2; }
             policy=0;
             if (grouped) {
@@ -5759,7 +5802,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=136)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=137)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

@@ -299,6 +299,58 @@ async i32 answer(){
             assert run(exe, status=101, env=env) == (b"", b"T0012 at [0,0)\n")
 
 
+def clock_faults(folder, env):
+    src = folder / "clock.c100"
+    src.write_text("""module jump;
+async i32 answer(){
+    u64 start=now_ticks();
+    await sleep_ticks(7);
+    #check(now_ticks()==start+7);
+    return 42;
+}
+""")
+    args = ["--async", "answer", "--print-result"]
+    assert run(ZERO, "run", src, *args) == (b"42\n", b"")
+    unit, _ = run(SEEDS[-1], "emit-llvm", src, *args, env=env)
+    initial = b"@now = internal global i64 0"
+    write = b"  store i64 %value, ptr @now\n"
+    arm = b"  store i64 %wake, ptr %due\n"
+    link = b"  store i64 %value, ptr @timers\n"
+    resume = b"  call void @task_switch(ptr @driver, ptr %t)\n"
+    status = b"i64 %status, i64 %before, i64 %after"
+    assert unit.count(initial) == unit.count(write) == 1
+
+    def check(text, expected, code):
+        for level in (0, 2):
+            module = text
+            if level and env.get("C100_OPT"):
+                module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+            _, exe = compile_module(folder, "clock", module, level, env)
+            assert run(exe, status=code, env=env) == expected, level
+
+    # The final representable instant is valid. One more tick must trap.
+    check(unit.replace(initial, b"@now = internal global i64 -8"), (b"42\n", b""), 0)
+    trap = b"", b"T0012 at [0,0)\n"
+    check(unit.replace(initial, b"@now = internal global i64 -7"), trap, 101)
+
+    # Every corrupt turn must fail before publishing time. A sentinel
+    # T0003 catches even a transient write followed by a later rejection.
+    damaged = unit.replace(initial, b"@now = internal global i64 3")
+    damaged = damaged.replace(write, write+b"  call void @guard(i1 false, i32 3, i32 0, i32 0)\n")
+    for before, after in (
+        (arm, b"  store i64 2, ptr %due\n"),
+        (arm, b"  store i64 3, ptr %due\n"),
+        (arm, b"  store i64 4294967299, ptr %due\n"),
+        (link, link+b"  call void @task_set_link(i32 0, i64 %value, i64 %value)\n"),
+        (resume, resume+b"  store i64 4, ptr @now\n"),
+        (resume, resume+b"  store ptr %t, ptr @tail\n"),
+        (status, status.replace(b"%status", b"2")),
+        (status, status.replace(b"%status", b"-1")),
+    ):
+        assert damaged.count(before) == 1
+        check(damaged.replace(before, after), trap, 101)
+
+
 READER = """module bytes;
 async i32 one(){
     match(await read_byte()){
@@ -870,6 +922,7 @@ def main():
         lifecycle_faults(Path(tmp), tool_env())
         handoff_faults(Path(tmp), tool_env())
         scheduler_faults(Path(tmp), tool_env())
+        clock_faults(Path(tmp), tool_env())
         descriptor_faults(Path(tmp), tool_env())
         mapping_faults(Path(tmp), tool_env())
         rejection(Path(tmp), tool_env())

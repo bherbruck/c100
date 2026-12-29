@@ -711,6 +711,8 @@ The two-input mode requires exactly one marker per runtime component. It replace
 `//+task` with the next two [mapping functions](seed-async.md#stack-allocation-and-rollback),
 `//+view` with the eighth function for [scratch accounting](seed-imports.md)
 and `//+fifo` with four [task scheduler functions](seed-async.md#checked-fifo-scheduler).
+Task programs also include `//+fibr` for frame setup and retirement
+and `//+jump` for virtual clock advancement and poll results.
 The `//+read`, `//+file` and `//+sock` blocks contain the two reader
 functions and one acquisition function per [input type](seed-async.md#checked-descriptor-input).
 The `//+rarg` block checks file arguments for both async readers and

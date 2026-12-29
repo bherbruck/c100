@@ -245,7 +245,7 @@ PYTHON
 
 ### Checked FIFO scheduler
 
-Twelve scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
+Fourteen scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
 the direct task executor. They use opaque task handles and private typed
 callbacks. A zero link ends a queue. There is no per-turn allocation.
 
@@ -270,10 +270,19 @@ callbacks. A zero link ends a queue. There is no per-turn allocation.
   of tied timers in order, checks input readiness, removes one task from
   the FIFO and resumes it. A completed child wakes its waiting parent.
   Root completion returns to the driver for result retrieval and release.
+* `advanceTimers` checks that both ready links are empty and the first
+  deadline is strictly ahead by at most the largest 32-bit delay.
+  It validates each sleeper in the tie group and checks the following
+  deadline, if present. A second cursor detects cycles in the group.
+  Only then does the adapter store the new clock. The check reads links
+  without changing registration order.
 * `dispatchTask` accepts only a ready task, marks it running and checks
   the selected handle before switching stacks. On return the same task
   must have yielded, slept, waited for a join, blocked on a descriptor
   or completed. The scheduler checks this before consulting any waiter.
+* `pollResult` accepts only a pending or complete dispatch and requires
+  the same virtual time before and after the turn. A malformed result
+  or clock change reports `T0012` before another task can run.
 * `parkTask` returns control from the running task to the driver. It
   requires a matching active handle and checks the state before and
   after switching stacks. A pause accepts a 32-bit tick count. The
@@ -327,7 +336,11 @@ Each of three input scripts has 4,045 turns across 512 combinations.
 The uninstrumented differential tests still run at both optimization
 levels. Separate fault fixtures check that virtual clock overflow, a
 missing timer during cancellation and an empty queue before completion
-retain the runtime trap `T0012 at [0,0)`. Additional tests inject
+retain the runtime trap `T0012 at [0,0)`. A sleep can reach the last
+representable tick exactly. Tests inject stale deadlines, excessive
+jumps, a cyclic timer list, a nonempty ready tail, a changed clock
+during dispatch and invalid poll results. A sentinel trap at clock
+publication detects a late rejection. Additional tests inject
 duplicate spawns, lost activation, invalid dispatch returns, bad script
 positions and bytes, self-joins, duplicate claims, invalid wakeups, a
 mismatched resumption, lost claims, invalid completion states and
@@ -374,6 +387,20 @@ successful yield. The scheduler now branches to that reporter only on
 a failed check. The full FIFO case still cost 4.2% more CPU in this
 run. It includes two stack mappings per case, and elapsed timings vary
 with host load. These samples do not isolate the cause of that difference.
+
+A separate run measured the cost of `advanceTimers` and `pollResult`.
+The baseline includes checked frame setup and retirement (`39ab23a8`).
+Both versions used the command above on CPU 2 with the same LLVM and
+linker versions, under shared load. The table shows child CPU medians
+and paired ratios over 31 pairs. The extra checks added about 2.5 ns
+per sleep in this run. The FIFO case also includes task mappings and
+teardown, so its near-even timings cannot isolate the clock checks.
+
+| Operation | Before CPU | With clock checks CPU | Wall ratio | CPU ratio |
+|---|---:|---:|---:|---:|
+| Yield | 36.57 ns | 38.01 ns | 1.026 | 1.033 |
+| Sleep three ticks | 39.24 ns | 41.76 ns | 1.068 | 1.069 |
+| FIFO case | 19.60 µs | 19.68 µs | 1.005 | 0.990 |
 
 ### Checked descriptor input
 
