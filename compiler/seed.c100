@@ -12624,7 +12624,7 @@ bool liveNumeric(i32 ty,bool extended) {
 }
 
 // The mixed cache can retain whole-value copies of nonempty records
-// with integer or Boolean fields. Their declarations are rechecked and
+// with numeric or Boolean fields. Their declarations are rechecked and
 // mapped by declaration identity. Never classify them by cell count.
 bool liveCellType(i32 ty,bool records) {
     if (liveNumeric(ty,records)) { return true; }
@@ -12633,7 +12633,7 @@ bool liveCellType(i32 ty,bool records) {
     if (field==0) { return false; }
     i32 width=0;
     while (field!=0) {
-        if (!liveInteger(valueType(field)) || io_get(VM_ADDR,field)!=width) { return false; }
+        if (!liveNumeric(valueType(field),true) || io_get(VM_ADDR,field)!=width) { return false; }
         width=width+1;
         field=io_get(LINK,field);
     }
@@ -12692,7 +12692,7 @@ bool liveValueBody(i32 s,bool records) {
         i32 site=io_get(VM_SITE,pc);
         if (op==VM_EXTRACT && records) {
             i32 ty=valueType(io_get(LEFT,site));
-            if (!recordType(ty) || !liveCellType(ty,true) || !liveInteger(valueType(site))) { return false; }
+            if (!recordType(ty) || !liveCellType(ty,true) || !liveNumeric(valueType(site),true)) { return false; }
         } else {
             if (op>VM_DONE && op<VM_GUARD) { return false; }
         }
