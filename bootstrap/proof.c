@@ -625,8 +625,8 @@ static void inventory(Proof *p) {
         append(p,",\"resultType\":");
         describe(p,fn->type->elem);
         append(p,",\"inputs\":[");
-        for (Node *a=fn->params; a; a=a->next) {
-            append(p,"%s{\"name\":\"%s\",\"type\":",a==fn->params ? "" : ",",a->name);
+        for (Node *a=node_extra(fn)->params; a; a=a->next) {
+            append(p,"%s{\"name\":\"%s\",\"type\":",a==node_extra(fn)->params ? "" : ",",a->name);
             describe(p,a->type);
             append(p,"}");
         }
@@ -975,13 +975,13 @@ static bool propagates(Node *list) {
  * The payload, actual evaluation and termination checks stay separate. */
 static bool preserves_tag(const Node *fn, const Node *stmt, const Node *arg) {
     if (!arg || arg->next || arg->kind!=N_VARIANT || fn->effects || node_extra(fn)->clauses ||
-        !fn->params || fn->params->next || !same_type(fn->params->type,fn->type->elem) ||
+        !node_extra(fn)->params || node_extra(fn)->params->next || !same_type(node_extra(fn)->params->type,fn->type->elem) ||
         !stmt || stmt->next || stmt->kind!=N_RETURN) return false;
     const Node *value=stmt->left;
     if (!value || value->kind!=N_VARIANT || !value->value) return false;
     const Node *operand=value->args;
     return operand && !operand->next && operand->kind==N_TRY &&
-           operand->left->kind==N_ID && operand->left->binding==fn->params;
+           operand->left->kind==N_ID && operand->left->binding==node_extra(fn)->params;
 }
 
 static FormKind accuracy_form(Node *q);
@@ -1056,13 +1056,13 @@ static bool field_dispatch(const Node *owner, const Node *callee) {
     const Node *base=callee->left;
     if (base->kind!=N_ID || !base->binding || base->binding->kind!=N_PARAM ||
         base->type->kind!=TY_STRUCT) return false;
-    const Node *param=owner->params;
+    const Node *param=node_extra(owner)->params;
     while (param && param!=base->binding) param=param->next;
     if (!param) return false;
     const Type *fn=callee->type;
     if (fn->kind!=TY_FN || fn->representation!=CALL_THIN || (fn->flags&F_ASYNC) ||
         node_extra(fn->decl)->clauses || fn->elem->kind!=TY_INT) return false;
-    for (const Node *a=fn->decl->params; a; a=a->next) {
+    for (const Node *a=node_extra(fn->decl)->params; a; a=a->next) {
         const Type *t=a->type;
         if (t->kind==TY_INT) continue;
         if (t->kind!=TY_SLICE || t->elem->kind!=TY_INT ||
@@ -1095,7 +1095,7 @@ static Term *call(Proof *p, State *s, Node *n) {
     Node *target = callee->binding;
     bool direct = target && target->kind == N_FUNC;
     Node *signature = direct ? target : callee->type->decl;
-    Node *param = signature->params;
+    Node *param = node_extra(signature)->params;
     State args = {0};
     for (Node *a = n->args; a; a = a->next) {
         Term *value = expression(p, s, a);
@@ -1385,7 +1385,7 @@ static void match(Proof *p, State *s, Node *n, Loop *loop) {
             continue;
         }
         learn(p,arm,a,t->success,ok);
-        if (a->params) bind(p,arm,a->params,t->payload[ok]);
+        if (node_extra(a)->params) bind(p,arm,node_extra(a)->params,t->payload[ok]);
         block(p,arm,a->body,loop);
     }
     if (arms[0].dead) *s = arms[1];
@@ -1597,7 +1597,7 @@ static void function(Proof *p, Node *fn, Node *old) {
             obligation(p, &s, fn, "acyclic call graph", NULL);
         else p->inline_work=8192;
     }
-    for (Node *a = fn->params; a; a = a->next)
+    for (Node *a = node_extra(fn)->params; a; a = a->next)
         bind(p, &s, a, atom(p,a->type,"input",a,NULL));
     p->entry = s.vars;
     for (Node *q = node_extra(fn)->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {

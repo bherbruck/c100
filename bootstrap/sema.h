@@ -38,7 +38,7 @@ struct Type {
     Type *error;       /* TY_RESULT failure payload, NULL for TY_OPTION */
     uint64_t size_bytes; /* checked tagged width, including one tag cell */
     uint64_t length;   /* array length */
-    Node *decl;        /* struct/enum or N_FUNC/N_FN_TYPE/N_LAMBDA, params in decl->params, or originating task call */
+    Node *decl;        /* struct/enum or N_FUNC/N_FN_TYPE/N_LAMBDA, params in node_extra(decl)->params, or originating task call */
     CallableRepresentation representation; /* TY_FN only */
     EffectSummary effects;                 /* TY_FN only */
 };

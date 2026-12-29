@@ -11,11 +11,11 @@ static bool bind_tool(Context *ctx, Program *p, const ToolService *api, ToolIO *
         Node *n = find_function(ctx,api[i].name);
         if (!n || n->flags || node_extra(n)->clauses || strcmp(n->type->elem->name,"i32")) return false;
         unsigned count = 0;
-        for (Node *a=n->params; a; a=a->next) {
+        for (Node *a=node_extra(n)->params; a; a=a->next) {
             if (strcmp(a->type->name,"i32")) return false;
             count++;
         }
-        Function *fn = n->codegen;
+        Function *fn = node_extra(n)->codegen;
         if (!fn || count!=api[i].arity || fn->input!=count+1 || fn->result!=1)
             return false;
         io->services[fn->id] = i;

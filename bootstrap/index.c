@@ -79,8 +79,8 @@ static void type_name(FILE *out, Type *t, unsigned *budget) {
     case TY_FN:
         if (t->flags & F_ASYNC) fputs("async ",out);
         fputs(t->representation == CALL_BORROWED ? "fn_ref(" : "fn(",out);
-        for (Node *a=t->decl->params; a; a=a->next) {
-            if (a != t->decl->params) fputc(',',out);
+        for (Node *a=node_extra(t->decl)->params; a; a=a->next) {
+            if (a != node_extra(t->decl)->params) fputc(',',out);
             type_name(out,a->type,budget);
             if (!*budget && a->next) { fputs(",...",out); break; }
         }
@@ -142,8 +142,8 @@ void error_names(FILE *out, Type *t, bool json) {
     if (t->kind != TY_RESULT) return;
     if (t->error->kind == TY_ENUM) {
         Node *d = t->error->decl;
-        for (Node *m=d->params; m; m=m->next) {
-            if (m!=d->params) fputs(json ? "," : ", ",out);
+        for (Node *m=node_extra(d)->params; m; m=m->next) {
+            if (m!=node_extra(d)->params) fputs(json ? "," : ", ",out);
             if (json) fputc('"',out);
             fprintf(out,"%s.%s.%s",d->module->name,d->name,m->name);
             if (json) fputc('"',out);
@@ -228,8 +228,8 @@ static void callable(FILE *out, Type *type, Use use) {
                "\"progress\":\"unknown\",\"requiresExecutor\":true",allocation);
     }
     fprintf(out,",\"allocation\":\"%s\",\"modes\":[",async ? "required" : allocation);
-    for (Node *a = fn->params; a; a=a->next)
-        fprintf(out,"%s\"%s\"",a == fn->params ? "" : ",",mode(a->type));
+    for (Node *a = node_extra(fn)->params; a; a=a->next)
+        fprintf(out,"%s\"%s\"",a == node_extra(fn)->params ? "" : ",",mode(a->type));
     fputs("],\"result\":",out);
     if (node_extra(fn)->generic_origin) resolved(out,type->elem);
     else spelling(out,fn->type_ref->span);
@@ -267,7 +267,7 @@ static bool memory_only(Node *nodes) {
 
 static bool slice_writer(Node *fn) {
     if (fn->type->effects.inferred != EFFECT_EXTERNAL || !fn->body) return false;
-    for (Node *a=fn->params; a; a=a->next)
+    for (Node *a=node_extra(fn)->params; a; a=a->next)
         if (a->type->kind == TY_SLICE && (a->type->flags & F_MUT))
             return memory_only(fn->body);
     return false;
@@ -324,8 +324,8 @@ void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
     fputc(',',out);
     callable(out,fn->type,INTERFACE);
     fputs(",\"parameters\":[",out);
-    for (Node *a = fn->params; a; a=a->next) {
-        fprintf(out,"%s{\"name\":\"%s\",\"type\":",a == fn->params ? "" : ",",a->name);
+    for (Node *a = node_extra(fn)->params; a; a=a->next) {
+        fprintf(out,"%s{\"name\":\"%s\",\"type\":",a == node_extra(fn)->params ? "" : ",",a->name);
         if (node_extra(fn)->generic_origin) resolved(out,a->type);
         else spelling(out,a->type_ref->span);
         fprintf(out,",\"mode\":\"%s\"",mode(a->type));
@@ -460,7 +460,7 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
         }
         visit(n->type_ref,caller,stream,first,refs);
         if (!node_extra(n)->generic_origin) visit(node_extra(n)->type_args,caller,stream,first,refs);
-        visit(n->params,caller,stream,first,refs);
+        visit(node_extra(n)->params,caller,stream,first,refs);
         visit(node_extra(n)->captures,caller,stream,first,refs);
         visit(node_extra(n)->clauses,caller,stream,first,refs);
         visit(n->body,caller,stream,first,refs);

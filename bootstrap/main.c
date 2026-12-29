@@ -324,7 +324,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
     if (!fn) { fputs("c100: unknown function\n", stderr); return 2; }
     uint64_t *args = arena_alloc(c, sizeof(*args)*(size_t)argc);
     int i = 0;
-    for (Node *p = fn->params; p; p = p->next) {
+    for (Node *p = node_extra(fn)->params; p; p = p->next) {
         if (i >= argc || !scalar(p->type, argv[i], &args[i])) {
             fprintf(stderr, "c100: expected argument %s of type %s\n", p->name, p->type->name);
             return 2;
@@ -837,14 +837,14 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             if (locking) return write_lock(c,o.output,o.target);
             if (async) {
                 Node *entry = find_function(c,async);
-                if (!entry || !(entry->flags & F_ASYNC) || entry->params ||
+                if (!entry || !(entry->flags & F_ASYNC) || node_extra(entry)->params ||
                     (!EQS(entry->type->elem->name,"i32") && !EQS(entry->type->elem->name,"u32"))) {
                     diagnose(c,(Span){c->modules->source,0,0},"E0400",
                              "Expected async i32 or u32 entry with no parameters");
                     print_diagnostics(c,false);
                     return 1;
                 }
-                p->entry = entry->codegen;
+                p->entry = node_extra(entry)->codegen;
                 p->print_result = print_result;
                 p->use_stdin = use_stdin;
                 p->file_input = file_input;

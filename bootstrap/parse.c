@@ -318,7 +318,7 @@ static Node *node(Parser *p, NodeKind kind) {
  * much deeper than the recursive descent stack that built it. */
 static Node *finish(Parser *p, Node *n) {
     const NodeExtra *extra = node_extra(n);
-    Node *children[] = {n->type_ref, n->params, extra->clauses, n->body, extra->other,
+    Node *children[] = {n->type_ref, extra->params, extra->clauses, n->body, extra->other,
                         extra->captures, n->left, n->right, n->args, extra->type_args,
                         extra->type_params, extra->effect_names};
     unsigned height = 1;
@@ -466,7 +466,7 @@ static Node *type(Parser *p) {
         advance(p);
         n->kind = N_FN_TYPE;
         if (ref) n->flags |= F_FN_REF;
-        n->params = params(p, true);
+        extend_node(p->ctx,n)->params = params(p, true);
         expect(p, "->");
         n->type_ref = base(p);
         n->flags |= flags(p,n);
@@ -529,7 +529,7 @@ static Node *lambda(Parser *p) {
         } while (eat(p, ","));
         expect(p, "]");
     }
-    n->params = params(p, false);
+    extend_node(p->ctx,n)->params = params(p, false);
     expect(p, "->");
     n->type_ref = type(p);
     bool outer = p->async_body;
@@ -738,7 +738,7 @@ static Node *arm(Parser *p) {
     if (eat(p, "(")) {
         Node *binding = node(p, N_LOCAL);
         binding->name = id(p);
-        n->params = finish(p, binding);
+        extend_node(p->ctx,n)->params = finish(p, binding);
         expect(p, ")");
     }
     expect(p, "=>");
@@ -842,7 +842,7 @@ static Node *decl(Parser *p) {
         n->kind = N_STRUCT;
         n->name = id(p);
         expect(p, "{");
-        Node **tail = &n->params;
+        Node **tail = &extend_node(p->ctx,n)->params;
         while (!eat(p, "}")) {
             Node *field = node(p, N_FIELD);
             field->type_ref = type(p);
@@ -855,7 +855,7 @@ static Node *decl(Parser *p) {
         n->kind = N_ENUM;
         n->name = id(p);
         expect(p, "{");
-        Node **tail = &n->params;
+        Node **tail = &extend_node(p->ctx,n)->params;
         do {
             Node *member = node(p, N_MEMBER);
             member->name = id(p);
@@ -883,7 +883,7 @@ static Node *decl(Parser *p) {
             extend_node(p->ctx,n)->type_params = names(p, N_PARAM);
             expect(p, ">");
         }
-        n->params = params(p, false);
+        extend_node(p->ctx,n)->params = params(p, false);
         clauses(p, n, false);
         if (n->flags & F_C_IMPORT) {
             if (n->flags != F_C_IMPORT || node_extra(n)->clauses || node_extra(n)->type_params)
@@ -916,10 +916,10 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         if (n->name) copy->name = spelling(p->ctx,&p->names,n->name,strlen(n->name));
         /* Most of these links are empty. The new node is zero-filled. */
 #define CHILD(field) do { if (n->field) copy->field = clone_tree(p,n->field,base,offset,true); } while (0)
-        CHILD(params); CHILD(type_ref); CHILD(body);
+        CHILD(type_ref); CHILD(body);
         if (n->extra) {
             extend_node(p->ctx,copy)->clause_offset = n->extra->clause_offset;
-            CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
+            CHILD(extra->params); CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
             CHILD(extra->clauses); CHILD(extra->other); CHILD(extra->captures);
         }
         CHILD(right); CHILD(args);

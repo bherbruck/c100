@@ -73,7 +73,7 @@ static bool host_signatures(Context *c, Program *p, const char *host) {
         bool valid = n->module == c->modules && !n->flags && !node_extra(n)->clauses &&
                      host_integer(n->type->elem);
         unsigned count = 0;
-        for (Node *arg=n->params; arg; arg=arg->next) {
+        for (Node *arg=node_extra(n)->params; arg; arg=arg->next) {
             count++;
             if (!host_integer(arg->type)) valid = false;
         }
@@ -136,7 +136,7 @@ bool core_profile(Context *c, Program *p, const char *target) {
     Node *transform = find_function(c,"transform_main");
     Node *entry = transform ? transform : bytes;
     if (entry) {
-        Node *input=entry->params, *output=input ? input->next : NULL;
+        Node *input=node_extra(entry)->params, *output=input ? input->next : NULL;
         if (p->entry || (bytes && transform) || !byte_slice(input,0) ||
             (transform ? (!byte_slice(output,F_MUT) || output->next) : output!=NULL) ||
             entry->type->elem->kind!=TY_INT || strcmp(entry->type->elem->name,"i32")) {
@@ -144,7 +144,7 @@ bool core_profile(Context *c, Program *p, const char *target) {
                      "i32 bytes_main(slice<u8> input), or i32 transform_main(slice<u8> input, slice_mut<u8> output)");
             return false;
         }
-        p->entry = entry->codegen;
+        p->entry = node_extra(entry)->codegen;
     }
     if (!p->entry) {
         diagnose(c,(Span){c->modules->source,0,0},"E0301","Missing freestanding entry main, bytes_main or transform_main");

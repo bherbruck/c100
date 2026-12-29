@@ -31,9 +31,9 @@ static bool abi(Type *t, Module *root, bool result) {
         return !result && t->elem->kind!=TY_SLICE && t->elem->kind!=TY_VOID &&
                abi(t->elem,root,true);
     if (t->kind!=TY_STRUCT || !(t->decl->flags&F_PUB) || t->decl->module!=root || !identifier(t->decl->name) ||
-        !t->decl->params) return false;
+        !node_extra(t->decl)->params) return false;
     unsigned count=0;
-    for (Node *p=t->decl->params;p;p=p->next)
+    for (Node *p=node_extra(t->decl)->params;p;p=p->next)
         if (++count>64 || !identifier(p->name) || !scalar_c(p->type) ||
             p->type->kind==TY_VOID) return false;
     return true;
@@ -55,13 +55,13 @@ bool validate_imports(Context *c, const Options *o) {
             return false;
         }
         unsigned params=0;
-        for (Node *p=n->params;p;p=p->next) {
+        for (Node *p=node_extra(n)->params;p;p=p->next) {
             if (++params>32 || !abi(p->type,root,false)) {
                 diagnose(c,p->span,"E0400","Unsupported C import parameter or argument count");
                 return false;
             }
         }
-        for (Node *p=n; p; p=(p==n ? n->params : p->next)) {
+        for (Node *p=n; p; p=(p==n ? node_extra(n)->params : p->next)) {
             Type *t=p==n ? n->type->elem : p->type;
             if (t->kind==TY_SLICE) t=t->elem;
             if (t->kind!=TY_STRUCT) continue;
@@ -92,15 +92,15 @@ static void layout(FILE *out,Type *t) {
     const char *name=t->decl->name;
     fprintf(out,"#ifndef C100_RECORD_%s_DEFINED\n#define C100_RECORD_%s_DEFINED\n",name,name);
     fprintf(out,"typedef struct c100_record_%s {\n",name);
-    for (Node *p=t->decl->params;p;p=p->next)
+    for (Node *p=node_extra(t->decl)->params;p;p=p->next)
         fprintf(out,"    %s field_%s;\n",scalar_c(p->type),p->name);
     unsigned fields=0;
-    for (Node *p=t->decl->params;p;p=p->next) ++fields;
+    for (Node *p=node_extra(t->decl)->params;p;p=p->next) ++fields;
     fprintf(out,"} c100_record_%s;\n#define C100_RECORD_%s_FIELD_COUNT %u\n#endif\n"
                 "_Static_assert(C100_RECORD_%s_FIELD_COUNT == %u,\"C100 field count\");\n",
                 name,name,fields,name,fields);
     unsigned offset=0, align=1;
-    for (Node *p=t->decl->params;p;p=p->next) {
+    for (Node *p=node_extra(t->decl)->params;p;p=p->next) {
         unsigned width=p->type->kind==TY_BOOL ? 1 : p->type->bits/8;
         if (width>align) align=width;
         offset=(offset+width-1)/width*width;
@@ -118,9 +118,9 @@ static void layout(FILE *out,Type *t) {
 static void prototype(FILE *out,Node *fn) {
     typename_c(out,fn->type->elem);
     fprintf(out," c100_import_%s(",fn->name);
-    if (!fn->params) fputs("void",out);
+    if (!node_extra(fn)->params) fputs("void",out);
     unsigned i=0;
-    for (Node *p=fn->params;p;p=p->next,++i) {
+    for (Node *p=node_extra(fn)->params;p;p=p->next,++i) {
         if (i) fputs(", ",out);
         if (p->type->kind==TY_SLICE) {
             if (!(p->type->flags&F_MUT)) fputs("const ",out);
@@ -137,7 +137,7 @@ static void prototype(FILE *out,Node *fn) {
 /* All frame values are little-endian words on this target. Transfer
  * fields individually so ABI padding never becomes C100 data. */
 static void transfer(FILE *out,Type *t,unsigned first,unsigned arg,bool result) {
-    Node *field=t->kind==TY_STRUCT ? t->decl->params : NULL;
+    Node *field=t->kind==TY_STRUCT ? node_extra(t->decl)->params : NULL;
     do {
         char value[160];
         snprintf(value,sizeof value,"v%u%s%s",arg,field?".field_":"",field?field->name:"");
@@ -159,7 +159,7 @@ static void view_copy(FILE *out,Type *elem,unsigned i,bool back) {
         typename_c(out,elem);
         fputs(" value={0};\n",out);
     }
-    Node *field=elem->kind==TY_STRUCT ? elem->decl->params : NULL;
+    Node *field=elem->kind==TY_STRUCT ? node_extra(elem->decl)->params : NULL;
     unsigned j=0;
     do {
         char suffix[160];
@@ -180,7 +180,7 @@ static void shim(FILE *out,Node *fn) {
     fprintf(out,"int c100_shim_%s(uint64_t *out,const uint64_t *words) {\n"
                 "    (void)out; (void)words;\n",fn->name);
     unsigned i=0, at=1, views=0;
-    for (Node *p=fn->params;p;p=p->next,++i) {
+    for (Node *p=node_extra(fn)->params;p;p=p->next,++i) {
         Type *t=p->type;
         if (t->kind==TY_SLICE) {
             unsigned width=storage_cells(t->elem);
@@ -203,7 +203,7 @@ static void shim(FILE *out,Node *fn) {
     if (views) {
         fprintf(out,"    int status=%u;\n",ALLOCATION);
         i=0;
-        for (Node *p=fn->params;p;p=p->next,++i) if (p->type->kind==TY_SLICE) {
+        for (Node *p=node_extra(fn)->params;p;p=p->next,++i) if (p->type->kind==TY_SLICE) {
             fprintf(out,"    v%u=calloc(n%u ? n%u : 1,sizeof *v%u);\n"
                         "    if(!v%u) goto cleanup;\n",i,i,i,i,i);
             view_copy(out,p->type->elem,i,false);
@@ -217,7 +217,7 @@ static void shim(FILE *out,Node *fn) {
     }
     fprintf(out,"c100_import_%s(",fn->name);
     i=0;
-    for (Node *p=fn->params;p;p=p->next,++i) {
+    for (Node *p=node_extra(fn)->params;p;p=p->next,++i) {
         if (i) fputs(",",out);
         fprintf(out,"v%u",i);
         if (p->type->kind==TY_SLICE) fprintf(out,",n%u",i);
@@ -226,12 +226,12 @@ static void shim(FILE *out,Node *fn) {
     if (result->kind!=TY_VOID) transfer(out,result,0,32,true);
     if (views) {
         i=0;
-        for (Node *p=fn->params;p;p=p->next,++i)
+        for (Node *p=node_extra(fn)->params;p;p=p->next,++i)
             if (p->type->kind==TY_SLICE && (p->type->flags&F_MUT))
                 view_copy(out,p->type->elem,i,true);
         fputs("    status=0;\ncleanup:\n",out);
         i=0;
-        for (Node *p=fn->params;p;p=p->next,++i)
+        for (Node *p=node_extra(fn)->params;p;p=p->next,++i)
             if (p->type->kind==TY_SLICE) fprintf(out,"    free(v%u);\n",i);
         fputs("    return status;\n}\n",out);
     } else fputs("    return 0;\n}\n",out);
@@ -245,7 +245,7 @@ bool emit_imports(Context *c,FILE *out,bool body) {
     Type *seen[64];
     unsigned count=0;
     for (Node *n=c->modules->decls;n;n=n->next) if (n->flags & F_C_IMPORT) {
-        for (Node *p=n; p; p=(p==n ? n->params : p->next)) {
+        for (Node *p=n; p; p=(p==n ? node_extra(n)->params : p->next)) {
             Type *t=p==n ? n->type->elem : p->type;
             if (t->kind==TY_SLICE) t=t->elem;
             if (t->kind!=TY_STRUCT) continue;

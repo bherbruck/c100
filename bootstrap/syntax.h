@@ -43,6 +43,8 @@ enum {
  * Keep the common case (literals, names and operators) allocation-free
  * beyond the node itself. */
 typedef struct {
+    Node *params; /* parameters, record fields, enum members or match binding */
+    void *codegen; /* lowered function or local, never copied by clone_tree */
     Node *type_params; /* N_FUNC template names (N_PARAM) */
     Node *type_args; /* type application or explicit generic call */
     Node *effect_names; /* N_ID list, empty #effects() distinguished by F_EFFECTS */
@@ -70,7 +72,6 @@ struct Node {
     char *name; /* identifier, dotted path, operator, literal spelling or array length */
     Node *next; /* sibling list, NULL-terminated, always in source order */
     Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
-    Node *params; /* parameters, record fields, enum members or match binding */
     Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */
     Node *left; /* first operand, callee, base, initializer, condition or statement expression */
     Node *right; /* second operand, index, assignment RHS */
@@ -82,7 +83,6 @@ struct Node {
     unsigned index;
     uint16_t effects, state; /* EFFECT_UNKNOWN and BODY_* fit independently */
     NodeExtra *extra;
-    void *codegen;
 };
 
 static inline const NodeExtra *node_extra(const Node *n) {

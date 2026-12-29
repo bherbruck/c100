@@ -153,13 +153,13 @@ static void record_ref(void *data, Node *fn) {
 static bool entry_point(Context *unit, Program *program, Sample *s, const char *core_target) {
     if (core_target) {
         if (!core_profile(unit,program,core_target)) return false;
-        Node *arg = program->entry->decl->params;
+        Node *arg = node_extra(program->entry->decl)->params;
         s->entry = !arg ? "main" : arg->next ? "transform_main" : "bytes_main";
         return true;
     }
     s->async = !find_function(unit,"main");
     Node *entry = find_function(unit,s->async ? "example" : "main");
-    return entry && !entry->params && !!(entry->flags & F_ASYNC)==s->async &&
+    return entry && !node_extra(entry)->params && !!(entry->flags & F_ASYNC)==s->async &&
            !strcmp(entry->type->elem->name,"i32");
 }
 

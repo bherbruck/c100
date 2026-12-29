@@ -116,7 +116,7 @@ static bool shape(Node *a, Node *b, bool top) {
         } else if (!child_shape(node_extra(a)->type_args,node_extra(b)->type_args)) return false;
         if (!child_shape(node_extra(a)->type_params,node_extra(b)->type_params) ||
             !child_shape(node_extra(a)->effect_names,node_extra(b)->effect_names) ||
-            !child_shape(a->params,b->params) || !child_shape(a->type_ref,b->type_ref) ||
+            !child_shape(node_extra(a)->params,node_extra(b)->params) || !child_shape(a->type_ref,b->type_ref) ||
             !child_shape(node_extra(a)->clauses,node_extra(b)->clauses) || !child_shape(a->left,b->left) ||
             !child_shape(a->right,b->right) || !child_shape(a->args,b->args) ||
             !child_shape(node_extra(a)->captures,node_extra(b)->captures)) return false;
@@ -201,7 +201,7 @@ static bool compare_field(Compared *seen, Type *a, Type *b) {
         return !strcmp(a->decl->module->name,b->decl->module->name);
     case TY_FN:
         return interface(a,b) && !strcmp(a->decl->module->name,b->decl->module->name) &&
-               shape(a->decl->params,b->decl->params,false) &&
+               shape(node_extra(a->decl)->params,node_extra(b->decl)->params,false) &&
                shape(a->decl->type_ref,b->decl->type_ref,false) &&
                shape(node_extra(a->decl)->clauses,node_extra(b->decl)->clauses,false);
     default: return true;
@@ -219,7 +219,7 @@ static bool field_type(Type *a, Type *b) {
 static void sites(Snapshot *s, Site **buckets, Function *owner, Node *parent, Node *list) {
     for (Node *n=list; n; n=n->next) {
         if (n->kind == N_LAMBDA) {
-            Function *fn = n->codegen;
+            Function *fn = node_extra(n)->codegen;
             if (!fn) continue;
             Site *site = &s->sites[fn->id];
             site->owner = owner;
@@ -285,7 +285,7 @@ static bool environments(Snapshot *a, Snapshot *b, bool growing) {
         if (p->kind != N_LAMBDA) continue;
         if (!same_site(&a->sites[x->id],&b->sites[y->id]) ||
             !interface(p->type,q->type) || !shape(node_extra(p)->captures,node_extra(q)->captures,false) ||
-            !shape(p->params,q->params,false) || !shape(p->type_ref,q->type_ref,false) ||
+            !shape(node_extra(p)->params,node_extra(q)->params,false) || !shape(p->type_ref,q->type_ref,false) ||
             !shape(node_extra(p)->clauses,node_extra(q)->clauses,false)) return false;
         if (!node_extra(p)->captures) continue;
         if (closure_size(p->type) != closure_size(q->type) ||
@@ -677,7 +677,7 @@ static Function *lookup(Snapshot *s, const char *name) {
         return s->p->first->table[id];
     }
     Node *fn = find_function(&s->ctx,name);
-    return fn ? fn->codegen : NULL;
+    return fn ? node_extra(fn)->codegen : NULL;
 }
 
 static void result(Snapshot *s, Type *t, Outcome out) {
@@ -696,7 +696,7 @@ static void result(Snapshot *s, Type *t, Outcome out) {
 static void begin(Snapshot *s, Function *f) {
     if (s->run) { respond(s,"busy",NULL); return; }
     Type *t = f->decl->type->elem;
-    if (!(f->decl->flags & F_ASYNC) || f->decl->params || t->kind != TY_INT || t->bits != 32) {
+    if (!(f->decl->flags & F_ASYNC) || node_extra(f->decl)->params || t->kind != TY_INT || t->bits != 32) {
         respond(s,"start expects async i32() or u32()",NULL);
         return;
     }
@@ -772,7 +772,7 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
     if (!step && strcmp(cmd,"call")) { respond(s,"unknown command",NULL); return; }
     if (f->decl->flags & F_ASYNC) { respond(s,"async function requires start",NULL); return; }
     uint64_t input[257] = {0};
-    Node *param = f->decl->params;
+    Node *param = node_extra(f->decl)->params;
     Type *t = f->decl->type->elem;
     bool returns_fn = t->kind == TY_FN && t->representation == CALL_THIN;
     if ((t->kind != TY_INT && t->kind != TY_BOOL && !returns_fn) || f->result != 1) {
