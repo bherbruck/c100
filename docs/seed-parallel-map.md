@@ -387,6 +387,14 @@ errors fail the exchange. The LLVM adapters for these policies supply
 acquire loads, the two Linux futex operations and the processor pause.
 The C100 code makes the retry, completion and failure decisions.
 
+Both thread modes use `locateTicket` in `//+seek` to identify a
+worker from the address of a local stack byte. The caller's stack
+falls outside the reserved range and yields no ticket. For a reusable
+team the owner passes a slot number to the same function. Both
+lookups check the arena alignment, size and upper bound before
+computing the ticket at the end of the slot. A lookup identifies
+storage only. The owner still tracks which slots have live workers.
+
 The `//+post` group handles the reusable ticket protocol.
 `wakeAccepted` accepts zero or one waiter and `EINTR`. A worker
 uses `signalTicket` to publish idle with release ordering, even if
@@ -1209,7 +1217,11 @@ reports and select the winner. The `//+fail` block routes failures in
 both modes. The packer checks its four scalar arguments, three callbacks
 and exact depth and remainder guard sequences. It translates the two
 failure exits to `ret i64 7` so the handler cannot call `@guard`
-recursively. The condition checks and branch targets remain intact.
+recursively. Thread ticket lookup also runs inside this handler.
+The packer verifies the four scalar inputs and all eleven depth,
+division and overflow guards of `//+seek`. Its failure exits return
+zero, the same result as a lookup outside the arena. The condition
+checks and branch targets remain intact.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
