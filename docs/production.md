@@ -198,7 +198,9 @@ both optimization settings. Keep timing separate from CI correctness.
   The standalone pool and isolated processes use checked C100 scheduling
   and Linux primitives. Verify loan checks, per-job traps, cancellation
   order, cleanup and synchronous joins without the C worker runtime.
-- [x] Run both maps on real Linux threads in the standalone stream compiler.
+- [x] Run both maps on real Linux threads in the standalone stream compiler
+  and [installed native file and project commands](direct-dist.md#run-a-scalar-map-on-shared-memory-threads)
+  with explicit worker selection, including pinned imports.
   Check concurrent TIDs, launch gating, cancellation, failure order,
   acknowledgments, joins and rollback on partial startup or cleanup errors.
 - [x] Run both maps in the standalone live interpreter. Retain the active
