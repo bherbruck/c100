@@ -4225,6 +4225,15 @@ domain, verdict, resource trap classification and witness arguments
 against the last attempted bit pattern. The VM owns signature checks,
 execution and trap comparison.
 
+For a private fuzz run or saved-case replay the launcher gives
+the planner two open regular files, one for diagnostics and one for
+the report. A source rejection requires exit 1, an empty report and
+one complete diagnostic of at most 4,096 bytes with an ordered span.
+The planner checks the full diagnostic before releasing any of it.
+A nonempty report requires an empty diagnostic stream and still goes
+through graph and witness validation. A mixed, truncated or missing
+response exits 2 without publishing a case.
+
 Plain file fuzzing, exhaustive checks, plain schedule trials and file
 proof replay send stdout and stderr to separate planner processes.
 The diagnostic reader accepts at most 4,096 bytes of printable ASCII

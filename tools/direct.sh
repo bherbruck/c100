@@ -2998,12 +2998,17 @@ EOF
             else
                 compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" "$flags" $words \
                     > "$work/report" 2> "$work/error" || status=$?
-                if [ -s "$work/error" ]; then
-                    cat "$work/error" >&2
-                    [ ! -s "$work/report" ] && [ "$status" != 0 ] || fail 'unexpected campaign diagnostics'
-                elif [ ! -s "$work/report" ] && [ "$status" -le 1 ]; then
-                    fail 'missing campaign report'
-                fi
+                receipt=0
+                printf '\000Y%s\n' "$status" | "$bin/c100-plan" --project \
+                    3< "$work/error" 4< "$work/report" > "$work/diagnostic" || receipt=$?
+                case $receipt in
+                    100) [ -s "$work/report" ] && [ ! -s "$work/diagnostic" ] ||
+                        fail 'missing campaign report' ;;
+                    111) [ "$status" = 1 ] && [ ! -s "$work/report" ] && [ -s "$work/diagnostic" ] ||
+                        fail 'invalid campaign rejection'
+                        campaign_fresh "$@" ;;
+                    *) fail 'invalid campaign report or diagnostics' ;;
+                esac
             fi
             if [ "$status" -gt 1 ]; then
                 if [ "$project" = 61 ]; then fail 'invalid project campaign or stale case'; fi
@@ -3014,6 +3019,7 @@ EOF
                 if [ "$project" = 61 ] && [ -n "$prior" ]; then
                     compile --check-project-locked || fail 'project dependencies changed'
                 fi
+                if [ "$op" != 50 ]; then cat "$work/diagnostic" >&2; fi
                 exit "$status"
             fi
             report=$work/report

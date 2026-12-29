@@ -9778,8 +9778,8 @@ bool bindingCapacity(i32 first,i32 end) {
 // The VM and proof reader can reject source before producing a
 // report. Require one complete diagnostic with an ordered byte span.
 // Resource limits may supply their measured counts on another line.
-bool trialRejection(i32 stop) {
-    i32 first=2;
+bool trialRejection(i32 start,i32 stop) {
+    i32 first=start;
     i32 code=caseCode(first)-REJECT_CODE;
     if (code<=0) {
         i32 line=first;
@@ -9798,7 +9798,30 @@ bool trialRejection(i32 stop) {
     i32 end=natural(comma+1,high);
     if (begin<0 || end<begin || end>4194304 || io_read(comma)!=44 ||
         io_read(high)!=41 || io_read(high+1)!=10) { return false; }
-    return high+2==stop || (code==200 && first==2 && bindingCapacity(high+2,stop-1));
+    return high+2==stop || (code==200 && first==start && bindingCapacity(high+2,stop-1));
+}
+
+// NUL Y status LF. Private fuzz and replay workers write regular
+// files. Accept either a nonempty report for subsequent graph and
+// witness validation, or one source rejection. Never echo a partial
+// or mixed diagnostic, even if the worker exited with status 1.
+i32 privateTrial() {
+    i32 status=io_read(2)-48;
+    if ((status!=0 && status!=1) || io_read(3)!=10 || io_read(-2)!=4) { return 2; }
+    i32 error=plannerFile(3);
+    if (error!=5) { return 2; }
+    i32 report=plannerFile(4);
+    if (report<=error || report>error+4097) { return 2; }
+    if (report==error+1) {
+        if (io_read(-2)<=report) { return 2; }
+        return 100;
+    }
+    i32 stop=report-1;
+    if (status!=1 || io_read(-2)!=report || io_read(stop-1)!=10 ||
+        !trialRejection(error,stop)) { return 2; }
+    copyRange(error,stop);
+    if (io_finish()!=0) { return 2; }
+    return 111;
 }
 
 // NUL role stderr NUL status NUL. The report runs on a separate
@@ -9826,7 +9849,7 @@ i32 trialDiagnostic(i32 role) {
     // Preserve tool diagnostics without treating them as evidence.
     copyRange(2,stop);
     if (io_finish()!=0) { return 2; }
-    if (status==1 && io_read(stop-1)==10 && trialRejection(stop)) { return 111; }
+    if (status==1 && io_read(stop-1)==10 && trialRejection(2,stop)) { return 111; }
     return 2;
 }
 
@@ -10008,6 +10031,7 @@ i32 main() {
     if (io_mode()==15 || io_mode()==16) {
         if (io_read(0)!=0) { return 2; }
         if (io_mode()==15 && (io_read(1)==66 || io_read(1)==80)) { return rebuildReplay(); }
+        if (io_mode()==15 && io_read(1)==89) { return privateTrial(); }
         if (io_mode()==15 && io_read(1)==79) { return caseOutcome(); }
         if (io_mode()==16 && io_read(1)==65) { return caseTranslation(); }
         return 2;
