@@ -28406,16 +28406,25 @@ IvRange ivPoint(i32 ref) {
     return IvRange{lo:1,hi:0};
 }
 
+// Arithmetic can bound the opposite endpoint only on a continuation
+// where it passed its own guard. Column 5 then holds its signed type.
+// A widening cast retains the original mathematical term. Require the
+// original types to agree. Synthetic formula nodes have no such tag.
+bool ivSignedEndpoint(i32 ref,i32 ty) {
+    i32 op=ivTerm(ref,0);
+    if (op==IV_VAR) { return ivTerm(ref,4)==ty; }
+    return (op==43 || op==45 || op==42) && ivTerm(ref,5)==ty;
+}
+
 // If hi-lo >= step on this path, lo is at most MAX-step and hi
 // is at least MIN+step. Compare exact retained terms of the same
 // signed type. The subtraction keeps its own overflow obligation.
 // step is bounded by UINT32_MAX+1, so both endpoint adjustments fit
 // in i64, including for the widest signed type.
 IvRange ivSeparated(i32 lo,i32 hi,i64 step,i32 ref,IvRange r) {
-    if (step<=0 || (lo!=ref && hi!=ref) || ivTerm(lo,0)!=IV_VAR ||
-        ivTerm(hi,0)!=IV_VAR || ivTerm(lo,4)!=ivTerm(hi,4)) { return r; }
+    if (step<=0 || (lo!=ref && hi!=ref) || ivTerm(ref,0)!=IV_VAR) { return r; }
     i32 ty=ivTerm(ref,4);
-    if (integerWidth(ty)>=0) { return r; }
+    if (integerWidth(ty)>=0 || !ivSignedEndpoint(lo,ty) || !ivSignedEndpoint(hi,ty)) { return r; }
     i64 lower=ivSignedMin(ty)+step;
     i64 upper=cast<i64>(literalLimit(ty,0))-step;
     if (lo==ref && upper<r.hi) { r.hi=upper; }
@@ -29864,6 +29873,12 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
         if (op==45 && integerWidth(ty)>0) { test=ivOp(LE,y,x); }
         ivGuard(t,IV_ADD,test);
         if (ivLiteral(test)==0) { return 0; }
+        // Mark only the fresh binary node, after recording the
+        // independently checked arithmetic obligation.
+        if (integerWidth(ty)<0 && ivTerm(termRef,0)==op &&
+            ivTerm(termRef,1)==x && ivTerm(termRef,2)==y) {
+            set(VM_HIGH,IV_TERM_BASE+termRef,ty);
+        }
     }
     if (op==47 || op==37) {
         ivGuard(t,IV_NZ,ivOp(33,ivOp(EQ,y,ivNumber(0)),0));
