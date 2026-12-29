@@ -691,8 +691,16 @@ records. The high bit on those three declaration tags indicates the
 suffix. Their lower seven bits still identify the original symbol kind.
 A use selects its type via the existing declaration offset.
 
+NAV7 adds name-only rows for checked calls to `parallel_map` and
+`parallel_try_map`. Their hovers describe the destination, worker
+requirements, optional count and return type. The editor checks the
+row bounds and spelling against the corresponding source snapshot.
+The rows have no declaration, references or rename target. Ordinary
+functions with those names keep their own signatures and locations.
+An invalid document has no checked hover.
+
 The checker emits the lowest version sufficient for the document.
-The editor reads NAV2 through NAV6, using the written prefix for
+The editor reads NAV2 through NAV7, using the written prefix for
 explicit bindings from an older checker. The version travels in the
 response. There is no separate negotiation request. Use the editor
 and checker from one installation because older readers cannot decode
@@ -700,6 +708,7 @@ newer table versions. A missing terminator, invalid type, unsupported
 tag flag or version, or oversized row invalidates the entire response
 before caching. NAV5 requires at least one explicit scalar local or
 parameter. NAV6 requires at least one marked field, constant or alias.
+NAV7 requires at least one checked batch row (tag 30 or 31).
 
 For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. The private GRF1

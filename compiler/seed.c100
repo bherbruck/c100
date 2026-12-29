@@ -5573,6 +5573,14 @@ i32 parallelBatch(i32 t) {
     if (count != 3 && count != 4) { sourceTypeError(t,arity); }
     i32 ty = VOID;
     if (cancellable) { ty=internTag(USIZE,USIZE,t); }
+    // Only a resolved intrinsic has this hover. A shadowing function
+    // uses the ordinary declaration and reference records. Preserve
+    // the original token boundaries even for a parenthesized callee.
+    if (navigating() && !bindingIndex()) {
+        i32 tag=NAV_MAP;
+        if (cancellable) { tag=NAV_TRY_MAP; }
+        navDeclaration(t,tag,t,t);
+    }
     set(KIND,t,BATCH);
     set(VALUE,t,ty);
     // alloc | external_write | block | spawn. A worker is checked
@@ -32477,6 +32485,8 @@ void navBinding(i32 t,i32 k,i32 first,i32 last) {
 // VM_MID stores a signature end only for function declarations.
 const i32 NAV_INFERRED=27;
 const i32 NAV_CAPTURE=28;
+const i32 NAV_MAP=30;
+const i32 NAV_TRY_MAP=31;
 void navInferred(i32 s,i32 k) {
     if (s>=navLimit()) { return; }
     set(VM_ARG,s,NAV_INFERRED);
@@ -33403,6 +33413,7 @@ i32 navScalars(i32 initial) {
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
         i32 tag=io_get(VM_ARG,t);
+        if (tag==NAV_MAP || tag==NAV_TRY_MAP) { version=7; }
         if ((tag==8 || tag==14 || tag==26 || (tag==13 && io_get(SYMBOL,t)!=ARENA)) &&
             io_get(VM_LOW,t)<io_get(VM_SITE,t)) {
             i32 ty=bindingDisplayType(t,tag);
@@ -33414,7 +33425,7 @@ i32 navScalars(i32 initial) {
                     if (version<5) { version=5; }
                 } else {
                     set(VM_ARG,t,tag+128);
-                    version=6;
+                    if (version<6) { version=6; }
                 }
                 set(VM_MID,t,ty);
             }

@@ -270,6 +270,8 @@ def specialized_types(exe, stream, folder, level, tools):
     scalar = b"\x1d"+local[1:]
     nav5 = b"NAV\5"+offset(0)
     nav6 = b"NAV\6"+offset(0)
+    nav7 = b"NAV\7"+offset(0)
+    intrinsic = bytes([30])+b"".join(map(offset, (0, 1, 0, 1)))
     alias_row = bytes([128+26])+local[1:]
     bad_scalars = [nav5, nav5+name, nav5+local+b"i32\0", nav5+scalar+b"i32",
                    nav5+scalar+b"i128\0", nav5+scalar+b"i32 x\0", nav5+scalar+b"bool\0!",
@@ -277,7 +279,9 @@ def specialized_types(exe, stream, folder, level, tools):
                    b"NAV\2"+scalar+b"i32\0", nav6+scalar+b"i32\0",
                    nav5+alias_row+b"i32\0", nav6+alias_row+b"u32", nav6+alias_row+b"Nope\0",
                    nav6+alias_row+b"i32\0"+bytes([128+13])+local[1:]+b"i32\0",
-                   b"NAV\7"+offset(0)+alias_row+b"i32\0"]
+                   nav7+alias_row+b"i32\0", nav7+intrinsic,
+                   nav6+alias_row+b"i32\0"+bytes([31])+local[1:],
+                   b"NAV\10"+offset(0)+alias_row+b"i32\0"]
 
     # Return a sound navigable edit, a changed dependency byte, a
     # changed module path, or a redirected use. Only the first case
@@ -1219,6 +1223,71 @@ def scalar_dependency(args, folder, direct):
                 proc.kill()
 
 
+def batch_hovers(args, folder):
+    """Resolve intrinsics from checked calls and never from spelling alone."""
+    uri = (folder / "batch.c100").as_uri()
+    doc = {"uri": uri}
+    batch = (ROOT / "examples/parallel/batch.c100").read_text()
+    source = batch.replace("parallel_map(", "/*🌙 parallel_map */ (parallel_map)(")
+    other = (ROOT / "examples/parallel/try_map.c100").read_text()
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            client = Client(proc)
+            client.request("initialize", capabilities=RENAME_CAPS)
+            client.open(uri, source)
+
+            def ask(method, where, **extra):
+                return client.request("textDocument/" + method, textDocument=doc,
+                                      position=where["start"], **extra)
+
+            def check(name, result, where):
+                data = ask("hover", where)
+                assert data["range"] == where
+                assert data["contents"]["kind"] == "plaintext"
+                signature = name+"(input, output, worker[, workers]) -> "+result
+                assert data["contents"]["value"].startswith(signature)
+                assert "Default 1 worker" in data["contents"]["value"]
+                assert ask("definition", where) == []
+                assert ask("references", where, context={"includeDeclaration": True}) == []
+                assert ask("documentHighlight", where) == []
+                assert ask("prepareRename", where) is None
+
+            assert ask("hover", span(source, "parallel_map")) is None
+            check("parallel_map", "void", span(source, "parallel_map", 1))
+            assert [s["name"] for s in client.request("textDocument/documentSymbol",
+                                                       textDocument=doc)] == ["add_five", "main"]
+            client.change(uri, 2, other)
+            assert not client.diagnostics(uri, 2)
+            for index in (0, 1):
+                check("parallel_try_map", "Result<usize, usize>", span(other, "parallel_try_map", index))
+            shadow = "module s;i32 parallel_map(i32 n){return n;}i32 f(){return parallel_map(1);}"
+            client.change(uri, 3, shadow)
+            assert not client.diagnostics(uri, 3)
+            use = span(shadow, "parallel_map", 1)
+            assert ask("hover", use)["contents"]["value"].startswith("i32 parallel_map(i32 n)")
+            assert len(ask("definition", use)) == 1
+            if "--graph" in args:
+                # A navigation row for a dependency must use that file's
+                # bytes. It cannot become a declaration in this buffer.
+                (folder / "jobs.c100").write_text(
+                    batch.replace("module batch;", "module jobs;").replace("i32 main()", "pub i32 start()"))
+                app = "module app;import jobs;i32 main(){return jobs.start();}"
+                client.change(uri, 4, app)
+                assert not client.diagnostics(uri, 4)
+                imported = ask("hover", span(app, "start"))
+                assert "i32 start()" in imported["contents"]["value"], imported
+            client.change(uri, 5, source.replace("add_five, 3", "missing"))
+            assert client.diagnostics(uri, 5)
+            assert ask("hover", span(source, "parallel_map", 1)) is None
+            client.request("shutdown")
+            client.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def nav_versions(stream):
     # Always emit the oldest sufficient table, including a NAV5 local
     # without an inferred binding or a specialization argument table.
@@ -1228,6 +1297,8 @@ def nav_versions(stream):
              (5, "i32 f(){const i32 x=42;return x;}"),
              (6, "type A=i32; A f(A n){return n;}"),
              (6, "pub const i32 START=1;")]
+    cases.append((7, "#pure #terminates i32 keep(i32 n){return n;}"
+                     "void go(){i32[1] a=[1];i32[1] b=[0];parallel_map(a,b,keep);} type A=i32;"))
     for version, body in cases:
         table = command([stream, "--navigation"], ("module test; "+body).encode())
         assert table.startswith(b"NAV"+bytes([version])), table
@@ -2888,6 +2959,8 @@ def main():
                 observed = qualified_reports([*launch, imports, ROOT, mode], imports)
                 if qualified is not None:
                     assert observed == qualified
+            batch_hovers(launch, folder)
+            batch_hovers([*launch, imports, ROOT, "--graph"], imports)
             inferred_locals(launch, folder, True)
             scalar_hovers(launch, folder, True)
             scalar_dependency([*launch, imports, ROOT, "--graph"], imports, True)

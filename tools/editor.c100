@@ -2031,6 +2031,28 @@ const i32 NAV_INFERRED=27;
 // NAV5 distinguishes explicit scalar declarations from auto bindings.
 // Both share the type suffix, but only auto bindings produce hints.
 const i32 NAV_SCALAR=29;
+const i32 NAV_MAP=30;
+const i32 NAV_TRY_MAP=31;
+
+// Validate a checked intrinsic record against the exact saved token.
+// No name matching takes place during a hover request.
+bool batchToken(i32 tag,i32 start,i32 last) {
+    if (packed(start,last)!=6906717971318354160) { return false; }
+    if (tag==NAV_MAP) { return last-start==12 && packed(start+9,last)==1847533; }
+    return last-start==16 && packed(start+9,last)==495943564556660;
+}
+
+void batchHover(i32 tag) {
+    emit(34);
+    if (tag==NAV_MAP) {
+        /* parallel_map(input, output, worker[, workers]) -> void */ lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(3222267460029512608); lit(6766600366770092960); lit(7265361395234590761);
+    } else {
+        /* parallel_try_map(input, output, worker[, workers]) -> Result<usize, usize> */ lit(6906717971318354160); lit(7589061315683842420); lit(8425035347680655470); lit(7774831137404041968); lit(7774831137403631973); lit(2340944929133230437); lit(8352756356670616274); lit(8850646021858491753); lit(8037);
+    }
+    /*  | Shared input, exclusive output, #pure #terminates worker. Default 1 worker, range 1-16. */ lit(7263122087377124896); lit(7296028927759987872); lit(2363223562887311864); lit(2540227721256844015); lit(8271935050409097968); lit(8593377366049010925); lit(7316239943514913135); lit(8593084724180512998); lit(7053905196501105007); lit(3345265686918820846);
+    emit(34);
+}
+
 // NAV6 reserves the high bit for resolved scalar fields, constants
 // and type aliases. Strip it only for symbol classification.
 bool namedScalar(i32 tag) { return tag==128+8 || tag==128+14 || tag==128+26; }
@@ -2143,7 +2165,8 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     bool inferred=false;
     bool resolved=false;
     bool named=false;
-    if (version>=3 && version<=6) {
+    bool batch=false;
+    if (version>=3 && version<=7) {
         if (io_read(end+2)<0) { return -1; }
         types=coord(end);
         if (types==0 && version>=4) { end=end+3; }
@@ -2180,8 +2203,13 @@ i32 navigation(i32 slot,i32 base,i32 size) {
             resolved=true;
         }
         if (io_read(end)>=128) {
-            if (version!=6 || !namedScalar(io_read(end)) || low==start) { return -1; }
+            if (version<6 || !namedScalar(io_read(end)) || low==start) { return -1; }
             named=true;
+        }
+        if (io_read(end)==NAV_MAP || io_read(end)==NAV_TRY_MAP) {
+            if (version!=7 || start!=low || last!=high ||
+                !batchToken(io_read(end),base+start,base+last)) { return -1; }
+            batch=true;
         }
         if (io_read(end)==12) {
             i32 signature=coord(end+13);
@@ -2190,6 +2218,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         previous=last;
         end=next;
     }
+    if (version==7 && !batch) { return -1; }
     if ((version==4 && !inferred) || (version==5 && !resolved) || (version==6 && !named)) { return -1; }
     positionIndex(base,limit);
     if (slot>=0) {
@@ -2676,6 +2705,8 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         if (kind==HOVER) { /* null */ lit(228276974); } else { /* [] */ lit(11995); }
         return true;
     }
+    bool batch=io_read(item)==NAV_MAP || io_read(item)==NAV_TRY_MAP;
+    if (batch && kind!=HOVER) { emit(91); emit(93); return true; }
     i32 decl=item;
     i32 args=0;
     if (io_read(item)==0) {
@@ -2693,16 +2724,20 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
             if (nameEnd-first>4096) { return false; }
         }
         /* {"contents":{"kind":"plaintext","value": */ lit(8421053621465567611); lit(7268149379430519155); lit(8421070560280747298); lit(7837346451181878373); lit(122204917);
-        if (io_read(decl)==12) {
-            if (!functionHover(base,base+first,base+coord(decl+13),args)) { return false; }
+        if (batch) {
+            batchHover(io_read(decl));
         } else {
-            if (io_read(decl)==NAV_INFERRED || io_read(decl)==NAV_SCALAR || namedScalar(io_read(decl))) {
-                emit(34);
-                checkedDisplayType(decl);
-                emit(32);
-                hoverBytes(base+coord(decl+1),base+nameEnd);
-                emit(34);
-            } else { sourceText(base+first,base+nameEnd); }
+            if (io_read(decl)==12) {
+                if (!functionHover(base,base+first,base+coord(decl+13),args)) { return false; }
+            } else {
+                if (io_read(decl)==NAV_INFERRED || io_read(decl)==NAV_SCALAR || namedScalar(io_read(decl))) {
+                    emit(34);
+                    checkedDisplayType(decl);
+                    emit(32);
+                    hoverBytes(base+coord(decl+1),base+nameEnd);
+                    emit(34);
+                } else { sourceText(base+first,base+nameEnd); }
+            }
         }
         i32 selected=coord(item+1);
         if (leaf!=0) { selected=qualifier; }
