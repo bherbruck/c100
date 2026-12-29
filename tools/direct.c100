@@ -355,6 +355,10 @@ const i32 CORE_LOWER_ARM = 168;
 const i32 CORE_DEBUG = 169;
 const i32 CORE_OPT = 170;
 const i32 CORE_LOCK_ARM = 171;
+const i32 CORE_REPORT = 250;
+const i32 CORE_REPORT_PIN = 251;
+const i32 CORE_REPORT_ARM = 252;
+const i32 CORE_REPORT_ARM_PIN = 253;
 const i32 LLVM_TRANSFORM = 29;
 const i32 LLVM_TRANSFORM_ARM = 30;
 const i32 LLVM_EXPORTS = 31;
@@ -5457,7 +5461,7 @@ i32 filePlan(i32 command, i32 end) {
     if (nativeCache!=0 && (api || task!=0 || core || local || adapter!=0 || object!=0)) { return 2; }
     if (target!=0 && !core) { return 2; }
     if (core && (adapterLock || print || task!=0 || api || guards!=0 || local ||
-                 reportCheck || object!=0 || adapter!=0 || exports!=0)) { return 2; }
+                 object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && exports!=0) { return 2; }
     if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
@@ -5475,7 +5479,15 @@ i32 filePlan(i32 command, i32 end) {
             return io_finish();
         }
         if (command==CHECK) {
-            if (target==ARM_TARGET) { send(CORE_VERIFY_ARM); } else { send(CORE_VERIFY); }
+            if (reportCheck) {
+                if (target==ARM_TARGET) {
+                    if (pin!=0) { send(CORE_REPORT_ARM_PIN); } else { send(CORE_REPORT_ARM); }
+                } else {
+                    if (pin!=0) { send(CORE_REPORT_PIN); } else { send(CORE_REPORT); }
+                }
+            } else {
+                if (target==ARM_TARGET) { send(CORE_VERIFY_ARM); } else { send(CORE_VERIFY); }
+            }
         } else {
             if (target==ARM_TARGET) { send(CORE_LOWER_ARM); } else { send(CORE_LOWER); }
             if (opt==2) { send(CORE_OPT); } else { send(CORE_DEBUG); }
