@@ -55,7 +55,7 @@ def test(tmp, opt):
     common = [CC, "-std=c11", "-pthread", "-Wall", "-Wextra", "-Werror", "-pedantic",
               f"-O{opt}", "-Iruntime", "-I", first.parent]
     run(*common, "tools/test_callbacks.c", "runtime/callback.c", "-ldl",
-        "-Wl,--wrap=c100cb_enter,--wrap=dlopen", first, "-o", caller)
+        "-Wl,--wrap=c100cb_enter,--wrap=c100cb_enter_at,--wrap=dlopen", first, "-o", caller)
     result = run(caller, first, second, incompatible, current, candidate, bad_object,
                  dependency, symlink, tmp, src)
     assert "replacement passed" in result.stdout and not result.stderr
@@ -69,6 +69,8 @@ int main(int argc,char **argv) {
     c100cb_type_plugin_noop fn;
     assert(!c100cb_register_plugin_noop(argv[1],&fn));
     assert(!fn.invoke(fn.context));
+    assert(!c100cb_invoke_at_plugin_noop(fn.context, 1));
+    assert(c100cb_invoke_at_plugin_noop(fn.context, 2) == C100_CB_STALE);
     return c100cb_release(fn.context);
 }
 """)

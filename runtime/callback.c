@@ -191,7 +191,10 @@ int c100cb_borrow(C100CallbackCall *call) {
     return begin(&call->cancellation);
 }
 
-int c100cb_enter(C100Callback *c, const char *symbol, C100CallbackCall *call) {
+/* Generation comparison and admission share the publication gate.
+ * Zero is never an active generation, including for a fresh handle. */
+static int enter(C100Callback *c, const char *symbol, C100CallbackCall *call,
+                 bool check_generation, uint64_t expected) {
     if (!c) return C100_CB_INVALID;
     int status = begin(&call->cancellation);
     if (status) return status;
@@ -199,6 +202,7 @@ int c100cb_enter(C100Callback *c, const char *symbol, C100CallbackCall *call) {
     Image *image = &c->images[c->current];
     if (strcmp(c->symbol, symbol)) status = C100_CB_SIGNATURE;
     else if (c->closed) status = C100_CB_CLOSED;
+    else if (check_generation && expected != c->generation) status = C100_CB_STALE;
     else if (image->readers == MAX_PINS) status = C100_CB_LIMIT;
     else {
         ++image->readers;
@@ -208,6 +212,14 @@ int c100cb_enter(C100Callback *c, const char *symbol, C100CallbackCall *call) {
     }
     pthread_mutex_unlock(&c->gate);
     return status ? finish(status, call->cancellation) : 0;
+}
+
+int c100cb_enter(C100Callback *c, const char *symbol, C100CallbackCall *call) {
+    return enter(c, symbol, call, false, 0);
+}
+
+int c100cb_enter_at(C100Callback *c, uint64_t expected, const char *symbol, C100CallbackCall *call) {
+    return enter(c, symbol, call, true, expected);
 }
 
 void c100cb_leave(C100CallbackCall *call) {

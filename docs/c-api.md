@@ -229,7 +229,7 @@ int main(int argc, char **argv) {
 
     c100cb_type_numbers_add held;
     if (c100cb_register_numbers_add(argv[1], &held)) return 1;
-    int status = held.invoke(held.context, 40, 2, &result);
+    int status = c100cb_invoke_at_numbers_add(held.context, 1, 40, 2, &result);
     if (!status) printf("registered = %d\n", result);
     int closed = c100cb_unregister(held.context, 1);
     int released = c100cb_release(held.context);
@@ -246,6 +246,33 @@ build/callback_client "$PWD/build/api/libc100.so"
 A retained-only caller can omit the link to `build/api/libc100.so`.
 The caller still needs the generated header. Neither callback form
 transfers ownership of any arguments or allows C100 to keep them.
+
+### Calling a specific generation
+
+An ordinary `pair.invoke(pair.context, ...)` uses the image active when
+the call enters the registration. A generation query followed by that
+call can cross a replacement. For queued work that must use one revision,
+save its generation when queuing, retain a reference to the same context
+for the lifetime of the job, and use the generated function shown above.
+
+`c100cb_invoke_at_MODULE_FUNCTION(context, expected, ...)` takes the
+ordinary export arguments after the expected generation. It checks the
+signature, admission state and generation while holding the same lock
+that pins the image. A matching invocation can finish on that image even
+if replacement begins immediately. Replacement and unregister both wait
+for it. For a correctly typed context, closed admission returns
+`C100_CB_CLOSED`. A mismatch on an open handle, including generation zero,
+returns `C100_CB_STALE`. Both leave views and output unchanged and skip
+the callback. A borrowed callback has no registration and returns
+`C100_CB_INVALID` through this interface.
+
+Generation numbers belong to one registration. This check does not grant
+a reference, compare library contents or extend any argument lifetime.
+The caller still chooses trusted images, synchronizes access to its data,
+and releases each reference. The callback pair layout and ordinary
+invocation ABI are unchanged. For the new functions use the matching
+`runtime/callback.h` and `runtime/callback.c`. Regenerate and review
+byte-pinned export headers before updating `--c-declarations`.
 
 ### Lifetime and concurrency
 
@@ -313,7 +340,7 @@ the caller.
 | `C100_CB_RECURSIVE` (−12) | Nested callback or lifecycle operation |
 
 Run `python3 tools/test_callbacks.py` to exercise both optimization
-levels with real C callers. The test pauses an admitted call during
-replacement and unregister, races a path change during loading and
+levels with real C callers. The test pauses both ordinary and
+generation-checked calls during replacement and unregister, races a path change during loading and
 checks recursive calls, trap recovery, incompatible types, descriptor
 cleanup and concurrent readers.

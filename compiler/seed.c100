@@ -33652,9 +33652,16 @@ void encodeApi(i32 s, bool register) {
 
 void apiName(i32 s) { apiModule(false); put(95); cIdentifier(s); }
 
-void apiArgs(i32 s, bool types, bool context) {
+// Prefix 1 is a typed callback thunk, 2 adds a checked generation.
+void apiArgs(i32 s, bool types, i32 prefix) {
     put(40);
-    if (context) { /* void *context */ chars(118111105); chars(100032042); chars(99111110); chars(116101120); put(116); }
+    bool context=prefix!=0;
+    if (prefix==1) { /* void *context */ chars(118111105); chars(100032042); chars(99111110); chars(116101120); put(116); }
+    if (prefix==2) {
+        /* C100Callback *context, uint64_t expected */ chars(67049048); chars(48067097); chars(108108098); chars(97099107); chars(32042099); chars(111110116);
+        chars(101120116); chars(44032117); chars(105110116); chars(54052095); chars(116032101); chars(120112101);
+        chars(99116101); put(100);
+    }
     i32 i = 0;
     i32 p = firstType(s);
     while (i < io_get(ARITY,s)) {
@@ -33692,12 +33699,12 @@ void apiCallbacks(i32 s) {
     chars(67075083); chars(10116121); chars(112101100); chars(101102032); chars(115116114); chars(117099116);
     chars(32123010); chars(32032032); chars(32105110); chars(116032040); chars(42105110); chars(118111107);
     chars(101041000);
-    apiArgs(s,true,true);
+    apiArgs(s,true,1);
     /* ;\n    C100Callback *context;\n} c100cb_type_ */ chars(59010032); chars(32032032); chars(67049048); chars(48067097); chars(108108098); chars(97099107);
     chars(32042099); chars(111110116); chars(101120116); chars(59010125); chars(32099049); chars(48048099);
     chars(98095116); chars(121112101); put(95); apiName(s); line();
     /* static inline int c100cb_linked_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
-    chars(99049048); chars(48099098); chars(95108105); chars(110107101); chars(100095000); apiName(s); apiArgs(s,true,true);
+    chars(99049048); chars(48099098); chars(95108105); chars(110107101); chars(100095000); apiName(s); apiArgs(s,true,1);
     /*  {\n    if (context) return C100_CB_INVALID;\n    C100CallbackCall call;\n */ chars(32123010); chars(32032032); chars(32105102); chars(32040099); chars(111110116); chars(101120116);
     chars(41032114); chars(101116117); chars(114110032); chars(67049048); chars(48095067); chars(66095073);
     chars(78086065); chars(76073068); chars(59010032); chars(32032032); chars(67049048); chars(48067097);
@@ -33707,7 +33714,7 @@ void apiCallbacks(i32 s) {
     chars(10032032); chars(32032105); chars(102032040); chars(115116097); chars(116117115); chars(41032114);
     chars(101116117); chars(114110032); chars(115116097); chars(116117115); chars(59010032); chars(32032032);
     chars(115116097); chars(116117115); chars(61099049); chars(48048095);
-    apiName(s); apiArgs(s,false,false);
+    apiName(s); apiArgs(s,false,0);
     /* ;\n    c100cb_leave(&call);\n    return status;\n}\n */ chars(59010032); chars(32032032); chars(99049048); chars(48099098); chars(95108101); chars(97118101);
     chars(40038099); chars(97108108); chars(41059010); chars(32032032); chars(32114101); chars(116117114);
     chars(110032115); chars(116097116); chars(117115059); chars(10125010);
@@ -33720,24 +33727,39 @@ void apiCallbacks(i32 s) {
     if (reg(API_LENGTH) > 4095) {
         put(123); put(10); apiSymbol(true); /* 0};\n */ chars(48125059); put(10);
     } else { put(34); apiSymbol(false); put(34); line(); }
-    /* static inline int c100cb_retained_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
-    chars(99049048); chars(48099098); chars(95114101); chars(116097105); chars(110101100); put(95); apiName(s); apiArgs(s,true,true);
-    /*  {\n    C100CallbackCall call;\n    int status=c100cb_enter(context,c100cb_symbol_ */ chars(32123010); chars(32032032); chars(32067049); chars(48048067); chars(97108108); chars(98097099);
-    chars(107067097); chars(108108032); chars(99097108); chars(108059010); chars(32032032); chars(32105110);
-    chars(116032115); chars(116097116); chars(117115061); chars(99049048); chars(48099098); chars(95101110);
-    chars(116101114); chars(40099111); chars(110116101); chars(120116044); chars(99049048); chars(48099098);
-    chars(95115121); chars(109098111); chars(108095000);
-    apiName(s); /* ,&call);\n    if (status) return status;\n    int (*fn) */ chars(44038099); chars(97108108); chars(41059010); chars(32032032); chars(32105102); chars(32040115);
-    chars(116097116); chars(117115041); chars(32114101); chars(116117114); chars(110032115); chars(116097116);
-    chars(117115059); chars(10032032); chars(32032105); chars(110116032); chars(40042102); chars(110041000);
-    apiArgs(s,true,false);
-    /* ;\n    memcpy(&fn,&call.address,sizeof fn);\n    status=fn */ chars(59010032); chars(32032032); chars(109101109); chars(99112121); chars(40038102); chars(110044038);
-    chars(99097108); chars(108046097); chars(100100114); chars(101115115); chars(44115105); chars(122101111);
-    chars(102032102); chars(110041059); chars(10032032); chars(32032115); chars(116097116); chars(117115061);
-    chars(102110000); apiArgs(s,false,false);
-    /* ;\n    c100cb_leave(&call);\n    return status;\n}\n */ chars(59010032); chars(32032032); chars(99049048); chars(48099098); chars(95108101); chars(97118101);
-    chars(40038099); chars(97108108); chars(41059010); chars(32032032); chars(32114101); chars(116117114);
-    chars(110032115); chars(116097116); chars(117115059); chars(10125010);
+    i32 prefix=1;
+    while (prefix<=2) {
+        /* static inline int c100cb_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
+        chars(99049048); chars(48099098); put(95);
+        if (prefix==1) {
+            /* retained_ */ chars(114101116); chars(97105110); chars(101100095);
+        } else {
+            /* invoke_at_ */ chars(105110118); chars(111107101); chars(95097116); put(95);
+        }
+        apiName(s); apiArgs(s,true,prefix);
+        /*  {\n    C100CallbackCall call;\n    int status=c100cb_ */ chars(32123010); chars(32032032); chars(32067049); chars(48048067); chars(97108108); chars(98097099);
+        chars(107067097); chars(108108032); chars(99097108); chars(108059010); chars(32032032); chars(32105110);
+        chars(116032115); chars(116097116); chars(117115061); chars(99049048); chars(48099098); put(95);
+        if (prefix==1) {
+            /* enter(context, */ chars(101110116); chars(101114040); chars(99111110); chars(116101120); chars(116044000);
+        } else {
+            /* enter_at(context,expected, */ chars(101110116); chars(101114095); chars(97116040); chars(99111110); chars(116101120); chars(116044101);
+            chars(120112101); chars(99116101); chars(100044000);
+        }
+        /* c100cb_symbol_ */ chars(99049048); chars(48099098); chars(95115121); chars(109098111); chars(108095000);
+        apiName(s); /* ,&call);\n    if (status) return status;\n    int (*fn) */ chars(44038099); chars(97108108); chars(41059010); chars(32032032); chars(32105102); chars(32040115);
+        chars(116097116); chars(117115041); chars(32114101); chars(116117114); chars(110032115); chars(116097116);
+        chars(117115059); chars(10032032); chars(32032105); chars(110116032); chars(40042102); chars(110041000);
+        apiArgs(s,true,0);
+        /* ;\n    memcpy(&fn,&call.address,sizeof fn);\n    status=fn */ chars(59010032); chars(32032032); chars(109101109); chars(99112121); chars(40038102); chars(110044038);
+        chars(99097108); chars(108046097); chars(100100114); chars(101115115); chars(44115105); chars(122101111);
+        chars(102032102); chars(110041059); chars(10032032); chars(32032115); chars(116097116); chars(117115061);
+        chars(102110000); apiArgs(s,false,0);
+        /* ;\n    c100cb_leave(&call);\n    return status;\n}\n */ chars(59010032); chars(32032032); chars(99049048); chars(48099098); chars(95108101); chars(97118101);
+        chars(40038099); chars(97108108); chars(41059010); chars(32032032); chars(32114101); chars(116117114);
+        chars(110032115); chars(116097116); chars(117115059); chars(10125010);
+        prefix=prefix+1;
+    }
     /* static inline int c100cb_register_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
     chars(99049048); chars(48099098); chars(95114101); chars(103105115); chars(116101114); put(95); apiName(s); /* (const char *path,c100cb_type_ */ chars(40099111); chars(110115116); chars(32099104); chars(97114032); chars(42112097); chars(116104044);
     chars(99049048); chars(48099098); chars(95116121); chars(112101095);
@@ -33757,10 +33779,10 @@ void apiCallbacks(i32 s) {
 }
 
 void apiDeclaration(i32 s) {
-    /* \nextern int  */ chars(10101120); chars(116101114); chars(110032105); chars(110116032); apiSymbol(false); apiArgs(s,true,false); line();
+    /* \nextern int  */ chars(10101120); chars(116101114); chars(110032105); chars(110116032); apiSymbol(false); apiArgs(s,true,0); line();
     /* static inline int c100_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
-    chars(99049048); chars(48095000); apiName(s); apiArgs(s,true,false);
-    /*  {\n    return  */ chars(32123010); chars(32032032); chars(32114101); chars(116117114); chars(110032000); apiSymbol(false); apiArgs(s,false,false); /* ;\n}\n */ chars(59010125); put(10);
+    chars(99049048); chars(48095000); apiName(s); apiArgs(s,true,0);
+    /*  {\n    return  */ chars(32123010); chars(32032032); chars(32114101); chars(116117114); chars(110032000); apiSymbol(false); apiArgs(s,false,0); /* ;\n}\n */ chars(59010125); put(10);
     apiCallbacks(s);
 }
 
@@ -33872,7 +33894,7 @@ void apiView(i32 k, i32 i, bool write) {
 
 void apiFunction(i32 s) {
     i32 ty = io_get(SYMBOL,s);
-    integer(); apiSymbol(false); apiArgs(s,true,false);
+    integer(); apiSymbol(false); apiArgs(s,true,0);
     /* {\nc100_tx tx={0};\n */ chars(123010099); chars(49048048); chars(95116120); chars(32116120); chars(61123048); chars(125059010);
     if (ty != VOID) { /* C100_CLAIM(out,1, */ chars(67049048); chars(48095067); chars(76065073); chars(77040111); chars(117116044); chars(49044000); cType(ty); /* ,0,1);\n */ chars(44048044); chars(49041059); put(10); }
     i32 i = 0;

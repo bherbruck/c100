@@ -158,6 +158,9 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Generate Linux x86-64 headers for [imports](c-imports.md) and [exports](c-api.md) including scalar views and flat records. Compare the [seed import header](seed-imports.md) with stage zero.
 - [x] Compare [all four stages](seed-exports.md) on generated declarations, C object imports, native export calls, layouts, traps and transactional outputs.
 - [x] Bind [typed callback registrations](c-api.md#typed-callbacks) to a generation, drain earlier calls and reject stale replacement and unregister.
+- [x] Admit [generation-specific calls](c-api.md#calling-a-specific-generation)
+  atomically on retained Linux x86-64 export handles. Reject stale and
+  closed calls before entering the image or touching caller outputs.
 - [x] Validate [ABI 2 borrowed ranges](seed-exports.md#checked-export-ranges)
   in C100 before staging caller data. Check overlap, alignment, size
   and budget failures with unchanged output at both optimization levels.
@@ -174,8 +177,9 @@ both optimization settings. Keep timing separate from CI correctness.
   The [bootstrap adapters](ffi.md) cover specific trusted services.
 - [ ] Bound callback lifetimes, model effects and ownership transfer,
   and handle stale callbacks, traps and errors without unwinding through C.
-  Default to synchronous borrowing. Retained callbacks need rules for
-  in-flight invocations at unregister and live replacement.
+  Default to synchronous borrowing. The retained export adapter covers
+  in-flight calls during unregister and replacement. This does not allow
+  imported C code to retain C100 callbacks or borrowed arguments.
   Keep ordinary builds free of implicit host calls.
 
 ## Parallel execution and production networking
