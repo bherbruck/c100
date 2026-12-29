@@ -637,12 +637,12 @@ the entry grant on descriptor 6 and retains the graph lock. Only
 non-rooted project pairs accept proof derivation. Both native tool pins
 must succeed before publishing a leaf grant or benchmark state.
 
-The compiler-only `//+sopt` block maps 69 single-option spellings to
-the source reader, reported service, compiler privilege and printing
-mode. The adapter compares a key against its fixed vocabulary. Unknown
-keys leave every field untouched and exit with status 2. Only
-`--compiler` grants host stubs. `--test-interpret` arms the fixture
-limits before reading input, and `--version` skips input entirely.
+The compiler-only `//+sopt` block recognizes 71 single options. It
+maps 69 to a reader, service, compiler privilege and printing mode.
+The other two start direct project sessions with or without a lock.
+Unknown keys leave every field untouched and exit with status 2.
+Only `--compiler` grants host stubs. `--test-interpret` arms fixture
+limits before reading input. `--version` returns without an input read.
 
 The compiler-only `//+mopt` block recognizes watch and manual file
 requests, eval, reports and C API filters before passing unrelated
@@ -659,10 +659,16 @@ manual file reload, named file sessions and project servers, including
 watch and lock selection. Client arguments must be staged before the
 client role becomes visible.
 
+The compiler-only `//+sget` block reads up to 4 MiB, or 8 MiB for the
+archive, documentation, graph formatter, proof scan and entry proof
+channels. A final one-byte read distinguishes exact EOF from overflow.
+Short reads continue. Syscall errors, including EINTR, still terminate
+the request with status 2. No partial length is published.
+
 The startup adapter still supplies the flag spellings, applies a validated
 prefix to the raw stack and dispatches policy results. It handles the
-no-option stream, direct project session shortcuts, the ordinary task
-fallback, live mailbox allocation and the bounded stdin read loop.
+no-option stream, ordinary task fallback, live mailbox allocation and
+the read syscall. It publishes the length after the checked loop succeeds.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
