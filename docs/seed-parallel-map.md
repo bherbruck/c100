@@ -637,6 +637,13 @@ the entry grant on descriptor 6 and retains the graph lock. Only
 non-rooted project pairs accept proof derivation. Both native tool pins
 must succeed before publishing a leaf grant or benchmark state.
 
+The compiler-only `//+sopt` block maps 69 single-option spellings to
+the source reader, reported service, compiler privilege and printing
+mode. The adapter compares a key against its fixed vocabulary. Unknown
+keys leave every field untouched and exit with status 2. Only
+`--compiler` grants host stubs. `--test-interpret` arms the fixture
+limits before reading input, and `--version` skips input entirely.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
