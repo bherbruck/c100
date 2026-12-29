@@ -1577,7 +1577,33 @@ void imagePolicy(){
     #check(liveSpawn(1,0,parentChannel,sizeImage,taskPid,privateMap,noCloseTask,forbiddenTask,cleanExit,publishImage,noAttach,closeOwner)==1);
     #check(liveSpawn(1,30,parentChannel,sizeImage,taskPid,privateMap,noCloseTask,forbiddenTask,cleanExit,publishImage,oldImage,closeOwner)==1);
 }
+isize keepEntry(isize fd){#check(fd==8);return 0;}
+isize failEntry(isize fd){#check(fd==8);return -4;}
+isize projectBytes(isize fd,isize capacity){#check(fd==8 && capacity==4194305);return 41;}
+isize unreadableEntry(isize fd,isize capacity){return -1;}
+isize plainBytes(isize capacity){#check(capacity==4194305);return 4194304;}
+isize overflowBytes(isize capacity){return capacity;}
+void publishEntry(isize length){#check(length==41);}
+void publishPlain(isize length){#check(length==4194304);}
+bool noSelector(){#check(false);return false;}
+bool validSelector(){return true;}
+bool badSelector(){return false;}
+void proofLimit(isize capacity){#check(capacity==8193);}
+void fetchPolicy(){
+    #check(liveFetch(0,91,1,1,0,noTaskStatus,noClient,noCloseTask,noAttach,noClient,noTaskStatus,noCloseTask,noSelector,noCloseTask)==-1);
+    #check(liveFetch(1,56,1,0,0,noTaskStatus,noClient,noCloseTask,noAttach,plainBytes,noTaskStatus,publishPlain,noSelector,noCloseTask)==0);
+    #check(liveFetch(1,56,1,0,0,noTaskStatus,noClient,noCloseTask,noAttach,overflowBytes,noTaskStatus,noCloseTask,noSelector,noCloseTask)==-1);
+    #check(liveFetch(1,90,1,0,0,failedFork,noClient,noCloseTask,noAttach,noClient,noTaskStatus,noCloseTask,noSelector,noCloseTask)==-1);
+    #check(liveFetch(1,91,4,1,0,parentChannel,failEntry,closeOwner,noAttach,noClient,noTaskStatus,noCloseTask,noSelector,noCloseTask)==-1);
+    #check(liveFetch(1,90,1,0,0,parentChannel,keepEntry,noCloseTask,projectBytes,noClient,noTaskStatus,publishEntry,noSelector,noCloseTask)==0);
+    #check(liveFetch(1,91,3,0,0,parentChannel,keepEntry,noCloseTask,unreadableEntry,noClient,failedFork,noCloseTask,noSelector,noCloseTask)==-304);
+    #check(liveFetch(1,91,3,0,0,parentChannel,keepEntry,noCloseTask,unreadableEntry,noClient,inOwner,noCloseTask,noSelector,noCloseTask)==-1);
+    #check(liveFetch(1,91,4,1,1,parentChannel,keepEntry,closeOwner,noAttach,plainBytes,inOwner,publishPlain,validSelector,noCloseTask)==0);
+    #check(liveFetch(1,91,4,1,0,parentChannel,keepEntry,closeOwner,noAttach,plainBytes,inOwner,publishPlain,validSelector,proofLimit)==0);
+    #check(liveFetch(1,56,4,1,0,noTaskStatus,noClient,noCloseTask,noAttach,plainBytes,noTaskStatus,publishPlain,badSelector,proofLimit)==-1);
+}
 void sessionPolicy(){
+    fetchPolicy();
     imagePolicy();
     credentialPolicy();
     channelPolicy();
@@ -2614,6 +2640,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("entry-close", POLICY_CASE.replace("parentChannel,failEntry,closeOwner", "parentChannel,failEntry,noCloseTask")),
+        ("pinned-overlay", POLICY_CASE.replace("plainBytes,inOwner,publishPlain,validSelector,proofLimit", "plainBytes,inOwner,publishPlain,validSelector,noCloseTask")),
         ("image-publish", POLICY_CASE.replace("publishImage,oldImage,closeOwner", "noCloseTask,oldImage,closeOwner")),
         ("image-release", POLICY_CASE.replace("publishImage,oldImage,closeOwner", "publishImage,noAttach,closeOwner")),
         ("peer-uid", POLICY_CASE.replace("sessionPeer(8,7,credentials)", "sessionPeer(8,4294967294,credentials)")),
@@ -2755,7 +2783,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 92
+    assert len(definitions) >= 93
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -2770,7 +2798,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -2793,7 +2821,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -2823,7 +2851,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2880,11 +2908,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2979,7 +3007,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

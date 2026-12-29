@@ -2032,7 +2032,19 @@ i32 main(){return tick(40);}
             save(entry, solo.replace("n+2", "n+3"))
             save(lock, "invalid")
             assert request("reload 2", False)["revision"] == 2
+            # An opened but unreadable entry still needs the lock probe.
+            # Restoring only the pin must expose the source failure next.
+            entry.unlink()
+            entry.mkdir()
+            lock.unlink()
+            refused = request("reload 2", False)
+            assert refused["revision"] == 2 and refused["diagnostics"][0]["code"] == "E0304", refused
             save(lock, approved)
+            unavailable = request("reload 2", False)
+            assert unavailable["revision"] == 2 and unavailable["error"] == "source unavailable", unavailable
+            assert request("call main")["value"] == 43
+            entry.rmdir()
+            save(entry, solo.replace("n+2", "n+3"))
             same = request("reload 2")
             assert same["semantic_reused"] == (0 if native else 2), same
             assert request("call main")["value"] == 43

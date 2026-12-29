@@ -1882,6 +1882,15 @@ A failed close invalidates even a complete read. Linux can already
 have released the descriptor number, so the policy never retries a close.
 A failed live read cannot replace a published generation.
 
+The C100 `liveFetch` policy selects the inputs for each reload. For a
+project it retains the real entry on descriptor zero so identity and
+alias checks still refer to the original file. A benchmark can
+substitute private entry bytes after that step. A pinned project
+probes its lock even if reading the opened entry failed. If the lock
+is also missing, the reload reports E0304. Restoring the lock exposes
+any remaining source error. A supplied proof gets a separate bounded
+read. A derived proof skips that file read.
+
 The [adapter tests](../tools/test_seed_stream.py) inject an interruption
 after three bytes, force short reads and close failures, and distinguish
 pipes from regular files at both code generation levels.
