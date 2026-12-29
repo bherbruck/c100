@@ -391,7 +391,10 @@ def cell_bounds(folder, module, level, tools):
     # Exercise the emitted accessors with coordinates that a well-formed
     # program never supplies. Isolate them from normal compiler startup.
     assert module.count(b"call void @init(ptr %stack)\ncall void @select_banks()\n") == 1
-    probe = module[:module.index(b"define internal void @write(")]
+    # Keep the startup shim through exit, excluding the C100 output
+    # policy and its dependencies between exit and write.
+    end = module.index(b"\n}", module.index(b"define internal void @exit("))
+    probe = module[:end+3]
     for line in module.splitlines(keepends=True):
         if line.startswith((b"@cells =", b"@live_table =", b"@interface =",
                             b"@recording =", b"@touched =")):
