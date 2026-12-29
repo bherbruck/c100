@@ -35,6 +35,7 @@ static Z bound(const Type *t, bool upper) {
 
 struct Term {
     SymbolOp op;
+    bool range_bound; /* Component of a compiler-generated fits predicate. */
     Term *a, *b;
     Type *type;
     Z z;
@@ -55,6 +56,7 @@ FactView inspect_fact(const Fact *f) {
 Term *fresh(Context *c, Type *t) {
     Term *x = arena_alloc(c, sizeof *x);
     x->op = S_VAR;
+    x->range_bound = false;
     x->type = t;
     return x;
 }
@@ -109,6 +111,8 @@ Term *fits(Context *c, Type *t, Term *x) {
     if (x->op == S_BIG) return number(c, 0);
     Term *lo = combine(c, S_LE, minimum(c, t), x);
     Term *hi = combine(c, S_LE, x, constant(c, bound(t, true)));
+    if (lo->op == S_LE && hi->op == S_LE && lo->a->op == S_NUM && hi->b->op == S_NUM)
+        lo->range_bound = hi->range_bound = true;
     return combine(c, S_AND, lo, hi);
 }
 
@@ -369,6 +373,40 @@ static Z endpoint(Term *x, bool upper, int *budget) {
     }
 }
 
+/* After a checked v, the bound on v+d can be tighter than bound(v)+d.
+ * If v expands to a single integer row k*x+b, round the applicable
+ * endpoint of its earlier guard inward to a value congruent to b mod |k|.
+ * Use the actual bound, even for a guard of a different integer width.
+ * An unrepresentable intermediate simply loses this derivation. */
+static Z guarded_offset(Fact *facts, Term *sum, bool upper) {
+    if (sum->op != S_ADD && sum->op != S_SUB) return invalid;
+    Term *v = sum->a, *d = sum->b;
+    if (sum->op == S_ADD && v->op == S_NUM) { v = sum->b; d = sum->a; }
+    if (d->op != S_NUM) return invalid;
+    Row row = {.k = zero};
+    int visits = 16;
+    if (!expand(&row, v, 1, &visits) || row.count != 1) return invalid;
+    int k = row.coeff[0];
+    uint64_t m = (uint64_t)(k < 0 ? -k : k);
+    if (m < 2) return invalid;
+    int remaining = 32;
+    for (Fact *f = facts; f && remaining-- > 0; f = f->next) {
+        Term *test = f->test;
+        if (!f->positive || test->op != S_AND) continue;
+        Term *lo = test->a, *hi = test->b;
+        if (!lo->range_bound || !hi->range_bound || lo->b != v || hi->a != v ||
+            lo->a->op != S_NUM || hi->b->op != S_NUM) continue;
+        Z edge = upper ? hi->b->z : lo->a->z;
+        Z delta = add(edge, neg(row.k));
+        if (!delta.sign) return invalid;
+        uint64_t r = delta.n % m;
+        if (r && (upper ? delta.sign < 0 : delta.sign > 0)) r = m - r;
+        Z adjusted = add(edge, upper ? neg(pos(r)) : pos(r));
+        return add(adjusted, sum->op == S_ADD ? d->z : neg(d->z));
+    }
+    return invalid;
+}
+
 static Verdict query(Fact *facts, Term *x, int *budget) {
     if (--*budget < 0) return UNKNOWN;
     if (x->op == S_NUM) return x->z.n ? PROVED : REFUTED;
@@ -407,6 +445,11 @@ static Verdict query(Fact *facts, Term *x, int *budget) {
                 return PROVED;
             if (contradict(facts, a, b, x->op == S_LT)) return PROVED;
             if (contradict(facts, b, a, x->op == S_LE)) return REFUTED;
+            if (x->range_bound) {
+                bool upper = b->op == S_NUM;
+                Z edge = guarded_offset(facts, upper ? a : b, upper);
+                if (edge.sign && !(upper ? smaller(b->z,edge) : smaller(edge,a->z))) return PROVED;
+            }
         }
     }
     return UNKNOWN;
