@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import ARRAY_PARAMETERS, accessor_library, sources
+from test_seed_parity import ARRAY_PARAMETERS, accessor_library, require_parity, sources
 from test_seed_parity import check, enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -265,6 +265,22 @@ class ParityGate(unittest.TestCase):
                 report["callerFrames"][key] -= 1
                 with self.assertRaisesRegex(SystemExit, "callerFrames coverage for " + key):
                     enforce_baseline(previous, report)
+
+    def test_require_parity_without_baseline(self):
+        require_parity(dict(installedCLI=False, gaps=[]))
+        for original in (LITERALS, IMPORTS):
+            report = dict(original, gaps=[], messageDifferences=[], secondaryDifferences=[])
+            require_parity(report)
+            for key in ("messageDifferences", "secondaryDifferences"):
+                changed = dict(report)
+                del changed[key]
+                with self.assertRaises(SystemExit):
+                    require_parity(changed)
+                changed[key] = [dict(reference="expected", standalone="observed")]
+                with self.assertRaises(SystemExit):
+                    require_parity(changed)
+            with self.assertRaises(SystemExit):
+                require_parity(dict(report, gaps=[dict(kind="different first span")]))
 
     def test_primary_messages(self):
         for original in (LITERALS, IMPORTS):

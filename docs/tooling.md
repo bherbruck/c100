@@ -140,8 +140,12 @@ primary message on lexical and syntax rejections.
 The report counts exact primary messages by code under `primaryMessages`.
 Each count has its own baseline. For matching codes and spans,
 `messageDifferences` lists all other primary message pairs with their
-input hashes. The gate rejects new pairs, including changed wording on
-previously recorded inputs. For imported graphs the hash includes each
+input hashes. The baseline rejects new pairs, including changed wording on
+previously recorded inputs. With the installed CLI, `--require-parity`
+requires both primary and secondary difference lists to be present
+and empty, even without a baseline. The comparison requires Python
+assertions to be enabled in every mode.
+For imported graphs the hash includes each
 relative filename and its bytes. Qualified names come from bounded
 identifier tokens, excluding comments and spaces. The original byte
 range still covers the full expression or import clause.
