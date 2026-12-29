@@ -74,6 +74,8 @@ def parity(args, direct):
             props = {k: {"type": "string"} for k in key}
             if tool["name"] == "c100_prove":
                 props["function"] = {"type": "string"}
+                props["strict"] = {"type": "boolean"}
+                assert schema["not"] == {"required": ["strict", "function"]}
             if tool["name"] == "c100_index":
                 props["scope"] = {"type": "string", "enum": ["functions", "bindings"]}
             assert schema["properties"] == props
@@ -371,6 +373,19 @@ def denied(args, outside):
     messages = [call(tool, i, file=name) for i, name in enumerate(names)
                 for tool in ("check", "prove", "certificate_coverage")]
     messages.extend(call("index", i, file=name, scope="bindings") for i, name in enumerate(names))
+    messages.extend(call("prove", i, file=name, strict=True) for i, name in enumerate(names))
+    messages.extend(call("prove", 126, file=FILE, strict=value)
+                    for value in (None, "true", "false", 0, 1, [], {}))
+    messages.extend(call(tool, 127, file=FILE, strict=True)
+                    for tool in ("check", "index", "certificate_coverage"))
+    messages.extend([
+        call("prove", 128, strict=True),
+        call("prove", 129, file=FILE, function="midpoint", strict=False),
+        call("prove", 130, strict=True, function="midpoint", file=FILE),
+        call("prove", 131, file=FILE, strict=True, locked="bad"),
+        b'{"id":132,"jsonrpc":"2.0","method":"tools/call","params":{"name":"c100_prove",'
+        b'"arguments":{"file":"bad.c100","strict":false,"str\\u0069ct":true}}}',
+    ])
     messages.extend([
         call("index", 118, file=FILE, scope="all"),
         call("index", 119, file=FILE, scope="bindings", function="midpoint"),
@@ -467,7 +482,8 @@ def projects(exe, stream, folder, trace):
     index = call("index", 2, file=entry.name)
     prove = call("prove", 3, file=entry.name, function="range")
     # The project directory cannot grant itself standard library authority.
-    assert not report(query(plain, [check])[0])["ok"]
+    strict = call("prove", 7, file=entry.name, strict=True)
+    assert all(not report(r)["ok"] for r in query(plain, [check, strict]))
     cmd = project
     if trace:
         log = folder / "imports.log"
@@ -476,8 +492,9 @@ def projects(exe, stream, folder, trace):
     inventory = call("prove", 4, file=entry.name)
     coverage = call("certificate_coverage", 5, file=entry.name)
     detail = call("index", 6, file=entry.name, scope="bindings")
-    checked, symbols, proof, goals, counts, linked = map(report, query(
-        cmd, [check, index, prove, inventory, coverage, detail]))
+    checked, symbols, proof, goals, counts, linked, audited = map(report, query(
+        cmd, [check, index, prove, inventory, coverage, detail, strict]))
+    assert audited["strict"] and audited["revision"] == goals["revision"]
     assert {s["file"] for s in linked["symbols"]} == {entry.name, "extra.c100", "std/math.c100"}
     assert goals["ok"] and {g["module"] for g in goals["obligations"]} >= {"app", "extra", "std.math"}
     assert counts["summary"]["total"] == counts["summary"]["checked"] == 1
@@ -487,8 +504,8 @@ def projects(exe, stream, folder, trace):
     assert proof["rule"] == "ordered-calls-v1" and proof["certificate"] == "checked"
     if trace:
         actions = log.read_text()
-        assert actions.count("execveat(") == 7
-        for option in ("--editor-inventory", "--editor-coverage", "--editor-bindings"):
+        assert actions.count("execveat(") == 8
+        for option in ("--editor-inventory", "--editor-inventory-strict", "--editor-coverage", "--editor-bindings"):
             assert f'["c100-ir", "--mcp-file", "{option}"]' in actions
         assert 'openat2(3, "extra.c100"' in actions and 'openat2(4, "std/math.c100"' in actions
         for line in actions.splitlines():
@@ -502,7 +519,7 @@ def projects(exe, stream, folder, trace):
     start = text.encode().index(b"import extra;")
     expected = {"code": "E0301", "start": start, "end": start + len("import extra;"), "dependency": True,
                 "severity": "error", "file": entry.name, "message": "Unresolved name or module"}
-    for item in query(project, [check, index, prove, inventory, coverage, detail]):
+    for item in query(project, [check, index, prove, inventory, coverage, detail, strict]):
         assert report(item)["diagnostics"] == [expected], item
 
     entry.write_text("module app; import extra;")
@@ -669,6 +686,13 @@ i32 main(){
 }
 """
     _, fake = compile_module(folder, "diagnostics", command([stream, "--compiler"], stub), level, tools)
+    # Reject incompatible worker profiles and duplicate strict keys.
+    for data in (b'0{"ok":true,"strict":false}', b'0{"ok":true}', b'0{"ok":true,"strict":"true"}',
+                 b'0{"ok":true,"strict":true,"strict":false}', b'1{"ok":false,"strict":true,"diagnostics":[0]}'):
+        path = folder / "invalid-inventory.c100"
+        path.write_bytes(data+b"\n")
+        reply, = query([exe, "--mcp", fake, folder], [call("prove", 15, file=path.name, strict=True)])
+        assert reply["error"]["code"] == -32603
     header = b"1E0200 at [0,1)\n"
     # A simulated older worker exercises the wire grammar independently
     # of the current 65536-cell limit. Keep its original valid/invalid bytes.
@@ -930,6 +954,62 @@ def editor_grants(driver, folder, project, pins):
                 assert diagnostic["interFileDependencies"] is bool(args)
 
 
+def strict_inventory(driver, project, pins, base, locked):
+    """Match the CLI inventory, including the diagnostics of blocked obligations."""
+    def expected(arguments, status):
+        # File proofs create a private temporary pin. The MCP tests continue
+        # to run with an empty PATH including for the checked worker process.
+        run = subprocess.run([driver, "prove", *arguments, "--strict", "--json"], cwd=project,
+                             env=dict(ENV, PATH=os.defpath), capture_output=True, timeout=30)
+        assert run.returncode == status and not run.stderr, run
+        data = json.loads(run.stdout)
+        for issue in data["diagnostics"]:
+            issue["file"] = issue["file"].removeprefix("./")
+        return data
+
+    name = 'strict 🌙 "name".c100'
+    src = project / name
+    src.write_text("module demo; i32 increment(i32 x){return x+1;}")
+    messages = [call("prove", 1, file=name), call("prove", 2, strict=True, file=name),
+                call("prove", 3, file=name, strict=False)]
+    files = [driver, "mcp", project]
+    ordinary, blocked, restored = map(report, query(files, messages))
+    assert ordinary == restored and ordinary["ok"] and not ordinary["strict"] and ordinary["unknown"]
+    assert blocked == expected([name], 1) and blocked["strict"] and not blocked["ok"]
+    assert blocked["diagnostics"][0]["code"] == "E0700"
+    assert blocked["inventory"]["enforcement"]["blocked"] > 0
+    shutil.copyfile(MIDPOINT, src)
+    assert report(query(files, [messages[1]])[0]) == expected([name], 0)
+
+    entry = project / "main.c100"
+    original = entry.read_bytes()
+    strict = call("prove", 4, file=entry.name, strict=True)
+    options = ["--project", ".", "--entry"]
+    failure = expected(options, 1)
+    assert failure["diagnostics"][0]["code"] == "E0701"
+    assert failure == expected([*options, "--locked", pins], 1)
+    for server in (base, locked):
+        assert report(query(server, [strict])[0]) == failure
+    # Changing the entry alone retains the imported module graph.
+    entry.write_bytes(original.replace(b"#check(false);", b"#check(true);"))
+    success = expected(options, 0)
+    for server in (base, locked):
+        assert report(query(server, [strict])[0]) == success
+    # Root and imported diagnostics are ordered by display path. Neither
+    # imported data nor the output path is passed in the worker argv.
+    for module in ("after", "zzz"):
+        (project / (module + ".c100")).write_text(
+            f"module {module}; pub i32 add(i32 x){{return x+1;}}")
+    entry.write_text("module demo; import after; import zzz; "
+                     "i32 f(i32 x){return after.add(x)+zzz.add(x);}"
+                     "i32 main(){return f(3);}")
+    actual = report(query(base, [strict])[0])
+    assert actual == expected(options, 1)
+    paths = [d["file"] for d in actual["diagnostics"]]
+    assert paths == sorted(paths) and set(paths) == {"main.c100", "after.c100", "zzz.c100"}
+    entry.write_bytes(original)
+
+
 def entries(exe, stream, folder, level, tools, trace):
     """Check the actual launcher and verify pinned entry requests stay read-only."""
     package = folder / "install"
@@ -978,6 +1058,7 @@ def entries(exe, stream, folder, level, tools, trace):
     editor_grants(driver, folder, project, pins)
     installed_library(driver, project, locked)
     installed_diagnostics(driver, project)
+    strict_inventory(driver, project, pins, base, locked)
     for args in ([driver, "mcp", "--project"], [*base, "--locked", pin], [*locked, "--locked", pins]):
         command(args, status=2)
     calls = [call("check", 1, file=src.name), call("prove", 2, file=src.name),
@@ -995,12 +1076,15 @@ def entries(exe, stream, folder, level, tools, trace):
         log = folder / "entry.log"
         commands = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log, "-e",
                     "trace=execve,execveat,openat2,dup2,alarm", *commands]
-    assert list(map(report, query(commands, calls))) == ordinary
+    strict = call("prove", 19, file=src.name, strict=True)
+    results = list(map(report, query(commands, [*calls, strict])))
+    assert results[:-1] == ordinary
+    assert results[-1]["strict"] and not results[-1]["ok"]
     if trace:
         events = log.read_text()
-        assert events.count("execve(") == 1 and events.count("execveat(") == 7
-        assert events.count("alarm(20)") == 7 and events.count('"--mcp-locked"') == 7
-        for op in ("check", "inventory", "symbols", "coverage", "bindings"):
+        assert events.count("execve(") == 1 and events.count("execveat(") == 8
+        assert events.count("alarm(20)") == 8 and events.count('"--mcp-locked"') == 8
+        for op in ("check", "inventory", "inventory-strict", "symbols", "coverage", "bindings"):
             assert f'["c100-ir", "--mcp-locked", "--editor-{op}"]' in events
         assert 'openat2(5, "main.c100.lock"' in events
         for line in events.splitlines():
@@ -1012,12 +1096,13 @@ def entries(exe, stream, folder, level, tools, trace):
     for target in (pin, dep):
         content = target.read_bytes()
         target.write_bytes(content + b" ")
-        for reply in query(locked, calls):
+        for reply in query(locked, [*calls, strict]):
             assert report(reply)["diagnostics"][0]["code"] == "E0304", reply
         target.write_bytes(content)
     bad = [call("check", 7, file="main.c100", locked=""), call("prove", 8, file="./main.c100"),
            call("index", 9, file=dep.name), call("certificate_coverage", 10, file=dep.name),
-           call("index", 11, file=dep.name, scope="bindings")]
+           call("index", 11, file=dep.name, scope="bindings"),
+           call("prove", 12, file=dep.name, strict=True), call("prove", 13, file="./main.c100", strict=True)]
     assert all(r["error"]["code"] == -32602 for r in query(locked, bad))
     caps, examples, listing = query(locked, [call("capabilities", 11), call("examples", 12, id="c100_prove"),
                                               request("tools/list", 13)])
@@ -1042,6 +1127,8 @@ def entries(exe, stream, folder, level, tools, trace):
             pin.unlink()
             send(calls[1])
             assert receive()["error"]["code"] == -32603
+            send(strict)
+            assert receive()["error"]["code"] == -32603
             pin.write_bytes(expected)
             # Refuse a repointed project rather than routing to a new grant.
             moved = project.with_name("other")
@@ -1049,11 +1136,13 @@ def entries(exe, stream, folder, level, tools, trace):
             shutil.copytree(moved, project)
             send(calls[2])
             assert receive()["error"]["code"] == -32603
+            send(strict)
+            assert receive()["error"]["code"] == -32603
             shutil.rmtree(project)
             moved.rename(project)
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
             try:
-                for action in calls[-2:]:
+                for action in [*calls[-2:], strict]:
                     src.write_text(body)
                     with dep.open("r+b") as gate:
                         fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)

@@ -37,6 +37,7 @@ build/c100-lsp --mcp "$C100_IR" "$PWD" <<'REQUESTS'
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"examples/midpoint.c100"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"examples/midpoint.c100","scope":"bindings"}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"examples/midpoint.c100","function":"midpoint"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"examples/midpoint.c100","strict":true}}}
 REQUESTS
 ```
 
@@ -64,6 +65,7 @@ bin/c100 mcp --project examples/project --locked reviewed-pins <<'REQUESTS'
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"c100_check","arguments":{"file":"main.c100"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"main.c100"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_certificate_coverage","arguments":{"file":"main.c100"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"main.c100","strict":true}}}
 REQUESTS
 ```
 
@@ -98,7 +100,7 @@ installation root for standard modules. Without that optional grant all
 build/c100-lsp --mcp "$C100_IR" "$PWD" "$C100_HOME"
 ```
 
-The checker reports entry-relative byte ranges. If a dependency fails,
+The checker reports entry-relative byte ranges for source errors. If a dependency fails to compile,
 the diagnostic includes `"dependency":true` and points at the direct
 entry import through which the compiler first reached the failing file.
 The raw compiler's single-file `--symbols` option remains available for
@@ -106,7 +108,7 @@ a source without imports.
 
 ## Source diagnostics
 
-A source rejection from check, index, proof or certificate coverage
+A source rejection before check, index, proof or certificate coverage completes
 sets `isError` and returns the first diagnostic in both `structuredContent`
 and the JSON text result. Each diagnostic includes `code`, `severity`,
 `file`, half-open byte offsets `start` and `end`, and a readable `message`.
@@ -125,7 +127,7 @@ dependency errors use a general message for unresolved identifiers.
 A missing project entry function has a separate fixed `E0301` message,
 `Missing i32 main()`, at byte zero. The server accepts this worker
 reason only for an explicit entry request and an empty root span.
-For `E0400` on a root scalar conversion, all six analysis requests report
+For `E0400` on a root scalar conversion, all seven analysis requests report
 the expected and actual types, for example `Expected i32, got bool`.
 The worker also distinguishes a void parameter (`E0400`) and names the
 target integer type for an out-of-range literal (`E0401`). These notes
@@ -144,7 +146,7 @@ can enter the note. Unclassified failures keep the general message
 and original span.
 
 A root syntax error (`E0100`) can name an expected token, incomplete
-block or declaration problem. All six analysis commands validate the
+block or declaration problem. All seven analysis commands validate the
 same closed set of syntax reasons as the language server. The public
 `--check` stream keeps its one-line code and byte span.
 
@@ -165,7 +167,7 @@ inconsistent worker response produces JSON-RPC error `-32603`.
 | --- | --- | --- |
 | `c100_check` | `file` | Check the import graph and report the first [source diagnostic](#source-diagnostics) |
 | `c100_index` | `file` | Checked root functions by default. Set `scope` to `bindings` for declarations and bound uses |
-| `c100_prove` | `file` | Symbolic proof inventory including imported concrete functions. Supplying an optional `function` requests certificate issue and replay for that root function instead |
+| `c100_prove` | `file` | Symbolic inventory including imported concrete functions. Set `strict` to block unresolved obligations or supply `function` to issue and replay one root certificate |
 | `c100_certificate_coverage` | `file` | Root function coverage with checked, unsupported, rejected and failed counts |
 | `c100_search` | `query` | Search server tools or installed library exports |
 | `c100_describe` | `id` | Tool schema or checked library function description |
@@ -177,6 +179,22 @@ in ordinary mode. Inspect each status and enforcement decision. Optional
 unknown or refuted obligations can retain runtime guards even when the
 compiler accepts the file. This analysis supplies no certificate. Coverage
 counts unsupported cases separately from checked cases.
+
+Set `"strict":true` in a file or project request to apply the same
+inventory rules as `c100 prove FILE --strict --json` or
+`c100 prove --project DIR --entry --strict --json`. A blocked inventory
+sets `isError` and returns `"ok":false` with the obligations, counts and
+up to 100 diagnostics. Unknown obligations use `E0700` and refutations
+use `E0701`. The worker checks the same snapshot or pinned entry as
+an ordinary request. The server reports filenames relative to their
+directory grants, using the validated request spelling for the entry
+and a path such as `std/math.c100` for an import. It orders diagnostics
+by those paths, spans and codes. Earlier source and lock errors retain
+the first-diagnostic behavior above.
+
+Omit `strict` or set it to the JSON boolean `false` for ordinary mode.
+Supplying both `function` and `strict`, even `false`, gives JSON-RPC
+error `-32602`. Only `c100_prove` accepts `strict`.
 
 Named proof requests require an ASCII identifier of at most 127
 bytes. A successful replay covers one typed function, lists certificate
@@ -399,8 +417,8 @@ malicious hard links. Isolate untrusted projects separately.
 
 The child uses anonymous files, an empty environment, a 20-second alarm
 and a fixed action selected from `--editor-check`, `--editor-symbols`,
-`--editor-bindings`, `--editor-inventory`, `--editor-coverage`, `--editor-certify` and
-`--editor-replay`. Only the last two receive a validated function name.
+`--editor-bindings`, `--editor-inventory`, `--editor-inventory-strict`,
+`--editor-coverage`, `--editor-certify` and `--editor-replay`. Only the last two receive a validated function name.
 The fixed `--mcp-file`, `--mcp-main` and `--mcp-locked` prefixes distinguish
 the new file reports and project entry workers. Descriptor 3 supplies
 the project directory, 4 the optional installation, 5 the optional
@@ -424,7 +442,9 @@ python3 tools/test_seed_mcp.py --stream "$C100_IR" --zero build/c100 --trace
 The suite builds the service at LLVM levels 0 and 2 and exercises all
 eight tools, imported proofs, entry lock changes, stale inputs, malformed
 and oversized lines, denied paths, root and checker replacement after
-startup and indexing the actual compiler. Binding tests cover escaped
+startup and indexing the actual compiler. It compares strict inventories
+with installed CLI reports for successful and blocked proofs in file,
+project and locked project modes. Binding tests cover escaped
 file names, same-named locals, imported generics, lock rejection,
 concurrent edits and report overflow. Interactive library tests compare
 with the CLI, replace an example after startup, interleave project

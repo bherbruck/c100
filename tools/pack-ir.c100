@@ -2650,13 +2650,16 @@ bool mcpChild(usize stack,usize argc,usize file,usize locked,TaskOption matches,
               McpPublish publish) {
     if (stack==0 || argc<3 || argc>5 || file>1 || locked>1 ||
         (file==1 && locked==1)) { return false; }
-    // The seven MCP operations occupy consecutive slots in task_keys.
+    // The original seven operations occupy consecutive slots in task_keys.
+    // Slot 97 selects strict inventory with the same grants as slot 18.
     usize op=14;
     while (op<=20 && !matches(stack,3,op)) { op=op+1; }
-    if (op>20 || (file==1 && op<18)) { return false; }
+    if (op>20 && !matches(stack,3,97)) { return false; }
+    if (file==1 && op<18) { return false; }
     usize profile=81+op-14; // check, symbols, certify, replay
     if (op==18) { profile=145; } // inventory
     if (op==19) { profile=146; } // coverage
+    if (op==21) { profile=150; } // strict inventory
     bool bindings=op==20;
     if (bindings) { profile=86; }
     bool named=op==16 || op==17;
@@ -2716,6 +2719,7 @@ isize editorInvoke(usize service,usize kind,isize exe,isize action,isize evidenc
             if (action==44) { first=15; } // inventory
             if (action==45) { first=16; } // coverage
             if (action==47) { first=17; } // bindings
+            if (action==49) { first=19; } // strict inventory
             if (first==0) { return -1; }
             if (kind!=0 || first>=15) {
                 third=second;
@@ -2892,7 +2896,7 @@ isize proofOptions(usize stack,usize argc,usize editor,TaskOption matches,
         if (action>=43 && action<=47 && (service==56 || service==90 || service==91)) { return 43; }
         if (action==28 || action==39) {
             if ((service>=81 && service<=84) || service==86 ||
-                service==145 || service==146) { return action; }
+                service==145 || service==146 || service==150) { return action; }
         }
         return 0;
     }
@@ -2908,7 +2912,7 @@ isize proofOptions(usize stack,usize argc,usize editor,TaskOption matches,
     if (service==80 && action==46) { return 22; }
     if (service==70) {
         if (action==23 || action==48) { return action; }
-        if ((action>=24 && action<=26) || action==44 || action==45 || action==47) { return 22; }
+        if ((action>=24 && action<=26) || action==44 || action==45 || action==47 || action==49) { return 22; }
     }
     return -1;
 }
@@ -3463,7 +3467,7 @@ isize projectAccess(usize service,usize op,isize arg,isize pin,
         i=i+1;
     }
     stage(cast<usize>(arg),0);
-    bool editor=(service>=81 && service<=84) || service==86 || service==145 || service==146;
+    bool editor=(service>=81 && service<=84) || service==86 || service==145 || service==146 || service==150;
     isize opened=openFile(op,editor);
     observe(op,opened);
     return opened;
@@ -3869,7 +3873,7 @@ isize scratchBanks(isize service) {
     if (service>=50 && service<=56) { return 23; }
     if (service==85 || service==86 || service==147) { return 23; }
     if (service==90 || service==91) { return 23; }
-    if ((service>=95 && service<=97) || service==145) { return 23; }
+    if ((service>=95 && service<=97) || service==145 || service==150) { return 23; }
     if (service==89 || service==100 || service==127 || service==128 || service==131) {
         return 23;
     }

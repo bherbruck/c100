@@ -1463,10 +1463,17 @@ def mcp_requests(folder, stream):
             ("--mcp-main", ["--editor-bindings", "--async", ""]),
             ("--mcp-main", ["--editor-bindings", "--entry", "task"]),
             ("--mcp-main", ["--editor-certify"]),
+            ("--mcp-file", ["--editor-inventory-strict", "midpoint"]),
+            ("--mcp-locked", ["--editor-inventory-strict", "--async", "task"]),
+            ("--mcp-main", ["--editor-inventory-strict", "--locked"]),
             ("--mcp-locked", ["--editor-check", "extra"]),
             ("--mcp-locked", ["--unknown"])):
         error, data = child(mode, *args, status=2)
         assert not error and not data, (mode, args, data)
+
+    verified, data = child("--mcp-main", "--editor-inventory-strict")
+    inventory = json.loads(verified)
+    assert inventory["strict"] and inventory["ok"] and "read(6," not in data
 
     replay = ("--mcp-main", "--editor-replay", "midpoint")
     certificate, data = child("--mcp-main", "--editor-certify", "midpoint")
@@ -1532,13 +1539,13 @@ requests:
             cases.append((80, kind, 46, ["--editor-snapshot", *scope]))
     for kind, scope in enumerate(("--mcp-file", "--mcp-main", "--mcp-locked")):
         for op, tool in ((22, "check"), (24, "symbols"), (25, "certify"), (26, "replay"),
-                         (44, "inventory"), (45, "coverage"), (47, "bindings")):
+                         (44, "inventory"), (45, "coverage"), (47, "bindings"), (49, "inventory-strict")):
             args = [scope] if kind or op >= 44 else []
             args.append("--editor-" + tool)
             if op in (25, 26):
                 args.append(name)
             cases.append((70, kind, op, args))
-    cases.extend([(57, 0, 25, None), (70, 0, 46, None), (80, 4, 22, None)])
+    cases.extend([(57, 0, 25, None), (70, 0, 46, None), (80, 0, 49, None), (80, 4, 22, None)])
     expected = []
     for service, kind, op, args in cases:
         probe += (f"  store i32 {service}, ptr @interface\n  store i32 {kind}, ptr @entry_kind\n"
@@ -4339,7 +4346,7 @@ void editorGrantPolicy(){
 }
 bool mcpOption(usize stack,usize index,usize key){
     if(index==4){#check(stack==20 && key==4);return true;}
-    #check(index==3 && key>=14 && key<=20);
+    #check(index==3 && ((key>=14 && key<=20) || key==97));
     return stack==key;
 }
 usize mcpTask(usize stack,usize index){#check(stack==20 && index==5);return 11;}
@@ -4364,7 +4371,14 @@ void mcpAsync(usize profile,usize mode,bool bindings,usize task,isize bytes){
 void mcpCatalog(usize profile,usize mode,bool bindings,usize task,isize bytes){
     #check(profile==145 && mode==15 && !bindings && task==0 && bytes==0);
 }
+void mcpStrict(usize profile,usize mode,bool bindings,usize task,isize bytes){
+    #check(profile==150 && mode==15 && !bindings && task==0 && bytes==0);
+}
 void mcpChildPolicy(){
+    #check(mcpChild(97,3,1,0,mcpOption,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,mcpStrict));
+    #check(mcpChild(97,3,0,1,mcpOption,noArgument,noArgument,mcpPinned,mcpInput,noWatchAction,noAttach,mcpStrict));
+    #check(!mcpChild(97,4,0,1,mcpOption,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,noMcp));
+    #check(!mcpChild(97,5,1,0,mcpOption,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,noMcp));
     #check(!mcpChild(0,3,0,0,noBackend,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,noMcp));
     #check(!mcpChild(14,2,0,0,noBackend,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,noMcp));
     #check(!mcpChild(18,3,1,1,noBackend,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,noMcp));
@@ -4381,7 +4395,7 @@ void mcpChildPolicy(){
 }
 isize prepareCommand(isize fd,isize action,isize length){#check(fd==3 && length==17);return 7;}
 isize encodeCommand(isize fd,usize first,usize second,usize third){
-    #check(fd==7 && first>0 && first<=18 && second<=18 && third<=18);
+    #check(fd==7 && first>0 && first<=18 && second<=19 && third<=18);
     return cast<isize>(10000*first+100*second+third);
 }
 isize noCommand(isize fd,usize first,usize second,usize third){#check(false);return -1;}
@@ -4392,6 +4406,10 @@ void commandPolicy(){
     #check(editorInvoke(70,2,3,25,17,prepareCommand,encodeCommand)==111318);
     #check(editorInvoke(70,0,3,26,17,prepareCommand,encodeCommand)==141800);
     #check(editorInvoke(70,0,3,44,17,prepareCommand,encodeCommand)==91500);
+    #check(editorInvoke(70,0,3,49,17,prepareCommand,encodeCommand)==91900);
+    #check(editorInvoke(70,1,3,49,17,prepareCommand,encodeCommand)==101900);
+    #check(editorInvoke(70,2,3,49,17,prepareCommand,encodeCommand)==111900);
+    #check(editorInvoke(80,0,3,49,17,noImage,noCommand)==-1);
     #check(editorInvoke(70,1,3,47,17,prepareCommand,encodeCommand)==101700);
     #check(editorInvoke(57,0,3,46,17,noImage,noCommand)==-1);
     #check(editorInvoke(70,3,3,22,17,noImage,noCommand)==-1);
@@ -4530,6 +4548,10 @@ void routingPolicy(){
     #check(editorRoute(70,23,0,0)==23);
     #check(editorRoute(70,39,0,0)==-1);
     #check(editorRoute(70,44,0,0)==22);
+    #check(editorRoute(70,49,0,0)==22);
+    #check(editorRoute(80,49,0,0)==-1);
+    #check(editorRoute(150,28,0,0)==28);
+    #check(editorRoute(150,39,0,0)==39);
     #check(editorRoute(80,44,0,0)==-1);
     #check(editorRoute(57,27,0,0)==22);
     #check(editorRoute(86,39,0,0)==39);
@@ -5297,7 +5319,7 @@ void startupPolicy(){
     fixturePolicy();
     #check(scratchBanks(-1)==13 && scratchBanks(49)==13 && scratchBanks(50)==23);
     #check(scratchBanks(91)==23 && scratchBanks(92)==13 && scratchBanks(145)==23);
-    #check(scratchBanks(146)==13 && scratchBanks(147)==23 && scratchBanks(155)==13);
+    #check(scratchBanks(146)==13 && scratchBanks(147)==23 && scratchBanks(150)==23 && scratchBanks(155)==13);
     #check(bootSelect(0,bootDead,bootDead,bootDead,bootMap)== -1);
     #check(bootSelect(2,bootDead,bootDead,bootDead,bootMap)==0);
     #check(bootSelect(4,bootDenied,bootDead,bootDead,bootMap)== -1);
