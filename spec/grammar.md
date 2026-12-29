@@ -52,6 +52,21 @@ capture    = [ "&" ] ID ;
 
 Repeated binary operations associate left. Prefix operators nest right. No assignment expressions. An expression statement must be a call returning void. alloc, free, view and view_mut are reserved intrinsic names parsed as calls. In statement position prefer a full declaration prefix ending in ID = over expression syntax when both match. A product is never an assignable place. Use aliases for complex function results or nested declarators. Reject recursive aliases, infinitely sized records, duplicate flags and void in stored positions. Resolve qualified names after parsing. Synchronize diagnostics at balanced delimiters, semicolons and top-level declaration starts. Bound parser nesting and report resource exhaustion cleanly.
 
+## Synchronous parallel block
+
+```ebnf
+stmt       = pair | ... ;
+pair       = "parallel" "{" arm arm "}" ;
+arm        = ID "=" ID "(" ID ")" ";" ;
+```
+
+Only the prefix `parallel { ID =` in statement position selects this
+form. Both arms must resolve to the same named unary worker. Sources
+are scalar locals or parameters, and the two distinct destinations
+must be writable and disjoint from both sources. The closing brace
+joins the batch. See [parallel blocks](../docs/parallel-map.md#parallel-blocks)
+for type, effect, trap and publication rules.
+
 ## Indexed loop extension
 
 Both compilers also implement this contextual statement form.

@@ -820,6 +820,12 @@ static bool element_store(Node *place) {
            place->type->kind == TY_INT;
 }
 
+static void forget_parallel_outputs(Proof *p, State *s, Node *n) {
+    if (n->flags & F_PARALLEL_BLOCK)
+        for (Node *dst=n->args->next->args;dst;dst=dst->next)
+            bind(p,s,dst->binding,atom(p,dst->type,"freshened",dst,NULL));
+}
+
 /* Freshen only bindings that can change. The syntax walk also sees
  * writes hidden in nested loops or a short-circuit RHS. Pointer writes
  * and calls with external effects conservatively invalidate ordinary locals. */
@@ -831,6 +837,7 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
                 bind(p, s, n->left->binding, atom(p,n->left->type,"freshened",n->left,NULL));
             else if (!element_store(n->left)) invalidate(p,s,true);
         }
+        if (n->kind == N_PARALLEL) forget_parallel_outputs(p,s,n);
         if (n->kind == N_PARALLEL ||
             (n->kind == N_CALL && n->type->kind != TY_TASK && may_write(n->left))) invalidate(p,s,true);
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
@@ -1224,6 +1231,7 @@ static Term *expression(Proof *p, State *s, Node *n) {
     case N_PARALLEL:
         for (Node *a=n->args; a; a=a->next) expression(p,s,a);
         obligation(p,s,n,"parallel batch",NULL);
+        forget_parallel_outputs(p,s,n);
         invalidate(p,s,true);
         break;
     case N_FLOAT_BUILTIN:

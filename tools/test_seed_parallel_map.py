@@ -421,7 +421,47 @@ i32 main(){
 """
 
 
+PAIR_CALL = "parallel { left = job(a); right = job(b); }"
+PAIR = """module pair;
+#pure #terminates i32 job(i32 n) #requires(n<100) {return n+1;}
+i32 main(){
+    const i32 a=31;
+    i32 b=9;
+    i32 left=0;
+    i32 right=0;
+    parallel { left = job(a); right = job(b); }
+    #check(left==32 && right==10);
+    return 0;
+}
+"""
+PAIR_PACKED = """module packed;
+#pure #terminates u8 scale(bool b){if(b){return 255;}return 42;}
+#pure #terminates bool flip(u8 b){return b==42;}
+void run(bool a,bool b){
+    u8 x=0;
+    u8 y=0;
+    parallel { x=scale(a); y=scale(b); }
+    #check(x==255 && y==42);
+    parallel { a=flip(x); b=flip(y); }
+    #check(!a && b);
+}
+i32 main(){
+    i32 parallel=2;
+    while(parallel>0){run(true,false);parallel=parallel-1;}
+    return 0;
+}
+"""
+
+
 def whole_cases():
+    yield "pair", PAIR, 0
+    yield "pair-packed", PAIR_PACKED, 0
+    yield "pair-trap", PAIR.replace("#requires(n<100)",
+        "#requires(n!=9) #requires(n!=31) #requires(n<100)"), "T0004"
+    yield "pair-late", PAIR.replace("#requires(n<100)", "#requires(n!=9) #requires(n<100)"), "T0004"
+    yield "pair-scope", PAIR.replace("i32 main()", "void parallel_map(){} i32 main()").replace(
+        PAIR_CALL, "if(false){" + PAIR_CALL + "} #check(left==0 && right==0);" +
+        PAIR_CALL.replace("job(b)", "job(a)") + " #check(right==32);" + PAIR_CALL), 0
     yield "jobs", JOBS, 0
     yield "jobs-trap", JOBS.replace("dispatch(u64 ticket) {",
         "dispatch(u64 ticket) #requires(ticket!=281479271677970) #requires(ticket!=84) {"), "T0004"
@@ -581,9 +621,47 @@ def indexed_rejections(reject):
         "add_five", "f")), "E0400")
 
 
+def pair_rejections(reject):
+    for old, new, code in (
+        ("right = job(b);", "", "E0100"),
+        ("right = job(b);", "right = job(b); b = job(a);", "E0100"),
+        ("job(b)", "job(b+1)", "E0100"),
+        ("job(b)", "job(job(b))", "E0100"),
+        ("job(b)", "job(9)", "E0100"),
+        ("job(b)", "job(unknown)", "E0301"),
+        ("job(b)", "job(left)", "E0400"),
+        ("job(a)", "job(right)", "E0400"),
+        ("job(a)", "job(left)", "E0400"),
+        ("right = job", "left = job", "E0400"),
+        ("i32 left", "const i32 left", "E0400"),
+        ("i32 b", "u8 b", "E0400"),
+        ("i32 right", "u32 right", "E0400"),
+        ("#pure ", "", "E0400"),
+        ("#terminates ", "", "E0400"),
+        ("i32 main()", "#noalloc i32 main()", "E0600"),
+        ("i32 main()", "#noblock i32 main()", "E0600"),
+    ):
+        reject(PAIR.replace(old,new), code)
+    reject(PAIR.replace("i32 main()", "#pure #terminates i32 other(i32 n){return n;} i32 main()")
+           .replace("job(b)", "other(b)"), "E0400")
+    reject(PAIR.replace("i32 main()", "const i32 c=9; i32 main()").replace("job(b)", "job(c)"), "E0400")
+    captured = PAIR_CALL.replace("left", "x").replace("right", "y")
+    reject(PAIR.replace(PAIR_CALL, "auto f=fn[a,b](i32 x,i32 y)->i32{" +
+                        captured + "return x;};"), "E0400")
+    reject(PAIR.replace(PAIR_CALL, "auto f=fn[&left]()->i32{return left;};" +
+                        PAIR_CALL + "#check(f()==32);"), "E0500")
+    for target in ("left", "right"):
+        # The old constant value is no longer available as a proof.
+        reject(PAIR.replace(PAIR_CALL, PAIR_CALL + f"#prove({target}==0);"), "E0700")
+        for mut in ("", "mut "):
+            reject(PAIR.replace(PAIR_CALL, f"auto p=&{mut}{target};" + PAIR_CALL + "#check(*p==0);"), "E0500")
+    reject(PAIR.replace(PAIR_CALL, "auto p=&mut b;" + PAIR_CALL + "#check(*p==9);"), "E0500")
+
+
 def each_invalid_map(reject):
     """Exercise the same failures in stage builds and installed diagnostics."""
     reject(JOBS.replace("view_mut(resp,0,1)", "view_mut(req,0,1)"), "E0500")
+    pair_rejections(reject)
     indexed_rejections(reject)
     sibling_rejections(reject)
     for old, new, code in (

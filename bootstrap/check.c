@@ -788,6 +788,18 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
                a->kind==TY_SLICE && !(a->flags&F_MUT);
     bool writes=fresh || (b->kind==TY_ARRAY ? output->kind==N_ID && place(output,false) :
                           b->kind==TY_SLICE && (b->flags&F_MUT));
+    if (n->flags & F_PARALLEL_BLOCK) {
+        EACH(src,input->args)
+            if (!place(src,false) || src->binding->kind==N_CAPTURE)
+                BAD(src,"Expected a local parallel input");
+        EACH(dst,output->args) {
+            if (!place(dst,true)) BAD(dst,"Expected a writable place");
+            if ((dst!=output->args && dst->binding==output->args->binding) ||
+                dst->binding==input->args->binding || dst->binding==input->args->next->binding)
+                BAD(dst,"Expected independent parallel outputs");
+        }
+        reads=writes=true;
+    }
     if (!reads || !writes)
         RESOURCE(n,"%s requires a shared input and exclusive output view",name);
     if (output && output->kind==N_ID && !place(output,true))
@@ -801,6 +813,11 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         (fn->flags & F_ASYNC) || !node_extra(fn)->params || node_extra(fn)->params->next ||
         !same_type(node_extra(fn)->params->type,a->elem))
         BAD(worker,"Expected a named #pure #terminates scalar worker matching the input");
+    if (n->flags & F_PARALLEL_BLOCK) {
+        Node *second=node_extra(n)->detail.loop_names;
+        expr(c,second,NULL);
+        if (second->binding!=fn) BAD(second,"Expected the same parallel worker");
+    }
     Type *result=job->elem;
     if (cancellable) {
         if (result->kind!=TY_OPTION) BAD(worker,"Expected worker returning Option of the output element");
@@ -836,7 +853,7 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
 }
 
 static Type *call(Checker *c, Node *n, Type *expected) {
-    if (n->flags & F_PARALLEL_FOR) return parallel_map(c,n,false);
+    if (n->flags & (F_PARALLEL_FOR|F_PARALLEL_BLOCK)) return parallel_map(c,n,false);
     if (!node_extra(n)->type_args && n->left->kind == N_ID) {
         Type *t = float_builtin(c,n,expected);
         if (t) return t;

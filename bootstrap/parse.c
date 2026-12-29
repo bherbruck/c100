@@ -794,12 +794,50 @@ static Node *parallel_for(Parser *p) {
     return finish(p,n);
 }
 
+/* A pair of scalar arms shares one checked batch and one join. The two
+ * array nodes are internal temporaries, never user-addressable names. */
+static Node *parallel_block(Parser *p) {
+    Node *n=node(p,N_CALL);
+    n->flags=F_PARALLEL_BLOCK;
+    n->left=loop_id(p,N_ID);
+    n->left->name="parallel_map";
+    Node *in=node(p,N_ARRAY), *out=node(p,N_ARRAY);
+    n->args=in;
+    in->next=out;
+    expect(p,"{");
+    for (unsigned arm=0;arm<2;arm++) {
+        Node *target=loop_id(p,N_ID);
+        expect(p,"=");
+        Node *worker=loop_id(p,N_ID);
+        expect(p,"(");
+        Node *source=loop_id(p,N_ID);
+        expect(p,")");
+        expect(p,";");
+        if (!arm) {
+            in->args=source;
+            out->args=target;
+            out->next=worker;
+        } else {
+            in->args->next=source;
+            out->args->next=target;
+            extend_node(p->ctx,n)->detail.loop_names=worker;
+        }
+    }
+    expect(p,"}");
+    finish(p,in);
+    finish(p,out);
+    return finish(p,n);
+}
+
 static Node *statement(Parser *p) {
     Token *t = p->token;
     if (is(t, "{")) return block(p);
     Node *n = node(p, N_EXPR);
     if (is(t,"parallel") && is(ahead(t,1),"for") && is(ahead(t,2),"(")) {
         n->left=parallel_for(p);
+    } else if (is(t,"parallel") && is(ahead(t,1),"{") &&
+               kind(ahead(t,2))==ID && is(ahead(t,3),"=")) {
+        n->left=parallel_block(p);
     } else if (is(t, "scope") && is(ahead(t, 1), "{") &&
         !(kind(ahead(t, 2)) == ID && is(ahead(t, 3), ":")) &&
         !(is(ahead(t, 2), "}") && is(ahead(t, 3), ";"))) {
@@ -971,7 +1009,7 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
             extend_node(p->ctx,copy)->clause_offset = n->extra->clause_offset;
             CHILD(extra->params); CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
             CHILD(extra->clauses); CHILD(extra->other); CHILD(extra->captures);
-            if (n->flags & F_PARALLEL_FOR) CHILD(extra->detail.loop_names);
+            if (n->flags & (F_PARALLEL_FOR|F_PARALLEL_BLOCK)) CHILD(extra->detail.loop_names);
         }
         CHILD(right); CHILD(args);
         if (n->kind == N_ACCURACY) {

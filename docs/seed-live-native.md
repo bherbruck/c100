@@ -222,6 +222,12 @@ shell command.
 
 ## Ordered map calls
 
+A synchronous `parallel { x = job(a); y = job(b); }` uses one map and
+the same invocation grant as an explicit call. Each arm must use the
+same named scalar worker. The live frame owns two private two-cell
+buffers. Both destinations keep their old values until the batch joins
+successfully. Reloading the worker replaces it for both arms together.
+
 A native live function can call `parallel_map` and `parallel_try_map`
 with checked scalar views and a named, pure, terminating worker.
 Calls run serially by default. In an interactive native file or project

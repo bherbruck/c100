@@ -13,7 +13,8 @@ SOURCE = ROOT / "tools/format.c100"
 
 
 def cases():
-    from test_seed_parallel_map import INDEXED
+    from test_seed_parallel_map import INDEXED, PAIR
+    yield PAIR.replace("{ left =", "{\nleft =").replace("; right =", ";\nright =").replace("job(b); }", "job(b);\n}").encode()
     yield INDEXED.replace("{ output[position]", "{\noutput[position]").replace(
         "input[position]); }", "input[position]);\n}").encode()
     yield from (

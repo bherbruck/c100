@@ -324,6 +324,34 @@ checked:
 """ + entry)
 
 
+def watch_pair(ir):
+    # Observe the *named scalar destinations*, not the map's private
+    # return buffer. Each destination is zero before the failing join.
+    call, = re.findall(rb"^%x[0-9]+ = call i64 @batch\(.*$", ir, re.M)
+    slots = re.findall(rb"store i32 %x[0-9]+, ptr (%v[0-9]+)", ir.split(call)[1])[:2]
+    assert len(set(slots)) == 2
+    ir = ir.replace(call, b"store ptr "+slots[0]+b", ptr @firstSlot\nstore ptr "+
+                    slots[1]+b", ptr @secondSlot\n"+call)
+    report = b"trap:\n  %buf = alloca [36 x i8]"
+    assert ir.count(report) == 1
+    return ir.replace(report, b"""trap:
+  %leftPtr = load ptr, ptr @firstSlot
+  %rightPtr = load ptr, ptr @secondSlot
+  %leftValue = load i32, ptr %leftPtr
+  %rightValue = load i32, ptr %rightPtr
+  %published = or i32 %leftValue, %rightValue
+  %intact = icmp eq i32 %published, 0
+  br i1 %intact, label %unchangedPair, label %lostPair
+lostPair:
+  call void @exit(i32 99)
+  unreachable
+unchangedPair:
+  %buf = alloca [36 x i8]""") + b"""
+@firstSlot = internal global ptr null
+@secondSlot = internal global ptr null
+"""
+
+
 def watch_output(ir, packed=False, original=None):
     # The program exits on a failure. For a separate instrumented run,
     # examine the destination just before the parent reports the trap.
@@ -3394,6 +3422,10 @@ def exercise(folder, stream, tools):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
+            if name == "pair-late":
+                for variant in (ir, isolated, threaded, forced_serial):
+                    _, observed = compile_module(folder, "rollback", watch_pair(variant), level, tools)
+                    assert run(observed, status=status) == reference, (name, level)
             if name in ("siblings-trap", "indexed-trap", "inplace-trap", "inplace-width"):
                 original = {"inplace-trap": (0,4,1,2,3), "inplace-width": (5,4,1,2,3)}.get(name)
                 for variant in (ir, isolated, threaded, forced_serial):

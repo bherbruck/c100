@@ -16,6 +16,66 @@ parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);
 
 The [self-hosted stages](seed-parallel-map.md) can also check and build the example.
 
+## Parallel blocks
+
+Use a block to apply one worker to two scalar inputs and publish two
+results after a single implicit join. This is a synchronous operation.
+Save the following as `pair.c100` and run `c100 run pair.c100 --threads`
+on Linux x86-64, or use `c100 interpret pair.c100` for serial replay.
+
+```c
+module pair;
+
+#pure #terminates i32 job(i32 n) #requires(n < 100) {
+    return n + 1;
+}
+
+i32 main() {
+    const i32 a = 31;
+    i32 b = 9;
+    i32 left = 0;
+    i32 right = 0;
+    parallel {
+        left = job(a);
+        right = job(b);
+    }
+    #check(left == 32 && right == 10);
+    return 0;
+}
+```
+
+Both compilers require exactly [two assignments](../spec/grammar.md#synchronous-parallel-block)
+to existing, distinct, writable scalar locals or parameters. Both
+sources must be scalar locals or parameters. A source may appear twice.
+Neither destination may be a source, including the other arm's source.
+Reads must respect active exclusive loans. Writes must respect all live
+loans, including captures by reference. Neither arm can use a captured
+binding, an expression, a field or a subscript. Both worker names must
+resolve directly to the same synchronous unary `#pure #terminates`
+function. Input types must match the parameter and output types must
+match the return type. All ordinary batch effects and limits apply.
+
+The caller copies the two inputs in source order into private storage.
+The checked map requests two workers and stages both results privately.
+A worker trap preserves both destinations. If both workers trap, the
+first arm wins with its original worker span. Launch or join failure
+uses the whole block span. Only a successful join reaches the two
+scalar stores, with no intervening user code. Both stores invalidate
+previous proof facts. The proof inventory reports the batch obligation
+as unknown. The binding index records one `parallel_map` operation with
+two-element array types and `defaultWorkers` equal to 2.
+
+The interpreter and `--serial` run the same jobs in order. Native worker
+selection follows the [ordinary map rules](seed-parallel-map.md).
+Live calls hold one generation for both jobs through publication.
+The block does not suspend the caller or produce handles. The broader
+structured concurrency work in [#13](https://github.com/bherbruck/c100/issues/13)
+still needs asynchronous admission, cancellation and general joins.
+For different worker bodies today, use an explicit
+[checked dispatcher](#dispatching-different-jobs). A future compiler
+dispatcher could use that same indexed protocol to select each arm
+without adding a second join or allowing arbitrary shared state.
+
 ## Indexed parallel loops
 
 For fixed arrays of equal length, write one checked assignment per index.
