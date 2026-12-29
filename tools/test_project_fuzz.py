@@ -65,7 +65,8 @@ def interrupt(args, target, *, replace=False):
     try:
         with tape.open("r+b") as gate:
             fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-            with subprocess.Popen([driver, *args], env=offline, cwd=work,
+            env = dict(offline, WAIT_WITNESS=str(tape)) if installed else offline
+            with subprocess.Popen([driver, *args], env=env, cwd=work,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 try:
                     assert signal.sigtimedwait({signal.SIGIO}, 30) is not None
@@ -114,8 +115,17 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
         shutil.copy2(CC.parent.parent / "std/math.c100", work / "install/std")
         utilities = work / "file utilities"
         utilities.mkdir()
-        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm", "wc", "ln", "stat", "dd"):
+        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm", "wc", "ln", "stat"):
             (utilities / name).symlink_to(shutil.which(name))
+        # A nonblocking read would refuse the lease itself. Synchronize
+        # before dd opens the witness so a real race reaches the verifier.
+        (utilities / "dd").write_text("""#!/bin/sh
+if [ -n "$WAIT_WITNESS" ] && [ "$1" = "if=$WAIT_WITNESS" ]; then
+    : < "$WAIT_WITNESS" || exit 2
+fi
+exec "$REAL_DD" "$@"
+""")
+        (utilities / "dd").chmod(0o700)
     else:
         tools = work / "install/tools"
         tools.mkdir(parents=True)
@@ -134,6 +144,8 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
     offline = dict(os.environ, PATH=str(utilities) if installed else "", C100_CLANG=str(hook))
+    if installed:
+        offline.update(REAL_DD=shutil.which("dd"), WAIT_WITNESS="")
     usage = invoke("--help").stdout
     assert "fuzz --project DIR" in usage and "replay --project DIR" in usage
     src = root / "main.c100"

@@ -4615,19 +4615,17 @@ i32 scheduleReplay() {
 
 // A persistent case is a canonical JSON array. Only a validated
 // identifier and decimal words may cross back to the argument adapter.
-// On save, match the target in [3,selected) and keep numeric field
-// offsets in bank zero for comparing the report. Slot 37 holds the
-// field count. Replay (selected=-1) emits argv words instead.
+// Match [3,selected) when a target was requested. Keep the validated
+// numeric field offsets, field count and name span in bank zero.
 i32 witnessLine(i32 first,i32 selected) {
     i32 name=/* ["direct-vm-1"," */ scheduleText(scheduleText(first,3308332834065289563),151054640183030);
     if (name<0) { return -1; }
     i32 pos=name;
     while (io_read(pos)>0 && io_read(pos)!=34 && pos-first<65534) { pos=pos+1; }
     if (io_read(pos)!=34 || !taskName(name,pos)) { return -1; }
-    if (selected<0) { copyRange(name,pos); }
-    else {
-        if (pos-name!=selected-3 || !sameRange(3,selected,name)) { return -1; }
-    }
+    if (selected>=0 && (pos-name!=selected-3 || !sameRange(3,selected,name))) { return -1; }
+    remember(0,38,name);
+    remember(0,39,pos);
     pos=pos+1;
     i32 fields=0;
     while (io_read(pos)==44 && fields<37) {
@@ -4635,20 +4633,57 @@ i32 witnessLine(i32 first,i32 selected) {
         u64 maximum=18446744073709551615;
         if (fields==0) { maximum=100000000; }
         if (fields==2) { maximum=14; }
+        if (fields==3 || fields==4) { maximum=2147483647; }
         pos=scheduleNumber(start,maximum);
         if (pos<0 || ((fields==0 || fields==2) && io_read(start)==48)) { return -1; }
-        if (selected<0) { put(32); copyRange(start,pos); }
-        else { remember(0,fields,start); }
+        remember(0,fields,start);
         fields=fields+1;
     }
-    if (fields<5 || pos-first>=65534 || io_read(pos)!=93 || io_read(pos+1)!=10) { return -1; }
-    if (selected>=0) { remember(0,37,fields); }
+    if (fields<5 || pos-first>=65534 || io_read(pos)!=93 || io_read(pos+1)!=10 ||
+        fuzzValue(io_get(0,3))>fuzzValue(io_get(0,4))) { return -1; }
+    remember(0,37,fields);
     return pos+2;
 }
 
+// A raw case returns its original words. NUL R NUL selects one replay
+// with recorded fuel. NUL F NUL target NUL runs NUL fuel NUL selects
+// a new campaign with the recorded input first and its own budget.
 i32 witnessWords() {
-    i32 after=witnessLine(0,-1);
+    i32 first=0;
+    i32 name= -1;
+    i32 runs=0;
+    i32 fuel=0;
+    if (io_read(0)==0) {
+        if (io_read(2)!=0) { return 2; }
+        first=3;
+        if (io_read(1)==70) {
+            name=limit(3);
+            if (name<0 || !taskName(3,name)) { return 2; }
+            runs=scheduleNumber(name+1,1000000);
+            if (runs<0 || io_read(runs)!=0 || io_read(name+1)==48) { return 2; }
+            fuel=scheduleNumber(runs+1,100000000);
+            if (fuel<0 || io_read(fuel)!=0 || io_read(runs+1)==48) { return 2; }
+            first=fuel+1;
+        } else { if (io_read(1)!=82) { return 2; } }
+    }
+    i32 after=witnessLine(first,name);
     if (after<0 || io_read(after)!= -1) { return 2; }
+    if (first>0) {
+        if (name<0) {
+            /* 4 1 */ put(52); put(32); put(49); put(32);
+            copyRange(io_get(0,0),io_get(0,1)-1);
+        } else {
+            put(51); put(32); copyRange(name+1,runs); put(32); copyRange(runs+1,fuel);
+        }
+        put(32);
+    }
+    copyRange(io_get(0,38),io_get(0,39));
+    i32 i=0;
+    if (first>0) { i=1; }
+    while (i<io_get(0,37)) {
+        i32 begin=io_get(0,i);
+        put(32); copyRange(begin,endDigits(begin)); i=i+1;
+    }
     return io_finish();
 }
 
@@ -5011,10 +5046,38 @@ i32 finiteProof() {
     return finiteReport(first,stop,policy,name,revision,status);
 }
 
+// Check JSON uses 16 hexadecimal digits, saved cases decimal u64.
+u64 campaignRevision(i32 p) {
+    u64 value=0;
+    i32 end=p+16;
+    while (p<end) {
+        i32 digit=io_read(p)-48;
+        if (digit>9) { digit=digit-39; }
+        value=value*16+cast<u64>(digit);
+        p=p+1;
+    }
+    return value;
+}
+
+// The VM compares the actual trap and graph span. A replay can
+// disagree with the saved outcome, but it never writes a new case.
+i32 campaignReplay(i32 first,i32 status) {
+    i32 p=first;
+    /* {"schema":1,"engine":"direct-vm-1","reproduced": */
+    p=scheduleText(p,2505047228301496699); p=scheduleText(p,7985901894827186362);
+    p=scheduleText(p,7191064767041016165); p=scheduleText(p,2474879224758769396);
+    p=scheduleText(p,7334067080672326386); p=scheduleText(p,954724);
+    if (status==0) { p=scheduleText(p,213743988); }
+    else { p=scheduleText(p,27354935526); }
+    if (p<0 || io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
+    put(45); put(10); copyRange(first,p+2);
+    return io_finish();
+}
+
 // NUL F, producer status, target NUL, runs NUL, seed NUL, fuel NUL,
-// then the unmodified case (or dash) and campaign report, both with LF.
+// VM flags, fresh graph check NUL, optional input case NUL, VM output.
 // No bytes reach shell line handling or publication before this check.
-i32 fuzzSave() {
+i32 campaignReport() {
     i32 status=io_read(2)-48;
     i32 name=limit(3);
     if ((status!=0 && status!=1) || name<0 || !taskName(3,name)) { return 2; }
@@ -5024,14 +5087,32 @@ i32 fuzzSave() {
     if (seed<0 || io_read(seed)!=0) { return 2; }
     i32 fuel=scheduleNumber(seed+1,100000000);
     if (fuel<0 || io_read(fuel)!=0 || io_read(seed+1)==48) { return 2; }
-    i32 first=fuel+1;
+    i32 flags=io_read(fuel+1)-48;
+    if (flags!=1 && flags!=3 && flags!=4) { return 2; }
+    i32 graph=checkRevision(fuel+2);
+    i32 end=checkSuccessEnd(graph);
+    if (end<0 || io_read(end)!=0) { return 2; }
+    u64 revision=campaignRevision(graph);
+    i32 prior=end+1;
+    if (flags!=1) {
+        prior=witnessLine(prior,name);
+        if (prior<0 || fuzzValue(io_get(0,1))!=revision) { return 2; }
+    }
+    if (io_read(prior)!=0) { return 2; }
+    i32 first=prior+1;
+    if (flags==4) {
+        if (fuzzValue(name+1)!=1 || fuzzValue(runs+1)!=1 ||
+            fuzzValue(io_get(0,0))!=fuzzValue(seed+1)) { return 2; }
+        return campaignReplay(first,status);
+    }
     i32 p=first+2;
     i32 code=0;
     if (io_read(first)==45) {
         if (io_read(first+1)!=10) { return 2; }
     } else {
         p=witnessLine(first,name);
-        if (status!=1 || p<0 || fuzzValue(io_get(0,0))!=fuzzValue(seed+1)) { return 2; }
+        if (status!=1 || p<0 || fuzzValue(io_get(0,0))!=fuzzValue(seed+1) ||
+            fuzzValue(io_get(0,1))!=revision) { return 2; }
         code=cast<i32>(fuzzValue(io_get(0,2)));
     }
     /* {"schema":1,"engine":"direct-vm-1","function":" */
@@ -7612,7 +7693,7 @@ i32 main() {
     }
     if (io_mode()==50) {
         if (io_read(0)==0 && io_read(1)==65) { return finiteProof(); }
-        if (io_read(0)==0 && io_read(1)==70) { return fuzzSave(); }
+        if (io_read(0)==0 && io_read(1)==70) { return campaignReport(); }
         if (io_read(0)==0 && io_read(1)==80) { return scheduleReplay(); }
         if (io_read(0)==0 && io_read(1)==68) { return packageManifest(); }
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }

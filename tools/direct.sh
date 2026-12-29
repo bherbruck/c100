@@ -2723,6 +2723,13 @@ schedule_run() {
 case_words() {
     "$bin/c100-plan" --editor-symbols < "$1"
 }
+# Read at most one byte beyond the largest legal case, including
+# when the input changes between path validation and open.
+campaign_copy() {
+    [ -f "$prior" ] && [ ! -L "$prior" ] &&
+        dd if="$prior" of="$1" iflag=nofollow,nonblock,fullblock conv=excl bs=65536 count=1 status=none &&
+        [ -f "$1" ] && [ ! -L "$1" ] || fail 'cannot snapshot case'
+}
 # Remember the exact installed participants, entry, pin and original
 # evidence and case paths. This catches a replacement even if the new
 # file has identical bytes. Imported source bytes are checked by the VM
@@ -2909,10 +2916,11 @@ EOF
             target=$3
             entry=
             if [ "$project" = 61 ]; then target=$4; entry=--entry; fi
-            flags=0
+            # Always request a case line for private fuzz runs. The
+            # planner checks it even when no case will be published.
+            flags=1
             prior=
             words=
-            if [ -n "$out" ]; then flags=1; fi
             if [ "$priorarg" != 0 ]; then
                 pick "$priorarg" "$@"; prior=$selected
                 [ -f "$prior" ] && [ ! -L "$prior" ] || fail 'invalid saved case'
@@ -2922,33 +2930,35 @@ EOF
                 if [ "$project" = 61 ] && [ -n "$campaign_pin" ]; then
                     compile --check-project-locked
                 fi
-                size=$(wc -c < "$prior")
-                [ "$size" -lt 65536 ] || fail 'oversized saved case'
-                cp -P -- "$prior" "$work/input" || fail 'cannot snapshot case'
-                [ -f "$work/input" ] && [ ! -L "$work/input" ] || fail 'unsafe case snapshot'
+                campaign_copy "$work/input"
                 campaign_fresh "$@"
-                words=$(case_words "$work/input") || fail 'invalid saved case'
-                read -r recorded allowance words <<EOF
+                {
+                    if [ "$1" = replay ]; then printf '\000R\000'
+                    else printf '\000F\000%s\000%s\000%s\000' "$target" "$runs" "$fuel"; fi
+                    cat "$work/input"
+                } > "$work/request"
+                words=$(case_words "$work/request") || fail 'invalid saved case'
+                read -r flags runs fuel target words <<EOF
 $words
 EOF
-                case $recorded in -*|'') fail 'invalid saved case' ;; esac
-                if [ "$1" = replay ]; then
-                    flags=4 runs=1 fuel=$allowance target=$recorded
-                else
-                    [ "$recorded" = "$target" ] || fail 'case belongs to another function'
-                    flags=$((flags+2))
-                fi
+                case $flags in 3|4) ;; *) fail 'missing case plan' ;; esac
+                [ -n "$words" ] || fail 'incomplete case plan'
             fi
             # Only the planner can supply extra VM arguments. These are
             # decimal words, with glob expansion disabled. Paths never
             # pass through this split.
             status=0
-            if [ "$flags" = 0 ]; then flags=; fi
             if [ "$op" = 50 ]; then
                 compile --eval-project-locked "$target" --all "$fuel" > "$work/report" || status=$?
             else
-                compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" $flags $words \
-                    > "$work/report" || status=$?
+                compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" "$flags" $words \
+                    > "$work/report" 2> "$work/error" || status=$?
+                if [ -s "$work/error" ]; then
+                    cat "$work/error" >&2
+                    [ ! -s "$work/report" ] && [ "$status" != 0 ] || fail 'unexpected campaign diagnostics'
+                elif [ ! -s "$work/report" ] && [ "$status" -le 1 ]; then
+                    fail 'missing campaign report'
+                fi
             fi
             if [ "$status" -gt 1 ]; then
                 if [ "$project" = 61 ]; then fail 'invalid project campaign or stale case'; fi
@@ -2961,6 +2971,30 @@ EOF
                 fi
                 exit "$status"
             fi
+            report=$work/report
+            saved=-
+            if [ "$op" = 50 ]; then
+                compile --check-project-locked || fail 'project dependencies changed'
+            else
+                {
+                    printf '\000F%s%s\000%s\000%s\000%s\000%s' "$status" "$target" "$runs" "$seed" "$fuel" "$flags"
+                    compile --check-json 1 "$campaign_source" "$root" "$bin/.." || fail 'campaign dependencies changed'
+                    printf '\000'
+                    if [ -n "$prior" ]; then cat "$work/input"; fi
+                    printf '\000'
+                    cat "$work/report"
+                } > "$work/frame"
+                "$bin/c100-plan" --interpret < "$work/frame" > "$work/checked" || fail 'invalid campaign report'
+                {
+                    IFS= read -r saved || fail 'incomplete case'
+                    cat > "$work/json" || fail 'cannot capture report'
+                } < "$work/checked"
+                [ -s "$work/json" ] || fail 'empty campaign report'
+                if [ -n "$out" ] && [ "$saved" != - ]; then
+                    printf '%s\n' "$saved" > "$work/case"
+                fi
+                report=$work/json
+            fi
             [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
                 cmp -s -- "$source" "$campaign_source" || fail 'campaign source changed'
             if [ -n "$campaign_pin" ]; then
@@ -2968,8 +3002,8 @@ EOF
                     cmp -s -- "$pin" "$campaign_pin" || fail 'campaign lock changed'
             fi
             if [ -n "$prior" ]; then
-                [ -f "$prior" ] && [ ! -L "$prior" ] &&
-                    cmp -s -- "$work/input" "$prior" || fail 'saved case changed'
+                campaign_copy "$work/current"
+                cmp -s -- "$work/input" "$work/current" || fail 'saved case changed'
             fi
             while [ "$guard_actions" != "${guard_actions#47 }" ]; do
                 read -r prefix namearg certarg guard_actions <<EOF
@@ -2979,27 +3013,8 @@ EOF
                 [ -f "$selected" ] && [ ! -L "$selected" ] &&
                     cmp -s -- "$work/guard.$certarg" "$selected" || fail 'project evidence changed'
             done
-            compile --check-project-locked || fail 'project dependencies changed'
-            report=$work/report
-            saved=-
-            if [ -n "$out" ]; then
-                {
-                    printf '\000F%s%s\000%s\000%s\000%s\000' "$status" "$target" "$runs" "$seed" "$fuel"
-                    cat "$work/report"
-                } > "$work/frame"
-                "$bin/c100-plan" --interpret < "$work/frame" > "$work/checked" || fail 'invalid campaign report'
-                {
-                    IFS= read -r saved || fail 'incomplete case'
-                    cat > "$work/json" || fail 'cannot capture report'
-                } < "$work/checked"
-                [ -s "$work/json" ] || fail 'empty campaign report'
-                if [ "$saved" != - ]; then
-                    printf '%s\n' "$saved" > "$work/case"
-                fi
-                report=$work/json
-            fi
             campaign_fresh "$@"
-            if [ "$saved" != - ]; then
+            if [ -n "$out" ] && [ "$saved" != - ]; then
                 ln -T -- "$work/case" "$out" || fail 'cannot publish case'
             fi
             cat "$report" || fail 'cannot write report'

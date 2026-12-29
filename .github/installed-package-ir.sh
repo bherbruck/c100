@@ -753,6 +753,14 @@ exercise_cli() {
                 next
             }
         }
+        if ($2=="/bin/dd" && $6=="if=case.json") {
+            if (NF!=19 || $4!="dd" || $8 !~ /^of=([.]\/)+[.]c100[.][A-Za-z0-9]+\/(input|current)$/ ||
+                $10!="iflag=nofollow,nonblock,fullblock" || $12!="conv=excl" ||
+                $14!="bs=65536" || $16!="count=1" || $18!="status=none") reject()
+            if ($8 ~ /\/input$/) caseInputs++
+            else caseChecks++
+            next
+        }
         if ($2=="/bin/dd") {
             if (NF!=19 || $4!="dd" || ($6!="if=mid.cert" && $6!="if=bad.cert") ||
                 $8 !~ /^of=([.]\/)+[.]c100[.][A-Za-z0-9]+\/guard[.]5([.]final)?$/ ||
@@ -853,6 +861,16 @@ exercise_cli() {
                 }
                 next
             }
+            if ($6=="--eval-project-locked" && $8=="divide") {
+                if ($4!=$2 || $10!="--fuzz") reject()
+                if (NF==21 && $12=="--entry" && $14=="1000" && $16=="1" && $18=="100000" && $20=="1") caseSaves++
+                else if (NF==31 && $12=="--entry" && $14=="1" && $16=="1" && $18=="100000" && $20=="4" &&
+                    $22 ~ /^[0-9]+$/ && $24=="2" && $26=="46" && $28=="49" && $30=="0") caseReplays++
+                else if (NF==29 && $12=="1" && $14=="1" && $16=="100000" && $18=="3" &&
+                    $20 ~ /^[0-9]+$/ && $22=="2" && $24=="46" && $26=="49" && $28=="0") caseResumes++
+                else reject()
+                next
+            }
             if ($6=="--check-json" && $8=="Y") {
                 if (NF!=17 || $4!=$2 || $12!="events" || $14!="/install/bin/.." || $16!="verify") reject()
                 if ($10=="events/main.c100") taskChecks++
@@ -937,6 +955,8 @@ exercise_cli() {
         # A hit checks both tool snapshots and the cached executable.
         # A miss repeats its publication checks after the output rename.
         # The compiler edit benchmark makes one separate --compiler call.
+        # Save, replay and resume each require a checked campaign report.
+        # Replay and resume each read the original case twice.
         # Include the cache hit and the two rejected true/false optimizer
         # selections. Each consults llc before resolving an optimizer.
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
@@ -947,7 +967,8 @@ exercise_cli() {
             issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+1+2 ||
+            caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+3+2 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||

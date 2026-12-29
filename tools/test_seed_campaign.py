@@ -218,7 +218,9 @@ def campaigns(cli, zero):
         prior.unlink()
         # Check the complete saved-case and report transaction. Use the real
         # VM's imported trap, including different graph and local ranges.
-        header = b"\0F1target\0001000\00084\000100000\0"
+        graph = run(cli, "check", entry, "--json").stdout
+        assert int(json.loads(graph)["revision"][1:], 16) == data[3]
+        header = b"\0F1target\0001000\00084\000100000\0001" + graph + b"\0\0"
         def validate(payload, accepted=False, prefix=header):
             result = subprocess.run([cli.with_name("c100-plan"), "--interpret"],
                                     input=prefix+payload, env={"PATH":""},
@@ -231,7 +233,7 @@ def campaigns(cli, zero):
                        raw+b"{}\n", b"-\n"+direct, b"-\n{}\n", raw[:-1]+direct,
                        raw.replace(b"target", b"tar\0get")+direct):
             validate(broken)
-        for idx, value in enumerate(("other", "wrong", 99, 2**64, 14, data[5]+1,
+        for idx, value in enumerate(("other", "wrong", 99, data[3]^1, 14, data[5]+1,
                                      data[6]-1, 1)):
             edited = data.copy()
             assert edited[idx] != value
@@ -257,12 +259,57 @@ def campaigns(cli, zero):
         edited["witness"]["args"] = mixed
         row = data[:7] + list(map(abs,mixed[:4])) + [1,0,2**64-1]
         row[2] = edited["fuel"]
-        wide = b"\0F1target\0001000\00018446744073709551615\000100000000\0"
+        wide = b"\0F1target\0001000\00018446744073709551615\000100000000\0001" + graph + b"\0\0"
         validate(encoded(row)+encoded(edited), True, wide)
         for i in range(len(mixed)):
             bad = row.copy()
             bad[7+i] -= 1 if bad[7+i] else -1
             validate(encoded(bad)+encoded(edited), prefix=wide)
+
+        # --from uses the selected campaign budget. Replay derives a
+        # single trial from the saved budget. A case never supplies flags.
+        def words(request, expected=None):
+            p = subprocess.run([cli.with_name("c100-plan"), "--editor-symbols"],
+                               input=request, env={"PATH":""}, capture_output=True, timeout=10)
+            assert p.returncode == (2 if expected is None else 0), p
+            assert not p.stderr and p.stdout == (expected or b""), p
+
+        case_args = b" ".join(str(value).encode() for value in data[3:])
+        resume = b"\0F\0target\0001234\00087\0"
+        words(b"\0R\0" + raw, b"4 1 100000 target " + case_args)
+        words(resume + raw, b"3 1234 87 target " + case_args)
+        for invalid in (b"\0X\0", resume.replace(b"target", b"other"),
+                        resume.replace(b"1234", b"0"), resume.replace(b"87", b"087")):
+            words(invalid + raw)
+        for invalid in (raw + b"\0", raw * 2, raw[:-1], encoded(data[:5]+[2,1]+data[7:]),
+                        encoded(data[:5]+[0,2147483648]+data[7:])):
+            words(b"\0R\0" + invalid)
+            words(resume + invalid)
+
+        # A replay is bound to this case, graph, budget and worker status.
+        replay_header = b"\0F0target\0001\0001\000100000\0004" + graph + b"\0" + raw + b"\0"
+        receipt = run(cli, *replay, native=True).stdout
+        stale_row = data.copy()
+        stale_row[3] ^= 1
+        def replay_plan(prefix, body, accept=False):
+            p = subprocess.run([cli.with_name("c100-plan"), "--interpret"], input=prefix+body,
+                               env={"PATH":""}, capture_output=True, timeout=10)
+            assert p.returncode == (0 if accept else 2), p
+            assert not p.stderr and p.stdout == (b"-\n"+body if accept else b""), p
+
+        replay_plan(replay_header, receipt, True)
+        replay_plan(replay_header.replace(b"F0", b"F1"), receipt.replace(b"true", b"false"), True)
+        for bad in (replay_header.replace(b"F0", b"F1"), replay_header.replace(b"target", b"other", 1),
+                    replay_header.replace(b"100000", b"1", 1), replay_header.replace(raw, b""),
+                    replay_header.replace(raw, encoded(stale_row)), replay_header.replace(graph, b""),
+                    replay_header.replace(b"\0001\0001", b"\0002\0001", 1)):
+            replay_plan(bad, receipt)
+        for bad in (receipt[:-1], receipt*2, receipt+b"\0", receipt.replace(b"true", b"false"),
+                    receipt.replace(b"direct-vm-1", b"direct-vm-2"), direct):
+            replay_plan(replay_header, bad)
+        resumed_header = header.replace(b"\0001"+graph+b"\0\0", b"\0003"+graph+b"\0"+raw+b"\0")
+        validate(raw+direct, True, resumed_header)
+        validate(raw+direct, prefix=resumed_header.replace(raw, encoded(stale_row)))
 
         front = folder/"test driver"
         front.mkdir()
@@ -273,7 +320,7 @@ def campaigns(cli, zero):
         # checks must still succeed before the malformed report is seen.
         stream = front/"output"
         adapter.write_text("""#!/bin/sh
-if [ "$1" = --eval-project-locked ]; then cat "$BROKEN"; exit 1; fi
+if [ "$1" = --eval-project-locked ]; then cat "$BROKEN"; exit "${RESULT:-1}"; fi
 exec "$REAL" "$@"
 """)
         adapter.chmod(0o700)
@@ -287,6 +334,16 @@ exec "$REAL" "$@"
                 assert rejected.returncode == 2 and not rejected.stdout, rejected
                 assert b"invalid campaign report" in rejected.stderr and not prior.exists(), rejected
                 assert saved.read_bytes() == raw
+
+        # A zero exit is insufficient for replay. All private fuzz runs
+        # require a valid pair, even without --save.
+        for request in (replay, ("replay", entry, saved), single, locked):
+            for rc, payload in ((0, b"{}\n"), (1, b""), (1, receipt), (0, receipt * 2), (1, raw+direct+b"\0")):
+                stream.write_bytes(payload)
+                rejected = subprocess.run([front/"c100", *request], capture_output=True,
+                                          env=dict(env, RESULT=str(rc)), timeout=30)
+                assert rejected.returncode == 2 and not rejected.stdout, rejected
+                assert saved.read_bytes() == raw and not prior.exists()
 
         # Simulate a dependency changing just after successful evaluation.
         adapter.write_text("""#!/bin/sh

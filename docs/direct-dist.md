@@ -3439,16 +3439,29 @@ prior case, before publishing a result. Keep the directories stable.
 Only failures create a case. Choose a new name outside the lock directory,
 without a `.c100` suffix. The adapter uses temporary files and GNU
 `ln -T` to publish by hard link without replacing an existing file. These
-operations also use `wc`, `cat`, `cp`, `cmp`, `mktemp` and `rm`.
+operations also use `cat`, `cp`, `cmp`, `mktemp` and `rm`. Replay and
+`--from` read a case twice using GNU `dd` with no symlink following,
+nonblocking reads and a 64 KiB bound. The second copy must match the
+first before publication.
 
-For `fuzz --save` the C100 planner reads both VM output lines before
-the launcher splits them. It checks the requested target, seed, fuel,
-trial counts, exit status and complete report shape. A failure case must
-agree with the reported trap, span length and arguments. The planner
-allows the graph span to include a module offset and signed values to
-use any supported integer width. The VM still owns signature, revision
-and execution checks. A malformed or inconsistent pair exits 2 without
-printing a result or publishing a case.
+For `replay`, the C100 planner selects exactly one trial with the
+recorded function and fuel. For `--from`, it matches the function and
+keeps the new run count and fuel. In both modes it checks the case
+revision against a fresh check of the locked graph. The replay result
+must be a single complete VM report with a Boolean `reproduced` value
+matching the exit status.
+
+Project fuzz runs and file fuzz runs with `--save`, `--from` or
+`--require-cert` use private snapshots. The C100 planner reads both VM
+output lines before the launcher splits them, even when no case will
+be saved. It checks the requested target, seed, fuel, trial counts,
+exit status and complete report shape. A failure case must match the
+checked revision and agree with the reported trap, span length and
+arguments. The planner allows the graph span to include a module offset
+and signed values to use any supported integer width. The VM owns
+signature, execution and trap comparison. A malformed or inconsistent
+report exits 2 without printing a result or publishing a case. Plain
+file fuzzing without these options streams the VM report directly.
 
 A standalone case is a canonical single-line JSON array ending in LF
 and smaller than 64 KiB. It contains the engine string `direct-vm-1`,
