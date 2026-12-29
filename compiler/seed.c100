@@ -33417,6 +33417,90 @@ const i32 PROJECT_IDS = 4097;
 const i32 PROJECT_DIR_ID = 8193;
 const i32 SEPARATE_DIRS = 8197;
 
+// Only independent LSP roots use this private binary frame. Never
+// treat a client name as a path to open. Keys are matched against the
+// canonical path already selected and opened by the ordinary loader.
+const i32 OPEN_FILES=8200;
+const i32 OPEN_ROOT=16777215;
+
+bool openFrame() {
+    if ((io_mode()!=EDITOR_CHECK && io_mode()!=NAV_PROJECT) || io_lock(28,0,0)!=3 ||
+        io_read(0)!=0 || io_read(1)!=79 || io_read(2)!=86 || io_read(3)!=76 || io_read(4)!=49) { return true; }
+    i32 count=io_read(5);
+    i32 length=io_read(-2);
+    if (count<0 || count>64 || length>4194304) { return false; }
+    i32 offset=6;
+    bool root=false;
+    i32 i=0;
+    while (i<count) {
+        if (offset+5>length) { return false; }
+        i32 width=io_read(offset)+256*io_read(offset+1);
+        offset=offset+2;
+        if (width<1 || width>4090 || offset+width+3>length) { return false; }
+        bool first=true;
+        i32 j=0;
+        while (j<width) {
+            i32 c=io_read(offset+j);
+            if (c==47) { if (first) { return false; } first=true; }
+            else {
+                if (c!=95 && (c<65 || c>90) && (c<97 || c>122) && (first || c<48 || c>57)) { return false; }
+                first=false;
+            }
+            j=j+1;
+        }
+        if (first || (width>4 && io_read(offset)==115 && io_read(offset+1)==116 &&
+            io_read(offset+2)==100 && io_read(offset+3)==47)) { return false; }
+        j=0;
+        while (j<i) {
+            i32 row=OPEN_FILES+1+2*j;
+            if (io_get(PATH_BYTES,row+1)==width) {
+                i32 prior=io_get(PATH_BYTES,row);
+                i32 b=0;
+                while (b<width && io_read(prior+b)==io_read(offset+b)) { b=b+1; }
+                if (b==width) { return false; }
+            }
+            j=j+1;
+        }
+        set(PATH_BYTES,OPEN_FILES+1+2*i,offset);
+        set(PATH_BYTES,OPEN_FILES+2+2*i,width);
+        offset=offset+width;
+        i32 size=io_read(offset)+256*io_read(offset+1)+65536*io_read(offset+2);
+        offset=offset+3;
+        if (size==OPEN_ROOT) { if (root) { return false; } root=true; }
+        else {
+            if (offset+size>length) { return false; }
+            offset=offset+size;
+        }
+        i=i+1;
+    }
+    if (count!=0 && !root) { return false; }
+    set(PATH_BYTES,OPEN_FILES,count);
+    return io_load(8,offset)==0;
+}
+
+// The caller already holds a regular, nonaliased descriptor. Retain
+// that probe for the final stability check even on a dirty import.
+// Refuse a path back to the buffer being edited under another name.
+i32 openDependency(i32 width,i32 fd) {
+    i32 count=io_get(PATH_BYTES,OPEN_FILES);
+    i32 i=0;
+    while (i<count) {
+        i32 row=OPEN_FILES+1+2*i;
+        if (io_get(PATH_BYTES,row+1)==width) {
+            i32 offset=io_get(PATH_BYTES,row);
+            i32 j=0;
+            while (j<width && io_load(9,offset+j)==io_get(PATH_BYTES,j)) { j=j+1; }
+            if (j==width) {
+                i32 payloadPos=offset+width;
+                if (io_load(9,payloadPos)==255 && io_load(9,payloadPos+1)==255 && io_load(9,payloadPos+2)==255) { return -303; }
+                return io_load(10,payloadPos);
+            }
+        }
+        i=i+1;
+    }
+    return io_load(6,fd);
+}
+
 void rememberFile(i32 base) {
     i32 i = 0;
     while (i < 4) {
@@ -33506,7 +33590,7 @@ void projectInput() {
     if (!knownFile(PROJECT_DIR_ID)) { set(PATH_BYTES,SEPARATE_DIRS,1); }
 }
 
-i32 projectRead(i32 fd, bool verifyRoot, i32 missing) {
+i32 projectRead(i32 fd, bool verifyRoot, i32 missing,i32 width) {
     if (io_load(1,fd) != REGULAR_FILE) { return missing; }
     if (verifyRoot) {
         if (knownFile(PROJECT_IDS)) { return 0; }
@@ -33521,6 +33605,9 @@ i32 projectRead(i32 fd, bool verifyRoot, i32 missing) {
     }
     rememberFile(PROJECT_IDS+4*count);
     set(PATH_BYTES,PROJECT_COUNT,count+1);
+    if (missing== -301 && (io_mode()==EDITOR_CHECK || io_mode()==NAV_PROJECT) && io_get(PATH_BYTES,OPEN_FILES)>0) {
+        return openDependency(width,fd);
+    }
     return io_load(6,fd);
 }
 
@@ -33543,7 +33630,7 @@ i32 projectFile(i32 size, bool installed, bool verifyRoot) {
     }
     i32 fd = io_load(dir,size);
     if (fd < 0) { return missing; }
-    i32 status = projectRead(fd,verifyRoot,missing);
+    i32 status = projectRead(fd,verifyRoot,missing,size-5);
     if (io_load(5,fd) != 0) { return -301; }
     return status;
 }
@@ -84847,6 +84934,112 @@ void irStream8Part0() {
     irBlob(726489549540257470,5189117655008240263,11275151447549872851,755772307725269926,0,0,0,0,0,0,0,0);
 }
 
+// Only the two graph-aware editor workers may split a bounded request.
+// The high 4 MiB of the 12 MiB source reserve are outside the checked
+// graph. Copy forward for a left shift or between disjoint regions.
+void irOpenFrame() {
+    //|@frame_bytes = internal global i32 0
+    //|define internal void @frame_copy(ptr %dest, ptr %src, i32 %amount) "no-builtins" {
+    //|entry:
+    //|  br label %test
+    //|test:
+    //|  %i = phi i32 [0, %entry], [%next, %copy]
+    //|  %more = icmp ult i32 %i, %amount
+    //|  br i1 %more, label %copy, label %done
+    //|copy:
+    //|  %from = getelementptr i8, ptr %src, i32 %i
+    //|  %to = getelementptr i8, ptr %dest, i32 %i
+    //|  %byte = load volatile i8, ptr %from
+    //|  store volatile i8 %byte, ptr %to
+    //|  %next = add i32 %i, 1
+    //|  br label %test
+    //|done:
+    //|  ret void
+    //|}
+    //|define internal i32 @open_frame(i32 %op, i32 %at) {
+    //|entry:
+    //|  %service = load i32, ptr @interface
+    //|  %check = icmp eq i32 %service, 81
+    //|  %nav = icmp eq i32 %service, 86
+    //|  %worker = or i1 %check, %nav
+    //|  %kind = load i32, ptr @entry_kind
+    //|  %graph = icmp eq i32 %kind, 3
+    //|  %selected = and i1 %worker, %graph
+    //|  %src = load ptr, ptr @live_text
+    //|  %plain = icmp eq ptr %src, @source
+    //|  %used = load i32, ptr @limit
+    //|  %bounded = icmp ule i32 %used, 4194304
+    //|  %safe = and i1 %plain, %bounded
+    //|  %ready = and i1 %safe, %selected
+    //|  br i1 %ready, label %choose, label %bad
+    //|choose:
+    //|  %archive = getelementptr i8, ptr @source, i32 8388608
+    //|  %length = load i32, ptr @frame_bytes
+    //|  %split = icmp eq i32 %op, 8
+    //|  br i1 %split, label %split_test, label %lookup
+    //|split_test:
+    //|  %fresh = icmp eq i32 %length, 0
+    //|  %header = icmp uge i32 %at, 6
+    //|  %fits = icmp ule i32 %at, %used
+    //|  %valid = and i1 %header, %fits
+    //|  %once = and i1 %valid, %fresh
+    //|  br i1 %once, label %move, label %bad
+    //|move:
+    //|  call void @frame_copy(ptr %archive, ptr @source, i32 %at)
+    //|  %body = getelementptr i8, ptr @source, i32 %at
+    //|  %remaining = sub i32 %used, %at
+    //|  call void @frame_copy(ptr @source, ptr %body, i32 %remaining)
+    //|  store i32 %remaining, ptr @limit
+    //|  store i32 %at, ptr @frame_bytes
+    //|  ret i32 0
+    //|lookup:
+    //|  %within = icmp ult i32 %at, %length
+    //|  br i1 %within, label %access, label %bad
+    //|access:
+    //|  %p = getelementptr i8, ptr %archive, i32 %at
+    //|  %read = icmp eq i32 %op, 9
+    //|  br i1 %read, label %inspect, label %measure
+    //|inspect:
+    //|  %c = load i8, ptr %p
+    //|  %ch = zext i8 %c to i32
+    //|  ret i32 %ch
+    //|measure:
+    //|  %start = add i32 %at, 3
+    //|  %has_size = icmp ule i32 %start, %length
+    //|  br i1 %has_size, label %fit, label %bad
+    //|fit:
+    //|  %word = load i24, ptr %p, align 1
+    //|  %size = zext i24 %word to i32
+    //|  %end = add i32 %start, %size
+    //|  %inside = icmp ule i32 %end, %length
+    //|  %offset = add i32 %used, 1
+    //|  %total = add i32 %offset, %size
+    //|  %room = icmp ule i32 %total, 4194304
+    //|  %allowed = and i1 %inside, %room
+    //|  br i1 %allowed, label %append, label %bad
+    //|append:
+    //|  %dst = getelementptr i8, ptr @source, i32 %offset
+    //|  %data = getelementptr i8, ptr %archive, i32 %start
+    //|  call void @frame_copy(ptr %dst, ptr %data, i32 %size)
+    //|  %mark = zext i32 %used to i64
+    //|  %limit64 = zext i32 %total to i64
+    //|  call void @project_window(i32 0, i64 %mark, i64 %limit64)
+    //|  ret i32 %offset
+    //|bad:
+    //|  ret i32 -301
+    //|}
+    irBlob(6874020671549489153,7431212796129081698,7348401073457685149,8787194782062475393,16457123304383562748,2459010978485857633,8389196158763626350,9628707527254504342,762687893402132857,7525666063676183964,8756581720487871081,12570899432366375517);
+    irBlob(14802636028824384099,5045067776322230452,8787195343770863370,11635597623409468571,275840449639507591,12021228742074067303,16329059810920273347,191072853271285731,8746694219712760355,8416786279883712156,357898085623700105,786121820241880195);
+    irBlob(11597490933263960701,16497389726861820767,8552462718970702267,15318640703440249705,16819723972214310502,7964606288100590755,8612864039666087521,12238143479832669095,7748173187471289963,8756581790793229462,8243706121631984479,7248099002039169121);
+    irBlob(11288709468307207042,12553223890659674468,16313008115778460675,753359652769283785,8322874116471222407,8247620833393140594,10295987907085202531,7099655124798762174,11799278967681507183,3763093065245553525,7377304688438554675,265314970870547045);
+    irBlob(1297733347292154402,9999972995288668674,7310309146285013402,9773102575038128795,7567101616583923393,3906934469390642277,8387849218983344176,873419106493063784,13289120241952685826,200139946272662505,11211038779328600843,11604937357198226333);
+    irBlob(262309838141941383,12725595196718809664,3927908135475836340,13527408601775638282,12393491704583517614,8338527608157413634,12393558743406839562,7305880687977169582,577215032151993755,15474780649703117729,7099828862522426820,773463308794160239);
+    irBlob(17322980064327731847,773403256470332021,11972824629581185299,11813408195993679362,13520915939604629764,16574046810624753939,219434383373207457,200140674281946026,176611689700432657,15274926288981787559,836130230599336358,10852406274322674690);
+    irBlob(8490804193916645491,16313031401010236042,8829824419920651987,10293294035067172046,11611127609376890122,845479374881920391,7312404746707941635,8936958885344707083,7384499005022737668,9359153646057005496,7451640450813146162,172679269790982254);
+    irBlob(7252897117418717532,168043192309473282,12354383713473847622,8036485541717366275,219307501532964454,937465006428518243,7885644008805045763,9368350940519281154,197316207936249227,1369876083008253519,11385773448189993371,149064521684683011);
+    irBlob(7042332973480477606,149873062390465038,7042333108957674664,13937945579108360676,9716833499692532331,1298025870929921802,18421010081413559513,7248111903634517960,7909781236903999343,350621231525227457,3297441563338214080,45063024691);
+}
+
 void irStream8Part1() {
     //|define internal i64 @project_open(i32 %depth, i64 %dir, i1 %editor) {
     //|  %config = select i1 %editor, ptr @mcp_how, ptr @how
@@ -84865,7 +85058,10 @@ void irStream8Part1() {
     //|  br i1 %project, label %select, label %bad
     //|select:
     //|  %arg = zext i32 %v to i64
-    //|  switch i32 %op, label %file [i32 6, label %append i32 7, label %pin]
+    //|  switch i32 %op, label %file [i32 6, label %append i32 7, label %pin i32 8, label %frame i32 9, label %frame i32 10, label %frame]
+    //|frame:
+    //|  %imported = call i32 @open_frame(i32 %op, i32 %v)
+    //|  ret i32 %imported
     //|file:
     //|  %iface = load i32, ptr @interface
     //|  %service = zext i32 %iface to i64
@@ -84876,9 +85072,9 @@ void irStream8Part1() {
     //|  ret i32 %reply
     irBlob(10414284422986253057,13159784604441931720,7261324823522148492,3001570753963127401,7594955061655665440,7907776699428630631,7547601345895690339,7596569200559814511,14516393359964731747,9730738211992830848,8348385702253192294,159652610777707385);
     irBlob(7967109771419623246,14207034766626483553,15972294479098886916,9944803934325728943,9946717352677147647,18421010588217140933,7252875170868018039,5477149495439687902,4469515718922364613,4253035630942589070,9628757586553926372,10296006581468766585);
-    irBlob(7062355645968641470,14082595108359206324,11173715204375916930,8289607812440165747,8829702625338444941,8328225546402231502,7594929288040069239,7033274756491766463,8114140461689499760,9773303125775113622,10862276454285469289,8552462720140994260);
-    irBlob(150873057180083049,1298078383124940610,9719449021399892978,11339916044790034366,8419606542177430371,3563306884436887232,343733862921549618,14224551000898979143,10763504165153629085,649754916667524283,7306916213144469974,13508274423294200324);
-    irBlob(7526482966033448662,12134231890833929327,16106430796963809927,760784120447151971,43268613085,0,0,0,0,0,0,0);
+    irBlob(7062355645968641470,14082595108359206324,11173715204375916930,8289607812440165747,8829702625338444941,8328225546402231502,7594929288040069239,7033274756491766463,8114140461689499760,7881706607891497622,301795085550994021,7604223547326225673);
+    irBlob(17478627110797748133,17474121267811671968,727616817130403556,14296230098389395814,14296347811041436261,7305798979012495348,14305544587358404099,1081974494684473716,8534249305423963037,750803290450137008,10414222796421040775,13130018426593000304);
+    irBlob(199643844301561996,7738202055927514426,577792902443631294,342790380873623415,17440757340518323464,8340339660580979872,6878245025305616750,8109443236360330595,193483120669456748,190238646695698546,2579,0);
 }
 
 void irStream8Part2() {
@@ -84913,6 +85109,7 @@ void irStream8() {
     irProjectWindows();
     irProjectFiles();
     irStream8Part0();
+    irOpenFrame();
     irStream8Part1();
     irStream8Part2();
 }
@@ -87291,6 +87488,7 @@ i32 main() {
     if (liveMode()) { return liveSession(); }
     if (editorEntry() && !editorOverlay() && io_read(-2)>4194304) { return 2; }
     if (directoryMode()) { projectInput(); }
+    if (!openFrame()) { return 2; }
     save(LEX_NEXT, 1);
     i32 first = lex(0);
     if (navigating()) { navStart(first); }

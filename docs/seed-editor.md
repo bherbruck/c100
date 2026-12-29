@@ -165,10 +165,46 @@ build/c100-lsp --stdio "$C100_IR" "$(pwd -P)" "$C100_HOME" --graph
 
 A client-supplied URI, `rootUri` or workspace setting cannot grant a
 directory. The compiler checks each document as an independent root.
-All local import names resolve under the specified `ROOT`. Dependencies
-come from disk, even if another open buffer has unsaved edits to a
-dependency. Save dependencies and request `textDocument/diagnostic` to
-refresh their effects on an entry.
+All local import names resolve under the specified `ROOT`. By default
+they come from disk even when another buffer has unsaved edits.
+Save dependencies and request `textDocument/diagnostic` to refresh
+their effects on an entry.
+
+### Checking unsaved imports
+
+For `bin/c100 lsp ROOT` and the raw `--graph` profile, clients can
+select unsaved local imports for the lifetime of one server. Send
+the following in the first `initialize` request's `params`.
+
+```json
+{"initializationOptions":{"c100":{"openImports":true}}}
+```
+
+Check for `capabilities.experimental.c100.openImports` set to `true`
+before relying on the feature. This extension requires a matching
+installed editor and compiler. The disk-free, legacy, `--project` and
+`--locked` profiles reject the opt-in with `-32602`. An initialized
+session cannot change its selection.
+
+Every buffer in this mode needs its canonical file URI beneath the
+launcher root. Use one ASCII identifier per path component and the
+`.c100` extension, for example `file:///src/app/pkg/lib.c100` for
+`import pkg.lib;` under `/src/app`. The server percent-encodes the
+physical root. It rejects escapes in the relative path, empty or dot
+components and the reserved `std/` directory. An independent root can
+be absent on disk until another module imports it. To read a dirty
+import, the checker must first open an existing regular file through
+its usual constrained directory lookup. The same shadow, alias and
+stability checks apply whether its contents come from disk or from
+an open document.
+
+Each query uses the latest accepted versions of all matching buffers,
+including transitive imports. An invalid open dependency can invalidate
+its callers. A close restores disk lookup. Request diagnostics or
+navigation again on callers after updating a dependency. The server
+does not broadcast results to other documents. A failed edit batch
+leaves the previous version and bytes available. No operation writes
+the buffers to disk.
 
 Project mode always checks opens, accepted edits and diagnostic pulls
 against the current files. It skips the single-document undo cache
@@ -658,7 +694,7 @@ diagnostics or function-level incremental semantic checks.
 
 ## Limits and process boundary
 
-The server accepts up to 64 documents, 16 MiB of open source in total,
+The server normally accepts up to 64 documents, 16 MiB of open source in total,
 4 MiB per decoded document and 4,096 decoded bytes per URI or request
 ID. The document limit applies to initial text and every intermediate
 edit. Each LSP message body may use up to 5 MiB, including JSON escapes
@@ -680,6 +716,12 @@ Outlines, reference lists, highlights, type hints and renames return an error
 if another item is needed after the response has passed 900,000 bytes.
 The server discards the partial response.
 
+With `openImports` enabled, the complete set of open documents must
+fit in one 4 MiB request. Count six bytes of framing, then the source
+bytes plus five bytes and the length of the relative path without
+`.c100` for each document. An oversized change is rejected before its
+version advances. The separate checked graph limit still applies.
+
 In either mode the [compiler host](../compiler/seed.c100) binds the byte store,
 stdio and fixed checker operations. It opens the checker before reading any
 requests. Linux `memfd_create` supplies anonymous input and diagnostic
@@ -695,6 +737,19 @@ The parent waits for that child and closes both temporary files.
 Use a Linux kernel supporting `CLOSE_RANGE_CLOEXEC`. The checker is
 trusted and synchronous. The single-document mode has no child timeout.
 Neither mode provides a sandbox for an untrusted checker.
+
+The private graph request starts with a zero byte, `OVL1` and a
+one-byte row count. Rows carry a little-endian 16-bit key length, the
+relative module key, a little-endian 24-bit source length and the
+source bytes. Exactly one row marks the root with `0xffffff` and no
+inline text. Root source follows the rows. A zero-row frame escapes
+ordinary source beginning with the reserved marker. The worker rejects
+ambiguous keys, invalid lengths and missing roots before lexing.
+It keeps the rows in disjoint source scratch and copies a selected
+dependency only after the ordinary loader has checked its descriptor.
+Checks, navigation, speculative edits and graph probes use the same
+framing. Returned ranges address the selected sources without framing
+bytes. A frame never selects a path for a filesystem operation.
 
 ## Verification
 

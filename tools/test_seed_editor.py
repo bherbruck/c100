@@ -26,6 +26,8 @@ def session(args, folder, direct):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
             c = Client(proc)
+            if direct:
+                reject_open_imports(c)
             caps = c.request("initialize", processId=None, capabilities={})["capabilities"]
             assert caps["textDocumentSync"] == 2 and caps["positionEncoding"] == "utf-16"
             if direct:
@@ -1834,6 +1836,150 @@ def project_session(exe, stream, folder, trace):
         assert actions.count('["c100-ir", "--project-navigation"]') == 5
 
 
+def reject_open_imports(c, value=True):
+    c.send(dict(id="unsupported", method="initialize",
+                params=dict(initializationOptions=dict(c100=dict(openImports=value)))))
+    reply = c.receive()
+    assert reply["id"] == "unsupported" and reply["error"]["code"] == -32602 and "result" not in reply, reply
+
+
+def open_imports(args, folder, workspace):
+    """One client can opt into unsaved local imports without gaining file access."""
+    workspace.mkdir()
+    dep = workspace / "pkg/lib.c100"
+    dep.parent.mkdir()
+    leaf = workspace / "leaf.c100"
+    uri = (workspace/"main.c100").as_uri()
+    source = "module app; import pkg.lib; i32 main(){auto answer=lib.step();return answer;}"
+    saved = "module pkg.lib; pub i32 step(){return 1;}"
+    declaration = "pub i32 step(){return leaf.get();}"
+    dirty = "module pkg.lib; import leaf;\r\n/* 🌙 */ " + declaration
+    value = "module leaf; /* 🌙 */ pub i32 get(){return 2;}"
+    dep.write_text(saved)
+    leaf.write_text(value)
+    point = span(source, "step")["start"]
+    with subprocess.Popen(args, cwd=folder, env={"PATH": ""}, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            reject_open_imports(c, "true")
+            config = dict(c100=dict(openImports=True))
+            caps = c.request("initialize", initializationOptions=config, capabilities=RENAME_CAPS)
+            extra = caps["capabilities"]["experimental"]["c100"]
+            assert extra["openImports"] is True and "methods" in extra
+            reject_open_imports(c, False)
+            c.notify("initialized")
+
+            def ask(method, **params):
+                return c.request("textDocument/"+method, textDocument=dict(uri=uri, version=1), **params)
+
+            def definition():
+                return ask("definition", position=point)
+
+            def close(path):
+                c.notify("textDocument/didClose", textDocument=dict(uri=path.as_uri()))
+                assert not c.diagnostics(path.as_uri(), None)
+
+            for bad in ("../lib", "pkg//lib", "%6ceaf", "std/math", "9app", "pkg/lib/"):
+                c.notify("textDocument/didOpen", textDocument=dict(
+                    uri=workspace.as_uri()+"/"+bad+".c100", text=value, version=1))
+                assert c.receive()["method"] == "window/logMessage"
+            c.open(uri, source)
+            disk = definition()
+            assert disk == [dict(uri=dep.as_uri(), range=span(saved, "pub i32 step(){return 1;}"))]
+            c.open(dep.as_uri(), dirty)
+            target = dict(uri=dep.as_uri(), range=span(dirty, declaration))
+            assert definition() == [target]
+            assert ask("references", position=point, context=dict(includeDeclaration=True)) == [
+                dict(uri=uri, range=span(source, "step")), target]
+            c.open(leaf.as_uri(), value)
+            assert not ask("diagnostic")["items"]
+            assert definition() == [target]
+            # An error in a dirty transitive import invalidates navigation
+            # without changing the caller's version. Preserve UTF-16 offsets.
+            broken = value.replace("2;", "true;")
+            c.change(leaf.as_uri(), 2, broken)
+            assert c.diagnostics(leaf.as_uri(), 2)[0]["code"] == "E0400"
+            issue, = ask("diagnostic")["items"]
+            assert issue["code"] == "E0400" and issue["relatedInformation"][0]["location"] == dict(
+                uri=leaf.as_uri(), range=span(broken, "true")), issue
+            assert not definition() and ask("hover", position=point) is None
+            c.change(leaf.as_uri(), 2, value)  # duplicate revision is ignored
+            c.notify("textDocument/didChange", textDocument=dict(uri=leaf.as_uri(), version=3),
+                     contentChanges=[dict(text=value), dict(range=span(value, "get"), text="new", rangeLength=1)])
+            assert c.receive()["method"] == "window/logMessage"
+            assert ask("diagnostic")["items"] == [issue]
+            c.change(leaf.as_uri(), 3, value)
+            assert not c.diagnostics(leaf.as_uri(), 3)
+            assert definition() == [target]
+            # Keep both overlays open. Import authority still comes from
+            # the pinned directory, and a check must reject a moving probe.
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+            try:
+                with leaf.open("r+b") as gate:
+                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                    c.send(dict(id=88, method="textDocument/definition",
+                                params=dict(textDocument=dict(uri=uri), position=point)))
+                    assert signal.sigtimedwait({signal.SIGIO}, 10) is not None
+                    dep.write_text("invalid disk contents")
+                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                    reply = c.receive()
+                    assert reply["id"] == 88 and reply["error"]["code"] == -32801, reply
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            assert definition() == [target]
+            # The checked rename must also validate against the dirty graph.
+            edit = ask("rename", position=span(source, "answer")["start"], newName="answer2")
+            assert edit["documentChanges"][0]["textDocument"] == dict(uri=uri, version=1)
+            moved = workspace/"moved.c100"
+            leaf.rename(moved)
+            assert ask("diagnostic")["items"][0]["code"] == "E0301"
+            leaf.symlink_to(moved)
+            assert not definition()
+            leaf.unlink()
+            moved.rename(leaf)
+            assert definition() == [target]
+            dep.write_text(saved)
+            close(leaf)
+            close(dep)
+            assert definition() == disk
+            assert not (workspace/"main.c100").exists() and leaf.read_text() == value
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def open_frames(stream, folder):
+    """The private checker transport rejects malformed or ambiguous rows."""
+    root = folder / "frames"
+    root.mkdir()
+    frame_path = root / "frame"
+    prefix = b"\0OVL1"
+    source = b"module app; i32 main(){return 1;}"
+
+    def row(key, text=None):
+        size = 0xffffff if text is None else len(text)
+        return len(key).to_bytes(2, "little") + key + size.to_bytes(3, "little") + (text or b"")
+
+    run = ["/bin/sh", "-c", 'exec "$1" --editor-snapshot --graph < "$2/frame" 3< "$2" 4< "$3"',
+           "check", stream, root, ROOT]
+    for body in (b"", b"\x41", b"\1"+row(b"main")[:-1], b"\1"+row(b"lib", b""), b"\2"+row(b"main")*2,
+                 b"\2"+row(b"main")+row(b"main", source), b"\2"+row(b"main")+row(b"lib", source)[:-1],
+                 *(b"\1"+row(key) for key in (b"", b"pkg/", b"pkg//x", b"../x", b"std/math", b"p/1"))):
+        frame_path.write_bytes(prefix+body)
+        assert not command(run, status=2)
+    for header in (b"", prefix+b"\0", prefix+b"\1"+row(b"main")):
+        frame_path.write_bytes(header+source)
+        assert command(run) == b"GRF\1\0\0\0"
+    # A differently named unsaved module cannot import its own disk identity.
+    (root / "self.c100").write_text("module self; pub i32 value(){return 0;}")
+    frame_path.write_bytes(prefix+b"\1"+row(b"self")+b"module demo;import self;i32 main(){return self.value();}")
+    assert command(run, status=1) == b"E0303 at [12,24)\n"
+
+
 def graph_session(driver, folder, zero, trace):
     """Independent roots use saved dependencies without trusting client paths."""
     workspace = folder / "independent 月 %"
@@ -1913,6 +2059,13 @@ def graph_session(driver, folder, zero, trace):
                     assert not ask("definition", position=clamp)
                     shadow.unlink()
                     assert ask("hover", position=point) == hover
+                    # User text containing an envelope cannot opt itself in.
+                    spoof = (workspace / "spoof.c100").as_uri()
+                    c.notify("textDocument/didOpen", textDocument=dict(
+                        uri=spoof, version=1, text="\0OVL1\0module spoof; i32 f(){return 1;}"))
+                    assert c.diagnostics(spoof, 1)[0]["code"] == "E0001"
+                    c.notify("textDocument/didClose", textDocument=dict(uri=spoof))
+                    assert not c.diagnostics(spoof, None)
                     # A second unsaved buffer retains a distinct, independent
                     # module. Its text cannot override the first one's imports.
                     c.open(dep.as_uri(), library.replace("step(", "other("))
@@ -2194,6 +2347,8 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
 
     catalogue_session(driver, folder)
     graph_session(driver, folder, zero, trace)
+    workspace = folder / "dirty 月 %"
+    open_imports([driver.relative_to(folder), "lsp", workspace.name], folder, workspace)
     project = folder / "entry 🌙 $ # %"
     project.mkdir()
     pins = folder / "entry locks"
@@ -2332,6 +2487,8 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 c = Client(proc)
+                if compiler == driver:
+                    reject_open_imports(c)
                 caps = c.request("initialize", rootUri=folder.as_uri(), capabilities=RENAME_CAPS)["capabilities"]
                 assert caps["diagnosticProvider"]["interFileDependencies"]
                 c.open(doc["uri"], overlay)
@@ -2539,6 +2696,7 @@ def main():
         folder = Path(name)
         reference = None
         nav_versions(stream)
+        open_frames(stream, folder)
         imports = folder / "import reports 🌙"
         imports.mkdir()
         qualified = None
