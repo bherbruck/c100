@@ -6360,6 +6360,22 @@ bool atMost(i32 t, u64 limit, i32 depth) {
     return false;
 }
 
+// safeExpression has already checked the projection and both endpoints,
+// including overflow of the sum. For the same usize read i and literal
+// distance n, i <= i+n. Prove i+n <= extent by subtracting n only after
+// checking it fits. Do not follow aliases or re-evaluate a call here.
+bool boundedWindow(i32 lo,i32 hi,u64 extent,i32 depth) {
+    if (extent==0 || kind(lo)!=ID || valueType(lo)!=USIZE ||
+        kind(hi)!=43 || valueType(hi)!=USIZE) { return false; }
+    i32 base=io_get(LEFT,hi);
+    i32 step=io_get(RIGHT,hi);
+    if (kind(base)==INT) { i32 swap=base; base=step; step=swap; }
+    if (kind(base)!=ID || valueType(base)!=USIZE || !sameRead(lo,base) ||
+        kind(step)!=INT || valueType(step)!=USIZE) { return false; }
+    u64 n=magnitude(step,0);
+    return n<=extent && atMost(lo,extent-n,depth);
+}
+
 // Keep projected arrays distinct from named sequences. In particular
 // LEFT of a projection is an expression, never a length binding.
 bool arrayField(i32 t) { return kind(t) == 46 && arrayType(valueType(t)); }
@@ -6599,6 +6615,7 @@ void safeExpression(i32 t, i32 depth) {
             u64 n = knownExtent(io_get(LEFT, hi));
             if (n > 0 && n <= extent && atMost(b, n, depth + 1)) { return; }
         }
+        if (boundedWindow(b,hi,extent,depth+1)) { return; }
         requireProof(ordered(b, hi, false) || literalViewOrder(b, hi));
         if (natural(hi, 0) || (extent > 0 && atMost(hi, extent, depth + 1))) { return; }
         requireProof(kind(a) == ID);
