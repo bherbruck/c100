@@ -23611,18 +23611,27 @@ bool coreJson() {
     return io_mode()==CHECK_JSON && io_async(-2,0)>=84 && io_async(-2,0)<=87;
 }
 
+// X/Y select an async root in an unlocked/locked project. The task
+// name is a fourth field after the entry and both display roots.
+bool taskJson() {
+    return io_mode()==CHECK_JSON && (io_async(-2,0)==88 || io_async(-2,0)==89);
+}
+
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
     // Private '.' and '/' are unlocked and locked suite diagnostics.
     if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<46 ||
-        (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic() && !coreJson())) { return false; }
+        (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic() && !coreJson() && !taskJson())) { return false; }
     return jsonFieldArgs(jsonNames(),size);
 }
 
 bool jsonFieldArgs(i32 i,i32 size) {
     i32 fields=0;
+    bool task=taskJson();
     while (i<size) {
         i32 c=io_async(-2,i);
+        if (task && fields==3 && c!=0 && letter(c)==0 &&
+            (io_async(-2,i-1)==0 || digit(c)==0)) { return false; }
         if (c==0) {
             if (io_async(-2,i-1)==0) { return false; }
             fields=fields+1;
@@ -23643,7 +23652,7 @@ bool jsonFieldArgs(i32 i,i32 size) {
         }
         i=i+1;
     }
-    if (certificateDiagnostic() || guardDiagnostic()) { return fields==4; }
+    if (task || certificateDiagnostic() || guardDiagnostic()) { return fields==4; }
     return fields==3;
 }
 
@@ -23683,7 +23692,7 @@ const i32 JSON_CALLER=5122;
 const i32 JSON_EXPANSION=5123;
 const i32 JSON_REFUTATION=5124;
 const i32 JSON_LOWERING=5125;
-bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson()); }
+bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson() || taskJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
 // application can be checked later, in a lifted lambda.
@@ -27734,8 +27743,10 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
         save(TASK_RUNTIME, 1);
     }
     if (reg(SELECT_TASK) == 1 && reg(MODULE_ID) == 1 && count == 0 &&
-        (k == I32 || k == U32) && io_async(start(s), finish(s)) == 1) {
-        save(TASK_ENTRY, s);
+        (k == I32 || k == U32)) {
+        if (taskJson()) {
+            if (diagnosticSelector(s)) { save(TASK_ENTRY,s); }
+        } else { if (io_async(start(s),finish(s))==1) { save(TASK_ENTRY,s); } }
     }
 }
 
@@ -60147,7 +60158,8 @@ void irPrelude() {
 void compile(i32 profileFirst,i32 profileStop) {
     if (irMode()) { irProfile(1); }
     if (interpreting()) { vmProfile(profileFirst,profileStop); }
-    save(SELECT_TASK, io_async(0, 0));
+    if (taskJson()) { save(SELECT_TASK,1); }
+    else { save(SELECT_TASK,io_async(0,0)); }
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     projectLock();

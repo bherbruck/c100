@@ -424,6 +424,41 @@ build accept the same entry certificate requirements as the file
 commands. Builds compile a private entry snapshot and dependency lock
 and recheck both before replacing the executable.
 
+A standalone project can use an async task instead of `i32 main()`.
+Keep the root in `main.c100` and select a zero-argument `async i32`
+or `async u32` function declared there. For example, save this file
+as `app/main.c100`.
+
+```c100
+module app;
+async i32 read_one() {
+    match (await read_byte()) {
+        Some(n) => { return cast<i32>(n); }
+        None => { return -1; }
+    }
+}
+```
+
+```sh
+bin/c100 lock --project app --entry --async read_one -o pins
+bin/c100 lock --project app --entry --async read_one --verify pins
+bin/c100 check --project app --entry --async read_one --locked pins --json
+bin/c100 interpret --project app --async read_one --locked pins --input-hex 2a
+bin/c100 run --project app --async read_one --locked pins --input-hex 2a --print-result
+bin/c100 build --project app --async read_one --locked pins --input-hex 2a --print-result -o reader
+./reader
+```
+
+The last three executions each print `42`. Only the interpreter runs
+without LLVM or a linker. The lock pins dependencies. Selection of a
+task is checked anew on every command and does not change the graph
+revision. A missing or incompatible entry gives `E0400`. Stale imports
+give `E0304` before launch or publication. The optional input is an
+even number of hexadecimal digits encoding at most 32,768 bytes.
+An omitted or empty script means immediate EOF. For live input
+providers use the [file commands](#build-or-run-an-async-entry).
+Async project builds reject `--cache` and `--c-api`.
+
 For project executables, choose an output outside the selected lock
 directory. Its parent can contain that directory. An existing output
 must be a regular file with one link, so another name for an imported
@@ -939,14 +974,12 @@ To inspect an async executable, select a zero-argument task with
 `--async NAME`. It accepts the same scripted input as a build, including
 an empty `--input-hex`. The task replaces the synchronous entry. Input
 from a live file, socket or standard input is unavailable in this mode.
-File locks and project locks apply before lowering. For a project whose
-`main.c100` has only task entries, pin the file directly.
+File locks and project locks apply before lowering. For the `read_one`
+project above, select the same entry for LLVM inspection.
 
 ```sh
 bin/c100 llvm examples/packets.c100 --async example --input-hex 2A --print-result
-mkdir pins
-bin/c100 lock app/main.c100 --root app -o pins/main.c100.lock
-bin/c100 emit-llvm --project app --locked pins --async serve
+bin/c100 emit-llvm --project app --locked pins --async read_one
 ```
 
 The single-input commands write their products to standard output.
