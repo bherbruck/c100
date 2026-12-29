@@ -3060,26 +3060,22 @@ snapshot_root() {
     receipt=$(check_root "$@" | "$bin/c100-plan" --interpret) || fail 'cannot read project snapshot'
     [ -n "$receipt" ] && printf '%s' "$receipt" || fail 'missing project snapshot'
 }
-suite_roots() {
-    exec 7< "$root" 8< "$base"
-    probe='('
-    if [ -n "$pins" ]; then exec 9< "$pins"; probe=')'; fi
-    case $1/$actions in
-        check/1) suite=C; kind='*' ;;
-        check/2) suite=C; kind='+' ;;
-        test/*) suite=J; kind=$probe ;;
-        *) exit 2 ;;
-    esac
-    line='
-'
-    printf '\000%s%s%s\000' "$suite" "$kind" "$total" || exit 2
+suite_probes() {
+    if [ "$1" = first ]; then printf '\000q%s%s\000' "$kind" "$total" || exit 2; fi
     while IFS= read -r name; do
         check_inputs
-        if [ "$suite" = J ]; then
-            snapshot_root
-            printf '%s\000' "$name" || exit 2
-            continue
-        fi
+        if [ "$1" = first ]; then printf '%s\000' "$name" || exit 2; fi
+        check_report /
+    done <<EOF
+$names
+EOF
+    printf '\000' || exit 2
+}
+suite_checks() {
+    line='
+'
+    while IFS= read -r name; do
+        check_inputs
         status=0
         receipt=$(check_root | "$bin/c100-plan" --interpret) || status=$?
         case $status in
@@ -3095,9 +3091,24 @@ suite_roots() {
 $names
 EOF
     printf '\000' || exit 2
+}
+suite_roots() {
+    exec 7< "$root" 8< "$base"
+    probe='('
+    if [ -n "$pins" ]; then exec 9< "$pins"; probe=')'; fi
+    case $1/$actions in
+        check/1) suite=C; kind='*' ;;
+        check/2) suite=C; kind='+' ;;
+        test/*) suite=J; kind=$probe ;;
+        *) exit 2 ;;
+    esac
+    printf '\000%s%s%s\000' "$suite" "$kind" "$total" || exit 2
     if [ "$suite" = J ]; then
-        # Capture every root before the first bounded test. Keep the
-        # directory grants private to the adapter during execution.
+        # Only the full, checked preflight can authorize execution.
+        # Keep directory grants private during each bounded test.
+        status=0
+        suite_probes first | "$bin/c100-plan" --interpret || status=$?
+        [ "$status" = 100 ] || fail 'cannot read project snapshots'
         check_directories
         while IFS= read -r name; do
             check_inputs
@@ -3105,19 +3116,15 @@ EOF
         done <<EOF
 $names
 EOF
+    else
+        suite_checks
     fi
     # Resolve the graph and lock again without a second semantic pass.
     # Stream replies directly to the suite scanner. Slash separates
     # each observed status from any possible raw directory entry.
     check_directories
     kind=$probe
-    while IFS= read -r name; do
-        check_inputs
-        check_report /
-    done <<EOF
-$names
-EOF
-    printf '\000' || exit 2
+    suite_probes final
     check_directories
     while IFS= read -r name; do
         check_inputs

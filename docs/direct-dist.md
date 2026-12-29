@@ -704,7 +704,7 @@ in a directory entry, including ignored entries, so an injected end of
 probes cannot make a worker exit look like a filename. Each first-pass
 test probe still has to pass validation before any test starts.
 
-On Linux x86-64, a locked suite of eight roots calling the same
+At `83879c50`, a locked Linux x86-64 suite of eight roots calling the same
 imported function that returns zero used 28 successful `execve` calls for
 `check --project app --locked pins` and 52 for
 `test --project app --locked pins` with empty `PATH`. At `a49ede0b` the
@@ -712,7 +712,22 @@ same commands used 36 and 60. Both versions ran `c100-ir --check-json`
 16 times per command and produced identical output. Over ten alternating
 runs per version on one busy CPU, median wall times fell from 435 to
 233 ms for checks and from 620 to 543 ms for tests. Host load varied
-considerably. The repeatable saving is one planner launch per root.
+considerably. Batching the final probes saved one planner launch per root.
+
+Single-backend tests now also use one C100 planner for the first pass
+across the suite. It validates the count, order, names, lock mode,
+snapshot fields and observed exit codes before forwarding any snapshots
+to the final scanner. The launcher requires an explicit grant after the
+last successful write. An incomplete batch, malformed worker reply or
+failed write prevents the first test from starting. A well-formed stale
+lock report still lets other tests run and records the rejection.
+
+With this second change the eight-root test used 45 launches instead
+of 52. It still ran all 16 probes and eight tests. A separate set of ten
+alternating runs against `83879c50` produced identical output and median
+times of 230 ms after the change and 381 ms before. The launch count
+falls by the number of test roots minus one, so single-root suites
+keep the same process count.
 
 The Linux x86-64 adapter exposes the first 30 words of the existing
 `fstat` buffer to the checker. C100 selects device, inode, size,

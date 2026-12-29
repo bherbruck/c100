@@ -4895,6 +4895,9 @@ if [ "$1" = --check-json ]; then
     case $FAULT in
         silent) exit 0 ;;
         truncated) printf '%s' "$2"; exit 0 ;;
+        second) if [ "$3" = "$LAST" ]; then exit 0; fi ;;
+        mismatch) if [ "$3" = "$LAST" ]; then "$REAL" "$@"; exit 1; fi ;;
+        forged) if [ "$3" = "$LAST" ]; then "$REAL" "$@"; printf '\000/0\000\000'; exit 0; fi ;;
         late) if [ -e "$MARK" ]; then exit 0; fi ;;
     esac
 fi
@@ -4925,9 +4928,22 @@ fi
             return result
 
         passed = b"2 passed, 0 failed, 0 errors\n"
-        for fault in ("silent","truncated","late"):
-            bad = run(*locked,FAULT=fault)
+        for fault in ("silent","truncated","second","mismatch","forged","late"):
+            bad = run(*locked,FAULT=fault,LAST=b)
             assert mark.exists()==(fault=="late") and (b"TEST " in bad.stderr)==mark.exists(),bad
+        # A planner that writes all the right bytes but exits with
+        # ordinary success has not explicitly authorized execution.
+        planner = cli.with_name("c100-plan")
+        checked = planner.rename(work/"checked")
+        try:
+            planner.write_text('#!/bin/sh\ncode=0\n"$CHECKED" "$@" || code=$?\n'
+                               'if [ "$code" = 100 ]; then exit 0; fi\nexit "$code"\n')
+            planner.chmod(0o700)
+            bad = run(*locked,CHECKED=checked)
+            assert not mark.exists() and b"TEST " not in bad.stderr,bad
+        finally:
+            checked.replace(planner)
+        assert run(*locked,status=0).stdout==passed
         for fault,path,flags in (("edit",a,()),("edit",b,locked),("edit",helper,()),
                                  ("replace",a,locked),("replace",pin,locked),
                                  ("replace",tests,locked),("replace",pins,locked),

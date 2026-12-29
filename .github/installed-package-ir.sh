@@ -1175,9 +1175,9 @@ exercise_cli() {
         # Each of the five lock publications verifies two raw
         # inventories. The two suite writers no longer start a second
         # planner to normalize the source listing on either pass.
-        # Each root has two probes. The ordinary planner checks the
-        # first before execution. The wide scanner checks the second.
-        baseProjectPlans=22+3-testInventories+(demoProbes+eventProbes)/2
+        # The wide scanner handles four summaries and all final
+        # probes. Each suite has one ordinary preflight before execution.
+        baseProjectPlans=22+3-4+testInventories
         print projectPlans, "project plans,", reviewPlans, "descriptor plans,", cachePlans, "cache plans"
         for (dir in runStage) {
             if (runStage[dir]!=4) bad=1
