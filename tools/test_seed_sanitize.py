@@ -11,7 +11,7 @@ from test_seed_aggregate_ownership import ARRAYS, IMMEDIATE, ORDER, PROJECTIONS,
 from test_seed_loan_captures import LOCAL, NAMED, NESTED
 from test_seed_projected_loans import FIELDS, ORDER as LOAN_ORDER, SLICES, SLICE_ORDER
 from test_seed_projected_views import RECORDS as VIEW_RECORDS, POINTERS, ORDER as VIEW_ORDER
-from test_seed_ownership import ARENAS, FLOW, LOANS, TRANSFERS, TYPED
+from test_seed_ownership import ARENAS, FLOW, LOANS, OWNER_AGGREGATE, OWNER_CALLBACKS, TRANSFERS, TYPED
 from test_seed_propagation import ERRORS as TRY_ERRORS, LOANS as TRY_LOANS, OWNERS as TRY_OWNERS
 from test_seed_slice_captures import CALLBACKS, LOCAL as VIEWS, MATRIX, PARAMS, PROJECTED
 from test_seed_tagged_ownership import IMMEDIATE as TAG_READS
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     unit = work / "owner.c"
     app = work / "owner"
     examples = [(ROOT/f"examples/{name}.c100").read_text() for name in ("ownership", "regions")]
-    for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED,
+    for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED, OWNER_CALLBACKS, OWNER_AGGREGATE,
                  ARRAYS, IMMEDIATE, ORDER, PROJECTIONS, RECORDS, FIELDS, LOAN_ORDER, SLICES, SLICE_ORDER,
                  VIEW_RECORDS, POINTERS, VIEW_ORDER, TAG_OWNERS, TAG_BRANCHES, TAG_FIELDS, TAG_READS,
                  TRY_OWNERS, TRY_LOANS, TRY_ERRORS, LOCAL, NAMED, NESTED,

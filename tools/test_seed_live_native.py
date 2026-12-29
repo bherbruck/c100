@@ -3222,9 +3222,37 @@ i32 twice(i32 n){return run(run(n));}
             assert ask("step twice")["value"] == 10
 
 
+def owner_callback_reload(exe, source, tools):
+    from test_seed_native import ZERO
+    from test_seed_ownership import OWNER_GUARD, OWNER_TRAP
+
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(OWNER_GUARD)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            for text, code in (
+                    (OWNER_GUARD.replace("free(p);", ""), "E0500"),
+                    (OWNER_GUARD.replace("free(p);", "free(p);free(p);"), "E0500"),
+                    (OWNER_GUARD.replace("x>0", "x>1"), "E0400")):
+                source.write_text(text)
+                error = ask("reload 1")
+                assert not error["ok"] and error["revision"] == 1, error
+                assert error["diagnostics"][0]["code"] == code, error
+                assert ask("call main")["value"] == 42
+            source.write_text(OWNER_TRAP)
+            assert ask("reload 1")["revision"] == 2
+            trapped = ask("call main")
+            assert trapped["trap"] == "T0004", trapped
+            assert OWNER_TRAP[trapped["start"]:trapped["end"]] == "#requires(x>0)"
+            source.write_text(OWNER_GUARD.replace("f(42)", "f(43)"))
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main")["value"] == 43
+
+
 def loan_reload(exe, source, tools):
     from test_seed_native import ZERO
 
+    owner_callback_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]
     compiled = native(exe, source, tools)

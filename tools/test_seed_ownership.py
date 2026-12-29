@@ -36,6 +36,67 @@ i32 main(){
 }
 """
 
+# A synchronous callback transfers one owner to the caller. Borrowing a
+# callable changes only its dispatch context, never the result lifetime.
+OWNER_CALLBACKS = """module factories;
+type Owned=own i32*;
+type Make=fn(i32)->Owned;
+type Relay=fn(own i32*)->Owned;
+type Borrowed=fn_ref(i32)->Owned;
+struct Table{Make[2] callbacks;};
+own i32* create(i32 n){return alloc(n);}
+Owned forward(Owned p){return move p;}
+Owned invoke(Borrowed f,i32 x){return f(x);}
+Owned inlineCall(fn(i32)->Owned f,i32 x){return f(x);}
+i32 consume(Owned p){i32 n=*p;free(p);return n;}
+i32 main(){
+    Relay relay=forward;
+    Table ops=Table{callbacks:[create,create]};
+    auto get=ops.callbacks[1];
+    auto p=relay(get(42));
+    auto saved=&*p;
+    #check(*saved==42);
+    #check(consume(move p)==42);
+    p=inlineCall(create,42);
+    #check(consume(move p)==42);
+    #check(consume(invoke(borrow_fn(get),42))==42);
+    i32 bias=1;
+    auto add=fn[bias](i32 x)->Owned{return alloc(x+bias);};
+    return consume(invoke(borrow_fn(add),41));
+}
+"""
+
+
+OWNER_GUARD = """module guarded;
+type Owned=own i32*;
+type Guard=fn(i32 n)->Owned #requires(n>0);
+own i32* create(i32 x)#requires(x>0){return alloc(x);}
+i32 main(){
+    Guard f=create;
+    auto p=f(42);
+    i32 value=*p;
+    free(p);
+    return value;
+}
+"""
+OWNER_TRAP = OWNER_GUARD.replace("f(42)", "f(0)")
+
+
+OWNER_AGGREGATE = """module family;
+struct Row{i32 n;};
+type Saved=own Option<Row>*;
+type Factory=fn(i32)->Saved;
+Saved make(i32 n){Option<Row> x=Some(Row{n:n});return alloc(x);}
+i32 main(){
+    Factory f=make;
+    auto p=f(42);
+    auto copy=*p;
+    free(p);
+    match(copy){Some(v)=>{return v.n;} None=>{return 0;}}
+}
+"""
+
+
 POINTER_LAYOUTS = """module callback_layouts;
 type Run=fn(mut Row*)->i32;
 type Pick=fn(Adder*)->i32;
@@ -354,6 +415,9 @@ POINTER_ERRORS = {
         "type F=fn(A*)->i32;i32 sink(mut B* p){return 0;}i32 main(){F f=sink;return 0;}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(mut A*)->i32;"
         "i32 sink(own B* p){free(p);return 0;}i32 main(){F f=sink;return 0;}",
+        "type Box=own i64*;type Make=fn(i32)->Box;"
+        "own i32* make(i32 n){return alloc(n);}i32 main(){Make f=make;return 0;}",
+        "type F=fn()->Box;type Box=own F*;",
         "type F=fn(F*)->void;",
         "type F=fn(G*)->void;type G=fn(F*)->void;",
         "i32 main(){Read f=take;return 0;}",
@@ -376,6 +440,11 @@ POINTER_ERRORS = {
         "i32 sink(own B* p){free(p);return 0;}i32 add(i32 n){return n+1;}"
         "i32 main(){F f=sink;own A* p=alloc(add);auto loan=&*p;auto n=f(move p);return (*loan)(n);}",
         "type F=async fn(own i32*)->i32;",
+        "type Box=own i32*;type Make=async fn(i32)->Box;",
+        "type Box=own i32*;type Make=fn(i32)->Box;"
+        "void bad(Make f){auto p=f(1);free(p);free(p);}i32 main(){return 0;}",
+        "type Box=own i32*;type Make=fn_ref(i32)->Box;"
+        "i32 bad(Make f){auto p=f(1);auto q=&*p;free(p);return *q;}i32 main(){return 0;}",
         "type Ref=i32*;type F=fn()->Ref;",
         "type F=fn(Peek*)->i32;",
         "i32 main(){Take f=take;auto p=alloc(42);return f(p);}",
@@ -388,6 +457,8 @@ POINTER_ERRORS = {
     ],
     "E0600": [
         "type Pure=fn(mut i32*)->void #pure;i32 main(){Pure f=inc;return 0;}",
+        "type Box=own i32*;type Make=fn(i32)->Box #pure;"
+        "own i32* make(i32 n){return alloc(n);}i32 main(){Make f=make;return 0;}",
     ],
 }
 
@@ -889,6 +960,10 @@ TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
 
 def thin_checks(src, out):
     compare(src, out, POINTER_CALLS)
+    compare(src, out, OWNER_CALLBACKS)
+    compare(src, out, OWNER_AGGREGATE)
+    compare(src, out, OWNER_GUARD)
+    compare(src, out, OWNER_TRAP, b"T0004")
     compare(src, out, POINTER_LAYOUTS)
     compare(src, out, CALLBACK_ROWS)
     # Ten functions and one borrowed adapter. Table and Pair share id,

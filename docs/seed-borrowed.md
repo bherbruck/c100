@@ -103,7 +103,7 @@ programs using borrowed thin slots can now trap sooner.
   `fn_ref` alias or an inline signature as a parameter. Each inline
   signature consumes four additional token-arena slots.
 - A borrowed signature takes up to 64 arguments, including callbacks,
-  and returns data, a thin callback or `void`. Use named aliases for
+  and returns data, a thin callback, an owner or `void`. Use named aliases for
   nested callbacks and for contracts that reference module constants.
   [Pointer parameters](seed-ownership.md#pointer-parameters-in-callbacks)
   retain the declared access mode. Recursive callback signatures and

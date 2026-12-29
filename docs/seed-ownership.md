@@ -156,9 +156,35 @@ i32 main() {
 ```
 
 Here `consume(p)` would copy an owner and fails checking. After
-`consume(move p)` the caller cannot use or free `p`. Async callback
-signatures reject pointer parameters. Borrowed pointers cannot be
-returned, and callback aliases cannot declare a pointer result.
+`consume(move p)` the caller cannot use or free `p`.
+
+A synchronous callback can also transfer one owner back to its caller.
+The signature after the arrow takes a base type, so name the owned
+pointer with an alias. A `fn_ref` borrows only the callable. The result
+belongs to the caller and can outlive that borrow.
+
+```c100
+module factory;
+type Owned = own i32*;
+type Make = fn_ref(i32) -> Owned;
+
+Owned create(i32 x) { return alloc(x); }
+Owned invoke(Make f) { return f(42); }
+
+i32 main() {
+    auto make = create;
+    auto p = invoke(borrow_fn(make));
+    i32 n = *p;
+    free(p);
+    return n;
+}
+```
+
+The usual move, loan and exit checks apply to the result of every
+indirect call. A stored thin callback contains its code pointer only.
+Borrowed pointers cannot be returned. Async callback signatures reject
+pointer parameters and owner results. Freestanding and C interfaces
+retain their existing restrictions on ownership.
 
 The pointed-to type can itself be a callback. Two different aliases
 can name the same signature, including a function inside an `Option`
@@ -602,7 +628,7 @@ is not a writable place.
   the entire array while that loan is live.
 - Pointer arithmetic, nested pointers and storing pointers in aggregates
   are outside this profile. A synchronous callback may take pointer
-  parameters. Use a named function to return an owner.
+  parameters and return a named owner type.
 - At most 30 owner and task handle declarations, including parameters,
   may be in scope at once. Leaving a block recycles its declaration slots.
 - Pointer operations remain outside the seed's proof profiles for

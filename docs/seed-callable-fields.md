@@ -58,7 +58,7 @@ when equivalent contracts refer to the same parameter positions.
 
 A thin field stores one pointer. Its complete signature still participates
 in cycle detection, the 32-level record and callback layout limit, and
-the 4,096-cell bound on each by-value array. Calling through the field
+the 8,192-cell bound on each by-value array. Calling through the field
 checks access modes, owner transfers and outstanding loans. A capturing
 closure or a borrowed `fn_ref` cannot initialize a thin field. Synchronous
 and asynchronous signatures have distinct calling conventions.
@@ -128,8 +128,9 @@ body occupies no space in the record.
 Synchronous callback aliases take data,
 [pointer](seed-ownership.md#pointer-parameters-in-callbacks), thin callback
 or [borrowed callback](seed-borrowed.md) parameters and return data,
-a thin callback or `void`. A pointer parameter adds its pointee to the
-signature dependencies, including when the pointee is another callback.
+a thin callback, an owner or `void`. A pointer parameter or result adds
+its pointee to the signature dependencies, including when the pointee
+is another callback.
 A callback can itself take an array or slice of thin functions.
 Equivalent callback declarations are interchangeable when the array
 length or slice access mode also matches. This applies to pointers to
