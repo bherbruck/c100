@@ -142,7 +142,8 @@ def cell_bounds(folder, module, level, tools):
     assert module.count(b"call void @init(ptr %stack)\ncall void @select_banks()\n") == 1
     probe = module[:module.index(b"define internal void @write(")]
     for line in module.splitlines(keepends=True):
-        if line.startswith((b"@cells =", b"@live_table =", b"@interface =")):
+        if line.startswith((b"@cells =", b"@live_table =", b"@interface =",
+                            b"@recording =", b"@touched =")):
             probe += line
     probe += module[module.index(b"@bank_limit ="):module.index(b"define internal i32 @io_write(")]
     probe += b"""
@@ -159,9 +160,20 @@ go:
   %index = load i32, ptr %i
   store i32 %iface, ptr @interface
   call void @select_banks()
+  %graph = sub i32 %iface, 90
+  %tracking = icmp ult i32 %graph, 2
+  store i1 %tracking, ptr @recording
   %written = call i32 @io_set(i32 0, i32 %bank, i32 %index, i32 42)
   %value = call i32 @io_get(i32 0, i32 %bank, i32 %index)
-  %ok = icmp eq i32 %value, 42
+  %matches = icmp eq i32 %value, 42
+  %base = mul i32 %bank, 524288
+  %offset = add i32 %base, %index
+  %page = udiv i32 %offset, 1024
+  %flag = getelementptr i8, ptr @touched, i32 %page
+  %actual = load i8, ptr %flag
+  %expected = zext i1 %tracking to i8
+  %marked = icmp eq i8 %actual, %expected
+  %ok = and i1 %matches, %marked
   br i1 %ok, label %done, label %bad
 done:
   call void @exit(i32 0)
@@ -177,7 +189,9 @@ bad:
         limit = 23 if mode in expanded else 13
         command([exe], struct.pack("<iii", mode, limit - 1, 524287))
         command([exe], struct.pack("<iii", mode, limit, 0), 2)
-    for mode in (0, 90):
+    for mode in (0, 90, 91):
+        for bank, index in [(0, 0), (0, 1023), (0, 1024), (1, 0)]:
+            command([exe], struct.pack("<iii", mode, bank, index))
         for bank, index in [(-1, 0), (0, -1), (0, 524288), (2**31 - 1, 0)]:
             command([exe], struct.pack("<iii", mode, bank, index), 2)
 
