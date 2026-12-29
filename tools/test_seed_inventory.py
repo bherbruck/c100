@@ -1501,6 +1501,68 @@ def byte_offsets(path, report, cli):
     assert not checks_by_start and proved >= 56
 
 
+def private_snapshots(path, compare, cli, zero):
+    # A call with an external effect need not reach a private scalar.
+    # An assignment, a loan or a backedge can still change its value.
+    path.write_text("""module snapshot;
+void tick(){auto storage=alloc(1); free(storage);}
+i32 zero(){return 0;}
+i32 gate(bool direct,bool call,i32 t){
+ i32 child=zero();
+ if(call){tick();}
+ if(!direct || child==0){return 0;}
+ return t+1;
+}
+i32 live(bool call,i32 t){
+ i32 child=zero();
+ if(call){tick();}
+ if(child==0){return t+1;}
+ return t+2;
+}
+void reset(mut i32* p){*p=7;}
+i32 loan(bool call,i32 t){
+ i32 child=zero();
+ if(call){reset(&mut child);}
+ if(child==0){return 0;}
+ return t+1;
+}
+i32 assign(bool call,i32 t){
+ i32 child=zero();
+ if(call){child=7;tick();}
+ if(child==0){return 0;}
+ return t+1;
+}
+i32 loop(bool call,i32 t){
+ i32 child=zero();
+ while(call){tick();child=7;call=false;}
+ if(child==0){return 0;}
+ return t+1;
+}
+""")
+    active = ("live", "loan", "assign", "loop")
+    for flags, state in (((), "guarded"), (("--strict",), "blocked")):
+        for report in compare(path, *flags, status=int(bool(flags))):
+            overflow = [g for g in report["obligations"] if g["kind"] == "overflow"]
+            assert [(g["function"], g["expression"]) for g in overflow] == [(fn, "t+1") for fn in active]
+            assert all(g["status"] == "unknown" and g["enforcement"] == state for g in overflow)
+            assert report["inventory"]["siteCounts"]["notGenerated"] == 2
+    for cc in (cli, zero):
+        checks.CC = cc
+        timed = checks.report(path, "--timeout", "0")
+        assert timed["timeout"] and not timed["proved"] and not timed["refuted"]
+        assert all(g["enforcement"] == "guarded" for g in timed["obligations"])
+        assert {(g["function"], g["expression"]) for g in overflow} <= {
+            (g["function"], g["expression"]) for g in timed["obligations"]}
+        ok = subprocess.run([cc, "eval", path, "gate", "true", "true", "2147483647"],
+                            capture_output=True, timeout=15)
+        assert ok.returncode == 0 and ok.stdout.strip() == b"0"
+        for g in overflow:
+            run = subprocess.run([cc, "eval", path, g["function"], "true", "2147483647"],
+                                 capture_output=True, timeout=15)
+            assert run.returncode == 101
+            assert run.stderr.strip() == b"T0001 at [%d,%d)" % (g["start"], g["end"])
+
+
 def record_return_calls(path, compare, cli, zero):
     # Only the checked field expressions specialize. A projected record
     # field remains opaque, and the body keeps its own guarded occurrence.
@@ -1857,6 +1919,7 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    private_snapshots(folder/"snapshots.c100", compare, cli, zero)
     shifted_branches(folder/"shift.c100", compare, cli, zero)
     record_return_calls(folder/"records.c100", compare, cli, zero)
     guarded_calls(folder/"guarded.c100", compare)

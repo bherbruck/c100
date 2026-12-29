@@ -136,7 +136,7 @@ typedef struct {
     size_t used, capacity;
     unsigned count, unknown, refuted, depth, ordinal, inline_work;
     unsigned functions, total, asynchronous, suspensions;
-    bool strict, required, timeout, terminating, noted_instance;
+    bool strict, required, timeout, terminating, noted_instance, private_scalars;
     clock_t start;
     long limit;
 } Proof;
@@ -777,9 +777,15 @@ static bool may_write(Node *callee) {
  * through which external state could be read again. Earlier facts about a
  * private copy stay valid. Alias writes within this task are handled by
  * the ordinary write analysis. Never modify a binding shared by a branch. */
-static bool preserved(Node *decl, bool write) {
+static bool preserved(const Proof *p, Node *decl, bool write) {
     if (!decl || (decl->kind != N_LOCAL && decl->kind != N_PARAM)) return false;
     Type *t = decl->type;
+    /* A by-value integer or Boolean in a function that never takes an
+     * address and has no captures cannot be reached by external writes.
+     * Direct assignments still replace the binding in block and
+     * forget_writes. Never carry this rule into a specialized callee. */
+    if (write && p->private_scalars && !p->depth && (t->kind == TY_INT || t->kind == TY_BOOL))
+        return true;
     /* Linear handles cannot be reassigned or reached by a pointer. */
     if (write) return t->kind == TY_TASK || t->kind == TY_JOIN;
     return t->kind != TY_PTR && t->kind != TY_SLICE && t->kind != TY_ARENA &&
@@ -790,11 +796,11 @@ static void invalidate(Proof *p, State *s, bool write) {
     if (!write) s->clock = NULL;
     Binding *last = NULL;
     for (Binding *b=s->vars; b; b=b->next)
-        if (!preserved(b->decl,write)) last = b;
+        if (!preserved(p,b->decl,write)) last = b;
     if (!last) return;
     Binding *head, **tail = &head;
     for (Binding *b=s->vars; b != last; b=b->next) {
-        if (!preserved(b->decl,write)) continue;
+        if (!preserved(p,b->decl,write)) continue;
         *tail = arena_alloc(&p->store,sizeof **tail);
         **tail = *b;
         tail = &(*tail)->next;
@@ -1446,9 +1452,10 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
 /* Traverse lambdas separately, including those nested in dead branches.
  * Ordinary builds need symbolic execution only for mandatory directives. */
 static void function(Proof *p, Node *fn, Node *old);
-static bool scan(Proof *p, Node *nodes, bool *leaf, bool *nested) {
+static bool scan(Proof *p, Node *nodes, bool *leaf, bool *nested, bool *addressed) {
     bool mandatory = false;
     for (Node *n = nodes; n; n = n->next) {
+        if (n->kind == N_UNARY && n->name[0] == '&') *addressed = true;
         if (n->kind == N_LAMBDA) { *nested = true; *leaf = false; function(p, n, NULL); continue; }
         if (n->kind == N_PARALLEL || n->kind == N_CALL || n->kind == N_AWAIT || n->kind == N_PAUSE ||
             n->kind == N_SPAWN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
@@ -1456,12 +1463,12 @@ static bool scan(Proof *p, Node *nodes, bool *leaf, bool *nested) {
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
             ++p->suspensions;
         if (n->kind == N_PROVE || n->kind == N_DECREASES) mandatory = true;
-        mandatory |= scan(p, n->left, leaf, nested);
-        mandatory |= scan(p, n->right, leaf, nested);
-        mandatory |= scan(p, n->args, leaf, nested);
-        mandatory |= scan(p, n->body, leaf, nested);
-        mandatory |= scan(p, node_extra(n)->other, leaf, nested);
-        mandatory |= scan(p, node_extra(n)->clauses, leaf, nested);
+        mandatory |= scan(p, n->left, leaf, nested, addressed);
+        mandatory |= scan(p, n->right, leaf, nested, addressed);
+        mandatory |= scan(p, n->args, leaf, nested, addressed);
+        mandatory |= scan(p, n->body, leaf, nested, addressed);
+        mandatory |= scan(p, node_extra(n)->other, leaf, nested, addressed);
+        mandatory |= scan(p, node_extra(n)->clauses, leaf, nested, addressed);
     }
     return mandatory;
 }
@@ -1550,8 +1557,8 @@ static void function(Proof *p, Node *fn, Node *old) {
     if (!p->strict && !p->out && p->limit<0 && !p->ctx->host &&
         !(fn->flags & (F_ASYNC|F_TERMINATES)) && !node_extra(fn)->generic_origin &&
         (fn->body->state & facts)==facts) return;
-    bool leaf = true, nested = false;
-    bool mandatory = scan(p, fn->body, &leaf, &nested);
+    bool leaf = true, nested = false, addressed = false;
+    bool mandatory = scan(p, fn->body, &leaf, &nested, &addressed);
     if (!mandatory && !nested && fn->kind==N_FUNC)
         fn->body->state |= BODY_NO_DIRECTIVES;
     p->terminating = (fn->flags & F_TERMINATES) != 0;
@@ -1576,6 +1583,7 @@ static void function(Proof *p, Node *fn, Node *old) {
         return;
     }
     p->fn = fn;
+    p->private_scalars = fn->kind == N_FUNC && !nested && !addressed;
     p->noted_instance = false;
     p->ordinal = 0;
     ++p->functions;
@@ -1597,8 +1605,13 @@ static void function(Proof *p, Node *fn, Node *old) {
             obligation(p, &s, fn, "acyclic call graph", NULL);
         else p->inline_work=8192;
     }
-    for (Node *a = node_extra(fn)->params; a; a = a->next)
+    for (Node *a = node_extra(fn)->params; a; a = a->next) {
+        /* Restrict this proof rule to functions with scalar inputs.
+         * In particular, retain conservative invalidation whenever
+         * the caller supplies a pointer, view or callback. */
+        if (a->type->kind != TY_INT && a->type->kind != TY_BOOL) p->private_scalars = false;
         bind(p, &s, a, atom(p,a->type,"input",a,NULL));
+    }
     p->entry = s.vars;
     for (Node *q = node_extra(fn)->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
         Term *test = expression(p, &s, q->left);
