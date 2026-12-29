@@ -216,7 +216,7 @@ static Node *named(Checker *c, Node *n) {
 }
 
 static Node *member(Checker *c, Node *n, Type *t) {
-    EACH(f, t->decl->params) if (IS(f->name,n->name)) return f;
+    EACH(f, node_extra(t->decl)->params) if (IS(f->name,n->name)) return f;
     FAIL(n,"E0301","Unknown member '%s' of %s",n->name,t->name);
 }
 
@@ -253,7 +253,7 @@ static bool equal_expr(Comparison *m, Node *a, Node *b) {
 static bool invocation(Comparison *m, const Type *a, const Type *b) {
     if ((a->flags ^ b->flags) & F_ASYNC) return false;
     if (!compare_types(m,a->elem,b->elem)) return false;
-    Node *x = a->decl->params, *y = b->decl->params;
+    Node *x = node_extra(a->decl)->params, *y = node_extra(b->decl)->params;
     for (; x && y; x=x->next,y=y->next)
         if (!compare_types(m,x->type,y->type)) return false;
     if (x || y) return false;
@@ -310,7 +310,7 @@ static uint64_t storage(Checker *c, Node *at, Type *t) {
     if (t->kind == TY_STRUCT) {
         if (t->decl->value) return t->decl->value;
         uint64_t size = 0;
-        EACH(f,t->decl->params) {
+        EACH(f,node_extra(t->decl)->params) {
             uint64_t field = storage(c,at,f->type);
             if (field > INT64_MAX - size) BAD(at,"Record size overflows target address space");
             size += field;
@@ -330,10 +330,10 @@ static uint64_t decimal(Checker *c, Node *n, const char *digits) {
 
 static void unique_fields(Checker *c, Node *n) {
     unsigned i=0;
-    EACH(p,n->params) {
+    EACH(p,node_extra(n)->params) {
         p->index = i++;
         if (!p->name) continue;
-        for (Node *q=n->params; q != p; q=q->next)
+        for (Node *q=node_extra(n)->params; q != p; q=q->next)
             if (q->name && IS(p->name,q->name)) FAIL(p,"E0302","Duplicate name '%s'",p->name);
     }
 }
@@ -416,9 +416,9 @@ static Type *resolve(Checker *c, Node *n) {
         unique_fields(c,n);
         if (n->kind == N_ENUM) {
             t->bits = 32;
-            EACH(p,n->params) { p->type=t; p->value=p->index; }
+            EACH(p,node_extra(n)->params) { p->type=t; p->value=p->index; }
         } else {
-            EACH(p,n->params) {
+            EACH(p,node_extra(n)->params) {
                 p->type = resolve(c,p->type_ref);
                 storable(c,p,p->type);
                 include_type(c,p,t,p->type);
@@ -461,7 +461,7 @@ static Type *resolve(Checker *c, Node *n) {
         if ((t->flags & F_ASYNC) && owner(t->elem))
             RESOURCE(n,"Async results must be copyable");
         unique_fields(c,n);
-        EACH(p,n->params) {
+        EACH(p,node_extra(n)->params) {
             p->type = resolve(c,p->type_ref);
             include_type(c,p,t,p->type);
             if (p->type == VOID) BAD(p,"Parameter cannot be void");
@@ -769,8 +769,8 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
     Node *fn=worker->binding;
     unsigned promises=F_PURE|F_TERMINATES;
     if (job->kind!=TY_FN || !fn || fn->kind!=N_FUNC || (fn->flags&promises)!=promises ||
-        (fn->flags & F_ASYNC) || !fn->params || fn->params->next ||
-        !same_type(fn->params->type,a->elem))
+        (fn->flags & F_ASYNC) || !node_extra(fn)->params || node_extra(fn)->params->next ||
+        !same_type(node_extra(fn)->params->type,a->elem))
         BAD(worker,"Expected a named #pure #terminates scalar worker matching the input");
     Type *result=job->elem;
     if (cancellable) {
@@ -825,7 +825,7 @@ static Type *call(Checker *c, Node *n, Type *expected) {
     }
     Type *f = node_extra(n)->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
     if (f->kind != TY_FN) BAD(n,"Expected a callable value");
-    Node *p = f->decl->params;
+    Node *p = node_extra(f->decl)->params;
     EACH(a,n->args) {
         if (!p) BAD(a,"Too many arguments");
         if (callback_ref(p->type)) callback_argument(c,a,p->type);
@@ -985,7 +985,7 @@ static Type *aggregate(Checker *c, Node *n, Type *expected) {
     Node *d = n->binding ? n->binding : (n->binding = named(c,n));
     if ((d->kind != N_STRUCT && d->kind != N_ALIAS) || d->type->kind != TY_STRUCT)
         BAD(n,"Expected a record name");
-    Node *p = d->type->decl->params;
+    Node *p = node_extra(d->type->decl)->params;
     EACH(a,n->args) {
         if (!p || !IS(a->name,p->name)) BAD(a,"Expected fields in declaration order");
         a->binding = p;
@@ -1213,12 +1213,12 @@ static bool match_arms(Checker *c, Node *n) {
         if (seen & bit) BAD(a,"Repeated match arm '%s'",a->name);
         seen |= bit;
         Type *payload = a->value ? t->elem : t->error;
-        if (!!payload != !!a->params)
+        if (!!payload != !!node_extra(a)->params)
             BAD(a,"Expected %s binding for '%s'",payload ? "one" : "no",a->name);
         Symbol *saved = c->locals;
         if (payload) {
-            a->params->type = payload;
-            bind(c,a->params,false);
+            node_extra(a)->params->type = payload;
+            bind(c,node_extra(a)->params,false);
         }
         if (!block(c,a->body)) leaves = false;
         c->locals = saved;
@@ -1332,7 +1332,7 @@ static void function(Checker *c, Node *n) {
     c->locals = NULL;
     c->loops = c->scopes = 0;
     EACH(cap,node_extra(n)->captures) bind(c,cap,false);
-    EACH(p,n->params) {
+    EACH(p,node_extra(n)->params) {
         if (find(saved,p->name)) FAIL(p,"E0302","Parameter shadows '%s'",p->name);
         bind(c,p,false);
     }
@@ -1352,7 +1352,7 @@ static void contract(Checker *c, Node *fn) {
     Symbol *scope = c->locals;
     c->fn = fn;
     c->locals = NULL;
-    EACH(p,fn->params) bind(c,p,false);
+    EACH(p,node_extra(fn)->params) bind(c,p,false);
     EACH(p,node_extra(fn)->clauses) clause(c,p);
     c->locals = scope;
     c->fn = saved;
@@ -1483,9 +1483,9 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
             EACH(a,n->args) {
                 Symbol *outer=c->locals;
                 a->value=old->value;
-                if (a->params) {
-                    a->params->type=a->value ? n->type->elem : n->type->error;
-                    replay_bind(c,a->params);
+                if (node_extra(a)->params) {
+                    node_extra(a)->params->type=a->value ? n->type->elem : n->type->error;
+                    replay_bind(c,node_extra(a)->params);
                 }
                 replay_body(c,a->body,old->body);
                 c->locals=outer;
@@ -1545,7 +1545,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->kind == N_RECORD) {
             n->binding = named(c,n);
             n->type = n->binding->type;
-            Node *field = n->type->decl->params;
+            Node *field = node_extra(n->type->decl)->params;
             const Node *init = prior->args;
             EACH(a,n->args) {
                 a->binding = field;
@@ -1595,7 +1595,7 @@ static void checked_body(Checker *c, Node *d, const Node *old, const SemanticCha
         d->body->state = BODY_REUSED | (old->body->state & BODY_NO_DIRECTIVES);
         /* Always rebuild task consumption and suspension facts. */
         if (d->flags & F_ASYNC) d->body->state |= BODY_LOANS;
-        EACH(p,d->params) {
+        EACH(p,node_extra(d)->params) {
             if (p->type->kind==TY_SLICE) d->body->state |= BODY_LOANS;
             replay_bind(c,p);
         }
@@ -1641,7 +1641,7 @@ static void check(Checker *c, Module *root, bool require_main) {
         diagnose(c->ctx,(Span){root->source,0,0},"E0301","Missing i32 main()");
         return;
     }
-    if (main_fn && (main_fn->kind != N_FUNC || main_fn->params || main_fn->type->elem != I32))
+    if (main_fn && (main_fn->kind != N_FUNC || node_extra(main_fn)->params || main_fn->type->elem != I32))
         BAD(main_fn,"Expected i32 main() with no arguments");
     c->clause = N_CONST;
     for (Module *m=c->ctx->modules; m; m=m->next)

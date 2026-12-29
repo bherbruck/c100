@@ -62,7 +62,7 @@ static bool same_imports(Module *a, Module *b) {
  * drain or unwind before the next trial may rebind retained native slots. */
 static Outcome execute(Context *c, Node *fn, uint64_t *args, NativePatch *image) {
     const uint64_t fuel=UINT64_C(10000000);
-    Function *f=fn->codegen;
+    Function *f=node_extra(fn)->codegen;
     if (!(fn->flags & F_ASYNC))
         return image ? patch_call(image,f->id,args) : evaluate(c,fn,args+1,fuel);
     NativeEntry entry=patch_entry(image,f->id);
@@ -115,15 +115,15 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     }
     if (mode==2 && clock_gettime(CLOCK_MONOTONIC,&phase[4])) return fail(b,"clock unavailable");
     Node *fn=find_function(c,b->call[0]);
-    if (!fn || node_extra(fn)->type_params || !fn->codegen ||
+    if (!fn || node_extra(fn)->type_params || !node_extra(fn)->codegen ||
         (fn->type->elem->kind!=TY_BOOL && fn->type->elem->kind!=TY_INT))
         return fail(b,"expected integer or boolean function");
     if ((fn->flags & F_ASYNC) &&
-        (fn->params || fn->type->elem->kind!=TY_INT || fn->type->elem->bits!=32))
+        (node_extra(fn)->params || fn->type->elem->kind!=TY_INT || fn->type->elem->bits!=32))
         return fail(b,"expected async i32() or u32()");
     uint64_t args[257]={0};
     int n=0;
-    for (Node *arg=fn->params; arg; arg=arg->next) {
+    for (Node *arg=node_extra(fn)->params; arg; arg=arg->next) {
         if (n==b->argc || !scalar(arg->type,b->call[n+1],&args[n+1]))
             return fail(b,"expected matching scalar arguments");
         n++;

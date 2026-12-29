@@ -472,7 +472,7 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
         Node *d = f->decl;
         if (!optimize || loop || f->slots>64 || f->count>128 || f->input!=2 || f->result!=1 ||
             !d || d->kind!=N_FUNC || (d->flags & F_ASYNC) || node_extra(d)->captures || d->effects ||
-            !d->params || d->params->next || !d->params->type || d->params->type->kind!=TY_INT ||
+            !node_extra(d)->params || node_extra(d)->params->next || !node_extra(d)->params->type || node_extra(d)->params->type->kind!=TY_INT ||
             !d->type || !d->type->elem || d->type->elem->kind!=TY_INT) return false;
     } else if (!loop) return false;
     unsigned written[LEAF_CELLS] = {0};

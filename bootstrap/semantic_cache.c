@@ -154,7 +154,7 @@ static bool payload(const Type *t, unsigned *budget) {
     case TY_RESULT:
         return payload(t->elem,budget) && payload(t->error,budget);
     case TY_STRUCT:
-        for (const Node *p=t->decl->params; p; p=p->next)
+        for (const Node *p=node_extra(t->decl)->params; p; p=p->next)
             if (!payload(p->type,budget)) return false;
         return true;
     default: return false;
@@ -175,7 +175,7 @@ static bool sequence(const Type *t) {
 static bool thin_callback(const Type *t) {
     if (t->kind!=TY_FN || t->representation!=CALL_THIN ||
         !replay_type(t->elem)) return false;
-    for (const Node *p=t->decl->params; p; p=p->next)
+    for (const Node *p=node_extra(t->decl)->params; p; p=p->next)
         if (!replay_type(p->type)) return false;
     return true;
 }
@@ -193,7 +193,7 @@ static bool simple_signature(const Node *fn) {
     if (fn->kind==N_PARAM || fn->kind==N_LOCAL) return thin_callback(fn->type);
     if (fn->kind!=N_FUNC || !replay_type(fn->type->elem))
         return false;
-    for (const Node *p=fn->params; p; p=p->next)
+    for (const Node *p=node_extra(fn)->params; p; p=p->next)
         if (!replay_type(p->type) && !thin_callback(p->type)) return false;
     return true;
 }

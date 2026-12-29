@@ -52,10 +52,10 @@ static Node *word(Context *c,Node *token,Type *type,uint64_t value) {
 
 static bool signature(Node *fn,unsigned count) {
     if (!fn || fn->kind!=N_FUNC || node_extra(fn)->type_params || node_extra(fn)->generic_origin ||
-        (fn->flags & F_ASYNC) || !fn->type || !fn->params) return false;
+        (fn->flags & F_ASYNC) || !fn->type || !node_extra(fn)->params) return false;
     Type *result=fn->type->elem;
     if (result->kind!=TY_FLOAT || (result->bits!=32 && result->bits!=64)) return false;
-    for (Node *param=fn->params;param;param=param->next) {
+    for (Node *param=node_extra(fn)->params;param;param=param->next) {
         if (!count || !same_type(param->type,result)) return false;
         --count;
     }
@@ -68,7 +68,7 @@ static bool signature(Node *fn,unsigned count) {
 bool numerical_clause(Context *c,Node *fn,Node *q,Type *boolean,Type *u64) {
     if (q->kind!=N_ENSURES || !binary(q->left,"<=") ||
         (!signature(fn,2) && !signature(fn,3))) return false;
-    Node *x=fn->params, *y=x->next, *z=y->next;
+    Node *x=node_extra(fn)->params, *y=x->next, *z=y->next;
     Node *abs=q->left->left, *ratio=q->left->right;
     if (!raw_call(abs,"abs",false) || !raw_call(ratio,"rational",true)) return false;
     const char *reserved[]={"abs","real","rational"};
@@ -134,7 +134,7 @@ static Node *returned(Node *fn) {
 
 bool numerical_product(Node *fn,ProductGoal *goal) {
     if (!signature(fn,2) && !signature(fn,3)) return false;
-    Node *x=fn->params,*y=x->next,*z=y->next,*r=returned(fn);
+    Node *x=node_extra(fn)->params,*y=x->next,*z=y->next,*r=returned(fn);
     ProductGoal g={.width=fn->type->elem->bits,.operation=NUM_PRODUCT};
     if (z && r && r->kind==N_FLOAT_BUILTIN && !strcmp(r->name,"fma")) {
         Node *a=r->args;
@@ -195,7 +195,7 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
 
 bool numerical_increment(Node *fn) {
     if (!signature(fn,1)) return false;
-    Node *x=fn->params,*r=returned(fn),*p=node_extra(fn)->clauses;
+    Node *x=node_extra(fn)->params,*r=returned(fn),*p=node_extra(fn)->clauses;
     unsigned width=fn->type->elem->bits;
     uint64_t one=width==64 ? UINT64_C(0x3ff0000000000000) : 0x3f800000;
     if (!p || p->kind!=N_REQUIRES || !unary(p->left,"finite",x)) return false;
@@ -276,7 +276,7 @@ static int query(Context *kernel,const char *name,const uint64_t *args,unsigned 
     Node *fn=find_function(kernel,name);
     if (!fn || fn->effects || fn->type->elem->kind!=TY_INT || strcmp(fn->type->elem->name,"i32")) return -1;
     unsigned i=0;
-    for (Node *a=fn->params; a; a=a->next,++i) {
+    for (Node *a=node_extra(fn)->params; a; a=a->next,++i) {
         const char *type=!i ? "u32" : !strcmp(name,"product_bound") && i>=3 ? "i32" : "u64";
         if (a->type->kind!=TY_INT || strcmp(a->type->name,type)) return -1;
     }

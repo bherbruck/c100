@@ -165,7 +165,7 @@ static Function *declare(Builder *b, Node *decl) {
     f->decl = decl;
     f->origin = decl->span;
     f->name = decl->name;
-    decl->codegen = f;
+    extend_node(b->ctx,decl)->codegen = f;
     if (decl->flags & F_ASYNC) p->tasks = true;
     f->id = ++p->count;
     if (p->last) p->last->next = f;
@@ -177,7 +177,7 @@ static Function *declare(Builder *b, Node *decl) {
 static Local *bind(Builder *b, Node *n, unsigned at) {
     Local *local = arena_alloc(b->ctx, sizeof(*local));
     local->slot = local->entry = at;
-    n->codegen = local;
+    extend_node(b->ctx,n)->codegen = local;
     return local;
 }
 
@@ -188,7 +188,7 @@ static unsigned address(Builder *b, Node *n, unsigned slot) {
 }
 
 static unsigned variable(Builder *b, Node *n, Node *decl) {
-    Local *local = decl->codegen;
+    Local *local = node_extra(decl)->codegen;
     unsigned slot = b->post ? local->entry : local->slot;
     if (decl->kind == N_CAPTURE && (decl->flags & F_REF)) return slot;
     return address(b, n, slot);
@@ -221,7 +221,7 @@ static unsigned place(Builder *b, Node *n) {
         unsigned ptr = t->kind == TY_PTR ? expr(b, n->left) : place(b, n->left);
         if (t->kind == TY_PTR) t = t->elem;
         unsigned off = 0;
-        for (Node *f = t->decl->params; f && f != n->binding; f = f->next)
+        for (Node *f = node_extra(t->decl)->params; f && f != n->binding; f = f->next)
             off += width(b, f->type);
         unsigned r = slots(b, 1);
         emit(b, n, K_OFFSET, r, ptr, 0, off);
@@ -258,7 +258,7 @@ static unsigned call(Builder *b, Node *n, unsigned r) {
     Type *type = n->left->type;
     if (type->representation == CALL_CLOSURE) {
         fn=slots(b,1);
-        entry_constant(b,n,fn,type->decl->codegen);
+        entry_constant(b,n,fn,node_extra(type->decl)->codegen);
     }
     unsigned input = slots(b, 1);
     if (type->representation == CALL_CLOSURE) emit(b,n,K_ADDR,input,callee,0,0);
@@ -293,7 +293,7 @@ static unsigned expr(Builder *b, Node *n) {
         } else if (d->kind == N_CONST || d->kind == N_MEMBER) {
             emit(b, n, K_CONST, r, 0, 0, d->value);
         } else if (d->kind == N_FUNC) {
-            entry_constant(b,n,r,d->codegen);
+            entry_constant(b,n,r,node_extra(d)->codegen);
         } else {
             a = place(b, n);
             emit(b, n, K_LOAD, r, a, 0, size);
@@ -387,7 +387,7 @@ static unsigned expr(Builder *b, Node *n) {
          * A thin binding needs an adapter to read its current entry. */
         Type *target = n->args->type;
         Function *entry = target->representation == CALL_CLOSURE ?
-            target->decl->codegen : declare(b,n);
+            node_extra(target->decl)->codegen : declare(b,n);
         unsigned context = place(b,n->args);
         entry_constant(b,n,r,entry);
         emit(b,n,K_COPY,r+1,context,0,1);
@@ -496,10 +496,10 @@ static void statement(Builder *b, Node *n) {
         for (Node *arm = n->args; arm; arm=arm->next) {
             unsigned skip = 0;
             if (arm->next) skip = emit(b,arm,K_BRANCH,0,tagged,!arm->value,0);
-            if (arm->params) {
-                unsigned w = width(b,arm->params->type);
+            if (node_extra(arm)->params) {
+                unsigned w = width(b,node_extra(arm)->params->type);
                 unsigned local = slots(b,w);
-                bind(b,arm->params,local);
+                bind(b,node_extra(arm)->params,local);
                 emit(b,arm,K_COPY,local,tagged+1,0,w);
             }
             statement(b,arm->body);
@@ -570,7 +570,7 @@ static void function(Builder *b, Function *f) {
          * Read the entry, then forward the arguments with an empty
          * environment. The real function still runs all its guards. */
         f->name = "<thin-adapter>";
-        for (Node *p=decl->type->decl->params; p; p=p->next)
+        for (Node *p=node_extra(decl->type->decl)->params; p; p=p->next)
             slots(b,width(b,p->type));
         f->input = f->slots;
         unsigned entry = slots(b,1), out = slots(b,f->result);
@@ -580,12 +580,12 @@ static void function(Builder *b, Function *f) {
         emit(b,decl,K_RET,0,out,0,f->result);
         return;
     }
-    for (Node *p = decl->params; p; p = p->next)
+    for (Node *p = node_extra(decl)->params; p; p = p->next)
         bind(b, p, slots(b, width(b, p->type)));
     f->input = f->slots;
     if (node_extra(decl)->clauses) {
-        for (Node *p = decl->params; p; p = p->next) {
-            Local *local = p->codegen;
+        for (Node *p = node_extra(decl)->params; p; p = p->next) {
+            Local *local = node_extra(p)->codegen;
             unsigned w = width(b, p->type);
             local->entry = slots(b, w);
             emit(b, p, K_COPY, local->entry, local->slot, 0, w);
@@ -716,10 +716,10 @@ static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module 
                 was=instance;
                 instance=instance->next;
             } else was=semantic_global(prior,d->name);
-            if (was && (was->kind!=N_FUNC || !was->codegen)) return false;
-            unsigned id=was ? ((Function *)was->codegen)->id : ++next;
+            if (was && (was->kind!=N_FUNC || !node_extra(was)->codegen)) return false;
+            unsigned id=was ? ((Function *)node_extra(was)->codegen)->id : ++next;
             if (!id || id>p->count || order[id]) return false;
-            order[id]=d->codegen;
+            order[id]=node_extra(d)->codegen;
         }
         if (instance) return false;
     }

@@ -164,7 +164,7 @@ static void call(Flow *f, Node *n) {
     }
     expression(f,callee);
     Node *fn = callee->type->decl;
-    Node *p = fn->params;
+    Node *p = node_extra(fn)->params;
     /* The context pointer for a concrete closure is materialized before
      * evaluating any arguments, including for a copy-only environment. */
     bool environment = f->async && callee->type->representation == CALL_CLOSURE;
@@ -195,7 +195,7 @@ static void call(Flow *f, Node *n) {
             step(f,a,DEFINE,a);
         }
     }
-    p = fn->params;
+    p = node_extra(fn)->params;
     for (a=n->args; a; a=a->next,p=p->next) {
         if (a->kind == N_BORROW_FN) {
             step(f,a,USE,a);
@@ -432,7 +432,7 @@ static const char *validate(Flow *f, Event *e, uint64_t *out) {
 static void analyze_flow(Context *ctx, Node *function, Context *scratch) {
     Flow f = {.ctx=scratch,.async=(function->flags & F_ASYNC) != 0};
     f.first = step(&f,function,NONE,NULL);
-    for (Node *p=function->params; p; p=p->next) {
+    for (Node *p=node_extra(function)->params; p; p=p->next) {
         if (owner(p->type) || borrow(p->type)) {
             track(&f,p,p,p->type->flags & F_MUT);
             step(&f,p,DEFINE,p);

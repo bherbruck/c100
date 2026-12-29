@@ -61,7 +61,7 @@ static bool packed_signature(const Function *f, PackedKind *cells, unsigned coun
         !f->decl->type || f->decl->type->kind!=TY_FN ||
         node_extra(f->decl)->captures || !packed_scalar(f->decl->type->elem) || f->result!=1) return false;
     unsigned at=1; /* zero environment */
-    for (Node *n=f->decl->params; n; n=n->next) {
+    for (Node *n=node_extra(f->decl)->params; n; n=n->next) {
         bool slice = byte_slice_type(n->type);
         if (count-at < (slice ? 2u : 1u)) return false;
         if (slice) {
@@ -208,7 +208,7 @@ static bool packed_ir(const Program *p, const Function *f, PackedCalls *calls) {
 static bool *packed_program(const Program *p) {
     if (!p->entry || !p->entry->name || strcmp(p->entry->name,"transform_main") ||
         !p->entry->decl || !p->first || p->tasks || !p->count) return NULL;
-    const Node *param=p->entry->decl->params;
+    const Node *param=node_extra(p->entry->decl)->params;
     if (!param || !param->next || param->next->next ||
         !byte_slice_type(param->type) || !byte_slice_type(param->next->type)) return NULL;
 

@@ -169,14 +169,14 @@ static int prepare(Explore *e) {
         return target->failed ? 2 : 1;
     }
     Node *entry = find_function(target,e->function);
-    if (!entry || !(entry->flags & F_ASYNC) || entry->params ||
+    if (!entry || !(entry->flags & F_ASYNC) || node_extra(entry)->params ||
         (strcmp(entry->type->elem->name,"i32") && strcmp(entry->type->elem->name,"u32"))) {
         diagnose(target,(Span){target->modules->source,0,0},"E0400",
                  "Expected async i32 or u32 entry with no parameters");
         print_diagnostics(target,false);
         return 1;
     }
-    p->entry = entry->codegen;
+    p->entry = node_extra(entry)->codegen;
     p->script = e->input.script;
     e->program = p;
     return 0;

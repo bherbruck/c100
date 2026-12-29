@@ -186,10 +186,10 @@ static Outcome evaluate_cells(Function *fn, const uint64_t *args, unsigned count
 }
 
 Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t fuel, ToolIO *tool) {
-    Function *fn = function->codegen;
+    Function *fn = node_extra(function)->codegen;
     if (!c || !fn || fn->result != 1) return (Outcome){.trap=-1};
     unsigned count = 0;
-    for (Node *p = function->params; p; p = p->next) {
+    for (Node *p = node_extra(function)->params; p; p = p->next) {
         TypeKind k = p->type->kind;
         if (k != TY_INT && k != TY_BOOL && k != TY_ENUM) return (Outcome){.trap=-1};
         count++;
@@ -204,11 +204,11 @@ static Outcome tool_buffer(Node *function, const unsigned char *data, size_t siz
                            size_t scratch, uint64_t fuel, ToolIO *tool, size_t limit) {
     Outcome failed = {.trap=-1};
     if (!function || !data || !tool || size>limit || function->flags || node_extra(function)->clauses ||
-        !function->params || scratch>limit || !function->codegen ||
+        !node_extra(function)->params || scratch>limit || !node_extra(function)->codegen ||
         strcmp(function->type->elem->name,"i32")) return failed;
-    Type *t = function->params->type;
-    Function *fn = function->codegen;
-    Node *second = function->params->next;
+    Type *t = node_extra(function)->params->type;
+    Function *fn = node_extra(function)->codegen;
+    Node *second = node_extra(function)->params->next;
     if (t->kind!=TY_SLICE || (t->flags & F_MUT) || strcmp(t->elem->name,"u8") ||
         fn->input!=(scratch ? 5u : 3u) || fn->result!=1 || !!second!=!!scratch) return failed;
     if (second && (second->next || second->type->kind!=TY_SLICE || !(second->type->flags & F_MUT) ||
@@ -242,8 +242,8 @@ struct AsyncRun {
 };
 
 AsyncRun *async_open(Node *fn, uint64_t fuel, Poll entry) {
-    if (!fn || !(fn->flags & F_ASYNC) || fn->params || !fn->codegen) return NULL;
-    Function *f = fn->codegen;
+    if (!fn || !(fn->flags & F_ASYNC) || node_extra(fn)->params || !node_extra(fn)->codegen) return NULL;
+    Function *f = node_extra(fn)->codegen;
     if (f->input != 1 || f->result != 1) return NULL;
     AsyncRun *run = calloc(1,sizeof *run);
     if (run) {

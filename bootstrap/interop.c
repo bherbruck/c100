@@ -83,7 +83,7 @@ static const Shape *shape(Context *c, Interface *api, Type *t) {
     if (t->kind!=TY_STRUCT) return scalar_type(t);
     Node *n=t->decl;
     if (!n || n->module!=c->modules || !(n->flags & F_PUB) ||
-        !n->params || !name_ok(n->name,false)) return NULL;
+        !node_extra(n)->params || !name_ok(n->name,false)) return NULL;
     for (unsigned i=0; i<api->records; ++i)
         if (api->layouts[i].record==n) return &api->layouts[i];
     if (api->records==MAX_RECORDS) return NULL;
@@ -91,7 +91,7 @@ static const Shape *shape(Context *c, Interface *api, Type *t) {
     char *name=arena_alloc(c,sizeof "c100_record_"+strlen(n->name));
     sprintf(name,"c100_record_%s",n->name);
     *s=(Shape){n->name,name,'R',0,1,0,n};
-    for (Node *f=n->params; f; f=f->next) {
+    for (Node *f=node_extra(n)->params; f; f=f->next) {
         const Shape *field=scalar_type(f->type);
         if (!field || !field->size || !name_ok(f->name,false) ||
             s->cells==MAX_FIELDS || f->index!=s->cells) return NULL;
@@ -116,7 +116,7 @@ static bool append(char *symbol, size_t *length, const char *fmt, ...) {
 static bool encode(char *symbol, size_t *length, const Shape *s) {
     if (!s->record) return append(symbol,length,"%c",s->code);
     if (!append(symbol,length,"R%zu_%s%u_",strlen(s->name),s->name,s->cells)) return false;
-    for (Node *f=s->record->params; f; f=f->next)
+    for (Node *f=node_extra(s->record)->params; f; f=f->next)
         if (!append(symbol,length,"%c%zu_%s",scalar_type(f->type)->code,
                     strlen(f->name),f->name)) return false;
     return true;
@@ -150,14 +150,14 @@ static bool add_export(Context *c, Interface *api, Node *n) {
         return false;
     }
     Export *e=&api->items[api->count++];
-    e->fn=n->codegen;
+    e->fn=node_extra(n)->codegen;
     e->result=shape(c,api,n->type->elem);
     if (!e->result) {
         diagnose(c,n->span,"E0400","C API result must be a scalar, void or public root record with 1 to 64 scalar fields");
         return false;
     }
     unsigned input=1, allowed=0;
-    for (Node *a=n->params; a; a=a->next) {
+    for (Node *a=node_extra(n)->params; a; a=a->next) {
         bool view=a->type->kind==TY_SLICE;
         bool mut=view && (a->type->flags & F_MUT);
         const Shape *type=shape(c,api,view ? a->type->elem : a->type);
@@ -252,14 +252,14 @@ static void record_header(FILE *out, const Shape *s) {
     fprintf(out,"\n#ifndef C100_RECORD_%s_DEFINED\n#define C100_RECORD_%s_DEFINED\n"
                 "#define C100_RECORD_%s_FIELD_COUNT %u\n"
                 "typedef struct %s {\n",s->name,s->name,s->name,s->cells,name);
-    for (Node *f=s->record->params; f; f=f->next)
+    for (Node *f=node_extra(s->record)->params; f; f=f->next)
         fprintf(out,"    %s field_%s;\n",scalar_type(f->type)->c_type,f->name);
     fprintf(out,"} %s;\n#endif\n"
                 "_Static_assert(C100_RECORD_%s_FIELD_COUNT==%u && sizeof(%s)==%u && "
                 "_Alignof(%s)==%u, \"C100 %s layout\");\n",
                 name,s->name,s->cells,name,s->size,name,s->align,name);
     unsigned offset=0;
-    for (Node *f=s->record->params; f; f=f->next) {
+    for (Node *f=node_extra(s->record)->params; f; f=f->next) {
         const Shape *field=scalar_type(f->type);
         offset=aligned(offset,field->align);
         fprintf(out,"_Static_assert(offsetof(%s,field_%s)==%u && "
@@ -359,12 +359,12 @@ static void header(FILE *out, const Interface *api) {
 static void record_codec(FILE *out, const Shape *s) {
     fprintf(out,"static inline void pack_%s(uint64_t *to, const %s *from) {\n",
             s->name,s->c_type);
-    for (Node *f=s->record->params; f; f=f->next)
+    for (Node *f=node_extra(s->record)->params; f; f=f->next)
         fprintf(out,"    memcpy(to+%u,&from->field_%s,%u);\n",
                 f->index,f->name,scalar_type(f->type)->size);
     fprintf(out,"}\nstatic inline void unpack_%s(%s *to, const uint64_t *from) {\n",
             s->name,s->c_type);
-    for (Node *f=s->record->params; f; f=f->next)
+    for (Node *f=node_extra(s->record)->params; f; f=f->next)
         fprintf(out,"    memcpy(&to->field_%s,from+%u,%u);\n",
                 f->name,f->index,scalar_type(f->type)->size);
     fputs("}\n",out);
