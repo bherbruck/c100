@@ -94,6 +94,14 @@ def inputs():
             (4+100+sum(stream[2:]), b""), (gcds, b""), (square, b"")]
 
 
+def engine_sha256(compiler):
+    """A standalone launcher drives a separate LLVM emitter."""
+    version = subprocess.check_output([compiler, "--version"], text=True)
+    if "(self-hosted," in version:
+        return sha(compiler.with_name("c100-ir").read_bytes())
+    return sha(compiler.read_bytes())
+
+
 def build(tmp, compilers, clang, gcc, rounds, unused_helper=False):
     combined = HERE / "combined.c100"
     split = tmp / "split.c100"

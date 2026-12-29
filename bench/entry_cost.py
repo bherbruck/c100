@@ -11,7 +11,7 @@ from statistics import median
 import subprocess
 import tempfile
 
-from combined import HERE, ROOT, REPS, build, metadata, p95, sha
+from combined import HERE, ROOT, REPS, build, engine_sha256, metadata, p95, sha
 from frame_cost import expected
 
 # Same bytes, staging, trap recovery and result publication as the matrix
@@ -88,8 +88,9 @@ def run(tmp, args):
     return dict(cpu=args.cpu, rounds=args.rounds, seed=args.seed, compile_rounds=args.compile_rounds,
                 platform=platform.platform(), versions=versions, objects=objects,
                 compilers={label: sha(path.read_bytes()) for label, path in cc.items()},
+                engine_sha256={label: engine_sha256(path) for label, path in cc.items()},
                 runtimes={label: sha((path.parent.parent / "runtime/core.c").read_bytes())
-                          for label, path in cc.items()},
+                          for label, path in cc.items() if "(self-hosted," not in versions[label]},
                 source_sha256=sources, workloads=times)
 
 
