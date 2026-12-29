@@ -1438,7 +1438,8 @@ certificate_current() {
         project_current
         return 0
     fi
-    if [ -z "$strict_certificate" ] && [ -z "$issue_library" ] && [ "$entry_begin" != C ]; then return 0; fi
+    if [ -z "$strict_certificate" ] && [ -z "$issue_library" ] && [ "$entry_begin" != C ] &&
+        [ "${1:-}" != finite ]; then return 0; fi
     if [ "${1:-}" = publish ]; then
         compile --check-project-locked || fail 'certificate dependencies changed'
     fi
@@ -2852,27 +2853,44 @@ EOF
             compile --check-project-locked > "$work/inventory" 2> "$work/proof.err" ||
                 proof_failure "$?" 5
         fi
-        if [ -n "$pin" ]; then mode=--eval-project-locked; fi
+        graph=0
+        if [ -n "$pin" ]; then mode=--eval-project-locked; graph=1; fi
+        # Request one JSON verdict from the VM, including for offline
+        # text output. Never pass unchecked bytes through shell strings.
         status=0
-        report=$(compile "$mode" "$target" --all 100000 "$policy" "$timeout" "$proof_source" "$root" "$bin/..") || status=$?
-        if [ "$status" -eq 2 ]; then
-            if [ -n "$report" ]; then printf '%s\n' "$report" >&2; fi
-            exit 2
-        fi
-        if [ "$policy" -ge 2 ]; then certificate_current publish; fi
-        if [ -z "$report" ]; then
-            [ "$status" != 0 ] || fail 'missing finite proof'
-            exit "$status"
-        fi
-        # The final line of a strict text refusal is its diagnostic.
-        # The stream escapes control bytes from source paths.
-        if [ "$policy" = 1 ] && [ "$status" = 1 ]; then
-            lf='
+        report=$({
+            printf '\000A%s%s\000%s\000' "$policy" "$target" "$timeout" || exit 2
+            result=0
+            compile "$mode" "$target" --all 100000 "$((2+policy%2))" "$timeout" \
+                "$proof_source" "$root" "$bin/.." || result=$?
+            printf '\000%s\000' "$result" || exit 2
+            checked=0
+            if [ "$result" -le 1 ]; then
+                compile --check-json "$graph" "$proof_source" "$root" "$bin/.." || checked=$?
+            fi
+            printf '\000%s\000+' "$checked"
+        } | "$bin/c100-plan" --interpret) || status=$?
+        case $status in
+            0|1)
+                if [ -z "$report" ]; then
+                    [ "$status" = 1 ] && [ "$policy" -lt 2 ] && exit 1
+                    fail 'missing finite proof'
+                fi
+                if [ "$policy" -ge 2 ]; then certificate_current finite; fi ;;
+            3)
+                # The planner sends a strict text diagnostic first.
+                lf='
 '
-            case $report in *"$lf"*) ;; *) fail 'incomplete finite proof' ;; esac
-            printf '%s\n' "${report##*"$lf"}" >&2
-            report=${report%"$lf"*}
-        fi
+                case $report in *"$lf"*) ;; *) fail 'missing finite diagnostic' ;; esac
+                printf '%s\n' "${report%%"$lf"*}" >&2
+                report=${report#*"$lf"}
+                status=1 ;;
+            2)
+                [ -n "$report" ] || fail 'invalid finite proof'
+                printf '%s\n' "$report" >&2
+                exit 2 ;;
+            *) fail 'finite proof validation failed' ;;
+        esac
         printf '%s\n' "$report"
         exit "$status" ;;
     '49 '*|'2 49 '*|'50 '*|'64 50 '*)
