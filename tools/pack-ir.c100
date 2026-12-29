@@ -880,6 +880,39 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
     return status;
 }
 
+// ABI 2 receives raw address/length pairs. Reserve all scratch cells
+// against aliasing, charge one per staged byte, and leave at least one
+// cell for the entry frame. A zero result rejects without dereferencing.
+#pure usize transformBudget(usize scratch,usize cells,usize src,usize n,
+                            usize dst,usize m,usize resultPtr) {
+    if (cells>1152921504606846975 || n>=cells) { return 0; }
+    usize room=cells-n;
+    if (m>=room) { return 0; }
+    usize bytes=cells*8;
+    usize maximum=18446744073709551615;
+    if (scratch==0 || scratch%8!=0 || scratch>maximum-bytes) { return 0; }
+    if (resultPtr==0 || resultPtr%4!=0 || resultPtr>maximum-4) { return 0; }
+    usize areaEnd=scratch+bytes;
+    usize resultEnd=resultPtr+4;
+    if (scratch<resultEnd && resultPtr<areaEnd) { return 0; }
+    // Empty slices may have any address, even inside another range.
+    usize srcEnd=0;
+    if (n!=0) {
+        if (src==0 || src>maximum-n) { return 0; }
+        srcEnd=src+n;
+        if (src<areaEnd && scratch<srcEnd) { return 0; }
+        if (src<resultEnd && resultPtr<srcEnd) { return 0; }
+    }
+    if (m!=0) {
+        if (dst==0 || dst>maximum-m) { return 0; }
+        usize dstEnd=dst+m;
+        if (dst<areaEnd && scratch<dstEnd) { return 0; }
+        if (dst<resultEnd && resultPtr<dstEnd) { return 0; }
+        if (src<dstEnd && dst<srcEnd) { return 0; }
+    }
+    return room-m;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -991,14 +1024,14 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the forty-four leading scalar policy functions
+// checked --compiler output. Only the forty-five leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
 // @slots23..25, @waits26..27, @buddy28..30, @steps31..32, @joins33..35,
 // @range36 and @stage37 for library exports, @turns38..40, @bytes41,
-// @parks42 and @ports43.
+// @parks42, @ports43 and @admit44 for freestanding entry validation.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1065,6 +1098,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+byte\n */ 749132977713917743)) { return 26; }
     if (bytesAt(p+4,/* //+park\n */ 750819525706592047)) { return 27; }
     if (bytesAt(p+4,/* //+port\n */ 753352860626530095)) { return 28; }
+    if (bytesAt(p+4,/* //+core\n */ 749130735757766447)) { return 29; }
     return 0;
 }
 
@@ -1126,6 +1160,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==41) { ints=2; limit=8; }
     if (index==42) { ints=3; limit=9; }
     if (index==43) { ints=3; limit=8; }
+    if (index==44) { ints=7; limit=7; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1188,8 +1223,8 @@ bool exportStageCall(i32 p,i32 calls,i32 guards) {
     return bytesAt(p,/* )\n */ 2601);
 }
 
-i32 exportGuard(i32 branch,i32 label,i32 call,i32 index) {
-    if (index>=10 || !bytesAt(branch,/* br i1 %x */ 8657361255278867042)) { return 0; }
+i32 exportGuard(i32 branch,i32 label,i32 call,i32 index,bool core) {
+    if (!bytesAt(branch,/* br i1 %x */ 8657361255278867042)) { return 0; }
     i32 cond=policyNumber(branch+8);
     i32 p=policyDigits(branch+8);
     if (cond<0 || !(bytesAt(p,/* , label  */ 2336353779914121260) && bytesAt(p+8,/* %b */ 25125))) { return 0; }
@@ -1205,7 +1240,12 @@ i32 exportGuard(i32 branch,i32 label,i32 call,i32 index) {
         !bytesAt(p+24,/* e, i32  */ 9062395643178085)) { return 0; }
     p=p+31;
     const i32[10] codes=[11,1,1,1,2,1,1,1,1,9];
-    if (policyNumber(p)!=codes[cast<usize>(index)]) { return 0; }
+    const i32[14] admission=[11,1,1,2,1,2,1,1,1,1,1,1,1,1];
+    if (core) {
+        if (index>=14 || policyNumber(p)!=admission[cast<usize>(index)]) { return 0; }
+    } else {
+        if (index>=10 || policyNumber(p)!=codes[cast<usize>(index)]) { return 0; }
+    }
     p=policyDigits(p);
     if (!bytesAt(p,/* , i32  */ 35399982981164)) { return 0; }
     i32 start=policyNumber(p+6);
@@ -1249,6 +1289,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==26) { first=41; limit=42; prefix=495623371106; }
     if (policy==27) { first=42; limit=43; prefix=495723897200; }
     if (policy==28) { first=43; limit=44; prefix=495874895728; }
+    if (policy==29) { first=44; limit=45; prefix=499984983137; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1272,12 +1313,12 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
-        bool library=index==36 || index==37;
+        bool library=index==36 || index==37 || index==44;
         i32 calls=0;
         if (library || (index>=38 && index<=43)) {
             i32 position=policySignature(f,index);
@@ -1287,8 +1328,19 @@ i32 policyBytes(i32 p,i32 policy) {
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             if (library && bytesAt(p,/* call voi */ 7597420978027389283) && bytesAt(p+8,/* d @guard */ 7237954708009132132)) {
-                i32 after=exportGuard(branch,label,p,guards);
+                i32 after=exportGuard(branch,label,p,guards,index==44);
                 if (after==0 || n>262016) { return -1; }
+                // The freestanding admission predicate has no trap channel.
+                // Reject before staging, without accessing any caller data.
+                if (index==44) {
+                    n=policyText(n,/* ret i64  */ 2320539533146613106);
+                    n=policyText(n,/* 0\n */ 2608);
+                    p=after+12;
+                    guards=guards+1;
+                    branch=0;
+                    label=0;
+                    continue;
+                }
                 // Replace the original call and unreachable with an
                 // i64-returning guard followed by ret. Copy the exact
                 // arguments, including the two source offsets.
@@ -1365,6 +1417,7 @@ i32 policyBytes(i32 p,i32 policy) {
         }
         if (index==36 && guards!=10) { return -1; }
         if (index==37 && (guards!=2 || calls!=6)) { return -1; }
+        if (index==44 && guards!=14) { return -1; }
         index=index+1;
     }
     while (p<total) {
@@ -1389,7 +1442,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[28] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[29] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1456,7 +1509,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=28)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=29)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

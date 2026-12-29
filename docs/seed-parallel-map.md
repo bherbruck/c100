@@ -343,6 +343,14 @@ Only scripted input uses `//+byte`. The packer checks the parameter
 types and callback counts of all five functions in those three blocks.
 The `//+port` block controls [TCP and UDP endpoint setup](seed-platform.md#ownership-and-waiting).
 The packer checks its three scalar arguments and five callbacks.
+The `//+core` block provides `transformBudget` for both ABI 2 entries on
+x86-64 and AArch64. It validates all four integer ranges and charges
+staged input and output against the caller's scratch capacity. The
+packer requires seven scalar inputs and checks all fourteen guard
+branches using the same rules as for exports. Each failure returns zero
+budget so the entry rejects with status 7 before accessing caller memory.
+The native wrapper still copies the validated bytes and publishes the
+output and result only after a successful call.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -359,7 +367,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all forty-four runtime
+The two-input verification additionally checks all forty-five runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

@@ -711,6 +711,30 @@ def wrapped_endpoints(fn):
     assert result.value == -1
 
 
+def admission_matrix(fn):
+    # Exercise overlaps with the *unused* tail of scratch too. Compare
+    # raw intervals independently of the policy's endpoint comparisons.
+    storage = (ct.c_uint64 * 136)()
+    base = ct.addressof(storage)
+    spans = [(offset, length) for offset in (0, 4, 7, 8, 1031, 1032, 1036)
+             for length in (0, 1, 2)]
+    for r in (0, 4, 8, 1028, 1032, 1036):
+        for x, n in spans:
+            for y, m in spans:
+                occupied = [range(8, 1032), range(r, r+4), range(x, x+n), range(y, y+m)]
+                valid = len({i for span in occupied for i in span}) == 1028+n+m
+                ct.memset(base, 17, ct.sizeof(storage))
+                before = bytes(storage)
+                status = fn(base+8, 128, base+x, n, base+y, m, base+r)
+                if not valid:
+                    assert status == 7 and bytes(storage) == before, (x, n, y, m, r)
+                    continue
+                assert status == 0, (x, n, y, m, r)
+                assert ct.c_int32.from_address(base+r).value == (-1 if not n else -2 if not m else 17)
+                if n and m:
+                    assert ct.c_uint8.from_address(base+y).value == 18
+
+
 def cli_rejections(tmp, args, src, output):
     # The driver must reject malformed options and preserve the existing
     # output even if a backend returns success with an unusable object.
@@ -983,6 +1007,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                 else:
                     abi.invalid_buffers(fn)
                     wrapped_endpoints(fn)
+                    admission_matrix(fn)
         if name == "crc32" and args.benchmark_crc32:
             # runner is the last object linked above (opt + llc O2).
             time_checksum(tmp, arm)

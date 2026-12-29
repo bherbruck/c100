@@ -925,7 +925,30 @@ void tlsPolicy(){
     #check(tlsOutcome(4,0,3,0,0,0,nextTls)==-11);
     #check(tlsOutcome(5,0,3,0,1,0,nextTls)==0);
 }
+void coreBudget(){
+    usize maximum=18446744073709551615;
+    // The two adjacent slices are outside both aligned reservations.
+    #check(transformBudget(8,8,72,3,75,4,80)==1);
+    #check(transformBudget(8,8,72,4,76,4,80)==0);
+    #check(transformBudget(8,8,76,4,72,3,80)==1);
+    #check(transformBudget(8,8,maximum,0,maximum,0,72)==8);
+    #check(transformBudget(8,8,80,0,80,1,72)==7);
+    #check(transformBudget(8,8,80,1,80,0,72)==7);
+    #check(transformBudget(8,8,72,1,73,1,68)==0);
+    #check(transformBudget(8,8,71,2,75,1,80)==0);
+    #check(transformBudget(8,8,72,2,73,1,80)==0);
+    #check(transformBudget(8,8,72,2,79,2,80)==0);
+    #check(transformBudget(8,8,maximum-1,1,0,0,72)==7);
+    #check(transformBudget(8,8,maximum-1,2,0,0,72)==0);
+    #check(transformBudget(8,8,0,0,maximum,1,72)==0);
+    #check(transformBudget(8,8,0,0,0,0,maximum-3)==0);
+    #check(transformBudget(maximum-7,8,0,0,0,0,72)==0);
+    #check(transformBudget(8,1152921504606846975,0,0,0,0,4)==1152921504606846975);
+    #check(transformBudget(8,1152921504606846976,0,0,0,0,4)==0);
+    #check(transformBudget(8,8,8,maximum,16,maximum,72)==0);
+}
 i32 main(){
+    coreBudget();
     tlsPolicy();
     taskJoins();
     turns();
@@ -1037,7 +1060,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 44
+    assert len(definitions) >= 45
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
@@ -1058,14 +1081,20 @@ def checked_policy(folder, stream, tools):
     modules.append((command([stream, "--print-result"], owner), {"cells"}))
     arena = b"module region;i32 main(){arena a{auto p=alloc(a,42);}return 0;}"
     modules.append((command([stream, "--print-result"], arena), set()))
+    for mode in ("--transform", "--transform-aarch64"):
+        modules.append((command([stream, mode], b"module x;i32 bytes_main(slice<u8> s){return 0;}"), {"admit"}))
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
-        if prefix in ("range", "stage"):
+        if prefix in ("range", "stage", "admit"):
             expected = expected.replace(b'"no-builtins" {', b'"no-builtins" "warn-stack-size"="8192" {', 1)
+        if prefix == "admit":
+            expected, count = re.subn(rb"call void @guard\([^\n]+\)\nunreachable\n", b"ret i64 0\n", expected)
+            assert count == 14
+        if prefix in ("range", "stage"):
             labels = iter(f"%failure{j}".encode() for j in range(10))
 
             def returning_guard(match):
@@ -1078,7 +1107,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1104,11 +1133,11 @@ def checked_policy(folder, stream, tools):
                        (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
                        (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
                        (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295"),
-                       (43, b"115")):
+                       (43, b"115"), (44, b"1152921504606846975")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43):
+        if i in (41, 42, 43, 44):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1116,7 +1145,7 @@ def checked_policy(folder, stream, tools):
     # Reject mismatched signatures, swapped targets, malformed spans
     # or a guard that could return into the old unreachable instruction.
     # Visit this policy first so each rejected variant stops early.
-    reordered = b"".join(markers[-6:]+markers[:-6])
+    reordered = b"".join(markers[-7:]+markers[:-7])
     assert command([pack, "--modules"], reordered + b"\0" + pack_ir).startswith(b"    //+args")
     original = definitions[36]
     for pattern, replacement in (
@@ -1156,7 +1185,7 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     # Task and endpoint policies must keep their scalar and callback slots.
     # A nonlocal function reference or missing policy is also invalid.
-    task_first = b"".join(markers[-4:]+markers[:-4])
+    task_first = b"".join(markers[-5:]+markers[:-5])
     assert command([pack, "--modules"], task_first + b"\0" + pack_ir).startswith(b"    //+turn")
     for original in definitions[38:44]:
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
@@ -1165,6 +1194,16 @@ def checked_policy(folder, stream, tools):
             invalid = task_first + b"\0" + pack_ir.replace(original, modified)
             assert command([pack, "--modules"], invalid, 2) == b""
             assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
+    original = definitions[44]
+    core_first = markers[-1] + b"".join(markers[:-1])
+    for modified in (original.replace(b"i64 %p", b"ptr %p", 1),
+                     original.replace(b"i1 false, i32 2,", b"i1 false, i32 1,", 1),
+                     original.replace(b"unreachable", b"ret i64 1", 1),
+                     original.replace(b"@guard", b"@f1", 1), b""):
+        assert modified != original
+        invalid = core_first + b"\0" + pack_ir.replace(original, modified)
+        assert command([pack, "--modules"], invalid, 2) == b""
+        assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     assert command([pack, "--archive"], b"PKC1"+compact+b"\0"+foreign+b"\0END1", 2) == b""
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
