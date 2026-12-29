@@ -49,24 +49,20 @@ bool exchange(i64 client, i64 server) {
     return frames.expected(view(input,0,5)) && both(linux_finish,client,server,budget);
 }
 
-bool serve(i64 listener, i64 client) {
-    auto budget=net.deadline_with(linux_clock,2000,0);
-    auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
-    i64 server=net.accept_connected(tcp,listener,client,budget);
-    if (server<0) { return false; }
-    bool ok=linux_paired(client,server)==0 && exchange(client,server);
-    return linux_close(server)==0 && ok;
+i64 open_listener() { return linux_listen(); }
+
+i64 respond(i64 client, i64 server) {
+    i64 pair_status=linux_paired(client,server);
+    if (pair_status!=0) { return pair_status; }
+    if (exchange(client,server)) { return 0; }
+    return -5;
 }
 
 i32 main() {
-    i64 listener=linux_listen();
-    if (listener<0) { return 1; }
-    i64 client=linux_connect(listener);
-    if (client<0) { #check(linux_close(listener)==0); return 1; }
-    bool ok=serve(listener,client);
-    bool a=linux_close(client)==0;
-    bool b=linux_close(listener)==0;
-    #check(a && b);
-    if (ok) { return 0; }
+    auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
+    auto endpoints=net.Endpoints{listen:open_listener,connect:linux_connect,close:linux_close,exchange:respond};
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    i64 status=net.with_connection(tcp,endpoints,budget);
+    if (status==0) { return 0; }
     return 1;
 }

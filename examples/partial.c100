@@ -85,6 +85,9 @@ i32 main() {
     u8[4] bytes=[4,3,2,1];
     // A TLS driver tries its own buffers before blocking. Exercise the
     // same short writes and a read timeout after three committed bytes.
+    auto control=net.TlsControl{clock:clock,wait:wait,step:connected};
+    #check(net.tls_pair(control,8,12,budget)==0);
+    #check(net.tls_complete(control,7,budget)==-111);
     auto tls=net.Tls{clock:clock,wait:wait,pull:read,push:write};
     auto delivered=net.tls_write_all(tls,1,view(bytes,0,4),4,budget);
     #check(delivered.count==4 && delivered.error==0);

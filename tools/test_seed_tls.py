@@ -101,7 +101,8 @@ TRUNCATED = b"""
         #check(net.ready_with(linux_clock,linux_wait,client,budget,want_direction(rc))==0);
         rc=linux_pull(client,view_mut(data,0,1));
     }
-    return rc==-71 && data[0]==99;
+    #check(rc==-71 && data[0]==99);
+    return true;
 """
 
 
@@ -248,7 +249,9 @@ i32 want_direction(i64 status) {
 
 """
     if body == TRUNCATED:
-        source = source.replace(b"return linux_close(server)==0 && ok;", b"return linux_close(server)==-9 && ok;")
+        # The test deliberately closed the borrowed peer. The owner's
+        # cleanup must surface the stale key after a successful exchange.
+        source = source.replace(b"if (status==0) { return 0; }", b"if (status==-9) { return 0; }")
     return source
 
 
@@ -569,9 +572,8 @@ def main():
     assert project(args.stream, "--interpret-project", TRANSFER_SCRIPT) == b"0\n"
     scripted = project(args.stream, "--project", TRANSFER_SCRIPT)
     cases["secure6"] = APP.replace(b"linux_listen(", b"linux_listen6(")
-    setup = APP.replace(b"if (client<0) { #check(linux_close(listener)==0); return 1; }",
-                        b"#check(client==-71); #check(linux_close(listener)==0); return 0;")
-    setup = setup[:setup.index(b"    bool ok=serve(listener,client);")] + b"}\n"
+    setup = APP.replace(b"if (status==0) { return 0; }", b"if (status==-71) { return 0; }")
+    assert setup != APP
     setup_module = project(args.stream, MODE+"-project", setup)
     modules = {name: project(args.stream, MODE+"-project", source) for name, source in cases.items()}
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
