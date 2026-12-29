@@ -44,6 +44,10 @@ def policy_vectors():
         cases.append((9, 3, 1, "Missing", {name: 0}))
     cases.append((9, 3, 1, "Missing", dict(unlimited=True)))
     lines = ["module demo;import workers;i32 main(){"]
+    lines.append("u8[5] cg=[48,58,58,47,10];u8[5] raw=[109,97,120,32,49];u8[2] bits=[255,1];"
+                 "auto sampled=workers.linux_limits(view(cg,0,5),view(raw,0,5),view(bits,0,2),12,16,1,false);"
+                 "auto allowed=workers.plan(100,16,sampled);"
+                 "#check(allowed.width==9 && allowed.reason==workers.Reason.Affinity);")
     for i, (count, request, active, reason, changes) in enumerate(cases):
         facts = dict(online=8, affinity=6, quota=800000, period=100000, unlimited=False,
                      user=16, callers=1, serial=False)
@@ -55,6 +59,39 @@ def policy_vectors():
     return ("\n".join(lines) + "\nreturn 42;}").encode()
 
 
+def linux_vectors():
+    root = b"0::/\n"
+    mask = [0, 2, 5, 7, 8, 63, 67]
+    top = b"18446744073709551615"
+    cases = [
+        (root, mask, b"max 100000\n", 7),
+        (root, mask, b"399999 100000", 3),
+        (root, mask, b"400000 100000\n", 4),
+        (root, mask, b"1 100000", 1),
+        (root, mask, top + b" " + top + b"\n", 1),
+        (root, mask, top + b" 1", 7),
+        (root, list(range(16)), b"max 1", 8),
+        (root, [], b"max 1", 1),
+        (root, [65536], b"max 1", 1),
+        (b"0::/child\n", mask, b"max 1", 1),
+        (b"0::/", mask, b"max 1", 1),
+        (b"", mask, b"max 1", 1),
+    ]
+    for raw in (b"", b" ", b"max", b"max 01", b"max 0", b"0 10", b"-1 4", b"20 2\n\n",
+                b"max 2\nmax 1", b"10\t2", b"3 4 trailing", b" 4 1", b"02 1", b"2  1",
+                b"18446744073709551616 1", b"1 18446744073709551616", b"max 1\0", b"\xff 3"):
+        cases.append((root, mask, raw, 1))
+    functions, calls = [], []
+    for i, (group, cpus, raw, active) in enumerate(cases):
+        setup, _ = w.snapshot_source((8, cpus, group, raw), 16, 1, False)
+        functions.append(f"void observe{i}(){{{setup}\n"
+                         "auto decision=plan(32,16,observed);\n"
+                         f"#check(decision.active=={active} && decision.width=={active});}}")
+        calls.append(f"observe{i}();")
+    return w.POLICY.read_bytes() + ("\n".join(functions) + "\ni32 main(){" +
+                                    "".join(calls) + "return 42;}\n").encode()
+
+
 def maps(invalid=False):
     src = w.POLICY.read_bytes() + b"""
 #pure #terminates u32 copy(u32 x){return x;}
@@ -63,14 +100,19 @@ def maps(invalid=False):
     return Some(x);
 }
 i32 main(){
+    u8[5] group=[48,58,58,47,10];
+    u8[1] affinity=[127];
     u32[7] input=[1,2,3,4,5,6,7];
     u32[7] output=[0,0,0,0,0,0,0];
 """
     # Width changes between calls, with the second map running locally.
     for i, quota in enumerate([399, 90, 400] if not invalid else [100]):
         n, requested = (0, 17) if invalid else (7, 7)
-        facts = w.limits(8, 7, quota, 100, False, 8, 1, invalid)
-        src += f"""    auto p{i}=plan({n},{requested},{facts});
+        data = f"{quota} 100\n".encode()
+        cells = ",".join(map(str, data))
+        src += f"""    u8[{len(data)}] raw{i}=[{cells}];
+    auto limits{i}=linux_limits(view(group,0,5),view(raw{i},0,{len(data)}),view(affinity,0,1),8,8,1,{str(invalid).lower()});
+    auto p{i}=plan({n},{requested},limits{i});
     parallel_map(view(input,0,{n}),view_mut(output,0,{n}),copy,p{i}.width);
     #check(output[0]==1 && output[6]==7);
     output[0]=0;
@@ -100,10 +142,18 @@ def exercise_limits(folder, stream, tools):
     assert command([ZERO, "run", probe, "--print-result"]) == b"42\n"
     batch = probe.read_bytes() + b"\0" + w.POLICY.read_bytes()
     vectors = command([stream, "--modules-print-result"], batch)
+    linux = linux_vectors()
+    local = folder / "linux.c100"
+    local.write_bytes(linux)
+    assert command([ZERO, "run", local, "--print-result"]) == b"42\n"
+    assert command([stream, "--interpret"], linux) == b"42\n"
+    snapshot = command([stream, "--print-result"], linux)
     invalid = maps(True)
     start = invalid.index(b"parallel_map(")
     trap = f"T0006 at [{start},{invalid.index(b';',start)})\n".encode()
     for opt in (0, 2):
+        _, exe = compile_module(folder, "linux", snapshot, opt, tools)
+        assert command([exe]) == b"42\n"
         _, exe = compile_module(folder, "vectors", vectors, opt, tools)
         assert command([exe]) == b"42\n"
         for backend, expected in (("serial", 0), ("pool", 4), ("isolated", 11), ("threads", 4)):

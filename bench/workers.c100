@@ -64,3 +64,84 @@ Plan plan(usize count, usize requested, Limits limits) {
     if (count < budget) { budget = count; reason = Reason.Length; }
     return Plan{width: budget, active: budget, reason: reason};
 }
+
+// Validate one canonical positive decimal field without ever evaluating
+// an overflowing multiply or sum. Zero is the invalid sentinel.
+#pure
+usize positive(slice<u8> text, usize start, usize end) {
+    if (start >= end || end > text.len || end - start > 20 || text[start] == 48) { return 0; }
+    usize value = 0;
+    usize i = start;
+    while (i < end)
+        #invariant(i <= end && end <= text.len)
+    {
+        usize ch = cast<usize>(text[i]);
+        if (ch < 48 || ch > 57) { return 0; }
+        usize digit = ch - 48;
+        if (value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5)) { return 0; }
+        value = value * 10 + digit;
+        i = i + 1;
+    }
+    return value;
+}
+
+#pure #terminates
+usize population(slice<u8> mask) {
+    // A Linux affinity mask has eight CPU bits per byte. A truncated
+    // snapshot must be passed as an empty mask by the caller.
+    if (mask.len > 8192) { return 0; }
+    usize total = 0;
+    usize i = 0;
+    while (i < mask.len)
+        #invariant(i <= mask.len)
+        #decreases(mask.len - i)
+    {
+        u8 bits = mask[i];
+        usize bit = 0;
+        while (bit < 8)
+            #invariant(bit <= 8)
+            #decreases(8 - bit)
+        {
+            if (bits % 2 != 0) {
+                if (total >= 65536) { return 0; }
+                total = total + 1;
+            }
+            bits = bits / 2;
+            bit = bit + 1;
+        }
+        i = i + 1;
+    }
+    return total;
+}
+
+// Caller grants only the complete bytes of /proc/self/cgroup, root
+// cpu.max and the affinity bitmap. No file access in the policy.
+pub #pure
+Limits linux_limits(slice<u8> group, slice<u8> cpu_max, slice<u8> mask,
+                    usize online, usize user, usize callers, bool serial) {
+    usize affinity = population(mask);
+    auto missing = Limits{online:online, affinity:affinity, quota:0, period:0,
+                          unlimited:false, user:user, callers:callers, serial:serial};
+    if (group.len != 5 || group[0] != 48 || group[1] != 58 || group[2] != 58 ||
+        group[3] != 47 || group[4] != 10) { return missing; }
+    usize end = cpu_max.len;
+    if (end < 3 || end > 42) { return missing; }
+    if (cpu_max[end - 1] == 10) { end = end - 1; }
+    usize space = 0;
+    while (space < end && cpu_max[space] != 32)
+        #invariant(space <= end && end <= cpu_max.len)
+    {
+        space = space + 1;
+    }
+    if (space >= end) { return missing; }
+    usize period = positive(cpu_max, space + 1, end);
+    if (period == 0) { return missing; }
+    bool unlimited = space == 3 && cpu_max[0] == 109 && cpu_max[1] == 97 && cpu_max[2] == 120;
+    usize quota = 0;
+    if (!unlimited) {
+        quota = positive(cpu_max, 0, space);
+        if (quota == 0) { return missing; }
+    }
+    return Limits{online:online, affinity:affinity, quota:quota, period:period,
+                  unlimited:unlimited, user:user, callers:callers, serial:serial};
+}

@@ -32,10 +32,13 @@ def cpu_max(data):
 def observe():
     # Read only an unambiguous namespace root. Do not apply the host root
     # quota to a process in a different or nested cgroup.
-    quota = (0, 0, False)
+    group = raw = b""
     try:
-        if Path("/proc/self/cgroup").read_bytes() == b"0::/\n":
-            quota = cpu_max(Path("/sys/fs/cgroup/cpu.max").read_bytes())
+        with Path("/proc/self/cgroup").open("rb") as handle:
+            group = handle.read(6)
+        if group == b"0::/\n":
+            with Path("/sys/fs/cgroup/cpu.max").open("rb") as handle:
+                raw = handle.read(43)
     except OSError:
         pass
     try:
@@ -43,7 +46,7 @@ def observe():
         mask = sorted(os.sched_getaffinity(0))
     except OSError:
         online, mask = 0, []
-    return (online, mask, *quota)
+    return online, mask, group, raw
 
 
 def limits(online, affinity, quota, period, unlimited, user, callers, serial):
@@ -52,14 +55,36 @@ def limits(online, affinity, quota, period, unlimited, user, callers, serial):
             f"serial:{str(serial).lower()}}}")
 
 
-def program(case, request, facts):
+def snapshot_source(snapshot, user, callers, serial):
+    online, mask, group, raw = snapshot
+    # Reject oversized masks instead of dropping high bits.
+    bitmap = bytearray(max(mask) // 8 + 1) if mask and max(mask) < 65536 else bytearray()
+    if bitmap:
+        for cpu in mask:
+            bitmap[cpu // 8] |= 1 << (cpu % 8)
+    lines, views = [], []
+    for name, data in (("group", group), ("quota", raw), ("mask", bitmap)):
+        cells = ",".join(map(str, data)) or "0"
+        lines.append(f"u8[{len(data) or 1}] {name} = [{cells}];")
+        views.append(f"view({name},0,{len(data)})")
+    params = ",".join(views + [str(online), str(user), str(callers), str(serial).lower()])
+    lines.append(f"auto observed = linux_limits({params});")
+    # Compare the parsed fields with an independent oracle before timing.
+    quota, period, unlimited = cpu_max(raw) if group == b"0::/\n" else (0, 0, False)
+    affinity = len(mask) if bitmap else 0
+    lines.append(f"#check(observed.affinity == {affinity} && observed.quota == {quota} && "
+                 f"observed.period == {period} && observed.unlimited == {str(unlimited).lower()});")
+    return "\n    ".join(lines), limits(online, affinity, quota, period, unlimited, user, callers, serial)
+
+
+def program(case, request, setup):
     count, rounds = pool.CASES[case]
     # Keep the checked policy and the timed loop in one stream module so
     # even --isolated-result runs the exact requested backend.
     src = pool.program(case, "choice.width", rounds + 1).decode()
     start = "module jobs;"
     assert src.startswith(start) and src.count("i32 main(){") == src.count("return 42;") == 1
-    selection = f"auto choice = plan({count}, {request}, {facts});"
+    selection = setup + f"\n    auto choice = plan({count}, {request}, observed);"
     # Emit the count and reason after every map and result check completes.
     report = "\n".join(f"if (choice.reason == Reason.{reason}) {{ "
                        f"return {32*i} + cast<i32>(choice.active); }}"
@@ -70,10 +95,8 @@ def program(case, request, facts):
 
 def measure(args, folder):
     snapshot = observe()
-    online, mask, quota, period, unlimited = snapshot
-    facts = limits(online, len(mask), quota, period, unlimited,
-                   args.limit, args.callers, args.backend == "serial")
-    source = program(args.case, args.request, facts)
+    setup, facts = snapshot_source(snapshot, args.limit, args.callers, args.backend == "serial")
+    source = program(args.case, args.request, setup)
     module = subprocess.check_output([args.stream, MODES[args.backend]], input=source)
     calls = pool.CASES[args.case][1] + 1
     tools = pool.native_tools()
@@ -100,7 +123,7 @@ def measure(args, folder):
     if not 1 <= active <= 16 or not 2 <= reason < len(REASONS):
         raise ValueError("invalid worker plan")
     return {"case": args.case, "backend": args.backend, "requested": args.request,
-            "limits": facts, "affinity": mask, "active": active, "reason": REASONS[reason],
+            "limits": facts, "affinity": snapshot[1], "active": active, "reason": REASONS[reason],
             "compiler": pool.digest(args.stream.read_bytes()), "source": pool.digest(source),
             "cold": pool.summary([x[0] for x in samples]),
             "warm": pool.summary([t for x in samples for t in x[1:]]), "raw_ns": samples}

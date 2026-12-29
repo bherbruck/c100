@@ -219,10 +219,30 @@ callers, reserve capacity, prevent a caller from running, resize idle
 teams or coordinate unrelated processes. There is no job-cost cutoff.
 The default map API continues to honor the explicit request.
 
-The [measurement adapter](../bench/worker_limits.py) supplies Linux
-observations at build time. It reads only a cgroup v2 namespace root
-at `/sys/fs/cgroup/cpu.max` when `/proc/self/cgroup` reports `0::/`.
-Nested paths and missing or malformed quota data select one lane.
+#### Linux snapshots
+
+Call `workers.linux_limits(group, cpu_max, mask, online, user, callers, serial)`
+to build a `Limits` from three shared byte slices and the caller's CPU
+and replay settings. Pass the result to `workers.plan`. Both operations
+are pure. Supply complete observations and use an empty slice on a
+failed or truncated read.
+
+- `group` must contain exactly `0::/\n` from `/proc/self/cgroup`.
+  A nested path cannot establish a root quota.
+- `cpu_max` comes from `/sys/fs/cgroup/cpu.max`. Use a positive decimal
+  quota or `max`, one space and a positive decimal period, optionally
+  followed by LF. The parser checks each digit before multiplication.
+  Leading zeros, extra fields and values exceeding 64 bits are invalid.
+- `mask` contains Linux affinity bits. C100 counts set bits across at
+  most 8,192 bytes (65,536 CPU IDs). An empty, oversized or zero mask
+  provides no usable affinity.
+
+A missing observation selects one lane for valid nonempty jobs. The
+[measurement adapter](../bench/worker_limits.py) collects bytes at
+build time and compares the decoded fields against an independent
+Python oracle. The timed program builds the worker plan from the C100
+result. The default map runtime never queries these paths.
+
 Tighter hidden ancestor quotas and changes between samples can escape
 observation. The adapter rejects observed changes immediately before
 or after a timed process. Each process reports its C100 decision after
