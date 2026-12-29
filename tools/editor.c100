@@ -425,8 +425,14 @@ const i32 WORKSPACE_EDIT=36;
 const i32 DOCUMENT_CHANGES=37;
 const i32 RENAME_KEY=38;
 const i32 PREPARE_SUPPORT=39;
+const i32 INITIAL_OPTIONS=40;
+const i32 C100_OPTIONS=41;
+const i32 OPEN_IMPORTS_KEY=42;
 
 i32 fieldName(i32 t) {
+    if (/* initializationOptions */ same(t,21,8850614568084993897,7631844893970299489,1898351)) { return INITIAL_OPTIONS; }
+    if (/* c100 */ same(t,4,101456099,0,0)) { return C100_OPTIONS; }
+    if (/* openImports */ same(t,11,8277549511402420335,14836,0)) { return OPEN_IMPORTS_KEY; }
     if (/* newName */ same(t,7,447974112883438,0,0)) { return NEW_NAME; }
     if (/* capabilities */ same(t,12,8418269276816552163,1897193,0)) { return CAPABILITIES; }
     if (/* workspace */ same(t,9,7333979533118060535,0,0)) { return WORKSPACE; }
@@ -643,12 +649,36 @@ bool entryStart() {
 
 bool hex(i32 c) { return digit(c) || (lower(c)>=97 && lower(c)<=102); }
 
+// openImports is a session-wide opt-in for independent roots. Only
+// exact canonical URIs beneath the launcher grant may denote modules.
+// Keep std reserved even if the installation and project share a root.
+const i32 OPEN_IMPORTS=26;
+const i32 REQUEST_SLOT=27;
+const i32 REQUEST_NAME=28;
+const i32 PROFILE_FIXED=29;
+bool moduleUri(i32 base,i32 size) {
+    i32 prefixSize=get(ENTRY_SIZE);
+    i32 end=base+size-5;
+    i32 at=base+prefixSize;
+    if (size>4096 || at>=end || packed(end,end+5)!=12986380718 ||
+        !equal(base,ENTRY_URI,prefixSize)) { return false; }
+    if (end-at>=4 && packed(at,at+4)==100219507) { return false; } // std/
+    while (at<end) {
+        i32 left=at;
+        while (at<end && byte(at)!=47) { at=at+1; }
+        if (!identifier(left,at-left,4090) || at+1==end) { return false; }
+        at=at+1;
+    }
+    return true;
+}
+
 // URI bytes identify in-memory buffers only. No name from the client is
 // interpreted by the OS or incorporated into an executable argument.
 bool fileUri(i32 uri) {
     if (!string(uri)) { return false; }
     i32 size=io_get(SIZE,uri);
     i32 base=io_get(BASE,uri);
+    if (get(OPEN_IMPORTS)!=0) { return moduleUri(base,size); }
     if (graphMode() && io_lock(28,0,0)!=3) { return size==get(ENTRY_SIZE) && equal(base,ENTRY_URI,size); }
     if (size<=8 || size>4096 || packed(base,base+8)!=26666986687378662 || byte(base+size-1)==47) { return false; }
     i32 i=8;
@@ -968,9 +998,69 @@ void graphUri(i32 item) {
 // a broken checker invocation into an empty diagnostic list.
 struct Diagnostic { i32 code; i32 low; i32 high; };
 
+// Reuse the disk-free undo buffer to stage one complete immutable
+// request. Rows are [u16 key length, key, u24 text length, text]. The
+// root has a reserved length and its text follows all rows. Snapshot
+// and speculative checks must use the same open-document selection.
+i32 openPacket(i32 base,i32 size,bool measure) {
+    i32 used=6;
+    i32 count=0;
+    i32 slot=0;
+    i32 root=get(REQUEST_SLOT);
+    i32 prefixSize=get(ENTRY_SIZE);
+    i32 text=DOCS;
+    if (get(OPEN_IMPORTS)!=0) {
+        while (slot<MAX_OPEN) {
+            i32 n=meta(slot,NAME);
+            i32 name=URIS+slot*4096;
+            i32 length=meta(slot,BYTES);
+            if (slot==root) {
+                n=io_get(SIZE,get(REQUEST_NAME));
+                name=io_get(BASE,get(REQUEST_NAME));
+                length=0;
+            }
+            if (n!=0) {
+                i32 width=n-prefixSize-5;
+                if (width<1 || used+width+5+length+size>LIMIT) { return -1; }
+                if (!measure) {
+                    i32 at=BASELINE+used;
+                    put(at,width%256);
+                    put(at+1,width/256);
+                    copy(at+2,name+prefixSize,width);
+                    at=at+2+width;
+                    i32 bytes=length;
+                    if (slot==root) { bytes=16777215; }
+                    put(at,bytes%256); put(at+1,bytes/256%256); put(at+2,bytes/65536);
+                    copy(at+3,text,length);
+                }
+                used=used+width+5+length;
+                count=count+1;
+            }
+            text=text+meta(slot,BYTES);
+            slot=slot+1;
+        }
+    }
+    if (used+size>LIMIT) { return -1; }
+    if (!measure) {
+        put(BASELINE,0); put(BASELINE+1,79); put(BASELINE+2,86);
+        put(BASELINE+3,76); put(BASELINE+4,49); put(BASELINE+5,count);
+        copy(BASELINE+used,base,size);
+    }
+    return used+size;
+}
+
 i32 checker(i32 action,i32 base,i32 size) {
     // Never serve a result for a directory replaced under the same name.
     if ((graphMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
+    // Never interpret an ordinary source buffer beginning with the
+    // reserved binary marker as metadata, even without the opt-in.
+    if (io_mode()==80 && graphMode() && io_lock(28,0,0)==3 &&
+        (get(OPEN_IMPORTS)!=0 || (size>=5 && byte(base)==0 && packed(base+1,base+5)==104016719))) {
+        i32 length=openPacket(base,size,false);
+        if (length<0) { return 2; }
+        size=length;
+        base=BASELINE;
+    }
     i32 status=io_lock(action,base,size);
     if ((graphMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
     return status;
@@ -1741,10 +1831,11 @@ void document(i32 params, i32 kind, i32 id) {
         } else { invalid(id); }
         return;
     }
+    set(REQUEST_SLOT,slot); set(REQUEST_NAME,uri);
     i32 base=baseOf(slot);
     i32 old=meta(slot,BYTES);
     if (kind==CLOSE) {
-        if (get(NAV_SLOT)==slot+1) { set(NAV_SLOT,0); }
+        if (get(OPEN_IMPORTS)!=0 || get(NAV_SLOT)==slot+1) { set(NAV_SLOT,0); }
         if (get(SAVED)==slot+1) { set(SAVED,0); }
         replace(slot,base,base,0,0);
         update(slot,NAME,0);
@@ -1793,6 +1884,10 @@ void document(i32 params, i32 kind, i32 id) {
         size=staged.size;
     }
     if (size>LIMIT || get(USED)-old+size>MAX_TEXT) { invalid(id); return; }
+    if (get(OPEN_IMPORTS)!=0) {
+        if (openPacket(buffer,size,true)<0) { invalid(id); return; }
+        if (get(NAV_SLOT)!=slot+1) { set(NAV_SLOT,0); }
+    }
     bool sameText=exists && old==size && equal(base,buffer,size-tail);
     bool reused=io_mode()==57 && sameText && meta(slot,ERROR)>=0;
     i32 hit=0;
@@ -1833,6 +1928,9 @@ void document(i32 params, i32 kind, i32 id) {
     }
     update(slot,REV,rev);
     if (!exists) {
+        // A buffer accepted before initialize must not later become
+        // a module grant without passing the opt-in URI checks.
+        set(PROFILE_FIXED,1);
         update(slot,NAME,io_get(SIZE,uri));
         copy(URIS+slot*4096,io_get(BASE,uri),io_get(SIZE,uri));
     }
@@ -2356,7 +2454,8 @@ i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
         if (attempts==8) { more=true; break; }
         i32 delta=width-(stop-start);
         i32 next=size+delta;
-        if (next>LIMIT || get(USED)+delta>MAX_TEXT) { continue; }
+        if (next>LIMIT || get(USED)+delta>MAX_TEXT ||
+            (get(OPEN_IMPORTS)!=0 && openPacket(0,next,true)<0)) { continue; }
         save(GRAPH_FILES,1024+attempts*2,at);
         save(GRAPH_FILES,1025+attempts*2,width);
         attempts=attempts+1;
@@ -2673,7 +2772,8 @@ i32 checkedRename(i32 base,i32 size,i32 end,i32 decl,i32 value) {
     }
     i32 next=size+count*delta;
     if (next>LIMIT || get(USED)-size+next>MAX_TEXT || end>12*MIB ||
-        count>MAX_WORK/size || count>MAX_WORK/next) { return 0; }
+        count>MAX_WORK/size || count>MAX_WORK/next ||
+        (get(OPEN_IMPORTS)!=0 && openPacket(0,next,true)<0)) { return 0; }
     i32 cursor=0;
     i=0;
     while (i<count) {
@@ -2741,6 +2841,7 @@ void navigate(i32 id,i32 kind,i32 params) {
     i32 slot=lookup(uri,false);
     if (slot<0) { invalid(id); return; }
     if (!queryVersion(id,slot,field(doc,VERSION))) { return; }
+    set(REQUEST_SLOT,slot); set(REQUEST_NAME,uri);
     i32 base=baseOf(slot);
     i32 size=meta(slot,BYTES);
     i32 pos=0;
@@ -2873,6 +2974,19 @@ i32 request(i32 size) {
     }
     if (/* initialize */ same(method,10,8850614568084993897,101,0)) {
         if (id>0) {
+            i32 options=field(params,INITIAL_OPTIONS);
+            i32 config=field(options,C100_OPTIONS);
+            i32 opt=field(config,OPEN_IMPORTS_KEY);
+            if (options<0 || config<0 || opt<0 || (opt>0 && (io_get(TAG,opt)!=ATOM ||
+                (byte(io_get(BASE,opt))!=116 && byte(io_get(BASE,opt))!=102)))) { invalid(id); return -1; }
+            i32 overlays=0;
+            if (enabled(opt)) {
+                if (io_mode()!=80 || !graphMode() || io_lock(28,0,0)!=3) { invalid(id); return -1; }
+                overlays=1;
+            }
+            if (get(PROFILE_FIXED)!=0 && overlays!=get(OPEN_IMPORTS)) { invalid(id); return -1; }
+            set(PROFILE_FIXED,1);
+            set(OPEN_IMPORTS,overlays);
             begin(id);
             /* ,"result":{"capabilities":{"textDocumentSync":2,"positionEncoding":"utf-16", */ lit(2515739432082772268); lit(7621646954466426298); lit(8895888676248958188); lit(8486961098843060770); lit(2506178207848051437); lit(8418300272925415738); lit(7622833983775815657); lit(3300526829689418734); lit(92838705);
             /* "completionProvider":{}, */ lit(7631797512423862690); lit(7334577872542381935); lit(1545641824626);
@@ -2895,7 +3009,13 @@ i32 request(i32 size) {
             if (io_mode()==80) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
             /* ,"workspaceDiagnostics":false} */ lit(7053146499139359020); lit(8349598109620318947); lit(7837276904556655860); lit(2061043);
             if (library()) {
-                /* ,"experimental":{"c100":{"schema":1,"methods":["c100/search","c100/describe","c100/examples","c100/capabilities"]}} */ lit(7913892373197312300); lit(2519457325685487461); lit(8306306574591989987); lit(3198374966583719011); lit(2515141088677295778); lit(8313294731034013114); lit(7153036818575569125); lit(8270807038337751089); lit(3486785648258019689); lit(7339111945512507312); lit(3413941334053687667); lit(8418269276816552163); lit(554075818881769);
+                /* ,"experimental":{"c100":{"schema":1,"methods":["c100/search","c100/describe","c100/examples","c100/capabilities"] */ lit(7913892373197312300); lit(2519457325685487461); lit(8306306574591989987); lit(3198374966583719011); lit(2515141088677295778); lit(8313294731034013114); lit(7153036818575569125); lit(8270807038337751089); lit(3486785648258019689); lit(7339111945512507312); lit(3413941334053687667); lit(8418269276816552163); lit(25037697769);
+                if (overlays!=0) { /* ,"openImports":true */ lit(8132136941486068012); lit(8495426972757604719); lit(101); }
+                /* }} */ lit(16125);
+            } else {
+                if (overlays!=0) {
+                    /* ,"experimental":{"c100":{"openImports":true}} */ lit(7913892373197312300); lit(2519457325685487461); lit(8018076198440278243); lit(8423349263957471984); lit(9078016252551532915);
+                }
             }
             /* }}} */ lit(2064125);
         }
