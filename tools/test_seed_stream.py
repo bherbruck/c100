@@ -47,6 +47,7 @@ def check(folder, first, source, level, tools):
     cell_bounds(folder, first, level, tools)
     pair_bounds(folder, first, level, tools)
     snapshot_reads(folder, first, level, tools)
+    source_edges(folder, first, level, tools)
     output_writes(folder, first, level, tools)
     option_matches(folder, first, level, tools)
     packet_exchange(folder, first, level, tools)
@@ -381,6 +382,55 @@ define void @c100_start(ptr %stack) noreturn {
         assert run(exe, status=2) == (b"abcd", b"")
 
 
+def source_edges(folder, module, level, tools):
+    """Exercise byte interpretation independently of the lexer and packer."""
+    probe = adapter_probe(module, (b"exit", b"split159", b"io_read"))
+    probe += b"".join(line for line in module.splitlines(keepends=True)
+                      if line.startswith((b"@mode =", b"@source =", b"@limit =", b"@ends =", b"@live_text =")))
+    probe += b"""
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 99)
+  unreachable
+}
+define void @c100_start(ptr %stack) noreturn {
+"""
+    cap = 12 * 1024 * 1024
+    # mode, length, offset, byte, directory end mark, expected return
+    cases = [
+        (8, 1, 0, 0, 0, 0), (9, 4, 2, 255, 1, 255),
+        (10, 4, 2, 0, 0, -1), (14, 4, 2, 255, 1, 255),
+        (15, 4, 2, 0, 0, 0), (15, 4, 2, 0, 1, -1),
+        (16, 4, 2, 65, 1, -1), (16, 4, 2, 128, 0, 128),
+        (8, cap, cap-1, 255, 0, 255), (8, cap, cap-1, 0, 0, 0),
+        (8, cap+1, 0, 0, 0, -1), (8, cap, cap, 0, 0, -1),
+        (9, 4, -2, 0, 0, -1), (10, 4, -2, 0, 0, 4),
+        (15, 0, -2, 0, 0, 0), (15, 4, -1, 0, 0, -1),
+        (15, 4, 2**31-1, 0, 0, -1), (15, 4, -2**31, 0, 0, -1),
+    ]
+    for i, (mode, n, offset, byte, mark, expected) in enumerate(cases):
+        # A query or rejected range must never read the source pointer.
+        data = "@source" if 0 <= offset < n <= cap else "null"
+        at = offset if data == "@source" else 0
+        tag = at if at <= 4194304 else 0
+        probe += f"""
+  store i32 {mode}, ptr @mode
+  store i32 {n}, ptr @limit
+  store ptr {data}, ptr @live_text
+  store i8 {byte}, ptr getelementptr (i8, ptr @source, i32 {at})
+  store i8 {mark}, ptr getelementptr (i8, ptr @ends, i32 {tag})
+  %out{i} = call i32 @io_read(i32 0, i32 {offset})
+  %ok{i} = icmp eq i32 %out{i}, {expected}
+  br i1 %ok{i}, label %next{i}, label %bad{i}
+bad{i}:
+  call void @exit(i32 {i+1})
+  unreachable
+next{i}:
+""".encode()
+    probe += b"  call void @exit(i32 0)\n  unreachable\n}\n"
+    _, exe = compile_module(folder, "source-edges", probe, level, tools)
+    command([exe])
+
+
 def snapshot_reads(folder, module, level, tools):
     """Inject one interruption after a short read and inspect the exact output."""
     probe = adapter_probe(module, (b"exit", b"snaps75", b"snapshot_read", b"snapshot_kind",
@@ -690,6 +740,21 @@ def source_limits(folder, compiler, level):
     assert command([compiler, "--check-modules"], bundled+b" ", 2) == b""
     assert b"combined sources exceed 4 MiB" in command(hosted, status=2)
     assert command(directory, status=1).startswith(b"E0301 ")
+
+    # The same NUL separates a concatenated graph, stays visible to the
+    # directory lexer, and separates source bytes in a private proof frame.
+    leaf = b"module dep; pub i32 value(){return 42;}"
+    dep.write_bytes(leaf)
+    graph = main+b"\0"+leaf
+    assert command([compiler, "--check-modules"], graph) == b""
+    assert command(directory) == b""
+    proof = ["/bin/sh", "-c", 'exec "$1" --prove-entry 0 0 3< "$2" 4< "$3" < "$4"',
+             "proof", compiler, root, ROOT, entry]
+    assert command(proof).partition(b"\0")[2] == b"\1"+graph
+    for path, data, offset in ((entry, main, len(main)), (dep, leaf, len(graph))):
+        path.write_bytes(data+b"\0")
+        assert command(directory, status=1) == f"E0001 at [{offset},{offset+1})\n".encode()
+        path.write_bytes(data)
 
 
 def library(folder, compiler, level, tools):
