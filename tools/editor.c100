@@ -1053,6 +1053,7 @@ bool nameNote(i32 first,i32 span,i32 note) {
 }
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
+    if (code==100) { limit=21; }
     if (code==301) { limit=1; }
     if (code==400) { limit=33; }
     if (code==500) { limit=31; }
@@ -1402,6 +1403,22 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
 // effect and proof rules. Only a checked, locally held identifier may
 // be quoted. Workers never supply identifier bytes in this protocol.
 void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
+    if (code==100) {
+        if (reason==1) { /* Expected expression */ lit(2362586219771870277); lit(8058012437390834789); lit(110); return; }
+        if (reason==2) { /* Expected identifier */ lit(2362586219771870277); lit(7337378982827487849); lit(114); return; }
+        if (reason==3) { /* Unclosed block */ lit(2362586188647823189); lit(28932044386); return; }
+        if (reason==4) { /* Duplicate function flag */ lit(7343549232967334596); lit(7989288596422882080); lit(27854058272); return; }
+        if (reason==5) { /* Expected a private synchronous C import prototype */ lit(2362586219771870277); lit(7343549885814935649); lit(7989327766524688800); lit(8132274989620329199); lit(8064187263113574767); lit(213662964); return; }
+        if (reason==6) { /* Expected positive array length */ lit(2362586219771870277); lit(2363223563130697712); lit(7983669410688448865); lit(1718887); return; }
+        if (reason==7) { /* Expected '=>' */ lit(2362586219771870277); lit(82812583); return; }
+        if (reason==8) { /* Expected '->' */ lit(2362586219771870277); lit(82810535); return; }
+        // ruleNote accepts only ordinals 1..21. Keep this list in
+        // lockstep with editorSyntaxRule in the compiler.
+        i32[13] marks=[40,41,42,44,58,59,60,61,62,91,93,123,125];
+        /* Expected ' */ lit(2362586219771870277); lit(39);
+        emit(marks[cast<usize>(reason-9)]); emit(39);
+        return;
+    }
     if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
         if (reason==33) { /* Only ordinary named functions may be generic */ lit(7622847569403262799); lit(7339608941682012398); lit(8058016288103567460); lit(7333131014550075886); lit(56197784626885536); return; }

@@ -138,6 +138,11 @@ snapshot omit enum details. Neither client paths nor raw source text
 can enter the note. Unclassified failures keep the general message
 and original span.
 
+A root syntax error (`E0100`) can name an expected token, incomplete
+block or declaration problem. All six analysis commands validate the
+same closed set of syntax reasons as the language server. The public
+`--check` stream keeps its one-line code and byte span.
+
 Root type, ownership, effect and proof failures can also include a
 compiler-selected reason. For instance, `E0701` can distinguish a
 refuted decrease from a zero divisor. The server validates the worker's
