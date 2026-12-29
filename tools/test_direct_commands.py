@@ -5449,6 +5449,45 @@ exec "${0%/*}/c100-ir.saved" "$@"
     actual = planner.with_suffix(".saved")
     planner.rename(actual)
     try:
+        # A successful but silent validator must not authorize lint or
+        # interpreter execution. A short plan must fail before the first VM.
+        engine.rename(backup)
+        try:
+            engine.write_text("#!/bin/sh\n: > engine-launched\nexit 2\n")
+            engine.chmod(0o700)
+            planner.write_text("""#!/bin/sh
+if [ "${1-}" = --format-map ]; then printf '%s' "$RECEIPT"; exit 0; fi
+exec "${0%/*}/c100-plan.saved" "$@"
+""")
+            planner.chmod(0o700)
+            size = str(fixture.stat().st_size)
+            for receipt in ("", size, "0+", size + "++", size + "+extra"):
+                for options in ((), ("--lint",)):
+                    assert not run(2, *options, RECEIPT=receipt).stdout
+            planner.write_text("""#!/bin/sh
+if [ "${1-}" = --symbols ]; then printf '%s' "$PLAN"; exit 0; fi
+exec "${0%/*}/c100-plan.saved" "$@"
+""")
+            first = "101\t1\tone case.c100\n"
+            for bad in ("", "=111:1:1", "=111:1:2+", "=112:8:1+", "=111:8:1+"):
+                assert not run(2, PLAN=first+bad).stdout
+            assert not (folder/"engine-launched").exists()
+        finally:
+            backup.replace(engine)
+        # A corrupted expectation in the case list could otherwise turn
+        # a required rejection into an executable before final comparison.
+        planner.write_text("""#!/bin/sh
+if [ "${1-}" = --symbols ] && [ ! -e manifest-injected ]; then
+    : > manifest-injected
+    printf '101\\t1\\tone case.c100\\n=279:89:1+'
+    exit 0
+fi
+exec "${0%/*}/c100-plan.saved" "$@"
+""")
+        manifest.write_text(valid.replace("101", '"E1000"'))
+        assert not run(2, "--all-backends", **blocked).stdout
+        assert (folder/"manifest-injected").exists() and not (folder/"backend-started").exists()
+        single()
         planner.write_text("""#!/bin/sh
 set -eu
 tool=${0%/*}/c100-plan.saved
@@ -5514,32 +5553,39 @@ exec "$tool" "$@"
     # Only an exact interpreter receipt and a clean translation can
     # request a backend. The application optimization level is fixed by
     # the manifest action selected up front.
-    def decision(mode, flags=b"0 10", want=b"101", size=b"40", name=b"one case.c100"):
-        return b"\0A%d "%mode+flags+b" "+want+b" "+size+b" "+name+b"\0"
+    def decision(mode, flags=b"0 10", want=b"101", size=b"40", name=b"one case.c100",
+                 record=good, text=valid, offset=1):
+        body = text.encode()
+        return (b"\0A%d "%mode+flags+b" "+want+b" "+size+b" "+name+b"\0"
+                + f"{offset} {len(body)}\n".encode()+record+body)
 
     for mode, output in ((112,b"8\n"), (113,b"9\n"), (133,b"8\n"), (134,b"9\n"),
                          (278,b"89\n"), (279,b"89\n")):
-        assert check(decision(mode)+good) == output
+        assert check(decision(mode)) == output
         for flags in (b"0 11", b"1 11", b"1 01"):
-            assert check(decision(mode,flags)+good) == b"C\n"
+            assert check(decision(mode,flags)) == b"C\n"
         for flags in (b"0 00", b"1 00", b"1 10", b"0 01", b"0 21", b"0 12", b"00 10",
                       b"0 1", b"2 01", b"3 01", b"101 01", b"128 01", b"255 11"):
-            check(decision(mode, flags)+good, 2)
+            check(decision(mode, flags), 2)
     for bad in (decision(132), decision(111), decision(238), decision(239),
                 decision(114), decision(112,size=b"39"), decision(112,want=b"100"),
-                decision(112,name=b"other.c100"), decision(112)[:-1]):
-        check(bad+good, 2)
+                decision(112,name=b"other.c100"), decision(112)[:-1], decision(112)+b" ",
+                decision(112,offset=0), decision(112,offset=2), decision(112,offset=len(valid)),
+                decision(112,text=valid.replace("one case", "another")),
+                decision(112,text=valid.replace("101", '"E1000"'))):
+        check(bad, 2)
     for bad in (b"", good[:-1], good[1:], good+good, good+b"\0", optimized,
                 good.replace(b"101\n", b"100\n")):
-        check(decision(112)+bad, 2)
-    assert check(frame("M")) == b"101\tone case.c100\n"
+        check(decision(112,record=bad), 2)
+    for action, route in ((111,1), (112,8), (113,9), (239,0), (279,89)):
+        assert check(frame("M", mode=action)) == f"101\t1\tone case.c100\n={action}:{route}:1+".encode()
     assert check(frame()+good+b"\2") == b"1 cases, 0 failures\n"
     # Two distinct names land in the same casePath bucket. Comparing
     # just the count or bucket would miss a single-file substitution.
     a = entry.replace("one case", "case0107")
     b = entry.replace("one case", "case0060")
     pair = frame("M", text="["+a+","+b+"]", paths=b"case0060.c100\0case0107.c100\0")
-    assert check(pair) == b"101\tcase0107.c100\n101\tcase0060.c100\n"
+    assert check(pair) == f"101\t1\tcase0107.c100\n101\t{len(a)+2}\tcase0060.c100\n=111:1:2+".encode()
     check(frame("M", text="["+a+"]", paths=b"case0060.c100\0"), 2)
     for corrupt in (frame("M")[:-1], frame("M", paths=b"one case.c100\0"*2),
                     frame("M", paths=b".hidden.c100\0"), frame("M", paths=b"one case.c100\0.c100\0"),
@@ -5581,12 +5627,14 @@ exec "$tool" "$@"
         return row(kind, b"20001", b"\0E0001 at [0,1)\n\0", status=b"1")
     assert check(rejected+rejection(b"I")+rejection(b"C")+b"\2") == b"1 cases, 0 failures\n"
     assert check(rejected+rejection(b"I")+rejection(b"N")+b"\2", 1) == failed
-    assert check(decision(112,want=b"20001")+rejection(b"I")) == b"C\n"
+    def rejected_plan(mode):
+        return decision(mode,want=b"20001",record=rejection(b"I"),text=valid.replace("101",'"E0001"'))
+    assert check(rejected_plan(112)) == b"C\n"
     refused = row(b"C", b"20001", b"\0\0", status=b"0",extra=b"32")
     assert check(rejected+rejection(b"I")+refused+b"\2", 1) == failed
     rejected_matrix = frame(mode=279, text=valid.replace("101", '"E0001"'))
     assert check(rejected_matrix+rejection(b"I")+rejection(b"C")+b"\2") == b"1 cases, 0 failures\n"
-    assert check(decision(279,want=b"20001")+rejection(b"I")) == b"C\n"
+    assert check(rejected_plan(279)) == b"C\n"
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 

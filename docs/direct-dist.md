@@ -4121,16 +4121,25 @@ test. The manifest controls order and expectations. Use
 `cases/` beside the manifest and checks that every direct `.c100` entry,
 including hidden files, occurs exactly once.
 
-Both commands snapshot every case before execution and compare the
-manifest, directory inventory and source bytes before reporting. The
-planner requires a complete ordered set of interpreter results and
-every selected native result. It rejects missing, duplicate or reordered
-optimization levels. Successful comparisons include both ends of trap
-and diagnostic spans.
+The C100 planner selects lint, interpretation or the requested native
+runs. It ends the case list with the selected action, execution mode
+and row count. The launcher requires this complete list and a matching
+byte count from the UTF-8 check of every private copy before starting
+the interpreter. A validator that exits successfully without a receipt
+cannot authorize lint or execution.
+
+Both commands compare the manifest, directory inventory and source
+bytes before reporting. The planner requires a complete ordered set of
+interpreter results and every selected native result. Missing, duplicate
+or reordered optimization levels invalidate the run. Successful comparisons
+include both ends of trap and diagnostic spans.
 
 Before invoking LLVM, the C100 planner checks the interpreter record
-against the fixture name, byte count and expectation. Only a successful
-translation with nonempty IR and no diagnostics can proceed to the
+against the fixture name, byte count and expectation. It also reparses
+the selected JSON object at its original byte offset in the private
+manifest. A changed expectation in the case list cannot turn a required
+rejection into a native run. Only a successful translation with
+nonempty IR and no diagnostics can proceed to the
 selected native optimization level. Fixtures expecting rejection never
 reach LLVM, even if the compiler accepts them. Unexpected acceptance
 or mixed IR and diagnostics count as a failed test. Missing translation
