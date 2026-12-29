@@ -41,8 +41,17 @@ def session_ticks(pid):
     return sum(map(int, fields[11:15]))
 
 
-def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal", cpu=False):
-    plain = original.read_bytes()
+def save(source, data):
+    # Finish allocating file blocks before sampling the live metadata.
+    # The timed operation starts after the source has reached the filesystem.
+    with source.open("wb") as f:
+        written = f.write(data)
+        assert written == len(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def edited(plain, edit):
     if edit == "literal":
         changed = plain.replace(b"48 <= c", b"49 <= c", 1)
         assert plain != changed and plain.count(b"48 <= c") == 1
@@ -53,8 +62,20 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
         from compiler_edits import ORIGINAL, EDITS
         assert plain.count(ORIGINAL.encode()) == 1
         changed = plain.replace(ORIGINAL.encode(), EDITS[edit].encode(), 1)
+    return changed
+
+
+def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal", cpu=False,
+            after_source=None):
+    # A packer change can alter the compiler's own source. Measure it
+    # separately from a fixed-input run and keep both digests.
+    plain = original.read_bytes()
+    programs = dict.fromkeys(path, plain)
+    if after_source is not None:
+        programs["after"] = after_source.read_bytes()
+    changes = {key: edited(data, edit) for key, data in programs.items()}
     counts = {}
-    count = None
+    totals = {}
     cold = {}
     usage = {}
     rejected = {}
@@ -63,24 +84,26 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
     order = list(path)
     shuffle = random.Random(75)
     with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp)/"compiler.c100"
-        source.write_bytes(plain)
+        sources = {key: Path(tmp)/(key+".c100") for key in path}
+        for key, source in sources.items():
+            save(source, programs[key])
         servers = {}
         try:
             for key, binary in path.items():
                 begin = time.monotonic_ns()
-                child = subprocess.Popen([binary,"--live",source], stdin=subprocess.PIPE,
+                child = subprocess.Popen([binary,"--live",sources[key]], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, env={"PATH":""})
                 servers[key] = child
                 info = exchange(child)
                 assert info["ok"] and info["semantic_checked"] > 1000
-                if count is None:
-                    count = info["semantic_checked"]
-                assert count == info["semantic_checked"]
+                totals[key] = info["semantic_checked"]
+                if after_source is None:
+                    assert len(set(totals.values())) == 1
                 assert exchange(child,"call digit 48")["value"] == 1
                 cold[key] = (time.monotonic_ns() - begin) / 1e6
             for rev in range(1,rounds+3):
-                source.write_bytes(changed if rev%2 else plain)
+                for key, source in sources.items():
+                    save(source, changes[key] if rev%2 else programs[key])
                 shuffle.shuffle(order)
                 for key in order:
                     child = servers[key]
@@ -88,7 +111,8 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
                     info = exchange(child,f"reload {rev}")
                     result = exchange(child,"call digit 48")
                     elapsed = time.monotonic_ns()-begin
-                    assert info["ok"] and info["revision"] == rev+1
+                    assert info["ok"] and info["revision"] == rev+1, (key, rev, info, result)
+                    count = totals[key]
                     checks = (info["semantic_checked"],info["semantic_reused"])
                     assert sum(checks)==count and counts.setdefault(key,checks)==checks
                     if reuse_both or (reuse and key=="after"):
@@ -102,7 +126,8 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
                         ticks[key] = session_ticks(child.pid)-ticks[key]
                     if rev>2:
                         samples[key].append(elapsed/1e6)
-            source.write_bytes(plain.replace(b"48 <= c",b"xx <= c",1))
+            for key, source in sources.items():
+                save(source, programs[key].replace(b"48 <= c",b"xx <= c",1))
             for key, child in servers.items():
                 begin = time.monotonic_ns()
                 bad = exchange(child,f"reload {rounds+3}")
@@ -132,7 +157,13 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
             row["measured_ticks"] = ticks[key]
             row["ticks_per_second"] = os.sysconf("SC_CLK_TCK")
             row["mean_edit_cpu_ms"] = 1000*ticks[key]/(rounds*row["ticks_per_second"])
-    return dict(functions=count,source_bytes=len(plain),sha256=hashlib.sha256(plain).hexdigest(),
+    if after_source is not None:
+        for key, row in rows.items():
+            row["functions"] = totals[key]
+            row["source_bytes"] = len(programs[key])
+            row["source_sha256"] = hashlib.sha256(programs[key]).hexdigest()
+    # Top-level dimensions always describe the first input.
+    return dict(functions=next(iter(totals.values())),source_bytes=len(plain),sha256=hashlib.sha256(plain).hexdigest(),
                 rounds=rounds,edit=edit,results=rows)
 
 
@@ -141,6 +172,8 @@ if __name__ == "__main__":
     parser.add_argument("before",type=Path)
     parser.add_argument("after",type=Path)
     parser.add_argument("source",type=Path)
+    parser.add_argument("--after-source", type=Path,
+                        help="measure another compiler source with the second binary")
     parser.add_argument("--rounds",type=int,default=21)
     parser.add_argument("--edit", choices=("literal", "instructions", "longer", "parentheses", "signature"), default="literal")
     parser.add_argument("--edit-cpu", action="store_true",
@@ -152,4 +185,4 @@ if __name__ == "__main__":
     if args.rounds<1:
         parser.error("positive rounds required")
     print(json.dumps(measure(dict(before=args.before.resolve(),after=args.after.resolve()),
-                             args.source,args.rounds,args.reuse,args.reuse_both,args.edit,args.edit_cpu),indent=2))
+                             args.source,args.rounds,args.reuse,args.reuse_both,args.edit,args.edit_cpu,args.after_source),indent=2))
