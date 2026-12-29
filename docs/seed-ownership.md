@@ -550,7 +550,7 @@ the call and prevents a read of `x`. The same checks apply to a scalar
 field or array element. For example, `*(&rows[next()].value)` evaluates
 the subscript once and checks its bounds before reading the field.
 
-An immediate read can also copy a record, a one-dimensional array or a
+An immediate read can also copy a record, an array or a
 tagged value. For example, `auto saved = *(&entry.reply);` copies both
 the discriminant and the payload of a `Result`. A later assignment to
 `entry.reply` leaves `saved` unchanged.
@@ -569,8 +569,8 @@ is not a writable place.
   before taking a narrower subview.
   The borrowed value must be a supported scalar, enum, thin function,
   struct, fixed array, `Option` or `Result`. Pointers to entire arrays
-  support scalar, enum or struct elements. Individual thin callback
-  elements can be borrowed separately.
+  support scalar, enum or struct elements and nested rows of those
+  types. Individual thin callback elements can be borrowed separately.
 - Pointer arithmetic, nested pointers and storing pointers in aggregates
   are outside this profile. Use named function declarations for pointer
   parameters and owner results. A callback type alias cannot contain

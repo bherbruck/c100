@@ -271,6 +271,8 @@ P_PREFIX = """module places;
 type Row=u8[2];
 struct Item {Row data;usize i;};
 type Batch=Item[2];
+type Grid=Row[2];
+usize dispose(own Grid* p){free(p);return 0;}
 usize release(own Item* p){free(p);return 0;}
 usize drop(own Row* p){free(p);return 0;}
 usize touch(mut Item* p){p.i=0;return p.i;}
@@ -314,6 +316,8 @@ P_BAD = {
         P_ITEM+"auto q=&*p;auto i=q.data[touch(&mut *p)];free(p);",
         P_ITEM+"auto q=&mut *p;auto i=q.data[touch(&mut *p)];free(p);",
         P_ITEM+"auto q=&*p;auto f=fn[q]()->usize{return q.i;};p.i=1;auto i=f();free(p);",
+        "own Grid* p=alloc([[1,2],[3,4]]);auto x=(*(&*p))[1][dispose(move p)];",
+        "own Grid* p=alloc([[1,2],[3,4]]);auto x=(*(&*p))[dispose(move p)][1];",
         P_ARRAY+"auto x=(*p)[drop(move p)];",
         P_ARRAY+"(*p)[drop(move p)]=1;",
         P_ARRAY+"auto q=&*p;auto x=(*q)[drop(move p)];",
@@ -338,6 +342,9 @@ P_TRAPS = [
 ]
 
 IMMEDIATE = """module reads;
+type Bytes=u8[2];
+type Grid=Bytes[2];
+usize change(mut Grid* p){(*p)[1][1]=42;return 1;}
 struct Row { i32 x; u8[2] data; };
 usize advance(mut i32* count) { *count = *count + 1; return 0; }
 usize set(mut Row* p) { p.data[1] = 42; return 1; }
@@ -363,6 +370,13 @@ i32 main() {
     #check((*(&rows[advance(&mut calls)].data)).len == 2 && calls == 3);
     auto ref = &mut rows;
     #check((*(&mut *ref))[advance(&mut calls)].x == 41 && calls == 4);
+    Grid data=[[0,1],[2,3]];
+    auto grid=alloc(data);
+    auto copy=*(&mut *grid);
+    #check((*(&*grid))[1][change(&mut *grid)]==42);
+    auto after=*(&*grid);
+    free(grid);
+    #check(copy[1][1]==3 && after[1][1]==42 && (*(&data))[1][1]==3);
     return x + cast<i32>(bytes[1]);
 }
 """

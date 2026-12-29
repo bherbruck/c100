@@ -226,9 +226,9 @@ nested records, direct calls, checked casts, contracts, loops and
 bounded call depth. A record can contain scalars, tagged values, other
 records and fixed arrays. The [queue example](../examples/seed_nested.c100)
 updates a header and a byte array within an array of frames. Fixed
-arrays and shared or mutable slices can hold scalars or records. The
-[ledger](../examples/ledger.c100) updates a field through a mutable
-view, then sums the records through a shared view.
+arrays and shared or mutable slices can hold scalars, records or
+fixed-size rows. The [ledger](../examples/ledger.c100) updates a field
+through a mutable view, then sums the records through a shared view.
 Only byte slices cross the embedding boundary.
 
 `Option` and `Result` accept scalars, records, fixed arrays and other
@@ -303,12 +303,28 @@ before the next operand. The expressions `(&row).field` and
 `(*(&row)).field` both read the selected field. To write through a loan,
 bind it to a name first.
 
-For a one-dimensional array of scalars, enums or records, `auto p = &mut a;`
-borrows the entire array. Use `(*p)[i]` to access one element and
+For an array of scalars, enums, records or fixed-size rows,
+`auto p = &mut a;` borrows the entire array. Use `(*p)[i]` to access one element and
 `view_mut(*p, lo, hi)` to narrow the loan. As with a record, `auto copy = *p;`
 takes an independent snapshot and `*p = copy;` replaces the full array.
 An indexed read computes the address before evaluating the index, then
 checks the bound and loads the element from the original storage.
+
+Use a type alias for each row shape. Materialized arrays allow up to
+32 dimensions and 2,048 logical cells across all dimensions. Each
+subscript checks its own bound before evaluating the next index. The
+following function takes an exclusive loan of a complete table and
+writes through a view of its second row.
+
+```c100
+type Row = u8[9];
+type Table = Row[2];
+
+void finish(mut Table* table) {
+    auto tail = view_mut((*table)[1], 7, 9);
+    tail[1] = 42;
+}
+```
 
 Shared and exclusive loans of `Option` and `Result` refer to the entire
 tagged value. Both payload types must satisfy the same restrictions as
@@ -356,7 +372,7 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, floating point, workers and tasks.
+allocation, floating point, workers and tasks.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
@@ -371,6 +387,9 @@ Indexing a borrowed array uses the checked pointer and a slice
 descriptor. Each descriptor costs two scratch cells regardless of
 element width.
 An array costs its length times the logical width of its element.
+In `table[i][j]`, the first checked index supplies the row address for
+the next descriptor. Only a read of the whole row, such as
+`auto copy = table[i];`, charges its full logical width.
 A thin function occupies one cell. An indirect call evaluates its target
 once before its arguments. It reserves an empty environment cell and
 argument copies and passes the same remaining depth and scratch budget
