@@ -72,11 +72,24 @@ i32 main() {
     auto ok=dns.answer(view(ask,0,240),view(reply,0,256));
     #check(ok.error==0 && ok.ttl==2147483647 && ok.address==4045620583);
 
+    reply[2]=129;
+    reply[3]=128;
+    auto strict=dns.answer(view(ask,0,240),view(reply,0,256));
+    auto recursive=dns.resolver_answer(view(ask,0,240),view(reply,0,256));
+    #check(strict.error==-74 && recursive.error==0 && recursive.address==ok.address);
+    reply[3]=0;
+    auto ambiguous=dns.resolver_answer(view(ask,0,240),view(reply,0,256));
+    #check(ambiguous.error==-74 && ambiguous.address==0 && ambiguous.ttl==0);
     // An authoritative negative response fits exactly the question.
     name[221]=99;
     #check(dns.respond(view(ask,0,240),view(name,0,222),1,2,view_mut(reply,0,240))==240);
     auto miss=dns.answer(view(ask,0,240),view(reply,0,240));
     #check(miss.error==-2 && miss.address==0 && miss.ttl==0);
+
+    reply[2]=129;
+    reply[3]=131;
+    auto negative=dns.resolver_answer(view(ask,0,240),view(reply,0,240));
+    #check(negative.error==-2 && negative.address==0 && negative.ttl==0);
 
     u8[254] longest=[%s];
     u8[272] request=[%s];
@@ -93,6 +106,13 @@ i32 main() {
     #check(packet[299]==42);
     auto found=dns.answer6(view(request,0,271),view(packet,0,299));
     #check(found.error==0 && found.ttl==2147483647 && found.address[15]==255);
+    packet[3]=128;
+    auto exact=dns.answer6(view(request,0,271),view(packet,0,299));
+    auto available=dns.resolver_answer6(view(request,0,271),view(packet,0,299));
+    #check(exact.error==-74 && available.error==0 && available.address[15]==255);
+    packet[2]=129;
+    auto short_reply=dns.resolver_answer6(view(request,0,271),view(packet,0,298));
+    #check(short_reply.error==-74 && short_reply.ttl==0 && short_reply.address[15]==0);
     return 0;
 }
 """ % tuple(",".join(map(str, data)).encode() for data in (
@@ -716,6 +736,169 @@ def run(*args, status=0):
     assert p.returncode == status and not p.stdout, (args, p.returncode, p.stderr[:500])
     if not status:
         assert not p.stderr, p.stderr
+
+
+def dns_example():
+    text = (ROOT / "docs/seed-platform.md").read_bytes()
+    section = text.split(b"## One explicit DNS query", 1)[1]
+    return section.split(b"```c100\n", 1)[1].split(b"```", 1)[0]
+
+
+def dns_exchange(args, family=socket.AF_INET, record="A", *, reply=lambda x: x, wrong=False,
+                 status=0, **options):
+    """Run against one bound loopback resolver. Never use an external nameserver."""
+    import struct
+    host = "127.0.0.2" if family == socket.AF_INET else "::1"
+    kind, address = (1, b"\x7f\0\0\1") if record == "A" else (28, b"\0"*15 + b"\1")
+    with socket.socket(family, socket.SOCK_DGRAM) as resolver:
+        resolver.bind((host, 0))
+        resolver.settimeout(30 if "cwd" in options else 5)
+        pin = ("4:" if family == socket.AF_INET else "6:") + socket.inet_pton(family, host).hex()
+        pin += ":" + str(resolver.getsockname()[1])
+        grant = ["--dns-query", pin, "node.test", record]
+        launch = [item for arg in args for item in (grant if arg == "QUERY" else [arg])]
+        with subprocess.Popen(launch, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as proc:
+            try:
+                data, src = resolver.recvfrom(300)
+                assert src[0] in ("127.0.0.1", "127.0.0.2", "::1"), src
+                assert data[2:] == b"\1\0\0\1"+b"\0"*6+b"\x04node\x04test\0"+struct.pack("!HH", kind, 1)
+                packet = data[:2]+b"\x81\x80\0\1\0\1"+data[8:]+b"\xc0\x0c"+data[-4:]
+                packet += struct.pack("!IH", 60, len(address))+address
+                if wrong:
+                    with socket.socket(family, socket.SOCK_DGRAM) as rogue:
+                        rogue.bind((host, 0))
+                        rogue.sendto(packet, src)
+                elif reply:
+                    resolver.sendto(reply(packet), src)
+                out, err = proc.communicate(timeout=5)
+                assert proc.returncode == status and not out, (launch, proc.returncode, out, err[:500])
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        resolver.setblocking(False)
+        try:
+            duplicate = resolver.recv(300)
+        except BlockingIOError:
+            return pin
+        raise AssertionError(duplicate)
+
+
+def resolver_grants(stream, build, audit=False):
+    signature = b"linux_query(i64 until,i64 timer,slice_mut<u8> wire)"
+    empty = b"module query; #extern_c i64 "+signature+b"; i32 main(){return 0;}"
+    for wrong in (empty.replace(b"slice_mut", b"slice"), empty.replace(b"u8>", b"i32>"),
+                  empty.replace(b"i64 timer", b"u64 timer"), empty.replace(b",slice_mut<u8> wire", b"")):
+        assert command([stream, MODE], wrong, status=1).startswith(b"E0400")
+    for name in (b"linux_incoming", b"linux_peer"):
+        extra = b"#extern_c i64 "+name+b"(i64 until,i64 timer);"
+        for mixed in (empty.replace(b"module query;", b"module query;" + extra), empty + extra):
+            assert command([stream, MODE], mixed, status=1).startswith(b"E0400")
+    assert command([stream, MODE+"-tls"], empty, status=1).startswith(b"E0400")
+    assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
+    plain = command([stream, MODE], empty.replace(signature, b"linux_clock()"))
+    assert b"@dnsup" not in plain and b"--dns-query" not in plain
+    flag, pin, name = "--dns-query", "4:7f000002:5300", "node.test"
+    grant = [flag, pin, name, "A"]
+    run(build("no-resolver", plain), *grant, status=2)
+    source = dns_example().replace(b"if (got==-13)", b"""
+    #check(linux_query(now+2000,0,view_mut(wire,0,55))==-13);
+    usize i=0;
+    if (got>0 && got<=55) { i=cast<usize>(got); }
+    while (i<55) { #check(wire[i]==request[i]); i=i+1; }
+    if (got==-74) { return 5; }
+    if (got==-90) { return 6; }
+    if (got==-125) { return 7; }
+    if (got==-110) { return 8; }
+    if (got==-9) { return 9; }
+    if (got==-22) { return 10; }
+    if (got==-5) { return 11; }
+    if (got==-13)""")
+
+    def compile_query(label, program):
+        ir = project(stream, MODE+"-project", program)
+        assert b"--dns-query" in ir and b"--tcp-peer" not in ir and b"--tcp-listen" not in ir
+        return build(label, ir)
+
+    app = compile_query("query", source)
+    app6 = compile_query("query6", source.replace(b"dns.query(", b"dns.query6(")
+                         .replace(b".resolver_answer(", b".resolver_answer6(")
+                         .replace(b"answer.address==2130706433", b"answer.address[0]==0 && answer.address[15]==1"))
+    run(app, status=3)
+    run(app, flag, pin, "mode.test", "A", status=3)
+    run(app, flag, pin, name, "AAAA", status=3)
+    for host in ("", "-opt", "node-", "Node.test", "node.", ".node", "n..test", "127.0.0.1",
+                 "a"*64+".test", ("a"*63+".")*3+"b"*62):
+        run(app, flag, pin, host, "A", status=2)
+    for kind in ("", "a", "AA", "AAA", "AAAAA", "CNAME", "--tls"):
+        run(app, flag, pin, name, kind, status=2)
+    for invalid in ("4:00000000:1", "4:7f000002:0", "4:e0000001:1", "6:"+"0"*32+":1"):
+        run(app, flag, invalid, name, "A", status=2)
+    for args in (grant[:1], grant[:2], grant[:3], grant+grant, grant+["--tcp-peer", pin],
+                 grant+["--tcp-listen", pin], grant+["--input-file", "ignored"]):
+        run(app, *args, status=2)
+
+    log = app.parent/"resolver.trace"
+    trace = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network,poll,close,getrandom"] if audit else []
+
+    def exchange(exe=app, family=socket.AF_INET, record="A", fault=None, **kwargs):
+        inject = ["-e", "inject="+fault] if fault else []
+        dns_exchange([*trace, *inject, exe, "QUERY"], family, record, env={"PATH": ""}, **kwargs)
+        if audit:
+            calls = log.read_text()
+            assert not fault or "(INJECTED)" in calls, calls
+            assert calls.count("getrandom(") == calls.count("sendto(") == 1, calls
+            assert "2, GRND_NONBLOCK) = 2" in calls, calls
+            assert "connect(" not in calls and "bind(" not in calls, calls
+            fd, = re.findall(r"^socket\(.*SOCK_DGRAM\|SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            assert calls.count("close("+fd+")") == 1, calls
+            if family == socket.AF_INET6:
+                assert calls.count("IPV6_V6ONLY, [1], 4) = 0") == 1
+
+    for family in (socket.AF_INET, socket.AF_INET6):
+        exchange(family=family)
+        exchange(app6, family, "AAAA")
+        exchange(family=family, wrong=True, status=3)
+    exchange(reply=lambda data: data[:2]+b"\x85\0"+data[4:])
+    exchange(reply=lambda data: data[:3]+b"\x83\0\1\0\0"+data[8:27], status=4)
+    for index in (0, 1, 2, 3, 4, 7, 9, 11, 13, 24, 27, 28, 30, 32, 33, 38):
+        def corrupt(data):
+            mask = 128 if index in (3, 33) else 2
+            return data[:index]+bytes([data[index]^mask])+data[index+1:]
+        exchange(reply=corrupt, status=5)
+    for mutate in (lambda p: b"", lambda p: p[:26], lambda p: p[:-1], lambda p: p+b"x"):
+        exchange(reply=mutate, status=5)
+    exchange(app6, record="AAAA", reply=lambda p: p+b"x", status=6)
+
+    for index, (args, status) in enumerate(((b"now,0", 8), (b"now+120000,0", 10), (b"now+2000,42", 9),
+                                           (b"now+2000,0", 6), (b"now+250,0", 8))):
+        program = source.replace(b"now+2000,0", args, 1)
+        if status == 6:
+            program = program.replace(b"linux_query(now+2000,0,view_mut(wire,0,55))",
+                                      b"linux_query(now+2000,0,view_mut(wire,0,54))", 1)
+        probe = compile_query("query-limit"+str(index), program)
+        if index == 4:
+            exchange(probe, reply=None, status=status)
+        else:
+            run(*trace, probe, *grant, status=status)
+            if audit:
+                assert "socket(" not in log.read_text()
+    timer = source.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 delay);"
+                           b"#extern_c i64 linux_close(i64 key); i32 main()")
+    timer = timer.replace(b"i64 got=linux_query(now+2000,0", b"i64 key=linux_timer(250);"
+                          b"#check(key>0); i64 got=linux_query(now+2000,key")
+    timer = timer.replace(b"if (got==-125)", b"#check(linux_close(key)==0); if (got==-125)")
+    exchange(compile_query("query-cancel", timer), reply=None, status=7)
+    expired = timer.replace(b"linux_timer(250);", b"linux_timer(1); while(linux_clock()<now+20){}")
+    forged = source.replace(b"auto request=wire;", b"wire[0]=1; auto request=wire;")
+    for label, program, expected in (("expired", expired, 7), ("forged", forged, 3)):
+        run(*trace, compile_query("query-"+label, program), *grant, status=expected)
+        if audit:
+            assert "socket(" not in log.read_text() and "getrandom(" not in log.read_text()
+    if audit:
+        exchange(fault="recvfrom:error=EINTR:when=1")
+        exchange(fault="close:error=EIO:when=1", status=11)
+        run(*trace, "-e", "inject=getrandom:retval=1:when=1", app, *grant, status=11)
+        assert "(INJECTED)" in log.read_text() and "socket(" not in log.read_text()
 
 
 def incoming_example():
@@ -1479,6 +1662,7 @@ def main():
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             peer_grants(args.stream, build, args.trace)
             listener_grants(args.stream, build, args.trace)
+            resolver_grants(args.stream, build, args.trace)
             run(build("scripted", scripted))
             run(build("bad-clock", bad_clock))
             file_grants(folder, build("grant", read_only), args.trace)

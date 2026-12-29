@@ -69,6 +69,9 @@ use a separate `net.Tls` record and retain the committed byte count
 when the operation times out or is cancelled.
 [std.dns](dns.c100)
 encodes and checks bounded DNS A and AAAA queries and authoritative replies.
+For [one explicitly granted resolver query](../docs/seed-platform.md#one-explicit-dns-query)
+use `resolver_answer` or `resolver_answer6` to check a single direct reply
+from a recursive or authoritative server.
 See [driver contracts and examples](../docs/seed-platform.md#library-operations)
 for scripted tests and explicit Linux loopback capabilities.
 

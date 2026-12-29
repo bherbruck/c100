@@ -144,16 +144,16 @@ esac
 
 # Check the network library graph without granting sockets or starting
 # an external solver. A timeout must never promote a site to proved.
-# Pin all 303 obligations (228 DNS and 75 transport) in the std.net and std.dns dependency graph.
+# Pin all 304 obligations (229 DNS and 75 transport) in the std.net and std.dns dependency graph.
 printf 'module services; import std.net; import std.dns;\n' > services.c100
 "$cli" prove services.c100 --strict --json > verified
 case $(cat verified) in
-    *'"strict":true,"timeout":false,"proved":303,"unknown":0,"refuted":0'*) ;;
+    *'"strict":true,"timeout":false,"proved":304,"unknown":0,"refuted":0'*) ;;
     *) exit 1 ;;
 esac
 "$cli" prove services.c100 --timeout 0 --json > expired
 case $(cat expired) in
-    *'"timeout":true,"proved":0,"unknown":303,"refuted":0'*) ;;
+    *'"timeout":true,"proved":0,"unknown":304,"refuted":0'*) ;;
     *) exit 1 ;;
 esac
 

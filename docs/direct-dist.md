@@ -12,7 +12,7 @@ inputs to their roles before listing executable actions. Each private
 for fixed profiles and modes that need no argument. For example, a
 script for an async task goes to the compiler. The executable receives
 a file supplied to `run --input-file` or an endpoint supplied to
-`run --tcp-peer` or `run --tcp-listen`. The launcher resolves the
+`run --tcp-peer`, `run --tcp-listen` or `run --dns-query`. The launcher resolves the
 positions without interpreting names as shell text. Appending C exports
 cannot make another position valid. Filesystem checks, proof replay and
 publication checks still apply to the selected inputs. Keep the installed
@@ -1576,7 +1576,9 @@ numeric endpoint. Use `run FILE --linux-loopback --tcp-peer PIN` or
 no peer. Programs that import `linux_incoming` can use `--tcp-listen PIN`
 instead to [accept one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection).
 It grants access to any client that can reach that local endpoint.
-Both TCP options exclude file input, tasks, caches and TLS.
+Programs that import `linux_query` can use `--dns-query PIN HOST A` or
+`--dns-query PIN HOST AAAA` for [one DNS question](seed-platform.md#one-explicit-dns-query).
+These three grants exclude each other, file input, tasks, caches and TLS.
 No foreign adapter or C compiler is needed. For TLS, use the separate
 [OpenSSL 3 profile](seed-tls.md#use-a-project-entry) and explicit certificate grants.
 For an [outbound TLS client](seed-tls.md#outbound-tls-client), use

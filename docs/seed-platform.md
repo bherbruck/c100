@@ -57,8 +57,9 @@ linking, before replacing an executable or launching it. Keep directories
 and tools stable throughout. Changes after the final check can go undetected.
 
 On `run` this profile accepts a runtime file path,
-[one TCP peer](#one-outbound-tcp-peer) or
-[one incoming connection](#one-inbound-tcp-connection). It rejects async tasks, result printing, executable caches,
+[one TCP peer](#one-outbound-tcp-peer),
+[one incoming connection](#one-inbound-tcp-connection) or
+[one DNS question](#one-explicit-dns-query). It rejects async tasks, result printing, executable caches,
 C API exports, certificate requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
 for an OpenSSL-backed example.
 
@@ -316,6 +317,11 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `incomingAddress` | `@incom185` | Match the local socket address to the grant. |
 | `incomingWindow` | `@incom186` | Check elapsed time and cancellation before proceeding. |
 | `incomingStream` | `@incom187` | Bind once, accept under a deadline, then close the listener before publishing the stream. |
+| `dnsGrant` | `@dnsup188` | Check the pinned query and build a private wire request. |
+| `dnsWindow` | `@dnsup189` | Bound each operation by the deadline and cancellation timer. |
+| `dnsReply` | `@dnsup190` | Verify sender, question, transaction and record. |
+| `dnsExchange` | `@dnsup191` | Send one request and receive one bounded datagram. |
+| `dnsRequest` | `@dnsup192` | Check input, manage socket lifetime and restore ID zero. |
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
 | `dialStream` | `@dials64` | Resolve the listener and validate its address before starting a connection. |
 | `confirmStream` | `@dials65` | Check the pending error and the connected peer before reporting success. |
@@ -432,6 +438,7 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_listen6()` | Bind nonblocking TCP to `::1` on a kernel-selected port and return a listener key. |
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
 | `linux_incoming(until, timer)` | Consume one [listener grant](#one-inbound-tcp-connection) and return an accepted stream after closing the listener. |
+| `linux_query(until, timer, wire)` | Consume [one DNS grant](#one-explicit-dns-query) and replace the request with a verified reply on success. |
 | `linux_peer(until, timer)` | Consume one [outbound grant](#one-outbound-tcp-peer) and return a confirmed TCP stream. |
 | `linux_connected(stream)` | After loopback write readiness, check SO_ERROR and getpeername. Success is 0. |
 | `linux_accept(listener)` | Return a stream key for a loopback peer in the listener’s address family or `-11` when the queue is empty. |
@@ -759,13 +766,94 @@ and the largest AAAA response occupies 299. The example limits queries to
 32 bytes and replies to 56. It does not implement a recursive resolver,
 search domains, DNSSEC, retries over TCP, caching or arbitrary name servers.
 
+## One explicit DNS query
+
+A plaintext Linux program importing `linux_query` may ask one question
+of one numeric IPv4 or IPv6 UDP resolver. The launcher must supply
+`--dns-query PIN HOST TYPE`. Use the [TCP pin syntax](#one-outbound-tcp-peer)
+for the exact resolver address and port. HOST uses the lowercase ASCII
+label rules above and must include a letter in the final label. TYPE is
+exactly `A` or `AAAA`, independent of the transport family. The first
+attempt spends the grant, including on error. A missing grant or a second
+attempt returns `-13`. The grant excludes TCP peer and listener imports,
+TLS and input-file arguments. No resolver settings come from the system,
+the project lock or environment variables.
+
+For a controlled example save this file as `main.c100`.
+
+```c100
+module lookup;
+import std.dns;
+
+#extern_c i64 linux_clock();
+#extern_c i64 linux_query(i64 until, i64 timer, slice_mut<u8> wire);
+
+i32 main() {
+    u8[9] host=[110,111,100,101,46,116,101,115,116];
+    u8[55] wire=[
+        0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0
+    ];
+    usize n=dns.query(view(host,0,9),0,view_mut(wire,0,55));
+    if (n!=27) { return 1; }
+    auto request=wire;
+    i64 now=linux_clock();
+    if (now<0) { return 1; }
+    i64 got=linux_query(now+2000,0,view_mut(wire,0,55));
+    if (got==-13) { return 3; }
+    if (got==-2) { return 4; }
+    if (got<0 || got>55) { return 1; }
+    auto answer=dns.resolver_answer(view(request,0,n),view(wire,0,cast<usize>(got)));
+    if (answer.error==0 && answer.address==2130706433 && answer.ttl==60) { return 0; }
+    return 1;
+}
+```
+
+With a test resolver on 127.0.0.2 port 5300 replying to `node.test` with
+127.0.0.1 and TTL 60, run either command. A program built with
+`build --linux-loopback` also accepts the grant at launch.
+
+```sh
+bin/c100 run main.c100 --linux-loopback --dns-query 4:7f000002:5300 node.test A
+bin/c100 run --project . --linux-loopback --dns-query 4:7f000002:5300 node.test A
+```
+
+Pass a zero-ID `dns.query` or `dns.query6` request in a buffer of at least
+the request length plus 28 bytes and at most 299 bytes. The adapter compares
+the request against the exact grant, gets a fresh transaction ID from
+Linux `getrandom` and sends only the privately constructed question from
+a new nonblocking UDP socket. It checks the first response's source
+address and port, transaction ID, echoed question, flags, section counts
+and record bounds. No second query, search suffix, CNAME, additional
+record, TCP fallback, cache or connection permission follows. UDP and
+a random 16-bit ID do not authenticate the data. This interface does
+not validate DNSSEC.
+
+On success the result is the byte count. The adapter restores ID zero
+and publishes only the validated reply, preserving the remaining buffer.
+`dns.resolver_answer` and `dns.resolver_answer6` accept the same direct
+answer format as `answer` and `answer6` plus replies with recursion
+available (flags 0x8180 or 0x8580). A bare NXDOMAIN with only the echoed
+question returns `-2`. Other malformed replies return `-74`, an unexpected
+sender or wrong question supplied by the program returns `-13`, and an
+invalid capacity or oversized datagram returns `-90`.
+
+Use an absolute monotonic deadline up to 60000 ms away and a borrowed
+cancellation timer or zero. Expiry returns `-110`, cancellation `-125`, a
+stale timer `-9` and an excessive budget `-22`. Socket and entropy failures
+return negative errors. Every failure leaves the caller's buffer unchanged.
+Cancellation after transmission cannot retract a question. The adapter
+closes its socket before checking the final budget and publishing a reply.
+
 ## Limits and verification
 
 Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. Plaintext programs need an explicit
 [peer grant](#one-outbound-tcp-peer) for an outbound remote connection.
 A separate [listener grant](#one-inbound-tcp-connection) permits one
-inbound connection. Plaintext programs have no system resolver, TLS or filesystem writes. The
+inbound connection. A [DNS grant](#one-explicit-dns-query) permits one
+UDP question to a fixed endpoint. Plaintext programs have no system resolver, TLS or filesystem writes. The
 [separate TLS grant](seed-tls.md) supports a loopback pair or a
 [verified outbound client](seed-tls.md#outbound-tls-client). Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
@@ -780,7 +868,10 @@ to cross-check the source with stage zero. It tests both LLC optimization
 levels 0 and 2, invalid signatures and grants, borrow and bounds checks,
 a low descriptor limit, scripted short writes, partial failures, empty
 datagrams, truncation and unexpected senders. Outbound tests use only
-controlled local listeners on 127.0.0.2 and ::1. They check grant reuse,
+controlled local servers on 127.0.0.2 and ::1. Resolver tests check
+wrong ports, truncated and altered replies, transaction mismatches,
+timeouts, cancellation, interrupted receives, short entropy reads
+and failed closes. TCP tests check grant reuse,
 cancellation, failure to connect, late completion and injected peer
 identity mismatches before any application write. Nonlocal address
 fixtures only exercise argument parsing. The [CLI tests](../tools/test_direct_commands.py)

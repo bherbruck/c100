@@ -1101,6 +1101,12 @@ bound and accepted local addresses. `incomingWindow` (`@incom186`)
 checks time and cancellation. `incomingStream` (`@incom187`) closes
 the listener before publishing the single accepted stream.
 
+[`linux_query`](seed-platform.md#one-explicit-dns-query) adds `//+dnsq`
+to `//+dest`. The `@dnsup188` through `@dnsup192` policies construct a
+private question, enforce the deadline and cancellation, verify the
+source and reply, exchange a single datagram pair and close the socket
+before publishing any bytes.
+
 The [outbound TLS client](seed-tls.md#outbound-tls-client) also uses
 `//+dest` and adds `//+vnam` for `tlsPeerName` (`@clien183`) and
 `tlsPeerTrust` (`@clien184`). They check the identity and require

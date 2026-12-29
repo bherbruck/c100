@@ -193,18 +193,24 @@ usize begin_reply(slice<u8> request, slice<u8> name, u32 ttl, slice_mut<u8> outp
 
 // The only accepted compression pointer names the already validated
 // question. Never follow packet-controlled offsets or return partial data.
-i32 validate(slice<u8> request, slice<u8> packet, u8 kind, u8 width) {
+i32 validate(slice<u8> request, slice<u8> packet, u8 kind, u8 width, bool resolver) {
     usize n=request.len;
-    if (n<19 || n>271 || !question(request,kind) || packet.len<n || packet[2]!=133) { return -74; }
+    if (n<19 || n>271 || !question(request,kind) || packet.len<n) { return -74; }
+    // Authoritative exchanges retain the original exact flag policy.
+    // Explicit resolver answers can also carry RA. No other bits may vary.
+    u8 code=packet[3];
+    bool recursive=resolver && code>=128;
+    if (packet[2]!=133 && !(recursive && packet[2]==129)) { return -74; }
+    if (recursive) { code=code-128; }
     usize i=0;
     while (i<n) {
         if (i!=2 && i!=3 && i!=7 && packet[i]!=request[i]) { return -74; }
         i=i+1;
     }
-    if (packet[3]==3 && packet[7]==0 && packet.len==n) {
+    if (code==3 && packet[7]==0 && packet.len==n) {
         return -2;
     }
-    if (packet[3]!=0 || packet[7]!=1 || packet.len<n+12 || packet.len!=n+12+cast<usize>(width) ||
+    if (code!=0 || packet[7]!=1 || packet.len<n+12 || packet.len!=n+12+cast<usize>(width) ||
         packet[n]!=192 || packet[n+1]!=12 || packet[n+2]!=0 || packet[n+3]!=kind ||
         packet[n+4]!=0 || packet[n+5]!=1 || packet[n+10]!=0 ||
         packet[n+11]!=width || packet[n+6]>127) { return -74; }
@@ -212,7 +218,17 @@ i32 validate(slice<u8> request, slice<u8> packet, u8 kind, u8 width) {
 }
 
 pub Answer answer(slice<u8> request, slice<u8> packet) {
-    i32 status=validate(request,packet,1,4);
+    return decode4(request,packet,false);
+}
+
+// Use only with an explicitly selected resolver. The transport must
+// verify the source and original transaction before delivering a reply.
+pub Answer resolver_answer(slice<u8> request, slice<u8> packet) {
+    return decode4(request,packet,true);
+}
+
+Answer decode4(slice<u8> request, slice<u8> packet, bool resolver) {
+    i32 status=validate(request,packet,1,4,resolver);
     if (status!=0) { return Answer{error:status,address:0,ttl:0}; }
     usize n=request.len;
     if (n>271 || packet.len!=n+16) { return Answer{error:-74,address:0,ttl:0}; }
@@ -220,8 +236,16 @@ pub Answer answer(slice<u8> request, slice<u8> packet) {
 }
 
 pub Answer6 answer6(slice<u8> request, slice<u8> packet) {
+    return decode6(request,packet,false);
+}
+
+pub Answer6 resolver_answer6(slice<u8> request, slice<u8> packet) {
+    return decode6(request,packet,true);
+}
+
+Answer6 decode6(slice<u8> request, slice<u8> packet, bool resolver) {
     Address6 address=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
-    i32 status=validate(request,packet,28,16);
+    i32 status=validate(request,packet,28,16,resolver);
     if (status!=0) { return Answer6{error:status,address:address,ttl:0}; }
     usize n=request.len;
     if (n>271 || packet.len!=n+28) { return Answer6{error:-74,address:address,ttl:0}; }

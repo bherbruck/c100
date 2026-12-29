@@ -4925,6 +4925,193 @@ isize incomingStream(usize length,usize target,usize actual,isize until,usize to
     return status;
 }
 
+// Authorize a single canonical DNS A/IN or AAAA/IN question. The
+// resolver, name and type come from the trusted launcher. The program
+// can confirm the question but cannot redirect or extend it.
+type ResolverPin = fn(usize stack)->isize;
+isize dnsGrant(usize argc,usize stack,ArgumentWord word,ResolverPin pin,
+               ArgumentByte read,StageByte save) {
+    if (argc!=5) { return 0; }
+    if (stack==0) { return -1; }
+    isize length=pin(stack);
+    if (length!=16 && length!=28) { return -1; }
+    usize host=word(stack,4);
+    usize record=word(stack,5);
+    if (host==0 || record==0 || read(record,0)!=65) { return -1; }
+    usize kind=1;
+    if (read(record,1)!=0) {
+        if (read(record,1)!=65 || read(record,2)!=65 || read(record,3)!=65 ||
+            read(record,4)!=0) { return -1; }
+        kind=28;
+    }
+    // The 271-byte private request starts zeroed. Ask for recursion,
+    // with exactly one question and no additional sections.
+    save(2,1);
+    save(5,1);
+    usize i=0;
+    usize label=0;
+    bool letter=false;
+    bool dash=false;
+    while (i<=253) {
+        usize c=read(host,i);
+        if (c==0 || c==46) {
+            if (i==label || dash) { return -1; }
+            save(12+label,i-label);
+            if (c==0) {
+                if (!letter) { return -1; }
+                save(i+15,kind);
+                save(i+17,1);
+                return length*512+cast<isize>(i+18);
+            }
+            label=i+1;
+            letter=false;
+        } else {
+            if (i-label>=63 || (i==label && c==45)) { return -1; }
+            if (c>=97 && c<=122) { letter=true; }
+            else { if ((c<48 || c>57) && c!=45) { return -1; } }
+            dash=c==45;
+            save(13+i,c);
+        }
+        i=i+1;
+    }
+    return -1;
+}
+
+// Never use a relative timeout after an interrupted system call.
+// A negative fd preflights the borrowed cancellation timer only.
+isize dnsWindow(isize previous,isize until,isize timer,isize fd,usize sending,
+                PeerClock clock,PollPair poll) {
+    isize last=previous;
+    while (true) {
+        isize now=clock();
+        if (now<0) { return now; }
+        if (now<last) { return -22; }
+        if (now>=until) { return -110; }
+        if (until-now>60000) { return -22; }
+        i32 delay=cast<i32>(until-now);
+        if (fd<0) {
+            if (timer<0) { return now; }
+            delay=0;
+        }
+        isize ready=poll(fd,timer,sending==1,delay);
+        if (ready==-4) { last=now; continue; }
+        if (ready<0) { return ready; }
+        if (timer>=0 && ready>1) { return -125; }
+        if (fd>=0 && ready==0) { return -110; }
+        return now;
+    }
+    return -5;
+}
+
+// Verify the exact source, transaction, question and one direct answer.
+// Never follow a packet-controlled pointer. Only a complete matching
+// negative response is NXDOMAIN. Keep every other failure distinct.
+isize dnsReply(usize length,usize target,usize source,usize n,usize query,
+               usize packet,usize size,ArgumentByte read) {
+    if (length!=16 && length!=28) { return -13; }
+    if (read(source,32)!=length || read(source,33)!=0 ||
+        read(source,34)!=0 || read(source,35)!=0) { return -13; }
+    usize i=0;
+    while (i<length) {
+        if ((i<4 || (length==16 && i<8) || (length==28 && i>=8)) &&
+            read(source,i)!=read(target,i)) { return -13; }
+        i=i+1;
+    }
+    if (n<19 || n>271 || size<n || size>299) { return -74; }
+    i=0;
+    while (i<n) {
+        if (i!=2 && i!=3 && i!=7 && read(packet,i)!=read(query,i)) { return -74; }
+        i=i+1;
+    }
+    usize flags=read(packet,2);
+    usize code=read(packet,3);
+    if (flags!=133 && !(flags==129 && code>=128)) { return -74; }
+    if (code>=128) { code=code-128; }
+    if (code==3 && read(packet,7)==0 && size==n) { return -2; }
+    usize kind=read(query,n-3);
+    usize width=4;
+    if (kind==28) { width=16; }
+    if ((kind!=1 && kind!=28) || code!=0 || read(packet,7)!=1 ||
+        size!=n+12+width || read(packet,n)!=192 || read(packet,n+1)!=12 ||
+        read(packet,n+2)!=0 || read(packet,n+3)!=kind ||
+        read(packet,n+4)!=0 || read(packet,n+5)!=1 || read(packet,n+6)>127 ||
+        read(packet,n+10)!=0 || read(packet,n+11)!=width) { return -74; }
+    return cast<isize>(size);
+}
+
+type DnsWindow = fn(isize previous,isize until,isize timer,isize fd,usize sending)->isize;
+type DnsReply = fn(usize length,usize target,usize source,usize n,usize query,usize packet,usize size)->isize;
+isize dnsExchange(isize fd,usize length,usize target,usize source,usize n,usize query,
+                  usize wire,isize start,isize until,isize timer,DnsWindow window,
+                  PacketSend send,PacketReceive receive,DnsReply check) {
+    isize now=start;
+    usize sending=1;
+    while (true) {
+        now=window(now,until,timer,fd,sending);
+        if (now<0) { return now; }
+        now=window(now,until,timer,-1,0);
+        if (now<0) { return now; }
+        if (sending==1) {
+            isize sent=send(fd,query,n,target,length);
+            if (sent==-11 || sent==-4) { continue; }
+            if (sent<0) { return sent; }
+            if (sent!=cast<isize>(n)) { return -5; }
+            sending=0;
+        } else {
+            usize capacity=n+28;
+            // The caller staged room for the largest reply to this name.
+            isize got=receive(fd,wire,capacity,source);
+            if (got==-11 || got==-4) { continue; }
+            if (got<0) { return got; }
+            if (got>cast<isize>(capacity)) { return -90; }
+            return check(length,target,source,n,query,wire,cast<usize>(got));
+        }
+    }
+    return -5;
+}
+
+type DnsExchange = fn(isize fd,usize length,usize n,usize wire,isize now,isize until,isize timer)->isize;
+type ResetId = fn(usize buffer)->void;
+// The grant is spent before validation. A caller supplies a zero-ID
+// question and room for the largest possible reply. Only transmit the
+// private launch packet after replacing its ID with two fresh OS bytes.
+isize dnsRequest(usize grant,usize query,usize wire,usize capacity,isize until,usize token,
+                 ResolveKey resolve,DnsWindow window,ArgumentByte read,ReadInput nonce,
+                 OpenEndpoint create,DnsExchange exchange,InspectInput release,ResetId reset) {
+    usize length=grant/512;
+    usize n=grant%512;
+    if ((length!=16 && length!=28) || n<19 || n>271) { return -13; }
+    if (capacity<n+28 || capacity>299 || wire==0 || query==0 || wire==query) { return -90; }
+    usize i=0;
+    while (i<n) {
+        if (read(query,i)!=read(wire,i)) { return -13; }
+        i=i+1;
+    }
+    isize timer=-1;
+    if (token!=0) {
+        timer=resolve(token,4);
+        if (timer<0) { return -9; }
+    }
+    isize now=window(0,until,timer,-1,0);
+    if (now<0) { return now; }
+    isize random=nonce(query);
+    if (random<0) { return random; }
+    if (random!=2) { return -5; }
+    usize kind=16;
+    if (length==28) { kind=32; }
+    isize fd=create(kind,length);
+    if (fd<0) { return fd; }
+    isize status=exchange(fd,length,n,wire,now,until,timer);
+    isize closed=release(fd);
+    if (status<0) { return status; }
+    if (closed<0) { return closed; }
+    if (closed!=0 || status==0 || status>cast<isize>(capacity)) { return -5; }
+    isize done=window(now,until,timer,-1,0);
+    if (done<0) { return done; }
+    reset(wire);
+    return status;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -5299,6 +5486,9 @@ void emit(i32 size) {
 // @incom185 checks the exact bound and accepted local socket identity.
 // @incom186 validates the cancellation timer and remaining bind budget.
 // @incom187 retires a private listener before installing one accepted stream.
+// @dnsup188 validates a single authorized DNS question.
+// @dnsup189 checks time and cancellation, @dnsup190 validates the response.
+// @dnsup191 exchanges one datagram pair and @dnsup192 owns the socket.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -5481,6 +5671,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+dest\n */ 753353916987158319)) { return 142; }
     if (bytesAt(p+4,/* //+vnam\n */ 751363839897579311)) { return 143; }
     if (bytesAt(p+4,/* //+recv\n */ 753899274989416239)) { return 144; }
+    if (bytesAt(p+4,/* //+dnsq\n */ 752509530711732015)) { return 145; }
     return 0;
 }
 
@@ -5683,6 +5874,11 @@ i32 policySignature(i32 name,i32 index) {
     if (index==185) { ints=4; limit=6; }
     if (index==186) { ints=3; limit=5; }
     if (index==187) { ints=5; limit=15; }
+    if (index==188) { ints=2; limit=6; }
+    if (index==189) { ints=5; limit=7; }
+    if (index==190) { ints=7; limit=8; }
+    if (index==191) { ints=10; limit=14; }
+    if (index==192) { ints=6; limit=14; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -5958,6 +6154,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==142) { first=181; limit=183; prefix=500135454064; }
     if (policy==143) { first=183; limit=185; prefix=474147810403; }
     if (policy==144) { first=185; limit=188; prefix=470020222569; }
+    if (policy==145) { first=188; limit=193; prefix=483006836324; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -5998,14 +6195,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=159) || index==161 || index==166 || index==170 || index==172 || index==173 || index==177 || index==178 || index==179 || index==180 || index==181 || index==182 || (index>=185 && index<=187))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=159) || index==161 || index==166 || index==170 || index==172 || index==173 || index==177 || index==178 || index==179 || index==180 || index==181 || index==182 || (index>=185 && index<=192))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79 || index==142 || index==172 || index==177;
         i32 calls=0;
-        if (index>=36 && index<=187) {
+        if (index>=36 && index<=192) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -6282,9 +6479,9 @@ i32 readShort(i32 p,i32 limit) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && io_mode()!=2 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[144] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[145] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[189] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[194] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -6332,7 +6529,7 @@ i32 main() {
             n=io_get(2,0);
         }
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,189));
+            n=policyBytes(p,policy,view_mut(starts,0,194));
             if (n<0 || !renderShort(n,blocks+1)) { return 2; }
             policy=0;
             if (compressed) { p=finish; }
@@ -6385,7 +6582,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=144)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=145)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
