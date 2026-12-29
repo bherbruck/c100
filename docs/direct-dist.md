@@ -997,7 +997,7 @@ without loading the library.
 The object, header, and combined header plus separator plus library
 must each fit the 4 MiB stream limit. Inputs and the output parent must
 use paths free of symbolic links. Use a trusted, stable directory tree
-and tools. Linux procfs and openat2, GNU `cp`, `cmp`, `wc`, `mkdir` and
+and tools. Linux procfs and openat2, GNU `cp`, `cmp`, `mkdir` and
 `mv -nT` with Linux no-replace rename support are required. A failed
 build leaves no partial directory. An existing destination, including a
 concurrent creator, wins. This provides atomic visibility without crash
@@ -3336,9 +3336,15 @@ source or object. Both interface checks use text diagnostics and reject
 `--json`. A source or lock rejection exits 1.
 
 The planner rejects `--c-declarations` outside the C profiles.
-The driver accepts a nonempty regular file up to 8 MiB, rejects
-symlinks and output aliases, and snapshots it privately. It compares
-all bytes with the generated header from the locked translation before
+Before copying, it reads each input as raw bytes and returns a receipt
+specific to its role. The C100 source limit is 4 MiB. A reviewed header
+or adapter object must be nonempty and at most 8 MiB. Embedded zero
+bytes count toward these limits. These size checks precede the
+independent header comparison and object validation.
+
+The driver requires a regular header file, rejects symlinks and output
+aliases, and snapshots the header privately. It compares all bytes
+with the generated header from the locked translation before
 lowering and checks the reviewed file again after interface validation
 or linking. A mismatch
 returns status 2 before execution or publication. Even a whitespace

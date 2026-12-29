@@ -1067,9 +1067,8 @@ cache_facts() {
     case $1 in
         D) id -u && printf '\000' && stat -Lc %u:%a -- "$2" ;;
         P) printf '%s\n\000' "$owner" && stat -c %u:%h -- "$2" ;;
-        K) wc -c < "$2" ;;
         R) stat -c %h:%s -- "$2" ;;
-        W) stat -c %s -- "$2" ;;
+        K|W) stat -c %s -- "$2" ;;
         *) return 2 ;;
     esac
 }
@@ -1664,12 +1663,17 @@ api_file() {
     src=/proc/self/fd/6/${1##*/}
     [ -f "$src" ] && [ ! -L "$src" ] || fail 'invalid API input'
 }
+# Bound each original before cp. A missing or wrong receipt cannot
+# authorize a different kind of input, even on a successful exit.
+abi_size() {
+    measured=$("$bin/c100-plan" --scan-graph "$1" < "$2") || fail "$3"
+    [ "$measured" = "$1+" ] || fail 'invalid ABI size receipt'
+}
 # Match a reviewed ABI to the exact locked translation. Never include
 # the reviewed file in C source or use it as a linker input.
 snapshot_declarations() {
     [ -n "$declarations" ] || return 0
-    bytes=$(wc -c < "$declarations") || fail 'cannot inspect C declarations'
-    [ "$bytes" -gt 0 ] && [ "$bytes" -le 8388608 ] || fail 'invalid C declarations size'
+    abi_size H "$declarations" 'invalid C declarations size'
     cp -P -- "$declarations" "$work/reviewed.h" || fail 'cannot snapshot C declarations'
     [ -f "$work/reviewed.h" ] && [ ! -L "$work/reviewed.h" ] || fail 'invalid C declarations snapshot'
 }
@@ -1693,8 +1697,7 @@ api_snapshot() {
     api_pin=$pin
     api_root=$root
     api_file "$source"
-    bytes=$(wc -c < "$src") || fail 'cannot inspect API input'
-    [ "$bytes" -le 4194304 ] || fail 'API input exceeds 4 MiB'
+    abi_size S "$src" 'invalid API input or size exceeds 4 MiB'
     cp -P -- "$src" "$work/source" || fail 'cannot snapshot API input'
     [ -f "$work/source" ] && [ ! -L "$work/source" ] || fail 'invalid API input'
     source=$work/source
@@ -2235,8 +2238,7 @@ perform() {
             128)
                 scratch
                 if [ -n "$adapter" ]; then
-                    bytes=$(wc -c < "$adapter") || fail 'cannot inspect adapter'
-                    [ "$bytes" -le 8388608 ] || fail 'adapter exceeds 8 MiB'
+                    abi_size A "$adapter" 'invalid adapter or size exceeds 8 MiB'
                     cp -P -- "$adapter" "$work/adapter.o" || fail 'cannot snapshot adapter'
                     [ -f "$work/adapter.o" ] && [ ! -L "$work/adapter.o" ] || fail 'invalid adapter snapshot'
                     "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'invalid x86-64 ELF adapter or import function'
