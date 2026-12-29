@@ -130,6 +130,36 @@ LLVM backend use one cell for the function value. Generated C stores the
 typed function pointer in an object and takes the address of that object.
 No conversion between a code address and an object address is required.
 
+## Pointer parameters in callbacks
+
+Synchronous `fn` and `fn_ref` signatures accept shared, mutable and
+owned pointer parameters. The access mode must match the target
+signature exactly. A shared or mutable loan lasts through the call,
+including evaluation of later arguments. An owned parameter takes a
+fresh allocation or an explicit move.
+
+```c100
+module transfer;
+type Take = fn(own i32*) -> i32;
+
+i32 take(own i32* p) {
+    i32 value = *p;
+    free(p);
+    return value;
+}
+
+i32 main() {
+    Take consume = take;
+    auto p = alloc(42);
+    return consume(move p);
+}
+```
+
+Here `consume(p)` would copy an owner and fails checking. After
+`consume(move p)` the caller cannot use or free `p`. Async callback
+signatures reject pointer parameters. Borrowed pointers cannot be
+returned, and callback aliases cannot declare a pointer result.
+
 ## Owned options and results
 
 A pointer can refer to a complete `Option<T>` or `Result<T, E>`. This

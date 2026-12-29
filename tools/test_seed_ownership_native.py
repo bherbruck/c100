@@ -55,6 +55,9 @@ def fixtures():
     yield objects.IMMEDIATE, 42
     yield tagged.IMMEDIATE, 42
     yield scalar.IMMEDIATE_TRAP, b"T0006"
+    yield scalar.POINTER_CALLS, 42
+    yield scalar.POINTER_LAYOUTS, 42
+    yield scalar.POINTER_TRAP, b"T0004"
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42
     yield scalar.THIN_SLOTS, 42
@@ -231,7 +234,8 @@ def check(folder, compiler, tools):
                       'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
-        if source in (scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP):
+        if source in (scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP,
+                      scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP):
             assert command([compiler, "--interpret"], source.encode(), status) == reference[1 if status else 0]
         if source == PACKED:
             assert b"getelementptr i8, ptr %x" in ir
@@ -246,6 +250,10 @@ def check(folder, compiler, tools):
                 data = (prefix+"i32 main(){"+text+"return 0;}").encode()
                 error = command([compiler], data, 1)
                 assert error.startswith(code.encode()+b" at ["), (text, error)
+    for code, cases in scalar.POINTER_ERRORS.items():
+        for text in cases:
+            error = command([compiler], (scalar.POINTER_PREFIX + text).encode(), 1)
+            assert error.startswith(code.encode()+b" at ["), (text, error)
     failures(folder, compiler, tools)
 
 

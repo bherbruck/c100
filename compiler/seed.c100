@@ -30626,8 +30626,8 @@ void function(i32 pass) {
     }
 }
 
-// Named callback types accept data parameters, optionally named, and
-// data or void results. Collect them before parsing any signatures so
+// Named callback types accept optional parameter names and
+// data, thin callback or void results. Collect them before parsing any signatures so
 // declarations may use a later alias. Check predicates before instance
 // comparison on generic graphs, during call discovery otherwise.
 void callbackType(bool check) {
@@ -30659,10 +30659,11 @@ void callbackSignature(i32 s, bool check) {
                 if (peek() == ID) { advance(); }
                 ownershipFailure(RES_STORAGE, start(first), finish(at() - 1));
             }
-            // Both synchronous forms may forward callback arguments.
-            // Closure values are never signature types. The ordinary
-            // argument checker still requires a nonescaping fn_ref.
-            if (!dataType(input) && !((kind(begin)==FN || kind(begin)==REF_SIG) && input<0)) {
+            // Synchronous signatures carry the exact access mode. The
+            // ordinary argument checker enforces moves, loan conflicts
+            // and nonescaping fn_ref arguments at every indirect call.
+            bool sync=kind(begin)==FN || kind(begin)==REF_SIG;
+            if (!dataType(input) && !(sync && (input<0 || pointer(input)))) {
                 reject(400,first);
             }
             count = count + 1;
@@ -31252,9 +31253,14 @@ i32 defineCallback(i32 s, i32 depth) {
     i32 t = firstType(s);
     i32 n = io_get(ARITY, s);
     while (true) {
-        i32 child = defineField(ty, depth + 1, s);
+        // Even a pointer needs the pointee typedef before the signature.
+        // Follow the dependency through the same recursion guard as a
+        // value parameter, including a pointer back to this callback.
+        i32 item=ty;
+        if (pointer(item)) { item=pointee(item); }
+        i32 child = defineField(item, depth + 1, s);
         if (height <= child) { height = child + 1; }
-        if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
+        ensureSlot(ty);
         if (n == 0) { break; }
         ty = namedType(t);
         t = nextType(t);
@@ -31407,7 +31413,11 @@ void resolveLayouts(bool define) {
 // closing bracket or pointer suffix. Keep callback promises local.
 void aliasSyntax(i32 t) {
     i32 after = inlineSlotEnd(t) + 1;
-    if (kind(after) != 59) { reject(100,after); }
+    if (kind(after) != 59) {
+        save(CURSOR,after);
+        expectedSyntax(59);
+        reject(100,after);
+    }
 }
 
 void aliasName() {

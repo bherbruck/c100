@@ -95,9 +95,11 @@ Each callback occupies one cell. A stored record or fixed array can hold
 Signature dependencies count toward depth even though the function
 body occupies no space in the record.
 
-Synchronous callback aliases take data, thin callback or
-[borrowed callback](seed-borrowed.md) parameters and return data,
-a thin callback or `void`.
+Synchronous callback aliases take data,
+[pointer](seed-ownership.md#pointer-parameters-in-callbacks), thin callback
+or [borrowed callback](seed-borrowed.md) parameters and return data,
+a thin callback or `void`. A pointer parameter adds its pointee to the
+signature dependencies, including when the pointee is another callback.
 When a signature itself contains a callback sequence, use the same
 element declaration on both sides of the signature. The seed treats
 such nested sequence types by identity. A borrowed `fn_ref`
