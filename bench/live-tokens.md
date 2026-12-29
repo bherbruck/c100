@@ -83,3 +83,54 @@ its paired baseline. To repeat, keep the same input and build the
 cached engine above twice in separate directories, first from de5bd7f
 and then from 0508109. Supply those engines to the same benchmark in
 that order.
+
+## Declaration passes on the compiler source
+
+In [31 paired edits](live-declarations.json) to `digit` in the 2,008-function
+compiler, each build checked 46 functions and reused 1,962. The edited
+compiler won 29 pairs on this shared host. Median latency through the
+first interpreted call fell 13.6%. CPU time for the whole session fell
+12.6%. Both the single cold load and the single rejected edit took longer.
+Peak process memory rose 772 KiB.
+
+| Compiler | Median ms | P95 ms | Session CPU ms | Cold ms | Rejection ms | Peak process KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 3b03bd7 | 687.20 | 917.49 | 8,558.58 | 2,723.18 | 770.10 | 59,748 |
+| f5fdcbc | 593.87 | 732.25 | 7,479.59 | 2,796.16 | 904.54 | 60,520 |
+
+The benchmark uses Linux `wait4` for user and system CPU time. This
+includes startup, two warmup edits, the measured calls, the failed edit,
+rollback check, exit and reaped descendants. Wall times exclude initial
+loading and warmups. These measurements use a different compiler input
+from the preceding experiments.
+
+The declaration passes save the end of each balanced block at its
+opening token in the candidate's unused instruction site column. A
+failed scan publishes nothing. Emitted instructions replace temporary
+negative markers with their own source sites. No marker crosses a
+reload. The second change narrows syntax classification to rescanned
+tokens and both neighbors. This covers pointer stars, tagged types
+and captures. Only a previous positive decision for the same classifier
+can cover an unchanged range. Every candidate still checks declarations
+and goes through ordinary body reuse and publication checks.
+
+Reproduce with the standalone 0.131 installation in `release`, LLVM
+19.1.7, GNU ld and a checkout containing both revisions. Adjust the CPU
+number if needed. The benchmark driver is an independent Python test.
+
+```sh
+set -eu
+mkdir -p build/declarations
+git show 3b03bd7:compiler/seed.c100 >build/declarations/base.c100
+git show f5fdcbc:compiler/seed.c100 >build/declarations/edit.c100
+for name in base edit; do
+    path=build/declarations/$name
+    "$release/bin/c100-ir" --compiler <"$path.c100" >"$path.ll"
+    llc -filetype=obj -O=2 -o "$path.o" - <"$path.ll"
+    ld -static -e _start --build-id=none --fatal-warnings -o "$path" "$path.o"
+    "$path" --compiler <"$path.c100" >"$path.repeat"
+    cmp "$path.ll" "$path.repeat"
+done
+taskset -c 3 python3 bench/live-compiler.py build/declarations/base \
+    build/declarations/edit build/declarations/base.c100 --rounds 31 --reuse-both
+```
