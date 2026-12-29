@@ -607,6 +607,13 @@ It takes the argument stack and count, with callbacks to match an option,
 prepare entry descriptors, start an independent graph observation and
 publish a complete selection. An unrecognized operation continues to the
 next handler. A malformed editor request stops before reading input.
+The compiler-only `//+prfs` block stages proof requests. Three scalars
+describe the argument stack, count and editor scope. Four callbacks
+match an option, read a bounded artifact, stage the function name and
+publish the interface, reader and artifact length. Stream replay uses
+the evidence after the source separator. Editor and project replay read
+descriptor 6. An invalid artifact still reaches the proof checker and
+receives the usual proof diagnostic.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function

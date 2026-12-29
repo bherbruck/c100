@@ -616,9 +616,12 @@ def project_proofs(folder, stream, zero):
     assert b"call p numbers.accuracy product x y" in good
     expected = json.loads(run(folder, zero, "replay-proof", src, "blend", proof, "--root", graph, "--json"))
     expected.pop("trusted")
-    for suffix in ("", "-locked"):
-        issue = "--certify-project"+suffix
-        replay = "--replay-proof-project"+suffix
+    goals = command("--proof-goals-project-locked")
+    assert goals.startswith(b"C100-CERT 1\n") and goals.endswith(b"\0")
+    assert goals.count(b"C100-LEMMA 1\n") == 2
+    for issue, replay in (("--certify-project", "--replay-proof-project"),
+                          ("--certify-project-locked", "--replay-proof-project-locked"),
+                          ("--editor-certify", "--editor-replay")):
         assert command(issue) == good
         report = json.loads(command(replay))
         report.pop("trusted")
@@ -635,6 +638,7 @@ def project_proofs(folder, stream, zero):
     # No import authority is granted by the original single-file modes.
     assert run(folder, stream, "--certify", "blend", data=main, status=1).startswith(b"E0301 ")
     helper.write_bytes(product+b"\n")
+    assert command("--proof-goals-project-locked", status=1).startswith(b"E0304 ")
     assert command("--certify-project") == good
     assert command("--replay-proof-project-locked", status=1).startswith(b"E0304 ")
     helper.write_bytes(product.replace(b"1000000000)", b"999999999)"))
