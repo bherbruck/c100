@@ -1,5 +1,7 @@
 # Moving instructions during compiler edits
 
+See also the [declaration and formatting measurements](compiler-declarations.md).
+
 Restoring the three VM instruction columns at their new addresses
 reduced mean CPU time by 8.6% on an edit that moves instructions.
 The compiler still visits every copied instruction. It remaps calls,
