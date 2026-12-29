@@ -2390,24 +2390,32 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
             data = ("module sizes;" + rows + put + main).encode()
             assert bool(run(stream, mode, data=data, status=int(width > 1024))) == (width == 1024)
 
-    # A shared child on both branches must not trigger 2**32 visits.
+    # A shared child on both branches must not trigger 2**48 visits.
     aliases = "module tags;type X0=i32;" + "".join(
         f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32))
     for mode in ("--transform", "--transform-aarch64"):
         body = "X32 echo(X32 x){return x;}X32 readTag(X32* p){return *p;}" + reader
         # The second DAG also uses the signature equivalence table.
-        for graph in (aliases, aliases.replace("type X0=i32;", "type X0=fn()->i32;")):
-            assert run(stream, mode, data=(graph + body).encode())
-            assert not run(stream, mode, data=(graph + "type TooDeep=Option<X32>;" +
-                                               body).encode(), status=1)
+        assert run(stream, mode, data=(aliases + body).encode())
+        callbacks = aliases.replace("type X0=i32;", "type X0=fn()->i32;")
+        assert run(stream, mode, data=(callbacks + body).encode())
+        assert not run(stream, mode, data=(callbacks + "type TooDeep=Option<X32>;" +
+                                           body).encode(), status=1)
+
+        deeper = aliases + "".join(
+            f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32, 48))
+        wide = body.replace("X32", "X48")
+        assert run(stream, mode, data=(deeper + wide).encode())
+        assert not run(stream, mode, data=(deeper + "type TooDeep=Option<X48>;" +
+                                           wide).encode(), status=1)
 
         # The spelling of an exclusive tagged pointer is scanned before
         # resolution. Both passes enforce the same nesting limit.
-        for depth in (32, 33):
+        for depth in (32, 33, 48, 49):
             item = "Option<" * depth + "i32" + ">" * depth
             src = f"module deep;void f(mut {item}* p){{*p=None;}}i32 main(){{return 42;}}"
-            output = run(stream, mode, data=src.encode(), status=int(depth > 32))
-            assert bool(output) == (depth == 32)
+            output = run(stream, mode, data=src.encode(), status=int(depth > 48))
+            assert bool(output) == (depth <= 48)
 
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.

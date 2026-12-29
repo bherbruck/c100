@@ -277,11 +277,11 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     # Depth must include already interned aliases. A repeated child DAG
     # must neither double storage nor force exponential typedef emission.
     aliases = "module tags;type X0=i32;"
-    for i in range(32):
+    for i in range(48):
         aliases += f"type X{i+1}=Result<X{i},X{i}>;"
-    path.write_text(aliases + "X32 echo(X32 x){return x;}")
+    path.write_text(aliases + "X48 echo(X48 x){return x;}")
     check(path, stages=STAGES[1:])
-    path.write_text(aliases + "type TooDeep=Option<X32>;")
+    path.write_text(aliases + "type TooDeep=Option<X48>;")
     check(path, "E0200", STAGES[1:])
     # Each nested callback consumes one layout level in addition to
     # the enclosing tag. Inline spelling must preserve the same bound.

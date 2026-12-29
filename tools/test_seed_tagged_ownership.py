@@ -309,11 +309,11 @@ def main():
             assert out.read_bytes() == b"previous output"
 
         # Pointer decoration preserves the tagged layout depth limit.
-        for depth in (32, 33):
+        for depth in (32, 33, 48, 49):
             tag = "Option<"*depth+"u8"+">"*depth
             src.write_text(f"module depth;i32 main(){{own {tag}* p=alloc(None);free(p);return 0;}}")
             check(src, stages=STAGES[:1])
-            check(src, "E0200" if depth == 33 else None, stages=STAGES[1:])
+            check(src, "E0200" if depth == 49 else None, stages=STAGES[1:])
 
         # A shared pointer to a tagged value can cross a lifted lambda interface.
         src.write_text(PREFIX+"i32 main(){T v=None;auto p=&v;"

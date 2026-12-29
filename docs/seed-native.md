@@ -123,7 +123,8 @@ The compiler embeds [`mapCells`](../tools/pack-ir.c100) in programs that
 allocate or free owners or need [import scratch](seed-imports.md). The
 checked C100 function validates a positive word count before multiplying
 by eight. The owner ceiling is 1,055 words, enough for a 1,023-word
-record plus 32 tag words. The independent
+record plus 32 tag words. A tagged value with only scalar leaves
+uses at most 49 words, including its 48 possible tags. The independent
 type, temporary and nesting limits still apply. The compiler supplies
 the same private width for allocation and release. A 2,048-byte
 array requires 256 words. Larger non-byte array parameters remain

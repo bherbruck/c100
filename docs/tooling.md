@@ -131,9 +131,10 @@ relative filename and its bytes. Qualified names come from bounded
 identifier tokens, excluding comments and spaces. The original byte
 range still covers the full expression or import clause.
 
-Generic expansion can hit the standalone
-tagged type limit of 32 before the independent specialization depth of
-48. The two compilers report the limit they actually reached. The [diagnostic suite](../tools/test_seed_diagnostics.py)
+Repeated scalar `Option` expansion reaches the same 48-instance limit
+on both paths. More than one tagged layer per call can exhaust the
+[standalone storage limits](../compiler/README.md) sooner.
+The [diagnostic suite](../tools/test_seed_diagnostics.py)
 covers incomplete headers, bodies and imported files. It compares
 whole JSON reports on the acceptance manifest. Broader comparisons
 of wording and secondary diagnostics remain open.
