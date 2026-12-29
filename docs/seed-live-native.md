@@ -289,7 +289,12 @@ Free siblings coalesce before another allocation can reuse them.
 
 Heap and stack operands have disjoint guest index ranges. Every
 projected load or store checks the whole payload range and the full
-stack operand before copying. Heap exhaustion traps at the allocating
+stack operand before copying. The resident worker includes the checked
+`livePayload` policy even if the first generation has no allocations.
+It checks the stack operand first, then checks the heap address and
+width before reading a cell's extent. An extent that runs past the heap
+is invalid. The adapter reports a failed check at the guest source span.
+Heap exhaustion traps at the allocating
 expression with `T0007`. Copying the value onto a full operand stack
 still traps with `T0010`, and the usual call limit traps with `T0011`.
 A normal return to the command dispatcher requires an empty heap.
@@ -753,7 +758,9 @@ guest objects and compare the trap ranges against the interpreter.
 Heap tests compare owner transfers, depth, scratch and allocation failures,
 locked imports, first-use patches and rollback. Modified copies of the
 guest image exercise interior and wrong-width releases, double release,
-overlapping padding, stale reads and leaked owners.
+overlapping padding, stale reads, corrupt extents and leaked owners.
+They also verify that an exhausted operand stack takes precedence over
+an invalid heap address and that both traps retain their guest spans.
 Thin function tests replace and remove private dispatch targets,
 check trap ranges and locked imports, and inject invalid selectors
 into isolated copies of emitted code to check runtime rejection.
