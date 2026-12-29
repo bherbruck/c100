@@ -681,8 +681,80 @@ pub u64 commit(u64 bits,i32 n,slice_mut<f64> out){
                     assert bytes(values) == bytes(before)
 
 
+def export_magnitude_edges(folder, stream):
+    """Check the two independent frame bits for abs of a pending local."""
+    import ctypes as ct
+
+    # A magnitude is allowed to stay raw only until a read that can
+    # distinguish encodings. An observer of its *source* is independent.
+    # Frame slots are linked in reverse order, so marks below list y, x.
+    cases = [
+        ("arithmetic", [1, 1], "return read(y*1.0);"),
+        ("compare", [1, 1], "if(abs(x)>y){return 0;}return read(y*1.0);"),
+        ("observe", [0, 1], "return read(y);"),
+        ("alias", [0, 1], "return peek(&(y));"),
+        ("capture", [0, 1], "auto f=fn[&y]()->u64{return read(y);};return f();"),
+        ("source", [1, 0], "if(n==1){return read(x);}return read(y*1.0);"),
+        ("join", [0, 1], "if(n==1){y=f64_from_bits(bits);}return read(y);"),
+        ("second", [0, 0], "if(n==1){y=abs(x);}return read(y);"),
+    ]
+    source = """module magnitudes;
+u64 read(f64 x){return f64_bits(x);}
+u64 peek(f64* p){return read(*p);}
+""" + "\n".join(
+        "pub u64 "+name+"(u64 bits,i32 n){f64 x=f64_from_bits(bits)/1.0;f64 y=abs(x);"+body+"}"
+        for name, _, body in cases) + """
+pub u64 backedge(u64 bits,i32 n){
+    f64 x=f64_from_bits(bits)/1.0;
+    u64 resultbits=0;
+    i32 i=0;
+    while(i<=n){
+        f64 y=abs(x);
+        resultbits=read(y);
+        x=f64_from_bits(bits);
+        i=i+1;
+    }
+    return resultbits;
+}
+"""
+    for width, word, suffix, inf, canonical in [
+            (32, ct.c_uint32, "IIi", 0x7f800000, 0x7fc00000),
+            (64, ct.c_uint64, "LLi", 0x7ff0000000000000, 0x7ff8000000000000)]:
+        ir = clean(stream, "--c-api", data=source.replace("64", str(width)).encode(), isolated=True)
+        marks = re.findall(rb"%delay\d+ = or i1 false, ([01])", ir)
+        assert list(map(int, marks)) == [m for _, pair, _ in cases for m in pair]+[0, 0], marks
+        sign = 1 << (width-1)
+        for level in ("0", "2"):
+            module = ir
+            if level == "2" and OPT:
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+            obj = folder / f"magnitudes-{width}-{level}.o"
+            library = obj.with_suffix(".so")
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level, "-o", obj, "-", data=module)
+            clean(os.environ.get("C100_LD") or "ld", "-shared", "-z", "defs", obj, "-o", library)
+            lib = ct.CDLL(str(library.resolve()))
+            for name in [name for name, _, _ in cases]+["backedge"]:
+                fn = getattr(lib, "c100abi1_magnitudes_"+name+"_"+suffix)
+                fn.argtypes = (word, ct.c_int32, ct.POINTER(word))
+                fn.restype = ct.c_int32
+                for bits in (sign | (inf+17), canonical+31, sign, sign | 1, sign | inf, inf):
+                    mag = bits & (sign-1)
+                    for n in (0, 1):
+                        expected = canonical if mag > inf else mag
+                        if name == "join" and n:
+                            expected = bits
+                        if name == "backedge" and n:
+                            expected = mag
+                        if name == "source" and n and mag <= inf:
+                            expected = bits
+                        result = word(19)
+                        assert not fn(bits, n, ct.byref(result))
+                        assert result.value == expected, (width, level, name, bits, n, result.value)
+
+
 def floating_environment(folder, stream, zero):
     export_nan_edges(folder, stream)
+    export_magnitude_edges(folder, stream)
     export_guard_counts(folder, stream)
     guard_counts(folder, stream, zero)
     # A trusted C call changes just one control after an earlier valid

@@ -39123,8 +39123,18 @@ bool irPendingFloat(i32 name) {
     return link<= -2 && link> -2-2*TOKEN_CELLS;
 }
 
+// The link band after the disabled band represents a local
+// initialized from abs of an arithmetic local. It may carry a raw
+// payload only when *every* read is insensitive to that payload.
+// In particular its own value must never be canonicalized on read:
+// the source may be revoked later and carry arbitrary input bits.
+bool irMagnitudeLocal(i32 name) {
+    i32 link=io_get(NATIVE_NAMES,name);
+    return link<= -2-3*TOKEN_CELLS && link> -2-4*TOKEN_CELLS;
+}
+
 void irEagerFloat(i32 name) {
-    if (irApi() && irPendingFloat(name)) {
+    if (irApi() && (irPendingFloat(name) || irMagnitudeLocal(name))) {
         i32 prev=(-2-io_get(NATIVE_NAMES,name))%TOKEN_CELLS;
         set(NATIVE_NAMES,name,-2-prev-2*TOKEN_CELLS);
     }
@@ -39156,8 +39166,30 @@ i32 irObserveFloat(i32 name,i32 ty,i32 raw) {
     return resultBits;
 }
 
+i32 irDelayedValue(i32 name,i32 ty,i32 raw,i32 packed) {
+    i32 value=irFresh();
+    irDef(value); /* select i1  */ irText2(3590076602974417651,32); irDelayName(name);
+    /* ,  */ irText(4140); irValue(ty,raw); /* ,  */ irText(4140); irValue(ty,packed); irByte(10);
+    return value;
+}
+
 i32 irFloatStore(i32 name,i32 ty,i32 root,bool fresh) {
     i32 op=kind(root);
+    if (op==ABS && (fresh || irMagnitudeLocal(name))) {
+        i32 arg=io_get(RIGHT,root);
+        if (kind(arg)==ID && irPendingFloat(io_get(LEFT,arg))) {
+            // Count this as an ordinary observation of the source.
+            // The target's independent frame bit may discard that
+            // observation, but only if the target never escapes.
+            if (fresh) { set(NATIVE_NAMES,name,-2-3*TOKEN_CELLS-io_get(NATIVE_NAMES,name)); }
+            i32 source=io_get(LEFT,arg);
+            i32 raw=irFresh();
+            irDef(raw); /* load  */ irText(8801253356); irType(ty); irSlot(source);
+            i32 observed=irObserveFloat(source,ty,raw);
+            i32 input=irDelayedValue(name,ty,raw,observed);
+            return irFloatOperation(root,op,ty,input,0,0);
+        }
+    }
     bool binary=(op==43 || op==45 || op==42 || op==47) && io_get(LEFT,root)!=0;
     if (!binary && !floatLeaf(root)) {
         irEagerFloat(name);
@@ -39167,10 +39199,7 @@ i32 irFloatStore(i32 name,i32 ty,i32 root,bool fresh) {
     if (!binary || !irPendingFloat(name)) { return irExpr(root,0); }
     i32 raw=irFloatInput(root,0,ty);
     i32 packed=irPack(ty,irUnpack(ty,raw));
-    i32 value=irFresh();
-    irDef(value); /* select i1  */ irText2(3590076602974417651,32); irDelayName(name);
-    /* ,  */ irText(4140); irValue(ty,raw); /* ,  */ irText(4140); irValue(ty,packed); irByte(10);
-    return value;
+    return irDelayedValue(name,ty,raw,packed);
 }
 
 void irStore(i32 name, i32 ty, i32 root, bool fresh) {
@@ -41937,11 +41966,19 @@ i32 irFloatBinary(i32 t, i32 k, i32 a, i32 b, bool intermediate) {
 // An immediate input of same-format arithmetic or comparison cannot
 // expose a NaN payload. Arithmetic propagates NaNs and comparisons are
 // unordered. Keep the original rounding, order and control check on every
-// operation. Stop at signs, conversions, calls and all other expressions.
+// operation. Only direct C exports may look through abs. Stop at
+// negation, conversions, calls and all other expressions.
 i32 irFloatInput(i32 t, i32 depth, i32 k) {
     if (depth > 128) { reject(700,t); }
     i32 op = kind(t);
-    if (op==ID && irApi() && reg(CLAUSE)!=ENSURES && irPendingFloat(io_get(LEFT,t))) {
+    // abs preserves the NaN class. Recurse only when its result is
+    // itself an input here, never for observable sign operations.
+    if (op==ABS && irApi() && valueType(t)==k) {
+        i32 input=irFloatInput(io_get(RIGHT,t),depth+1,k);
+        return irFloatOperation(t,op,k,input,0,0);
+    }
+    if (op==ID && irApi() && reg(CLAUSE)!=ENSURES &&
+        (irPendingFloat(io_get(LEFT,t)) || irMagnitudeLocal(io_get(LEFT,t)))) {
         i32 raw=irFresh();
         irDef(raw); /* load  */ irText(8801253356); irType(k); irSlot(io_get(LEFT,t));
         return raw;
@@ -43443,7 +43480,10 @@ i32 irExpr(i32 t, i32 depth) {
             if (op == RESULT) { /* , ptr %out\n */ irText2(8493389805346623532,1396); }
             else {
                 irSlot(a);
-                if (irApi() && floatType(k) && irPendingFloat(a)) { return irObserveFloat(a,k,v); }
+                if (irApi() && floatType(k)) {
+                    if (irPendingFloat(a)) { return irObserveFloat(a,k,v); }
+                    if (irMagnitudeLocal(a)) { irEagerFloat(a); }
+                }
             }
         } else {
             /* or  */ irChars(111114032); irType(k); /*  0,  */ irText(67835936);
@@ -43543,7 +43583,7 @@ void irFinishFrame() {
         i32 link=io_get(NATIVE_NAMES,name);
         if (irApi() && link<= -2) {
             irDelayName(name); /*  = or i1 false,  */ irText2(2333890482161589920,142276671779046);
-            if (irPendingFloat(name)) { irByte(49); } else { irByte(48); }
+            if (irPendingFloat(name) || irMagnitudeLocal(name)) { irByte(49); } else { irByte(48); }
             irByte(10);
             link=(-2-link)%TOKEN_CELLS;
         }
