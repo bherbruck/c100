@@ -28,6 +28,7 @@ const i32 OUTPUT = 7;
 const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 THREAD_FLAG = 298;
+const i32 SERIAL_FLAG = 299;
 const i32 TEST = 10;
 const i32 DIST = 184;
 const i32 SELF_REBUILD = 70;
@@ -314,6 +315,8 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size == 11 && a == 45045105 && b == 110112117 && c == 116045116 && triple(start+9,end) == 99112000) { return TCP_INPUT; }
     // --opt
     if (size == 5 && a == 45045111 && b == 112116000) { return OPT; }
+    // --serial
+    if (size==8 && a==45045115 && b==101114105 && c==97108000) { return SERIAL_FLAG; }
     // --threads
     if (size==9 && a==45045116 && b==104114101 && c==97100115) { return THREAD_FLAG; }
     // --print-result
@@ -340,6 +343,10 @@ const i32 REPORT_BACKEND = 181;
 const i32 VERIFY = 1;
 const i32 VERIFY_PIN = 2;
 const i32 WRITE_PIN = 3;
+const i32 SERIAL_TRANSLATE = 300;
+const i32 SERIAL_TRANSLATE_PIN = 301;
+const i32 SERIAL_TRANSLATE_PRINT = 302;
+const i32 SERIAL_TRANSLATE_PIN_PRINT = 303;
 const i32 THREAD_TRANSLATE = 294;
 const i32 THREAD_TRANSLATE_PIN = 295;
 const i32 THREAD_TRANSLATE_PRINT = 296;
@@ -603,7 +610,7 @@ i32 testPlan(i32 end) {
     i32 count = 0;
     i32 index = 1;
     bool options = true;
-    bool threads=false;
+    i32 workers=0;
     while (io_read(end+1) != 0) {
         i32 start = end+1;
         end = limit(start);
@@ -615,9 +622,9 @@ i32 testPlan(i32 end) {
                 continue;
             }
             i32 key = keyword(start,end);
-            if (key==THREAD_FLAG) {
-                if (threads) { return 2; }
-                threads=true;
+            if (key==THREAD_FLAG || key==SERIAL_FLAG) {
+                if (workers!=0) { return 2; }
+                workers=key;
                 continue;
             }
             start = end+1;
@@ -644,9 +651,9 @@ i32 testPlan(i32 end) {
     }
     if (io_read(end+2) != -1) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
-    // Joined workers require an explicit synchronous native test. Never
+    // Worker selectors require an explicit synchronous native test. Never
     // turn an empty list into a request for the installed manifest.
-    if (threads && (task!=0 || count==0 || opt<0)) { return 2; }
+    if (workers!=0 && (task!=0 || count==0 || opt<0)) { return 2; }
     // A file pin applies to one explicit graph, never to a list or
     // the installed manifest. Suite lock directories use --project.
     if (pin!=0 && count!=1) { return 2; }
@@ -665,7 +672,7 @@ i32 testPlan(i32 end) {
     scriptedTask(task,dataArg);
     send(TEST_BATCH);
     if (pin!=0 && opt<0) { send(TEST_VM); }
-    else { applicationActions(TEST,opt,pin!=0,true,threads); }
+    else { applicationActions(TEST,opt,pin!=0,true,workers); }
     send(0);
     i32 i = 0;
     while (i < count) {
@@ -3673,20 +3680,35 @@ void executableSnapshot(bool project,bool pinned,bool guarded,bool cached,bool i
     if (pinned || guarded) { send(SNAPSHOT_REVIEW); }
 }
 
-void applicationActions(i32 command,i32 opt,bool pinned,bool print,bool threads) {
-    // Select the worker implementation only at the translation boundary.
-    // Snapshot, proof replay, final review and publication stay identical.
-    if (threads) {
+// Select the worker implementation only at the translation boundary.
+// Snapshot, proof replay, final review and publication stay identical.
+i32 applicationTranslation(i32 workers,bool pinned,bool print) {
+    if (workers==SERIAL_FLAG) {
         if (print) {
-            if (pinned) { send(THREAD_TRANSLATE_PIN_PRINT); } else { send(THREAD_TRANSLATE_PRINT); }
-        } else {
-            if (pinned) { send(THREAD_TRANSLATE_PIN); } else { send(THREAD_TRANSLATE); }
+            if (pinned) { return SERIAL_TRANSLATE_PIN_PRINT; }
+            return SERIAL_TRANSLATE_PRINT;
         }
-    } else { if (print) {
-        if (pinned) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PRINT); }
-    } else {
-        if (pinned) { send(TRANSLATE_PIN); } else { send(TRANSLATE); }
-    } }
+        if (pinned) { return SERIAL_TRANSLATE_PIN; }
+        return SERIAL_TRANSLATE;
+    }
+    if (workers==THREAD_FLAG) {
+        if (print) {
+            if (pinned) { return THREAD_TRANSLATE_PIN_PRINT; }
+            return THREAD_TRANSLATE_PRINT;
+        }
+        if (pinned) { return THREAD_TRANSLATE_PIN; }
+        return THREAD_TRANSLATE;
+    }
+    if (print) {
+        if (pinned) { return TRANSLATE_PIN_PRINT; }
+        return TRANSLATE_PRINT;
+    }
+    if (pinned) { return TRANSLATE_PIN; }
+    return TRANSLATE;
+}
+
+void applicationActions(i32 command,i32 opt,bool pinned,bool print,i32 workers) {
+    send(applicationTranslation(workers,pinned,print));
     if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     send(LINK);
     if (command==TEST) { send(TEST_RESULT); }
@@ -3777,7 +3799,7 @@ i32 projectLockPlan(bool api,bool entry,i32 pin,i32 task) {
     return io_finish();
 }
 
-i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matrix,bool print,bool reportCheck,bool threads) {
+i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matrix,bool print,bool reportCheck,i32 workers) {
     if (matrix) {
         // Each child gets its own bounded test process. Pin the same
         // graph for both translations even without a caller lock set.
@@ -3804,8 +3826,19 @@ i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matr
     }
     if (command==INTERPRET) { send(VM_RUN); return io_finish(); }
     if (command==TEST && opt<0) { send(TEST_VM); return io_finish(); }
-    applicationActions(command,opt,pinned,print || command==TEST,threads);
+    applicationActions(command,opt,pinned,print || command==TEST,workers);
     return io_finish();
+}
+
+// Keep profile exclusions independent of option order and resolve
+// them before sending any path selectors or actions to the adapter.
+bool validProjectProfile(bool entry,bool api,bool local,bool imports,bool core,
+                         bool print,i32 task,i32 guards,i32 nativeCache,i32 workers) {
+    if (workers!=0 && (api || imports || core || local || task!=0 || nativeCache!=0)) { return false; }
+    if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0)) { return false; }
+    if (imports && (!entry || api || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return false; }
+    if (core && (!entry || api || imports || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return false; }
+    return true;
 }
 
 i32 projectPlan(i32 command,i32 start) {
@@ -3821,7 +3854,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool core=false;
     i32 target=0;
     bool native=command==RUN || command==BUILD;
-    bool threads=false;
+    i32 workers=0;
     bool scripted=native || command==TEST || command==EMIT_LLVM || command==INTERPRET;
     bool trace=false;
     i32 seed=0;
@@ -3896,7 +3929,7 @@ i32 projectPlan(i32 command,i32 start) {
             entry=true;
             continue;
         }
-        if (key==THREAD_FLAG && (native || command==TEST) && !threads) { threads=true; continue; }
+        if ((key==THREAD_FLAG || key==SERIAL_FLAG) && (native || command==TEST) && workers==0) { workers=key; continue; }
         if ((key==LOOPBACK || key==LOOPBACK_TLS) && !local && (native || command==LOCK)) {
             local=true;
             secure=key==LOOPBACK_TLS;
@@ -4007,7 +4040,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
     if (matrix && opt>=0) { return 2; }
-    if (threads && command==TEST && opt<0) { return 2; }
+    if (workers!=0 && command==TEST && opt<0) { return 2; }
     if (!validTrace(trace,seed,steps,task,input,print,opt,guards)) { return 2; }
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
@@ -4015,15 +4048,12 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==EMIT_LLVM && guards!=0 && !api) { return 2; }
     if (task!=0 && (api || backend!=0 || (!entry && command!=TEST))) { return 2; }
     if ((credentials!=0)!=(secure && command==RUN) || (secure && input!=0)) { return 2; }
-    if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0 ||
-        (input!=0 && (command!=RUN || input!=FILE_INPUT)))) { return 2; }
+    if (local && input!=0 && (command!=RUN || input!=FILE_INPUT)) { return 2; }
     if ((input!=0 && task==0 && !local) || (print && input>=STDIN)) { return 2; }
     bool imports=importProfile || adapter!=0 || object!=0 || (command==C_HEADER && !api);
-    if (imports && (!entry || api || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return 2; }
-    if (threads && (api || imports || core || local || task!=0 || nativeCache!=0)) { return 2; }
+    if (!validProjectProfile(entry,api,local,imports,core,print,task,guards,nativeCache,workers)) { return 2; }
     if (reportCheck && (imports || api)) { return 2; }
     if (target!=0 && !core) { return 2; }
-    if (core && (!entry || api || imports || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return 2; }
     if (!api && (exports!=0 || (!imports && declarations!=0))) { return 2; }
     send(index); send(3); send(pin); send(output);
     // Select the platform lock writer independently of the entry action.
@@ -4079,7 +4109,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (backend!=0) { service=PROJECT_NATIVE; }
         return servicePlan(service,grow,backend,0,guards,derive,0,0,index);
     }
-    return projectExecution(command,opt,pin,guards,entry,matrix,print,reportCheck,threads);
+    return projectExecution(command,opt,pin,guards,entry,matrix,print,reportCheck,workers);
 }
 
 // The private --symbols entry validates a complete tests/manifest.json
@@ -7843,7 +7873,7 @@ i32 filePlan(i32 command, i32 end) {
     if (end < 0) { return 2; }
     i32 nativeCache=0;
     bool native = command == BUILD || command == RUN;
-    bool threads=false;
+    i32 workers=0;
     bool publish = command == BUILD || command == LOCK;
     i32 root = 0;
     i32 pin = 0;
@@ -7876,7 +7906,7 @@ i32 filePlan(i32 command, i32 end) {
         if (end < 0) { return 2; }
         index = index+1;
         i32 key = keyword(start,end);
-        if (key==THREAD_FLAG && native && !threads) { threads=true; continue; }
+        if ((key==THREAD_FLAG || key==SERIAL_FLAG) && native && workers==0) { workers=key; continue; }
         if ((key == LOOPBACK || key == LOOPBACK_TLS) && !local && (native || command == LOCK)) {
             local = true;
             secure = key == LOOPBACK_TLS;
@@ -8004,7 +8034,7 @@ i32 filePlan(i32 command, i32 end) {
                  object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && (exports!=0 || (command==C_HEADER && guards!=0))) { return 2; }
     if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
-    if (threads && (api || importProfile || adapter!=0 || object!=0 || core || local || task!=0 || nativeCache!=0)) { return 2; }
+    if (workers!=0 && (api || importProfile || adapter!=0 || object!=0 || core || local || task!=0 || nativeCache!=0)) { return 2; }
     if (reportCheck && (api || importProfile)) { return 2; }
     if (declarations!=0 && !api && !importProfile && adapter==0 && object==0) { return 2; }
     if ((importProfile || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
@@ -8055,7 +8085,7 @@ i32 filePlan(i32 command, i32 end) {
         return io_finish();
     }
     if (!local) {
-        applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,threads);
+        applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,workers);
         return io_finish();
     }
     loopbackPlan(secure,pin!=0);

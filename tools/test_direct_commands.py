@@ -54,6 +54,31 @@ def verify(planner):
                 actual = invoke(planner, data, 0)
                 assert list(map(int, actual.split())) == expected, (args, actual)
                 runs += 1
+    # Worker selection changes the translation step only. Keep the
+    # private graph snapshot for applications and suite review for tests.
+    for mode, pin, printed in product(("--threads","--serial"), (False,True), (False,True)):
+        for verb in ("build","run","test"):
+            if printed and verb=="test":
+                continue
+            args=[verb,"--project","app",mode,"--opt","2"]
+            if pin:
+                args.extend(["--locked","pins"])
+            if printed:
+                args.append("--print-result")
+            if verb=="build":
+                args.extend(["-o","out"])
+            expected=[len(args),3,8 if pin else 0,len(args) if verb=="build" else 0]
+            action=294 if mode=="--threads" else 300
+            if verb=="test":
+                expected.extend([62,action+2+int(pin),9,10,14])
+            else:
+                expected.extend([61,290,action+1+2*int(printed),9,10,11 if verb=="build" else 12])
+            frame=("\0".join(args)+"\0\0").encode()
+            assert list(map(int,invoke(planner,frame,0).split()))==expected,args
+            for mixed in (mode,"--threads" if mode=="--serial" else "--serial"):
+                bad=("\0".join([*args,mixed])+"\0\0").encode()
+                assert invoke(planner,bad,2)==b"",args
+
     # Keep the complete list of obligations ahead of the JSON action.
     head = b"check\0source\0--json\0"
     frame = b"".join(b"--require-cert\0f%d\0cert\0" % i for i in range(32))
@@ -6416,6 +6441,15 @@ esac
             ir=observed.read_bytes()
             assert b'module asm "callq c100_fixture"' in ir and b"@threadSpawn" in ir
             assert b"@poolWorker" not in ir
+        # Reuse exactly the same locks and test files in serial mode.
+        assert test(*file,"--opt","0","--serial").stdout==b"1 passed, 0 failed, 0 errors\n"
+        assert test(*locked,"--serial","--opt","2").stdout==passed
+        ir=observed.read_bytes()
+        assert b'module asm "callq c100_fixture"' in ir and b"@solos70" in ir
+        assert b"@threadSpawn" not in ir and b"@poolWorker" not in ir
+        for args in ([*file,"--opt","0","--threads"],[*locked,"--opt","2","--serial"],locked):
+            p=test(*args,"--serial",status=2)
+            assert not p.stdout and b"TEST " not in p.stderr and not observed.exists(),p
         # A normal native test remains bounded and process-backed.
         assert test(*locked,"--opt","0").stdout==passed
         ir=observed.read_bytes()
@@ -6443,6 +6477,8 @@ esac
         trap=f"T0004 at [{start},{start+len(contract)})".encode()
         trapped=test(*project,"--threads","--opt","2",status=1)
         assert trapped.stdout==b"1 passed, 1 failed, 0 errors\n" and trap in trapped.stderr,trapped
+        serial=test(*project,"--serial","--opt","2",status=1)
+        assert serial.stdout==trapped.stdout and serial.stderr==trapped.stderr,serial
         stale=test(*file,"--threads","--opt","2",status=1,C100_LLC="/missing",C100_LD="/missing")
         assert stale.stdout==b"0 passed, 1 failed, 0 errors\n" and b"E0304" in stale.stderr,stale
         lib.write_bytes(before)
@@ -6496,12 +6532,20 @@ def thread_commands(folder):
             assert "fork(" not in calls, calls
     assert invoke("run", *project, "--threads", "--print-result")==b"42\n"
     assert invoke("run", *pinned, "--threads", status=42)==b""
+    assert invoke("run", *locked, "--serial", "--print-result")==b"42\n"
+    assert invoke("run", *file, "--serial", status=42)==b""
+    invoke("build",*pinned,"--opt","2","--serial","-o",out)
+    serial = subprocess.run([out],capture_output=True,timeout=15)
+    assert (serial.returncode,serial.stdout,serial.stderr)==(42,b"",b""),serial
+    invoke("build",*file,"--serial","--print-result","-o",out)
+    assert subprocess.check_output([out],timeout=15)==b"42\n"
 
     out.write_bytes(b"previous")
     prior=lib.read_bytes()
     lib.write_bytes(prior+b" // stale")
     for target in (pinned,locked):
         assert not invoke("build",*target,"--threads","-o",out,status=1)
+        assert not invoke("build",*target,"--serial","-o",out,status=1)
         assert not invoke("run",*target,"--threads","--print-result",status=1)
     lib.write_bytes(prior)
     for target in (file,project):
@@ -6510,6 +6554,8 @@ def thread_commands(folder):
                     ["--c-object",root/"app.o"]):
             assert not invoke("build",*target,"--threads",*bad,"-o",out,status=2)
         assert not invoke("check",*target,"--threads",status=2)
+        for bad in (["--serial"],["--threads"],["--cache",root/"cache"],["--async","entry"]):
+            assert not invoke("build",*target,"--serial",*bad,"-o",out,status=2)
     assert out.read_bytes()==b"previous" and not (root/"cache").exists()
     assert not list(root.glob(".c100.*"))
     assert invoke("run",*locked,"--print-result","--threads")==b"42\n"

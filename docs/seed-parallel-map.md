@@ -189,6 +189,18 @@ launch, on checked traps and before returning the program result.
 A final shutdown failure reports `T0007` at the last pooled map.
 A batch that was already acknowledged and committed stays committed.
 
+### Force single-worker execution
+
+Use [`--serial`](direct-dist.md#reproduce-a-native-map-on-one-worker)
+to replay a native file or project on one worker with unchanged input
+bytes. The standalone stream forms are `--serial` and `--serial-result`.
+The emitter retains the checked width and length policy, address checks,
+staging buffer, ordered job loop and final commit. It omits launcher,
+join and pool code. Width expressions still run in source order and
+an invalid request traps with `T0006` at the original span. A serial
+worker inherits the same logical depth and arithmetic checks. As with
+a source width of one, worker traps use the caller’s ordinary guard.
+
 ### Joined shared-memory threads
 
 For installed [file and project builds](direct-dist.md#run-a-scalar-map-on-shared-memory-threads)

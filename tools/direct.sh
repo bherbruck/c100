@@ -20,8 +20,8 @@ help_text() {
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
-        'c100 test --project DIR [--locked DIR] [--opt 0|2 [--threads] | --all-backends] [--async NAME [--input-hex HEX]]' \
-        'c100 run|build --project DIR [--locked DIR] [--threads | --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
+        'c100 test --project DIR [--locked DIR] [--opt 0|2 [--threads | --serial] | --all-backends] [--async NAME [--input-hex HEX]]' \
+        'c100 run|build --project DIR [--locked DIR] [--threads | --serial | --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked LOCKDIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \
@@ -38,8 +38,8 @@ help_text() {
         'c100 test --examples' \
         'c100 test [--lint | --opt 0|2 | --all-backends]' \
         'c100 test --manifest FILE [--lint | --opt 0|2 | --all-backends]' \
-        'c100 test [--root DIR] [--opt 0|2 [--threads]] [--async NAME [--input-hex HEX]] [--] FILE ...' \
-        'c100 test FILE --locked PIN [--root DIR] [--opt 0|2 [--threads]] [--async NAME [--input-hex HEX]]' \
+        'c100 test [--root DIR] [--opt 0|2 [--threads | --serial]] [--async NAME [--input-hex HEX]] [--] FILE ...' \
+        'c100 test FILE --locked PIN [--root DIR] [--opt 0|2 [--threads | --serial]] [--async NAME [--input-hex HEX]]' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 fuzz also accepts --save NEW_CASE and --from CASE' \
@@ -101,11 +101,11 @@ help_text() {
         'c100 build FILE --c-api [--c-declarations HEADER] [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'each --c-api command accepts repeated --export NAME selectors' \
         'C library builds accept up to 16 --require-cert NAME[@RULE] CERT pairs with distinct names' \
-        'c100 build FILE [--root DIR] [--locked PIN] [--threads] [--opt 0|2] [--print-result] -o FILE' \
-        'synchronous file and project builds without --threads also accept --cache DIR' \
+        'c100 build FILE [--root DIR] [--locked PIN] [--threads | --serial] [--opt 0|2] [--print-result] -o FILE' \
+        'synchronous file and project builds with default workers also accept --cache DIR' \
         'c100 run FILE --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--root DIR] [--locked PIN]' \
         'c100 run --project DIR --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--locked PINS]' \
-        'c100 run FILE [--root DIR] [--locked PIN] [--threads] [--opt 0|2] [--print-result]' \
+        'c100 run FILE [--root DIR] [--locked PIN] [--threads | --serial] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
         'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.'
 }
@@ -2215,6 +2215,10 @@ perform() {
                     exit "$status"
                 }
                 [ ! -s "$work/lock.err" ] || fail 'unexpected lock diagnostics' ;;
+            300) scratch; compile --serial-project > "$work/module.ll" ;;
+            301) scratch; compile --serial-project-locked > "$work/module.ll" ;;
+            302) scratch; compile --serial-project-result > "$work/module.ll" ;;
+            303) scratch; compile --serial-project-locked-result > "$work/module.ll" ;;
             294) scratch; compile --threads-project > "$work/module.ll" ;;
             295) scratch; compile --threads-project-locked > "$work/module.ll" ;;
             296) scratch; compile --threads-project-result > "$work/module.ll" ;;
@@ -2742,7 +2746,7 @@ case $actions in
             293) lock_writer=--c-imports-lock; review_launch=1 ;;
         esac
         proof_snapshot ;;
-    '47 '*|'5 '*|'7 '*|'295 '*|'297 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
+    '47 '*|'5 '*|'7 '*|'295 '*|'297 '*|'301 '*|'303 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
 esac
 guard_actions=$actions
 while [ "$actions" != "${actions#47 }" ]; do

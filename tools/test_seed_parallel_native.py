@@ -664,6 +664,8 @@ i32 main(){
         for suffix in ("", "-locked"):
             check(None, absent, "--test-case", "--threads-project"+suffix+"-result", printing=6)
             check(None, absent, "--threads-project"+suffix+"-result", printing=5)
+            check(None, absent, "--test-case", "--serial-project"+suffix+"-result", printing=9)
+            check(None, absent, "--serial-project"+suffix+"-result", printing=8)
         check("task", exact)
         check("tas", (0, 1, 0, 0))
         check("ask", (0, 0, 1, 0))
@@ -1016,6 +1018,12 @@ i32 main(){
         "--certificate-coverage-project-locked": (15, 74, 0, 0),
         "--isolated": (8, 142, 0, 0),
         "--isolated-result": (8, 143, 0, 1),
+        "--serial": (8, 8, 0, 7),
+        "--serial-result": (8, 8, 0, 8),
+        "--serial-project": (15, 15, 0, 7),
+        "--serial-project-result": (15, 15, 0, 8),
+        "--serial-project-locked": (18, 18, 0, 7),
+        "--serial-project-locked-result": (18, 18, 0, 8),
         "--threads": (8, 156, 0, 0),
         "--threads-result": (8, 157, 0, 1),
         "--threads-project": (15, 15, 0, 4),
@@ -1232,6 +1240,9 @@ def startup_prefix(folder, stream, tools):
             check(18, "--test-case", "--interpret-project" + suffix)
             check(20, "--test-case", "--project" + suffix + "-print-result")
             check(20, "--test-case", "--threads-project" + suffix + "-result")
+            check(20, "--test-case", "--serial-project" + suffix + "-result")
+            check(2, "--test-case", "--serial-project" + suffix)
+            check(2, "--test-case", "--serial-project" + suffix + "-result", "--async", "run")
             check(2, "--test-case", "--threads-project" + suffix)
             check(2, "--test-case", "--threads-project" + suffix + "-result", "--async", "run")
             check(18, "--test-case", "--eval-project" + suffix, "--async", "run", "0", "1")
@@ -2793,6 +2804,15 @@ run:
         serial = command([stream,"--threads-result"],text.replace(b"add_five, 3",b"add_five, 1"))
         _, direct = compile_module(folder,"direct",serial,level,tools)
         trace(direct,0)
+        # Reproduce the very same source on one worker. Neither a
+        # hidden one-child team nor a task pool is a serial backend.
+        for flag, expected in (("--serial", b""), ("--serial-result", b"0\n")):
+            solo = command([stream,flag],text)
+            assert b"@solos70" in solo and b"@queue0" in solo and b"@works21" in solo
+            for symbol in (b"@threadSpawn", b"@poolWorker", b"@batchChild", b"@batchLaunch", b"@jobClaims"):
+                assert symbol not in solo, symbol
+            _, exe = compile_module(folder,"solo",solo,level,tools)
+            trace(exe,0,expected=expected)
 
 
 def exercise(folder, stream, tools):
@@ -2808,6 +2828,7 @@ def exercise(folder, stream, tools):
         ir = command([stream, "--print-result"], text.encode())
         isolated = command([stream, "--isolated-result"], text.encode())
         threaded = command([stream, "--threads-result"], text.encode())
+        forced_serial = command([stream, "--serial-result"], text.encode())
         for cc in SEEDS:
             assert command([cc, "emit-llvm", src, "--print-result"]) == ir
         for level in (0, 2):
@@ -2831,6 +2852,11 @@ def exercise(folder, stream, tools):
             assert run(fresh, status=status) == reference, ("isolated", name, level)
             _, joined = compile_module(folder, "threads", threaded, level, tools)
             assert run(joined, status=status) == reference, ("threads", name, level)
+            solo=forced_serial
+            if name in ("ordered", "trap-first", "trap-twice", "packed-trap", "depth-trap"):
+                solo=watch_output(solo, name.startswith("packed-"))
+            _, serial_exe = compile_module(folder, "serial", solo, level, tools)
+            assert run(serial_exe, status=status) == reference, ("serial", name, level)
             if name in ("pool", "cancel"):
                 pooled_faults(folder, ir, text, level, tools)
                 # An abnormal worker exit invalidates all staged output
@@ -2869,6 +2895,7 @@ def exercise(folder, stream, tools):
         err = command([stream], text.encode(), 1)
         assert err.startswith(code.encode()+b" at ["), (code, err)
         assert command([stream,"--threads"],text.encode(),1)==err
+        assert command([stream,"--serial"],text.encode(),1)==err
 
 
 # Run the identical policy definitions as ordinary C100 with test workers.
@@ -4006,7 +4033,7 @@ void routingPolicy(){
     #check(editorRoute(91,22,0,0)==0);
 }
 bool startupKey(usize stack,usize index,usize flag){
-    #check(index>=2 && index<=3 && (flag<58 || (flag>=87 && flag<=92)));
+    #check(index>=2 && index<=3 && (flag<58 || (flag>=87 && flag<=94)));
     if(index==2){return flag==stack/100;}
     return flag==stack%100;
 }
@@ -4027,7 +4054,9 @@ void prefixPolicy(){
     #check(startupPrefix(3237,3,startupKey)==-1);
     #check(startupPrefix(3291,3,startupKey)==3);
     #check(startupPrefix(3292,3,startupKey)==3);
-    #check(startupPrefix(3293,3,startupKey)==-1);
+    #check(startupPrefix(3293,3,startupKey)==3);
+    #check(startupPrefix(3294,3,startupKey)==3);
+    #check(startupPrefix(3295,3,startupKey)==-1);
 }
 bool derivedKey(usize stack,usize index,usize flag){
     #check(stack==9 && (index==2 || index==7));
@@ -4056,7 +4085,7 @@ void pairPolicy(){
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
     #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
 }
-bool rawKey(usize text,usize key){#check(key<78);return text==key+1;}
+bool rawKey(usize text,usize key){#check(key<84);return text==key+1;}
 void noMode(usize reader,usize service,usize compiler,usize printing){#check(false);}
 void hostMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==0 && compiler==1 && printing==0);
@@ -4078,7 +4107,7 @@ void threadResult(usize reader,usize service,usize compiler,usize printing){
 }
 void optionPolicy(){
     #check(singleOption(0,noServerSlot,noMode)==-1);
-    #check(singleOption(79,rawKey,noMode)==-1);
+    #check(singleOption(85,rawKey,noMode)==-1);
     #check(singleOption(74,rawKey,threadResult)==0);
     #check(singleOption(73,rawKey,threadMode)==0);
     #check(singleOption(72,rawKey,bundleMode)==0);
@@ -4219,6 +4248,7 @@ void taskQueryPolicy(){
     #check(taskInput(-9,-9,3,0,0,0,0,0,0,noArgument)==3);
     #check(taskInput(-9,1,1,1,0,0,0,0,0,noArgument)==2);
     #check(taskInput(-9,-9,5,1,0,0,0,0,0,noArgument)==6);
+    #check(taskInput(-9,-9,8,1,0,0,0,0,0,noArgument)==9);
     #check(taskInput(-2,-2,0,0,-3,0,0,0,0,noArgument)==-3);
     #check(taskInput(-2,-1,0,0,0,1,0,0,0,noArgument)==0);
     #check(taskInput(-2,32768,0,0,0,1,0,0,0,noArgument)==0);

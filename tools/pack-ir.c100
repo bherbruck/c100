@@ -2920,6 +2920,7 @@ isize startupPrefix(usize stack,usize argc,TaskOption matches) {
         if (matches(stack,3,33) || matches(stack,3,34)) { return 2; } // VM
         if (matches(stack,3,35) || matches(stack,3,36)) { return 3; } // emit and print
         if (matches(stack,3,91) || matches(stack,3,92)) { return 3; } // joined thread test
+        if (matches(stack,3,93) || matches(stack,3,94)) { return 3; } // serial test
         return -1;
     }
     if (!matches(stack,4,4)) { // no --async
@@ -3016,8 +3017,8 @@ type SelectCompiler = fn(usize reader,usize service,usize compiler,usize printin
 isize singleOption(usize arg,ServerSlot matches,SelectCompiler publish) {
     if (arg==0) { return -1; }
     usize key=0;
-    while (key<78 && !matches(arg,key)) { key=key+1; }
-    if (key==78) { return -1; }
+    while (key<84 && !matches(arg,key)) { key=key+1; }
+    if (key==84) { return -1; }
     // Opt-in joined Linux threads for a standalone single module.
     if (key==72) { publish(8,156,0,0); return 0; } // --threads
     if (key==73) { publish(8,157,0,1); return 0; } // --threads-result
@@ -3027,6 +3028,13 @@ isize singleOption(usize arg,ServerSlot matches,SelectCompiler publish) {
     if (key==75) { publish(15,0,0,5); return 0; } // --threads-project-result
     if (key==76) { publish(18,0,0,4); return 0; } // --threads-project-locked
     if (key==77) { publish(18,0,0,5); return 0; } // --threads-project-locked-result
+    // Force the checked single-worker lane without changing source widths.
+    if (key==78) { publish(8,0,0,7); return 0; } // --serial
+    if (key==79) { publish(8,0,0,8); return 0; } // --serial-result
+    if (key==80) { publish(15,0,0,7); return 0; } // --serial-project
+    if (key==81) { publish(15,0,0,8); return 0; } // --serial-project-result
+    if (key==82) { publish(18,0,0,7); return 0; } // --serial-project-locked
+    if (key==83) { publish(18,0,0,8); return 0; } // --serial-project-locked-result
     // Only the distribution writer and codec need a 12 MiB frame.
     if (key==71) { publish(8,155,0,0); return 0; } // --bundle
     // Project sessions use the shared live setup instead of stdin.
@@ -3283,6 +3291,7 @@ isize taskInput(isize begin,isize end,isize printing,usize fixture,
         // The test prefix must preserve both thread selection and the
         // bounded fixture. Only a result-printing mode accepts it.
         if (fixture!=0 && printing==5) { return 6; }
+        if (fixture!=0 && printing==8) { return 9; }
         if (fixture!=0) { return 2; }
         return printing;
     }

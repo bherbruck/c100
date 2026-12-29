@@ -201,7 +201,8 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Run both maps on real Linux threads in the standalone stream compiler
   and [installed native file and project commands](direct-dist.md#run-a-scalar-map-on-shared-memory-threads)
   with explicit worker selection, including pinned imports.
-  Check concurrent TIDs, launch gating, cancellation, failure order,
+  Reproduce the same file, pin or test on [one worker](seed-parallel-map.md#force-single-worker-execution)
+  without modifying the source. Check concurrent TIDs, launch gating, cancellation, failure order,
   acknowledgments, joins and rollback on partial startup or cleanup errors.
 - [x] Run both maps in the standalone live interpreter. Retain the active
   task's generation, stage outputs and reject a worker with a failed proof.

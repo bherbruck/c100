@@ -978,13 +978,37 @@ The project and file commands use the same graph, lock, certificate and
 publication checks as their ordinary counterparts. A lock identifies
 source bytes independently of worker placement. A map of width one runs
 inline. Larger teams are created and joined for each call. A fatal signal
-can end the entire program. Omit `--threads` for process isolation.
+can end the entire program. Leave both worker selectors off for process isolation.
 
 This mode excludes `--async`, network and C adapter profiles, freestanding
 targets and `--cache`. These combinations fail before translation.
 The raw directory forms are `--threads-project` and
 `--threads-project-locked`, with an optional `-result` suffix. They
 use the same descriptors as `--project` and `--project-locked`.
+
+### Reproduce a native map on one worker
+
+Select `--serial` instead of `--threads` on a synchronous `run`, `build` or
+native `test`. For the locked project above, run
+
+```sh
+c100 run --project build/map-demo --locked build/map-pins --opt 2 --serial --print-result
+```
+
+This uses the same source and pin as the threaded build. Every map runs
+in input order on the caller, with no worker creation. The compiler
+still checks the worker's effects and loans. The program evaluates the
+requested width exactly once. The original bounds of 1 through 16 apply
+even to empty input. The first failed job determines the trap or
+cancellation index, and the destination changes only after every job
+succeeds. A successful serial run cannot establish that a parallel team
+has enough system resources to start.
+
+The worker selectors are mutually exclusive. Both have the same limits on
+supported commands, profiles and caching. In the stream interface use
+`--serial`, `--serial-project` or `--serial-project-locked`, with an optional
+`-result` suffix. The directory forms preserve the existing descriptor and
+pin checks.
 
 ## Build or run an async entry
 
@@ -1369,8 +1393,9 @@ c100 test --project build/thread-suite --locked build/thread-suite-pins --thread
 
 The first command checks two files. The locked suite checks cancellation
 and recovery in one file. Each test has its own bounded process, even
-when its maps use threads. Omitting `--threads` preserves the process
-worker policy. Do not combine the flag with `--async`, a manifest or
+when its maps use threads. Substitute `--serial` to repeat the same tests
+on one worker. Omitting both flags preserves the process worker policy.
+Do not combine a worker selector with `--async`, a manifest or
 `--all-backends`. Without an explicit optimization level the planner rejects
 the request before launching a test.
 
@@ -4725,8 +4750,9 @@ stay unchanged.
 The checked C100 `startProcess` policy consumes an approved
 `--test-case` prefix once. It arms the interpreter fixture or selects
 native test emission before dispatching the remaining arguments. For
-threaded tests, the prefix accepts only the two result-printing directory
-forms. It preserves both the joined worker selection and the fixture guard.
+explicit worker selectors, the prefix accepts only the corresponding
+result-printing directory forms. It preserves both the worker selection
+and the fixture guard.
 The [shared fixture policy](seed-parallel-map.md) uses the Linux
 adapter to restore the default alarm and file-size signal handlers,
 unblock both signals and set the file limit in the child.
