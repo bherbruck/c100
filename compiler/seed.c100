@@ -38897,7 +38897,9 @@ void irSingleLabel(i32 n) { irByte(98); irNum(n); /* :\n */ irChars(58010000); }
 void irJump(i32 n) { /* br label %b */ irText2(2367089200400447842,12581); irNum(n); irByte(10); }
 void irBranchHint(i32 v, i32 yes, i32 no, i32 hint) {
     /* br i1  */ irText(1112885705058); irRef(v); /* , label %b */ irText2(2684623863781462060,98); irNum(yes); /* , label %b */ irText2(2684623863781462060,98); irNum(no);
-    if (hint==1 && irTransform()) { /* , !prof !23 */ irText2(2396367447273263148,6578); }
+    // A chain of ordinary checked accesses can otherwise make the
+    // valid path look cold to LLVM, including calls inside hot loops.
+    if (hint==1 && (irTransform() || irApi())) { /* , !prof !23 */ irText2(2396367447273263148,6578); }
     if (hint==2 && irTransform() && !coreArm()) { /* , !llvm.loop !24 */ irText2(7808599324690501676,230425332824047); }
     irByte(10);
 }
@@ -41563,7 +41565,11 @@ i32 irPack(i32 k, i32 x) {
     irDef(v); /* select i1  */ irText2(3590076602974417651,32); irRef(unordered);
     if (k == F32) { /* , i32 2143289344,  */ irText2(3774800453057531948,2330843306099874099); }
     else { /* , i64 9221120237041090560,  */ irText3(3631279001803837484,3774260146164504753,2330825783151319089); }
-    irValue(k,bits); irByte(10);
+    irValue(k,bits);
+    // Arithmetic NaNs still select the canonical encoding. A profile
+    // weight is never a promise that the value is ordered.
+    if (irApi()) { /* , !prof !26 */ irText2(2396367447273263148,6962); }
+    irByte(10);
     return v;
 }
 
@@ -93348,6 +93354,10 @@ void irPrelude() {
             irPrelude5();
             if (io_host() == 1) { irStream(); }
         }
+    }
+    if (irApi()) {
+        /* !23 = !{!"branch_weights", i32 2000, i32 1}\n */ irText5(2447289699011451169,8628794764272906530,2330766323473839333,3197768504422734313,6180947670922400);
+        /* !26 = !{!"branch_weights", i32 1, i32 2000}\n */ irText5(2447289699011500321,8628794764272906530,2330766323473839333,3734189303581678057,6180917601931314);
     }
     irIntrinsics();
     irCopyRoutine();
