@@ -2103,11 +2103,11 @@ void cacheNanos(u64 n) {
 // from the file stamp (capped at 8193) and a final +. Never scan for
 // a sentinel in the untrusted binary bytes. A damaged recognized lemma
 // can cause a miss, but unrelated files must never be replaced.
+struct SlotFacts { i32 header; i32 directory; i32 mode; i32 slot; i32 end; };
 struct ProofSlot { i32 record; i32 end; };
 
-ProofSlot parseProofSlot(i32 stamp,i32 slot) {
+ProofSlot proofBody(i32 stamp,i32 start) {
     ProofSlot bad=ProofSlot{record:-1,end:-1};
-    i32 start=cacheSlotStamp(stamp,slot);
     if (start<0) { return bad; }
     i32 size=0;
     if (io_read(stamp)==49) {
@@ -2121,15 +2121,24 @@ ProofSlot parseProofSlot(i32 stamp,i32 slot) {
     return ProofSlot{record:start,end:start+size+1};
 }
 
+ProofSlot parseProofSlot(i32 stamp,i32 slot) {
+    SlotFacts facts=cacheSlotStamp(stamp,slot,false);
+    return proofBody(stamp,facts.end);
+}
+
 // P admits one observation at a time before joining multiple slots.
 // Reject a short read even when the next slot could fill the gap.
 i32 proofObservation() {
-    if (!caseDigit(io_read(2)) || !caseDigit(io_read(3))) { return 2; }
-    i32 slot=(io_read(2)-48)*10+(io_read(3)-48);
+    i32 first=1;
+    if (io_read(1)==64) { first=2; }
+    if (!caseDigit(io_read(first+1)) || !caseDigit(io_read(first+2))) { return 2; }
+    i32 slot=(io_read(first+1)-48)*10+(io_read(first+2)-48);
     if (slot>=64) { return 2; }
-    ProofSlot row=parseProofSlot(1,slot);
+    SlotFacts facts=cacheSlotStamp(first,slot,first==2);
+    ProofSlot row=proofBody(first,facts.end);
     if (row.end<0 || io_read(row.end)!= -1) { return 2; }
-    copyRange(1,row.end);
+    copySlotStamp(first,facts);
+    copyRange(row.record,row.end);
     return io_finish();
 }
 
@@ -8333,13 +8342,6 @@ i32 entryFields(i32 p,bool destination,bool allowEmpty) {
     return entryAttributes(entryIdentity(p,false),destination,allowEmpty);
 }
 
-i32 entryStamp(i32 p,bool directory,bool destination) {
-    if (!directory) { return entryFields(p,destination,destination); }
-    p=entryIdentity(p,true);
-    if (p<0 || io_read(p)!=10) { return -1; }
-    return p+1;
-}
-
 // The versioned prefix belongs to the planner. A new layout must not
 // match any old record even if its LLVM and environment happen to match.
 i32 cacheHeader(i32 p,bool verify) {
@@ -8449,7 +8451,7 @@ i32 cacheSnapshot(i32 start) {
     while (count>0) {
         i32 next=limit(base);
         if (p<0 || next<0 || !sameRange(base,next+1,p)) { return -1; }
-        p=entryStamp(p+next+1-base,false,false);
+        p=entryFields(p+next+1-base,false,false);
         base=next+1;
         count=count-1;
     }
@@ -8520,37 +8522,91 @@ i32 cacheIdentity() {
     return io_finish();
 }
 
-// Existing flag, slot number LF, expected uid LF, then the requested
-// and held cache directories. Require identical owner, device, inode
-// and private mode. An existing slot must be a single-link regular
-// file owned by the same user. Its entire stamp must remain stable.
-i32 cacheSlotStamp(i32 first,i32 proofSlot) {
+// Existing flag, slot number LF, expected uid LF. An @ batch supplies
+// the requested directory, held directory and optional slot names,
+// then one full stat record per name. Private receipts contain only
+// the two directory identities and the complete optional file stamp.
+SlotFacts cacheSlotStamp(i32 first,i32 proofSlot,bool batch) {
+    SlotFacts bad=SlotFacts{header:0,directory:0,mode:0,slot:0,end:-1};
     bool exists=io_read(first)==49;
-    if (!exists && io_read(first)!=48) { return -1; }
+    if (!exists && io_read(first)!=48) { return bad; }
     i32 owner=scheduleNumber(first+1,65520);
     if (proofSlot>=0) {
         // Proof slot names always use two digits, including 00..09.
-        if (io_read(first+1)!=48+proofSlot/10 || io_read(first+2)!=48+proofSlot%10) { return -1; }
+        if (io_read(first+1)!=48+proofSlot/10 || io_read(first+2)!=48+proofSlot%10) { return bad; }
         owner=first+3;
     }
-    if (owner<0 || io_read(owner)!=10) { return -1; }
+    if (owner<0 || io_read(owner)!=10) { return bad; }
     owner=owner+1;
     i32 stop=scheduleNumber(owner,4294967294);
-    if (stop<0 || io_read(stop)!=10) { return -1; }
-    i32 base=stop+1;
-    i32 width=stop-owner;
-    if (!sameRange(owner,stop,base) || io_read(base+width)!=32) { return -1; }
-    i32 end=entryStamp(base+width+1,true,false);
-    /* 41c0 = directory, 0700 */
-    if (end<0 || triple(end-5,end)!=52049099 || io_read(end-2)!=48 ||
-        !sameRange(base,end,end)) { return -1; }
-    i32 p=end+end-base;
-    if (exists) {
-        if (!sameRange(owner,stop,p) || io_read(p+width)!=32) { return -1; }
-        p=entryStamp(p+width+1,false,true);
+    if (stop<0 || io_read(stop)!=10) { return bad; }
+    i32 headerEnd=stop+1;
+    i32 name=headerEnd;
+    i32 p=headerEnd;
+    i32 count=2;
+    if (exists) { count=3; }
+    i32 row=0;
+    if (batch) {
+        while (row<count) {
+            p=limit(p);
+            if (p<0) { return bad; }
+            p=p+1;
+            row=row+1;
+        }
     }
-    if (p<0 || io_read(p)!=43) { return -1; }
-    return p+1;
+    row=0;
+    i32 directory=0;
+    i32 mode=0;
+    i32 slot=0;
+    while (row<count) {
+        if (batch) {
+            i32 next=limit(name)+1;
+            if (!sameRange(name,next,p)) { return bad; }
+            p=p+next-name;
+            name=next;
+        }
+        if (!sameRange(owner,stop,p) || io_read(p+stop-owner)!=32) { return bad; }
+        i32 identity=p+stop-owner+1;
+        if (row==2) {
+            slot=p;
+            p=entryFields(identity,true,true);
+        } else {
+            i32 end=entryIdentity(identity,true);
+            /* 41c0 = directory, 0700 */
+            if (end<0 || triple(end-4,end)!=52049099 || io_read(end-1)!=48) { return bad; }
+            if (row==0) { directory=p; mode=end; }
+            else {
+                if (end-p!=mode-directory || !sameRange(directory,mode,p)) { return bad; }
+            }
+            if (batch) { p=entryAttributes(end,false,true); }
+            else {
+                if (io_read(end)!=10) { return bad; }
+                p=end+1;
+            }
+            slot=p;
+        }
+        if (p<0) { return bad; }
+        row=row+1;
+    }
+    if (io_read(p)!=43) { return bad; }
+    return SlotFacts{header:headerEnd,directory:directory,mode:mode,slot:slot,end:p+1};
+}
+
+// Directory links, sizes and timestamps can change during private
+// staging. Save both checked identities in the compact receipt format.
+void copySlotStamp(i32 first,SlotFacts facts) {
+    copyRange(first,facts.header);
+    copyRange(facts.directory,facts.mode); put(10);
+    copyRange(facts.directory,facts.mode); put(10);
+    copyRange(facts.slot,facts.end);
+}
+
+bool sameSlotStamp(i32 first,SlotFacts saved,i32 next,SlotFacts fresh) {
+    return fresh.end>=0 && saved.header-first==fresh.header-next &&
+        sameRange(first,saved.header,next) &&
+        saved.mode-saved.directory==fresh.mode-fresh.directory &&
+        sameRange(saved.directory,saved.mode,fresh.directory) &&
+        saved.end-saved.slot==fresh.end-fresh.slot && sameRange(saved.slot,saved.end,fresh.slot);
 }
 
 // The last three fields of a validated file stamp are size, mtime
@@ -8580,17 +8636,23 @@ i32 cachePublication() {
     i32 op=io_read(1);
     bool files=io_mode()==17;
     if (files) { op=op-32; }
-    i32 stop=cacheSlotStamp(2,-1);
+    i32 first=2;
+    if (op==66 && io_read(first)==64) { first=3; }
+    SlotFacts saved=cacheSlotStamp(first,-1,first==3);
+    i32 stop=saved.end;
     if (stop<0) { return 2; }
     if (op==66) {
         if (io_read(stop)!= -1) { return 2; }
-        copyRange(2,stop);
+        copySlotStamp(first,saved);
         return io_finish();
     }
     bool exists=io_read(2)==49;
-    if ((op!=72 && op!=77) || (op==72 && !exists) ||
-        io_read(stop)!=0 || !sameRange(2,stop,stop+1)) { return 2; }
-    i32 key=stop+stop-1;
+    if ((op!=72 && op!=77) || (op==72 && !exists) || io_read(stop)!=0) { return 2; }
+    i32 next=stop+1;
+    if (io_read(next)==64) { next=next+1; }
+    SlotFacts fresh=cacheSlotStamp(next,-1,next==stop+2);
+    if (!sameSlotStamp(first,saved,next,fresh)) { return 2; }
+    i32 key=fresh.end;
     // NUL h/m keep the length in the request and the exact key on
     // fd 3. Compare the candidate's canonical length before appending
     // the file. No byte of the descriptor may stand in for a short

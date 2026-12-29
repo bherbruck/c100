@@ -628,7 +628,8 @@ new output the planner requires a no-clobber move, so a competing
 creator keeps its file. Keep these directories stable and trusted
 throughout. An existing file can still change after the last comparison.
 
-A locked two-module project with an existing output needed eight fewer
+At `70bb21ad`, before [batching cache checks](build-cache.md#standalone-builds),
+a locked two-module project with an existing output needed eight fewer
 process launches than at `f0ad4677`. The publication checks ran `stat`
 four times instead of twelve. In a Linux x86-64 trace with LLVM 19 and
 `build --project "$PWD" --locked pins --opt 0 -o app`, successful `execve`

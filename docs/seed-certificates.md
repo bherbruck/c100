@@ -692,8 +692,9 @@ replayed certificate. A missing or corrupt final row stops the whole
 plan before the first replacement. A hit requires an exact match for
 every existing row and authorizes no writes.
 
-For each slot the planner checks the owner, directory and file identity,
-then uses the observed file size to delimit the binary record. The reader
+For each slot the planner checks the owner, directory and file identity
+in [one named batch](build-cache.md#standalone-builds), then uses the
+observed file size to delimit the binary record. The reader
 takes at most 8,193 bytes, so an oversized recognized record is always
 a miss. A short read or an incomplete observation aborts the request.
 The planner validates all observations against the expected slot order
