@@ -249,6 +249,13 @@ The declared owner supplies the type for `None`. A bare constructor in
 an existing typed value, `auto slot = alloc(value);` copies it. A typed
 owner parameter or return slot can supply the constructor's type too.
 
+This context extends into fixed array literals. Given
+`type Row=Option<i32>[2];`, both `own Row* p=alloc([None,Some(42)]);`
+and `mut Row* q=alloc(r,[None,Some(42)]);` inside `arena r` give
+the first `None` its type. Nested rows and a tag carrying a row work
+the same way. An inferred `auto p=alloc([None,Some(42)]);` still
+fails with `E0400` because the first element lacks a type.
+
 A `match` evaluates its subject once. Each arm works on a copy of the
 active payload, so `receive` can release the owner before returning
 `n`. A store to `*slot` replaces the complete tag and payload. A tagged
