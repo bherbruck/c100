@@ -10,13 +10,13 @@
   },
   "bindings": {
     "accuracyNames": 3,
-    "api": 753,
+    "api": 756,
     "arenaNames": 2,
-    "calls": 1156,
-    "modules": 467,
-    "projectReferences": 536,
+    "calls": 1159,
+    "modules": 469,
+    "projectReferences": 557,
     "standardReferences": 995,
-    "symbols": 9314,
+    "symbols": 9360,
     "taskEvents": 112,
     "templateNames": 17,
     "templates": 17
@@ -25,9 +25,9 @@
     "callers": 5,
     "inputs": 4
   },
-  "corpusSHA256": "e1c9dca5d476bc0b15f7d5946a23cda0f09058fb1fbc58dcc2b11f35833036fb",
+  "corpusSHA256": "49bc8337f0af3a2ae9389810bc406b4462e5dda5b48b6b69930031aadd2e18db",
   "counts": {
-    "accepted": 467,
+    "accepted": 469,
     "rejected": 949
   },
   "gaps": [],
@@ -40,7 +40,7 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 392,
+      "accepted": 394,
       "rejected": 949
     },
     "std": {
@@ -51,32 +51,32 @@
       "accepted": 5
     }
   },
-  "inputs": 1416,
+  "inputs": 1418,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 296
+    "verified": 297
   },
   "llvm": {
     "explicitAdapter": 9,
-    "verified": 162
+    "verified": 163
   },
   "messageDifferences": [],
   "mode": "imports",
   "nativeO0": {
-    "matchedResult": 146,
+    "matchedResult": 147,
     "matchedTrap": 16
   },
   "nativeO2": {
-    "matchedResult": 146,
+    "matchedResult": 147,
     "matchedTrap": 16
   },
   "outcomes": {
     "reference": {
-      "accepted": 467,
+      "accepted": 469,
       "rejected": 949
     },
     "standalone": {
-      "accepted": 467,
+      "accepted": 469,
       "rejected": 949
     }
   },
@@ -93,12 +93,12 @@
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1412,
+    "accepted": 1414,
     "rejected": 4,
-    "spans": 85045
+    "spans": 85276
   },
   "vm": {
-    "matchedResult": 146,
+    "matchedResult": 147,
     "matchedTrap": 16
   }
 }
