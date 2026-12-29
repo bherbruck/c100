@@ -308,6 +308,29 @@ def schedule_parser(planner):
     normalize(frame+json.dumps(json.loads(changed),sort_keys=True).encode(),changed)
     check(frame+changed,words)
 
+    # The run path checks the actual task, graph, seed, budget and
+    # script independently of the trace producer before publication.
+    graph = b'{"schema":1,"revision":"r0123456789abcdef","ok":true,"diagnostics":[]}\n'
+    args = b"\0r0race\0"+str(maximum).encode()+b"\00010000\0002A\0"
+    request = args+graph+b"\0000\0"+trace+b"\00000+"
+    def run_trace(data, expected=2):
+        result = subprocess.run([planner, "--interpret"], input=data,
+                                capture_output=True, env={"PATH": ""}, timeout=20)
+        assert result.returncode==expected and not result.stderr, (data[:512],result)
+        assert result.stdout==(trace if expected==0 else b"")
+
+    run_trace(request, 0)
+    for invalid in (request[:-1], request+b"+", request[:-3]+b"11+",
+                    request.replace(graph,b""), request.replace(b'":true',b'":false'),
+                    request.replace(trace,b""), request.replace(trace,trace+trace),
+                    request.replace(trace,trace[:-1]), request.replace(trace,trace+b"\0"),
+                    request.replace(args,args.replace(b"2A",b"2b")),
+                    request.replace(args,args.replace(b"race",b"main"))):
+        run_trace(invalid)
+    for field,value in (("revision","r1123456789abcdef"),("function","other"),
+                        ("seed",0),("budget",3),("input","42"),("steps",3)):
+        run_trace(request.replace(trace,encode(value=42,**{field:value})))
+
     def replay(witness, actual, expected=2, prefix=b"\0P0race\0", separator=b"\0"):
         result = subprocess.run([planner, "--interpret"], input=prefix+witness+separator+actual,
                                 capture_output=True, env={"PATH": ""}, timeout=20)
@@ -495,6 +518,8 @@ def input_selectors(folder):
         ("check --project root --entry --c-api --export hi --export there --c-declarations reviewed",
          "11 3 0 0 150:7 150:9 268:11 61 15 140 16 17 142"),
         ("test --async go --input-hex ff input", "6 0 0 0 23:3 13:5 13 6 8 10 14 0 6"),
+        ("run src --trace --steps 7 --seed 2 --async race --input-hex 2a",
+         "11 0 0 0 23:9 13:11 36:7 286:5 285"),
         ("test x --locked pin", "4 0 4 0 13 65 0 2"),
         ("test --root lib --locked pin --opt 2 --async go --input-hex ff -- x",
          "13 3 5 0 23:9 13:11 13 7 9 10 14 0 13"),
@@ -878,6 +903,76 @@ def exercise_programs(folder):
         out, err = batch(*args, status=2)
         assert not out and b'TEST ' not in err and b'c100 test' in err
     print("Standalone tests passed case ordering, imports, full results, traps and cleanup")
+
+
+def run_trace_commands(folder, zero):
+    """Run the same task under both interpreters with no host utilities."""
+    import shutil
+    cli=folder/"bin/c100"
+    env=dict(os.environ,PATH="",TMPDIR="/missing",C100_LLC="/missing",C100_LD="/missing")
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        work=Path(temp)
+        def run(*args,tool=cli,status=0):
+            proc=subprocess.run([tool,"run",*args],capture_output=True,cwd=work,env=env,timeout=20)
+            assert proc.returncode==status and (not proc.stdout if status else not proc.stderr),proc
+            return proc
+
+        def compare(*args):
+            data=run(*args).stdout
+            assert data==run(*args,tool=zero).stdout and data.endswith(b"}\n"),data
+            return data
+
+        race=BUILD.parent/"examples/cancel.c100"
+        for flags in ((),("--steps","1"),("--seed","3","--input-hex","Ff"),
+                      ("--seed",str(2**64-1),"--input-hex","")):
+            compare(race,"--trace",*flags,"--async","race")
+        for flags in (("--trace",),("--seed","3"),("--steps","1"),("--async","race","--trace","--opt","0"),
+                      *(("--async","race","--trace",*bad) for bad in (
+                          ("--print-result",),("--stdin",),("--input-file","x"),("--input-tcp","4"),
+                          ("--steps","0"),("--steps","10001"),("--seed",str(2**64)),("--trace",),
+                          ("--seed","2","--seed","3"),("--input-hex","a"),("--seed","-1"),
+                          ("--steps","1","--steps","2"),("--require-cert","race","proof")))):
+            run(race,*flags,status=2)
+        run("--project",work,"--async","race","--trace",status=2)
+
+        deps=work/"deps"
+        deps.mkdir()
+        dep=deps/"value.c100"
+        dep.write_text("module value; pub i32 get(){return 7;}")
+        pin=work/"test lock"
+        app=work/"app $\n"
+        app.write_text("""module caller; import value; i32 main(){return 0;}
+            async i32 task(){return value.get();}
+            async i32 trap(){#check(false);return 0;}
+            async bool wrong(){return true;}
+            async i32 input(i32 n){return n;}""")
+        subprocess.run([zero,"lock",app,"--root",deps,"-o",pin],cwd=work,env=env,
+                       capture_output=True,check=True,timeout=20)
+        args=(app,"--locked",pin,"--root",deps,"--trace","--async")
+        assert b'"value":7' in compare(*args,"task")
+        assert b'"trap":"T0003"' in compare(*args,"trap")
+        for tool in (cli,zero):
+            for name in ("main","missing","wrong","input"):
+                assert b"E0400" in run(*args,name,tool=tool,status=1).stderr
+        dep.write_text(dep.read_text()+" ")
+        for tool in (cli,zero):
+            assert b"E0304" in run(*args,"task",tool=tool,status=1).stderr
+
+        # A valid, unlocked replacement between check and VM cannot
+        # publish a trace for a different source graph.
+        proxy=work/"bin"
+        proxy.mkdir()
+        for name in ("c100","c100-plan"):
+            shutil.copy2(folder/"bin"/name,proxy/name)
+        worker=proxy/"c100-ir"
+        worker.write_text('#!/bin/sh\nset -eu\ncase $1 in --eval-project) printf " " >>deps/value.c100 ;; esac\n'
+                          'exec "$real" "$@"\n')
+        worker.chmod(0o700)
+        env["real"]=str(folder/"bin/c100-ir")
+        before=dep.read_bytes()
+        run(app,"--trace","--async","task","--root",deps,tool=proxy/"c100",status=2)
+        assert dep.read_bytes()==before+b" "
+        compare(app,"--trace","--async","task","--root",deps)
 
 
 def pinned_file_tests(folder, zero):
@@ -7579,6 +7674,7 @@ if __name__ == "__main__":
         exercise_tasks(folder)
         test_case_modes(folder)
         exercise_programs(folder)
+        run_trace_commands(folder, BUILD / "c100")
         pinned_file_tests(folder, BUILD / "c100")
         test_pipeline_protocol(folder / "bin/c100-plan")
         exercise_optimizer(folder)
