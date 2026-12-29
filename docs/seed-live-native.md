@@ -570,9 +570,11 @@ The mixed cache separately marks [flat record
 bodies](direct-dist.md#watch-a-file-in-the-interpreter). The markers
 survive repeated edits. A change to one of these bodies disables the
 dispatcher shortcut. Unchanged bodies can reuse their checked
-instructions when the nominal declarations and token positions match.
-The compiler rechecks field layouts and direct call effects, restores
-the types of constructor operands and validates extraction offsets.
+instructions when the nominal declarations match. If an earlier edit
+moves a record declaration, the compiler remaps its fields independently
+of the function using them. A constructor operand moves with its body.
+Its type follows the declaration. The compiler rechecks field layouts
+and direct call effects and validates extraction offsets.
 The public dispatcher still tests for a scalar signature. The [live tests](../tools/test_seed_live_native.py)
 patch a target through both a thin value and a borrowed call, then
 replace and remove a callback producer. Moving a declaration, changing

@@ -3342,6 +3342,9 @@ i32 main(){return pick(40)+direct(0);}
         simple = alternate.replace("auto f=inc;return f(n);", "i32 f=n;return inc(f);")
         edit(6, simple, 4, 44)
         edit(7, original, 3, 42)
+        # Shift token indices. Rebuild all three indirect sites
+        # even though the only changed definition is scalar.
+        edit(8, original.replace("n+1", "(n)+2"), 4, 44)
 
 
 def mixed_reload(exe, source, tools):
@@ -3425,6 +3428,53 @@ i32 main(){return change(middle())+second();}
                     assert ask("call main")["value"] == expected
 
 
+def shifted_records(exe, source, tools):
+    # A single edit moves the declarations by different amounts. The
+    # first caller stays fixed, calls through a record result survive,
+    # and constructor operands include both loads and a naked literal.
+    base = """module relocation;
+struct Box { i32 x; };
+i32 early(i32 n){return pair(n).high;}
+i32 bump(i32 n){return n + 1;}
+struct Pair { bool flag; i32 high; };
+struct Twin { bool flag; i32 high; };
+Pair pair(i32 n){Pair p=Pair{flag:true,high:bump(n)};Pair q=p;return q;}
+i32 gap(){return (1);}
+Box box(i32 n){return Box{x:n};}
+i32 extract(Pair p){return p.high;}
+i32 literal(i32 n){return Pair{flag:false,high:box(n).x}.high;}
+i32 fail(i32 n){return 12/pair(n).high;}
+i32 main(){return early(10)+extract(pair(20))+literal(9)+gap();}
+"""
+    first = base.replace("n + 1", "(n)+2").replace("(1)", " 1 ")
+    second = first.replace("(n)+2", "n+3+1+1").replace("bool flag", "bool /* f */ flag")
+    vm = [exe, "--live", source]
+    for args in (vm, native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            for rev, (text, amount, changed) in enumerate(
+                    ((first, 2, 2), (second, 5, 1), (base, 1, 2), (first, 2, 2)), 1):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["semantic_checked"] == changed, row
+                assert row["semantic_reused"] == 9 - changed, row
+                calls = ("call main", f"call fail -{amount}")
+                reply, trap = (ask(call) for call in calls)
+                assert reply["value"] == 40 + 2 * amount, reply
+                assert trap["trap"] == "T0002" and text[trap["start"]:trap["end"]] == "12/pair(n).high", trap
+                cold = batch(vm, "\n".join((*calls, "quit", "")))
+                assert reply == {**cold[1], "revision": rev+1}
+                assert trap == {**cold[2], "revision": rev+1}
+                assert ask("call box 1")["error"] == "invalid scalar arguments"
+                for bad in (text.replace("extract(Pair", "extract(Twin"),
+                            text.replace("i32 high", "u32 high", 1),
+                            text.replace("p.high", "p.missing")):
+                    source.write_text(bad)
+                    rejected = ask(f"reload {rev+1}")
+                    assert not rejected["ok"] and rejected["revision"] == rev+1, rejected
+                    assert ask("call main") == reply
+
+
 def record_reload(exe, source, tools):
     # Reuse the nominal layout, including projections whose operand
     # is a call or an aggregate literal without its own instruction.
@@ -3478,7 +3528,7 @@ i32 unwrap(Single n){return n.x;}
                 assert ask("call main") == reply
             source.write_text(text.replace("n+711", "n+2+3"))
             row = ask("reload 4")
-            assert row["ok"] and row["semantic_reused"] == 1, row
+            assert row["ok"] and row["semantic_reused"] == 8, row
             assert ask("call main")["value"] == 46
 
         # Declaration identity, layout and effects all matter. A write,
@@ -3499,14 +3549,15 @@ i32 main(){return field(Box{n:change()});}
 """
         source.write_text(restricted)
         with loan_session(args) as ask:
-            text = restricted.replace("return 2;", "return 11;")
-            source.write_text(text)
-            row = ask("reload 1")
-            assert row["ok"] and row["semantic_reused"] == 2 and row["semantic_checked"] == 5, row
-            assert ask("call main")["value"] == 11
-            source.write_text(text.replace("field(Box", "field(Twin"))
-            assert not ask("reload 2")["ok"]
-            assert ask("call main")["value"] == 11
+            for rev, expr in enumerate(("11", "10+1"), 1):
+                text = restricted.replace("return 2;", f"return {expr};")
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["semantic_reused"] == 2 and row["semantic_checked"] == 5, row
+                assert ask("call main")["value"] == 11
+                source.write_text(text.replace("field(Box", "field(Twin"))
+                assert not ask(f"reload {rev+1}")["ok"]
+                assert ask("call main")["value"] == 11
 
 
 def insert_helpers(exe, source, tools):
@@ -3610,6 +3661,7 @@ def exercise(exe, folder, tools):
     insert_helpers(exe, source, tools)
     mixed_reload(exe, source, tools)
     shifted_constants(exe, source, tools)
+    shifted_records(exe, source, tools)
     record_reload(exe, source, tools)
     stable_dispatch(exe, source, tools)
     heap_calls(exe, source, tools)
@@ -3659,6 +3711,7 @@ def main():
         assert module.count(flag) == 1
         variant = module.replace(flag, flag[:-1]+b"2")
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
+        shifted_records(optimized, folder / "guest.c100", tools)
         heap_gate(optimized, folder, tools)
         heap_first_edit(optimized, folder / "guest.c100", tools)
         heap_reload(optimized, folder / "guest.c100", tools)

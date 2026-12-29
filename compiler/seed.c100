@@ -11345,8 +11345,8 @@ i32 liveLookup(i32 t) {
 
 const i32 LIVE_SIMPLE = 67000;
 const i32 LIVE_PLANNED = 67001;
-// A mixed snapshot with moved declarations may reuse scalar bodies
-// only. Record types and field indices still carry absolute tokens.
+// Moved declarations require remapping constants, nominal record
+// types and field indices. Never retain the native dispatch group.
 const i32 PLAN_SHIFTED = 2;
 const i32 LIVE_TOTAL = 67002;
 const i32 LIVE_USED = 67003;
@@ -11402,7 +11402,7 @@ bool liveInteger(i32 k) { return k==BOOL || integerWidth(k)!=0; }
 
 // The mixed cache can retain whole-value copies of nonempty records
 // with integer or Boolean fields. Their declarations are rechecked and
-// occupy identical token slots. Never classify them by cell count.
+// mapped by declaration identity. Never classify them by cell count.
 bool liveCellType(i32 ty,bool records) {
     if (liveInteger(ty)) { return true; }
     if (!records || !recordType(ty) || declarationOnly(ty)) { return false; }
@@ -11611,6 +11611,28 @@ bool livePrefixBytes(i32 a,i32 limit,i32 b,i32 oldLimit) {
     return same;
 }
 
+// Called only after every declaration prefix has matched. A record
+// can move independently of its users. Pair its own fields in order,
+// checking the fresh scalar layout before accepting any cached body.
+// Other records have no eligible bodies and need no relocation map.
+bool liveMapRecord(i32 s,i32 prior) {
+    if (liveOld(SYMBOL,prior)!=STRUCT) { return false; }
+    if (!liveCellType(STRUCT_BASE+s,true)) { return true; }
+    if (liveOld(VALUE,prior)!=io_get(VALUE,s)) { return false; }
+    i32 field=io_get(ARITY,s);
+    i32 old=liveOld(ARITY,prior);
+    while (field!=0) {
+        if (old==0 || field-s!=old-prior || liveOld(VALUE,old)!=valueType(field) ||
+            liveOld(VM_ADDR,old)!=io_get(VM_ADDR,field)) { return false; }
+        set(VM_MID,old,field);
+        old=liveOld(LINK,old);
+        field=io_get(LINK,field);
+    }
+    if (old!=0) { return false; }
+    set(VM_MID,prior,s);
+    return true;
+}
+
 // Do not skip any checks until the full signature list matches.
 // Rebuild the target map even for forward and recursive references.
 // VM_MID is temporary scratch here, before the first program runs.
@@ -11722,20 +11744,18 @@ void livePlan() {
     } else {
         if (kind(i)!=0 || liveOld(KIND,j)!=0) { return; }
         if (shifted) {
-            // Every declaration prefix matched in spelling and token
-            // count. Map constants at their own displacement, which
-            // may differ from the displacement of every caller.
+            // Prefixes match token for token, even across trivia edits.
+            // Map each constant and record at its own displacement.
             i=1; j=1; ordinal=0;
             while (ordinal<n) {
                 i32 s=io_get(VM_FRAME,LIVE_DECLS+ordinal);
                 i32 prior=liveOld(VM_FRAME,LIVE_NAMES+ordinal);
                 i32 brace=io_get(VM_FRAME,LIVE_OPEN+ordinal);
                 while (i<brace) {
-                    if (io_get(SYMBOL,i)==CONST) { set(VM_MID,j,i); }
+                    i32 symbol=io_get(SYMBOL,i);
+                    if (symbol==CONST) { set(VM_MID,j,i); }
+                    if (symbol==STRUCT && !liveMapRecord(i,j)) { return; }
                     i=i+1; j=j+1;
-                }
-                if (liveOld(VM_FRAME,LIVE_DECLS+ordinal)!=prior) {
-                    set(VM_FRAME,LIVE_SAME+ordinal,0);
                 }
                 i=io_get(VALUE,s+1)+1;
                 j=liveOld(VALUE,prior+1)+1;
@@ -11744,6 +11764,13 @@ void livePlan() {
             set(VM_FRAME,LIVE_PLANNED,PLAN_SHIFTED);
         } else { set(VM_FRAME,LIVE_PLANNED,1); }
     }
+}
+
+i32 liveMovedType(i32 ty,i32 site) {
+    if (!recordType(ty)) { return ty; }
+    i32 target=io_get(VM_MID,ty-STRUCT_BASE);
+    if (target==0 || io_get(SYMBOL,target)!=STRUCT) { reject(700,site); }
+    return STRUCT_BASE+target;
 }
 
 // A reused body has the same tokens but may start at a different byte,
@@ -11755,6 +11782,8 @@ bool liveReuse(i32 s) {
     i32 prior = io_get(VM_FRAME,LIVE_SAME+cacheIndex);
     if (prior == 0 || io_get(VM_FRAME,LIVE_DECLS+cacheIndex) != s) { return false; }
     i32 tokens = s-prior;
+    bool moveRecords=io_get(VM_FRAME,LIVE_PLANNED)==PLAN_SHIFTED &&
+        liveOld(VM_FRAME,LIVE_DECLS+cacheIndex)==0-prior;
     i32 pc = liveOld(VM_ADDR,prior);
     i32 offset = vmHere()-pc;
     i32 exitPC = liveOld(VM_END,prior);
@@ -11799,18 +11828,26 @@ bool liveReuse(i32 s) {
         if (op == VM_RETURN || op == VM_POST || op >= VM_GUARD) { arg = arg+tokens; }
         if (op == VM_LITERAL || op == VM_LOAD || op == VM_STORE ||
             op == VM_CALL || op == VM_UNARY || op == VM_BINARY) {
-            set(VALUE,t,liveOld(VALUE,site));
+            i32 ty=liveOld(VALUE,site);
+            if (moveRecords) { ty=liveMovedType(ty,t); }
+            set(VALUE,t,ty);
         }
         if (op==VM_EXTRACT) {
-            // Only mixed reuse permits field reads. All declarations and
-            // tokens retain their indices. A literal record has no VM
-            // instruction for its root, so copy its type explicitly.
+            // A literal root has no instruction of its own. Its syntax
+            // moves with the body, its type and field with the record.
             i32 source=liveOld(LEFT,site);
+            i32 ty=liveOld(VALUE,source);
+            i32 field=liveOld(RIGHT,site);
+            if (moveRecords) {
+                ty=liveMovedType(ty,t);
+                field=io_get(VM_MID,field);
+                if (field==0 || valueType(field)!=liveOld(VALUE,site)) { reject(700,t); }
+            }
             set(VALUE,t,liveOld(VALUE,site));
-            set(LEFT,t,source);
-            set(VALUE,source,liveOld(VALUE,source));
-            set(RIGHT,t,liveOld(RIGHT,site));
-            if (tokens!=0 || arg!=vmField(t)) { reject(700,s); }
+            set(LEFT,t,source+tokens);
+            set(VALUE,source+tokens,ty);
+            set(RIGHT,t,field);
+            if (arg!=vmField(t)) { reject(700,s); }
         }
         // Preserve integer operand type lookups
         // for binary operations and casts. Literal minus has no children.
