@@ -557,6 +557,30 @@ def pointer_aliases(cli, zero):
             error, = actual["diagnostics"]
             assert error["code"] == "E0100" and error["message"] == "Expected ';'"
             assert src.read_bytes()[error["start"]:error["end"]] == b"*"
+        # Both payloads resolve before either is tested for storage.
+        # The first non-storable arm wins, even before adding the tag.
+        huge = "u8[1152921504606846975]"
+        for body, site, code in (
+                ("type A=void*;", "void*", "E0400"),
+                ("struct Box{void item;};", "void item;", "E0400"),
+                ("type A=void;type B=own A*;", "own A*", "E0400"),
+                ("type A=Option<mut void*>;", "mut void*", "E0400"),
+                ("type A=fn(slice<void>)->i32;", "slice<void>", "E0400"),
+                ("type A=void;type B=slice_mut<A>;", "slice_mut<A>", "E0400"),
+                ("void f(Option<void> x){}", "Option<void>", "E0400"),
+                ("type A=Result<void,u8*>;", "Result<void,u8*>", "E0400"),
+                ("type A=Result<u8*,void>;", "Result<u8*,void>", "E0500"),
+                ("type A=Result<void,Missing>;", "Missing", "E0301"),
+                (f"type A=Result<{huge},void>;", f"Result<{huge},void>", "E0400"),
+                (f"type A=Result<u8*,{huge}>;", f"Result<u8*,{huge}>", "E0500")):
+            src.write_text("module pointers; /* λ */ " + body)
+            expected, actual = [json.loads(run(exe, "check", src, "--json", status=1))
+                                for exe in (zero, cli)]
+            assert actual == expected, (body, actual, expected)
+            error, = actual["diagnostics"]
+            assert error["code"] == code and src.read_bytes()[error["start"]:error["end"]] == site.encode()
+        src.write_text("module pointers;type V=void;type A=fn(i32)->V;void run(){}")
+        assert run(cli, "check", src, "--json") == run(zero, "check", src, "--json")
         for kind in ("fn", "fn_ref"):
             for access in ("own ", "mut ", ""):
                 src.write_text(f"module types; type Op={kind}({access}i32*)->i32;")
