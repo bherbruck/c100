@@ -1,0 +1,10 @@
+# Keep C100 eligible under its own extension. GitHub needs a Linguist
+# registration to recognize it. Do not label these files as C.
+*.c100 linguist-detectable
+
+# Measure the implementation and tools separately from the comparison
+# programs, benchmark harnesses and independent tests, in every language.
+bench/** -linguist-detectable
+tests/** -linguist-detectable
+tools/test.py -linguist-detectable
+tools/test_* -linguist-detectable
