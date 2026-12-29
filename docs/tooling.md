@@ -60,6 +60,14 @@ cannot establish equivalent traps, resource bounds or code generation.
 
 ### Reproduce the standalone check comparison
 
+The [CI workflow](../.github/workflows/ci.yml) runs both comparisons in
+`installed-parity` alongside the offline and runtime tests in
+`installed-checks`. Each job starts from its own clean checkout, verifies
+the bootstrap and builds a standalone archive. The parity job still runs
+the imported corpus if the isolated corpus finds a difference.
+The `installed-native` check requires both jobs to succeed and their
+extracted archives to have the same SHA-256 digest.
+
 With a freshly built bootstrap, unpacked standalone compiler, matching
 LLVM `opt` and `llc`, and GNU `ld` on PATH, run
 
