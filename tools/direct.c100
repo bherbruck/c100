@@ -6942,6 +6942,53 @@ i32 certificateTail(i32 p) {
     return p;
 }
 
+// The wire rule is always the base name. Parameters, when requested,
+// are carried by requiredRule only. Keep the reported semantics tied
+// to the same rule family as the independent checker.
+bool replayProfile(i32 p,i32 finish,i32 rule,i32 stop) {
+    i32 i=rule;
+    while (i<stop) {
+        if (io_read(i)==61) { return false; }
+        i=i+1;
+    }
+    if (scheduleText(rule,/* ordered- */ 25776053703752047)>=0) {
+        /* "checked-unsigned-v1" */
+        p=scheduleText(p,3299334633027154338); p=scheduleText(p,3299334737188681589);
+        p=scheduleText(p,563446);
+        return p==finish;
+    }
+    if (scheduleText(rule,/* ieee- */ 12293075689)>=0) {
+        /* "strict-ieee-v1" */ p=scheduleText(p,7591893725322492322); p=scheduleText(p,151248979981029);
+        return p==finish;
+    }
+    if (scheduleText(rule,/* checked- */ 25776051820524643)>=0) {
+        /* "checked-integer-v1" */
+        p=scheduleText(p,3299334633027154338); p=scheduleText(p,8528633719877875561);
+        p=scheduleText(p,4401);
+        return p==finish;
+    }
+    if (scheduleText(rule,/* branch- */ 201512313190754)>=0 || scheduleText(rule,/* integer- */ 25837623402379113)>=0) {
+        /* "checked-order-v1" */ p=scheduleText(p,3299334633027154338); p=scheduleText(p,2478063291498838383);
+        return p==finish;
+    }
+    if (scheduleText(rule,/* boolean- */ 25819893255108578)>=0) {
+        /* "checked-boolean-v1" */
+        p=scheduleText(p,3299334633027154338); p=scheduleText(p,8528615989730605026);
+        p=scheduleText(p,4401);
+        return p==finish;
+    }
+    if (scheduleText(rule,/* byte-fold */ 7267049698911665378)>=0 || scheduleText(rule,/* byte-map */ 63480762799570146)>=0 ||
+               scheduleText(rule,/* byte-res */ 65187376644570338)>=0 || scheduleText(rule,/* byte-par */ 64606765785627874)>=0 ||
+               scheduleText(rule,/* byte-pred */ 7263122586974633186)>=0) {
+        /* "checked-byte-v1" */ p=scheduleText(p,3299334633027154338); p=scheduleText(p,19359869437820130);
+        return p==finish;
+    }
+    // Remaining known policies cover slices, including byte-prefix
+    // and mapped-byte-fold.
+    /* "checked-slice-v1" */ p=scheduleText(p,3299334633027154338); p=scheduleText(p,2478063288005064307);
+    return p==finish;
+}
+
 // Match only a replay report, never an inventory, cache hit or issue
 // failure. Keep the exact @RULE=value spelling alongside the base rule.
 i32 guardReplay(i32 p,i32 selector,i32 nameEnd,i32 stop) {
@@ -6954,10 +7001,11 @@ i32 guardReplay(i32 p,i32 selector,i32 nameEnd,i32 stop) {
     i32 profile=p;
     p=guardString(p,false);
     if (p<=profile+2) { return -1; }
+    i32 finish=p;
     /* ,"rule": */ p=scheduleText(p,32804130451657004);
     i32 rule=p+1;
     p=guardString(p,false);
-    if (p<0 || !policyRule(rule,p-1)) { return -1; }
+    if (p<0 || !policyRule(rule,p-1) || !replayProfile(profile,finish,rule,p-1)) { return -1; }
     if (nameEnd!=stop) {
         i32 base=nameEnd+1;
         while (base<stop && io_read(base)!=61) { base=base+1; }
@@ -6978,6 +7026,37 @@ i32 guardReplay(i32 p,i32 selector,i32 nameEnd,i32 stop) {
     p=certificateTail(guardFacts(certificateFields(p)));
     if (p<0 || io_read(p)!=0) { return -1; }
     return p+1;
+}
+
+// File replay works without a scratch directory. Require identical
+// complete reports across two opens, with a stable checked graph.
+// NUL h selector NUL check NUL status NUL, then two reports each
+// followed by NUL status diagnostic NUL, then check NUL status NUL +.
+// An initial rejection stops after its diagnostic and a '-' marker.
+i32 fileReplay() {
+    i32 stop=limit(2);
+    if (stop<0) { return 2; }
+    i32 nameEnd=requirementName(2,stop);
+    if (nameEnd<0) { return 2; }
+    i32 before=stop+1;
+    i32 end=limit(before);
+    if (end<0 || io_read(end+2)!=0) { return 2; }
+    i32 first=end+3;
+    if (io_read(first)==0 && io_read(first+1)==49 && io_read(first+2)==49 &&
+        io_read(first+3)==0 && io_read(first+4)==45 && io_read(first+5)== -1 &&
+        (io_read(end+1)==48 || io_read(end+1)==49)) { return 1; }
+    i32 revision=checkRevision(before);
+    if (io_read(end+1)!=48 || revision<0 || checkSuccessEnd(revision)!=end) { return 2; }
+    i32 p=guardReplay(first,2,nameEnd,stop);
+    if (p<0 || io_read(p)!=48 || io_read(p+1)!=48 || io_read(p+2)!=0) { return 2; }
+    i32 second=p+3;
+    if (!sameRange(first,second,second)) { return 2; }
+    i32 after=second+(second-first);
+    if (!sameRange(before,first,after)) { return 2; }
+    i32 last=after+(first-before);
+    if (io_read(last)!=43 || io_read(last+1)!= -1) { return 2; }
+    copyRange(first,p-1);
+    return io_finish();
 }
 
 // NUL H selector NUL replay NUL, for a guard without a JSON summary.
@@ -7870,6 +7949,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
         if (io_read(0)==0 && io_read(1)==90) { return entryPublication(); }
+        if (io_read(0)==0 && io_read(1)==104) { return fileReplay(); }
         if (io_read(0)==0 && io_read(1)==72) { return guardReceipt(); }
         if (io_read(0)==0 && io_read(1)==85) { return guardSummary(); }
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }

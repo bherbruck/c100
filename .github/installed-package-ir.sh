@@ -815,6 +815,10 @@ exercise_cli() {
                 if ($6=="--test-interpret") boundedVM++
                 else boundedNative++
             }
+            if ($6=="--replay-proof-project") {
+                if ($4!=$2 || NF!=9 || $8!="midpoint") reject()
+                fileReplays++
+            }
             if ($6=="--replay-proof-project-locked" && $8=="midpoint@ordered-quotient-v1") {
                 if ($4!=$2 || NF!=9) reject()
                 pinnedProofs++
@@ -874,7 +878,7 @@ exercise_cli() {
             }
             if ($6=="--check-json" && $8=="0" && $10=="/install/examples/midpoint.c100") {
                 if ($4!=$2 || NF!=15 || $12!="/install/examples" || $14!="/install/bin/..") reject()
-                fuzzChecks++
+                midpointChecks++
                 next
             }
             if ($6=="--check-json" && $8=="0" && $10=="finite.c100") {
@@ -979,19 +983,21 @@ exercise_cli() {
         # Five campaign reports use the planner. Offline fuzz and
         # enumeration each check the graph before and after the run.
         # Replay and resume each read the original case twice.
+        # File proof replay adds one plan, two checks of the midpoint
+        # graph and two distinct opens for replay of the same evidence.
         # Include the cache hit and the two rejected true/false optimizer
         # selections. Each consults llc before resolving an optimizer.
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
-            goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
+            goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||
             issueParents!=2 || issueRoots!=2 || issueTools!=2 || issueSources!=2 ||
             issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            plainFuzz!=1 || plainFinite!=1 || fuzzChecks!=2 || finiteChecks!=2 ||
+            plainFuzz!=1 || plainFinite!=1 || midpointChecks!=4 || finiteChecks!=2 ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+5+2 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||

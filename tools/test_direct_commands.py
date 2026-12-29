@@ -2160,6 +2160,118 @@ def rule_pins(folder):
     print("Standalone rule pins passed replay, live, campaign, cache and snapshot checks")
 
 
+def file_replay_protocol(folder):
+    """File replay must never publish one unchecked or stale receipt."""
+    import re
+    import shutil
+
+    root = folder / "replay protocol"
+    proxy = root / "bin"
+    proxy.mkdir(parents=True)
+    cli = proxy / "c100"
+    plan = folder / "bin/c100-plan"
+    shutil.copy2(folder / "bin/c100", cli)
+    (proxy / "c100-plan").symlink_to(plan)
+    raw = proxy / "c100-ir"
+    raw.write_text(r'''#!/bin/sh
+case "$1" in
+    --replay-proof-project|--replay-proof-project-locked) ;;
+    --check-json)
+        if [ "$CHANGE" = noisy ]; then printf 'unexpected\n' >&2; fi
+        if [ "$CHANGE" = missing ]; then exit 0; fi
+        exec "$REAL" "$@" ;;
+    *) exec "$REAL" "$@" ;;
+esac
+printf r >> calls
+case "$CHANGE" in
+    report) exec "$CAT" receipt ;;
+    error) "$REAL" "$@"; exit 1 ;;
+    diagnostic) printf 'unexpected\n' >&2 ;;
+esac
+"$REAL" "$@" || exit $?
+if [ ! -e once ]; then
+    : > once
+    case "$CHANGE" in
+        proof|pin) printf x >> "$CHANGE" ;;
+    esac
+elif [ "$CHANGE" = late ]; then
+    printf '\n' >> main.c100
+fi
+''')
+    raw.chmod(0o700)
+    source, proof, pin = root / "main.c100", root / "proof", root / "pin"
+    source.write_bytes((BUILD.parent / "examples/midpoint.c100").read_bytes())
+    real = folder / "bin/c100"
+    issued = subprocess.check_output([real, "prove", source, "--certify", "midpoint",
+                                      "-o", proof, "--json"], cwd=root, timeout=10)
+    subprocess.check_call([real, "lock", source, "-o", pin], cwd=root, timeout=10)
+    env = dict(os.environ, PATH="", TMPDIR="/missing", REAL=str(folder / "bin/c100-ir"),
+               CAT=shutil.which("cat"))
+
+    def run(change="", status=0, selector="midpoint", locked=True):
+        (root / "once").unlink(missing_ok=True)
+        (root / "calls").write_bytes(b"")
+        args = ["--locked", pin] if locked else []
+        result = subprocess.run([cli, "replay-proof", source, selector, proof, *args, "--json"],
+                                cwd=root, env=dict(env, CHANGE=change), capture_output=True, timeout=10)
+        assert result.returncode == status, (change, selector, result)
+        if status:
+            assert not result.stdout, result
+        else:
+            assert not result.stderr and (root / "calls").read_bytes() == b"rr"
+        return result
+
+    assert run(locked=False).stdout == issued
+    pinned = run(selector="midpoint@ordered-quotient-v1").stdout
+    assert b'"requiredRule":"ordered-quotient-v1"' in pinned
+    assert run(status=1, selector="midpoint@ordered-calls-v1").stderr.startswith(b"E0700 ")
+    assert (root / "calls").read_bytes() == b"r"
+    for change, path in (("proof", proof), ("pin", pin), ("late", source)):
+        before = path.read_bytes()
+        run(change, 2, locked=change != "late")
+        assert path.read_bytes() != before and (root / "calls").read_bytes() == b"rr"
+        path.write_bytes(before)
+        assert run().stdout == issued
+    for change in ("error", "diagnostic", "noisy", "missing"):
+        run(change, 2)
+    for bad in (b"", issued[:-1], issued + issued, issued + b"\0", pinned,
+                issued.replace(b"midpoint", b"elsewhere"),
+                issued.replace(b'"width":32', b'"width":65'),
+                issued.replace(b'"trusted":', b'"ok":true,"trusted":'),
+                issued.replace(b'"native_code":false', b'"native_code":true'),
+                issued.replace(b"ordered-quotient-v1", b"byte-literal-v1=ff")):
+        assert bad != issued
+        (root / "receipt").write_bytes(bad)
+        run("report", 2)
+
+    # Exercise the planner's binding checks separately. The checker
+    # reconstructs each actual proof, the planner checks wire identity.
+    graph = subprocess.check_output([real, "check", source, "--json"], cwd=root, timeout=10)
+
+    def frame(report=issued, second=None, final=graph):
+        return b"\0".join((b"", b"hmidpoint", graph, b"0", report, b"00",
+                            second or report, b"00", final, b"0", b"+"))
+
+    def inspect(data, output=b""):
+        result = subprocess.run([plan, "--interpret"], input=data, capture_output=True, timeout=10)
+        assert result.returncode == (0 if output else 2) and result.stdout == output, (data, result)
+
+    table = (BUILD.parent / "bootstrap/certificate.c").read_bytes()
+    rules = re.findall(rb'^    \[\w+\]=\{"([-a-z0-9]+-v[12])","([-a-z0-9]+)"', table, re.M)
+    assert len(rules) >= 29
+    for rule, profile in rules:
+        report = issued.replace(b"ordered-quotient-v1", rule)
+        other = b"checked-order-v1" if profile == b"checked-byte-v1" else b"checked-byte-v1"
+        inspect(frame(report.replace(b"checked-unsigned-v1", other)))
+        report = report.replace(b"checked-unsigned-v1", profile)
+        inspect(frame(report), report)
+    for data in (frame()[:-1], frame() + b"x", frame(second=issued.replace(b"32", b"16")),
+                 frame(final=graph.replace(b'"revision":"r', b'"revision":"r0')),
+                 frame().replace(b"\0" + b"00\0", b"\0" + b"01\0")):
+        inspect(data)
+    print("Standalone replay receipts, rule profiles, stale graphs and rollback passed")
+
+
 def proof_failure_protocol(folder):
     """A matching graph prefix alone cannot authorize retry output."""
     import json
@@ -6193,6 +6305,7 @@ if __name__ == "__main__":
         certificates(folder)
         rule_pins(folder)
         exact_pins(folder)
+        file_replay_protocol(folder)
         proof_failure_protocol(folder)
         schedule_parser(folder / "bin/c100-plan")
         verify(folder / "bin/c100-plan")
