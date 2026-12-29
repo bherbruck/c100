@@ -104,8 +104,8 @@ Fixed array fields made entirely of nonnegative integer literals are
 written directly into the fresh record buffer. A short final byte group
 retains zero padding. Mixed arrays keep their own storage and evaluate
 each element in order. The [record tests](../tools/test_seed_record_native.py)
-exercise records through 2,048 logical cells and 1,023 storage words.
-A record with `u64[876]` and `u8[1172]` fields reaches both limits.
+exercise records through 4,096 logical cells and 1,023 storage words.
+A record with `u64[584]` and `u8[3512]` fields reaches both limits.
 Replacing one byte with another `u64` keeps the logical size but
 requires 1,024 words. Its declaration compiles and a value fails with
 `E0200`. Record and tag layouts beyond the target address range fail
