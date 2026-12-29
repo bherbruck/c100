@@ -60815,18 +60815,20 @@ void compile(i32 profileFirst,i32 profileStop) {
     if (liveMode() && !liveProject()) { liveIndexModule(); }
     indexRootScope();
     finishImports();
+    // An absent embedding entry is a profile failure. Check all bodies
+    // first, so a source error in a helper keeps its name and location.
+    bool missingCoreEntry=irTransform() && reg(ENTRY)==0;
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
         // The hosted-only profile check precedes missing entry selection.
         if (reg(ENTRY)==0 && irTransform() && irCoreFloat()) { coreRefusal(F64,0,0); }
         bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && io_async(-2,0)>=50 && io_async(-2,0)<=51);
-        if (reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode() && !inspectLibrary()) {
-            if (coreJson()) { set(VM_FRAME,JSON_CORE_OPERATION,ENTRY); }
+        if (!missingCoreEntry && reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode() && !inspectLibrary()) {
             fail(301, 0, 0);
         }
     }
-    if (irMode()) {
+    if (irMode() && !missingCoreEntry) {
         irPrelude();
     }
     constants();
@@ -60857,6 +60859,10 @@ void compile(i32 profileFirst,i32 profileStop) {
     adapters();
     provePolls();
     proveTermination();
+    if (missingCoreEntry) {
+        if (coreJson()) { set(VM_FRAME,JSON_CORE_OPERATION,ENTRY); }
+        fail(301,0,0);
+    }
     if (inventoryMode()) {
         if (io_mode()==PROVE_ENTRY && !libraryInventory() && io_async(-2,2)<76) {
             if (reg(ENTRY)==0) { fail(301,0,0); }

@@ -178,9 +178,14 @@ The suite supplies the enclosing project root for tests and support
 modules. On each target both compilers accept 46 examples and reject
 29. Their JSON reports agree on source revision, error code, path, byte
 range and message. This is a check of the shipped examples, separate
-from the ABI and execution tests below. For malformed floating-point
-programs, a hosted-only profile error can precede a different syntax
-or type error.
+from the ABI and execution tests below.
+
+When an entry is missing, the standalone compiler first checks helper
+bodies in the supported profile. It emits no LLVM output on either a
+body error or a missing entry. If a program has multiple errors, the
+order can still differ. For instance, the standalone compiler can
+report an unsupported floating-point operation or allocation before a
+syntax error, a type error or a missing entry.
 
 The standalone x86-64 stream compiler reads standard input and emits
 LLVM IR for `c100_run` or `c100_transform` on either target. From a
