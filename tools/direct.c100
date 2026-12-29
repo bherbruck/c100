@@ -30,6 +30,7 @@ const i32 PRINT = 9;
 const i32 THREAD_FLAG = 298;
 const i32 SERIAL_FLAG = 299;
 const i32 ALLOW_POOL = 310;
+const i32 ALLOW_THREADS = 311;
 const i32 TEST = 10;
 const i32 DIST = 184;
 const i32 SELF_REBUILD = 70;
@@ -175,6 +176,9 @@ i32 keyword(i32 start, i32 end) {
     if (size==10 && a==45045098 && b==105110100 && c==105110103 && triple(start+9,end)==115000000) { return BINDINGS; }
     // index
     if (size == 5 && a == 105110100 && b == 101120000) { return INDEX; }
+    // --allow-threads
+    if (size==15 && a==45045097 && b==108108111 && c==119045116 &&
+        triple(start+9,end)==104114101 && triple(start+12,end)==97100115) { return ALLOW_THREADS; }
     // --allow-pool
     if (size==12 && a==45045097 && b==108108111 && c==119045112 &&
         triple(start+9,end)==111111108) { return ALLOW_POOL; }
@@ -1899,7 +1903,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (command==LIVE) {
         send(count); send(0); send(0); send(0);
-        return servicePlan(action,grow,false,backend,0,guards,derive,0,0,count);
+        return servicePlan(action,grow,0,backend,0,guards,derive,0,0,count);
     }
     if ((exports!=0 || guards!=0) && action!=LLVM_EXPORTS) { return 2; }
     if (target!=0 && !core) { return 2; }
@@ -2919,15 +2923,14 @@ void emitRequirements(i32 guards) {
 // and validated option groups are still known. Neither paths nor names
 // become shell text. Reserve a disjoint range for the three watch verbs
 // and finish with zero so a truncated plan cannot drop a proof request.
-i32 servicePlan(i32 service,bool grow,bool pool,i32 backend,i32 task,i32 guards,bool derive,
+i32 servicePlan(i32 service,bool grow,i32 pool,i32 backend,i32 task,i32 guards,bool derive,
                 i32 action,i32 tail,i32 count) {
     if (count>=WATCH_STATUS || guards>1 || (task!=0 && backend!=0)) { return 2; }
-    // The low bit permits private additions. The second bit allows
-    // clients to request a pool on a single named native invocation.
-    if (pool && backend==0) { return 2; }
-    i32 permissions=0;
-    if (grow) { permissions=1; }
-    if (pool) { permissions=permissions+2; }
+    // The low bit permits private additions. The high bits specify
+    // the single allowed parallel backend for named native calls.
+    if (pool!=0 && backend==0) { return 2; }
+    i32 permissions=pool;
+    if (grow) { permissions=permissions+1; }
     send(SERVICE_ARGS); send(service); send(permissions);
     if (service==VM_LIVE || service==START_NATIVE) { send(2); }
     if (service==SERVE_FILE_GRAPH || service==SERVE_FILE_WATCH) { send(4); }
@@ -2956,7 +2959,7 @@ i32 sessionPlan(i32 command,i32 end) {
     bool server=command==SERVE;
     bool derive=false;
     bool grow=false;
-    bool pool=false;
+    i32 pool=0;
     i32 count=2;
     i32 action=CLIENT_REQUEST;
     if (server) {
@@ -2983,7 +2986,8 @@ i32 sessionPlan(i32 command,i32 end) {
             i32 key=keyword(flag,end);
             count=count+1;
             if (key==EXTEND && !grow) { grow=true; continue; }
-            if (key==ALLOW_POOL && !pool) { pool=true; continue; }
+            if (key==ALLOW_POOL && pool==0) { pool=2; continue; }
+            if (key==ALLOW_THREADS && pool==0) { pool=4; continue; }
             if (key==WATCH && action==START_SESSION) { action=WATCH_SESSION; continue; }
             i32 first=end+1;
             end=limit(first);
@@ -3899,7 +3903,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool bindings=false;
     bool watching=false;
     bool grow=false;
-    bool pool=false;
+    i32 pool=0;
     bool derive=false;
     if (command==SERVE) {
         start=end+1;
@@ -3927,7 +3931,8 @@ i32 projectPlan(i32 command,i32 start) {
         if (key==ALL_BACKENDS && command==TEST && !matrix) { matrix=true; continue; }
         if (key==BINDINGS && command==INDEX && !bindings) { bindings=true; continue; }
         if (key==EXTEND && (command==LIVE || command==SERVE) && !grow) { grow=true; continue; }
-        if (key==ALLOW_POOL && command==SERVE && !pool) { pool=true; continue; }
+        if (key==ALLOW_POOL && command==SERVE && pool==0) { pool=2; continue; }
+        if (key==ALLOW_THREADS && command==SERVE && pool==0) { pool=4; continue; }
         if (key==WATCH && command==SERVE && !watching) { watching=true; continue; }
         if (key==JSON && command==CHECK && !reportCheck) { reportCheck=true; continue; }
         if (key==CLEAN && command==FORMAT && !checkFormat) {
@@ -4134,7 +4139,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==LIVE) {
         i32 service=PROJECT_LIVE;
         if (backend!=0) { service=PROJECT_NATIVE; }
-        return servicePlan(service,grow,false,backend,0,guards,derive,0,0,index);
+        return servicePlan(service,grow,0,backend,0,guards,derive,0,0,index);
     }
     return projectExecution(command,opt,pin,guards,entry,matrix,print,reportCheck,workers);
 }
@@ -5321,7 +5326,7 @@ i32 watchPlan(i32 cursor,bool manual) {
         action=0;
     }
     send(count); send(root); send(pin); send(0);
-    return servicePlan(service,grow,false,backend,task,guards,derive,action,tail,count);
+    return servicePlan(service,grow,0,backend,task,guards,derive,action,tail,count);
 }
 
 // --navigation emits only the compact witness. The installed replay

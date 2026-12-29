@@ -222,8 +222,11 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Require a server grant and client opt-in for named native pools.
   Check a pinned project edit and queue a reload during a pooled step.
   Trace 1,000 maps on each side of the edit and verify worker joins.
-- [ ] Extend live dispatch to shared-memory threads with private guest
-  stacks and fuel. Preserve generation lifetime across replacement.
+- [x] Extend live dispatch to [fresh shared-memory threads](seed-live-native.md#fresh-live-threads)
+  with private guest stacks and fuel. Trace replacement during a call,
+  thread creation failure, fatal guest signals and rollback.
+  Reusing threads across live maps remains unmeasured. The fresh
+  profile pays launch and join costs on every parallel batch.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Extend checked transfer and sharing beyond scalar batches to parallel
   task scopes. Test ordered results, mandatory joins, cancellation,

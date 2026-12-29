@@ -227,11 +227,13 @@ call main
 Both calls return zero. The first starts three workers and joins them
 before replying. The second runs entirely on the caller. The same
 option works with `step NAME --pool` and `call NAME --pool --bits ARG ...`.
-A [named server](direct-dist.md#share-a-running-session) must also
-grant this option at startup with `--native /path/to/llc /path/to/ld
---allow-pool`. The server advertises `"pool_allowed":true` in the opening
-reply. The grant permits manual calls on watched sessions. Automatic
-actions, benchmarks and the interpreter have no pooled call option.
+Use `--threads` in the same position for [fresh Linux threads](#fresh-live-threads).
+A [named server](direct-dist.md#share-a-running-session) must grant the
+selected option at startup with `--native /path/to/llc /path/to/ld` and
+one of `--allow-pool` or `--allow-threads`. The opening reply advertises
+`"pool_allowed":true` or `"threads_allowed":true`. The grant permits
+manual calls on watched sessions. Automatic actions, benchmarks and the
+interpreter reject both options.
 Empty batches and effective widths of one never start a team.
 
 The call validates both lengths, disjoint ranges and a width of 1 to
@@ -252,8 +254,8 @@ leaves the prior pairing callable.
 ### Pool lifetime and replay
 
 The session validates the command and sets bit 20 of the guest selector
-only for a pooled call into a map-aware image. The guest clears this bit
-before dispatch. Images without maps skip the pool runtime. The first
+for a process pool or bit 21 for fresh threads in a map-aware image.
+The guest clears these private bits before dispatch. Images without maps skip the pool runtime. The first
 compatible edit adding a map rebuilds the complete guest, including its
 entry, trap handler and reply path. Later edits can retain the runtime
 even when they remove the last map.
@@ -294,6 +296,34 @@ declaration-relative source span. Replay cannot turn a failed batch
 into a successful commit. A malformed report fails the call.
 The process pool needs the [same Linux operations](seed-parallel-map.md#fresh-processes-and-runtime-limits)
 as a static process pool. It has no timeout for a suspended worker.
+
+### Fresh live threads
+
+`call NAME --threads [ARG ...]` and `step NAME --threads` start a
+[fresh team](seed-parallel-map.md#joined-shared-memory-threads) for
+each parallel batch inside the sealed guest. Only the calling guest
+creates threads. The compiler and live session retain their existing
+process boundaries. A reload arriving mid-call queues behind it.
+
+The owner resets the worker reports before launch and copies checked
+scalar inputs into the same staging layout as the process pool.
+Workers inherit floating-point controls and use the checked ticket
+for their guarded native stack to select private guest state. Each
+map-aware executable reserves sixteen zero-initialized records of
+2,101,264 bytes each in BSS. Each contains a 262,144-cell operand
+stack, stack pointer, trap owner, instruction budget and callback
+creator table. Only touched pages need physical memory. No guest
+code runs on the owner while workers access these records. The
+`#pure` restriction excludes allocation and nested map dispatch.
+
+A trapping worker publishes its marker, acknowledges its ticket and
+exits through the raw Linux thread syscall. The owner checks every
+join and releases the guarded stack mapping before accepting any
+result or replaying a trap. A partial launch or failed cleanup raises
+`T0007` without switching backends. A fatal signal can kill the entire
+guest thread group. The session reports `worker failed`, retains its
+revision and preserves step state. The runtime installs no signal
+handlers and cannot guarantee progress for a suspended thread.
 
 ## Stack loans and scoped arenas
 
@@ -858,7 +888,9 @@ worker edits, the first map added to a running session, owned views,
 rejected proofs and injected launch and shutdown failures. A named client
 requests a reload during a pooled step. The trace checks that each of
 two successive generations uses three workers for 1,000 maps and joins
-all three before replying. Guest copies
+all three before replying. The thread case checks three fresh teams on
+each side of a queued reload, launch refusal and a fatal guest signal.
+Guest copies
 with smaller instruction budgets sweep the execution of two maps at
 O0 and O2 and compare every response word.
 The suite exercises rollback after failed calls, failed publication,

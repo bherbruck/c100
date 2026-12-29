@@ -65,8 +65,8 @@ help_text() {
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
-        'c100 serve FILE --session NAME [--root DIR] [--locked PIN] [--extend] [--watch] [--native /path/to/llc /path/to/ld [--allow-pool]] [--require-cert FUNCTION[@RULE] CERT | --derive-cert FUNCTION[@RULE]]' \
-        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--async NAME | --native /path/to/llc /path/to/ld [--allow-pool]] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]]' \
+        'c100 serve FILE --session NAME [--root DIR] [--locked PIN] [--extend] [--watch] [--native /path/to/llc /path/to/ld [--allow-pool | --allow-threads]] [--require-cert FUNCTION[@RULE] CERT | --derive-cert FUNCTION[@RULE]]' \
+        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--async NAME | --native /path/to/llc /path/to/ld [--allow-pool | --allow-threads]] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]]' \
         'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--extend] [--locked DIR] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
@@ -569,6 +569,8 @@ EOF
             1) growth=--extend ;;
             2) pool=--allow-pool ;;
             3) pool=--allow-pool; growth=--extend ;;
+            4) pool=--allow-threads ;;
+            5) pool=--allow-threads; growth=--extend ;;
             *) fail 'invalid service permissions' ;;
         esac
         case $slots in 0|*' 0') ;; *) fail 'incomplete service plan' ;; esac

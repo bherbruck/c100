@@ -531,10 +531,10 @@ Both forms need Linux `mmap`, `mprotect`, `munmap`, `clone`,
 runtime is required. A fatal signal, including a stack fault, can
 terminate the entire thread group. Neither backend guarantees progress
 if the operating system suspends a worker indefinitely. Choose process
-isolation for separate address spaces. Live and named-session commands
-cannot select either thread profile. Interactive native live calls
-can select an [invocation-local process pool](seed-live-native.md#pool-lifetime-and-replay).
-The thread pool holds no reloadable code or cross-generation references.
+isolation for separate address spaces. Native live calls support
+[fresh threads](seed-live-native.md#fresh-live-threads) and an
+[invocation-local process pool](seed-live-native.md#pool-lifetime-and-replay).
+Reusable thread teams are limited to static programs.
 
 ### Fresh processes and runtime limits
 
@@ -566,8 +566,8 @@ inherits process and descriptor limits. It requires Linux support for
 
 The live interpreter runs both map operations serially. The
 [native live engine](seed-live-native.md#ordered-map-calls) defaults to
-serial execution and supports explicit `--pool` calls. Named native
-servers require a separate `--allow-pool` grant at launch. A map completes
+serial execution and supports explicit `--pool` or `--threads` calls.
+Named servers require the matching launch grant. A map completes
 before its caller returns or suspends. The active task pins its generation
 until completion, and a failed reload leaves the old worker and caller
 available. Tests cover cancellation before a later trap, an invalid edit
@@ -1055,11 +1055,11 @@ query. The adapter checks the physical input cap and current length
 before loading a byte. Unmarked nonzero bytes pass through directly.
 
 The compiler-only `//+pgrt` block runs `poolPrefix` (`@pgrnt180`)
-before normal startup. It accepts a leading `--allow-pool` only for
+before normal startup. It accepts `--allow-pool` or `--allow-threads` only for
 named file and project servers, including watched and locked modes,
 with an optional intervening `--extend`. A granted server must select
 a native backend before binding its socket. Each client still has to
-request `--pool` for the individual call or step.
+request the matching `--pool` or `--threads` for the individual call or step.
 
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag

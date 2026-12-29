@@ -198,7 +198,7 @@ hosted packaging.
   Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
   and pthreads. The interpreter and hosted live generations execute serially.
   [Standalone native live calls](seed-live-native.md#ordered-map-calls)
-  can use an invocation-local process pool for checked scalar maps.
+  can use an invocation-local process pool or fresh Linux threads for checked scalar maps.
   [Direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
   use a bounded Linux process pool, shared mappings and socket pairs.
   The raw isolated modes retain fresh workers per batch. Both preserve
