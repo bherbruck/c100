@@ -1,0 +1,174 @@
+module allocations;
+
+// Requested payloads in 64-bit words. These counters describe logical
+// allocations even when a lexical slot can live entirely in registers.
+struct Output {
+    usize[64] values;
+    usize digest; usize allocations; usize releases; usize bytes; usize peak;
+};
+struct Pair { usize key; usize value; };
+
+void charge(mut Output* out, usize words, usize previous) {
+    out.allocations = out.allocations + 1;
+    out.bytes = out.bytes + 8 * words;
+    if (out.peak < 8 * (previous + words)) { out.peak = 8 * (previous + words); }
+}
+
+void churn(mut Output* out, usize seed, usize count) {
+    usize previous = seed;
+    usize i = 0;
+    while (i < count) {
+        arena batch {
+            auto left = alloc(batch, Pair{key:seed + i*13, value:previous});
+            charge(out,2,0);
+            auto right = alloc(batch, Pair{key:left.key, value:left.value*33});
+            charge(out,2,2);
+            previous = (right.value + right.key) % 251;
+            out.values[i] = previous;
+        }
+        out.releases = out.releases + 2;
+        i = i + 1;
+    }
+}
+
+// C100 owners have fixed payload types. Each new capacity is a distinct
+// owned array. Growth keeps the previous page alive until copying ends.
+type Four = usize[4];
+type Eight = usize[8];
+type Sixteen = usize[16];
+type ThirtyTwo = usize[32];
+type SixtyFour = usize[64];
+
+void copy(slice<usize> old, slice_mut<usize> page) {
+    usize i = 0;
+    while (i < old.len) {
+        page[i] = old[i];
+        i = i + 1;
+    }
+}
+
+bool append(slice_mut<usize> page, usize used, usize count, usize seed, mut Output* out) {
+    usize previous = seed;
+    if (used > 0) { previous = page[used-1]; }
+    while (used < count && used < page.len) {
+        previous = (previous*33 + seed + used*13) % 251;
+        page[used] = previous;
+        used = used + 1;
+    }
+    if (used < count) { return false; }
+    usize i = 0;
+    while (i < count) {
+        out.values[i] = page[i];
+        i = i + 1;
+    }
+    return true;
+}
+
+void collect(mut Output* out, usize seed, usize count) {
+    own Four* a = alloc([0,0,0,0]);
+    charge(out,4,0);
+    if (append(view_mut(*a,0,4),0,count,seed,out)) {
+        free(a); out.releases = out.releases + 1; return;
+    }
+    own Eight* b = alloc([0,0,0,0,0,0,0,0]);
+    charge(out,8,4);
+    copy(view(*a,0,4),view_mut(*b,0,8));
+    free(a); out.releases = out.releases + 1;
+    if (append(view_mut(*b,0,8),4,count,seed,out)) {
+        free(b); out.releases = out.releases + 1; return;
+    }
+    own Sixteen* c = alloc([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    charge(out,16,8);
+    copy(view(*b,0,8),view_mut(*c,0,16));
+    free(b); out.releases = out.releases + 1;
+    if (append(view_mut(*c,0,16),8,count,seed,out)) {
+        free(c); out.releases = out.releases + 1; return;
+    }
+    own ThirtyTwo* d = alloc([
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    charge(out,32,16);
+    copy(view(*c,0,16),view_mut(*d,0,32));
+    free(c); out.releases = out.releases + 1;
+    if (append(view_mut(*d,0,32),16,count,seed,out)) {
+        free(d); out.releases = out.releases + 1; return;
+    }
+    own SixtyFour* e = alloc([
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
+    charge(out,64,32);
+    copy(view(*d,0,32),view_mut(*e,0,64));
+    free(d); out.releases = out.releases + 1;
+    #check(append(view_mut(*e,0,64),32,count,seed,out));
+    free(e); out.releases = out.releases + 1;
+}
+
+void run_batch(mut Output* out, usize op, usize rounds, usize seed) {
+    out.digest = 0;
+    out.allocations = 0; out.releases = 0; out.bytes = 0; out.peak = 0;
+    usize round = 0;
+    while (round < rounds) {
+        usize count = 1 + seed % 64;
+        if (op == 1) { churn(out,seed,count); }
+        else { collect(out,seed,count); }
+        usize i = 0;
+        usize digest = out.digest;
+        while (i < count) {
+            digest = (digest*31 + out.values[i] + i) % 65521;
+            i = i + 1;
+        }
+        out.digest = digest;
+        if (round + 1 == rounds) {
+            while (i < 64) { out.values[i] = 255; i = i + 1; }
+        }
+        seed = (seed + digest + 17) % 256;
+        round = round + 1;
+    }
+}
+
+usize output_byte(Output* out, usize i) {
+    if (i < 64) { return out.values[i]; }
+    usize field = (i-64)/4;
+    usize n = out.digest;
+    if (field == 1) { n = out.allocations; }
+    if (field == 2) { n = out.releases; }
+    if (field == 3) { n = out.bytes; }
+    if (field == 4) { n = out.peak; }
+    usize j = i%4;
+    while (j > 0) { n = n/256; j = j-1; }
+    return n%256;
+}
+
+// One request per batch, then an independent verification packet.
+// No source loan or allocation survives a blocking read.
+async i32 serve() {
+    Output out = Output{values:[
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+        digest:0, allocations:0, releases:0, bytes:0, peak:0};
+    while (true) {
+        usize op = 0;
+        match(await read_byte()){ Some(b)=>{op=cast<usize>(b);} None=>{return 0;} }
+        if (op != 1 && op != 2) { return 2; }
+        usize seed = 0;
+        usize rounds = 0;
+        match(await read_byte()){ Some(b)=>{seed=cast<usize>(b);} None=>{return 3;} }
+        match(await read_byte()){ Some(b)=>{rounds=cast<usize>(b);} None=>{return 3;} }
+        match(await read_byte()){ Some(b)=>{rounds=rounds+256*cast<usize>(b);} None=>{return 3;} }
+        if (rounds == 0) { return 2; }
+        run_batch(&mut out,op,rounds,seed);
+        usize i = 0;
+        while (i < 84) {
+            match(await read_byte()){
+                Some(b)=>{if (cast<usize>(b) != output_byte(&out,i)) { return 4; }}
+                None=>{return 3;}
+            }
+            i = i + 1;
+        }
+    }
+    return 2;
+}
