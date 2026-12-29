@@ -156,6 +156,7 @@ u8 impure(u8 a){return a;}
                       offline=False, quiet=True)
     assert standard["status"] == "proved" and standard["accepted"] == 256
     finite_frames(cli, app, modules, leaf, pin, trace)
+    finite_project(cli, zero, app, modules, leaf)
     # Earlier source failures must still gate finite verification.
     leaf.write_text(leaf.read_text() + "\n")
     stale = report(cli, *base, "--exhaustive", "zero", *lock, "--json", status=1, offline=False)
@@ -164,6 +165,91 @@ u8 impure(u8 a){return a;}
     bad = report(cli, *base, "--exhaustive", "zero", "--timeout", "0", "--json",
                  status=1, offline=False)
     assert "backend" not in bad and bad["diagnostics"][0]["code"] == "E0701"
+
+
+def finite_project(cli, zero, app, modules, leaf):
+    # Neither entry may run. Enumeration is confined to the chosen pure target.
+    entry = modules / "main.c100"
+    entry.write_text(app.read_text() + "i32 main(){#check(false);return 1;}\n"
+                     "async i32 job(){#check(false);return 2;}\n")
+    pins = work / "domain pins"
+    lock = pins / "main.c100.lock"
+    run(cli, "lock", "--project", modules, "--entry", "-o", pins, offline=False)
+    project = ("prove", "--project", modules, "--entry")
+    source = ("prove", entry, "--root", modules, "--locked", lock)
+    locked = ("--locked", pins)
+    for name, flags, verdict, status in (
+            ("zero", ("--timeout", "5000", "--strict"), "proved", 0),
+            ("test", ("--strict",), "refuted", 1),
+            ("test", (), "refuted", 0),
+            ("none", ("--strict",), "infeasible", 1),
+            ("flag", ("--timeout", "0", "--strict"), "unknown", 1)):
+        args = (*flags, "--exhaustive", name, "--json")
+        expected = report(cli, *source, *args, status=status, offline=False, quiet=True)
+        reference = report(zero, *source, *args, status=status, offline=False, quiet=True)
+        assert expected["status"] == reference["status"] == verdict
+        assert expected["revision"] == reference["revision"]
+        for selection in ((), (*locked, "--async", "job")):
+            actual = report(cli, *project, *args, *selection, status=status, offline=False, quiet=True)
+            assert actual == expected, (actual, expected)
+    text = ("--strict", "--exhaustive", "test")
+    assert run(cli, *project, *locked, *text, status=1, offline=False) == run(
+        cli, *source, *text, status=1)
+    for flags in (("--timeout", "00"), ("--timeout", "1", "--timeout", "0"),
+                  ("--timeout", "9223372036854775808"), ("--exhaustive", "test"),
+                  ("--certify", "test", "-o", "artifact"), ("--proof-cache", work),
+                  ("--certificate-coverage", "--json"), ("--root", modules)):
+        assert not run(cli, *project, "--exhaustive", "zero", *flags, status=2)
+    assert not run(cli, "prove", "--project", modules, "--exhaustive", "zero", status=2)
+    base = (*project, *locked, "--exhaustive", "zero", "--json")
+    for path, replacement, flags, code in (
+            (entry, app.read_bytes(), (), "E0301"),
+            (entry, entry.read_bytes(), ("--async", "absent"), "E0400"),
+            (leaf, leaf.read_bytes()+b" ", (), "E0304")):
+        before = path.read_bytes()
+        path.write_bytes(replacement)
+        row = report(cli, *base, *flags, status=1, offline=False)
+        assert "backend" not in row and row["diagnostics"][0]["code"] == code, row
+        path.write_bytes(before)
+
+    # A change after enumeration must discard both text diagnostics and
+    # JSON counterexamples without a second trial. Also reject an identical
+    # replacement of the entry, a noisy worker and an empty status-1 reply.
+    proxy = work / "domain-proxy" / "bin"
+    proxy.mkdir(parents=True)
+    for name in ("c100", "c100-plan"):
+        shutil.copy2(cli.with_name(name), proxy / name)
+    engine = proxy / "c100-ir"
+    engine.write_text(r"""#!/bin/sh
+set -eu
+if [ "$1" != --eval-project-locked ]; then exec "$ENGINE" "$@"; fi
+printf . >>"$COUNT"
+if [ "$FAULT" = empty ]; then exit 1; fi
+result=0
+"$ENGINE" "$@" || result=$?
+case "$FAULT" in
+    same) cp "$EDIT" "$EDIT.copy"; mv "$EDIT.copy" "$EDIT" ;;
+    edit) printf ' ' >>"$EDIT" ;;
+    noisy) printf junk >&2 ;;
+    junk) printf junk ;;
+esac
+exit "$result"
+""")
+    engine.chmod(0o700)
+    count = proxy / "trials"
+    for path, fault, flags in ((entry, "edit", text), (leaf, "edit", text),
+                               (lock, "edit", (*text, "--json")), (entry, "same", (*text, "--json")),
+                               (entry, "noisy", text), (entry, "junk", (*text, "--json")),
+                               (entry, "empty", text)):
+        count.write_bytes(b"")
+        before = path.read_bytes()
+        env = dict(os.environ, ENGINE=cli.with_name("c100-ir"), COUNT=count, EDIT=path, FAULT=fault)
+        p = subprocess.run([proxy / "c100", *project, *locked, *flags], env=env, cwd=work,
+                           capture_output=True, timeout=15)
+        assert p.returncode == 2 and not p.stdout and b"E0701" not in p.stderr, (p, fault)
+        assert count.read_bytes() == b"."
+        path.write_bytes(before)
+    assert report(cli, *base, offline=False)["status"] == "proved"
 
 
 def finite_frames(cli, app, modules, leaf, pin, trace):
@@ -281,6 +367,9 @@ def entry_inputs(cli, zero):
             args = (command, "--project", directory, "--entry", *options)
             for tool in (cli, zero):
                 assert report(tool, *args, "--json", status=2) == failure
+            if command == "prove":
+                assert report(cli, *args, "--exhaustive", "goal", "--json", status=2) == failure
+                assert not run(cli, *args, "--exhaustive", "goal", status=2)
 
     missing(root)
     missing(target)

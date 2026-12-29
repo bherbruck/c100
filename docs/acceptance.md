@@ -229,9 +229,14 @@ accepts the same JSON commands. It supports `--strict` and a zero
 timeout, separately or together. It uses the [standalone verifier](proof-inventory.md#standalone-inventory)
 and compares two passes in memory before publishing the report.
 
-The project entry report covers symbolic obligations. The command below
-scans the project test roots for independent certificate support.
-Use the single-file interface to issue an individual proof artifact.
+The default project entry report covers symbolic obligations. For a
+[finite-domain proof](direct-dist.md#prove-one-finite-input-domain), the
+standalone command `prove --project DIR --entry --exhaustive NAME` supports
+`--strict`, `--json`, `--timeout MS`, `--async TASK` and `--locked PINS`.
+Only the selected pure function runs. The command below scans the
+project test roots for independent certificate support. Standalone
+[certificate issuance](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
+uses `--entry --certify NAME -o FILE` in place of `--exhaustive`.
 
 ## Project certificate coverage
 

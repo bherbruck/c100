@@ -2576,6 +2576,16 @@ i32 cachePlan() {
     return io_finish();
 }
 
+// Both entry and file proofs run one finite-domain worker. Keep the
+// output policy last for entry diagnostics before a graph is available.
+i32 finiteActions(i32 name,i32 timeoutArg,bool strict,bool report) {
+    i32 policy=0;
+    if (strict) { policy=1; }
+    if (report) { policy=policy+2; }
+    send(FINITE_PROOF); send(name); send(timeoutArg); send(policy);
+    return io_finish();
+}
+
 // Entry inventory checks main.c100 only. Certificate coverage starts
 // at the test suite and never accepts entry-specific verifier flags.
 const i32 ENTRY_PROOF=157;
@@ -2595,6 +2605,8 @@ i32 projectProofPlan(i32 cursor,bool issue) {
     bool scan=false;
     bool strict=false;
     bool expired=false;
+    i32 timeoutArg=0;
+    i32 finite=0;
     bool entry=false;
     while (io_read(end+1)>0) {
         i32 flag=end+1;
@@ -2625,13 +2637,26 @@ i32 projectProofPlan(i32 cursor,bool issue) {
         if (key==CERTIFY && target==0 && taskName(start,end)) { target=count; continue; }
         if (key==OUTPUT && output==0 && campaignEnd(start,true)>=0) { output=count; continue; }
         if (key==PROOF_CACHE && cache==0 && editorDirectory(start)>=0) { cache=count; continue; }
-        if (key==PROOF_TIMEOUT && !expired && end==start+1 && io_read(start)==48) {
-            expired=true;
+        if (key==FINITE_FLAG && finite==0 && taskName(start,end)) {
+            finite=count;
+            continue;
+        }
+        if (key==PROOF_TIMEOUT && timeoutArg==0 && scheduleNumber(start,9223372036854775807)==end) {
+            timeoutArg=count;
+            expired=io_read(start)==48;
             continue;
         }
         return 2;
     }
     if ((!entry && (!scan || !report)) || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    if (finite!=0) {
+        if (target!=0 || output!=0 || cache!=0) { return 2; }
+        send(count); send(3); send(pin); send(0);
+        taskArguments(task,0,0);
+        send(APP);
+        return finiteActions(finite,timeoutArg,strict,report);
+    }
+    if (timeoutArg!=0 && !expired) { return 2; }
     if (!issue || target!=0 || output!=0 || cache!=0) {
         if (target==0 || (issue && output==0) || expired) { return 2; }
         send(count); send(3); send(pin); send(output);
@@ -2734,12 +2759,8 @@ i32 certificatePlan(i32 command, i32 cursor) {
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (finite!=0) {
         if (scan || name!=0 || output!=0 || cache!=0) { return 2; }
-        i32 policy=0;
-        if (inventory==STRICT_INVENTORY) { policy=1; }
-        if (report) { policy=policy+2; }
         send(count); send(root); send(pin); send(0);
-        send(FINITE_PROOF); send(finite); send(timeoutArg); send(policy);
-        return io_finish();
+        return finiteActions(finite,timeoutArg,inventory==STRICT_INVENTORY,report);
     }
     if (timeoutArg!=0) {
         if (!expired || inventory!=INVENTORY) { return 2; }
@@ -9701,7 +9722,7 @@ i32 entryFailure() {
     bool jsonCheck=action==REPORT_CHECK || (action>=CORE_REPORT && action<=CORE_REPORT_ARM_PIN);
     if ((command==CHECK && project==APP && jsonCheck) ||
         (command==PROVE && project==ENTRY_PROOF && action<4) ||
-        (command==PROVE && project==APP && action==PRINT_CERT)) {
+        (command==PROVE && project==APP && (action==PRINT_CERT || action==2 || action==3))) {
         /* {"schema":1,"revision":"r */ lit(2505047228301496699); lit(8346255529966508218); lit(502561175746537);
         /* 0000000000000000 */ lit(3485998880071096368); lit(212768486332464);
         /* ","ok":false,"diagnostics":[]} */ lit(7047263800812672546); lit(7477003571466697196); lit(4198989958009911278); lit(2059995);

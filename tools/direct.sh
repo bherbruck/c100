@@ -59,6 +59,7 @@ help_text() {
         'c100 prove --project DIR --entry [--async NAME] [--locked PINS] --certify NAME -o CERT [--strict] [--proof-cache DIR] [--json]' \
         'c100 replay-proof --project DIR --entry [--async NAME] [--locked PINS] NAME[@RULE] CERT [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
+        'c100 prove --project DIR --entry [--async NAME] --exhaustive NAME [--strict] [--timeout MS] [--json] [--locked PINS]' \
         'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
         'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
@@ -2059,15 +2060,18 @@ EOF
 # Only the compiler can accept a certificate. Start with the usual
 # source check (including the project entry requirement) on the private
 # lock. Delay publication until all checked evidence is revalidated.
-check_proof_entry() {
+proof_entry_stream() {
     check_kind=1
     if [ "$project" = 61 ]; then check_kind=3; fi
-    status=0
     if [ -n "$task" ]; then
-        compile --check-json Y "$proof_source" "$root" "$bin/.." "$task" > "$work/check" 2> "$work/check.err" || status=$?
+        compile --check-json Y "$proof_source" "$root" "$bin/.." "$task"
     else
-        compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" 2> "$work/check.err" || status=$?
+        compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.."
     fi
+}
+check_proof_entry() {
+    status=0
+    proof_entry_stream > "$work/check" 2> "$work/check.err" || status=$?
     if [ "$status" != 0 ]; then
         if [ -s "$work/check.err" ]; then cat "$work/check.err" >&2; fi
         if [ -n "$1" ]; then cat "$work/check"; else cat "$work/check" >&2; fi
@@ -2771,7 +2775,15 @@ EOF
         if [ "$timearg" != 0 ]; then pick "$timearg" "$@"; timeout=$selected; fi
         proof_source=$source
         mode=--eval-project
-        if [ "$policy" -ge 2 ]; then
+        if [ "$project" = 61 ]; then
+            # Freeze the entry and lock for both output formats. The task
+            # (or main) must be valid even though only the target runs.
+            campaign_actions=0
+            campaign_before=$(campaign_identity "$@") || fail 'invalid project proof input'
+            issue_json=
+            if [ "$policy" -ge 2 ]; then issue_json=diagnostics; fi
+            certificate_input
+        elif [ "$policy" -ge 2 ]; then
             # As for inventory reports, recheck only initial source errors
             # on the same snapshot. Never retry or replace a VM verdict.
             issue_json=diagnostics
@@ -2787,22 +2799,37 @@ EOF
         report=$({
             printf '\000A%s%s\000%s\000' "$policy" "$target" "$timeout" || exit 2
             result=0
-            compile "$mode" "$target" --all 100000 "$((2+policy%2))" "$timeout" \
-                "$proof_source" "$root" "$bin/.." || result=$?
+            set -- "$mode" "$target" --all 100000 "$((2+policy%2))" "$timeout" "$proof_source" "$root" "$bin/.."
+            if [ "$project" = 61 ]; then
+                compile "$@" 2> "$work/finite.err" || result=$?
+                [ ! -s "$work/finite.err" ] || exit 2
+            else
+                compile "$@" || result=$?
+            fi
             printf '\000%s\000' "$result" || exit 2
             checked=0
-            if [ "$result" -le 1 ]; then
+            if [ "$project" = 61 ] && [ "$result" -le 1 ]; then
+                proof_entry_stream > "$work/recheck" 2> "$work/check.err" &&
+                    [ ! -s "$work/check.err" ] && cmp -s -- "$work/check" "$work/recheck" &&
+                    cat "$work/recheck" || exit 2
+            elif [ "$result" -le 1 ]; then
                 compile --check-json "$graph" "$proof_source" "$root" "$bin/.." || checked=$?
             fi
             printf '\000%s\000+' "$checked"
         } | "$bin/c100-plan" --interpret) || status=$?
+        if [ "$project" = 61 ]; then
+            # Includes strict text failures (status 3). No diagnostic or
+            # counterexample escapes if the selected inputs changed.
+            certificate_current finite
+            campaign_fresh "$@"
+        fi
         case $status in
             0|1)
                 if [ -z "$report" ]; then
-                    [ "$status" = 1 ] && [ "$policy" -lt 2 ] && exit 1
+                    [ "$project" != 61 ] && [ "$status" = 1 ] && [ "$policy" -lt 2 ] && exit 1
                     fail 'missing finite proof'
                 fi
-                if [ "$policy" -ge 2 ]; then certificate_current finite; fi ;;
+                if [ "$project" != 61 ] && [ "$policy" -ge 2 ]; then certificate_current finite; fi ;;
             3)
                 # The planner sends a strict text diagnostic first.
                 lf='
