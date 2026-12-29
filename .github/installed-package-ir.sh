@@ -884,6 +884,9 @@ exercise_cli() {
             else if ($6=="--check-project-locked" && NF==7 && $4==$2) summaries++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="S") apiInputs++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="K") lockInventories++
+            else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="P") replayDiagnostics++
+            else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="F") fuzzDiagnostics++
+            else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="E") finiteDiagnostics++
             else if ($6=="--editor-buffer" && NF==7 && $4==$2) measures++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
@@ -1098,6 +1101,7 @@ exercise_cli() {
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||
             plainFuzz!=1 || plainFinite!=1 || midpointChecks!=4 || finiteChecks!=2 ||
+            replayDiagnostics!=fileReplays || fuzzDiagnostics!=plainFuzz || finiteDiagnostics!=plainFinite ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
             reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||

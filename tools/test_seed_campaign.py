@@ -364,7 +364,11 @@ exec "$REAL" "$@"
 case "$1" in
     --eval-project|--eval-project-locked)
         "$PRINT" "$BROKEN"
-        if [ -n "$NOISE" ]; then printf 'unexpected\\n' >&2; fi
+        case "$NOISE" in
+            nul) printf '\\000' >&2 ;;
+            newline) printf '\\n' >&2 ;;
+            error) printf 'unexpected\\n' >&2 ;;
+        esac
         exit "$RESULT" ;;
 esac
 exec "$REAL" "$@"
@@ -386,7 +390,11 @@ exec "$REAL" "$@"
         deliver(probe, failure, 1, failure, project=True)
         for options, worker in ((plain, raw+direct), (all_inputs, failure)):
             deliver(options, worker, 0)
-            deliver(options, worker, 1, noise="error")
+            for noise in ("nul", "newline", "error"):
+                deliver(options, worker, 1, noise=noise)
+                # Noise alone cannot turn a missing report into a
+                # valid source diagnostic, even on a nonzero exit.
+                deliver(options, b"", 1, noise=noise)
             for broken in (b"", b"{}\n", worker[:-1], worker+b"\0", worker*2):
                 deliver(options, broken, 1)
         deliver(plain, encoded(stale_row)+direct, 1)

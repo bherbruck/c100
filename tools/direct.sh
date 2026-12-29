@@ -993,8 +993,26 @@ replay() {
         compile --replay-proof-project "$1" 6< "$2"
     fi
 }
-# Keep the raw reports on an anonymous pipe. fd 6 belongs to the
-# evidence file. Only diagnostics pass through shell variables.
+# Send stdout directly to the report checker and stderr to C100 on
+# a second pipe. Keep fd 6 free for the evidence reader. Only the
+# diagnostic checker can issue the three-digit receipt 100/110/111.
+trial_worker() {
+    role=$1
+    shift
+    receipt=0
+    exec 8>&1
+    {
+        printf '\000%s' "$role" || exit 2
+        status=0
+        "$@" 2>&1 >&8 8>&- || status=$?
+        printf '\000%s\000' "$status"
+    } | "$bin/c100-plan" --scan-graph "$role" >&2 8>&- || receipt=$?
+    exec 8>&-
+    # Always append a trailer, even if the diagnostic checker died.
+    # Bytes from the worker alone must never complete the report.
+    case $receipt in 100|110|111) ;; *) receipt=120 ;; esac
+    printf '\000%s' "${receipt#1}" || exit 2
+}
 file_replay() {
     locked=0
     if [ -n "$pin" ]; then locked=1; fi
@@ -1003,15 +1021,11 @@ file_replay() {
         checked=0
         compile --check-json "$locked" "$source" "$root" "$bin/.." 2>&1 || checked=$?
         printf '\000%s\000' "$checked" || exit 2
-        exec 8>&1
         for pass in 1 2; do
             [ -f "$certificate" ] && [ ! -L "$certificate" ] || exit 2
-            result=0
-            reason=$(replay "$proof_target" "$certificate" 2>&1 >&8 8>&-) || result=$?
-            diagnostic=0
-            if [ -n "$reason" ]; then printf '%s\n' "$reason" >&2 || exit 2; diagnostic=1; fi
-            printf '\000%s%s\000' "$result" "$diagnostic" || exit 2
-            if [ "$result" != 0 ] || [ "$diagnostic" != 0 ] || [ "$checked" != 0 ]; then
+            trial_worker P replay "$proof_target" "$certificate"
+            printf '\000' || exit 2
+            if [ "$receipt" != 100 ] || [ "$checked" != 0 ]; then
                 printf '%s' -
                 exit 0
             fi
@@ -2563,18 +2577,16 @@ campaign_copy() {
         [ -f "$1" ] && [ ! -L "$1" ] || fail 'cannot snapshot case'
 }
 # Keep a plain file command independent of temporary files and PATH.
-# The VM writes raw bytes to the planner through fd 6. Capture only
-# diagnostics in a shell variable and forward them on stderr.
 campaign_stream() {
     target=$1
     mode=--eval-project
     graph=0
     if [ -n "$pin" ]; then mode=--eval-project-locked; graph=1; fi
     if [ "$op" = 49 ]; then
-        kind=1
+        kind=1 channel=F
         set -- "$mode" "$target" --fuzz "$runs" "$seed" "$fuel" 1
     else
-        kind=2
+        kind=2 channel=E
         set -- "$mode" "$target" --all "$fuel"
     fi
     {
@@ -2582,12 +2594,8 @@ campaign_stream() {
         checked=0
         compile --check-json "$graph" "$campaign_source" "$root" "$bin/.." || checked=$?
         printf '\000%s\000' "$checked" || exit 2
-        result=0
-        exec 6>&1
-        reason=$(compile "$@" 2>&1 >&6 6>&-) || result=$?
-        diagnostic=0
-        if [ -n "$reason" ]; then printf '%s\n' "$reason" >&2 || exit 2; diagnostic=1; fi
-        printf '\000%s%s\000' "$result" "$diagnostic" || exit 2
+        trial_worker "$channel" compile "$@"
+        printf '\000' || exit 2
         checked=0
         compile --check-json "$graph" "$campaign_source" "$root" "$bin/.." || checked=$?
         printf '\000%s\000+' "$checked"
@@ -2866,13 +2874,8 @@ EOF
             shift "$argc"
             {
                 printf '\000t0%s\000' "$target" || exit 2
-                status=0
-                exec 6>&1
-                reason=$(compile "$mode" "$target" --schedule "$@" 2>&1 >&6 6>&- || status=$?
-                         printf .; exit "$status") || status=$?
-                diagnostic=0
-                if [ "$reason" != . ]; then printf '%s' "${reason%.}" >&2 || exit 2; diagnostic=1; fi
-                printf '\000%s%s+' "$status" "$diagnostic"
+                trial_worker T compile "$mode" "$target" --schedule "$@"
+                printf +
             } | "$bin/c100-plan" --interpret
             exit 0
         fi
