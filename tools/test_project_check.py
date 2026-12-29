@@ -202,20 +202,14 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
     # A broken planner cannot skip, reorder or report success on rejection.
     if opts.standalone:
         planner = driver.with_name("c100-plan")
-        for raw in (b"\0C2\0000a.c100\0\0", b"\0C1\0000a.c100\0",
-                    b"\0C1\0002a.c100\0\0", b"\0C2\0000a.c100\0000a.c100\0\0",
-                    b"\0C2\0000z.c100\0000a.c100\0\0", b"\0C1\0000../a.c100\0\0",
-                    b"\0C1\0000a.c100\0\0garbage"):
-            bad = subprocess.run([planner, "--interpret"], env=offline, input=raw,
-                                 capture_output=True, timeout=5)
-            assert bad.returncode == 2 and not bad.stdout, (bad, raw)
         # The worker also accepts the two old diagnostic-only modes.
         # A successful frame must identify its exact root and lock mode,
         # contain a complete check, and agree with the observed exit.
         worker = driver.with_name("c100-ir")
         def raw(kind, body, status):
             sample = root/"a.c100"
-            sample.write_bytes(body)
+            if not sample.exists() or sample.read_bytes()!=body:
+                sample.write_bytes(body)
             command = 'exec "$1" --check-json "$2" "$5" "$3" "$4" < "$5" 3< "$3" 4< "$4"'
             result = subprocess.run(["/bin/sh","-c",command,"raw",worker,kind,root,install,sample],
                                     env=offline,capture_output=True,timeout=5)
@@ -229,9 +223,9 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         assert success==b",a.c100\1"+raw("0",valid,0)
         assert failure==b",a.c100\2"+raw(".",invalid,1)
 
-        def verify(data,status=2,expected=b""):
+        def verify(data,status=2,expected=b"",timeout=5):
             result = subprocess.run([planner,"--interpret"],input=data,env=offline,
-                                    capture_output=True,timeout=5)
+                                    capture_output=True,timeout=timeout)
             assert (result.returncode,result.stdout,result.stderr)==(status,expected,b""),result
         request = b"\0Q,a.c100\0"
         ok = request+success+b"\0000\0"
@@ -244,11 +238,69 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
                        ok.replace(b'"ok":true',b'"ok":false'),bad.replace(b"E0400",b"T0400"),
                        bad.replace(b" at [",b" @ ["),bad.replace(b"\n",b"\nmore\n")):
             verify(broken)
-        rows = b"\0C2\0000a.c100\0001b.c100\0\0"
+        # Resolve-only probes emit an exact file identity, size and
+        # modification/change times. Probe success does not establish
+        # semantic validity, and cannot be replayed as a check verdict.
+        def metadata(file):
+            st = file.stat()
+            fields = (st.st_dev, st.st_ino, st.st_size, *divmod(st.st_mtime_ns,10**9),
+                      *divmod(st.st_ctime_ns,10**9))
+            return "".join(f"{n % 2**32:08x}{n >> 32:08x}" for n in fields).encode()
+        def frame(mode, data, status):
+            return b"\0Q"+mode+b"a.c100\0"+data+b"\0"+str(status).encode()+b"\0"
+        stamps = []
+        for body,status in ((valid,0),(invalid,1)):
+            check = raw("*",body,status)
+            probe = raw("(",body,0)
+            graph = json.loads(raw("0",body,status))["revision"][1:].encode()
+            stamp = b"0000"+metadata(root/"a.c100")+graph
+            stamps.append(stamp)
+            assert probe == b"(a.c100\1"+stamp+b"\n"
+            verify(frame(b"(",probe,0),0,stamp+b"\n")
+            text = raw(".",body,1)+b"FAIL tests/a.c100: source rejected\n" if status else b""
+            verify(frame(b"*",check,status),status,stamp+b"\n"+text)
+            for data in (frame(b"*",probe,0),frame(b"(",check,status),
+                         frame(b"(",probe[:-1],0),frame(b"(",probe,1),
+                         frame(b"(",probe.replace(b"0000",b"0001",1),0),
+                         frame(b"(",probe[:-2]+b"z\n",0),frame(b"+",check,status)):
+                verify(data)
+        # Check the lock descriptor independently. The same source
+        # without fd 5 must never produce a usable pinned receipt.
+        pin = locks/(first.name+".lock")
+        command = 'exec "$1" --check-json ")" "$2" "$3" "$4" < "$2" 3< "$3" 4< "$4" 5< "$5"'
+        result = subprocess.run(["/bin/sh","-c",command,"probe",worker,first,root,install,pin],
+                                env=offline,capture_output=True,timeout=5)
+        report = run("check",first,"--root",root,"--locked",pin,"--json")
+        graph = json.loads(report.stdout)["revision"][1:].encode()
+        assert result.returncode==0 and not result.stderr,result
+        assert result.stdout==b")"+first.name.encode()+b"\1"+b"0000"+metadata(first)+metadata(pin)+graph+b"\n"
+        command = command.removesuffix(' 5< "$5"')
+        missing = subprocess.run(["/bin/sh","-c",command,"probe",worker,first,root,install],
+                                 env=offline,capture_output=True,timeout=5)
+        assert missing.returncode!=0 and not missing.stdout,missing
+
+        a,b = stamps
+        prefix = b"\0C*2\0"+a+b"0a.c100\0"+b+b"1b.c100\0\0"
+        rows = prefix+a+b+b"\0"
         final = b"a.c100\nb.c100\n\0"
+        for changed in (prefix+b+a+b"\0",prefix+a+b"\0",rows[:-1],rows+b"\0",
+                        rows.replace(b"*",b"+",1),rows.replace(a,a[:-1]+b"Z",1),
+                        rows.replace(b"0a.c100",b"2a.c100"),rows.replace(b"0a.c100",b"0../a.c100"),
+                        rows.replace(b"0a.c100",b"0z.c100"),rows.replace(b"1b.c100",b"1a.c100"),
+                        b"\0C2\0000a.c100\0001b.c100\0\0"):
+            verify(changed+final)
         verify(rows+final,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n")
         for listing in (final[:-1],b"a.c100\n\0",b"a.c100\nc.c100\n\0",b"b.c100\na.c100\n\0"):
             verify(rows+listing)
+
+        # The maximum count with full-width names and pinned records
+        # must still fit the planner's 4 MiB input without truncation.
+        roots = [f"{i:04}".encode()+b"x"*246+b".c100" for i in range(4096)]
+        record = b"0"*244
+        reports = b"".join(record+b"0"+name+b"\0" for name in roots)
+        batch = b"\0C+4096\0"+reports+b"\0"+record*4096+b"\0"+b"\n".join(roots)+b"\n\0"
+        summary = b"".join(b"OK tests/"+name+b"\n" for name in roots)
+        verify(batch,0,summary+b"Checked 4096 project roots, 0 failures\n",timeout=30)
 
         # A late compiler failure or change to the inventory must not
         # display a successful prefix, even when the first roots passed.
@@ -260,6 +312,14 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
 set -eu
 real=${0%/*}/c100-ir.real
 if [ "${3##*/}" != z.c100 ]; then exec "$real" "$@"; fi
+case "$2" in
+    '('|')')
+        case $FAULT in
+            noprobe) exit 0 ;;
+            swap_probe) exec "$real" "$1" "$2" "wrong.c100" "$4" "$5" ;;
+        esac
+        exec "$real" "$@" ;;
+esac
 case $FAULT in
     silent) exit 0 ;;
     swap) exec "$real" "$1" "$2" "wrong.c100" "$4" "$5" ;;
@@ -268,11 +328,13 @@ esac
 case $FAULT in
     append) printf '\000' ;;
     add) printf 'module late;' > "$LATE" ;;
+    edit) printf '%s' "$REPLACEMENT" > "$FILE" ;;
+    identical) "$MOVE" "$FILE" "$OLD"; "$COPY" -p "$OLD" "$FILE" ;;
     replace) "$MOVE" "$DIR" "$OLD"; "$COPY" -a "$OLD" "$DIR" ;;
 esac
 """)
             worker.chmod(0o700)
-            for fault in ("silent","swap","append","add"):
+            for fault in ("silent","swap","append","noprobe","swap_probe","add"):
                 offline.update(FAULT=fault,LATE=str(late))
                 assert not run(*args,status=2).stdout
             assert late.exists()
@@ -285,6 +347,36 @@ esac
                 assert saved_dir.exists()
                 shutil.rmtree(directory)
                 saved_dir.rename(directory)
+
+            # Mutate an already visited file after the final check. An
+            # unchanged verdict cannot stand in for an unchanged input.
+            first_pin = locks/(first.name+".lock")
+            for target,cmd in ((first,args),(first,pinned),(leaf,args),(first_pin,pinned)):
+                old = target.read_text()
+                replacement = old.replace("lib.get()","lib.get()+0").replace("42","43")
+                assert replacement!=old
+                offline.update(FAULT="edit",FILE=str(target),REPLACEMENT=replacement)
+                assert not run(*cmd,status=2).stdout
+                assert target.read_text()==replacement
+                target.write_text(old)
+            # A second stale pin still rejects with the same E0304.
+            old_pin = first_pin.read_bytes()
+            first_pin.write_bytes(b"bad-a")
+            offline.update(FAULT="edit",FILE=str(first_pin),REPLACEMENT="bad-b")
+            assert "E0304" in run(*pinned,status=2).stderr
+            first_pin.write_bytes(old_pin)
+            # A rejected imported graph may have the same diagnostic
+            # after an edit, yet its source revision must still match.
+            leaf.write_text(original.replace("42","xx"))
+            offline.update(FAULT="edit",FILE=str(leaf),REPLACEMENT=leaf.read_text()+" ")
+            assert "E0301" in run(*args,status=2).stderr
+            leaf.write_text(original)
+            for target in (first,first_pin):
+                old_file = work/"saved file"
+                offline.update(FAULT="identical",FILE=str(target),OLD=str(old_file))
+                assert not run(*pinned,status=2).stdout
+                assert target.read_bytes()==old_file.read_bytes()
+                old_file.unlink()
         finally:
             real.replace(worker)
         assert run(*pinned).stdout.splitlines()==good

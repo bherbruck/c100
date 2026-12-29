@@ -580,12 +580,32 @@ The driver also checks the original project, test and lock directory
 identities, and that every selected source and pin remains a readable
 regular file. Unrelated files in the lock directory remain permitted.
 
+Each root gets one semantic check. After the last check, a second
+pass resolves the imports and verifies the dependency locks again.
+It stops before binding and semantic analysis. A probe can never
+supply a successful check report. The planner compares each graph
+revision, including the loaded bytes of transitive imports. For
+rejected roots it also requires the same failure code if resolution
+or lock verification failed. This detects a dependency edit even
+when the first diagnostic would be unchanged.
+
+The Linux x86-64 adapter exposes the first 30 words of the existing
+`fstat` buffer to the checker. C100 selects device, inode, size,
+modification time and change time for the source (fd 0) and any
+lock (fd 5). It compares the fields before and after checking each
+loaded root and again across passes. Reading an input can update its
+access time, so that field is excluded. Metadata comparisons use the
+existing file grants and add no new syscall types. The suite can run
+with empty `PATH` and no writable temporary directory.
+
 A source rejection returns 1. An unreadable or oversized input, an
-interrupted compiler, an incomplete response or a changed root list
-returns 2 without a summary. Checks can run with an empty `PATH` and
-no writable temporary directory. Keep source and pin contents stable
-during a suite check. Each root is checked once with its own imports.
-A check does not execute tests, even if they have a valid entry point.
+interrupted compiler, an incomplete response, a changed root list or
+a snapshot mismatch returns 2 without a summary. Diagnostics already
+written to stderr can still refer to the first pass. Keep inputs
+stable until the check returns. The probes run in sequence, so they
+cannot exclude edits after each file's last probe. The 64-bit graph
+revision is a change detector and provides no authentication. A check
+never executes tests, even if they have a valid entry point.
 
 Use `test --project DIR --async NAME` to select a zero-argument async
 `i32` or `u32` function in each test root. For the checkout fixture,

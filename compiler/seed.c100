@@ -24353,7 +24353,9 @@ bool jsonArgs() {
     i32 size=io_async(-2,-2);
     // Private '.' and '/' are unlocked and locked suite diagnostics.
     // ',' and '-' add checked receipts for the installed suite driver.
-    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<44 ||
+    // '*' and '+' include snapshot fields. '(' and ')' resolve the
+    // graph again for comparison, without returning a check verdict.
+    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<40 ||
         (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic() && !coreJson() && !taskJson())) { return false; }
     return jsonFieldArgs(jsonNames(),size);
 }
@@ -25348,12 +25350,59 @@ void jsonInstanceError(i32 code,i32 begin,i32 end,i32 item) {
     }
 }
 
+// Suite snapshots use the same file descriptors as the parser and
+// lock reader. Linux x86-64 stat words for device, inode, size, mtime
+// and ctime. Omit atime, since the check itself reads these inputs.
+// VM_FRAME here is private to CHECK_JSON, never a proof inventory.
+const i32 SUITE_READY=5160;
+const i32 SUITE_ENTRY=5161;
+const i32 SUITE_PIN=5191;
+
+bool suiteSnapshot() { return io_mode()==CHECK_JSON && io_async(-2,0)<44; }
+bool suiteProbe() { return suiteSnapshot() && io_async(-2,0)<42; }
+
+bool suiteField(i32 i) {
+    return i<4 || (i>=12 && i<14) || (i>=22 && i<30);
+}
+
+bool suiteStat(i32 fd,i32 row,bool verify) {
+    if (verify && io_load(1,fd)!=REGULAR_FILE) { return false; }
+    i32 i=0;
+    while (i<30) {
+        if (suiteField(i)) {
+            i32 sampleWord=io_load(2,i);
+            if (verify) {
+                // A negative high size word cannot be a regular file.
+                // This also rejects the older four-word stat adapter.
+                if (i==13 && sampleWord<0) { return false; }
+                if (sampleWord!=io_get(VM_FRAME,row+i)) { return false; }
+            } else { set(VM_FRAME,row+i,sampleWord); }
+        }
+        i=i+1;
+    }
+    return true;
+}
+
+void suiteWords(i32 row) {
+    i32 i=0;
+    while (i<30) {
+        if (suiteField(i)) {
+            i64 sampleWord=cast<i64>(io_get(VM_FRAME,row+i));
+            if (sampleWord<0) { sampleWord=sampleWord+4294967296; }
+            revisionWord(cast<u64>(sampleWord));
+        }
+        i=i+1;
+    }
+}
+
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     if (coreJson()) { set(VM_FRAME,JSON_LOWERING,0); }
     // Bind each suite result to its lock mode and actual root, even
     // for an error in an imported file. The unescaped basename contains
     // only printable bytes, as required by the suite planner.
     if (io_mode()==CHECK_JSON && io_async(-2,0)<46) {
+        if (suiteSnapshot() && (!suiteStat(0,SUITE_ENTRY,true) ||
+            (pinnedDirectory() && !suiteStat(5,SUITE_PIN,true)))) { return; }
         irByte(io_async(-2,0));
         i32 first=jsonNames();
         i32 p=first;
@@ -25363,6 +25412,24 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         }
         while (first<p) { irByte(io_async(-2,first)); first=first+1; }
         if (code==0) { irByte(1); } else { irByte(2); }
+        if (suiteSnapshot()) {
+            // A later semantic failure still has a complete graph.
+            // An early failure must recur at graph or lock resolution.
+            if (io_get(VM_FRAME,SUITE_READY)==1) { diagnosticDigits(0); }
+            else { diagnosticDigits(code); }
+            suiteWords(SUITE_ENTRY);
+            if (pinnedDirectory()) { suiteWords(SUITE_PIN); }
+            // A success already contains the revision in the check JSON.
+            if (code!=0 || suiteProbe()) {
+                u64 graph=revisionValue();
+                revisionWord(graph/U32_BASE); revisionWord(graph%U32_BASE);
+            }
+            if (suiteProbe()) {
+                irByte(10);
+                if (code!=0) { i32 delivered=io_finish(); }
+                return;
+            }
+        }
     }
     // Retain the original text on rejection and silence on success
     // for the older diagnostic-only modes.
@@ -31541,7 +31608,9 @@ void projectInput() {
     i32 pin=5;
     if (editorEntry()) { file=io_lock(28,1,0); pin=io_lock(28,4,0); }
     if (pinnedDirectory() && io_load(1,pin) != REGULAR_FILE) { fail(304,0,0); }
+    if (suiteSnapshot() && pinnedDirectory()) { bool kept=suiteStat(5,SUITE_PIN,false); }
     if (io_load(1,file) != REGULAR_FILE) { fail(301,0,0); }
+    if (suiteSnapshot()) { bool kept=suiteStat(0,SUITE_ENTRY,false); }
     rememberFile(PROJECT_IDS);
     set(PATH_BYTES,PROJECT_COUNT,1);
     if (io_load(1,PROJECT_ROOT) != DIRECTORY) { fail(301,0,0); }
@@ -65494,7 +65563,11 @@ void irStream8Part1() {
     //|  %tag = and i32 %bits, 61440
     //|  ret i32 %tag
     //|part:
-    //|  %small = icmp ult i32 %v, 4
+    //|  ; Only the checker may read stat through st_ctim.tv_nsec.
+    //|  %report = load i32, ptr @interface
+    //|  %checking = icmp eq i32 %report, 131
+    //|  %words = select i1 %checking, i32 30, i32 4
+    //|  %small = icmp ult i32 %v, %words
     //|  br i1 %small, label %field, label %bad
     //|field:
     //|  %fieldptr = getelementptr i32, ptr @meta, i32 %v
@@ -65530,14 +65603,15 @@ void irStream8Part1() {
     //|  %opened = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 437, i64 %dir, ptr @name, ptr %how, i64 24)
     //|  call void @watch_record(i64 %dir, ptr @name, i64 %opened)
     //|  %fd = trunc i64 %opened to i32
-    irBlob(16843347610251452807,8530318897636936367,8104637216713042273,8104636593318566757,9828385428754375013,13991665608551224315,16317588608205337650,758968070960359054,11773737126626161799,3761685698947823714,8073378950281420247,13016086216018326721);
-    irBlob(14342333698255582424,7245563264927690099,7245563262494466715,18124847258874054561,754041096072183438,7396756541005068167,8620977149024963945,9773207820618589351,8548804991768574054,7405899340238042242,7105406919067268024,7604224040968063642);
-    irBlob(12551633052031807625,7936850533781388144,9730693081777206478,7308604898568043451,13809566305659546084,14342406454783502748,11597503087964942179,9773318534587051419,10188145978232762995,12135481604936873580,7165917116298876551,16106430947504850698);
-    irBlob(17368927842420040547,773394952005779667,11773705241014201991,17465972145710924393,2365499905791887993,8244231124041836080,15645771889338382985,7592997956182542982,15318640703440275046,6899349043243435622,11773102052059801958,7333661645983410534);
-    irBlob(6892680831638648962,11778277196046248406,10768785547410237798,6892680831623115906,13792668187981406574,3907016050375813471,8030585970475632394,12085605994534106223,13308891921577006687,9981958602647035815,7092454105086732144,13792668185716453552);
-    irBlob(3760930537462983007,9970872511732582965,9989956872527193968,7092454105086732144,12085605893110137520,11432257312282079839,8390047167831895151,12065295545165984430,10227806074137152116,8030586259517906636,7520853475077289071,9730721265269765999);
-    irBlob(7914267683304153330,14728572217045250848,9377238190004576800,8674468861514104098,8675313739658519783,8674984559721329127,8898754634181279418,2368368376350756717,13723146896077697844,8606212476803834222,8646810763663782559,16025117420056204987);
-    irBlob(7881702587117429888,7388059198882497893,11597524833919142244,45346267314,0,0,0,0,0,0,0,0);
+    irBlob(16843347610251452807,8530318897636936367,8104637216713042273,8104636593318566757,9828385428754375013,13991665608551224315,16317588608205337650,758968070960359054,11773737126626161799,3761685698947823714,8073378950281420247,7948607307584206017);
+    irBlob(15429443822670608748,2340008602723445673,7526676867275856522,6887446837917478770,6878813223607956579,8109442556836279150,7409713032116466855,7464271809606055110,3567542117327348713,17326302861852145459,7464271809607552141,735426134211281452);
+    irBlob(11778277195811484551,14342402839458328182,7245563264927690099,7245563262494466715,18124847258874054561,754041096072183438,7396756541005068167,8620977149024963945,9773207820618589351,8548804991768574054,7405899340238042242,7105406919067268024);
+    irBlob(7604224040968063642,12551633052031807625,7936850533781388144,9730693081777206478,7308604898568043451,13809566305659546084,14342406454783502748,11597503087964942179,9773318534587051419,10188145978232762995,12135481604936873580,7165917116298876551);
+    irBlob(16106430947504850698,17368927842420040547,773394952005779667,11773705241014201991,17465972145710924393,2365499905791887993,8244231124041836080,15645771889338382985,7592997956182542982,15318640703440275046,6899349043243435622,11773102052059801958);
+    irBlob(7333661645983410534,6892680831638648962,11778277196046248406,10768785547410237798,6892680831623115906,13792668187981406574,3907016050375813471,8030585970475632394,12085605994534106223,13308891921577006687,9981958602647035815,7092454105086732144);
+    irBlob(13792668185716453552,3760930537462983007,9970872511732582965,9989956872527193968,7092454105086732144,12085605893110137520,11432257312282079839,8390047167831895151,12065295545165984430,10227806074137152116,8030586259517906636,7520853475077289071);
+    irBlob(9730721265269765999,7914267683304153330,14728572217045250848,9377238190004576800,8674468861514104098,8675313739658519783,8674984559721329127,8898754634181279418,2368368376350756717,13723146896077697844,8606212476803834222,8646810763663782559);
+    irBlob(16025117420056204987,7881702587117429888,7388059198882497893,11597524833919142244,45346267314,0,0,0,0,0,0,0);
 }
 
 void irStream8Part2() {
@@ -66712,6 +66786,10 @@ void compile(i32 profileFirst,i32 profileStop) {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     projectLock();
+    if (suiteSnapshot()) {
+        set(VM_FRAME,SUITE_READY,1);
+        if (suiteProbe()) { return; }
+    }
     // The graph determines the revision even on profile failure. Validate
     // every discovered module before binding or emitting any core code.
     if (irTransform()) {
