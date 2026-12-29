@@ -1,5 +1,44 @@
 # A native edit to the compiler
 
+## One edit to the 0.181 lexer
+
+In [0.181](../docs/0.181.md), each native patch emitted **one function**
+and retained 2,394. Both engines rechecked 51 bodies and reused 2,344.
+The test changes the lower bound in `digit` so that the byte for
+`0` switches from accepted to rejected. Each engine built both versions
+from scratch first. Every timed call matched the expected result.
+
+| Engine | Cold builds, s | Median edit, ms | P95 edit, ms | Peak RSS, KiB |
+|---|---:|---:|---:|---:|
+| Interpreter | 2.28, 2.54 | 379.8 | 492.2 | 69,928 |
+| Native | 53.26, 43.75 | 1,900.0 | 2,272.9 | 554,384 |
+
+Over eleven native edits, the relocatable merge took 6.87 s and the
+final link took 6.19 s. Together they accounted for **60.7%** of the
+21.50 s through first execution. LLVM code generation took 1.23 s
+(5.7%). The [publication protocol](../docs/seed-live-native.md#tool-and-process-boundary)
+still processes the previous object and produces a complete sealed
+executable. A faster function compiler alone would leave both costs.
+
+The [raw reports](native-compiler-0.181.json) include all timings and
+source and tool digests. The interpreter ran first, then native, on
+CPU 4 of a shared Linux x86-64 host during concurrent builds. These
+are elapsed times including scheduling delays. P95 is the largest
+sample here. The earlier experiment below used a smaller compiler.
+
+From a standalone installation built at `4cc62746` with LLVM 19.1.7
+and GNU ld 2.44, use an available CPU in place of 4 if needed.
+
+~~~sh
+taskset -c 4 bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \
+    --samples 11 --warmup 2 --call digit 48
+taskset -c 4 bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \
+    --native "$(realpath "$(command -v llc)")" "$(realpath "$(command -v ld)")" \
+    --samples 11 --warmup 2 --call digit 48
+~~~
+
+## Earlier comparison of semantic reuse
+
 Editing the lower bound of `digit` in the 1,822-function compiler
 changed the first native result for input 48 from 1 to 0. Two
 independent full compilations established the reference answers in

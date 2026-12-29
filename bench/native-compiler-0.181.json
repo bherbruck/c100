@@ -1,0 +1,177 @@
+{
+  "revision": "4cc62746dfa2b6645f56b6515f9f96ac828b7a37",
+  "sha256": {
+    "seed.c100": "fed9fdd0e781003ef0f39b9bd459328b9f205c248509a3ab763f03b97f69cf38",
+    "c100": "f56a132eb068011458544d3ede488ca3a2c6011b88e9d2e4e5fa09a396ea2f21",
+    "c100-ir": "7cfedbae95729bc6b65a0526fc3d13a4e5a83ba0e02b18571dedcb041c977771",
+    "c100-plan": "2607481a749e1ac2ce69bb0c290c0453daf2d56f8a3da6bda08e16fff6ed0993"
+  },
+  "cpu": 4,
+  "llvm": "19.1.7",
+  "linker": "GNU ld 2.44",
+  "sourceBytes": 3760015,
+  "vm": {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 11,
+    "warmup": 2,
+    "peak_rss_kib": 69928,
+    "results": [
+      1,
+      0
+    ],
+    "cold_us": [
+      2279474,
+      2537898
+    ],
+    "p50_us": 379772,
+    "p95_us": 492216,
+    "totals": {
+      "semantic_checked": 561,
+      "semantic_reused": 25784,
+      "ir_reused": 25784,
+      "proof_reused": 0
+    },
+    "times_us": [
+      486555,
+      492216,
+      345645,
+      378650,
+      399702,
+      379772,
+      419998,
+      332242,
+      347149,
+      326946,
+      404577
+    ],
+    "ready_us": [
+      476353,
+      486840,
+      342215,
+      378362,
+      394198,
+      373905,
+      414325,
+      331860,
+      346814,
+      326634,
+      404047
+    ],
+    "reused": [
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344
+    ],
+    "body_totals_us": {
+      "resolve": 101196,
+      "relocate": 1001757,
+      "check": 1097384
+    },
+    "phase_totals_us": {
+      "snapshot": 41347,
+      "lex": 327179,
+      "declarations": 1068574,
+      "plan": 194640,
+      "bodies": 2200337,
+      "finish": 26883,
+      "publish": 416593,
+      "execute": 37899
+    }
+  },
+  "native": {
+    "schema": 1,
+    "engine": "standalone-native",
+    "samples": 11,
+    "warmup": 2,
+    "peak_rss_kib": 554384,
+    "results": [
+      1,
+      0
+    ],
+    "cold_us": [
+      53263217,
+      43749162
+    ],
+    "p50_us": 1900041,
+    "p95_us": 2272949,
+    "totals": {
+      "semantic_checked": 561,
+      "semantic_reused": 25784,
+      "ir_reused": 25784,
+      "native_emitted": 11,
+      "native_reused": 26334,
+      "proof_reused": 0
+    },
+    "times_us": [
+      1944707,
+      2269786,
+      2272949,
+      1856112,
+      2162489,
+      2097391,
+      1888581,
+      1599668,
+      1851801,
+      1900041,
+      1660007
+    ],
+    "ready_us": [
+      1938030,
+      2269309,
+      2243326,
+      1846684,
+      2154838,
+      2090507,
+      1887982,
+      1595412,
+      1843209,
+      1893953,
+      1647493
+    ],
+    "reused": [
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344,
+      2344
+    ],
+    "body_totals_us": {
+      "resolve": 244164,
+      "relocate": 1603379,
+      "check": 1305647
+    },
+    "native_totals_us": {
+      "prepare": 646284,
+      "llc": 1234915,
+      "merge": 6872841,
+      "link": 6186140,
+      "probe": 4042
+    },
+    "phase_totals_us": {
+      "snapshot": 107795,
+      "lex": 602132,
+      "declarations": 1465532,
+      "plan": 404728,
+      "bodies": 3153190,
+      "finish": 12108,
+      "native": 14944222,
+      "publish": 721036,
+      "execute": 92789
+    }
+  }
+}
