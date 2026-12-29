@@ -686,6 +686,16 @@ descriptors and closes the trial pair. Close errors never trigger a
 retry. The adapter supplies the four slots, temporary file creation and
 close primitives, and one callback to publish the complete state.
 
+The compiler-only `//+pbuf` block reads project lock bytes and appends
+imported source. It validates each cursor and each 4 KiB refill before
+publishing the next lock position. The 4 MiB graph budget includes a
+separator for every append. Only exact EOF publishes the separator,
+graph length and any live snapshot header. Interrupted reads still
+fail with `-301`. The adapter provides the read and byte callbacks
+and writes the approved cursor or graph metadata. The compiler selects
+lock generation or directory comparison once per source span. It still
+checks each byte in order and stops on the first mismatch.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
