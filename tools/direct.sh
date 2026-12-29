@@ -61,7 +61,7 @@ help_text() {
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove --project DIR --entry [--async NAME] --exhaustive NAME [--strict] [--timeout MS] [--json] [--locked PINS]' \
         'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
-        'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
+        'c100 prove FILE [--json] [--strict] [--timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
@@ -876,12 +876,19 @@ case $actions in
             *) fail 'invalid proof options' ;;
         esac
         text_proof ;;
-    231|232|233)
+    231|232|233|304|305)
         if [ "$source" -ef "$bin/../std/${source##*/}" ]; then
-            case $actions in 231) proof_options=H ;; 232) proof_options=I ;; 233) proof_options=J ;; esac
+            case $actions in
+                231) proof_options=H ;; 232) proof_options=I ;; 233) proof_options=J ;;
+                304) proof_options=7 ;; 305) proof_options=K ;;
+            esac
         else
-            case $actions in 231) proof_options=L ;; 232) proof_options=M ;; 233) proof_options=N ;; esac
+            case $actions in
+                231) proof_options=L ;; 232) proof_options=M ;; 233) proof_options=N ;;
+                304) proof_options='?' ;; 305) proof_options=O ;;
+            esac
         fi
+        if [ "$actions" = 304 ]; then joined_proof; exit 0; fi
         text_proof ;;
     158)
         (graph_pass --scan-graph && graph_pass --scan-graph repeat && printf '\002') | "$bin/c100-ir" --scan-graph J ||

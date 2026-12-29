@@ -2617,7 +2617,9 @@ def exercise(folder, cli, zero):
     assert not full["obligations"][64]["pathTruncated"] and full["obligations"][65]["pathTruncated"]
     path.write_text("module sites;i32 zero(){return 0;}")
     assert report(cli,path)["inventory"]["siteCounts"]["selected"] == 0
-    for args in (["--strict","--strict"],["--timeout","1"],["--timeout","0","--strict"],
+    for args in (["--strict","--strict"],["--timeout","1"],["--timeout","0","--timeout","0"],
+                 ["--strict","--timeout","1"],["--timeout","0","--strict","--strict"],
+                 ["--certify","zero","-o",pin,"--strict","--timeout","0"],
                  ["--certificate-coverage","--strict","--strict"],
                  ["--certify","zero","-o",pin,"--timeout","0"]):
         p = subprocess.run([cli,"prove",path,"--json",*args],capture_output=True)

@@ -432,8 +432,7 @@ def entry_diagnostics(cli, zero, trace):
         direct = report(cli, *args, *flags, *opts, status=status, quiet=True, trace=tracing)
         ref = report(zero, *args, *flags, *opts, status=status, quiet=True)
         assert direct["revision"] == ref["revision"]
-        if "--strict" not in flags or "--timeout" not in flags:
-            assert direct == report(cli, *file, *flags, *alone, status=status, offline=False)
+        assert direct == report(cli, *file, *flags, *alone, status=status, offline=False)
         return direct, ref
 
     for options in (("--strict",), ("--strict", "--timeout", "0")):
@@ -485,11 +484,78 @@ def entry_diagnostics(cli, zero, trace):
     # Malformed display fields cannot select a different graph or relax
     # the lock and proof selectors. The old raw form is still accepted.
     script = 'exec "$1" --prove-entry "$4" "$5" "$6" "$7" "$8" < "$2" 3< "$3" 4< "$9"'
-    for locked, mode, name in (("00", "0", "x"), ("0", "00", "x"), ("0", "7", "x"),
+    for locked, mode, name in (("00", "0", "x"), ("0", "00", "x"), ("0", "8", "x"),
                                ("0", "0", ""), ("0", "0", b"\xff")):
         assert not run("/bin/sh", "-c", script, "frame", cli.with_name("c100-ir"),
                        entry, root, locked, mode, name, root, cli.parent.parent,
                        cli.parent.parent, status=2)
+
+
+def strict_expired_files(cli, zero, trace):
+    """A file inventory may combine strict and zero budget without a main."""
+    root = work / "strict file limits"
+    root.mkdir()
+    path = root / "library.c100"
+    flags = ("--strict", "--timeout", "0")
+    backward = ("--timeout", "0", "--strict")
+    path.write_text("module library; i32 add(i32 a){return a+1;}")
+    reference = report(zero, "prove", path, *flags, "--json", status=1)
+    for arguments in (flags, backward):
+        current = report(cli, "prove", path, *arguments, "--json", status=1,
+                         quiet=True, trace=trace and arguments == flags)
+        assert current["strict"] and current["timeout"] and current["unknown"] == 1
+        for key in ("revision", "diagnostics", "obligations"):
+            assert current[key] == reference[key]
+        assert sites(current) == sites(reference)
+        assert run(cli, "prove", path, *arguments, status=1) == run(
+            zero, "prove", path, *arguments, status=1)
+
+    # A completed inventory without blocked obligations is successful.
+    path.write_text("module library; i32 zero(){return 0;}")
+    clean = report(cli, "prove", path, *flags, "--json", quiet=True)
+    assert clean["strict"] and not clean["obligations"]
+    assert run(cli, "prove", path, *backward).startswith(b"0 proved, 0 unknown, 0 refuted")
+
+    leaf, pin = root / "leaf.c100", root / "reviewed.lock"
+    leaf.write_text("module leaf;pub i32 add(i32 a){return a+1;}")
+    path.write_text("module library;import leaf;i32 go(i32 a){return leaf.add(a);}")
+    run(zero, "lock", path, "-o", pin)
+    command = ("prove", path, "--root", root, *flags, "--locked", pin)
+    current = report(cli, *command, "--json", status=1)
+    reference = report(zero, *command, "--json", status=1)
+    assert current["diagnostics"] == reference["diagnostics"]
+    assert sites(current) == sites(reference)
+    leaf.write_text(leaf.read_text() + "// changed")
+    for tool in (cli, zero):
+        rejected = report(tool, *command, "--json", status=1)
+        assert "inventory" not in rejected and rejected["diagnostics"][0]["code"] == "E0304"
+        assert not run(tool, *command, status=1)
+
+    std = cli.parent.parent / "std/core.c100"
+    original = ROOT / "std/core.c100"
+    checked = report(cli, "prove", std, *flags, "--json", status=1, quiet=True)
+    reference = report(zero, "prove", original, *flags, "--json", status=1)
+    assert checked["obligations"] == reference["obligations"]
+    assert all(item["file"] == str(std) for item in checked["diagnostics"])
+    assert run(cli, "prove", std, *backward, status=1).replace(bytes(std), bytes(original)) == run(
+        zero, "prove", original, *backward, status=1)
+
+    # Require valid display paths. A standard-library selector must
+    # also reject an ordinary root even with valid display fields.
+    def frame(mode, *fields):
+        script = 'exec "$@" < "$ENTRY" 3< "$ROOT" 4< "$STD"'
+        return subprocess.run(["/bin/sh", "-c", script, "raw", cli.with_name("c100-ir"),
+                               "--prove-entry", "0", mode, *fields],
+                              env=dict(OFFLINE, ENTRY=path, ROOT=root, STD=cli.parent.parent),
+                              capture_output=True, timeout=10)
+
+    for mode in ("7", "?", "K", "O"):
+        for fields in ((), ("", root, cli.parent.parent)):
+            proc = frame(mode, *fields)
+            assert proc.returncode == 2 and not proc.stdout, (mode, fields, proc)
+    for mode in ("7", "K"):
+        proc = frame(mode, path, root, cli.parent.parent)
+        assert proc.returncode == 1 and b"E0302" in proc.stdout, (mode, proc)
 
 
 def entry(cli, zero, trace):
@@ -507,8 +573,7 @@ def entry(cli, zero, trace):
         ref = report(zero, *command, *options, "--json", status=status)
         assert sites(direct) == sites(ref) and occurrences(direct) == occurrences(ref)
         assert direct == report(cli, *command, "--json", "--locked", pins, *options, status=status)
-        if len(options) < 3:
-            assert direct == report(cli, *single, *options, "--json", status=status, offline=False)
+        assert direct == report(cli, *single, *options, "--json", status=status, offline=False)
         assert direct["strict"] == ("--strict" in options)
         assert direct["timeout"] == ("--timeout" in options)
     helper = project / "support/range.c100"
@@ -921,6 +986,7 @@ if __name__ == "__main__":
         work = Path(folder)
         finite_domains(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_inputs(opts.cli.resolve(), opts.zero.resolve())
+        strict_expired_files(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         async_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
