@@ -560,6 +560,32 @@ def trace_stream_rollback(folder, app):
     assert len(opened) == 19 and sorted(opened) == sorted(closed), calls
 
 
+def missing_udp_port(ir):
+    # Send, receive, retry. Clear only the first receive's peer port,
+    # after a real getsockname. The retry must see the queued datagram.
+    start = ir.index(b"define internal i64 @socket_name(")
+    end = ir.index(b"  ret i64 %got\n", start)
+    prefix = ir[:start] + b"@namecalls = internal global i32 0\n" + ir[start:end]
+    return prefix + b"""  %count = load i32, ptr @namecalls
+  %next = add i32 %count, 1
+  store i32 %next, ptr @namecalls
+  %second = icmp eq i32 %next, 2
+  %port = getelementptr i16, ptr %addr, i32 1
+  %actual = load i16, ptr %port
+  %response = select i1 %second, i16 0, i16 %actual
+  store i16 %response, ptr %port
+""" + ir[end:]
+
+
+def trace_missing_udp_port(folder, app):
+    log = folder / "udp-port.trace"
+    run(shutil.which("strace"), "-qq", "-o", log, app)
+    calls = log.read_text()
+    assert calls.count("getsockname(") == 3, calls
+    assert calls.count("sendto(") == calls.count("recvfrom(") == 1, calls
+    assert calls.count("close(") == 2, calls
+
+
 def trace_address_rollback(folder, app):
     # Pretend success without filling the address. The first getsockname
     # belongs to send, the second to the receive whose peer is unknown.
@@ -665,7 +691,9 @@ def main():
                 for source in (STREAM_ROLLBACK, ipv6(STREAM_ROLLBACK)):
                     trace_stream_rollback(folder, build("stream", command([args.stream, MODE], source)))
                 for source in (MISSING_ADDRESS, ipv6(MISSING_ADDRESS)):
-                    trace_address_rollback(folder, build("address", command([args.stream, MODE], source)))
+                    ir = command([args.stream, MODE], source)
+                    trace_address_rollback(folder, build("address", ir))
+                    trace_missing_udp_port(folder, build("udp-port", missing_udp_port(ir)))
                 log = folder / "exhausted.log"
                 run(shutil.which("strace"), "-qq", "-o", log, "-e", "timerfd_create,close", capped)
                 calls = log.read_text()
