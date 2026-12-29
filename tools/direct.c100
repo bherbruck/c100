@@ -438,6 +438,7 @@ const i32 DOCUMENT_FILE = 90;
 const i32 DOCUMENT_PROJECT = 91;
 const i32 CHECK_FORMAT_PROJECT = 107;
 const i32 MANIFEST_REQUEST = 281;
+const i32 TRIAL_OPTION = 284;
 const i32 INSTALLED_CASES = 132;
 const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
@@ -1457,8 +1458,17 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
         send(count); send(root); send(pin); send(save);
+        // Forward only the trial options. Neither an output path nor
+        // the choice of replay input belongs in the VM argument list.
+        i32 last=count;
+        if (save!=0 || replay!=0) { last=last-2; }
+        i32 position=prefix+2;
+        while (position<=last) {
+            planSelector(TRIAL_OPTION,position);
+            position=position+1;
+        }
         if (project) { send(APP); }
-        send(SCHEDULE); send(prefix); send(replay);
+        send(SCHEDULE); send(prefix+1); send(replay);
         return io_finish();
     }
     if (command == EVAL) {
@@ -4375,7 +4385,8 @@ i32 watchPlan(i32 cursor,bool manual) {
     return servicePlan(service,grow,backend,task,guards,action,tail,count);
 }
 
-// --navigation is a separate private normalizer, never an argv source.
+// --navigation emits only the compact witness. The installed replay
+// join (NUL n) also emits the verified argument list on its first line.
 // The immutable stream is scanned as one object with one event array.
 // Banks 0 and 1 retain raw value spans, 26 slots per record at most
 // (260026 cells per bank). Banks 2..5 hold up to 2 MB of compact JSON
@@ -4384,7 +4395,7 @@ const i32 SCHEDULE_SIZE=260026;
 const i32 SCHEDULE_COUNT=260027;
 
 i32 scheduleRead(i32 p) {
-    if (io_mode()!=85) { return io_read(p); }
+    if (io_mode()!=85 && !(io_mode()==17 && io_read(1)==110)) { return io_read(p); }
     if (p<0 || p>=io_get(0,SCHEDULE_SIZE)) { return -1; }
     return io_get(2+p/524288,p%524288);
 }
@@ -4591,16 +4602,27 @@ i32 traceRecord(i32 p,i32 row) {
 }
 
 i32 normalizeSchedule() {
-    if (io_read(2000016)!= -1) { return 2; }
     i32 p=16;
+    if (io_mode()==17) {
+        if (io_read(2)!= -1) { return 2; }
+        p=plannerFile(3);
+        if (p<0) { return 2; }
+    }
+    if (io_read(p+2000000)!= -1) { return 2; }
     if (io_read(p)==239 && io_read(p+1)==187 && io_read(p+2)==191) { p=p+3; }
     p=traceObject(skipSpace(p),0);
     if (p<0 || io_read(skipSpace(p))!= -1) { return 2; }
     i32 start=0;
-    while (start<16) { start=traceAppend(start,io_read(start)); }
+    if (io_mode()==85) {
+        while (start<16) { start=traceAppend(start,io_read(start)); }
+    }
     i32 size=traceAppend(traceRecord(start,0),10);
     if (size<0) { return 2; }
     i32 ignored=io_set(0,SCHEDULE_SIZE,size);
+    if (io_mode()==17) {
+        if (size>2000000) { return 2; }
+        return scheduleArguments(0);
+    }
     return scheduleWords();
 }
 
@@ -4729,7 +4751,7 @@ i32 scheduleWords() {
     i32 p=0;
     /* C100-SCHEDULE-1\n */ p=scheduleText(p,5012803918418942147); p=scheduleText(p,45676317846212);
     if (p<0 || scheduleRead(p+2000000)!= -1) { return 2; }
-    return scheduleTrace(p,-1,0,false);
+    return scheduleArguments(p);
 }
 
 // Private NUL T, producer status digit, selected function, NUL and
@@ -4740,7 +4762,27 @@ i32 scheduleReport() {
     i32 status=io_read(2)-48;
     i32 end=limit(3);
     if (status<0 || status>1 || end<0 || !taskName(3,end)) { return 2; }
-    /* {"runs": */ i32 p=scheduleText(end+1,32804612024865147);
+    return scheduleBody(end+1,-1,status,end,false);
+}
+
+// Plain trials use a pipe without a temporary directory. The final
+// four bytes belong to the launcher. Check the exit status and
+// diagnostics independently of all trace bytes, including NULs.
+i32 scheduleStream() {
+    i32 selected=limit(3);
+    if (io_read(2)!=48 || selected<0 || !taskName(3,selected)) { return 2; }
+    i32 end=selected+1;
+    while (io_read(end)>0) { end=end+1; }
+    i32 status=io_read(end+1)-48;
+    if (end<=selected || io_read(end)!=0 || status<0 || status>1 ||
+        io_read(end+3)!=43 || io_read(end+4)!= -1) { return 2; }
+    if (io_read(end+2)==49 && status==1 && end==selected+1) { return 1; }
+    if (io_read(end+2)!=48) { return 2; }
+    return scheduleBody(selected+1,end,status,selected,true);
+}
+
+i32 scheduleBody(i32 begin,i32 stop,i32 status,i32 end,bool showReport) {
+    /* {"runs": */ i32 p=scheduleText(begin,32804612024865147);
     if (p<0 || io_read(p)==48) { return 2; }
     p=scheduleNumber(p,1000);
     /* ,"reductions": */ p=scheduleText(p,7631789022330523948); p=scheduleText(p,15642457967);
@@ -4749,7 +4791,17 @@ i32 scheduleReport() {
     p=scheduleNumber(p,80);
     /* ,"trace": */ p=scheduleText(p,4198928383207084332);
     if (p<0) { return 2; }
-    return scheduleTrace(p,status,end,reduced);
+    ScheduleRecord trace=scheduleRecord(p,status,end,reduced);
+    if (trace.end<0 || io_read(trace.end)!=125 || io_read(trace.end+1)!=10 ||
+        (stop<0 && io_read(trace.end+2)!= -1) || (stop>=0 && trace.end+2!=stop)) { return 2; }
+    if (showReport) {
+        copyRange(begin,stop);
+        if (io_finish()!=0) { return 2; }
+        return status;
+    }
+    copyRange(p,trace.end);
+    put(10);
+    return io_finish();
 }
 
 // All offsets refer to one input snapshot. Parsing never emits a partial
@@ -4831,16 +4883,10 @@ ScheduleRecord scheduleRecord(i32 begin,i32 status,i32 selected,bool reduced) {
                           scriptStart:scriptStart,size:size};
 }
 
-i32 scheduleTrace(i32 begin,i32 status,i32 selected,bool reduced) {
-    ScheduleRecord trace=scheduleRecord(begin,status,selected,reduced);
+i32 scheduleArguments(i32 begin) {
+    ScheduleRecord trace=scheduleRecord(begin,-1,0,false);
     i32 p=trace.end;
     if (p<0) { return 2; }
-    if (status>=0) {
-        if (io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
-        copyRange(begin,p);
-        put(10);
-        return io_finish();
-    }
     if (scheduleRead(p)!=10 || scheduleRead(p+1)!= -1) { return 2; }
     if (io_mode()==85) {
         scheduleCopy(16,io_get(0,SCHEDULE_SIZE));
@@ -4855,7 +4901,51 @@ i32 scheduleTrace(i32 begin,i32 status,i32 selected,bool reduced) {
         scheduleCopy(trace.scriptStart,trace.scriptStart+trace.size);
     }
     put(10);
+    if (io_mode()==17) { scheduleCopy(0,p+1); }
     return io_finish();
+}
+
+// Reconstruct the exact argument line used by the adapter. No other
+// fields of a historical trace may become executable arguments.
+bool schedulePrefix(i32 args,i32 first,ScheduleRecord trace) {
+    /* --seed  */ i32 p=scheduleText(args,144200787875501);
+    if (p<0 || !sameRange(trace.seed,trace.seedEnd,p)) { return false; }
+    /*  --steps  */ p=scheduleText(p+trace.seedEnd-trace.seed,2371078336780392096);
+    if (p<0 || !sameRange(trace.budget,trace.budgetEnd,p)) { return false; }
+    p=p+trace.budgetEnd-trace.budget;
+    if (trace.size!=0) {
+        /*  --input-hex  */ p=scheduleText(p,3308412375784969888); p=scheduleText(p,69087976);
+        if (p<0 || !sameRange(trace.scriptStart,trace.scriptStart+trace.size,p)) { return false; }
+        p=p+trace.size;
+    }
+    return p+1==first && io_read(p)==10;
+}
+
+// NUL T/P, producer status, target, NUL. Descriptors 3 and 4 are
+// distinct regular files, so a partial report cannot consume bytes
+// from stderr. A source rejection (3) differs from a replay mismatch
+// (1) and from a completed but failing saved trial (0, worker 1).
+i32 scheduleFiles(bool replay) {
+    i32 status=io_read(2)-48;
+    i32 selected=limit(3);
+    if (status<0 || status>1 || selected<0 || !taskName(3,selected) ||
+        selected>32770 || io_read(selected+1)!= -1) { return 2; }
+    i32 first=plannerFile(3);
+    if (first<0) { return 2; }
+    i32 error=plannerFile(4);
+    if (error<0) { return 2; }
+    if (error!=io_read(-2)) {
+        if (status==1 && first==error-1) { return 3; }
+        return 2;
+    }
+    if (!replay) { return scheduleBody(first,error-1,status,selected,false); }
+    if (status!=0) { return 2; }
+    i32 args=plannerFile(5);
+    if (args<0) { return 2; }
+    i32 prior=args;
+    while (io_read(prior)>0 && io_read(prior)!=10 && prior-args<65600) { prior=prior+1; }
+    if (io_read(prior)!=10) { return 2; }
+    return replayComparison(selected,args,prior+1,io_read(-2),first,error-1);
 }
 
 // NUL P, producer status 0, selected name, NUL, canonical witness
@@ -4866,11 +4956,18 @@ i32 scheduleReplay() {
     i32 selected=limit(3);
     if (io_read(2)!=48 || selected<0 || selected>32770 || !taskName(3,selected)) { return 2; }
     i32 first=selected+1;
+    i32 stop=limit(first);
+    if (stop<0) { return 2; }
+    return replayComparison(selected,-1,first,stop,stop+1,-1);
+}
+
+i32 replayComparison(i32 selected,i32 args,i32 first,i32 stop,i32 next,i32 finish) {
     ScheduleRecord prior=scheduleRecord(first,-1,0,false);
-    if (prior.end<0 || io_read(prior.end)!=10 || io_read(prior.end+1)!=0) { return 2; }
-    i32 next=prior.end+2;
+    if (prior.end<0 || io_read(prior.end)!=10 || prior.end+1!=stop) { return 2; }
+    if (args>=0 && !schedulePrefix(args,first,prior)) { return 2; }
     ScheduleRecord current=scheduleRecord(next,TRACE_REGENERATED,selected,false);
-    if (current.end<0 || io_read(current.end)!=10 || io_read(current.end+1)!= -1) { return 2; }
+    if (current.end<0 || io_read(current.end)!=10 ||
+        (finish<0 && io_read(current.end+1)!= -1) || (finish>=0 && current.end+1!=finish)) { return 2; }
     bool matched=prior.end-first==current.end-next && sameRange(first,prior.end,next);
     /* {"reproduced": */ lit(8487525628231061883); lit(15642211043);
     if (matched) { /* true */ lit(213743988); }
@@ -8421,7 +8518,12 @@ i32 entryFailure() {
 }
 
 i32 main() {
-    if (io_mode()==17) { return guardInputs(); }
+    if (io_mode()==17) {
+        if (io_read(0)!=0) { return 2; }
+        if (io_read(1)==110) { return normalizeSchedule(); }
+        if (io_read(1)==84 || io_read(1)==80) { return scheduleFiles(io_read(1)==80); }
+        return guardInputs();
+    }
     if (io_mode()==18 || io_mode()==19) { return manifestFrame(io_mode()==19); }
     if (io_mode()==15 || io_mode()==16) {
         if (io_read(0)!=0) { return 2; }
@@ -8467,6 +8569,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
+        if (io_read(0)==0 && io_read(1)==116) { return scheduleStream(); }
         if (io_read(0)==0 && io_read(1)==90) { return entryPublication(); }
         if (io_read(0)==0 && io_read(1)==104) { return fileReplay(); }
         if (io_read(0)==0 && io_read(1)==72) { return guardReceipt(); }

@@ -383,7 +383,7 @@ task= inputmode=0 script= runtime_arg= grant= tls_ca= tls_chain= tls_key=
 adapter= foreign_source= declarations= strict_certificate=
 native_cache= cache_result= cache_path= proof_target= certificate=
 # C100 assigns each optional argument a role before executable actions.
-# Resolve only original positions, even after appending exported names.
+# Resolve only original positions, even after appending exports or trial options.
 while :; do
     field=${actions%% *}
     case $field in *:*) ;; *) break ;; esac
@@ -404,7 +404,7 @@ while :; do
     [ "$slot" -le "$argc" ] || fail 'invalid argument slot'
     pick "$slot" "$@"
     case $role in
-        150) set -- "$@" "$selected" ;;
+        150|284) set -- "$@" "$selected" ;;
         268) declarations=$selected
              [ -f "$declarations" ] && [ ! -L "$declarations" ] || fail 'invalid C declarations' ;;
         68) lock_task=$selected ;;
@@ -2530,40 +2530,6 @@ case $actions in
         fi
         exit 0 ;;
 esac
-# Preserve the distinction between a source rejection, a failed trial
-# with a trace and a broken producer for both --save and --replay.
-schedule_trial() {
-    status=0
-    compile "$@" > "$work/report" 2> "$work/diagnostics" || status=$?
-    # Rejected source has a diagnostic and no trial. An empty producer
-    # without a diagnostic must not masquerade as a source rejection.
-    if [ -s "$work/diagnostics" ]; then
-        cat "$work/diagnostics" >&2 || fail 'cannot write diagnostics'
-        if [ "$status" = 1 ] && [ ! -s "$work/report" ]; then exit 1; fi
-        fail 'unexpected schedule diagnostics'
-    fi
-    [ "$status" -le 1 ] || fail 'schedule producer failed'
-}
-# Keep the full argv in the caller for the campaign identity recheck.
-schedule_run() {
-    shift "$((prefix+1))"
-    if [ -z "$out" ]; then
-        compile "$mode" "$target" --schedule "$@"
-        exit 0
-    fi
-    # The planner admitted --save only at the end. Preserve the
-    # original word boundaries while dropping that final pair.
-    last=$(($#-2))
-    shift_count=$#
-    for word do
-        if [ "$last" = 0 ]; then break; fi
-        set -- "$@" "$word"
-        last=$((last-1))
-    done
-    shift "$shift_count"
-    scratch
-    schedule_trial "$mode" "$target" --schedule "$@"
-}
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
 # The planner reuses the bounded input stream of the editor symbol mode.
@@ -2870,51 +2836,67 @@ EOF
         campaign_stream "$3"
         exit 0 ;;
     '193 '*)
-        read -r op prefix replay <<EOF
+        read -r op namearg replay <<EOF
 $actions
 EOF
-        pick "$((prefix+1))" "$@"; target=$selected
+        pick "$namearg" "$@"; target=$selected
         mode=--eval-project
         if [ -n "$pin" ]; then mode=--eval-project-locked; fi
+        if [ "$replay" = 0 ] && [ -z "$out" ]; then
+            # The plain trial needs no scratch files or PATH utilities.
+            shift "$argc"
+            {
+                printf '\000t0%s\000' "$target" || exit 2
+                status=0
+                exec 6>&1
+                reason=$(compile "$mode" "$target" --schedule "$@" 2>&1 >&6 6>&- || status=$?
+                         printf .; exit "$status") || status=$?
+                diagnostic=0
+                if [ "$reason" != . ]; then printf '%s' "${reason%.}" >&2 || exit 2; diagnostic=1; fi
+                printf '\000%s%s+' "$status" "$diagnostic"
+            } | "$bin/c100-plan" --interpret
+            exit 0
+        fi
+        scratch
+        kind=T canonical=/dev/null
         if [ "$replay" != 0 ]; then
             pick "$replay" "$@"; prior=$selected
             [ -f "$prior" ] && [ ! -L "$prior" ] || fail 'invalid schedule file'
-            scratch
             dd if="$prior" of="$work/input" iflag=nofollow,nonblock,fullblock conv=excl bs=2000001 count=1 status=none ||
                 fail 'cannot snapshot schedule'
-            # Validate the exact bytes used for comparison. Only fixed
-            # options, decimal numbers and lowercase hex may cross here.
-            { printf 'C100-SCHEDULE-1\n'; cat "$work/input"; } > "$work/frame"
-            "$bin/c100-plan" --navigation < "$work/frame" > "$work/canonical" || fail 'invalid schedule'
-            { printf 'C100-SCHEDULE-1\n'; cat "$work/canonical"; } > "$work/frame"
-            words=$(case_words "$work/frame") || fail 'invalid schedule'
+            kind=P canonical=$work/canonical
+            printf '\000n' | "$bin/c100-plan" --lock-project 3< "$work/input" > "$canonical" || fail 'invalid schedule'
+            IFS= read -r words < "$canonical" || fail 'missing schedule parameters'
             case $words in '--seed '*) ;; *) fail 'invalid schedule parameters' ;; esac
-            schedule_trial "$mode" "$target" --trace $words
-            { printf '\000P%s%s\000' "$status" "$target" && cat "$work/canonical" &&
-                printf '\000' && cat "$work/report"; } > "$work/frame" || fail 'cannot stage replay'
-            verdict=0
-            "$bin/c100-plan" --interpret < "$work/frame" > "$work/json" || verdict=$?
-            [ "$verdict" -le 1 ] && [ -s "$work/json" ] || fail 'invalid schedule replay'
-            if [ "$project" = 61 ]; then
-                project_current
-                [ -f "$prior" ] && [ ! -L "$prior" ] &&
-                    cmp -s -- "$work/input" "$prior" || fail 'schedule witness changed'
-                campaign_fresh "$@"
-            fi
-            cat "$work/json" || fail 'cannot write replay'
-            exit "$verdict"
         fi
-        schedule_run "$@"
-        # Validate every complete or failed trial before publication.
-        { printf '\000T%s%s\000' "$status" "$target" && cat "$work/report"; } > "$work/frame" ||
-            fail 'cannot stage schedule'
-        "$bin/c100-plan" --interpret < "$work/frame" > "$work/witness" || fail 'invalid schedule report'
-        [ -s "$work/witness" ] || fail 'missing witness'
+        # Preserve the original campaign arguments for the final recheck.
+        # Only C100 emits replay options. Globbing is disabled throughout.
+        status=0
+        (
+            if [ "$kind" = P ]; then set -- --trace $words
+            else
+                shift "$argc"
+                set -- --schedule "$@"
+            fi
+            compile "$mode" "$target" "$@"
+        ) > "$work/report" 2> "$work/diagnostics" || status=$?
+        verdict=0
+        printf '\000%s%s%s\000' "$kind" "$status" "$target" |
+            "$bin/c100-plan" --lock-project 3< "$work/report" 4< "$work/diagnostics" 5< "$canonical" \
+                > "$work/checked" || verdict=$?
+        if [ -s "$work/diagnostics" ]; then cat "$work/diagnostics" >&2; fi
+        if [ "$verdict" = 3 ]; then exit 1; fi
+        [ "$verdict" -le 1 ] && [ -s "$work/checked" ] || fail 'invalid schedule report'
         if [ "$project" = 61 ]; then
             project_current
+            if [ "$kind" = P ]; then
+                [ -f "$prior" ] && [ ! -L "$prior" ] &&
+                    cmp -s -- "$work/input" "$prior" || fail 'schedule witness changed'
+            fi
             campaign_fresh "$@"
         fi
-        ln -T -- "$work/witness" "$out" || fail 'cannot publish schedule'
+        if [ "$kind" = P ]; then cat "$work/checked"; exit "$verdict"; fi
+        [ "$verdict" = 0 ] && ln -T -- "$work/checked" "$out" || fail 'cannot publish schedule'
         cat "$work/report"
         exit "$status" ;;
     '33 '*|'249 '*)
