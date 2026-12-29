@@ -46,6 +46,10 @@ Install the matching LLVM tools and the C, C++ and Rust compilers used
 for the comparisons. The standalone compiler does not depend on those
 comparison compilers.
 
+The [project lock benchmark](project-lock.md) measures the CPU cost of
+checking imports, generating locks and verifying locked builds with O0
+and O2 compilers.
+
 ## Edit latency protocol
 
 The [block reuse study](block-reuse.md) measures the CPU and latency of
