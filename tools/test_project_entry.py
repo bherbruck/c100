@@ -253,13 +253,21 @@ exec "$REAL_STAT" "$@"
         folders = parent*2 + b"7 82 41c0\n7 83 41c0\n"
         stamp = b" 81c0 1 42 -1.123456789 3.987654321\n"
         binaries = b"".join(b"7 "+str(i).encode()+stamp for i in range(1,4))
-        new = b"10"+folders+binaries+b"+"
-        existing = b"11"+folders+binaries+b"7 4"+stamp+b"+"
+        inputs = b"7 5"+stamp+b"7 6"+stamp
+        new = b"10"+folders+binaries+inputs+b"+"
+        existing = b"11"+folders+binaries+inputs+b"7 4"+stamp+b"+"
+        for missing in (b"", b"7 5"+stamp, b"7 6"+stamp):
+            publication(b"B10"+folders+binaries+missing+b"+")
+        unlocked = b"00"+parent*2+b"7 82 41c0\n"+binaries+b"7 5"+stamp+b"+"
+        publication(b"B"+unlocked,unlocked)
+        publication(b"F"+unlocked+b"\0"+unlocked,b"N")
         for snapshot, verdict in ((new,b"N"),(existing,b"R")):
             publication(b"B"+snapshot,snapshot)
             publication(b"F"+snapshot+b"\0"+snapshot,verdict)
             for other in (snapshot[:-1],snapshot+b"x",snapshot.replace(b"456789",b"456788"),
-                          snapshot.replace(b"7 82",b"7 99"),snapshot.replace(b"7 83",b"7 99")):
+                          snapshot.replace(b"7 82",b"7 99"),snapshot.replace(b"7 83",b"7 99"),
+                          snapshot.replace(b"7 5",b"7 7"),snapshot.replace(b"7 6",b"7 8"),
+                          snapshot.replace(inputs,inputs.replace(b"987654321",b"987654322",1))):
                 publication(b"F"+snapshot+b"\0"+other)
         publication(b"F"+new+b"\0"+existing)
         for invalid in (new.replace(b"7 83",b"7 81"),new.replace(b"7 81",b"7 80",1),
@@ -306,12 +314,24 @@ if [ "$SWAP" = "$PRODUCTS" ]; then mkdir "$SWAP"; else cp -a "$SAVED" "$SWAP"; f
             saved = work / "previous tree"
             env = dict(native,C100_LD=str(swap),SWAP=str(changed),SAVED=str(saved),PRODUCTS=str(product_dir))
             rejected = run(*build,*locked,"-o",product_dir/"new",env=env,status=2)
-            assert "project destination or compiler changed" in rejected.stderr, rejected
+            assert "project input, destination or compiler changed" in rejected.stderr, rejected
             assert not list(product_dir.iterdir())
             if changed == product_dir:
                 assert not list(saved.iterdir())
             shutil.rmtree(changed)
             saved.rename(changed)
+
+        # A new inode with the same bytes and mtime is still a different
+        # file from the one checked before translation.
+        for changed in (entry,lock):
+            saved = work / "previous input"
+            original_input = changed.read_bytes()
+            env = dict(native,C100_LD=str(swap),SWAP=str(changed),SAVED=str(saved),PRODUCTS=str(product_dir))
+            rejected = run(*build,*locked,"-o",product_dir/"new",env=env,status=2)
+            assert "project input, destination or compiler changed" in rejected.stderr, rejected
+            assert changed.read_bytes()==original_input and changed.stat().st_ino!=saved.stat().st_ino
+            assert not list(product_dir.iterdir())
+            saved.replace(changed)
 
         # Insert a competing output after the final stat, at the actual
         # rename. A skipped no-clobber move is not a successful publish.

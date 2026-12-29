@@ -120,6 +120,15 @@ copies of the executable in the record with the proposed output.
 A changed directory, changed slot or inconsistent record at this point
 cancels publication.
 
+For project builds, a separate final check follows cache review. The
+planner compares the entry and any supplied lock with their identities
+before staging, including device, inode, mode, link count, byte size,
+and modification and change times at nanosecond resolution. A changed
+input cancels both executable and cache publication. This also applies
+when a replacement has the same contents. Keep the project stable
+through the rename. An edit after a file's last check can escape
+detection.
+
 The output is committed first. On a miss, the planner checks the slot
 and staged record again against the published output. A new slot uses a
 no-clobber rename to preserve a competing record. If this final step

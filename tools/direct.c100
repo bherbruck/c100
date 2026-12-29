@@ -8285,8 +8285,8 @@ i32 cachePublication() {
 
 // Each snapshot starts with two flags (locked, existing output), then
 // the requested parent, held parent, root and optional lock directory,
-// three compiler executables and the optional destination, followed by
-// '+' only when all probes completed. Directory times and sizes can
+// three compiler executables, entry source, optional pin and optional
+// destination. '+' follows all completed probes. Directory times and sizes can
 // legitimately change when creating scratch space under the parent.
 i32 entrySnapshot(i32 p,bool file) {
     i32 locked=io_read(p);
@@ -8308,15 +8308,14 @@ i32 entrySnapshot(i32 p,bool file) {
         if (p<0) { return -1; }
         i=i+1;
     }
-    if (file) {
-        // Even empty source and pin files must reach the compiler
-        // for its ordinary parse and lock diagnostics.
+    // Compare these original input stamps again after any cache
+    // decision. A directory stamp alone misses an in-place edit or
+    // replacement. Keep empty files eligible for parser diagnostics.
+    p=entryFields(p,false,false,true);
+    if (p<0) { return -1; }
+    if (locked==49) {
         p=entryFields(p,false,false,true);
         if (p<0) { return -1; }
-        if (locked==49) {
-            p=entryFields(p,false,false,true);
-            if (p<0) { return -1; }
-        }
     }
     if (existing==49) {
         p=entryStamp(p,false,true);
