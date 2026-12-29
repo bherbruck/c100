@@ -4798,8 +4798,9 @@ i32 editSource() {
     return io_finish();
 }
 
-// bench FILE | --project DIR [--locked PINS] [--require-cert NAME CERT | --derive-cert NAME], one private
-// replacement, optional native backend, sample counts and a scalar call.
+// bench FILE [--root DIR] [--locked PIN] or --project DIR [--locked PINS].
+// Only projects may supply or derive certificates. Record argument positions
+// before lowering the private replacement and optional native backend.
 const i32 BENCH_DERIVE=235;
 i32 benchPlan(i32 cursor) {
     i32 end=limit(cursor+1);
@@ -4807,10 +4808,12 @@ i32 benchPlan(i32 cursor) {
     bool project=keyword(cursor+1,end)==PROJECT;
     i32 count=2;
     i32 pin=0;
+    i32 root=0;
     if (project) {
         end=limit(end+1);
         if (end<0) { return 2; }
         count=3;
+        root=3;
     } else {
         if (io_read(cursor+1)==45 && io_read(cursor+2)==45) { return 2; }
     }
@@ -4836,11 +4839,11 @@ i32 benchPlan(i32 cursor) {
             continue;
         }
         i32 key=keyword(start,end);
-        if (project && key==PIN && pin==0) {
+        if ((key==PIN && pin==0) || (key==ROOT && root==0)) {
             end=limit(end+1);
             if (end<0) { return 2; }
             count=count+2;
-            pin=count;
+            if (key==PIN) { pin=count; } else { root=count; }
             continue;
         }
         if (project && guards==0 && end-start==13 &&
@@ -4864,7 +4867,6 @@ i32 benchPlan(i32 cursor) {
             count=count+3;
             continue;
         }
-        if (!project && fromArg==0) { return 2; }
         if (end-start==6 && triple(start,end)==45045099 && triple(start+3,end)==97108108) { break; }
         if (key==NATIVE_FLAG && backend==0 && (project || (samples<0 && warm<0))) {
             backend=count+2;
@@ -4908,11 +4910,11 @@ i32 benchPlan(i32 cursor) {
     if (samples<0) { samples=30; }
     if (warm<0) { warm=3; }
     send(count);
-    if (project) { send(3); send(pin); send(0); send(APP); }
-    else { send(0); send(0); send(0); }
+    send(root); send(pin); send(0);
+    if (project) { send(APP); }
     send(action); send(skip); send(samples); send(warm);
+    send(fromArg); send(backend);
     if (project) {
-        send(fromArg); send(backend);
         if (derive) { send(BENCH_DERIVE); send(io_get(0,0)); }
         else { emitRequirements(guards); }
     }

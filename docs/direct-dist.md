@@ -1113,9 +1113,9 @@ It counts overlapping matches. Both strings must be nonempty, distinct
 and at most 65,536 bytes. The source, both strings and three framing
 bytes must fit in 4 MiB. A source containing NUL is rejected.
 
-Select a synchronous function returning an integer or Boolean in one
-module supported by the live interpreter. Pass up to 64 integer or
-Boolean arguments. The planner checks their syntax. The interpreter
+Select a synchronous function returning an integer or Boolean in
+the entry module. Pass up to 64 integer or Boolean arguments.
+The planner checks their syntax. The interpreter
 checks types and ranges. Choose 1 to 256 samples and 0 to 64 warmups.
 The defaults are 30 and 3 respectively.
 
@@ -1202,10 +1202,40 @@ The raw two-file protocol may receive identical sources. In that case
 an exact hit skips compilation and charges the full reload to `publish`.
 The public command requires a distinct edit.
 
-The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
-Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
+Before publishing any file report, the CLI compares the entry against
+the original bytes. A save during the last native link can therefore
+invalidate the entire run. The shell adapter uses `cp`, `cmp`, `cat`,
+`mktemp` and `rm`. The compiler uses Linux CLOCK_MONOTONIC and
+getrusage. No external timer, language runtime
 or code generation tool is required for the interpreter. Certificate guards
 are available for [project benchmarks](#require-a-certificate-during-project-benchmarks).
+
+### Time edits to a file with imports
+
+Without `--root` or `--locked`, the file command reads a single module.
+Use `--root DIR` to grant access to local imports. The file can be
+outside that directory and does not need a `main` function. A file lock
+is one regular file, named by `--locked PIN`. With just a lock, local
+imports resolve under the entry's parent. Standard modules come from
+the installation. For example, in a standalone installation run
+
+```sh
+bin/c100 bench examples/modules.c100 --root examples --locked examples/modules.lock \
+    --replace 'return 0;' 'return 1;' --samples 2 --warmup 0 --call main
+```
+
+The original returns 0 and the edit returns 1. The file report omits
+the `project` object. Add `--native LLC LD` with absolute tool paths
+before the sample and warmup options to measure native reloads.
+
+The file worker opens the actual entry beneath its parent and resolves
+imports independently beneath the granted root. It uses the same
+private graph lock for both cold revisions, warmups and measured edits.
+Without an explicit lock, the CLI first captures one from the original
+graph. Changing import edges, replacing a transitive dependency or
+presenting a stale lock invalidates the run. File trials share the
+[project revalidation checks](#time-edits-to-a-project-entry) below.
+Only functions declared in the entry can be called directly.
 
 ### Time edits to a project entry
 

@@ -156,6 +156,10 @@ with tempfile.TemporaryDirectory(prefix='edit "$ offline" ') as tmp:
     raw = bench(*project, *counts, *edit, *call)
     assert raw["project"] == dict(entry="main.c100", locked=False, requirements=[],
                                   result_bits=["000000000000002a", "000000000000002c"]), raw
+    for file_pin in ((), ("--locked", pins / "main.c100.lock")):
+        single = bench(src, "--root", root, *counts, *file_pin, *edit, *call)
+        assert "project" not in single and single["totals"] == raw["totals"]
+        assert image() == before
     if STANDALONE:
         # The installed planner accepts one requirement per trial. Test both
         # kinds against the same transitive graph and the same edit.
@@ -194,9 +198,6 @@ with tempfile.TemporaryDirectory(prefix='edit "$ offline" ') as tmp:
         src.write_text(BASE)
         assert not (work / "invoked").exists()
     else:
-        single = bench(src, "--root", root, *counts, *edit, *call)
-        assert "project" not in single and single["totals"] == raw["totals"]
-        assert image() == before
         (root / "tests").mkdir()
         (root / "tests/invalid.c100").write_text("invalid")
         before = image()
