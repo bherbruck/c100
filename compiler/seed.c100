@@ -295,6 +295,11 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
 
 bool diagnosticNote(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     if ((code==301 || code==400) && editorDetails() && editorTypeNote(code)) { return true; }
+    if (code==301 && editorEntry() && io_get(CERT_STATE,EDITOR_RULE)==NEED_MAIN) {
+        save(SPILLS,0);
+        editorRuleNote(code);
+        return true;
+    }
     if (code==301 || code==302) {
         editorNameNote(begin,end);
         return reg(SPILLS)>0;
@@ -977,7 +982,7 @@ void declare(i32 t, i32 k, i32 first, i32 last) {
     if (reg(MODULE_ID) == 1 && reg(DEPTH) == 0 &&
         (k == CONST || k == STRUCT || k == TYPE || k == ENUM) && mainName(t)) {
         if (kind(first - 1) == PUB) { first = first - 1; }
-        fail(400, start(first), finish(last));
+        typeFailure(NEED_MAIN_PARAMETERS,start(first),finish(last));
     }
     set(LINK, t, reg(SCOPE));
     if (navigating()) { navBinding(t,k,first,last); }
@@ -25069,6 +25074,8 @@ const i32 NEED_SEQUENCE=28;
 const i32 NEED_PROPAGATION_RETURN=29;
 const i32 NEED_MORE_ARGUMENTS=30;
 const i32 NEED_FEWER_ARGUMENTS=31;
+const i32 NEED_MAIN=32; // Internal E0301 reason, never E0400.
+const i32 NEED_ORDINARY_GENERIC=33;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -25169,6 +25176,9 @@ void typeFailureMessage(i32 reason) {
         certReportName(io_get(VM_FRAME,jsonTable()+JSON_NAME));
         /* ' requires explicit type arguments */ irText4(7342459138040696871,7622244955424641139,8269316103948013684,509790819941095);
         return;
+    }
+    if (reason==NEED_ORDINARY_GENERIC) {
+        /* Only ordinary named functions may be generic */ irText5(7622847569403262799,7339608941682012398,8058016288103567460,7333131014550075886,56197784626885536); return;
     }
     if (reason==NEED_SYNC_MAIN) {
         /* Expected synchronous i32 main() */ irText4(2362586219771870277,8060809561385975027,7051090635988154869,86652777); return;
@@ -25331,6 +25341,9 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
     if ((code==200 || (code>=301 && code<=303)) && sourceDetail() && nameMessage(code)) { return; }
     if (code==200) { /* Unsupported construct or compiler limit */ irChars(85110115); irChars(117112112); irChars(111114116); irChars(101100032); irChars(99111110); irChars(115116114); irChars(117099116); irChars(32111114); irChars(32099111); irChars(109112105); irChars(108101114); irChars(32108105); irChars(109105116); return; }
+    if (code==301 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TYPE_REASON)==NEED_MAIN) {
+        /* Missing i32 main() */ irText2(7584518579282572493,2977366772848007475); return;
+    }
     if (code==301 && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)==ENTRY) {
         /* Missing freestanding entry main, bytes_main or transform_main */
         irText6(7368345797168788685,7622829518716760818,2374465346349839342,8427229972876914925,8016894755876633061,8056323414658191474); irText(487419157149426);
@@ -32434,7 +32447,7 @@ void bindImports() {
         m=io_get(OPERAND,m);
     }
     save(SCOPE,io_get(SYMBOL,1));
-    if (mainClause!=0) { fail(400,start(mainClause),finish(io_get(OPERAND,mainClause)+1)); }
+    if (mainClause!=0) { typeFailure(NEED_MAIN_PARAMETERS,start(mainClause),finish(io_get(OPERAND,mainClause)+1)); }
 }
 
 // Bind every type name before expanding aliases or resolving signatures.
@@ -32920,6 +32933,7 @@ void collectTemplates() {
         // entry names have special meaning in the root module only.
         if (mainName(s) || (irTransform() && reg(MODULE_ID)==1 && (irTransformName(s) || irBytesName(s)))) {
             if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,-s); }
+            else { if (mainName(s)) { typeReason(NEED_ORDINARY_GENERIC); } }
             if (exported) { first = first - 1; }
             fail(400, start(first), finish(at() - 1));
         }
@@ -33949,6 +33963,32 @@ void syntaxDeclarations(bool bound) {
         }
         syntaxBlock();
     }
+}
+
+bool requiresProofMain() {
+    return io_mode()==PROVE_ENTRY && !libraryInventory() && !taskInventory() && io_async(-2,2)<76;
+}
+
+// A hosted project requires a root main after declaration resolution
+// and before checking initializers, contracts and bodies. Reuse the
+// failure-only syntax walk so malformed modules still take priority.
+void missingProjectMain() {
+    i32 m=1;
+    save(RETRY_SYNTAX,2);
+    // Signature resolution may have appended synthetic callback cells
+    // after the last module. Visit only original source modules.
+    while (m<=reg(MODULE_HEAD)) {
+        save(MODULE_ID,m);
+        save(SOURCE_BASE,io_get(VALUE,m));
+        save(SCOPE,io_get(SYMBOL,m));
+        syntaxRetry(m);
+        m=io_get(OPERAND,m);
+    }
+    save(RETRY_SYNTAX,0);
+    save(MODULE_ID,1);
+    save(SOURCE_BASE,0);
+    typeReason(NEED_MAIN);
+    fail(301,0,0);
 }
 
 void unusedTemplate(i32 s) {
@@ -69208,9 +69248,11 @@ void compile(i32 profileFirst,i32 profileStop) {
     } else {
         // The hosted-only profile check precedes missing entry selection.
         if (reg(ENTRY)==0 && irTransform() && irCoreFloat()) { coreRefusal(F64,0,0); }
-        bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && io_async(-2,0)>=50 && io_async(-2,0)<=51);
+        bool checkEntry=editorEntry() || requiresProofMain() ||
+            (io_mode()==CHECK_JSON && io_async(-2,0)>=50 && io_async(-2,0)<=51);
         if (!missingCoreEntry && reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode() && !inspectLibrary()) {
-            fail(301, 0, 0);
+            if (checkEntry) { missingProjectMain(); }
+            else { fail(301,0,0); }
         }
     }
     if (irMode() && !missingCoreEntry) {
@@ -69249,7 +69291,7 @@ void compile(i32 profileFirst,i32 profileStop) {
         fail(301,0,0);
     }
     if (inventoryMode()) {
-        if (io_mode()==PROVE_ENTRY && !libraryInventory() && !taskInventory() && io_async(-2,2)<76) {
+        if (requiresProofMain()) {
             if (reg(ENTRY)==0) { fail(301,0,0); }
             if (asyncDecl(reg(ENTRY))) { fail(400,0,0); }
         }
@@ -69433,6 +69475,7 @@ i32 effectRule(i32 s) {
 // NEED_* and RES_* directly. Never send raw source text in a note.
 i32 editorRule(i32 code) {
     i32 reason=io_get(CERT_STATE,EDITOR_RULE);
+    if (code==301 && reason==NEED_MAIN) { return 1; }
     if (code==400 || code==500) { return reason; }
     if (code==600) { return effectRule(reason); }
     i32 label=io_get(CERT_STATE,EDITOR_PROOF);

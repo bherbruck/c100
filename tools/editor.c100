@@ -1053,7 +1053,8 @@ bool nameNote(i32 first,i32 span,i32 note) {
 }
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
-    if (code==400) { limit=31; }
+    if (code==301) { limit=1; }
+    if (code==400) { limit=33; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1061,7 +1062,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     if (n<1 || n>9) { return false; }
     i32 end=first+2;
     if (digit(io_read(end))) { n=n*10+io_read(end)-48; end=end+1; }
-    if (code==400 && n==27) { return false; } // Requires a checked value name.
+    if (code==400 && (n==27 || n==32)) { return false; } // Name note or missing entry.
     if (n>limit || io_read(end)!=10 || io_read(end+1)!=-1) { return false; }
     if (note!=0) { put(note,RULE_MARK); put(note+1,n); }
     return true;
@@ -1250,6 +1251,24 @@ bool resourceNote(i32 first,i32 note) {
     return true;
 }
 
+// Root and GRF2 notes never need a second dependency snapshot.
+bool ordinaryNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos,bool detailed) {
+    i32 marker=io_read(pos);
+    if (code==301 && marker==82) {
+        // Missing main applies only to the empty root span of an
+        // explicit hosted entry. File and graph checks allow libraries.
+        bool entry=io_mode()==80 && graphMode() && io_lock(28,0,0)!=3;
+        return !detailed && low==0 && high==0 && (entry || mcpEntry()) && ruleNote(code,pos,note);
+    }
+    if (marker==77 || marker==84 || marker==86) {
+        return (!detailed || marker!=77) && typeNote(src,code,low,high,note,pos);
+    }
+    if (code==301 || code==302) { return marker==78 && nameNote(pos,high-low,note); }
+    if (code==200) { return resourceNote(pos,note); }
+    if (marker==82) { return ruleNote(code,pos,note); }
+    return conversionNote(code,pos,note);
+}
+
 Diagnostic check(i32 base, i32 size,i32 slot) {
     set(NAV_SLOT,0);
     i32 note=NOTES+128*slot;
@@ -1318,18 +1337,8 @@ Diagnostic diagnostic(i32 rc,i32 base,i32 size,i32 note) {
         return Diagnostic{code:code,low:low,high:high};
     }
     if (start>0 && low<graphFirst(1)) { return bad; }
-    if (marker!=-1) {
-        if (start>0 && !detailed) { return bad; }
-        if (typed) {
-            if ((detailed && marker==77) || !typeNote(src,code,low,high,note,i+2)) { return bad; }
-        } else { if (code==301 || code==302) {
-            if (io_read(i+2)!=78 || !nameNote(i+2,high-low,note)) { return bad; }
-        } else { if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
-        else {
-            if (io_read(i+2)==82) { if (!ruleNote(code,i+2,note)) { return bad; } }
-            else { if (!conversionNote(code,i+2,note)) { return bad; } }
-        } } }
-    }
+    if (marker!=-1 && ((start>0 && !detailed) ||
+        !ordinaryNote(src,code,low,high,note,i+2,detailed))) { return bad; }
     if (detailed) {
         if (code>=5000 || io_read(i+2)==-1) { return bad; }
         code=code+5000;
@@ -1393,7 +1402,9 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
 // effect and proof rules. Only a checked, locally held identifier may
 // be quoted. Workers never supply identifier bytes in this protocol.
 void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
+    if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
+        if (reason==33) { /* Only ordinary named functions may be generic */ lit(7622847569403262799); lit(7339608941682012398); lit(8058016288103567460); lit(7333131014550075886); lit(56197784626885536); return; }
         if (reason==26) { /* Expected a constant */ lit(2362586219771870277); lit(7981455644181450849); lit(116); return; }
         if (reason==28) { /* Expected array or slice */ lit(2362586219771870277); lit(2370508619264080225); lit(27321333363); return; }
         if (reason==29) { /* Propagation requires an Option or Result return type */ lit(7631779744418888016); lit(8274193946876852079); lit(8422079878100695525); lit(7324123578375059433); lit(8496488825577224947); lit(448083712817010); return; }

@@ -384,6 +384,8 @@ def specialized_types(exe, stream, folder, level, tools):
         graph + b"E0301 at [0,1)\nM@100 1", graph + b"E0400 at [0,1)\nV1\n",
         header + issue + b"V3\n", header + issue + b"V04\n", header + issue + b"V5\n",
         header + issue + b"Ti32 @1\n", header + issue + b"Ti32 @120\n",
+        b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
+        header + b"E0301 at [100,100)\nR1\n",
     ]
     with subprocess.Popen([exe, "--stdio", fake, folder, ROOT, "--graph"], env={"PATH": ""},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -806,6 +808,9 @@ def diagnostic_details(launch, folder, reference=False):
     shared = [
         ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
          "Name 'input' is reserved or already visible"),
+        ("type main=i32;", "E0400", "type main=i32;", "Expected i32 main() with no arguments"),
+        ("T main<T>(T x){return x;}", "E0400", "T main<T>(T x){return x;}",
+         "Only ordinary named functions may be generic"),
         ("i32 f(i32 x){return x;} i32 g(){return f();}", "E0400", "f()", "Too few arguments"),
         ("i32 f(){return 0;} i32 g(){return f(123);}", "E0400", "123", "Too many arguments"),
         ("i32 f(i32 x){return x;} i32 g(){return f(1,456);}", "E0400", "456", "Too many arguments"),
@@ -939,6 +944,18 @@ def qualified_reports(launch, folder):
                 assert (issue["code"], issue["message"]) == (code, message), (body, issue)
                 assert "relatedInformation" not in issue
                 reports.append((code, issue["range"], message))
+
+            # Entry servers require main before checking initializers
+            # and predicates. A general graph may be a library.
+            if "--entry" in launch or "--project" in launch:
+                for version, (body, _, _) in enumerate(cases, 50):
+                    if not body.endswith(main):
+                        continue
+                    c.change(uri, version, prefix + body[:-len(main)])
+                    issue, = c.diagnostics(uri, version)
+                    assert (issue["code"], issue["message"], issue["range"]) == (
+                        "E0301", "Missing i32 main()", span(prefix, "")), issue
+                    assert c.request("textDocument/diagnostic", textDocument=dict(uri=uri))["items"] == [issue]
 
             # Same root, same offsets and same alias. Re-read the new
             # declaration name from the fresh checker's snapshot on pull.

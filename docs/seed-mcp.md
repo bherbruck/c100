@@ -122,6 +122,9 @@ The editor names an unresolved identifier only when the checked root
 snapshot contains a single ASCII identifier of up to 4,096 bytes at
 that span. Project-entry workers read their own snapshots. Entry and
 dependency errors use a general message for unresolved identifiers.
+A missing project entry function has a separate fixed `E0301` message,
+`Missing i32 main()`, at byte zero. The server accepts this worker
+reason only for an explicit entry request and an empty root span.
 For `E0400` on a root scalar conversion, all six analysis requests report
 the expected and actual types, for example `Expected i32, got bool`.
 The worker also distinguishes a void parameter (`E0400`) and names the
