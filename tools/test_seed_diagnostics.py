@@ -2274,6 +2274,10 @@ i32 main(){
                     (f"n<={maximum-1}", "return n+1;", True),
                     ("n==42", "n=0*n;n=n-1;", False), ("n==42", "n=n-43;", False),
                     ("n>0", "n=0-n;", False), ("n>0", "return 0-n;", False),
+                    ("n>0", "n=0;n=n-1;", False), ("n==42", "n=1;n=n-2;", False),
+                    ("n==42", "n=0;return n-1;", False), ("n==42", "n=0;n=n-2;", False),
+                    ("n==42", "n=0;return n%0;", False), ("n==42", "n=0;return 1/n;", False),
+                    ("n==42", "n=0;n=n/0;", False), ("n==42", "n=0;return n-n;", True),
                     ("n>=0", "n=n-1;", False)):
                 compare(f"module strides;#terminates {ty} f({ty} n){{while({condition})"
                         f"#decreases(n){{{body}}}return n;}}", valid)
@@ -2282,6 +2286,16 @@ i32 main(){
                 for tail in ("", "n=n-1;"):
                     compare(f"module strides;#terminates void f({ty} n){{while(n>0)"
                             f"#decreases(n){{n={rhs};{tail}}}}}", reset != bool(tail))
+        # A write to another binding cannot reset n. Do not splice
+        # together the two sides of a branch or skip an intervening write.
+        for body in ("m=0;return 1/n;", "n=0;n=1;return 1/n;",
+                     "if(m==1){n=0;return 1;}return 1/n;",
+                     "n=0;return n-n;", "n=1;return n-1;"):
+            src.write_text("module strides;#terminates u8 f(u8 n,u8 m){"
+                           "while(n==42)#decreases(n){" + body + "}return n;}")
+            result = subprocess.run([cli, "check", src, "--json"], capture_output=True, timeout=10)
+            assert result.returncode in (0, 1)
+            assert all(d["code"] != "E0701" for d in json.loads(result.stdout)["diagnostics"]), body
         # Even a zero product evaluates both operands. Rebinding a factor
         # or offset must lose the previous identity.
         for body in ("n=(n+1)*0;", "n=0*(n/0);", "n=(n-2)*0;", "n=0*(n-2);",
