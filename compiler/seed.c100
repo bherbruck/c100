@@ -26670,8 +26670,8 @@ IvRange ivLimits(i32 ref,i32 depth) {
     IvRange point=ivPoint(ref);
     if (point.lo<=point.hi) { return point; }
     i32 op=ivTerm(ref,0);
-    if (op==IV_VAR && (ivTerm(ref,1)>=0 || ivTerm(ref,1)== -7) &&
-        integerWidth(ivTerm(ref,4))<0) {
+    if (op==IV_VAR && (ivTerm(ref,1)>=0 || ivTerm(ref,1)== -7 ||
+        ivTerm(ref,1)== -6 || ivTerm(ref,1)== -10) && integerWidth(ivTerm(ref,4))<0) {
         return ivSignedInput(ref,ivTerm(ref,4));
     }
     // Signed division truncates toward zero. A positive denominator
@@ -26692,7 +26692,8 @@ IvRange ivLimits(i32 ref,i32 depth) {
         if (r.hi>hi) { r.hi=hi; }
         return r;
     }
-    if (op==IV_VAR && ivTerm(ref,1)== -5) {
+    if (op==IV_VAR && ivTerm(ref,1)== -5 && integerWidth(ivTerm(ref,4))<0) {
+        IvRange bounds=ivSignedInput(ref,ivTerm(ref,4));
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
             ivTick();
@@ -26704,12 +26705,16 @@ IvRange ivLimits(i32 ref,i32 depth) {
                     ivTerm(a,2)==ref && ivTerm(b,1)==ref) {
                     i64 lo=ivSmallConstant(ivTerm(a,1));
                     i64 hi=ivSmallConstant(ivTerm(b,2));
-                    if (lo!=IV_ABSENT && lo<=hi) { return IvRange{lo:lo,hi:hi}; }
+                    if (lo!=IV_ABSENT && lo<=hi) {
+                        if (lo>bounds.lo) { bounds.lo=lo; }
+                        if (hi<bounds.hi) { bounds.hi=hi; }
+                        return bounds;
+                    }
                 }
             }
             f=ivFact(f,4);
         }
-        return missing;
+        return bounds;
     }
     if (op!=43 && op!=45 && op!=42) { return missing; }
     IvRange left=ivLimits(ivTerm(ref,1),depth+1);
@@ -27467,7 +27472,7 @@ i32 ivCall(i32 t,i32 depth) {
             ivGuard(t,IV_INDIRECT,0);
             // Even a checked dispatch supplies no body facts. Model the
             // normal scalar result freshly for each invocation.
-            if (integerWidth(valueType(t))<0 && iv(IV_OWNER)==iv(IV_CONTEXT)) {
+            if (integerWidth(valueType(t))!=0 && iv(IV_OWNER)==iv(IV_CONTEXT)) {
                 return ivNew(IV_VAR,-5,t,valueType(t),t);
             }
         }
@@ -27575,9 +27580,12 @@ i32 ivCall(i32 t,i32 depth) {
     }
     bool identity=fresh && outer && pure && !inlineCall && ivIdentity(s);
     if (fresh && outer && pure && !inlineCall && !identity && !ivExpired()) {
-        if (io_get(SYMBOL,s)==USIZE) { return ivSliceResult(s,t); }
-        if (integerWidth(io_get(SYMBOL,s))>0) { return ivChoiceResult(s,t); }
-        return ivBandResult(s,t,depth);
+        if (io_get(SYMBOL,s)==USIZE) { value=ivSliceResult(s,t); }
+        else {
+            if (integerWidth(io_get(SYMBOL,s))>0) { value=ivChoiceResult(s,t); }
+            else { value=ivBandResult(s,t,depth); }
+        }
+        if (value!=0) { return value; }
     }
     if (identity) { value=ivNew(IV_VAR,-5,t,io_get(SYMBOL,s),t); }
     if (value!=0 && (divisor!=0 || identity)) {
@@ -27592,6 +27600,13 @@ i32 ivCall(i32 t,i32 depth) {
             q=io_get(RIGHT,q);
         }
         ivSet(IV_OUT,before);
+    }
+    // Only normal continuation supplies a value. A fresh integer atom
+    // carries its type, never an assumed body, purity or postcondition.
+    // Distinct invocations, including consecutive calls to the same
+    // function with the same arguments, cannot share an atom.
+    if (value==0 && outer && integerWidth(valueType(t))!=0 && !ivExpired()) {
+        return ivNew(IV_VAR,-5,t,valueType(t),t);
     }
     return value;
 }
