@@ -1935,7 +1935,17 @@ void saveWatchByte(isize table,isize row,usize offset,usize value){
     #check(table==7 && row==2051 && value==nestedName(8,offset));
 }
 void commitRow(isize table,isize count){#check(table==7 && count==2052);}
+void ordinalPolicy(){
+    #check(policyOrdinal(-1)==0 && policyOrdinal(1000)==0);
+    #check(policyOrdinal(0)==48 && policyOrdinal(9)==57);
+    #check(policyOrdinal(10)==49+256*48);
+    #check(policyOrdinal(99)==57+256*57);
+    #check(policyOrdinal(100)==49+256*(48+256*48));
+    #check(policyOrdinal(101)==49+256*(48+256*49));
+    #check(policyOrdinal(999)==57+256*(57+256*57));
+}
 void recordPolicy(){
+    ordinalPolicy();
     #check(watchRecord(0,3,0,-1,noClient,noWatchRow,noArgument,noWatchByte,noStoreTask,noCloseTask));
     #check(!watchRecord(7,5,0,-2,noClient,noWatchRow,noArgument,noWatchByte,noStoreTask,probeAbort));
     #check(!watchRecord(7,5,8,-2,negativeRows,noWatchRow,noArgument,noWatchByte,noStoreTask,probeAbort));
@@ -2999,7 +3009,7 @@ i32 main(){
 
 def checked_policy(folder, stream, tools):
     source = (ROOT / "tools/pack-ir.c100").read_bytes()
-    policy, rest = source.split(b"// Rebuild literal blocks", 1)
+    policy, rest = source.split(b"i32 io_read(", 1)
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),

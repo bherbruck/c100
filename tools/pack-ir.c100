@@ -2382,6 +2382,18 @@ bool watchRecord(isize table,isize dir,usize name,isize fd,WatchValue count,
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
+// Pack one to three decimal digits for policyText, least significant
+// byte first. The reserved zero signals an unsupported ordinal.
+#pure u64 policyOrdinal(i32 index) {
+    if (index<0 || index>999) { return 0; }
+    u64 text=0;
+    while (index>=10) {
+        text=text*256+cast<u64>(48+index%10);
+        index=index/10;
+    }
+    return text*256+cast<u64>(48+index);
+}
+
 i32 io_read(i32 offset) { return -1; }
 i32 io_mode() { return 0; }
 i32 io_get(i32 bank,i32 index) { return 0; }
@@ -3069,12 +3081,11 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
                         i=i+1;
                     }
                     n=n+5;
-                    if (index>=10) {
-                        i32 tens=io_set(0,n,48+index/10);
-                        n=n+1;
-                    }
-                    i32 ignored=io_set(0,n,48+index%10);
-                    n=n+1;
+                    // At entry n was at most 262135. The five-byte
+                    // prefix, three digits and '(' fit the 262144-byte bank.
+                    u64 ordinal=policyOrdinal(index);
+                    if (ordinal==0) { return -1; }
+                    n=policyText(n,ordinal);
                     p=p+1;
                     while (digitAt(p)) { p=p+1; }
                     if (io_read(p)!=40) { return -1; }
