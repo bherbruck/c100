@@ -218,3 +218,57 @@ for edit in instructions literal; do
         --rounds 9 --edit "$edit" --reuse-both --edit-cpu
 done
 ```
+
+## Reading the previous generation
+
+We kept the existing routing code. A shorter path to action 14 in a
+single-file worker did not reduce CPU usage in either 31-pair run.
+Both versions rechecked 50 functions and reused 2,302 per edit on the
+same 3,651,454 bytes of compiler source. Each sample includes the first
+interpreted result. The runner also checks a rejected edit and rollback.
+
+| Edit | Route | Mean CPU (ms) | Median (ms) | p95 (ms) | Peak process (KiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [Literal](live-previous-literal.json) | Original | 135.16 | 919.31 | 1,292.19 | 68,788 |
+| Literal | Shorter | 143.55 | 1,011.64 | 1,377.60 | 68,800 |
+| [Instruction shift](live-previous-instructions.json) | Original | 162.26 | 1,131.41 | 1,555.81 | 69,952 |
+| Instruction shift | Shorter | 165.48 | 1,148.25 | 1,412.68 | 69,952 |
+
+The shift improved the observed p95 on this shared host, but neither
+median improved. Each executable was 1,967,872 bytes. This control
+changes two branches together and cannot isolate their individual costs.
+It does not remove the per-cell calls, coordinate checks, or mailbox
+requirement. Measuring the cost of those calls separately would help
+determine whether batching reads is worthwhile.
+
+To reproduce from the repository root, set `DIRECT` to the installed
+0.174 `bin/c100-ir`. Use LLVM 19.1.7 and GNU ld 2.44. The experiment
+rebuilds both compilers in a temporary directory.
+
+```sh
+set -eu
+dir=$(mktemp -d)
+git show 41cadef0:compiler/seed.c100 > "$dir/before.c100"
+git show 41cadef0:tools/pack-ir.c100 > "$dir/pack.c100"
+cp bench/live-compiler.py "$dir/"
+cd "$dir"
+sed -i '/The proof planner has no live image/i\    // The single-file live worker queries the previous generation\n    // for each relocated instruction. This ordinary route still\n    // requires a mailbox and the checked liveCoordinate grant.\n    if (action==14 \&\& service==56) { return 0; }' pack.c100
+sed '/%request = sub i32 %action, 56/i\    //|  %previous_query = icmp eq i32 %action, 14\n    //|  br i1 %previous_query, label %protocol, label %page_request\n    //|page_request:' before.c100 > draft.c100
+compile() {
+    "$1" --compiler < "$2.c100" > "$3.ll"
+    llc -filetype=obj -O=2 -o "$3.o" - < "$3.ll"
+    ld -static -e _start --build-id=none -o "$3" "$3.o"
+}
+compile "$DIRECT" pack pack
+{ printf PKE1; cat draft.c100; printf '\000'; cat pack.ll; printf '\000END1'; } |
+    ./pack --archive > after.c100
+for variant in before after; do
+    compile "$DIRECT" "$variant" first
+    compile ./first "$variant" "$variant"
+    "./$variant" --compiler < "$variant.c100" | cmp "$variant.ll" -
+done
+for edit in literal instructions; do
+    taskset -c 1 python3 live-compiler.py ./before ./after before.c100 \
+        --rounds 31 --edit "$edit" --reuse-both --edit-cpu
+done
+```
