@@ -195,19 +195,8 @@ def execute(src, out, text, trap=None, entry=None, expected=0):
                 assert run(out, status=status, env=NO_TOOLS) == reference, (cc, opt, text)
 
 
-def invalid(src, out):
-    def reject(text, code=None):
-        src.write_text(text)
-        if code:
-            check(src, code)
-        else:
-            for cc in STAGES:
-                run(cc, "check", src, env=NO_TOOLS, status=1)
-        for cc in SEEDS:
-            run(cc, "build", src, "-o", out, env=NO_TOOLS, status=1)
-            assert out.read_bytes() == b"prior"
-
-    out.write_bytes(b"prior")
+def each_invalid_map(reject):
+    """Exercise the same failures in stage builds and installed diagnostics."""
     for old, new, code in [
         ("view_mut(output", "view_mut(input", "E0500"),
         ("view_mut(output", "view(output", "E0500"),
@@ -281,6 +270,22 @@ def invalid(src, out):
     for ty, expr in [("i32", "cast<i32>(x)"), ("u64", "f64_bits(x)+1")]:
         reject(f"module trap; #pure #terminates Option<{ty}> f(f64 x)"
                f"{{return Some({expr});}}i32 main(){{return 0;}}", "E0700")
+
+
+def invalid(src, out):
+    def reject(text, code=None):
+        src.write_text(text)
+        if code:
+            check(src, code)
+        else:
+            for cc in STAGES:
+                run(cc, "check", src, env=NO_TOOLS, status=1)
+        for cc in SEEDS:
+            run(cc, "build", src, "-o", out, env=NO_TOOLS, status=1)
+            assert out.read_bytes() == b"prior"
+
+    out.write_bytes(b"prior")
+    each_invalid_map(reject)
     for program in (BATCH, TRY):
         src.write_text(program)
         for cc in SEEDS:

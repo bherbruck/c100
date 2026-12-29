@@ -1627,6 +1627,29 @@ def worker_float_proofs(cli, zero):
                 assert rows[0]["code"] == "E0700", rows
 
 
+def rejected_map_reports(cli, zero):
+    """Include all secondary reports and the revision for the stage fixtures."""
+    from test_seed_parallel_map import each_invalid_map
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "job.c100"
+        count = 0
+
+        def compare(text, code=None):
+            nonlocal count
+            path.write_text(text)
+            expected, actual = [json.loads(run(cc, "check", path, "--json", status=1))
+                                for cc in (zero, cli)]
+            assert expected == actual, (text, expected, actual)
+            if code:
+                assert actual["diagnostics"][0]["code"] == code, (text, actual)
+            count += 1
+
+        each_invalid_map(compare)
+        assert count >= 54, count
+        print(f"Matched full JSON for {count} rejected map and worker programs")
+
+
 def parallel_batches(cli, zero):
     """Both map forms keep the same diagnostic priority, even at width one."""
     with tempfile.TemporaryDirectory() as directory:
@@ -4942,6 +4965,7 @@ if __name__ == "__main__":
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
     worker_float_proofs(args.cli.resolve(), args.zero.resolve())
     parallel_batches(args.cli.resolve(), args.zero.resolve())
+    rejected_map_reports(args.cli.resolve(), args.zero.resolve())
     grouped_constructors(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     index_reborrows(args.cli.resolve(), args.zero.resolve())
