@@ -770,6 +770,7 @@ def callback_syntax(cli, zero):
             compare("void f(fn(" + cb + ")->i32 x){}", name if raw else "Expected ')'")
             compare("void f(Option<" + cb + "> x){}", name if raw else "Expected '>'")
             compare("void f<T>(){}void g(){f::<" + cb + ">();}", name if raw else "Expected '>'")
+        compare("void f(){auto g=fn(i32|)|->fn_ref(i32)->i32{return missing;};}", name)
         compare("void f<T>(){fn(T|)|->T[2] x=missing;}", name)
         compare("void f<T>(){fn_ref(T)|->|T[2] x=missing;}", "Expected ';'")
         compare("void f<T>(){}void g(){f::<fn(i32)->i32|[|2]>();}", "Expected '>'")
@@ -855,6 +856,46 @@ def inline_results(cli, zero):
                 "async i32 go(){auto f=await relay(step);return f(41);}")
         assert run(zero, "run", src, "--async", "go", "--print-result") == run(
             cli, "eval", src, "go") == b"42\n"
+
+        # Lambda prototypes keep the visible type scope, without
+        # importing the caller's locals or relaxing ownership checks.
+        thin = "fn(i32)->i32"
+        for name in ("async", "fn_ref", "Maybe"):
+            for literal in ("fn(fn(i32)->A op)->i32{return op(41);}",
+                            "fn()->fn(i32)->A{return step;}"):
+                body = step + "void f(){auto g=" + literal.replace("A", name) + ";}"
+                compare(body, "E0301", name)
+                compare("type " + name + "=i32;" + body)
+        compare("void f(){auto g=fn(fn(i32)->Missing op)->fn(i32)->Other{return op;};}",
+                "E0301", "Other")
+        result = "fn(Unknown op)->fn_ref(i32)->i32{return op;}"
+        compare("void f(){auto g=" + result + ";}", "E0500", result)
+        result = "fn()->fn_ref(i32)->i32{return step;}"
+        compare(step + "void f(){auto g=" + result + ";}", "E0500", result)
+        capture = "fn[n](i32 x)->i32{return x+n;}"
+        invoke = ("i32 main(){i32 n=1;auto use=fn(" + thin +
+                  " op)->i32{return op(41);};return use(TARGET);}")
+        compare(invoke.replace("TARGET", capture), "E0400", capture)
+        compare(step + invoke.replace(thin, "fn_ref(i32)->i32").replace("TARGET", "step"),
+                "E0400", "step")
+        compare(invoke.replace(thin, "fn_ref(i32)->i32").replace("TARGET", "1"), "E0400", "1")
+        compare(impure + invoke.replace(thin, thin + " #pure").replace("TARGET", "step"),
+                "E0600", "step")
+        compare(step + invoke.replace(thin, "fn(i32 a)->i32 #requires(a>0)").replace("TARGET", "step"),
+                "E0400", "step")
+        compare(step + invoke.replace(thin, "fn(i32 a)->i32 #requires(a>n)").replace("TARGET", "step"),
+                "E0301", "n")
+        compare(step + "i32 main(){auto f=fn(fn_ref(i32)->i32 a)->i32{"
+                "auto g=fn[a]()->i32{return a(41);};return g();};"
+                "auto op=step;return f(borrow_fn(op));}", "E0500", "a")
+        compare("void f(){auto g=fn(async fn(i32* x)->i32 a)->i32{return 1;};}",
+                "E0500", "i32* x")
+        compare("void f(){auto g=fn(fn(i32 x,i32 x)->i32 a)->i32{return 1;};}",
+                "E0302", "i32 x")
+        loan = step + invoke.replace("TARGET", "step").replace(
+            "return op(41);", "auto p=&op;return (*p)(41);")
+        compare(loan)
+        compare(loan.replace("&op;", "&op;op=step;"), "E0500", "op")
 
         # The caller's private type survives specialization. A same-named
         # constant in the caller cannot change the provider's guards.

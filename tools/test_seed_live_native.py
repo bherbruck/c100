@@ -3027,7 +3027,7 @@ i32 noisy(i32 n){auto p=alloc(n);free(p);return n;}
 i32 tick(i32 n){return pass::<i32>(step)(n);}
 i32 main(){return tick(41);}
 """
-    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+    def check(args, original):
         source.write_text(original)
         with loan_session(args) as ask:
             assert ask("call main")["value"] == 42
@@ -3041,6 +3041,16 @@ i32 main(){return tick(41);}
             changed = ask("reload 1")
             assert changed["ok"] and changed["revision"] == 2, changed
             assert ask("call main")["value"] == 43
+
+    # The same effect gate and rollback must hold through a lambda
+    # with inline parameter and result signatures in a specialization.
+    nested = original.replace("return f;", """
+        auto select=fn(fn(T)->T #pure op)->fn(T)->T #pure{return op;};
+        return select(f);
+    """)
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        check(args, original)
+        check(args, nested)
 
 
 def generic_reload(exe, source, tools):

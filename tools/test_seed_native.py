@@ -224,6 +224,28 @@ i32 main(){
 """
 
 
+INLINE_LAMBDAS = """module nested;
+#pure i32 step(i32 n){return n+1;}
+i32 bounded(i32 n)#requires(n>0){return n+1;}
+T relay<T>(fn(T)->T target,T v){
+    auto choose=fn(fn(T)->T op)->fn(T)->T{return op;};
+    return choose(target)(v);
+}
+i32 main(){
+    auto pick=fn()->fn(i32)->i32 #pure{return step;};
+    auto apply=fn(fn_ref(i32)->i32 op)->i32{return op(41);};
+    auto chosen=pick();
+    #check(apply(borrow_fn(chosen))==42);
+    i32 bias=1;
+    auto add=fn[bias](fn(i32)->i32 op)->i32{return op(40)+bias;};
+    #check(add(step)==42);
+    #check(relay::<i32>(step,41)==42);
+    auto check=fn(fn(i32 x)->i32 #requires(x>0) op,i32 arg)->i32{return op(arg);};
+    return check(bounded,41);
+}
+"""
+
+
 def fixtures():
     yield "total_callback", """module signatures;
         type Op=fn(i32)->i32 #terminates;
@@ -238,6 +260,9 @@ def fixtures():
     # The alias repeats this contract. Only the callee owns the trap.
     yield "higher_guard", HIGHER_ORDER.replace("inc,41", "inc,0"), ("T0004", ("i32 inc(i32 n)", "#requires(n>0)"))
     yield "inline_functions", INLINE_FUNCS, 42
+    yield "inline_lambdas", INLINE_LAMBDAS, 42
+    yield "inline_lambda_guard", INLINE_LAMBDAS.replace("bounded,41", "bounded,0"), (
+        "T0004", "#requires(n>0)")
     yield "inline_precondition", INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"), ("T0004", "#requires(n>0)")
     yield "lambda", (ROOT / "examples/seed_lambdas.c100").read_text(), 0
     yield "borrowed", (ROOT / "examples/borrowed.c100").read_text(), 42

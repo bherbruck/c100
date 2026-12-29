@@ -21,6 +21,22 @@ i32 main() {
 }
 ```
 
+A lambda parameter can spell out a thin or borrowed callback. A lambda
+result can also name a thin callback directly. For example, this
+expression forwards a checked callable without changing its signature.
+
+```c100
+auto forward = fn(fn(i32)->i32 f) -> fn(i32)->i32 { return f; };
+```
+
+The outer arrow introduces the lambda's result. The inner arrows still
+require a base type. Use an alias for a callback that itself returns
+another function. Signature labels and contracts see the module and
+concrete generic arguments. A callback does not inherit the caller's
+local variables. Each inline signature occupies four token slots.
+Effect bounds, contract compatibility, and the ban on returning
+a borrow or a capturing closure also apply to these spellings.
+
 A captureless lambda sees the defining module's names, imported public declarations
 and any concrete generic type arguments. A parameter cannot shadow a
 visible binding. Outer local values are unavailable inside the body.

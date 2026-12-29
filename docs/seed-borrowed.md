@@ -99,8 +99,8 @@ at the failed entry. For a thin adapter this is the original
 Earlier generated C omitted the thin adapter frame, so deeply recursive
 programs using borrowed thin slots can now trap sooner.
 
-- Use a named `fn_ref` alias for lambda and generic parameters. Ordinary
-  function parameters also accept an inline signature. Each inline
+- Ordinary functions, generic functions and lambdas accept a named
+  `fn_ref` alias or an inline signature as a parameter. Each inline
   signature consumes four additional token-arena slots.
 - A borrowed signature takes up to 64 arguments, including callbacks,
   and returns data, a thin callback or `void`. Use named aliases for
