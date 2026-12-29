@@ -28555,6 +28555,18 @@ i32 ivBound(i32 ty,i32 x) {
     if (ivExactNegative(x)) {
         return ivTruth(width<0 && ivNegativeSize(x)<=literalLimit(ty,1));
     }
+    // Refute an exact nonnegative sum without ever forming it in u64.
+    // An enclosing cast may have a smaller limit than either operand.
+    // Keep the original predicate for symbolic and in-range sums.
+    if (width!=0 && ivTerm(x,0)==43) {
+        i32 a=ivTerm(x,1);
+        i32 b=ivTerm(x,2);
+        if (ivExactPositive(a) && ivExactPositive(b)) {
+            u64 limit=literalLimit(ty,0);
+            u64 left=ivUnsigned(a);
+            if (left>limit || ivUnsigned(b)>limit-left) { return ivNumber(0); }
+        }
+    }
     // The exact product can exceed u64. Compare one unsigned magnitude
     // with the destination limit divided by the other. Handle zero
     // before choosing the sign or taking the quotient.

@@ -688,6 +688,100 @@ def signed_constants(path, compare, report, cli, zero, denied):
            "cast", b"T0009")
 
 
+def exact_sum_overflow(path, compare, cli, zero):
+    """Never evaluate MAX + 1 in the verifier's own integer type."""
+    path.write_text("""module extreme;
+const usize Last=18446744073709551615;
+const i64 Top=9223372036854775807;
+u64 next(){return 18446744073709551615+1;}
+usize swapped(){return 1+Last;}
+usize step(){return Last+0;}
+u64 halfway(){return 9223372036854775808+9223372036854775808;}
+i64 signed(){return Top+1;}
+u32 narrow(){return 4294967295+1;}
+i64 edge(){return Top+0;}
+u64 exact(){return 9223372036854775808+9223372036854775807;}
+i32 converted(){return cast<i32>(Top+0);}
+""")
+    failed = {"next", "swapped", "halfway", "signed", "narrow", "converted"}
+    for flags, enforcement in (((), "guarded"), (("--strict",), "blocked")):
+        for data in compare(path, *flags, status=int(bool(flags))):
+            assert data["refuted"] == 6 and data["proved"] == 4 and not data["unknown"]
+            assert {g["function"] for g in data["obligations"]
+                    if g["status"] == "refuted" and g["enforcement"] == enforcement} == failed
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+    for name in sorted(failed):
+        pair = [subprocess.run([cc, "eval", path, name], capture_output=True, timeout=15) for cc in (cli, zero)]
+        code = b"T0009" if name == "converted" else b"T0001"
+        assert all(p.returncode == 101 and p.stderr.startswith(code) for p in pair), pair
+        assert pair[0].stderr == pair[1].stderr
+
+
+def example_guards(folder, compare, cli, zero):
+    """Challenge stronger standalone decisions at the exact source occurrence."""
+    folder.mkdir()
+
+    def source(name):
+        return (ROOT / "examples" / (name + ".c100")).read_text()
+
+    def trap(name, code, function, kind, args=("main",), *, imported=False):
+        if imported:
+            (folder / "frames.c100").write_text(code)
+            code = source("network/scripted")
+        path = folder / (name + ".c100")
+        path.write_text(code)
+        pair = [subprocess.run([cc, "eval", path, *args], capture_output=True, timeout=20) for cc in (cli, zero)]
+        assert all(p.returncode == 101 for p in pair) and pair[0].stderr == pair[1].stderr, pair
+        error = {"overflow": 1, "check": 3, "view bounds": 6, "index bounds": 6,
+                 "invariant entry": 8, "cast": 9}[kind]
+        match = re.fullmatch(rb"T%04d at \[(\d+),(\d+)\)" % error, pair[0].stderr.strip())
+        assert match, (name, pair[0].stderr)
+        span = tuple(map(int, match.groups()))
+        for data in compare(path, "--strict", status=1):
+            g, = (g for g in data["obligations"] if g["function"] == function and g["kind"] == kind
+                  and (g["start"], g["end"]) == span)
+            assert g["enforcement"] == "blocked", (name, g)
+            if name in ("scripted", "wire", "wire6"):
+                assert g["status"] == "refuted", (name, g)
+
+    # The old u8 product domain tops out at 225. Relaxing both caps to
+    # 16 admits 256, while the concrete call from main still fits.
+    trap("wider", source("finite").replace("<= 15", "<= 16"), "product", "overflow", ("product", "16", "16"))
+    for module, fn, arg in (("frames", "respond", "request"), ("reply", "transform_main", "input")):
+        code = source("network/" + module).replace("||", "&&", 1)
+        call = f"\ni32 main(){{u8[1] a=[1];u8[1] b=[0];auto r={fn}(view(a,0,0),view_mut(b,0,1));return 0;}}"
+        for suffix, kind in (("read", "index bounds"), ("step", "overflow")):
+            if suffix == "step":
+                # Isolate the subtraction from the earlier trapping read.
+                code = code.replace("cast<usize>(" + arg + "[0])", "0")
+            trap(module + suffix, code + call, fn, kind)
+            if module == "frames":
+                trap("import" + suffix, code, fn, kind, imported=True)
+
+    # A write invalidates the loop test. None of these increments can
+    # reuse the pre-write comparison.
+    (folder / "frames.c100").write_text(source("network/frames"))
+    trap("scripted", source("network/scripted").replace(
+        "i = i + 1", "i = 18446744073709551615; i = i + 1"), "main", "overflow")
+    for suffix, fn in (("6", "ipv6"), ("", "main")):
+        tail = "i=i+1;\n    }\n    auto extra=dns.answer" + suffix + "("
+        code = source("wire")
+        assert code.count(tail) == 1
+        trap("wire" + suffix, code.replace(tail, "i=18446744073709551615;" + tail), fn, "overflow")
+
+    for value in (25, 4294967292):
+        trap("quarter", source("quarter").replace(f"== {value}", f"== {value+1}"), "main", "check")
+    trap("choice", source("seed_library").replace("cut, 255", "cut, 256"), "threshold", "cast")
+    mutable = source("seed_mutable")
+    trap("projection", mutable.replace("tail, 1", "tail, 3"), "main", "view bounds")
+    for i in (0, 1):
+        code = mutable.replace("values, 1", f"values, {3-i}").replace("tail, 1", "tail, 0")
+        trap("index", code.replace("tail[0] == 31 && tail[1]", f"tail[{i}]"), "main", "index bounds")
+    trap("tags", source("seed_tags").replace("usize i = 1", "usize i = 2").replace(
+        "items, 0, 4", "items, 0, 1"), "insertion_index", "invariant entry")
+
+
 def folded_constants(path, compare, report, cli, zero):
     # Forward and compound initializers must resolve completely. Endpoint
     # comparisons must keep mathematical signs, including the i64 minimum.
@@ -1864,6 +1958,8 @@ def exercise(folder, cli, zero):
     signed_ranges(path, report, cli, zero)
     disjunctive_results(path, compare, cli, zero)
     short_circuit_results(path, compare, cli, zero)
+    exact_sum_overflow(path, compare, cli, zero)
+    example_guards(folder/"extra", compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
     signed_constants(path, compare, report, cli, zero, denied)
     signed_induction(path, compare, report, cli, denied)
