@@ -79,6 +79,11 @@ Open only the canonical absolute file URI for `DIR/main.c100`. Use the
 physical directory path and uppercase percent escapes for UTF-8 bytes
 outside letters, digits, slash and `-._~`.
 
+The checked C100 `entryGrant` policy selects the server mode after the
+launcher pins the project and installation directories. An entry server
+may add a lock directory. The editor can also select a graph without
+an entry. That mode accepts no lock directory and is unavailable to MCP.
+
 The checked C100 `entryOpen` policy records each attempted open for the
 snapshot, including a missing file, then verifies that the descriptor
 refers to a regular file. The Linux adapter enforces the directory and
