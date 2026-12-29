@@ -484,6 +484,82 @@ bad:
         assert len(closed_fds(owner)) == 1, owner
 
 
+def reader_probe(stream, program):
+    module = command([stream, "--compiler"], program)
+    # io_mode exposes the service in preference to its reader. Include
+    # the raw reader too so directory grants cannot accidentally widen.
+    head = b"define internal i32 @io_mode(i32 %depth) {\n  %mode = load i32, ptr @mode"
+    assert module.count(head) == 1
+    return module.replace(head, head + b"\n  %reader = call i32 @io_write(i32 0, i32 %mode)")
+
+
+def multi_options(folder, stream, tools):
+    """Expose the reader, interface and staged bytes after real argument parsing."""
+    source = b"""module multi;
+i32 io_mode(){return 0;}
+i32 io_async(i32 a,i32 b){return 0;}
+i32 io_write(i32 a){return 0;}
+i32 io_finish(){return 0;}
+i32 main(){
+    i32 n=io_write(io_mode());
+    n=io_write(io_async(0,0));
+    i32 size=io_async(-2,-2);
+    i32 i=0;
+    while(i<size){n=io_write(io_async(-2,i));i=i+1;}
+    return io_finish();
+}
+"""
+    module = reader_probe(stream, source)
+    reports = {
+        "--c-api": 31, "--c-api-header": 32, "--c-api-project-locked": 117,
+        "--c-api-header-project-locked": 118, "--document": 89,
+        "--format-project": 100, "--check-json": 131, "--scan-graph": 127,
+        "--prove-entry": 128, "--bindings": 147, "--inventory-locked": 95,
+        "--inventory-strict-locked": 96, "--inventory-expired-locked": 97,
+    }
+    for level in (0, 2):
+        _, exe = compile_module(folder, "multi-options", module, level, tools)
+
+        def check(mode, expected, *args, task=False):
+            actual = command([exe, *args])
+            reader = 8 if mode in (31, 32, 51) else 15
+            assert actual == bytes([reader, mode, int(task)]) + expected, args[0]
+
+        def denied(*args):
+            assert not command([exe, *args], b"", 2)
+
+        words = ["a", "", "b c"]
+        payload = b"a\0\0b c\0"
+        for flag, mode in reports.items():
+            check(mode, payload, flag, *words)
+        for flag, mode in (("--eval", 51), ("--eval-project", 53), ("--eval-project-locked", 55)):
+            check(mode, payload, flag, *words)
+            check(mode, b"x\0"*67, flag, *(["x"]*67))
+            denied(flag, *(["x"]*68))
+            if mode != 51:
+                check(mode, b"\0\xff", flag, "--async", "job", "--input-hex", "00ff", task=True)
+                denied(flag, "--async", "job", "--input-hex", "0")
+                denied(flag, "--async", "job", "--input-hex", "zz")
+        check(89, b"x\0"*65, "--document", *(["x"]*65))
+        denied("--document", *(["x"]*66))
+        check(131, b"a"*32767+b"\0", "--check-json", "a"*32767)
+        denied("--check-json", "a"*32768)
+        for suffix, mode, names in (("", 90, ["app"]), ("-locked", 91, ["app", "pins"])):
+            check(mode, b"", "--live-file" + suffix, *names)
+            check(mode, payload, "--watch-file" + suffix, *names, *words)
+            check(mode, payload, "--watch-project" + suffix, *words)
+            check(mode, b"go\0", "--watch-project" + suffix, "--async", "job", "go", task=True)
+            denied("--live-file" + suffix, *names, "extra")
+            denied("--watch-file" + suffix, *names, "--async", "job", "go")
+            denied("--watch-project" + suffix, "--async", "job")
+        guarded = ["--watch-file-locked", "app", "pins", "--native", tools["C100_LLC"],
+                   tools["C100_LD"], "--require-cert", "fn", "proof"]
+        check(91, b"x\0"*66, *guarded, *(["x"]*66))
+        denied(*guarded, *(["x"]*67))
+        denied("--live-file", "a/b")
+        denied("--watch-file-locked", "app", "..", "go")
+
+
 def single_options(folder, stream, tools):
     """Exercise each production flag with the compiler's actual host callbacks."""
     program = b"""module singles;
@@ -499,12 +575,7 @@ i32 main(){
     return io_finish();
 }
 """
-    module = command([stream, "--compiler"], program)
-    # io_mode exposes the service in preference to its reader. Include
-    # the raw reader too so directory grants cannot accidentally widen.
-    head = b"define internal i32 @io_mode(i32 %depth) {\n  %mode = load i32, ptr @mode"
-    assert module.count(head) == 1
-    module = module.replace(head, head + b"\n  %reader = call i32 @io_write(i32 0, i32 %mode)")
+    module = reader_probe(stream, program)
     # Reader, reported mode, compiler privilege and printing were recorded
     # from the preceding raw adapter. Keep these independent of the packer.
     expected = {
@@ -3199,7 +3270,41 @@ void optionPolicy(){
     #check(singleOption(60,rawKey,fixtureMode)==1);
     #check(singleOption(67,rawKey,versionMode)==2);
 }
+bool multiKey(usize stack,usize index,usize flag){
+    #check(index==2 || (stack==37 && index==3 && flag==4));
+    return (index==2 && flag==stack) || index==3;
+}
+bool noWatchRequest(usize stack,usize argc,usize file,usize pinned,usize manual){
+    #check(false);return false;
+}
+bool lockedWatch(usize stack,usize argc,usize file,usize pinned,usize manual){
+    #check(stack==53 && argc==76 && file==1 && pinned==1 && manual==0);return true;
+}
+bool taskSuffix(usize stack,usize offset,usize argc){
+    #check(stack==37 && offset==1 && argc==5);return true;
+}
+bool rejectSuffix(usize stack,usize offset,usize argc){return false;}
+void evalMode(usize reader,usize service,usize compiler,usize printing){
+    #check(reader==15 && service==53 && compiler==0 && printing==0);
+}
+bool inventoryWords(usize stack,usize argc){#check(stack==78 && argc==67);return true;}
+void inventoryMode(usize reader,usize service,usize compiler,usize printing){
+    #check(reader==15 && service==97 && compiler==0 && printing==0);
+}
+void multiPolicy(){
+    #check(multiOption(0,3,noBackend,noWatchRequest,noServerSlot,noWatchAction,noMode)==-1);
+    #check(multiOption(9,2,noBackend,noWatchRequest,noServerSlot,noWatchAction,noMode)==-1);
+    #check(multiOption(9,77,noBackend,noWatchRequest,noServerSlot,noWatchAction,noMode)==-1);
+    #check(multiOption(9,67,multiKey,noWatchRequest,noServerSlot,noWatchAction,noMode)==0);
+    #check(multiOption(53,76,multiKey,lockedWatch,noServerSlot,noWatchAction,noMode)==3);
+    #check(multiOption(37,6,multiKey,noWatchRequest,noServerSlot,taskSuffix,evalMode)==1);
+    #check(multiOption(37,6,multiKey,noWatchRequest,noServerSlot,rejectSuffix,noMode)==-1);
+    #check(multiOption(78,67,multiKey,noWatchRequest,inventoryWords,noWatchAction,inventoryMode)==1);
+    #check(multiOption(78,67,multiKey,noWatchRequest,denySlot,noWatchAction,noMode)==-1);
+    #check(multiOption(78,68,multiKey,noWatchRequest,noServerSlot,noWatchAction,noMode)==-1);
+}
 void sessionPolicy(){
+    multiPolicy();
     optionPolicy();
     pairPolicy();
     prefixPolicy();
@@ -4369,6 +4474,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("watch-pin", POLICY_CASE.replace("argc==76 && file==1 && pinned==1", "argc==76 && file==1 && pinned==0")),
         ("flag-host", POLICY_CASE.replace("singleOption(10,rawKey,hostMode)", "singleOption(11,rawKey,hostMode)")),
         ("pair-proof", POLICY_CASE.replace("edit==4 && stack==9 && derive==5", "edit==4 && stack==9 && derive==3")),
         ("prefix-deny", POLICY_CASE.replace("startupPrefix(3158,3,startupKey)", "startupPrefix(3157,3,startupKey)")),
@@ -4543,7 +4649,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 119
+    assert len(definitions) >= 120
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -4558,7 +4664,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -4581,7 +4687,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -4611,7 +4717,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -4668,11 +4774,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n"), (117, b" 76\n"), (118, b" 149\n")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n"), (117, b" 76\n"), (118, b" 149\n"), (119, b" 76\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -4767,7 +4873,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet"), (118, b"sopt")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet"), (118, b"sopt"), (119, b"mopt")):
         original = definitions[i]
         # The editor route is pure and has no callback pointer to corrupt.
         wrong_type = (original.replace(b"i64 %p", b"i32 %p", 1) if i == 115
@@ -4799,6 +4905,7 @@ def main():
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)
         image_swap(folder, compiler, tools)
+        multi_options(folder, stream, tools)
         single_options(folder, stream, tools)
         pair_startup(folder, stream, tools)
         startup_prefix(folder, stream, tools)
