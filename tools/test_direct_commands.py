@@ -2434,7 +2434,7 @@ def stream_commands(folder):
                        b"i32 call(i32 n){return helper.divide(n);}")
     start = lib.read_bytes().index(b"42/d")
     listing = result([cli, "ir", source, "--root", root], 0)[0]
-    for flags in (["--root",root]*2, ["--c-api","--root",root,"--print-result"], ["--root",root,"--transform"],
+    for flags in (["--root",root]*2, ["--c-api","--root",root,"--print-result"], ["--root",root,"--transform","--print-result"],
                   ["--root",root,"--c-imports","--transform"], ["--root", root, "--print-result", "--print-result"]):
         result([cli, "emit-llvm", source, *flags], 2)
     for flags in ([], ["--print-result"]):
@@ -3003,7 +3003,7 @@ def freestanding_projects(folder):
 
     def run(*args, status=0, **tools):
         env = dict(os.environ, C100_LD="/missing", C100_CC="/missing", C100_CLANG="/missing")
-        if args[0] == "check" or "--verify" in args:
+        if args[0] in ("check", "llvm", "emit-llvm") or "--verify" in args:
             env["PATH"] = ""
         result = subprocess.run([cli, *args], cwd=folder, env={**env, **tools},
                                 capture_output=True, timeout=30)
@@ -3012,6 +3012,9 @@ def freestanding_projects(folder):
         assert not list(folder.rglob(".c100.*"))
         if "--json" in args:
             return json.loads(result.stdout)
+        if not status and args[0] in ("llvm", "emit-llvm"):
+            assert result.stdout
+            return result.stdout
         assert not result.stdout, (args, result)
         return result.stderr
 
@@ -3034,7 +3037,21 @@ def freestanding_projects(folder):
         run(*check)
         report = run(*check, "--json")
         assert report["ok"] and report == run("check", entry, "--freestanding", *flags, "--locked", ref, "--json")
+        module = run("emit-llvm", *project, "--locked", pins, "--freestanding", *flags)
+        assert module.startswith((b"; c100_transform\n", b"; c100_run\n")[i])
+        assert b'target triple = "' + (b"x86_64", b"aarch64")[i] + b'-unknown-linux-gnu"' in module
+        alias = ("--transform", "--transform-aarch64")[i]
+        assert module == run("llvm", *project, alias)
+        assert module == run("llvm", entry, *flags, "--freestanding")
         other = ("--target", targets[1-i])
+        for args in ((*project, "--locked", pins), (entry, "--root", root, "--locked", ref)):
+            assert module == run("llvm", *args, alias)
+            assert module == run("emit-llvm", *args, *flags, "--freestanding")
+            assert b"E0304" in run("llvm", *args, *other, "--freestanding", status=1)
+            for invalid in ((alias, *flags), (*flags, alias), (alias, "--freestanding"), (alias, "--c-api"),
+                            (alias, "--print-result"), ("--freestanding", "--async", "read"),
+                            ("--freestanding", *flags, *flags), flags, (alias, "--input-hex", "")):
+                run("emit-llvm", *args, *invalid, status=2)
         assert b"E0304" in run("lock", *profile, *other, "--verify", pins, status=1)
         wrong = run("check", *profile, *other, "--json", "--locked", pins, status=1)
         assert wrong["diagnostics"][0]["code"] == "E0304"
@@ -3063,6 +3080,7 @@ def freestanding_projects(folder):
             assert arg.read_bytes() == before+b"\n" and out.read_bytes() == saved
             if arg==helper:
                 assert b"E0304" in error and b"E0304" in run(*lock, "--verify", pins, status=1)
+                assert b"E0304" in run("llvm", *project, alias, "--locked", pins, status=1)
                 assert run(*check, "--json", status=1)["diagnostics"][0]["code"] == "E0304"
             arg.write_bytes(before)
         run(*lock, "--verify", pins)

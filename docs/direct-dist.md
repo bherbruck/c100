@@ -1066,8 +1066,20 @@ bin/c100 emit-llvm --project demo --locked app-pins > main.ll
 ```
 
 These modes emit the same application module that `build` passes to LLVM.
-A stale pin fails before any IR reaches stdout. Use a single input with
-`--transform` or `--transform-aarch64` for the freestanding ABI.
+A stale pin fails before any IR reaches stdout. To inspect a
+[freestanding project](freestanding.md#direct-stream-transforms), use
+`--freestanding` and the same `--target` as the build. For example,
+inspect the AArch64 packet parser from the freestanding walkthrough.
+
+```sh
+PATH='' bin/c100 emit-llvm --project build/parser --locked build/parser-pins --freestanding --target aarch64-linux-gnu > parser.ll
+```
+
+For a file, `--freestanding` resolves imports relative to its parent or
+`--root DIR`. With a project, root or pin, `--transform` selects x86-64
+and `--transform-aarch64` selects AArch64. These two flags select the
+target themselves and exclude `--target` and `--freestanding`. Without
+graph options they retain the raw single-input behavior.
 
 For C interoperability, choose `--c-api` for exported symbols or
 `--c-imports` for a hosted entry with foreign calls. No adapter source

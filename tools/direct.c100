@@ -363,6 +363,8 @@ const i32 CORE_OPT = 170;
 const i32 CORE_LOCK_ARM = 171;
 const i32 PROJECT_CORE = 272;
 const i32 PROJECT_CORE_ARM = 273;
+const i32 CORE_EMIT = 274;
+const i32 CORE_EMIT_ARM = 275;
 const i32 CORE_REPORT = 250;
 const i32 CORE_REPORT_PIN = 251;
 const i32 CORE_REPORT_ARM = 252;
@@ -1522,12 +1524,23 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (count==2) { action=CHECKED_INDEX; }
         else { action=BINDINGS; }
     }
+    bool core=false;
+    i32 target=0;
     while (command == EMIT_LLVM && io_read(end+1) != 0) {
         i32 start = end+1;
         end = limit(start);
         if (end < 0) { return 2; }
         i32 key = keyword(start,end);
         count=count+1;
+        if (key==TARGET_FLAG && target==0) {
+            start=end+1;
+            end=limit(start);
+            if (end<0) { return 2; }
+            count=count+1;
+            target=keyword(start,end);
+            if (target!=X86_TARGET && target!=ARM_TARGET) { return 2; }
+            continue;
+        }
         if (key==TASK || key==HEX) {
             start=end+1;
             if (key==HEX && io_read(start)==0) { end=start; }
@@ -1570,6 +1583,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
         if (action!=LLVM) { return 2; }
         if (key == IMPORTS) { action = LLVM_IMPORTS; }
+        if (key == CORE_FLAG) { action=LLVM_TRANSFORM; core=true; }
         if (key == TRANSFORM) { action = LLVM_TRANSFORM; }
         if (key == TRANSFORM_ARM) { action = LLVM_TRANSFORM_ARM; }
         if (key == C_API) { action = LLVM_EXPORTS; }
@@ -1578,6 +1592,16 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if ((exports!=0 || guards!=0) && action!=LLVM_EXPORTS) { return 2; }
+    if (target!=0 && !core) { return 2; }
+    // An explicit freestanding request uses the same graph as a build.
+    // Keep bare --transform and --transform-aarch64 as local streams.
+    if (command==EMIT_LLVM && (core || root!=0 || pin!=0) &&
+        (action==LLVM_TRANSFORM || action==LLVM_TRANSFORM_ARM)) {
+        if (task!=0 || dataArg!=0) { return 2; }
+        if (action==LLVM_TRANSFORM_ARM) { target=ARM_TARGET; }
+        send(count); send(root); send(pin); send(0);
+        return corePlan(command,target,pin,0,false);
+    }
     // Preserve raw local-stream emission without graph options.
     if (command==EMIT_LLVM && (root!=0 || pin!=0 || guards!=0) &&
         (action==LLVM_IMPORTS || action==LLVM_EXPORTS)) {
@@ -2475,6 +2499,10 @@ i32 importPlan(i32 object,i32 adapter,i32 opt,bool publish) {
 // Freestanding object production and validation are identical for
 // project and file inputs. Only projects publish a lock directory.
 i32 corePlan(i32 command,i32 target,i32 pin,i32 opt,bool reportCheck) {
+    if (command==EMIT_LLVM) {
+        if (target==ARM_TARGET) { send(CORE_EMIT_ARM); } else { send(CORE_EMIT); }
+        return io_finish();
+    }
     if (command==LOCK) {
         if (target==ARM_TARGET) { send(CORE_LOCK_ARM); } else { send(WRITE_PIN); }
         send(PUBLISH);
@@ -2556,7 +2584,12 @@ i32 projectPlan(i32 command,i32 start) {
             checkFormat=true;
             continue;
         }
-        if (key==CORE_FLAG && !core && (command==CHECK || command==BUILD || command==LOCK)) {
+        if (command==EMIT_LLVM && !core && target==0 && (key==TRANSFORM || key==TRANSFORM_ARM)) {
+            core=true;
+            if (key==TRANSFORM_ARM) { target=ARM_TARGET; } else { target=X86_TARGET; }
+            continue;
+        }
+        if (key==CORE_FLAG && !core && (command==CHECK || command==BUILD || command==LOCK || command==EMIT_LLVM)) {
             core=true;
             continue;
         }

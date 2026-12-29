@@ -87,7 +87,7 @@ help_text() {
         'c100 emit-llvm FILE [--root DIR] [--locked PIN] [--async NAME [--input-hex HEX]] [--print-result]' \
         'c100 emit-llvm --project DIR [--locked PINS] [--async NAME [--input-hex HEX]] [--print-result]' \
         'c100 emit-llvm (FILE [--root DIR] | --project DIR) [--locked PIN_OR_DIR] (--c-api [--export NAME]... [--require-cert NAME CERT]... | --c-imports)' \
-        'c100 emit-llvm FILE [--transform | --transform-aarch64]' \
+        'c100 emit-llvm (FILE [--root DIR] | --project DIR) [--locked PIN_OR_DIR] (--freestanding [--target TRIPLE] | --transform | --transform-aarch64)' \
         'c100 check --project DIR --entry --freestanding [--target TRIPLE] [--locked PINS] [--json]' \
         'c100 lock --project DIR --entry --freestanding [--target TRIPLE] (-o NEWDIR | --verify PINS)' \
         'c100 build --project DIR --freestanding [--target TRIPLE] [--locked PINS] [--opt 0|2] -o OBJECT' \
@@ -2226,14 +2226,15 @@ perform() {
             27) "$bin/c100-ir" --emit-llvm < "$source" ;;
             28) "$bin/c100-ir" --c-imports < "$source" ;;
             171) scratch; compile --transform-aarch64-lock-project > "$work/product" ;;
-            165|166|167|168)
+            165|166|167|168|274|275)
                 case $action in
-                    165|167) mode=--transform-project; machine=X ;;
-                    166|168) mode=--transform-aarch64-project; machine=A ;;
+                    165|167|274) mode=--transform-project; machine=X ;;
+                    166|168|275) mode=--transform-aarch64-project; machine=A ;;
                 esac
                 if [ -n "$pin" ]; then mode=$mode-locked; fi
                 case $action in
                     165|166) compile "$mode" > /dev/null ;;
+                    274|275) compile "$mode" ;;
                     167|168)
                         scratch
                         compile "$mode" > "$work/module.ll"
