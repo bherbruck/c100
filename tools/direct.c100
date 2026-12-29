@@ -41,6 +41,7 @@ const i32 HEX = 13;
 const i32 STDIN = 14;
 const i32 FILE_INPUT = 15;
 const i32 TCP_INPUT = 16;
+const i32 PEER_INPUT = 312;
 
 const i32 INTERPRET = 17;
 const i32 CHECKED_IR = 195;
@@ -319,6 +320,8 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size == 7 && a == 45045115 && b == 116100105 && c == 110000000) { return STDIN; }
     // --input-file
     if (size == 12 && a == 45045105 && b == 110112117 && c == 116045102 && triple(start+9,end) == 105108101) { return FILE_INPUT; }
+    // --tcp-peer
+    if (size==10 && a==45045116 && b==99112045 && c==112101101 && io_read(start+9)==114) { return PEER_INPUT; }
     // --input-tcp
     if (size == 11 && a == 45045105 && b == 110112117 && c == 116045116 && triple(start+9,end) == 99112000) { return TCP_INPUT; }
     // --opt
@@ -1582,11 +1585,40 @@ bool descriptor(i32 pos, i32 end) {
     return value >= 3;
 }
 
-// A build selects a provider. Only run accepts the path or descriptor
-// to forward to the program. Never take the next flag as an input path.
+// Reject invalid one-shot TCP grants before scheduling any work.
+// The executable checks the original word again in grantPeer, then
+// constructs and verifies its own private endpoint.
+bool peerPin(i32 start,i32 end) {
+    i32 family=io_read(start);
+    if ((family!=52 && family!=54) || io_read(start+1)!=58) { return false; }
+    i32 first=start+2;
+    i32 stop=first+8;
+    if (family==54) { stop=first+32; }
+    if (stop+2>end || io_read(stop)!=58 || io_read(stop+1)==48 ||
+        !scheduleHex(first,stop) || scheduleNumber(stop+1,65535)!=end) { return false; }
+    i32 a=io_read(first);
+    i32 b=io_read(first+1);
+    // Exclude IPv4 first octets 00 and e0 through ff.
+    if (family==52) { return a<101 && !(a==48 && b==48); }
+    // Exclude multicast, link-local and the low /80 except ::1.
+    if (a==102 && (b==102 || (b==101 && io_read(first+2)>=56 && io_read(first+2)<=98))) { return false; }
+    i32 i=first;
+    while (i<stop-1 && io_read(i)==48) { i=i+1; }
+    return i<first+20 || (i==stop-1 && io_read(i)==49);
+}
+
+// The peer grant cannot serve as an async input, even on a run.
+bool validNetworkInput(i32 command,i32 input,bool local) {
+    if (input==PEER_INPUT) { return local && command==RUN; }
+    return !local || input==0 || (command==RUN && input==FILE_INPUT);
+}
+
+// A build selects a provider. Only run accepts a path, descriptor or
+// peer to forward. Never take the next flag as an input path.
 bool inputArgument(i32 key,i32 start,i32 end) {
     if (key==HEX) { return script(start,end); }
     if (key==TCP_INPUT) { return descriptor(start,end); }
+    if (key==PEER_INPUT) { return peerPin(start,end); }
     return key==FILE_INPUT && !(io_read(start)==45 && io_read(start+1)==45);
 }
 
@@ -3678,10 +3710,11 @@ i32 tlsEnd(i32 end) {
 }
 
 // An async file or TCP slot belongs to the resumed program. Loopback
-// files and the three TLS inputs are independent provider grants.
+// files, an exact TCP peer and TLS credentials are separate grants.
 void launchArguments(i32 task,i32 input,i32 argument,i32 credentials) {
     taskArguments(task,input,argument);
     if (task==0 && input==FILE_INPUT) { planSelector(NET_GRANT,argument); }
+    if (input==PEER_INPUT) { planSelector(PEER_INPUT,argument); }
     if (credentials!=0) {
         planSelector(TLS_GRANT,credentials);
         planSelector(TLS_CHAIN,credentials+1);
@@ -3979,7 +4012,8 @@ i32 projectPlan(i32 command,i32 start) {
             print=true;
             continue;
         }
-        if (key>=HEX && key<=TCP_INPUT) {
+        if ((key>=HEX && key<=TCP_INPUT) || key==PEER_INPUT) {
+            if (key==PEER_INPUT && command!=RUN) { return 2; }
             if (input!=0 || !scripted || (key!=HEX && !native)) { return 2; }
             input=key;
             if (key==STDIN || (command==BUILD && key!=HEX)) { continue; }
@@ -4009,7 +4043,7 @@ i32 projectPlan(i32 command,i32 start) {
             task=index;
             continue;
         }
-        if (key==HEX || key==FILE_INPUT || key==TCP_INPUT) {
+        if (key==HEX || key==FILE_INPUT || key==TCP_INPUT || key==PEER_INPUT) {
             if (!inputArgument(key,start,end)) { return 2; }
             dataArg=index;
             continue;
@@ -4080,7 +4114,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==EMIT_LLVM && guards!=0 && !api) { return 2; }
     if (task!=0 && (api || backend!=0 || (!entry && command!=TEST))) { return 2; }
     if ((credentials!=0)!=(secure && command==RUN) || (secure && input!=0)) { return 2; }
-    if (local && input!=0 && (command!=RUN || input!=FILE_INPUT)) { return 2; }
+    if (!validNetworkInput(command,input,local)) { return 2; }
     if ((input!=0 && task==0 && !local) || (print && input>=STDIN)) { return 2; }
     bool imports=importProfile || adapter!=0 || object!=0 || (command==C_HEADER && !api);
     if (!validProjectProfile(entry,api,local,imports,core,print,task,guards,nativeCache,workers)) { return 2; }
@@ -8031,7 +8065,8 @@ i32 filePlan(i32 command, i32 end) {
             print = true;
             continue;
         }
-        if (key >= HEX && key <= TCP_INPUT) {
+        if ((key >= HEX && key <= TCP_INPUT) || key == PEER_INPUT) {
+            if (key==PEER_INPUT && command!=RUN) { return 2; }
             if (!native || input != 0) { return 2; }
             input = key;
             // build records a file or TCP source. Only run consumes
@@ -8083,7 +8118,7 @@ i32 filePlan(i32 command, i32 end) {
             task = index;
             continue;
         }
-        if (key == HEX || key == FILE_INPUT || key == TCP_INPUT) {
+        if (key == HEX || key == FILE_INPUT || key == TCP_INPUT || key == PEER_INPUT) {
             if (!inputArgument(key,start,end)) { return 2; }
             argument = index;
             continue;
@@ -8107,8 +8142,8 @@ i32 filePlan(i32 command, i32 end) {
     }
     if (io_read(end+2) != -1 || (publish && output == 0)) { return 2; }
     if ((credentials != 0) != (secure && command == RUN) || (secure && input != 0)) { return 2; }
-    if (local && (task != 0 || api || print ||
-        (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
+    if (!validNetworkInput(command,input,local)) { return 2; }
+    if (local && (task != 0 || api || print)) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
     if (!validTrace(trace,seed,steps,task,input,print,opt,guards)) { return 2; }
@@ -8172,7 +8207,10 @@ i32 filePlan(i32 command, i32 end) {
         applicationActions(command,opt,pin!=0 || guards!=0 || nativeCache!=0,print,workers);
         return io_finish();
     }
-    loopbackPlan(secure,pin!=0);
+    // An explicit outbound grant also needs the file graph pinned
+    // through the final link and checked again before launch.
+    if (input==PEER_INPUT) { send(SNAPSHOT_REVIEW); }
+    loopbackPlan(secure,pin!=0 || input==PEER_INPUT);
     if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     if (secure) { send(TLS_LINK); } else { send(LINK); }
     if (publish) { send(PUBLISH); } else { send(EXECUTE); }
