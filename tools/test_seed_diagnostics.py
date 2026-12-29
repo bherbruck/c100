@@ -1588,6 +1588,77 @@ def grouped_intrinsics(cli, zero):
                     "E0600", "alloc))(42)", flags=flags)
 
 
+def parallel_batches(cli, zero):
+    """Both map forms keep the same diagnostic priority, even at width one."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "app.c100"
+        (root / "worker.c100").write_text(
+            "module worker; type V=u32; pub #pure #terminates V run(V x){return x;}"
+            "pub #pure #terminates Option<V> attempt(V x){return Some(x);}")
+
+        def compare(body, code=None, token=None):
+            src.write_text("module app; /* λ */\r\n" + body)
+            expected, actual = [json.loads(run(cc, "check", src, "--json", "--root", root,
+                                               status=int(bool(code)))) for cc in (zero, cli)]
+            assert actual == expected, (body, actual, expected)
+            if code:
+                first = actual["diagnostics"][0]
+                assert first["code"] == code, (body, first)
+                span = src.read_bytes()[first["start"]:first["end"]]
+                assert span == token.encode(), (body, first)
+            return actual["diagnostics"]
+
+        views = "view(a,0,2),view_mut(b,0,2)"
+        for name, result, value, imported in (("parallel_map", "u32", "n", "run"),
+                                             ("parallel_try_map", "Option<u32>", "Some(n)", "attempt")):
+            worker = "#pure #terminates " + result + " go(u32 n){return " + value + ";}"
+            assignment = "auto status=" if name == "parallel_try_map" else ""
+
+            def case(args=views + ",go,1", code=None, site=None, *, setup="", decl=worker, flags=""):
+                call = name + "(" + args + ")"
+                caller = flags + "void f(){u32[2] a=[5,7];u32[2] b=[0,0];" + setup + assignment + call + ";}"
+                diagnostics = compare(decl + caller, code, caller if flags else site or call)
+                if flags == "#terminates ":
+                    _, batch = diagnostics
+                    assert batch["message"] == "parallel batch unknown", batch
+                    assert src.read_bytes()[batch["start"]:batch["end"]] == call.encode(), batch
+
+            case("src,dst,go,1", setup="auto src=view(a,0,2);auto dst=view_mut(b,0,2);")
+            case(views + ",worker." + imported + ",1", decl="import worker; type V=u16;")
+            # Arity precedes lookup, view shape precedes worker, and worker
+            # precedes width. A later syntax error still wins over all three.
+            case(views + ",missing", "E0400")
+            case(views + ",go,1,missing", "E0400")
+            case("view_mut(a,0,2),view_mut(b,0,2),missing,1", "E0500")
+            case("dst,dst,go,1", "E0500", setup="auto dst=view_mut(b,0,2);")
+            case(views + ",false,missing", "E0400", "false")
+            case("1,2,3,+", "E0100", "+")
+            enum_call = name + "(view(a,0,1),view_mut(a,0,1),a,1)"
+            compare("enum E{A};void f(){E[1] a=[E.A];" + assignment + enum_call + ";}", "E0400", enum_call)
+
+            # The checker reserves the whole allocation, including while
+            # evaluating the final argument. Named outputs must be writable.
+            case("view(a,0,1),view_mut(a,1,2),go,1", "E0500", "a")
+            case(views + ",go,cast<usize>(b[0])", "E0500", "b")
+            case("view(a,0,2),dst,go,1", "E0500", "dst", setup="const auto dst=view_mut(b,0,2);")
+            case("view(a,0,2),dst,go,cast<usize>(dst[0])", "E0500", "dst", setup="auto dst=view_mut(b,0,2);")
+
+            # An apparently pure function pointer or captured callback
+            # cannot substitute for a named worker with both promises.
+            case(views + ",job,1", "E0400", "job", setup="auto job=go;")
+            callback = "fn[c](u32 n)->" + result + "{return " + value.replace("n", "c") + ";}"
+            case(views + "," + callback + ",1", "E0400", callback, setup="u32 c=1;")
+            for decl in (worker.replace("#pure", "#effects()"), worker.replace("#terminates", ""),
+                         worker.replace("u32 n", "u32 n,u32 m"),
+                         "#pure #terminates bool go(u32 n){return true;}"):
+                case(code="E0400", site="go", decl=decl)
+            asynchronous = worker.replace("#terminates ", "#terminates async ")
+            case(code="E0400", site=asynchronous, decl=asynchronous)
+            case(code="E0600", flags="#pure ")
+            case(code="E0700", flags="#terminates ")
+
+
 def grouped_constructors(cli, zero):
     """Grouping a callee preserves ordinary shadowing and the surrounding slot hint."""
     with tempfile.TemporaryDirectory() as directory:
@@ -4726,6 +4797,7 @@ if __name__ == "__main__":
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
+    parallel_batches(args.cli.resolve(), args.zero.resolve())
     grouped_constructors(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     index_reborrows(args.cli.resolve(), args.zero.resolve())

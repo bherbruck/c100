@@ -462,7 +462,7 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Tpointer i32\n", header + issue + b"Ti32 pointer!\n",
         header + issue + b"Tvoid slice\n", header + issue + b"Tslice u8\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
-        header + issue + b"Ti32 void!\n", header + issue + b"R85\n", header + issue + b"R034\n",
+        header + issue + b"Ti32 void!\n", header + issue + b"R93\n", header + issue + b"R034\n",
         header + b"E0401 at [120,124)\nR2\n", header + b"E0401 at [120,124)\nR01\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
@@ -1380,6 +1380,12 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("void f(){parallel_map();}", "E0400", "parallel_map()",
+         "Expected parallel_map(input, output, worker, workers)"),
+        ("void f(){parallel_try_map(1,2,3,1);}", "E0500", "parallel_try_map(1,2,3,1)",
+         "parallel_try_map requires a shared input and exclusive output view"),
+        ("void f(){u32[1] a=[1];u32[1] b=[2];parallel_map(view(a,0,1),view_mut(b,0,1),false,1);}",
+         "E0400", "false", "Expected a named #pure #terminates scalar worker matching the input"),
         ("i32 f(){return fn()->Option<i32>{return false;};}",
          "E0400", "false", "Expected Option, got bool"),
         ("void f(){i32 x=1;auto a=alloc(fn[x]()->Result<i32,u8>{return true;});}",

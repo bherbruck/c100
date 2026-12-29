@@ -1147,8 +1147,8 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=22; }
     if (code==301 || code==401) { limit=1; }
-    if (code==400) { limit=84; }
-    if (code==500) { limit=31; }
+    if (code==400) { limit=92; }
+    if (code==500) { limit=33; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
     i32 n=io_read(first+1)-48;
@@ -1571,6 +1571,14 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     if (code==401 && reason==1) { /* Integer is out of range */ lit(7584566647990335305); lit(2363753218522730611); lit(27329802482); return; }
     if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
+        if (reason==85) { /* Expected parallel_map(input, output, worker, workers) */ lit(2362586219771870277); lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(2331117683763575712); lit(23590667787483127); return; }
+        if (reason==86) { /* Expected parallel_try_map(input, output, worker, workers) */ lit(2362586219771870277); lit(6906717971318354160); lit(7589061315683842420); lit(8425035347680655470); lit(7774831137404041968); lit(7338557866091690341); lit(686578); return; }
+        if (reason==87) { /* parallel_map requires scalar elements */ lit(6906717971318354160); lit(7632412998792655085); lit(7050815259713270514); lit(8421053378525220978); lit(115); return; }
+        if (reason==88) { /* parallel_try_map requires scalar elements */ lit(6906717971318354160); lit(8233076062397823348); lit(8305146989377321189); lit(7339060925816320227); lit(31115162349); return; }
+        if (reason==89) { /* Expected a named #pure #terminates scalar worker matching the input */ lit(2362586219771870277); lit(2540473494286340193); lit(8271935050409097968); lit(8305146989897299181); lit(8277577663006847203); lit(7550235360951579371); lit(7584509579809650537); lit(245201006); return; }
+        if (reason==90) { /* Expected worker returning Option of the output element */ lit(2362586219771870277); lit(7342137974357538807); lit(5711021134285945588); lit(2363753216899447408); lit(8494303120570545268); lit(8421053378525220980); return; }
+        if (reason==91) { /* Worker result does not match the output view */ lit(7342137974357538775); lit(8343972887628823283); lit(7199434368909834016); lit(8425035362956284008); lit(67438886671694576); return; }
+        if (reason==92) { /* #terminates is unavailable on async functions */ lit(8413774476270467619); lit(7052026818599598565); lit(2363179337053270262); lit(2362063028321007471); lit(8349039631521266406); return; }
         if (reason==42) { /* View requires a source, lower and upper bounds */ lit(8494799975723136214); lit(8063276262069205353); lit(8637817235902626165); lit(8136459879992277349); lit(7268202310417560304); lit(115); return; }
         if (reason==43) { /* Missing argument to view */ lit(7008057826979149005); lit(8377209287218131954); lit(4116142985327); return; }
         if (reason==44) { /* Missing argument to view_mut */ lit(7008057826979149005); lit(8377209287218131954); lit(8492521977922031727); lit(116); return; }
@@ -1667,6 +1675,8 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
 
 void ownershipEffectProofMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     if (code==500) {
+        if (reason==32) { /* parallel_map requires a shared input and exclusive output view */ lit(6906717971318354160); lit(7632412998792655085); lit(7048640317802476274); lit(8425042441984881394); lit(7838483446201299104); lit(8425035362985474549); lit(67438886671694576); return; }
+        if (reason==33) { /* parallel_try_map requires a shared input and exclusive output view */ lit(6906717971318354160); lit(8233076062397823348); lit(7008110296694618341); lit(7584505078283385248); lit(2362625131401803886); lit(7344710870223092837); lit(8521324718779627424); lit(1962729); return; }
         if (reason==1) { /* Access conflicts with a live loan */ lit(8054269703540502977); lit(8593377876898427758); lit(8562381956226628201); lit(3805844017253); return; }
         if (reason==2) { /* Owners, borrows and capturing closures cannot be stored here */ lit(7079856110458092495); lit(7981086210690693487); lit(7630742256113733732); lit(8280940483352998894); lit(8421655944163244517); lit(7342485492351988000); lit(3501148737636); return; }
         if (reason==3) { /* Owner has already been consumed */ lit(8341687987007634383); lit(2374403118476243104); lit(8349039402837177058); lit(211384053); return; }
