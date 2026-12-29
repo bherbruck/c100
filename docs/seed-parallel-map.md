@@ -387,6 +387,16 @@ errors fail the exchange. The LLVM adapters for these policies supply
 acquire loads, the two Linux futex operations and the processor pause.
 The C100 code makes the retry, completion and failure decisions.
 
+The `//+post` group handles the reusable ticket protocol.
+`wakeAccepted` accepts zero or one waiter and `EINTR`. A worker
+uses `signalTicket` to publish idle with release ordering, even if
+the wake subsequently fails. It dispatches only on a run command
+and acknowledges only a stop command. The owner's `sendTicket`
+clears the old record, attempts the idle-to-run transition and
+issues the wake even on a failed transition. Both operations must
+succeed. `receiveTicket` requires an observed idle phase. LLVM
+supplies the atomic operations and Linux calls.
+
 The `//+crew` group manages reusable teams. `addTicket` reserves the
 256 MiB stack range once, releases a mapping at address zero and
 records each successful clone before waiting for readiness. This
