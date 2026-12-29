@@ -723,7 +723,7 @@ i32 main(){
                               rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
                               wrong_type.split(b"\n")[0]+b"\nR27\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0400 at [0,1)\nR32\n", b"1E0400 at [0,1)\nTi32 bool\n",
-                              b"1E0400 at [0,1)\nR99\n", b"1E0400 at [0,1)\nR034\n",
+                              b"1E0400 at [0,1)\nR102\n", b"1E0400 at [0,1)\nR034\n",
                               b"1E0401 at [0,1)\nR2\n", b"1E0401 at [0,1)\nR01\n",
                               b"1E0400 at [0,1)\nTi32 cold task!\n",
                               b"1E0400 at [0,1)\nTi32 join hand\n",
@@ -757,7 +757,7 @@ i32 main(){
                               b"1E0302 at [0,1)\nN01 1\n", b"1E0301 at [0,1)\nN0 01\n",
                               b"1E0302 at [0,1)\nN0 1\nextra", b"1E0302 at [0,1)\nN-1 1\n",
                               b"1E0302 at [0,1)\nN1234567899999 1\n", b"1E0302 at [0,1)\nN0 1",
-                              b"1E0100 at [0,1)\nR23\n", b"1E0100 at [0,1)\nR-1\n",
+                              b"1E0100 at [0,1)\nR24\n", b"1E0100 at [0,1)\nR-1\n",
                               b"1E0100 at [0,1)\nR1\nextra", b"1E0100 at [0,1)\nR01\n",
                               b"1E0301 at [0,0)\nR1\n", b"1E0301 at [0,1)\nR1\n",
                               b"1E0301 at [0,999)\n", header)):

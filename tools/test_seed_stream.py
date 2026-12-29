@@ -653,7 +653,7 @@ bad:
 }
 """
     _, exe = compile_module(folder, "cell-bounds", probe, level, tools)
-    expanded = {*range(50, 57), 85, 86, 89, 90, 91, 95, 96, 97, 100, 127, 128, 131, 145, 147}
+    expanded = {*range(50, 57), 85, 86, 89, 90, 91, 95, 96, 97, 100, 127, 128, 131, 145, 147, 150}
     for mode in [-(2**31), -1, *range(156), 2**31 - 1]:
         limit = 23 if mode in expanded else 13
         command([exe], struct.pack("<iii", mode, limit - 1, 524287))
