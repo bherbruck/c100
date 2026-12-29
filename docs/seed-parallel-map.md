@@ -830,6 +830,12 @@ at the lesser of the inherited soft limit and 1 MiB, and arms a
 before the fixture can run. The host implements signal, limit and
 alarm operations and provides the private limit buffer.
 
+Compiler product integers use `//+nums` to format signed 32-bit
+values. The host supplies a mutable slice over the 64 MiB product
+and publishes the returned end offset. A number requires 11 bytes
+of remaining space even for zero. Decimal digits fill only the
+appended field. Scalar result printing is independent.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
