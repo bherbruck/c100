@@ -771,6 +771,15 @@ its parent. Editor input uses a private window. The second policy
 checks the byte value and destination index before staging the byte
 and publishing the new command length.
 
+The compiler-only `//+cert` block controls proof selector access.
+Roles 0, 1 and 3 may stage a configured selector over the command
+packet. Foreground watches save a separate copy so later polls keep
+their original action. Snapshot reads are bounded by both the
+published length and the 32 KiB slot. Evidence reads report the
+signed length or read error and expose at most the first 8,192 bytes.
+The extra byte can detect oversize evidence. A failed read exposes
+no bytes from a previous buffer.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
