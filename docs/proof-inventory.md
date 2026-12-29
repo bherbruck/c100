@@ -557,6 +557,60 @@ Stage zero proved 3,533 of 6,907. Both selected 9,011 sites. By source
 occurrence, 235 proofs appeared only in stage zero and 180 only in the
 standalone report. These totals still exclude the compiler engine.
 
+### Signed sums and inventory comparison
+
+For a signed sum the standalone checker can follow one order comparison
+between input snapshots of the same signed type. If `a < b`, the lower
+bound on `a` gives a lower bound on `b`, and the upper bound on `b` gives
+an upper bound on `a`. Each strict endpoint adjustment must fit, as
+must the resulting sum. The checker first tries the direct interval
+proof, then permits the extra comparison under a bounded search. It
+declines an empty range.
+
+In `tests/replay/scalars.c100`, the preconditions give `-30 <= a <= 20`
+and `a < b <= 100`. The smallest sum is `-59` and the largest is `120`.
+On the successful continuation of `t = a + b`, subtracting the same
+snapshot of `a` recovers `b`. The inventory keeps the original addition,
+subtraction and final addition as three separate overflow obligations,
+plus the return bound. Reassigning the subtrahend breaks that identity.
+A possible overflow at the first addition still needs its own guard.
+
+```sh
+build/c100 prove tests/replay/scalars.c100 --strict --json
+bin/c100 prove tests/replay/scalars.c100 --strict --json
+```
+
+Against the source tree at `87865aaa`, the standalone result changed from
+15 of 23 proved to all 23 proved, matching stage zero. Four gains were
+the extrema postconditions and four were the sum checks. Strict mode
+now accepts this file. This is a symbolic result, independent of any
+certificate or numerical proof.
+
+The same comparison used every `.c100` file in the following trees,
+in ordinary and strict modes. For `examples/project` the module root
+was that directory. Each standard module was checked directly in its
+own installation, without adding an importer. Obligations were matched
+with multiplicity by module, function, kind, origin, source span,
+mandatory flag, clause and return site. The status comparison used
+`proved`, `unknown` and `refuted`, independently of IDs and output order.
+
+| Tree | Files | Inventories from both | Obligations per mode | Stage zero alone proved | Standalone alone proved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Examples | 75 | 68 | 5,593 | 0 | 17 |
+| Tests | 29 | 22 | 69 | 1 | 0 |
+| Standard library | 25 | 25 | 2,155 | 0 | 0 |
+
+All 7,817 obligation identities matched in each mode. The 14 files
+rejected before inventory generation by both compilers contributed no
+proofs. No proved result conflicted with a refutation. The sole
+stage-zero-only proof was the outer addition in `tests/cases/order.c100`,
+where the standalone checker retains a guard after the refuted divisor
+check. Both compilers reject that file in strict mode. The standalone
+compiler accepted four additional examples in strict mode, namely
+`finite.c100`, `network/frames.c100`, `network/reply.c100` and
+`quarter.c100`. Another 45 example obligations were unknown to both
+compilers with different analysis reasons.
+
 ### Standard library coverage
 
 Stage zero and the standalone compiler both prove all 1,919 obligations

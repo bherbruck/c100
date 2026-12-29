@@ -28706,6 +28706,7 @@ bool ivCan(i32 test,i32 depth) {
     // selected comparison still orders these two exact snapshots.
     if (op==LE && ivTerm(x,0)==IV_VAR && ivTerm(y,0)==IV_VAR &&
         integerWidth(ivTerm(x,4))<0 && ivTerm(x,4)==ivTerm(y,4) && ivCompared(test,false)) { return true; }
+    if (op==LE && ivSumBound(x,y)) { return true; }
     if ((op==EQ || op==33) && ivEnumPath(test)) { return true; }
     if (op!=LE && op!=EQ && op!=60) { return false; }
     if (op!=60 && ivSameValue(x,y)) { return true; }
@@ -29209,17 +29210,17 @@ IvRange ivSignedOrder(i32 a,i32 b,bool strict,i32 ref,IvRange r) {
 // Intersect the input type with comparisons on the same value. Negative
 // branches reverse ordering and strictness. A disjunction on a true path
 // need not establish either side individually.
-IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth) {
+IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth,bool link) {
     if (test==0 || depth>12 || iv(IV_RELATIONS)<=0 || r.lo>r.hi) { return r; }
     ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
     ivTick();
     i32 op=ivTerm(test,0);
     i32 a=ivTerm(test,1);
     i32 b=ivTerm(test,2);
-    if (op==33) { return ivSignedFact(a,!yes,ref,r,depth+1); }
+    if (op==33) { return ivSignedFact(a,!yes,ref,r,depth+1,link); }
     if ((yes && op==AND) || (!yes && op==OR)) {
-        r=ivSignedFact(a,yes,ref,r,depth+1);
-        return ivSignedFact(b,yes,ref,r,depth+1);
+        r=ivSignedFact(a,yes,ref,r,depth+1,link);
+        return ivSignedFact(b,yes,ref,r,depth+1,link);
     }
     if (op!=60 && op!=LE && (op!=EQ || !yes)) { return r; }
     if (op==EQ || yes) { r=ivSignedOrder(a,b,op==60,ref,r); }
@@ -29228,16 +29229,25 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth) {
     i32 other=a;
     if (a==ref) { other=b; }
     IvRange point=ivPoint(other);
+    // Follow at most one comparison between distinct input snapshots
+    // of the same signed type. For x < y use y's upper endpoint to
+    // bound x, and x's lower endpoint to bound y, never the converse.
+    if (link && ref!=other && ivTerm(ref,0)==IV_VAR && ivTerm(other,0)==IV_VAR &&
+        ivTerm(ref,1)>=0 && ivTerm(other,1)>=0 && ivTerm(ref,3)==ivTerm(other,3) &&
+        ivTerm(ref,4)==ivTerm(other,4) && integerWidth(ivTerm(ref,4))<0) {
+        point=ivInputBounds(other,ivTerm(other,4),false);
+    }
     if (point.lo>point.hi) { return r; }
-    i64 n=point.lo;
     bool strict=op!=EQ && (op==60)==yes;
     if (op==EQ || (a==ref)==yes) {
+        i64 n=point.hi;
         if (strict && n== -9223372036854775808) { return IvRange{lo:1,hi:0}; }
         i64 hi=n;
         if (strict) { hi=n-1; }
         if (hi<r.hi) { r.hi=hi; }
     }
     if (op==EQ || (b==ref)==yes) {
+        i64 n=point.lo;
         if (strict && n==9223372036854775807) { return IvRange{lo:1,hi:0}; }
         i64 lo=n;
         if (strict) { lo=n+1; }
@@ -29246,7 +29256,7 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth) {
     return r;
 }
 
-IvRange ivSignedInput(i32 ref,i32 ty) {
+IvRange ivInputBounds(i32 ref,i32 ty,bool link) {
     IvRange r=IvRange{lo:ivSignedMin(ty),hi:cast<i64>(literalLimit(ty,0))};
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0 && iv(IV_RELATIONS)>0 && r.lo<=r.hi) {
@@ -29256,13 +29266,13 @@ IvRange ivSignedInput(i32 ref,i32 ty) {
             // infeasible. Never use an empty range to discharge a check.
             i32 test=ivFact(f,1);
             if (ivTerm(test,1)==ref || ivTerm(test,2)==ref) {
-                IvRange tight=ivSignedFact(test,true,ref,r,0);
+                IvRange tight=ivSignedFact(test,true,ref,r,0,false);
                 if (tight.lo<=tight.hi) { r=tight; }
             }
         } else {
             ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
             if (ivFact(f,0)==IV_SOURCE) {
-                r=ivSignedFact(ivFact(f,1),ivFact(f,7)!=0,ref,r,0);
+                r=ivSignedFact(ivFact(f,1),ivFact(f,7)!=0,ref,r,0,link);
             }
         }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
@@ -29306,7 +29316,7 @@ IvRange ivProductRange(IvRange a,IvRange b) {
     return ivInclude(r,a.hi*b.hi);
 }
 
-IvRange ivLimits(i32 ref,i32 depth) {
+IvRange ivLimits(i32 ref,i32 depth,bool link) {
     IvRange missing=IvRange{lo:1,hi:0};
     if (ref==0 || depth>6) { return missing; }
     ivTick();
@@ -29315,7 +29325,7 @@ IvRange ivLimits(i32 ref,i32 depth) {
     i32 op=ivTerm(ref,0);
     if (op==IV_VAR && (ivTerm(ref,1)>=0 || ivTerm(ref,1)== -7 ||
         ivTerm(ref,1)== -6 || ivTerm(ref,1)== -10) && integerWidth(ivTerm(ref,4))<0) {
-        return ivSignedInput(ref,ivTerm(ref,4));
+        return ivInputBounds(ref,ivTerm(ref,4),link);
     }
     // Signed division truncates toward zero. A positive denominator
     // preserves order and cannot trigger MIN / -1. Only operand nodes
@@ -29324,7 +29334,7 @@ IvRange ivLimits(i32 ref,i32 depth) {
         i64 divisor=ivKnown(ivTerm(ref,2));
         if (divisor<1) { return missing; }
         i32 ty=ivTerm(ref,4);
-        IvRange r=ivSignedInput(ref,ty);
+        IvRange r=ivInputBounds(ref,ty,false);
         i64 lo=1-divisor;
         i64 hi=divisor-1;
         if (op==47) {
@@ -29336,7 +29346,7 @@ IvRange ivLimits(i32 ref,i32 depth) {
         return r;
     }
     if (op==IV_VAR && ivTerm(ref,1)== -5 && integerWidth(ivTerm(ref,4))<0) {
-        IvRange bounds=ivSignedInput(ref,ivTerm(ref,4));
+        IvRange bounds=ivInputBounds(ref,ivTerm(ref,4),false);
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
             ivTick();
@@ -29360,8 +29370,17 @@ IvRange ivLimits(i32 ref,i32 depth) {
         return bounds;
     }
     if (op!=43 && op!=45 && op!=42) { return missing; }
-    IvRange left=ivLimits(ivTerm(ref,1),depth+1);
-    IvRange right=ivLimits(ivTerm(ref,2),depth+1);
+    i32 a=ivTerm(ref,1);
+    i32 b=ivTerm(ref,2);
+    // On the successful continuation of a checked signed addition,
+    // (x+y)-x equals y. Match the exact term, never the source name,
+    // and leave all intermediate guards and formula nodes intact.
+    if (link && op==45 && ivTerm(a,0)==43 && integerWidth(ivTerm(a,5))<0) {
+        if (ivTerm(a,1)==b) { return ivLimits(ivTerm(a,2),depth+1,true); }
+        if (ivTerm(a,2)==b) { return ivLimits(ivTerm(a,1),depth+1,true); }
+    }
+    IvRange left=ivLimits(a,depth+1,link);
+    IvRange right=ivLimits(b,depth+1,link);
     if (left.lo>left.hi || right.lo>right.hi) { return missing; }
     if (op==42) { return ivProductRange(left,right); }
     if (op==43) {
@@ -29371,12 +29390,36 @@ IvRange ivLimits(i32 ref,i32 depth) {
     if (!ivShiftFits(left.lo,right.hi,true) || !ivShiftFits(left.hi,right.lo,true)) { return missing; }
     return IvRange{lo:left.lo-right.hi,hi:left.hi-right.lo};
 }
-bool ivRangeFits(i32 ty,i32 ref) {
+
+bool ivSumBound(i32 x,i32 y) {
+    bool upper=ivTerm(x,0)==43;
+    i32 sum=x;
+    i32 bound=y;
+    if (!upper) { sum=y; bound=x; }
+    if (ivTerm(sum,0)!=43 || integerWidth(ivTerm(sum,5))>=0) { return false; }
+    IvRange point=ivPoint(bound);
+    if (point.lo>point.hi) { return false; }
     ivSet(IV_RELATIONS,96);
-    IvRange r=ivLimits(ref,0);
+    IvRange r=ivLimits(sum,0,true);
+    if (r.lo>r.hi) { return false; }
+    if (upper) { return r.hi<=point.lo; }
+    return point.hi<=r.lo;
+}
+
+bool ivFitsRange(i32 ty,IvRange r) {
     if (r.lo>r.hi) { return false; }
     if (r.lo<0 && (integerWidth(ty)>0 || r.lo<ivSignedMin(ty))) { return false; }
     return r.hi<=0 || cast<u64>(r.hi)<=literalLimit(ty,0);
+}
+
+// Keep the original direct bound when it suffices. The optional
+// one-hop retry shares a bounded relation budget across both operands.
+bool ivRangeFits(i32 ty,i32 ref) {
+    ivSet(IV_RELATIONS,96);
+    if (ivFitsRange(ty,ivLimits(ref,0,false))) { return true; }
+    if (integerWidth(ty)>=0 || (ivTerm(ref,0)!=43 && ivTerm(ref,0)!=45)) { return false; }
+    ivSet(IV_RELATIONS,96);
+    return ivFitsRange(ty,ivLimits(ref,0,true));
 }
 
 // Prove a nonnegative signed input or result on the continuing path,

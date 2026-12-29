@@ -840,6 +840,65 @@ def signed_distances(path, report, cli, zero):
         assert results[0].stderr == results[1].stderr
 
 
+def linked_signed_sums(path, compare, cli, zero):
+    """Propagate exactly one input comparison. Keep each checked operation."""
+    sample = ROOT / "tests/replay/scalars.c100"
+    direct, cold = compare(sample, "--strict")
+    assert proofs(direct) == proofs(cold) == occurrences(cold)
+    assert direct["proved"] == 23
+    graph = direct["inventory"]["formulas"]
+    steps = [g for g in direct["obligations"] if g["function"] == "sum"]
+    assert [g["kind"] for g in steps] == ["overflow"] * 3 + ["ensures"]
+    assert all(graph["roots"][g["id"] - 1]["complete"] for g in steps)
+
+    path.write_text("""module guarded;
+i8 small(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(a<b && b<=100)
+ #ensures(-59<=result && result<=120) {auto t=a+b;return (t-a)+a;}
+i8 reverse(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(b<=100)
+ #ensures(-59<=result && result<=120) {if(b<=a){return 0;}auto t=b+a;return (t-a)+a;}
+i8 loose(i8 a,i8 b) #requires(-65<=a && a<=20) #requires(a<b && b<=100) {return a+b;}
+i8 bad(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(a<b && b<=100)
+ #ensures(-58<=result && result<=120) {auto t=a+b;return (t-a)+a;}
+i8 changed(i8 a,i8 b,i8 z) #requires(-30<=a && a<=20) #requires(a<b && b<=100)
+ {auto t=a+b; a=z; return t-a;}
+i8 either(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(a<b || b<=100)
+ {return a+b;}
+i64 wide(i64 a,i64 b) #requires(a<b) {return a+b;}
+i64 cancel(i64 a,i64 b){return (a+b)-a;}
+""")
+    # Enumerate all pairs to check both inclusive endpoints and the
+    # intermediate arithmetic independently of either proof engine.
+    values = []
+    for a in range(-30, 21):
+        for b in range(a + 1, 101):
+            t = a + b
+            assert all(-128 <= n <= 127 for n in (t, t-a, (t-a)+a))
+            values.append((t-a)+a)
+    assert (min(values), max(values)) == (-59, 120)
+
+    for flags, enforcement in (((), "guarded"), (("--strict",), "blocked")):
+        for data in compare(path, *flags, status=int(bool(flags))):
+            # The first operation in changed may be conservatively
+            # undecided after a parameter is marked mutable.
+            assert [(g["function"], g["expression"]) for g in data["obligations"]
+                    if g["enforcement"] == enforcement and
+                    not (g["function"] == "changed" and g["expression"] == "a+b")] == [
+                        ("loose", "a+b"), ("bad", "#ensures(-58<=result && result<=120)"),
+                        ("changed", "t-a"), ("either", "a+b"), ("wide", "a+b"), ("cancel", "a+b")]
+            assert all(g["status"] == "proved" for g in data["obligations"]
+                       if g["function"] in ("small", "reverse"))
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not proofs(data)
+
+    for call in ("loose -65 -64", "changed 20 100 -128", "either -30 -128",
+                 "bad -30 -29", "wide 1 9223372036854775807", "cancel 1 9223372036854775807"):
+        trap = b"T0005 at " if call.startswith("bad ") else b"T0001 at "
+        pair = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(p.returncode == 101 and p.stderr.startswith(trap) for p in pair), pair
+        assert pair[0].stderr == pair[1].stderr
+
+
 def signed_peers(path, report, cli, zero):
     """Only a completed operation bounds the input on a selected strict edge."""
     forms = (("y+3", lambda y: y+3), ("y-3", lambda y: y-3), ("y*3", lambda y: y*3))
@@ -1809,6 +1868,7 @@ def exercise(folder, cli, zero):
     signed_constants(path, compare, report, cli, zero, denied)
     signed_induction(path, compare, report, cli, denied)
     signed_distances(path, report, cli, zero)
+    linked_signed_sums(path, compare, cli, zero)
     signed_peers(path, report, cli, zero)
     signed_parameters(path, report, cli, zero)
     signed_quotients(path, report, cli, zero)
