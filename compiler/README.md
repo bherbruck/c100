@@ -15,6 +15,10 @@ For release verification, the following command adds two comparisons before publ
     build/c100 bootstrap --verify
 
 The coordinator uses neither Make nor Python. It fixes the locale, time zone, source epoch and flags. Each IR comparison invocation receives the identical verified C bytes on stdin, so the path of a temporary file cannot change the module name. Each verification subprocess must finish successfully within 90 seconds and produce a nonempty output smaller than 64 MiB or the inherited file-size limit, whichever is smaller. Outputs are held in sealed Linux memory files. A source rejection returns 1. A failed comparison or tool returns 2.
+Verification errors identify the stage and output being compared. The
+coordinator reports the exit status, signal, launch error, timeout or
+invalid output size when available. On a busy host a timeout can occur
+even if the compiler used much less than 90 seconds of CPU time.
 
 A failed build or comparison preserves all previous stages. Cooperating coordinators serialize installation. They reject existing symlinks or non-regular outputs, prepare rollback links and restore earlier stages on a failed rename. Each rename is atomic. Readers can observe a mixed set during installation, and a crash or a failed rollback can leave one behind. Rerun bootstrap after an interrupted installation.
 
