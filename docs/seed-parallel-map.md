@@ -37,8 +37,16 @@ The same checks apply when the width is one. Both compilers check the
 argument count before resolving names, then check the views, worker and
 width in order. Invalid view shapes point to the call. Invalid workers
 point to the worker expression, including a local copy of a function
-pointer or a capturing callback. Even non-overlapping ranges of one
-allocation conflict under the current loan rules.
+pointer or a capturing callback.
+
+For [disjoint views of one fixed array](parallel-map.md#disjoint-views-of-one-fixed-array)
+the checker compares the input's parsed literal bounds with the output's
+literal tokens before reserving the destination. It checks the parsed
+bounds again when acquiring the exclusive argument loan. In both passes
+the exception applies only to that call's shared input. The width
+expression and any enclosing call retain the normal checks. The
+staging and publication protocol is unchanged, including for neighboring
+packed bytes in a single word.
 
 ### Returning raw floating-point bits
 

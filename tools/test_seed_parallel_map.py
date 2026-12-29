@@ -1,4 +1,5 @@
 """Checked parallel jobs, exact trap order, loans and installation on stages 1–3."""
+from itertools import product
 from pathlib import Path
 import os
 import shutil
@@ -276,7 +277,63 @@ RETURN_BATCH = BATCH.replace("    u32[5] output = [0, 0, 0, 0, 0];\n", "").repla
     "auto output = " + RETURN_CALL)
 
 
+SIBLINGS = """module siblings;
+
+#pure #terminates
+u8 bump(u8 x) #requires(x < 255) {
+    return x + 1;
+}
+
+#pure #terminates
+Option<u8> keep(u8 x) {
+    if (x == 0) {
+        return None;
+    }
+    return Some(x);
+}
+
+#pure #terminates
+u32 word(u32 x) {
+    return x;
+}
+
+usize width(mut usize* n) {
+    *n = *n + 1;
+    return *n;
+}
+
+i32 main() {
+    u8[8] a = [2, 0, 4, 55, 66, 77, 88, 99];
+    usize calls = 1;
+    parallel_map(view(a, 0, 3), view_mut(a, 3, 6), bump, width(&mut calls));
+    #check(calls == 2 && a[0] == 2 && a[1] == 0 && a[2] == 4);
+    #check(a[3] == 3 && a[4] == 1 && a[5] == 5 && a[6] == 88);
+    match (parallel_try_map(view(a, 0, 3), view_mut(a, 5, 8), keep, 3)) {
+        Ok(n) => { return 1; }
+        Err(i) => { #check(i == 1); }
+    }
+    #check(a[5] == 5 && a[6] == 88 && a[7] == 99);
+    match (parallel_try_map((view)(a, 3, 6), ((view_mut)((a), (0), 3)), keep)) {
+        Ok(n) => { #check(n == 3); }
+        Err(i) => { return 2; }
+    }
+    #check(a[0] == 3 && a[1] == 1 && a[2] == 5 && a[3] == 3);
+    u32[6] b = [1, 2, 3, 4, 5, 6];
+    parallel_map(view(b, 4, 6), view_mut(b, 1, 3), word, 2);
+    #check(b[0] == 1 && b[1] == 5 && b[2] == 6);
+    #check(b[3] == 4 && b[4] == 5 && b[5] == 6);
+    return 0;
+}
+"""
+
+
 def whole_cases():
+    yield "siblings", SIBLINGS, 0
+    # Item zero succeeds but must never publish its nonzero byte when
+    # item one traps. The direct LLVM test watches that destination.
+    yield "siblings-trap", SIBLINGS.replace("[2, 0, 4, 55,", "[2, 255, 4, 0,"), "T0004"
+    yield "siblings-length", SIBLINGS.replace("view_mut(a, 3, 6)", "view_mut(a, 3, 7)"), "T0006"
+    yield "siblings-width", SIBLINGS.replace("width(&mut calls)", "0"), "T0006"
     yield "returned", RETURN_BATCH, 0
     yield "returned-widths", RETURNED, 0
     yield "returned-parentheses", RETURN_BATCH.replace(RETURN_CALL, "((parallel_map)(input,add_five))"), 0
@@ -297,8 +354,68 @@ def whole_cases():
     yield "short-trap", ORDERED.replace(pair + ", add_five, 3", "input, output, add_five"), "T0004"
 
 
+def sibling_intervals(src):
+    # Enumerate all 256 pairs of endpoints on a three-element array.
+    # The oracle builds index sets independently of the interval proof.
+    for op, result, value, assign in (
+        ("parallel_map", "u8", "x", ""),
+        ("parallel_try_map", "Option<u8>", "Some(x)", "auto status="),
+    ):
+        header = (f"module matrix;#pure #terminates {result} job(u8 x){{return {value};}}"
+                  f"void run(u8[3] x){{{assign}{op}(")
+        for a, b, c, d in product(range(4), repeat=4):
+            reads, writes = set(range(a,b)), set(range(c,d))
+            allowed = reads and writes and reads.isdisjoint(writes)
+            src.write_text(header + f"view(x,{a},{b}),view_mut(x,{c},{d}),job,3);}}")
+            check(src, None if allowed else "E0500", stages=(ZERO, SEEDS[-1]))
+
+
+def sibling_rejections(reject):
+    for op, result, value, assign in (
+        ("parallel_map", "u8", "x", ""),
+        ("parallel_try_map", "Option<u8>", "Some(x)", "auto status="),
+    ):
+        header = ("module sibling;#pure #terminates " + result + " job(u8 x){return " + value + ";}"
+                  "usize write(slice_mut<u8> a){a[0]=7;return 1;}"
+                  "usize bound(){return 2;}void f(usize i){u8[4] a=[1,2,3,4];")
+        pair = "view(a,0,2),view_mut(a,2,4)"
+        call = assign + op + "(" + pair + ",job,1);"
+        for old, new in (
+            ("0,2", "0,3"), ("2,4", "1,3"), ("0,2", "2,2"),
+            ("2,4", "3,3"), ("2,4", "3,2"), ("2,4", "2,5"),
+            ("2,4", "2,18446744073709551615"),
+            ("2,4", "2,18446744073709551615+5"),
+            ("0,2", "0,1+1"), ("0,2", "0,bound()"),
+            ("2,4", "i,4"), ("2,4", "cast<usize>(2),4"),
+            ("2,4", "write(view_mut(a,0,1)),4"),
+            ("job,1", "job,cast<usize>(a[0])"),
+            ("job,1", "job,write(view_mut(a,0,1))"),
+        ):
+            reject(header + call.replace(old, new) + "}", "E0500")
+        for old, new in (("0,2", "0,18446744073709551616"),
+                         ("2,4", "2,18446744073709551616")):
+            reject(header + call.replace(old, new) + "}", "E0401")
+        for view in ("view", "view_mut"):
+            alias = "auto active=" + view + "(a,0,1);"
+            reject(header + alias + call + "auto later=active[0];}", "E0500")
+        reject(header + "auto p=&mut a[0];" + call + "*p=7;}", "E0500")
+        reject(header + "auto read=fn[&a]()->u8{return a[0];};" + call + "auto use=read();}", "E0500")
+        reject(header + "auto s=view(a,0,1);auto read=fn[s]()->u8{return s[0];};"
+               + call + "auto use=read();}", "E0500")
+        record = header.split("void f(")[0] + "struct R{u8[4] data;};void f(R a){"
+        reject(record + call.replace("(a,", "(a.data,") + "}", "E0500")
+        reject(header + "auto src=view(a,0,2);" + call.replace("view(a,0,2)", "src") + "}", "E0500")
+        reject(header + "auto dst=view_mut(a,2,4);" + call.replace("view_mut(a,2,4)", "dst") + "}", "E0500")
+        reject(header + "auto dst=view_mut(a,0,4);" + call.replace("(a,", "(dst,") + "}", "E0500")
+        reject(header.replace("u8[4] a=", "const u8[4] a=") + call + "}", "E0500")
+    # The same descriptors are still forbidden for an ordinary function.
+    reject("module outside;void use(slice<u8> a,slice_mut<u8> b){}"
+           "void run(u8[4] a){use(view(a,0,2),view_mut(a,2,4));}", "E0500")
+
+
 def each_invalid_map(reject):
     """Exercise the same failures in stage builds and installed diagnostics."""
+    sibling_rejections(reject)
     for old, new, code in (
         ("auto output =", "u32[5] output =", "E0400"),
         (RETURN_CALL, "parallel_try_map(input, add_five)", "E0400"),
@@ -439,7 +556,7 @@ def installed(src, out):
         dest.parent.mkdir(exist_ok=True, parents=True)
         shutil.copy2(ROOT / file, dest)
     cc = root / files[0]
-    for program in (BATCH, TRY):
+    for program in (BATCH, TRY, SIBLINGS):
         src.write_text(program)
         run(cc, "build", src, "-o", out)
         run(out, env=NO_TOOLS)
@@ -456,6 +573,7 @@ def installed(src, out):
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed map ") as tmp:
         src, out = Path(tmp) / "job.c100", Path(tmp) / "exe"
+        sibling_intervals(src)
         for _, text, expected in depth_cases():
             if isinstance(expected, int):
                 execute(src, out, text, expected=expected)

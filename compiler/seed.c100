@@ -4081,6 +4081,10 @@ const i32 LOAN_TRIGGER = LOAN_RESTART + TEMP_SLOTS;
 // must fail its place check, after checking the index expression
 // but before reporting any flow conflict inside the index.
 const i32 LOAN_PLACE = LOAN_TRIGGER + TEMP_SLOTS;
+// Bank zero cells 416132 and 416133 identify the exact two call
+// operands during parsing. Nested calls restore the enclosing pair.
+const i32 BATCH_VIEW = LOAN_PLACE + 1;
+const i32 BATCH_SOURCE = LOAN_PLACE + 2;
 
 void rememberLoan(i32 local) {
     i32 n = reg(LOAN_COUNT);
@@ -4289,6 +4293,13 @@ void restoreLoans(i32 loop, i32 pathSlot, bool merge) {
 }
 
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
+    checkAccessExcept(path,node,action,from,0);
+}
+
+// A proved map pair permits only the output's own construction to
+// coexist with its sibling. Other aliases and later arguments still
+// conflict with the original whole-root loans.
+void checkAccessExcept(i32 path,i32 node,i32 action,i32 from,i32 sibling) {
     i32 root = origin(path);
     // A shared capture can keep even a slice parameter borrowed via
     // a subview. Check the common root on every exclusive operation.
@@ -4317,7 +4328,8 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
                     rejectConflict(node);
                 }
             } else {
-                if (conflicts(held, action)) { loanConflict(node); }
+                if (conflicts(held, action) &&
+                    !(token==sibling && held==SHARE && action==EXCLUSIVE)) { loanConflict(node); }
             }
         }
         token = link / 8;
@@ -4354,6 +4366,10 @@ void rejectArgument(i32 arg,i32 expected,i32 ty) {
 }
 
 void borrowArgument(i32 arg, i32 param) {
+    borrowArgumentExcept(arg,param,0);
+}
+
+void borrowArgumentExcept(i32 arg,i32 param,i32 sibling) {
     if (kind(arg) == ERASE) {
         i32 source = io_get(LEFT, arg);
         if (closure(valueType(source))) { hold(arg, CALL_LOANS); }
@@ -4397,7 +4413,7 @@ void borrowArgument(i32 arg, i32 param) {
     if (!sliceType(ty)) { return; }
     i32 path = borrowPath(arg);
     if (mutableSlice(ty) && io_get(SYMBOL, path) != ID) { ownershipError(RES_CONST, arg); }
-    checkAccess(path, arg, mode(ty), at());
+    checkAccessExcept(path,arg,mode(ty),at(),sibling);
     hold(arg, mode(ty));
 }
 
@@ -4490,16 +4506,17 @@ i32 makeView(i32 t,i32 callee) {
                 i32 parent = projectedRoot(arg, exclusive, RES_VIEW);
                 i32 path = borrowPath(parent);
                 if (exclusive) {
-                    if (io_mode()==CHECK_JSON && t==io_get(VM_FRAME,JSON_MAP_VIEW) &&
-                        peek()==44 && close>at()) {
+                    i32 sibling=0;
+                    if (t==reg(BATCH_VIEW) && peek()==44 && close>at() &&
+                        completeBatchView(callee,close)) {
                         i32 split=exactSplit(at()+1,close,44);
                         if (split!=0) {
                             i32 lo=batchLiteral(at()+1,split);
                             i32 hi=batchLiteral(split+1,close);
-                            if (lo!=0 && hi!=0) { batchConflict(io_get(VM_FRAME,JSON_MAP_SOURCE),arg,lo,hi); }
+                            if (lo!=0 && hi!=0) { sibling=batchSibling(reg(BATCH_SOURCE),arg,lo,hi); }
                         }
                     }
-                    checkAccess(path, arg, EXCLUSIVE, at());
+                    checkAccessExcept(path,arg,EXCLUSIVE,at(),sibling);
                     if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
                     hold(parent, RESERVE);
                 } else {
@@ -5512,44 +5529,54 @@ i32 batchWorker(i32 worker,i32 input,i32 output,bool cancellable) {
 bool batchArray(i32 t) { return kind(t)==ID && arrayType(valueType(t)); }
 
 // The exclusive loan is checked before the bounds are evaluated.
-// Read only literal tokens, without triggering conversion diagnostics
-// or allowing an unknown bound to affect the ownership decision.
+// Use the ordinary unsigned literal parser, including E0401 on
+// overflow. Narrow only after checking the full array extent.
 i32 batchBound(i32 token,i32 limit) {
     if (token==0 || kind(token)!=INT) { return -1; }
-    i32 i=start(token);
-    i32 n=0;
-    while (i<finish(token)) {
-        i32 d=io_read(i)-48;
-        if (d<0 || d>9 || n>limit/10 || (n==limit/10 && d>limit%10)) { return -1; }
-        n=n*10+d;
-        i=i+1;
-    }
-    return n;
+    u64 n=magnitude(token,0);
+    if (n>cast<u64>(limit)) { return -1; }
+    return cast<i32>(n);
 }
 
-void batchConflict(i32 input,i32 target,i32 lower,i32 upper) {
+// Return the input token only for two disjoint, nonempty, in-bounds
+// views of the very same array binding. Whole arrays can only overlap.
+// The same interval calculation supplies the JSON conflict witness.
+i32 batchSibling(i32 input,i32 target,i32 lower,i32 upper) {
     i32 source=input;
     if (kind(input)==VIEW) { source=io_get(LEFT,input); }
-    if (!batchArray(source) || !batchArray(target) || borrowPath(source)!=borrowPath(target)) { return; }
+    if (!batchArray(source) || !batchArray(target) || borrowPath(source)!=borrowPath(target)) { return 0; }
     i32 n=arrayLength(valueType(source));
     i32 lo=0;
     i32 hi=n;
     if (source!=input) {
         lo=batchBound(io_get(RIGHT,input),n);
         hi=batchBound(io_get(TYPE_BINDING,input),n);
-        if (lo<0 || hi<=lo) { return; }
+        if (lo<0 || hi<=lo) { return 0; }
     }
     if (lower!=0) {
         i32 a=batchBound(lower,n);
         i32 b=batchBound(upper,n);
-        if (a<0 || b<=a) { return; }
+        if (a<0 || b<=a) { return 0; }
+        if (hi<=a || b<=lo) { return input; }
         if (lo<a) { lo=a; }
         if (hi>b) { hi=b; }
     }
-    if (lo>=hi) { return; }
-    set(VM_FRAME,JSON_MAP_INPUT,source);
-    set(VM_FRAME,JSON_MAP_START,lo);
-    set(VM_FRAME,JSON_MAP_END,hi);
+    if (io_mode()==CHECK_JSON) {
+        set(VM_FRAME,JSON_MAP_INPUT,source);
+        set(VM_FRAME,JSON_MAP_START,lo);
+        set(VM_FRAME,JSON_MAP_END,hi);
+    }
+    return 0;
+}
+
+// Only the complete second argument qualifies, never a nested view
+// used to compute an address, bound or other operand.
+bool completeBatchView(i32 callee,i32 close) {
+    while (callee>1 && kind(callee-1)==40 && kind(close+1)==41) {
+        callee=callee-1;
+        close=close+1;
+    }
+    return callee>1 && kind(callee-1)==44 && kind(close+1)==44;
 }
 
 // Peel balanced pairs only when they enclose a single literal.
@@ -5563,8 +5590,17 @@ i32 batchLiteral(i32 first,i32 stop) {
     return 0;
 }
 
-void batchBorrow(i32 t, bool output) {
-    if (!batchArray(t)) { borrowArgument(t,0); return; }
+void batchBorrow(i32 t,i32 input) {
+    bool output=input!=0;
+    if (!batchArray(t)) {
+        i32 sibling=0;
+        if (output && kind(t)==MUT_VIEW && kind(input)==VIEW) {
+            // Recheck the parsed bounds before holding the output.
+            sibling=batchSibling(input,io_get(LEFT,t),io_get(RIGHT,t),io_get(TYPE_BINDING,t));
+        }
+        borrowArgumentExcept(t,0,sibling);
+        return;
+    }
     i32 path=borrowPath(t);
     i32 action=SHARE;
     if (output) {
@@ -5625,16 +5661,21 @@ i32 parallelBatch(i32 t) {
     i32 input=0;
     i32 output=0;
     while (peek() != 41) {
-        if (count==1 && io_mode()==CHECK_JSON && close>at()) {
+        i32 priorView=reg(BATCH_VIEW);
+        i32 priorSource=reg(BATCH_SOURCE);
+        if (count==1 && !fresh && close>at()) {
             i32 token=at();
             while (token<close && kind(token)==40) { token=token+1; }
             if (kind(token)==MUT_VIEW) {
-                set(VM_FRAME,JSON_MAP_VIEW,token);
-                set(VM_FRAME,JSON_MAP_SOURCE,last);
+                save(BATCH_VIEW,token);
+                save(BATCH_SOURCE,last);
             }
         }
         i32 a = tree(1,0,0,0);
-        if (count==1 && io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_VIEW,0); }
+        if (count==1) {
+            save(BATCH_VIEW,priorView);
+            save(BATCH_SOURCE,priorSource);
+        }
         count = count+1;
         if (count==1) {
             input=valueType(a);
@@ -5644,7 +5685,7 @@ i32 parallelBatch(i32 t) {
             // evaluated. Invalid shapes and element kinds are rejected
             // below even if the two operands alias.
             if ((batchArray(a) || (sliceType(input) && !mutableSlice(input))) &&
-                batchScalar(element(input))) { batchBorrow(a,false); }
+                batchScalar(element(input))) { batchBorrow(a,0); }
         }
         if (fresh && count==2) { output=batchWorker(a,input,0,false); }
         if (!fresh && count==2) {
@@ -5665,8 +5706,8 @@ i32 parallelBatch(i32 t) {
                 if (cancellable) { rule=RES_TRY_MAP_VIEWS; }
                 ownershipFailure(rule,begin,end);
             }
-            if (io_mode()==CHECK_JSON && batchArray(a)) { batchConflict(last,a,0,0); }
-            batchBorrow(a,true);
+            if (io_mode()==CHECK_JSON && batchArray(a)) { i32 ignored=batchSibling(last,a,0,0); }
+            batchBorrow(a,last);
             if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
             if (!batchScalar(element(input)) || !batchScalar(element(output))) {
                 i32 rule=MAP_SCALAR;
@@ -27226,8 +27267,6 @@ const i32 JSON_BATCH_STOP=5153;
 const i32 JSON_MAP_INPUT=5154;
 const i32 JSON_MAP_START=5155;
 const i32 JSON_MAP_END=5156;
-const i32 JSON_MAP_VIEW=5157;
-const i32 JSON_MAP_SOURCE=5158;
 const i32 TERM_OVERFLOW= -3;
 const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
@@ -33147,6 +33186,8 @@ void functionBody(i32 s, i32 k, i32 count) {
     save(OWNER_BIT, 1);
     save(LOAN_COUNT, 0);
     save(LOAN_PLACE, 0);
+    save(BATCH_VIEW, 0);
+    save(BATCH_SOURCE, 0);
     i32 p = firstType(s);
     i32 remaining = count;
     while (remaining > 0) {
@@ -33323,6 +33364,8 @@ void pollBody(i32 s, i32 k, i32 outer) {
     save(OWNER_BIT, 1);
     save(LOAN_COUNT, 0);
     save(LOAN_PLACE, 0);
+    save(BATCH_VIEW, 0);
+    save(BATCH_SOURCE, 0);
     save(VARIANT, 0);
     i32 resultSize = taskWords(k);
     if (resultSize > 8192) { exhausted(s,CAP_ASYNC_FRAME_WORDS,8192,resultSize); }
