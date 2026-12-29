@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_seed_platform import project
+from test_seed_platform import project, verify_binds
 from test_seed_stream import ROOT, command, compile_module, tool_env
 
 MODE = "--linux-loopback-tls"
@@ -293,6 +293,9 @@ def rejection(stream):
     plain = command([stream, "--linux-loopback"],
                     b"module plain; #extern_c i64 linux_listen(); i32 main(){return 0;}")
     assert b"@SSL_" not in plain and b"@OPENSSL_" not in plain
+    secure = command([stream, MODE],
+                     b"module tls; #extern_c i64 linux_listen(); i32 main(){return 0;}")
+    assert b"@c100_import_linux_datagram" not in secure
 
 
 def build(folder, name, module, level, tools):
@@ -315,7 +318,8 @@ def run(exe, args=LAUNCH, status=0, trace=False):
     if trace:
         calls = exe.with_suffix(".log").read_text()
         assert calls.count("execve(") == 1 and "clone(" not in calls and "clone3(" not in calls
-        assert calls.count("connect(") == 1 and calls.count("bind(") == 1
+        assert calls.count("connect(") == 1
+        verify_binds(calls, exe.name == "secure6", 1)
         if exe.name == "secure6":
             assert calls.count('inet_pton(AF_INET6, "::1"') >= 3 and "AF_INET," not in calls
             assert calls.count("IPV6_V6ONLY, [1], 4) = 0") == 2

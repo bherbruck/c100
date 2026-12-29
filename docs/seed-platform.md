@@ -119,8 +119,8 @@ Both plaintext and TLS programs include the shared checked resource functions fr
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
-TLS builds add two [session policies](seed-tls.md#checked-operation-state)
-for validating requests and committing provider results.
+TLS builds add [session policies](seed-tls.md#checked-operation-state)
+for provider startup, stream setup, synchronous steps and cleanup.
 
 | Function | Generated symbol | Decision |
 | --- | --- | --- |
@@ -129,6 +129,7 @@ for validating requests and committing provider results.
 | `installResource` | `@slots25` | Issue one fresh positive key or discard the descriptor. |
 | `waitResource` | `@waits26` | Validate the request and give a ready timer priority over data. |
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
+| `bindLoopback` | `@binds151` | Select TCP or UDP, the exact loopback address and port zero. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `startTimer` | `@times48` | Validate the delay, arm a one-shot timer and transfer ownership or close on error. |
 | `acceptStream` | `@peers50` | Borrow a listener and transfer a verified peer to the plaintext or TLS installer. |
@@ -161,11 +162,16 @@ the scope ID. On Linux x86-64 the returned identity has the family in
 the low 16 bits and the port bytes in network order in the next 16 bits.
 Zero indicates rejection.
 
-For a bind the adapter constructs a loopback address. For a connection
-`dialStream` borrows a live listener and calls `getsockname` through
-the adapter. It checks the identity before requesting a 16-byte IPv4
-or 28-byte IPv6 connection. A missing or invalid address returns `-13`
-without creating a socket.
+For a bind, `bindLoopback` selects the stream or datagram role,
+family, address bytes and length before socket creation. It permits
+only `127.0.0.1` and `::1` at port zero so the kernel assigns the port.
+The adapter fills a zeroed private slot, keeping IPv6 flow information
+and scope zero. The TLS profile omits both datagram entry points.
+
+For a connection, `dialStream` borrows a live listener and calls
+`getsockname` through the adapter. It checks the identity before requesting
+a 16-byte IPv4 or 28-byte IPv6 connection. A missing or invalid address
+returns `-13` without creating a socket.
 
 After write readiness, `confirmStream` borrows the stream. It propagates
 a failed `getsockopt`, returns the negative of a pending `SO_ERROR` in

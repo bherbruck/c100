@@ -643,7 +643,25 @@ def exercise(folder, app):
     run(app, "--input-file", path, path, status=2)
 
 
+def verify_binds(calls, v6, count):
+    # Only bind gets port zero. A subsequent endpoint observation must
+    # carry the port allocated by the kernel.
+    bindings = re.findall(r"\bbind\(.*", calls)
+    assert len(bindings) == count, bindings
+    for call in bindings:
+        if v6:
+            assert "sa_family=AF_INET6, sin6_port=htons(0)" in call, call
+            assert re.search(r"sin6_flowinfo=(?:htonl\(0\)|0),", call), call
+            assert 'inet_pton(AF_INET6, "::1"' in call and "sin6_scope_id=0" in call, call
+            assert re.search(r"\}, 28\) += 0$", call), call
+        else:
+            assert "sa_family=AF_INET, sin_port=htons(0)" in call, call
+            assert 'inet_addr("127.0.0.1")' in call, call
+            assert re.search(r"\}, 16\) += 0$", call), call
+
+
 def verify_family(calls, v6, transport, minimum):
+    verify_binds(calls, v6, 1 if transport == "STREAM" else 2)
     family = "AF_INET6" if v6 else "AF_INET"
     assert calls.count(f"socket({family}, SOCK_{transport}|SOCK_CLOEXEC|SOCK_NONBLOCK") == 2
     if v6:
@@ -867,7 +885,6 @@ def trace_packets(folder, app, count, v6=False):
     run(shutil.which("strace"), "-qq", "-f", "-o", log, app)
     calls = log.read_text()
     verify_family(calls, v6, "DGRAM", 8)
-    assert calls.count("bind(") == 2
     assert calls.count("sendto(") == count and calls.count("recvfrom(") == count
     assert calls.count("MSG_TRUNC") == count and calls.count("MSG_NOSIGNAL") == count
     assert calls.count("execve(") == 1 and "open(" not in calls and "openat(" not in calls
