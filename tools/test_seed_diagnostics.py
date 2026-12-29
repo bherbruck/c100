@@ -264,6 +264,87 @@ def loop_ownership(cli, zero):
         ):
             check(take + entry + statement + "return 0;}", reject=True)
 
+        # Reading a loan before moving the owner is safe if no later
+        # use or backedge can reach that loan. A local created each
+        # trip is distinct, but a nested loop may revisit its use.
+        prefix = "bool drop(i32 n,own i32* p){free(p);return n>0;}" + entry
+        guard = "auto viewp=&*p;while(drop(*viewp,move p)){"
+        for action in ("break;", "return 42;", "if(true){break;}return 1;"):
+            check(prefix + guard + action + "}return 0;}")
+        for action in ("p=alloc(1);", "p=alloc(2);continue;",
+                       "p=alloc(3);if(true){continue;}free(p);break;"):
+            check(prefix + guard + action + "}return 0;}", reject=True)
+        check(prefix + guard + "break;}return *viewp;}", reject=True)
+
+        loan = "auto viewp=&*p;"
+        read = "i32 n=*viewp;"
+        loop = "while(true){"
+        for action, reject in (
+            (loan + loop + read + "*p=2;break;}", False),
+            (loan + loop + read + "*p=2;continue;}", True),
+            (loan + loop + read + "*p=2;break;}auto y=*viewp;", True),
+            (loop + loan + read + "*p=2;continue;}", False),
+            (loop + loan + loop + read + "*p=2;break;}break;}", False),
+            (loop + loan + loop + read + "*p=2;continue;}break;}", True),
+            (loan + loop + read + loop + "*p=2;break;}continue;}", True),
+            (loan + loop + read + loop + "*p=2;break;}}", True),
+            (loan + loop + loop + read + "*p=2;break;}continue;}", True),
+        ):
+            check(entry + action + "free(p);return 0;}", reject=reject)
+
+        # Passing the loan itself keeps it live through evaluation of
+        # subsequent arguments, even without a backedge.
+        check("bool borrowed(i32* first,own i32* p){free(p);return *first>0;}" +
+              entry + loan + "while(borrowed(viewp,move p)){break;}return 42;}", reject=True)
+        for action in ("break;", "continue;"):
+            for view in ("view", "view_mut"):
+                check("i32 main(){auto a=[1];auto s=" + view +
+                      "(a,0,a.len);while(true){i32 n=s[0];a[0]=2;" + action +
+                      "}return 42;}", reject=action == "continue;")
+
+        # Exercise a fresh loan each trip through both interpreters.
+        check(entry + "while(*p<42){" + loan + read +
+              "*p=n+1;continue;}auto resultp=*p;free(p);return resultp;}")
+        for cc in (zero, cli):
+            assert run(cc, "eval", src, "main") == b"42\n"
+
+        # Reuse exactly the same loop and access token slots after a
+        # failed edit. A later safe backedge must not inherit a conflict.
+        from test_seed_live_native import loan_session
+        def edit(ref, edge, value):
+            src.write_text("module guard;" + entry + loan + "while(*p<2){" +
+                           f"i32 n=*{ref};*p={value};{edge};" +
+                           "}auto y=*p;free(p);return y;}")
+        for launch in ([zero, "live", src], [cli.with_name("c100-ir"), "--live", src]):
+            edit("viewp", "break", 2)
+            with loan_session(launch) as ask:
+                for rev, ref, edge in ((1, "p", "continue"), (2, "viewp", "break")):
+                    edit("viewp", "continue", 2*rev + 1)
+                    row = ask(f"reload {rev}")
+                    assert not row["ok"] and row["revision"] == rev, row
+                    d = row["diagnostics"][0]
+                    assert d["code"] == "E0500" and src.read_bytes()[d["start"]:d["end"]] == b"*p", d
+                    assert ask("call main")["value"] == 2*rev
+                    edit(ref, edge, 2*rev + 2)
+                    row = ask(f"reload {rev}")
+                    assert row["ok"] and row["revision"] == rev+1, row
+                    assert ask("call main")["value"] == 2*rev + 2
+
+        # Both compilers reject a conditionally moved owner. The hosted
+        # worklist can visit the shorter skipping path's conflict first.
+        for action in ("p=alloc(0);", "p=alloc(0);continue;", "return 0;"):
+            expr = "false||take(move p)"
+            text = "module guard;" + take + entry + f"while({expr}){{{action}}}return 0;}}"
+            src.write_text(text)
+            for cc in (zero, cli):
+                doc = json.loads(run(cc, "check", src, "--json", status=1))
+                d = doc["diagnostics"][0]
+                assert d["code"] == "E0500" and not doc["ok"], doc
+                direct = (text.index(expr), text.index(expr) + len(expr))
+                skipped = (text.index(action), text.index(action) + action.index(";") + 1)
+                span = (d["start"], d["end"])
+                assert span == skipped or (cc == cli and span == direct), d
+
         # Task handles use the same linear state. The awaited handle
         # cannot be consumed a second time by a continue or fallthrough.
         start = "async bool yes(){return true;}async i32 go(){auto t=yes();while(await t){"
