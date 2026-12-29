@@ -629,6 +629,60 @@ def run(*args, status=0):
         assert not p.stderr, p.stderr
 
 
+# The launch descriptor remains private until linux_file consumes it.
+# Exhaust all table slots, then make room and check that a failed call
+# consumed the grant even if Linux reported an interrupted close.
+FILE_PRESSURE = b"""module files;
+#extern_c i64 linux_timer(i32 ms);
+#extern_c i64 linux_close(i64 key);
+#extern_c i64 linux_file();
+i32 main(){
+    i64[16] timers=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize i=0;
+    while (i<16) {
+        timers[i]=linux_timer(60000);
+        #check(timers[i]>0);
+        i=i+1;
+    }
+    #check(linux_file()== -24);
+    while (i>0) {
+        i=i-1;
+        #check(linux_close(timers[i])==0);
+    }
+    #check(linux_file()== -13);
+    return 0;
+}
+"""
+
+
+def file_grants(folder, app, trace):
+    path = folder / "--input-file"
+    path.write_bytes(b"data")
+    flag = path.name
+    error = b"c100: expected a regular input file\n"
+    for args, status, err in [
+            ((flag,), 2, b""), ((flag, flag, flag), 2, b""),
+            (("--input-fil", flag), 2, b""), (("--input-fileX", flag), 2, b""),
+            ((flag, "absent"), 2, error), ((flag, "."), 2, error),
+            ((flag, flag), 0, b"")]:
+        p = subprocess.run([app, *args], cwd=folder, env={"PATH": ""}, timeout=10,
+                           stdin=subprocess.DEVNULL, capture_output=True, preexec_fn=lambda: os.close(0))
+        assert (p.returncode, p.stdout, p.stderr) == (status, b"", err), (args, p)
+    if not trace:
+        return
+    log = folder / "grant.log"
+    prefix = [shutil.which("strace"), "-qq", "-o", log,
+              "-e", "trace=open,fstat,close,timerfd_create"]
+    run(*prefix, app, "--input-fileX", path, status=2)
+    assert not log.read_text()
+    run(*prefix, "-e", "inject=close:error=EINTR:when=1", app, flag, path)
+    calls = log.read_text()
+    opened = re.findall(r"^(?:open|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
+    closed = re.findall(r"^close\((\d+)\)", calls, re.M)
+    assert len(opened) == 17 and closed == opened[:1] + opened[1:][::-1], calls
+    assert calls.count("(INJECTED)") == 1, calls
+
+
 def exercise(folder, app):
     path = folder / "one request.bin"
     run(app)
@@ -939,6 +993,7 @@ def main():
             command([args.zero, "check", NETWORK.parent / name, "--json"])
     refusals(args.stream)
     bad_clock = malformed_clock(args.stream, MODE)
+    read_only = command([args.stream, MODE], FILE_PRESSURE)
     # The bundled format lacks an installation grant. Reject attempts
     # to supply the standard transport there even with matching bytes.
     fake = APP + b"\0" + (ROOT/"std/net.c100").read_bytes() + b"\0" + (NETWORK/"frames.c100").read_bytes()
@@ -983,6 +1038,7 @@ def main():
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             run(build("scripted", scripted))
             run(build("bad-clock", bad_clock))
+            file_grants(folder, build("grant", read_only), args.trace)
             run(build("pair-script", pair_script))
             for index, server in enumerate(servers):
                 serving = build(f"serve{index}", server)

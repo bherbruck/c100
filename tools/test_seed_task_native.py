@@ -490,6 +490,15 @@ def descriptor_faults(folder, env):
 
     for level in (0, 2):
         app = compile_reader("--input-file")
+        # Reject missing and excess positional arguments before opening a
+        # path or scheduling any task. A flag-like single path is literal.
+        for invalid in ((), (path, path)):
+            text = trace(app, *invalid, status=2, error=bad_file)
+            assert "open(" not in text and "mmap(" not in text
+        (folder / "--input-file").write_bytes(b"*")
+        result = subprocess.run([app, "--input-file"], cwd=folder, env=env,
+                                capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (42, b"", b"")
         # A file may occupy descriptor zero. Its ownership still comes
         # from open, while stdin below is borrowed.
         result = subprocess.run([app, path], preexec_fn=tasks.close_stdin,

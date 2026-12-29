@@ -444,6 +444,10 @@ The two-input mode requires exactly one marker per runtime component. It replace
 and `//+fifo` with four [task scheduler functions](seed-async.md#checked-fifo-scheduler).
 The `//+read`, `//+file` and `//+sock` blocks contain the two reader
 functions and one acquisition function per [input type](seed-async.md#checked-descriptor-input).
+The `//+rarg` block checks file arguments for both async readers and
+plaintext loopback programs. The packer checks three scalars and five
+callbacks. Only plaintext loopback programs include `//+rkey` to consume
+the grant, with one descriptor and two callbacks.
 Descriptor tasks also include `//+emit` for checked result publication.
 The `//+name` block validates the TCP descriptor argument. The `//+pins`
 and `//+addr` blocks parse an optional [peer pin](tcp.md#pin-the-peer-of-an-inherited-stream)
