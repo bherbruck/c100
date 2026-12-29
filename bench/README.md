@@ -93,6 +93,10 @@ The benchmark saves private copies, alternates the digit predicate, checks each 
 and compares fresh evaluation, explicit live reload and automatic watch. See also the
 [C99 development build measurements](bootstrap.md).
 
+The [compiler edit comparison](compiler-edits.md) changes the same predicate in
+four ways. It shows how moving bytes, tokens or a signature space affects the
+number of function bodies checked by each interpreter.
+
 
 ## Function-level native edits
 
