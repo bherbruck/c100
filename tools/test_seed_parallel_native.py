@@ -2842,6 +2842,24 @@ def reusable_threads(folder, stream, tools):
     # A later precondition failure has to unwind the worker, publish
     # its own record and re-arm the stack for the next invocation.
     recover = force_reverse_completion(command([stream,"--threads-result"],repeated(4).encode()))
+
+    # Kill only slot one before the readiness handshake, or after all
+    # its claims but before publishing completion. The other slots can
+    # finish their work. A complete counter cannot replace a join.
+    def lose_slot(marker):
+        assert module.count(marker)==1
+        return module.replace(marker,marker+b"""
+  %victim = call ptr @threadTicket(i64 1)
+  %die = icmp eq ptr %ticket, %victim
+  br i1 %die, label %broken, label %resume
+broken:
+  call void @exit(i32 2)
+  unreachable
+resume:""")
+
+    early = lose_slot(b"define internal void @threadStart(ptr %ticket) noinline noreturn {")
+    late = lose_slot(b"ptr %staged, i64 %n, ptr %shared, ptr %record, i1 false)")
+
     fixed = command([stream,"--threads-result"],text.replace(b"add_five, 3", b"add_five, 1"))
     ack = b"store atomic i32 1, ptr %ack release"
     assert module.count(ack)==1
@@ -2877,6 +2895,25 @@ i32 main(){
   store i32 1919, ptr %dirty
   call void asm sideeffect "fldcw ($0)", "r,~{memory}"(ptr %dirty)
 """
+    # Only the submitting thread writes this counter. Change one of
+    # its controls on dispatch two, after the team has already run with
+    # valid controls. Require the worker's exact span so a later trap in
+    # a caller comparison cannot hide a stale copy of the clone state.
+    def second_dispatch(op, normal, changed):
+        entry = b"prepare:\n  %shared = inttoptr i64 %handle to ptr"
+        assert controls.count(entry)==1
+        change = f"""
+  %turn = load i32, ptr @dispatchCount
+  %increment = add i32 %turn, 1
+  store i32 %increment, ptr @dispatchCount
+  %second = icmp eq i32 %turn, 1
+  %mode = select i1 %second, i32 {changed}, i32 {normal}
+  %word = alloca i32
+  store i32 %mode, ptr %word
+  call void asm sideeffect "{op} ($0)", "r,~{{memory}}"(ptr %word)
+""".encode()
+        return controls.replace(entry,entry+change)+b"\n@dispatchCount = internal global i32 0\n"
+
     # Reject reentrant maps through the same effect rule at any width.
     nested=b"""module nested;
 #pure #terminates u32 id(u32 x){return x;}
@@ -2904,7 +2941,7 @@ i32 main(){
     fp_start=fp.index(b"x+1.0")
     fp_error=f"T0014 at [{fp_start},{fp_start+5})\n".encode()
 
-    def observed(exe, count, expected=b"0\n", fault="", failure=trap):
+    def observed(exe, count, expected=b"0\n", fault="", failure=trap, worker_died=False):
         path = folder/"persistent.log"
         flags = ["-e","inject="+fault] if fault else []
         calls = "mmap,mprotect,munmap,clone,clone3,fork,wait4"
@@ -2919,7 +2956,7 @@ i32 main(){
             assert len(set(tids))==len(tids)==count,trace[:1200]
         if fault:
             assert "INJECTED" in trace,trace[:1200]
-        if fault and "EINTR" not in fault:
+        if worker_died or (fault and "EINTR" not in fault):
             assert (result.returncode,result.stdout,result.stderr)==(101,b"",failure),(result,trace[:1200])
         else:
             assert (result.returncode,result.stdout,result.stderr)==(0,expected,b""),(result,trace[:1200])
@@ -2934,6 +2971,13 @@ i32 main(){
         assert command([restored])==b"0\n"
         _, badfp=compile_module(folder,"badfp",controls.replace(restore,restore+poison),level,tools)
         assert command([badfp], status=101)==fp_error
+        for op, normal, changed in (("fldcw",0x037f,0x077f),("ldmxcsr",0x1f80,0x3f80)):
+            _, changed_fp = compile_module(folder,op,second_dispatch(op,normal,changed),level,tools)
+            assert command([changed_fp],status=101)==fp_error
+        # Sticky exception flags change no control. All four maps must succeed.
+        flags = second_dispatch("ldmxcsr",0x1f80,0x1fbf)
+        _, sticky = compile_module(folder,"sticky",flags,level,tools)
+        observed(sticky,3)
         _, shared = compile_module(folder,"team",watch_output(probe),level,tools)
         with subprocess.Popen([shared],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
             try:
@@ -2963,6 +3007,9 @@ i32 main(){
         observed(recover_exe,4,expected=b"42\n")
         _, dead = compile_module(folder,"team-dead",watch_output(died),level,tools)
         assert command([dead],status=101)==trap
+        for name, ir, count in (("startup",early,2),("completion",late,3)):
+            _, failed = compile_module(folder,name,watch_output(ir),level,tools)
+            observed(failed,count,worker_died=True)
         _, lost = compile_module(folder,"team-lost",missing,level,tools)
         assert command([lost],status=101)==trap
         _, ordinary = compile_module(folder,"team-errors",module,level,tools)
