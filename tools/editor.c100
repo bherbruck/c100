@@ -1019,6 +1019,7 @@ i32 scalarEnd(i32 first,bool integerOnly) {
 // Store a distinct marker above the maximum length of any text note.
 const i32 RULE_MARK=255;
 const i32 NAME_MARK=254;
+const i32 DUPLICATE_MARK=250;
 
 // N<offset> <length> is relative to the diagnostic span. Limit
 // decimal width before multiplication, and retain only the two
@@ -1043,7 +1044,8 @@ bool nameNote(i32 first,i32 span,i32 note) {
     }
     if (len==0 || len>span-off || io_read(i)!=10 || io_read(i+1)!=-1) { return false; }
     if (note!=0) {
-        put(note,NAME_MARK);
+        if (io_read(first)==68) { put(note,DUPLICATE_MARK); }
+        else { put(note,NAME_MARK); }
         i32 k=1;
         while (k<=4) { put(note+k,off%256); off=off/256; k=k+1; }
         put(note+5,len%256);
@@ -1270,7 +1272,9 @@ bool ordinaryNote(NoteSource src,i32 code,i32 low,i32 high,i32 note,i32 pos,bool
     if (marker==77 || marker==84 || marker==86) {
         return (!detailed || marker!=77) && typeNote(src,code,low,high,note,pos);
     }
-    if (code==301 || code==302) { return marker==78 && nameNote(pos,high-low,note); }
+    if (code==301 || code==302) {
+        return (marker==78 || (marker==68 && code==302)) && nameNote(pos,high-low,note);
+    }
     if (code==200) { return resourceNote(pos,note); }
     if (marker==82) { return ruleNote(code,pos,note); }
     return conversionNote(code,pos,note);
@@ -1577,7 +1581,8 @@ void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
         /* Expected a value for ' */ lit(2362586219771870277); lit(7368337242361532513); lit(82327919); displayLabel(note,1); emit(39);
         return;
     }
-    if (byte(note)==NAME_MARK && (code==301 || code==302) && base>0) {
+    bool duplicate=byte(note)==DUPLICATE_MARK && code==302;
+    if ((byte(note)==NAME_MARK || duplicate) && (code==301 || code==302) && base>0) {
         i32 off=0;
         i32 k=4;
         while (k>0) { off=off*256+byte(note+k); k=k-1; }
@@ -1585,9 +1590,12 @@ void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
         i32 end=first+byte(note+5)+256*byte(note+6);
         if (end<=high && unknownName(base,first,end)) {
             if (code==301) { /* Unknown public name ' */ lit(8088952834711287637); lit(7909368807040954741); lit(643173); }
-            else { /* Name ' */ lit(1348833341646); }
+            else {
+                if (duplicate) { /* Duplicate name ' */ lit(7343549232967334596); lit(172650667734816); }
+                else { /* Name ' */ lit(1348833341646); }
+            }
             while (first<end) { emit(byte(base+first)); first=first+1; }
-            if (code==301) { emit(39); }
+            if (code==301 || duplicate) { emit(39); }
             else { /* ' is reserved or already visible */ lit(7343004371014799399); lit(7008106220223036274); lit(7632620390551484780); lit(27340092659); }
             return;
         }

@@ -4250,10 +4250,12 @@ def project_bindings(folder):
                    b"E0301 at [0,0)\nR2", b"E0301 at [0,0)\nR1\nR1",
                    b"E5301 at [0,1)\nR1", b"E0400 at [0,1)\nT0001 at [0,1)",
                    b"E0301 at [0,0)\nN0 0", b"E0400 at [0,1)\nTbool i32\x1b",
+                   b"E0301 at [0,1)\nD0 1", b"E0302 at [0,1)\nD0 0", b"E0302 at [0,1)\nD1",
+                   b"E0302 at [0,1)\nD1 1", b"E0302 at [0,5000)\nD0 4097",
                    b"E0400 at [0,1)\nT"+b"a"*127):
         result = diagnostic(reason)
         assert result.returncode == 2 and not result.stdout, result
-    for code, note in (("0301", "R1"), ("0301", "N0 7"), ("0302", "N1 4"),
+    for code, note in (("0301", "R1"), ("0301", "N0 7"), ("0302", "N1 4"), ("0302", "D3 4"),
                        ("0400", "Tbool i32"), ("0400", "R2"), ("0701", "R1")):
         line = f"E{code} at [0,9)".encode()
         result = diagnostic(line + b"\n" + note.encode())
@@ -4326,7 +4328,8 @@ def project_bindings(folder):
 
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
         source = Path(tmp) / "main.c100"
-        for body, message in (("void main(){}", b"E0400 at [14,27)\n"),
+        for body, message in (("enum E{view,view};i32 main(){return 0;}", b"E0302 at [26,30)\n"),
+                              ("void main(){}", b"E0400 at [14,27)\n"),
                               ("i32 main(){return true;}", b"E0400 at [32,36)\n"),
                               ("i32 main(){return 999999999999;}", b"E0401 at [32,44)\n")):
             source.write_text("module entry; " + body)

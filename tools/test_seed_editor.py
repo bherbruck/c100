@@ -360,6 +360,9 @@ def specialized_types(exe, stream, folder, level, tools):
                valid.replace(b"E0400", b"E5400"), valid.replace(b"E0400", b"E0401"),
                valid.replace(b"120,", b"119,"), valid.replace(b"124)", b"125)"),
                valid.replace(b"R13", b"R27"), valid.replace(b"R13", b"R32"), valid + b"trailing", valid.replace(b"leaf", b"../x")]
+    duplicate = header + b"E0302 at [120,124)\nD0 4\n"
+    invalid += [duplicate.replace(b"E0302", b"E0301"), duplicate.replace(b"D0 4", b"D0 5"),
+                duplicate.replace(b"D0 4", b"D1 4"), duplicate.replace(b"D0 4", b"D0 04")]
     # No arbitrary type label, enum name bytes, unused graph files or
     # offsets into a gap, the wrong file, or a previous response.
     enum = b"enum Color{Red};"
@@ -810,6 +813,10 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("type F=fn(i32 view)->i32 #requires(true);", "E0302", "i32 view",
+         "Name 'view' is reserved or already visible"),
+        ("type F=fn(i32 view,u32 /* λ */ view)->i32;", "E0302", "u32 /* λ */ view", "Duplicate name 'view'"),
+        ("struct Row{i32 free;u8 free;};", "E0302", "u8 free;", "Duplicate name 'free'"),
         ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
          "Name 'input' is reserved or already visible"),
         ("type main=i32;", "E0400", "type main=i32;", "Expected i32 main() with no arguments"),
@@ -1074,6 +1081,8 @@ def qualified_reports(launch, folder):
 def dependency_details(launch, folder, reference=False):
     """Compare transitive push and pull reports with a fixed root buffer."""
     cases = [
+        ("type F=fn(i32 free,u32 /* λ */ free)->i32;pub i32 get(){return 1;}",
+         "E0302", "u32 /* λ */ free", "Duplicate name 'free'"),
         ("pub i32 get() #ensures(result[bad]>0){return 1;}", "E0400", "result[bad]",
          "Forbidden expression in specification or constant"),
         ("pub i32 get(){return 1;} const i32 K=Err(2);", "E0400", "Err(2)",

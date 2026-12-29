@@ -46,6 +46,23 @@ i32 main(){
 """
 
 
+LABELS = """module labels;
+enum Action{alloc,view,view_mut,free};
+type Read=fn(i32* free)->i32;
+type Add=fn(i32 view,i32 view_mut)->i32;
+i32 read(i32* p){return *p;}
+i32 add(i32 a,i32 b){return a+b;}
+i32 run(fn(i32* alloc)->i32 f,Add g,i32* x){return g(f(x),2);}
+i32 main(){
+    Action pick=(Action).view_mut;
+    if(pick==Action.free || pick!=Action.view_mut){return 0;}
+    i32 v=40;
+    Read reader=read;
+    return run(reader,add,&v);
+}
+"""
+
+
 GROUPED = """module grouped;
 struct Row {i32[2] view; i32 view_mut; i32 alloc; i32 free;};
 i32 main(){
@@ -76,6 +93,7 @@ def fixtures():
     yield ("module heap; struct Empty{}; i32 main(){auto p=alloc(Empty{});"
            "auto v=*p;free(p);return 42;}"), 42
     yield PACKED, 42
+    yield LABELS, 42
     yield GROUPED, 42
     yield GROUPED_BOUNDS, b"T0006"
     yield GROUPED_DIV, b"T0002"
@@ -271,7 +289,7 @@ def check(folder, compiler, tools):
                       'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
-        if source in (GROUPED, GROUPED_BOUNDS, GROUPED_DIV,
+        if source in (LABELS, GROUPED, GROUPED_BOUNDS, GROUPED_DIV,
                       scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP,
                       scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP,
                       scalar.POINTER_ALIASES, scalar.POINTER_ALIAS_TRAP,

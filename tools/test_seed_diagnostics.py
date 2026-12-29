@@ -528,6 +528,31 @@ def grouped_intrinsics(cli, zero):
             compare(f"const i32 {name}=1;", "E0302", f"const i32 {name}=1;")
             compare(f"void f(){{auto g={name};}}", "E0301", name)
             compare(f"struct R{{i32 {name};}};i32 f(R x){{return x.{name};}}")
+            compare(f"enum E{{{name}}};E pick(){{return (E).{name};}}")
+            compare(f"enum E{{A}};E pick(){{return E.{name};}}", "E0301", "E." + name)
+            compare(f"enum E{{{name},{name}}};", "E0302", name)
+            compare(f"struct R{{i32 {name};u8 {name};}};", "E0302", f"u8 {name};")
+            for declaration in (f"type {name}=i32;", f"enum {name}{{A}};", f"struct {name}{{i32 x;}};",
+                                f"#extern_c i32 {name}(i32 n);"):
+                compare(declaration, "E0302", declaration)
+            region = f"arena {name}{{auto p=alloc({name},42);return *p;}}"
+            compare("i32 main(){" + region + "}", "E0302", region)
+            compare(f"i32 main(){{auto f=fn(i32 {name})->i32{{return 42;}};return f(0);}}",
+                    "E0302", "i32 " + name)
+            # A signature without a contract merely labels the parameter.
+            # A contract would bind it in the expression namespace.
+            compare(f"type F=fn(i32 {name},i32 m)->i32;")
+            compare(f"i32 apply(fn(i32 {name})->i32 f){{return f(42);}}")
+            compare(f"type F=fn(i32 {name},u8 {name})->i32;", "E0302", "u8 " + name)
+            for clause in ("#requires(m>0)", "#ensures(result>0)"):
+                compare(f"type F=fn(i32 {name},i32 m)->i32 {clause};", "E0302", "i32 " + name)
+
+        # A reserved spelling must not truncate the API's error list.
+        src.write_text("module sample;pub enum E{A,view,alloc,free,view_mut};"
+                       "pub Result<i32,E> parse(bool b){if(b){return Ok(42);}return Err(E.view);}")
+        expected, actual = [json.loads(run(cc, "index", src, *flags))["api"]
+                            for cc, flags in ((zero, ()), (cli, ("--bindings",)))]
+        assert expected == actual and len(actual[0]["errors"]) == 5, (expected, actual)
 
         prefix = "i32 main(){i32[2] a=[41,1];"
         for body in (

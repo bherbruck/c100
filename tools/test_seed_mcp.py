@@ -492,6 +492,8 @@ def installed_diagnostics(driver, project):
     arrays = [f"void huge(u8[{count}] a){{}} i32 main(){{return 0;}}" for count in counts]
     for i, source in enumerate((
             *arrays,
+            "enum E{view,view};i32 main(){return 1;}",
+            "type F=fn(i32 p,u32 p)->i32;i32 main(){return 1;}",
             "i32 main(){(free)();return 0;}",
             "i32 main(){auto p=((alloc))();return 0;}",
             "i32 main(){auto p=(alloc)(1,2);return 0;}",
@@ -615,6 +617,8 @@ i32 main(){
                               b"1E0400 at [0,1)\nV2\n", b"1E0400 at [0,1)\nV0\n",
                               b"1E0301 at [0,1)\nV1\n", b"1E0301 at [0,1)\nM@0 1\n",
                               b"1E0302 at [0,1)\nN0 0\n", b"1E0301 at [0,1)\nN0 2\n",
+                              b"1E0302 at [0,1)\nD0 2\n", b"1E0301 at [0,1)\nD0 1\n",
+                              b"1E0302 at [0,1)\nD0 01\n", b"1E0302 at [0,1)\nD0 1\nextra",
                               b"1E0302 at [0,1)\nN01 1\n", b"1E0301 at [0,1)\nN0 01\n",
                               b"1E0302 at [0,1)\nN0 1\nextra", b"1E0302 at [0,1)\nN-1 1\n",
                               b"1E0302 at [0,1)\nN1234567899999 1\n", b"1E0302 at [0,1)\nN0 1",
