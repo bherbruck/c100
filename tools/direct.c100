@@ -2071,7 +2071,7 @@ i32 nativeRecord(i32 op) {
     return io_finish();
 }
 
-// The adapter supplies raw clock readings. Accept only a complete
+// Check the event log independently of the scheduler. Require a complete
 // sequence of lookup, derivation and replay events, in time order.
 // S starts the request, A starts candidate replay, H or R records
 // its decision, D starts fresh derivation, P starts independent replay,
@@ -2311,17 +2311,44 @@ i32 cacheTransaction(i32 base,i32 bound,i32 count,i32 p) {
     return io_finish();
 }
 
-i32 cacheClock() {
-    if (io_read(1)!= -1 || io_lock(65,0,0)!=1) { return 2; }
+i32 cacheClock(i32 event,i32 decision) {
+    if (io_lock(65,0,0)!=1) { return 2; }
     i32 top=io_lock(65,1,0);
     i32 mid=io_lock(65,2,0);
     i32 low=io_lock(65,3,0);
     if (top<0 || top>9 || mid<0 || mid>=1000000000 || low<0 || low>=1000000000) { return 2; }
     u64 ns=(cast<u64>(top)*1000000000+cast<u64>(mid))*1000000000+cast<u64>(low);
     if (ns>9223372036854775807) { return 2; }
+    if (event!=0) { put(event); }
     cacheNanos(ns);
     put(10);
-    return io_finish();
+    if (io_finish()!=0) { return 2; }
+    return decision;
+}
+
+// J, lookup L or attempted replay A, stdout and diagnostic presence,
+// canonical worker status LF. Record the decision and its timestamp
+// together. 0 keeps the candidate, 3 requires fresh checked issuance,
+// 4 propagates a replay worker failure without recording a cache miss.
+i32 cacheSchedule() {
+    i32 phase=io_read(1);
+    i32 output=io_read(2);
+    i32 errors=io_read(3);
+    if ((output!=48 && output!=49) || (errors!=48 && errors!=49)) { return 2; }
+    i32 end=scheduleNumber(4,255);
+    if (end<0 || io_read(end)!=10 || io_read(end+1)!= -1) { return 2; }
+    i32 status=natural(4,end);
+    if (phase==76) {
+        if (errors!=48) { return 2; }
+        if (status==3) { return cacheClock(68,3); }
+        if (status!=0 || output!=49) { return 2; }
+        return cacheClock(65,0);
+    }
+    if (phase!=65) { return 2; }
+    if (status==1) { return cacheClock(82,3); }
+    if (status!=0) { return 4; }
+    if (output!=49 || errors!=48) { return 2; }
+    return cacheClock(72,0);
 }
 
 i32 cachePlan() {
@@ -2330,7 +2357,8 @@ i32 cachePlan() {
     if (op==85) { return cachePublication(); }
     if (op==78) { return cacheAdmission(); }
     if (op==80) { return proofObservation(); }
-    if (op==67) { return cacheClock(); }
+    if (op==74) { return cacheSchedule(); }
+    if (op==67 && io_read(1)== -1) { return cacheClock(0,0); }
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     i32 base=1;
     if (op==81 && io_read(1)==84) { op=84; base=2; }

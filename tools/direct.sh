@@ -1529,30 +1529,38 @@ cache_save() {
         updates=${updates#?}
     done
 }
+# The planner appends the timed decision directly to the binary event
+# stream. Never take a worker exit code alone as permission to derive.
+cache_schedule() {
+    phase=$1 reply=$2; shift 2
+    status=0 produced=0 rejected=0 decision=0
+    "$@" > "$reply" 2> "$work/rejected" || status=$?
+    if [ -s "$reply" ]; then produced=1; fi
+    if [ -s "$work/rejected" ]; then rejected=1; fi
+    printf 'J%s%s%s%s\n' "$phase" "$produced" "$rejected" "$status" |
+        "$bin/c100-plan" --compiler >> "$work/events" || decision=$?
+    case $decision in
+        0) fresh=0 ;;
+        3) fresh=1 ;;
+        4) [ "$phase" = A ] && [ "$status" -gt 1 ] || fail 'invalid proof cache decision'
+           cat "$work/rejected" >&2; exit "$status" ;;
+        *) if [ "$phase" = L ]; then cat "$work/rejected" >&2; fi
+           fail 'invalid proof cache decision' ;;
+    esac
+}
 cache_issue() {
     cache_source=$proof_source
     cache_pin=$proof_pin
     cache_event S
     cache_inputs
-    fresh=1
-    if "$bin/c100-plan" --compiler < "$work/lookup" > "$work/product"; then
-        cache_event A
+    cache_schedule L "$work/product" "$bin/c100-plan" --compiler < "$work/lookup"
+    if [ "$fresh" = 0 ]; then
         checked_product=$work/reused
         guard_copy "$work/product" "$checked_product"
-        if replay "$proof_target" "$checked_product" > "$work/report" 2> "$work/rejected"; then
-            cache_event H
-            [ ! -s "$work/rejected" ] || fail 'unexpected replay diagnostics'
-            fresh=0
-        else
-            status=$?
-            if [ "$status" != 1 ]; then cat "$work/rejected" >&2; exit "$status"; fi
-            cache_event R
-        fi
-    else
-        [ "$?" = 3 ] || fail 'invalid cache lookup'
+        cache_schedule A "$work/report" replay "$proof_target" "$checked_product"
+        if [ "$fresh" = 1 ]; then cache_event D; fi
     fi
     if [ "$fresh" = 1 ]; then
-        cache_event D
         issue_step "$work/product" compile --certify-project-locked "$proof_target"
         cache_event P
         checked_product=$work/issued
