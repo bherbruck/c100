@@ -3961,6 +3961,9 @@ i32 groupedInstance(i32 first,i32 name) {
     i32 s=lookup(name);
     if (member!=name) {
         if (s==0 || io_get(SYMBOL,s)!=IMPORT) { reject(400,name); }
+        // A grouped import can have closing parentheses before the dot.
+        // Retain the checked qualifier token for the binding range.
+        if (bindingIndex()) { bindingUseSpan(member,start(name),finish(member)); }
         set(END,name,finish(member));
         set(RIGHT,name,s);
         s=lookupIn(member,io_get(SYMBOL,io_get(VALUE,s)));
