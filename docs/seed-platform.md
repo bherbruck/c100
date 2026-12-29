@@ -263,6 +263,27 @@ caller supplies checked function pointers. In the network examples the
 private Linux declarations provide those pointers. An application can
 also use scripted functions in the interpreter without a Linux grant.
 
+Use `net.read_file(source, bytes, budget)` for a bounded read of the
+single file grant. A `net.FileSource` supplies `clock`, `wait`, `open`,
+`read` and `close`. It grants no write or path selection operation.
+The [TCP example](../examples/network/loopback.c100) passes `linux_file`
+as the opener. An invalid budget or expired deadline fails before
+acquisition. The library waits and retries interrupted or temporarily
+unavailable reads under the original deadline, including a one-byte
+probe in separate storage when the destination fills. Successful reads
+and EOF follow the same rules for a zero-length destination.
+
+`FileRead.opened` distinguishes a missing grant from a read error
+after acquisition. Each positive key is closed exactly once on normal
+return paths, including cancellation and failure. The first failure
+takes precedence over a close error. Check `transfer.error` before
+using the data. A complete file has error zero and `eof` true. An
+oversized file yields `-27` and a full prefix with `eof` false.
+`transfer.count` is the number of bytes accepted into the destination,
+excluding any probe byte. Scripted drivers must honor the buffer and
+count contract. The library rejects excessive counts but cannot undo
+writes by a faulty callback. A language trap terminates the process.
+
 `net.accept_connected` waits for a client, checks its connection status
 and accepts a peer from the supplied listener. It retries interrupted
 or temporarily unavailable accepts under one deadline. On success the

@@ -571,7 +571,7 @@ def run(*args, status=0):
 def exercise(folder, app):
     path = folder / "one request.bin"
     run(app)
-    for payload, code in ((b"\4ping", 0), (b"\4pin", 1), (b"\4ping!", 1), (b"\4pong", 1)):
+    for payload, code in ((b"", 1), (b"\4ping", 0), (b"\4pin", 1), (b"\4ping!", 1), (b"\4pong", 1)):
         path.write_bytes(payload)
         run(app, "--input-file", path, status=code)
         assert path.read_bytes() == payload
@@ -624,6 +624,26 @@ def trace(folder, app, v6=False):
     opened = re.findall(r"\b(?:open|socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
     closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
     assert len(opened) == 6 and sorted(opened) == sorted(closed), (opened, closed)
+
+    # Interrupt the content read and the EOF probe independently.
+    # The one-shot grant is acquired before network descriptors and
+    # must be released before sending any request, even on failure.
+    for when in (1, 2):
+        for error in ("EINTR", "EAGAIN", "EIO", "EACCES"):
+            failed = error in ("EIO", "EACCES")
+            run(shutil.which("strace"), "-qq", "-o", log, "-e",
+                f"inject=read:error={error}:when={when}", app, "--input-file", path,
+                status=int(failed))
+            calls = log.read_text()
+            assert calls.count("INJECTED") == 1
+            fd, = re.findall(r"\bopen\(.*\) += (\d+)$", calls, re.M)
+            release = calls.index(f"close({fd})")
+            prefix = calls[:release]
+            assert "INJECTED" in prefix and "sendto(" not in prefix
+            assert prefix.count(f"read({fd},") == (when if failed else 3), prefix
+            if failed:
+                assert "sendto(" not in calls and "timerfd_create(" not in calls
+                assert calls.count(f"close({fd})") == 1
 
 
 def trace_rollback(folder, app):

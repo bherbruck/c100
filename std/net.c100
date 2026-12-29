@@ -122,9 +122,16 @@ i64 after_close(i64 status,i64 closed) {
 // A read may return EOF or an error after a valid prefix. Preserve the
 // prefix count and leave the untouched suffix available to the caller.
 pub Transfer read_exact(Driver driver, i64 key, slice_mut<u8> bytes, Budget budget) {
+    auto reader=Reader{clock:driver.clock,wait:driver.wait,read:driver.read};
+    return fill(reader,key,bytes,budget);
+}
+
+struct Reader { Clock clock; Wait wait; Read read; };
+
+Transfer fill(Reader driver, i64 key, slice_mut<u8> bytes, Budget budget) {
     usize done = 0;
     while (done < bytes.len) {
-        i64 state = ready(driver,key,budget,0);
+        i64 state = ready_with(driver.clock,driver.wait,key,budget,0);
         if (state != 0) { return Transfer{count:done,error:state,eof:false}; }
         if (done>=bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         i64 n = driver.read(key,view_mut(bytes,done,bytes.len));
@@ -134,6 +141,44 @@ pub Transfer read_exact(Driver driver, i64 key, slice_mut<u8> bytes, Budget budg
         done = done+cast<usize>(n);
     }
     return Transfer{count:done,error:0,eof:false};
+}
+
+// Consume a single read-only grant. No descriptor or write capability
+// escapes to the caller. A missing grant and a later read failure can
+// have the same error, so report acquisition separately.
+pub type OpenFile = fn() -> i64;
+pub struct FileSource { Clock clock; Wait wait; OpenFile open; Read read; KeyOperation close; };
+pub struct FileRead { bool opened; Transfer transfer; };
+
+i64 file_key(FileSource source, Budget budget) {
+    if (budget.until<0) { return budget.until; }
+    i64 now=source.clock();
+    if (now<0) { return now; }
+    if (now>=budget.until) { return -110; }
+    i64 key=source.open();
+    if (key==0) { return -5; }
+    return key;
+}
+
+pub FileRead read_file(FileSource source, slice_mut<u8> bytes, Budget budget) {
+    i64 key=file_key(source,budget);
+    if (key<0) {
+        auto failure=Transfer{count:0,error:key,eof:false};
+        return FileRead{opened:false,transfer:failure};
+    }
+    auto io=Reader{clock:source.clock,wait:source.wait,read:source.read};
+    auto data=fill(io,key,bytes,budget);
+    // A full buffer alone cannot distinguish EOF from truncation.
+    // Probe in private storage on the same budget.
+    if (data.error==0 && !data.eof) {
+        u8[1] more=[0];
+        auto tail=fill(io,key,view_mut(more,0,1),budget);
+        data.error=tail.error;
+        data.eof=tail.eof;
+        if (tail.count!=0) { data.error=-27; }
+    }
+    data.error=after_close(data.error,source.close(key));
+    return FileRead{opened:true,transfer:data};
 }
 
 // Restrict the offered chunk independently of the count actually sent.

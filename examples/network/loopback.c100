@@ -40,12 +40,13 @@ bool exchange(net.Driver io, i64 client, i64 server) {
     u8[5] input=[99,91,92,93,94];
     u8[5] output=[0,0,0,0,0];
     // The optional read-only file supplies exactly one request.
-    i64 file=linux_file();
-    if (file>0) {
-        auto loaded=net.read_exact(io,file,view_mut(request,0,5),net.deadline(io,2000,0));
-        auto end=linux_read(file,view_mut(input,0,1));
-        if (!cleanup(file) || loaded.count!=5 || end!=0 || linux_file()!=-13) { return false; }
-    } else { if (file!=-13) { return false; } }
+    auto source=net.FileSource{clock:linux_clock,wait:linux_wait,open:linux_file,
+                               read:linux_read,close:close_endpoint};
+    auto file=net.read_file(source,view_mut(request,0,5),net.deadline(io,2000,0));
+    auto loaded=file.transfer;
+    if (file.opened) {
+        if (loaded.error!=0 || loaded.count!=5 || !loaded.eof || linux_file()!=-13) { return false; }
+    } else { if (loaded.error!=-13) { return false; } }
 
     // An empty queue can be polled or waited on. Cancellation is sticky
     // and wins over queued data until the timer handle is released.
