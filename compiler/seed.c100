@@ -3759,9 +3759,23 @@ bool compatibleTag(i32 k, i32 ty) {
     return k == OK || k == ERR;
 }
 
-// Stage zero rejects an outer index or propagation before checking
-// its operand. A field alone still ends at its first forbidden member.
-// Scan only on the error path, without binding any index expressions.
+// Constructors are contextual only when the callee is the entire
+// (possibly parenthesized) identifier and no ordinary binding shadows it.
+i32 clauseCallReason(i32 first,i32 open) {
+    if (kind(first)!=ID) { return CLAUSE_CALL; }
+    i32 tag=variantName(first);
+    if (tag==0 || tag==NONE) { return CLAUSE_CALL; }
+    i32 next=first+1;
+    while (kind(next)==41) { next=next+1; }
+    if (next!=open || lookup(first)!=0) { return CLAUSE_CALL; }
+    if (tag==SOME) { return CLAUSE_SOME; }
+    if (tag==OK) { return CLAUSE_OK; }
+    return CLAUSE_ERR;
+}
+
+// Stage zero rejects an outer call, index or propagation before checking
+// its operands. A field alone still ends at its first forbidden member.
+// Scan only on the error path, checking syntax without binding arguments.
 void rejectClause(i32 t,i32 reason) {
     i32 last = at() - 1;
     i32 next = at();
@@ -3769,6 +3783,14 @@ void rejectClause(i32 t,i32 reason) {
         while (kind(next) == 41) { next = next + 1; }
         if (kind(next) == 46 && kind(next+1) == ID) {
             next = next + 2;
+            continue;
+        }
+        if (kind(next) == 40) {
+            reason = clauseCallReason(t,next);
+            save(CURSOR,next+1);
+            if (!syntaxTake(41)) { syntaxList(41,false); }
+            next = at();
+            last = next - 1;
             continue;
         }
         if (kind(next) == 91) {
@@ -3788,11 +3810,12 @@ void rejectClause(i32 t,i32 reason) {
     typeFailure(reason,start(t),finish(last));
 }
 
-// An indexed name or grouped expression can itself be ill typed.
-// Reject the outer subscript before binding either of its operands.
-void checkClauseIndex(i32 first, i32 next) {
+// A grouped expression can itself be malformed. Validate the group
+// before blaming an outer postfix, without consulting the operand type.
+void checkClausePostfix(i32 first, i32 next) {
     while (kind(next) == 46 && kind(next+1) == ID) { next = next+2; }
-    if (kind(next) == 91) {
+    if (kind(next)==91 || kind(next)==63 || kind(next)==40) {
+        if (peek()==40) { syntaxPredicate(); }
         save(CURSOR,next);
         rejectClause(first,CLAUSE_EXPRESSION);
     }
@@ -4369,14 +4392,19 @@ i32 floatCall(i32 t, i32 k) {
     i32 last = 0;
     i32 chosen = PENDING_FMA;
     while (peek() != 41) {
-        i32 a = tree(1);
-        if (last == 0) { set(RIGHT,t,a); }
-        else { set(NEXT,last,a); }
-        last = a;
-        i32 ty = valueType(a);
-        if (chosen == PENDING_FMA && !untypedNumber(ty)) {
-            chosen = ty;
-            if (chosen == PENDING_FMA) { chosen = F64; }
+        // In a constant the intrinsic itself is forbidden. Validate
+        // argument syntax and arity before any operand name lookup.
+        if (reg(CLAUSE)==CONST) { syntaxExpr(); }
+        else {
+            i32 a = tree(1);
+            if (last == 0) { set(RIGHT,t,a); }
+            else { set(NEXT,last,a); }
+            last = a;
+            i32 ty = valueType(a);
+            if (chosen == PENDING_FMA && !untypedNumber(ty)) {
+                chosen = ty;
+                if (chosen == PENDING_FMA) { chosen = F64; }
+            }
         }
         count = count + 1;
         if (peek() != 44) { break; }
@@ -4531,9 +4559,6 @@ i32 primary() {
             if (name-t+reg(DEPTH) >= 128) { reject(100,name+1); }
             name = name+1;
         }
-        if (reg(CLAUSE) == REQUIRES || reg(CLAUSE) == ENSURES) {
-            checkClauseIndex(name, recoverGroup(t,40,41));
-        }
         i32 selected=groupedInstance(t,name);
         if (selected!=0) { return selected; }
         if (kind(name) == ID && kind(name+1) == 41 &&
@@ -4549,6 +4574,8 @@ i32 primary() {
                 return floatCall(name,floatOp(name));
             }
         }
+        // Grouped float intrinsics above remain available in contracts.
+        if (reg(CLAUSE)!=0) { checkClausePostfix(name,recoverGroup(t,40,41)); }
         advance();
         i32 v = tree(1);
         expect(41);
@@ -4559,16 +4586,8 @@ i32 primary() {
         if (candidate != 0 && lookup(t) == 0) { return floatCall(t,candidate); }
     }
     if (reg(CLAUSE) != 0 && (k == ID || viewKeyword(k)) && kind(t + 1) == 40) {
-        i32 reason = CLAUSE_CALL;
-        i32 tag = variantName(t);
-        if (tag != 0 && tag != NONE && lookup(t) == 0) {
-            if (tag == SOME) { reason = CLAUSE_SOME; }
-            if (tag == OK) { reason = CLAUSE_OK; }
-            if (tag == ERR) { reason = CLAUSE_ERR; }
-        }
         advance();
-        skipGroup();
-        rejectClause(t,reason);
+        rejectClause(t,CLAUSE_CALL);
     }
     if (k == 38 || k == 42 || k == MOVE || k == ALLOC || k == FREE) { return pointerExpr(t); }
     if (viewKeyword(k)) { return makeView(); }
@@ -4619,7 +4638,7 @@ i32 primary() {
     if (k == SLICE && kind(t + 1) == 46) { set(KIND, t, ID); }
     if (peek()!=ID) { grammarError(NEED_EXPRESSION); }
     expect(ID);
-    if (reg(CLAUSE) != 0) { checkClauseIndex(t, at()); }
+    if (reg(CLAUSE) != 0) { checkClausePostfix(t, at()); }
     if (resultName(t)) {
         i32 ty = io_get(SYMBOL, reg(CURRENT));
         if (reg(CLAUSE) != ENSURES || ty == VOID) { typeFailure(CLAUSE_RESULT,start(t),finish(t)); }
@@ -33469,6 +33488,17 @@ void resolveSequences() {
     while (true) {
         i32 k=kind(t);
         if (k==0) { save(CURSOR,t); return; }
+        // A scalar constant initializer is an expression. In particular,
+        // a.b[i] cannot declare an array of a.b. Leave its syntax and
+        // type checks to constants() once all names are available.
+        if (k==CONST && (scalar(kind(t+1)) || kind(t+1)==ID)) {
+            i32 name=baseEnd(t+1)+1;
+            if (kind(name)==ID && kind(name+1)==61) {
+                t=name+2;
+                while (kind(t)!=59 && kind(t)!=0) { t=t+1; }
+                continue;
+            }
+        }
         if (k==TYPE && !callbackToken(t+3)) {
             checkEdges(io_get(TYPE_BINDING,t+1),t+3,io_get(OPERAND,t+1)-1,0);
         }
