@@ -9438,7 +9438,7 @@ i32 proofDetail(i32 kind,i32 nameEnd,i32 retry,i32 stop,i32 status) {
 // Match the original worker's two channels, including each bound.
 i32 inventoryBound(i32 first,i32 end) {
     if (scheduleText(first,/* functions */ 8349039631521266406)==end) { return 20000; }
-    if (scheduleText(first,/* events */ 3982740781925)==end) { return 65000; }
+    if (scheduleText(first,/* events */ 3982740781925)==end) { return 87000; }
     if (scheduleText(first,/* sites */ 31083803891)==end) { return 32000; }
     if (scheduleText(first,/* goals */ 31098173415)==end) { return 21000; }
     if (scheduleText(first,/* terms */ 31100547828)==end) { return 256000; }

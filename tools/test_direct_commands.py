@@ -3362,7 +3362,7 @@ exit "$rc"
         else:
             assert response.stdout == want, response
 
-    for counter, bound in (("functions", 20000), ("events", 65000), ("sites", 32000),
+    for counter, bound in (("functions", 20000), ("events", 87000), ("sites", 32000),
                            ("goals", 21000), ("analysis-steps", 2000000),
                            ("terms", 256000), ("facts", 52000)):
         message = f"Exceeded inventory {counter.replace('-', ' ')} (limit {bound}, requested {bound+1})"

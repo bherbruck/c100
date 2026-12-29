@@ -4025,8 +4025,24 @@ def fact_capacity(cli):
             assert fact["previous"] == 51990 and fact["role"] == "source"
             assert fact["positive"] == (i == 52000)
 
+    # 86,000 events plus 998 assignments, one check and a closing
+    # brace. The final token is well above 2**18. Keep the exact
+    # source slice and the unknown guard after unpacking the tag.
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)/"events.c100"
+        prefix = "module events;" + "".join(
+            f"void f{i}(bool x){{" + "x=x;"*999 + "}" for i in range(86))
+        source = prefix + "void g(bool x){" + "x=x;"*998 + "#check(x);}"
+        path.write_text(source)
+        data = checks.report(path, timeout=120)
+        goal, = data["obligations"]
+        assert goal["function"] == "g" and goal["status"] == "unknown"
+        assert goal["enforcement"] == "guarded"
+        assert source[goal["start"]:goal["end"]] == "#check(x);"
+
     # Reach each limit independently and require atomic failure.
-    cases = [("terms", 256000, 65, ("#check(" + "!"*32 + "x);")*128),
+    cases = [("events", 87000, 87, "x=x;"*999 + "#check(x);"),
+             ("terms", 256000, 65, ("#check(" + "!"*32 + "x);")*128),
              ("facts", 52000, 105, check*50)]
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"overflow.c100"
