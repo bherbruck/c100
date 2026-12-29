@@ -6,7 +6,7 @@ mapping boundaries before loading any words. A mismatch in a prefix
 block causes the scanner to locate the first differing eight-byte word.
 The suffix and body comparisons require equality across their whole
 ranges. A declined block request falls back to words and individual
-bytes. Project graphs continue to use module-aware reads.
+bytes. Project reads also check the module boundaries described below.
 
 ## Paired compiler edits
 
@@ -55,4 +55,47 @@ build/second --compiler < build/blocks.c100 > build/third.ll
 cmp build/second.ll build/third.ll
 taskset -c 3 python3 bench/live-compiler.py "$C100_IR" build/second \
     build/base.c100 --reuse-both --rounds 51 --edit-cpu
+```
+
+## Imported bodies
+
+Project modes 90 and 91 can compare contiguous ranges in the directory
+reader. Every eight-byte load first checks the corresponding separator
+flags. Any flag declines the request, so the logical reader still sees
+module EOFs. The published bytes remain immutable. The reader checks
+both lengths and the 4 MiB limit for both offsets, even on an
+unaligned access. The raw range tests exercise both optimization levels,
+including null snapshots, unsigned wraparound and exact upper limits.
+
+The following measurements use the transitive workload from
+[project-reuse.py](project-reuse.py) with 128 leaf functions. Padding
+adds spaces inside each leaf body. Each edit changed one function,
+checked one and reused 130. Each pair alternates compiler order.
+The plan column is the median of per-command mean planning times.
+Median and nearest-rank p95 pool the measured edit times. CPU is the
+median for a whole command with its children, including warmup and cold
+work. All times are milliseconds, before → after.
+
+| Engine | Padding | Edits per build | Plan | Median | p95 | CPU per command |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| VM | 0 | 95 | 0.247 → 0.499 | 9.810 → 10.489 | 41.250 → 40.019 | 114.126 → 105.423 |
+| VM | 1024 | 95 | 4.548 → 0.890 | 52.090 → 61.007 | 95.098 → 98.331 | 436.299 → 433.351 |
+| Native | 0 | 10 | 0.205 → 0.189 | 164.318 → 153.145 | 256.021 → 230.732 | 569.696 → 631.406 |
+| Native | 1024 | 10 | 4.034 → 0.205 | 194.286 → 190.341 | 234.972 → 386.630 | 728.516 → 712.097 |
+
+Planning improved on the large bodies. The whole edit shows mixed
+results on this shared Linux x86-64 host under concurrent builds.
+In particular, the declaration phase still includes loading, validating
+and lexing the imports. The native sample is too small to characterize
+the tail. To repeat with two installations built at LLVM 19.1.7 O2,
+use the parent compiler and the compiler introducing these project reads.
+
+```sh
+for n in 0 1024
+do
+  python3 bench/project-reuse.py "$before" "$after" --body-padding "$n" \
+    --pairs 5 --samples 19 --native-samples 0 >"vm$n.json"
+  python3 bench/project-reuse.py "$before" "$after" --body-padding "$n" \
+    --pairs 2 --samples 9 --native-samples 5 --llc "$C100_LLC" --ld "$C100_LD" >"mixed$n.json"
+done
 ```

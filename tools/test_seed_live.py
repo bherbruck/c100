@@ -1722,6 +1722,41 @@ pub f64 large(){return 1e400;}
             assert final["semantic_checked"] == 1 and final["semantic_reused"] == 9, final
 
 
+def project_source_words(folder, backend=()):
+    """Compare large bodies on either side of a logical module boundary."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        project = Path(tmp)
+        entry, dep = project / "main.c100", project / "dep.c100"
+        head = "module app; import dep; i32 main(){return dep.value();"
+        entry.write_text(head + " " * 512 + "}")
+        prefix = "module dep; pub i32 value()"
+        body = "{return 1;" + " " * 768 + "}"
+        dep.write_text(prefix + body)
+        with live_session(cli, "--project", project, *backend) as ask:
+            assert ask("call main")["value"] == 1
+            revision = 1
+            for lane in range(8):
+                # Shift the module separator while preserving both bodies.
+                entry.write_text(" " * (lane+1) + head + " " * 512 + "}")
+                for digit in ("2", "x", "1"):
+                    # Keep the length fixed and put the change in a full block.
+                    at = 256 + lane*33
+                    changed = "{" + " " * (at-8) + "return " + digit + ";"
+                    changed += " " * (len(body)-len(changed)-1) + "}"
+                    dep.write_text(prefix + changed)
+                    if digit == "x":
+                        fail = ask(f"reload {revision}", False)
+                        assert fail["revision"] == revision and fail["diagnostics"][0]["code"] == "E0301", fail
+                        assert ask("call main")["value"] == 2
+                        continue
+                    row = ask(f"reload {revision}")
+                    revision += 1
+                    assert row["revision"] == revision, row
+                    assert (row["semantic_checked"], row["semantic_reused"]) == (1, 1), row
+                    assert ask("call main")["value"] == int(digit)
+
+
 def scalar_project_reuse(folder, backend=()):
     """Relocate unchanged scalar callers through both root and dependency edits."""
     cli = folder / "bin/c100"
@@ -2111,6 +2146,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
             live_generics(folder, backend)
         guarded_project(folder, backend)
+        project_source_words(folder, backend)
         scalar_project_reuse(folder, backend)
         floating_project_reuse(folder, backend)
         large_project_scopes(folder, backend)
