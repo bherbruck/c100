@@ -2157,11 +2157,14 @@ budget. The same bounds apply to [live tasks](#poll-a-task-in-a-live-interpreter
 ```sh
 bin/c100 interpret examples/modules.c100 --locked examples/modules.lock
 bin/c100 eval examples/modules.c100 --root examples --locked examples/modules.lock main
+bin/c100 eval examples/modules.c100 main --root examples --locked examples/modules.lock
 ```
 
-Both commands print `0`. Use the same project root, standard library
-and optional lock as for a build. Supply `--root DIR` and `--locked PIN`
-after the file, before the function name. Only functions declared
+All three commands print `0`. Use the same project root, standard library
+and optional lock as for a build. For `eval`, group `--root DIR` and
+`--locked PIN` together immediately before or immediately after the
+function name. The second form also works with the C99 driver. Pass
+scalar arguments or task options after the group. Only functions declared
 in the entry module can be selected. The whole graph is checked
 before the first instruction. A stale lock fails with E0304 and
 produces no result. Traps use offsets in the defining source file.
