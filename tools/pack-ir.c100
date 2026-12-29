@@ -2275,7 +2275,7 @@ type PublishWatch = fn(usize entry,usize lock,usize task)->void;
 bool watchArgs(usize stack,usize argc,usize file,usize locked,usize manual,
                ArgumentWord word,ArgumentByte fetch,WatchLeaf leaf,TaskOption matches,
                ServerSlot compiler,ServerSlot linker,ServerSlot proof,
-               WatchAction stage,StageProof observe,PrepareWatch prepare,PublishWatch publish) {
+               WatchAction stage,StageProof observe,PrepareWatch prepare,PublishWatch publish,CaptureDerived derive) {
     // At most two basenames, three native words, three proof words
     // and 68 words (including program and mode) for the action.
     if (stack==0 || argc>76 || file>1 || locked>1 || manual>file) { return false; }
@@ -2310,6 +2310,14 @@ bool watchArgs(usize stack,usize argc,usize file,usize locked,usize manual,
                 prefix=first;
             }
         }
+    }
+    // Only interactive file sessions have a terminal selector here.
+    // Foreground watches retain their complete action and proof.
+    if (manual==1 && argc==prefix+4 && matches(stack,prefix+3,64)) {
+        usize selector=word(stack,argc);
+        if (selector==0 || fetch(selector,0)==0) { return false; }
+        derive(stack,argc-3);
+        argc=argc-2;
     }
     if (!prepare(stack,prefix,argc-prefix,manual,matches,proof,stage,observe)) { return false; }
     publish(entry,lock,task);
@@ -2957,13 +2965,19 @@ isize startPair(usize stack,usize argc,TaskOption matches,ArgumentWord word,
         role=4;
         edit=word(stack,4);
     } else {
+        // Unguarded two-argument VM projects use the ordinary reader.
+        usize plain=2;
         if (tools) {
             first=3;
             if (!project) { first=4; }
-            if (argc!=first+1 && (argc!=first+4 || !proof(stack,first))) { return -1; }
+            plain=first+1;
+        }
+        if (argc==plain+2 && matches(stack,plain+1,64)) {
+            usize selector=word(stack,argc);
+            if (selector==0 || fetch(selector,0)==0) { return -1; }
+            derive=plain-1;
         } else {
-            // Unguarded two-argument VM projects use the ordinary reader.
-            if (argc!=5 || !proof(stack,1)) { return -1; }
+            if (argc!=plain && (argc!=plain+3 || !proof(stack,plain-1))) { return -1; }
         }
     }
     if (tools) {
@@ -3174,10 +3188,17 @@ isize editorService(usize stack,usize argc,TaskOption matches,LaunchService star
 // 3 for a project or 4 for a locked project. Other compiler commands
 // continue with proof and task selection.
 isize liveService(usize stack,usize argc,TaskOption matches,LaunchService serve,
-                  ServerSlot stage,ServerSlot proof,PublishServer publish,WatchRequest watch) {
+                  ServerSlot stage,ServerSlot proof,PublishServer publish,WatchRequest watch,
+                  CaptureDerived derive,ArgumentWord word,ArgumentByte fetch) {
     if (stack==0 || argc<3 || argc>67) { return -1; }
     if (matches(stack,2,40)) { // --live
         if (argc==3 || (argc==6 && proof(stack,2))) { return 1; }
+        if (argc==5 && matches(stack,4,64)) {
+            usize selector=word(stack,argc);
+            if (selector==0 || fetch(selector,0)==0) { return -1; }
+            derive(stack,2);
+            return 1;
+        }
         return -1;
     }
     if (matches(stack,2,86)) { // --client
@@ -4065,7 +4086,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==94) { ints=3; limit=7; }
     if (index==95) { ints=1; limit=2; }
     if (index==96) { ints=4; limit=8; }
-    if (index==97) { ints=5; limit=16; }
+    if (index==97) { ints=5; limit=17; }
     if (index==98) { ints=5; limit=15; }
     if (index==99) { ints=4; limit=10; }
     if (index==100) { ints=2; limit=7; }
@@ -4089,7 +4110,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==118) { ints=1; limit=3; }
     if (index==119) { ints=2; limit=7; }
     if (index==120) { ints=2; limit=7; }
-    if (index==121) { ints=2; limit=8; }
+    if (index==121) { ints=2; limit=11; }
     if (index==122) { ints=1; limit=2; }
     if (index==123) { ints=9; limit=10; }
     if (index==124) { ints=6; limit=10; }

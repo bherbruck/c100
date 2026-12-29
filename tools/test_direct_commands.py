@@ -925,12 +925,16 @@ def session_derivation(folder,zero):
         root=Path(tmp)
         app=root/"main.c100"
         project=("--project",root)
-        def trial(tool,source,options):
+        def trial(tool,source,options,interactive=False):
             def client(*args):
-                p=subprocess.run([tool,"client",name,*args],capture_output=True,
-                                 env=offline,check=True,timeout=10)
-                assert not p.stderr,p
-                return json.loads(p.stdout)
+                if interactive:
+                    p.stdin.write((" ".join(args)+"\n").encode())
+                    p.stdin.flush()
+                    return json.loads(p.stdout.readline())
+                response=subprocess.run([tool,"client",name,*args],capture_output=True,
+                                        env=offline,check=True,timeout=10)
+                assert not response.stderr,response
+                return json.loads(response.stdout)
             def edit(value,ok):
                 update=app.with_suffix(".new")
                 update.write_text(text.replace("return a + (b - a) / 2;",value))
@@ -956,20 +960,48 @@ def session_derivation(folder,zero):
 
             app.write_text(text)
             args=[tool,"serve",*source,"--session",name,*guard,*options]
-            with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=offline) as p:
+            if interactive:
+                args=[tool,"live",*source,*guard,*options]
+            with subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE,env=offline) as p:
                 try:
                     first=json.loads(p.stdout.readline())
                     assert first["ok"] and first["revision"]==1,first
                     assert first["activeCertificate"]==active(1),first
                     assert client("call","midpoint","40","48")["value"]==44
+                    if "--locked" in options:
+                        pins=options[options.index("--locked")+1]
+                        if source==project: pins=pins/"main.c100.lock"
+                        good=pins.read_bytes()
+                        pins.write_bytes(good[:-1])
+                        stale=client("reload","1")
+                        assert not stale["ok"] and stale["activeCertificate"]==active(1),stale
+                        assert "failedCertificate" not in stale,stale
+                        assert client("call","midpoint","40","48")["value"]==44
+                        pins.write_bytes(good)
                     assert edit("return a;",False)==44
                     assert edit("return a + (b - a) / 4;",True)==42
-                    assert client("stop")["activeCertificate"]==active(2)
+                    if interactive:
+                        p.stdin.write(b"quit\n")
+                        p.stdin.flush()
+                    else:
+                        assert client("stop")["activeCertificate"]==active(2)
                     assert p.wait(timeout=5)==0 and not p.stdout.read() and not p.stderr.read()
                 finally:
                     if p.poll() is None:
                         p.kill()
 
+        trial(zero,(app,),(),True)
+        for source in ((app,), (app,"--root",root), project):
+            options=()
+            if len(source)>1:
+                app.write_text(text)
+                pins=root/("pins" if source==project else "graph.lock")
+                entry=("--entry",) if source==project else ()
+                subprocess.run([cli,"lock",*source,*entry,"-o",pins],check=True,timeout=10)
+                options=("--locked",pins)
+            for backend in ((), native):
+                trial(cli,source,(*options,*backend),True)
         trial(zero,(app,),())
         trial(cli,(app,),())
         trial(cli,(app,),("--root",root,*native))
@@ -1014,8 +1046,11 @@ async i32 task() {
 
         app.write_text(text)
         # A stale or absent supplied proof is never a request to derive.
-        for source in ((app,),project):
-            args=[cli,"serve",*source,"--session",name]
+        for source in ((app,), (app,"--root",root), project):
+            p=subprocess.run([cli,"watch",*source,*guard],env=offline,capture_output=True,timeout=5)
+            assert p.returncode==2 and not p.stdout,p
+        for args in ([cli,"live",app], [cli,"live",app,"--root",root], [cli,"live",*project],
+                     [cli,"serve",app,"--session",name], [cli,"serve",*project,"--session",name]):
             supplied=("--require-cert","midpoint",root/"missing")
             for bad in (("--derive-cert",),("--derive-cert",""),("--derive-cert","bad name"),
                         (*guard,*guard),(*supplied,*guard),(*guard,*supplied),(*guard,"artifact")):
@@ -1036,7 +1071,7 @@ async i32 task() {
             result=json.loads(p.stdout)
             assert "activeCertificate" not in result
             assert result.get("failedCertificate") == (selector if size==14336 else None),size
-    print("Named sessions derived and replayed fresh evidence on each checked edit")
+    print("Interactive and named sessions derived and replayed fresh evidence on each checked edit")
 
 
 def run_trace_commands(folder, zero):

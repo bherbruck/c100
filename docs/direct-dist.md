@@ -2466,14 +2466,15 @@ Specify `--root DIR` for local imports, `--locked PIN` for a file
 lock, or both. With only a lock, local imports resolve relative to
 the source directory. The installed library has its own root.
 Add `--extend` immediately after the filename to allow new private
-helpers. One `--require-cert NAME[@RULE] CERT` and the two absolute
-`--native LLC LD` tool paths are optional. The
+helpers. To guard a function, supply one `--require-cert NAME[@RULE] CERT`
+or `--derive-cert NAME[@RULE]`. The two absolute `--native LLC LD`
+tool paths are optional. The
 [project rules](#reload-a-project-in-the-interpreter) apply to
 both execution modes.
 
 The raw forms are `--live-file ENTRY` and
 `--live-file-locked ENTRY PIN`. Supply basenames only, then the
-optional native triple, then the optional certificate triple.
+optional native triple, then the optional proof arguments.
 Descriptor 3 grants the import root, 4 the installation root,
 5 the lock's parent when locked, and 6 the entry's parent.
 The compiler opens the entry and lock beneath these directories
@@ -2628,6 +2629,33 @@ Raw clients append the same three arguments to `--live-project` or
 [foreground file watches](#watch-a-file-in-the-interpreter),
 [project watches](#watch-a-project-in-the-interpreter) and
 [shared project servers](#share-a-project-entry).
+
+### Derive evidence during interactive edits
+
+For either backend, `live FILE` (with or without `--root`) and
+`live --project DIR` also accept `--derive-cert NAME[@RULE]`. Choose one
+proof option. A failed supplied certificate never triggers derivation.
+The worker validates the graph and lock, derives fresh evidence from
+the candidate and independently replays it before native emission or
+publication. Foreground `watch` still requires a file for proof guards.
+
+```sh
+mkdir -p build/guarded
+cp examples/midpoint.c100 build/guarded/main.c100
+bin/c100 lock --project build/guarded --entry -o build/guarded.lock
+bin/c100 live --project build/guarded --locked build/guarded.lock \
+    --derive-cert midpoint@ordered-quotient-v1
+```
+
+Try `call midpoint 40 48`. It returns 44. Change the function's return
+statement to `return a;` and send `reload 1`. The proof fails and
+`failedCertificate` names the function. The response's
+`activeCertificate` still describes revision 1. Use
+`return a + (b - a) / 4;` and send `reload 1` again. Revision 2
+returns 42 for the same call. Use `status` to inspect the active
+certificate and `quit` to stop. The proof covers only the selected
+claim. The example's separate assertion in `main` is still checked
+when invoked.
 
 ## Evaluate a function
 
