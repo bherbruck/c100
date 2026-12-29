@@ -29728,6 +29728,20 @@ bool ivShiftFact(i32 ty,IvLine moved,i32 test,bool yes,i32 depth) {
     return ivShiftEdge(ty,moved,b,a,op==LE);
 }
 
+// k*(x+a) lies between k*x and k*x+h when k>0 and
+// 0<=a<=h/k. Compare the quotient instead of multiplying in
+// the checker. Both endpoints must have passed the same width.
+bool ivEarlierProduct(i32 ty,i32 ref,i32 prior) {
+    if (integerWidth(ty)>=0 || ivTerm(ref,0)!=42) { return false; }
+    i64 k=ivKnown(ivTerm(ref,1));
+    if (k<=0) { return false; }
+    IvLine beginShift=ivSignedShift(ty,ivTerm(ref,2));
+    IvLine end=ivSignedShift(ty,prior);
+    if (beginShift.atom<=0 || end.atom<=0 || beginShift.offset<0 || end.offset<0) { return false; }
+    return ivTerm(end.atom,0)==42 && ivKnown(ivTerm(end.atom,1))==k &&
+        ivTerm(end.atom,2)==beginShift.atom && beginShift.offset<=end.offset/k;
+}
+
 // A previous successful runtime guard must dominate this site. Compare
 // both endpoints with the destination type. Limit the path search even
 // for large straight-line functions containing repeated expressions.
@@ -29755,7 +29769,7 @@ bool ivEarlierGuard(i32 ty,i32 ref) {
                 ivTerm(ivTerm(hi,2),0)==IV_HIGH && ivTerm(ivTerm(hi,2),4)==ty &&
                 ivTerm(lo,2)==ivTerm(hi,1)) {
                 i32 prior=ivTerm(hi,1);
-                if (ivSameMath(ref,prior,0)) { return true; }
+                if (ivSameMath(ref,prior,0) || ivEarlierProduct(ty,ref,prior)) { return true; }
                 // A completed negative shift of x in this same
                 // signed width rules out MIN. Thus -x is defined.
                 if (integerWidth(ty)<0 && ivTerm(ref,0)==45 && ivKnown(ivTerm(ref,1))==0) {
@@ -30668,6 +30682,103 @@ bool ivAfterShift(i32 ty,i32 ref) {
         ivFitsRange(ty,IvRange{lo:r.lo+k,hi:r.hi+k});
 }
 
+// Seek x+need<=y along at most three selected signed comparisons.
+// A zero left reference means the number zero. A zero right reference
+// means the signed maximum. Neither stands for an unavailable operand.
+// Follow exact typed snapshots, with one shared work budget per goal.
+bool ivStepFact(i32 ty,i32 x,i64 need,i32 y,i32 links,i32 test,bool yes,i32 depth) {
+    if (test==0 || depth>12 || iv(IV_RELATIONS)<=0) { return false; }
+    ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (op==33) { return ivStepFact(ty,x,need,y,links,a,!yes,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        return ivStepFact(ty,x,need,y,links,a,yes,depth+1) ||
+            ivStepFact(ty,x,need,y,links,b,yes,depth+1);
+    }
+    if (op!=60 && op!=LE) { return false; }
+    if (!yes) { i32 tmp=a; a=b; b=tmp; }
+    if (x==0) { if (ivKnown(a)!=0) { return false; } }
+    else { if (a!=x) { return false; } }
+    if (a==b || !ivSignedEndpoint(b,ty)) { return false; }
+    if ((op==60)==yes) { need=need-1; }
+    return ivSignedStep(ty,b,need,y,links-1);
+}
+
+bool ivSignedStep(i32 ty,i32 x,i64 need,i32 y,i32 links) {
+    if (x!=0 && need<=0 && (x==y || y==0)) { return true; }
+    if (links<=0) { return false; }
+    i32 f=iv(IV_CHAIN);
+    while (f!=0 && iv(IV_RELATIONS)>0) {
+        ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+        ivTick();
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_SOURCE && ivStepFact(ty,x,need,y,links,test,ivFact(f,7)!=0,0)) {
+            return true;
+        }
+        if (y==0 && ivFact(f,0)==IV_SAFE && ivFact(f,7)!=0 && ivTerm(test,0)==AND) {
+            i32 high=ivTerm(test,2);
+            i32 limit=ivTerm(high,2);
+            if (ivTerm(high,0)==LE && ivTerm(limit,0)==IV_HIGH && ivTerm(limit,4)==ty) {
+                IvLine moved=ivSignedShift(ty,ivTerm(high,1));
+                if (moved.atom==x && moved.offset>=need) { return true; }
+            }
+        }
+        f=ivFact(f,4);
+    }
+    return false;
+}
+
+// Select y<=x-c (or its strict form) on a path known to have
+// evaluated the comparison. A true disjunction supplies neither arm.
+bool ivDifferenceFact(i32 ty,i32 x,i32 y,i32 test,bool yes,i32 depth) {
+    if (test==0 || depth>12 || iv(IV_RELATIONS)<=0) { return false; }
+    ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (op==33) { return ivDifferenceFact(ty,x,y,a,!yes,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        return ivDifferenceFact(ty,x,y,a,yes,depth+1) || ivDifferenceFact(ty,x,y,b,yes,depth+1);
+    }
+    if (op!=60 && op!=LE) { return false; }
+    if (!yes) { i32 tmp=a; a=b; b=tmp; }
+    return a==y && ivTerm(b,0)==45 && ivTerm(b,5)==ty &&
+        ivTerm(b,1)==x && ivSignedEndpoint(ivTerm(b,2),ty);
+}
+
+bool ivSignedPath(i32 ty,i32 ref) {
+    i32 op=ivTerm(ref,0);
+    i32 x=ivTerm(ref,1);
+    i32 y=ivTerm(ref,2);
+    if (!ivSignedEndpoint(x,ty)) { return false; }
+    if (op==43 && ivKnown(y)>0) {
+        ivSet(IV_RELATIONS,128);
+        return ivSignedStep(ty,x,ivKnown(y),0,2);
+    }
+    // Once c-b is checked, x+(c-b) lies between c-b and c
+    // if 0<=x<=b. Each endpoint must have the result type.
+    if (op==43 && ivTerm(y,0)==45 && ivTerm(y,5)==ty &&
+        ivSignedEndpoint(ivTerm(y,1),ty) && ivSignedEndpoint(ivTerm(y,2),ty)) {
+        ivSet(IV_RELATIONS,128);
+        return ivSignedStep(ty,0,0,x,3) && ivSignedStep(ty,x,0,ivTerm(y,2),2);
+    }
+    // Similarly, 0<=y<=x-c puts x-y between c and x.
+    if (op!=45 || !ivSignedEndpoint(y,ty) || !ivLower(y,0)) { return false; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    ivSet(IV_RELATIONS,96);
+    while (f!=0 && iv(IV_RELATIONS)>0) {
+        ivTick();
+        if (ivFact(f,0)==IV_SOURCE &&
+            ivDifferenceFact(ty,x,y,ivFact(f,1),ivFact(f,7)!=0,0)) { return true; }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return false;
+}
+
 // Keep the original direct bound when it suffices. The optional
 // one-hop retry shares a bounded relation budget across both operands.
 bool ivRangeFits(i32 ty,i32 ref) {
@@ -30677,7 +30788,7 @@ bool ivRangeFits(i32 ty,i32 ref) {
     if (integerWidth(ty)>=0 || (op!=43 && op!=45 && op!=42)) { return false; }
     ivSet(IV_RELATIONS,96);
     if (ivFitsRange(ty,ivLimits(ref,0,true)) ||
-        (op!=42 && (ivScaledOffset(ty,ref) || ivAfterShift(ty,ref)))) { return true; }
+        (op!=42 && (ivScaledOffset(ty,ref) || ivAfterShift(ty,ref) || ivSignedPath(ty,ref)))) { return true; }
     // Deep selected predicates can exhaust the shared path budget
     // before reaching an outer bound on the second addend.
     if (op!=43 || ivTerm(ivTerm(ref,1),0)!=IV_VAR || ivTerm(ivTerm(ref,2),0)!=IV_VAR) { return false; }

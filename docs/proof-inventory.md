@@ -1165,6 +1165,45 @@ drivers now differ by 11 stage-zero-only and 72 standalone-only
 proofs. The standalone inventory still reports five refutations
 and 4,752 unknown results.
 
+### Paths between signed endpoints
+
+A bounded walk follows up to three signed comparisons. Each edge
+uses exact snapshots and a selected comparison. Only a strict edge
+contributes a unit of separation. For example, `i<=n` and a successful
+`n+2` justify `i+2`, while `i<=n` and `n+1` leave it unresolved.
+If `0<=x<=b` and `c-b` has already succeeded, then `x+(c-b)` lies
+between `c-b` and `c`. Similarly, `0<=b<=x-c` places `x-b` between
+`c` and `x`. The endpoints must have the same signed type.
+
+For positive literal `k` and nonnegative offsets `a` and `h`,
+`k*(x+a)` lies between `k*x` and `k*x+h` when `a<=h/k`. Both
+endpoints have to pass their own guards. The checker compares the
+quotient to avoid multiplying two constants. The `signed_steps`
+tests exhaust the signed byte range for 54 scaled expressions,
+checking the first failing operation in evaluation order. They
+also cover a changed snapshot, reversed comparisons and the
+earlier guards' exact trap locations.
+
+This closes six more of the original 28 differences. On the fixed
+`8ba14685` input, standalone proves 5,266 of 10,017 visits. There are
+five refutations and 4,746 unknown decisions. It gains 24 proofs in
+total over `32e3d91c`, with no proof or visit lost. All 24 have
+satisfiable standalone premises and unsatisfiable negated goals
+under those premises in the independent Z3 check. There are 72
+standalone-only decisions. Five stage-zero-only decisions remain.
+Two have no predicate after a refuted conversion in ordinary source
+analysis of the placeholder input operation. Three have inconsistent
+standalone premises, in `signatureType`, `certPredicateValue` and
+`navArguments`. None of those differences justify treating a false
+premise as evidence for another check.
+
+Using the `compiler/seed.c100` revision introducing
+`ivEarlierProduct` as ordinary source, both checkers visit 10,192
+obligations. Standalone gains 25 proofs from 5,296 to 5,321 on
+identical input, all confirmed by both independent queries. Stage
+zero proves 5,254. Seven stage-zero-only and 74 standalone-only
+decisions remain on that input.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
