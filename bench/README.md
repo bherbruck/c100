@@ -1,5 +1,10 @@
 # Application and compiler measurements
 
+The [paired shift measurements](shifts.md) compare all six workloads
+in three layouts. With llc alone, insertion sort now met the 2× CPU
+target in all three. The original sieve measured 3.11× optimized C.
+[Very short calls](short.md) have separate ABI costs.
+
 The [0.124 measurements](pipeline-0.124.md) cover issues #3 and #4,
 including per-workload combined/split ratios, object size and build cost.
 
