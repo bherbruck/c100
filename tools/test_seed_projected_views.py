@@ -158,6 +158,7 @@ u8 rhs(){#check(false);return 0;}
 """
 LOCAL = "auto a=make();"
 HEAP = "auto p=alloc(make());"
+CAPTURE = HEAP+"auto q=&p.data[0];auto f=fn[q]()->u8{return *q;};auto g=f;"
 ARRAY = "Table a=[make(),make()];"
 TABLE = "own Table* t=alloc([make(),make()]);"
 BOX = "auto b=Box{items:[make(),make()]};"
@@ -199,6 +200,11 @@ CASES = {
         HEAP+"auto x=&mut view_mut(p.data,0,2)[drop(move p)];",
         HEAP+"auto q=&view(p.data,0,2)[change(&mut *p)];"
              "auto f=fn[q]()->u8{return *q;};auto g=f;free(p);auto x=g();",
+        # The captured element is live at the move for a shared view,
+        # at the field for a mutable view and dead on a disjoint exit.
+        CAPTURE+"auto x=view(p.data,0,2)[drop(move p)];auto y=g();",
+        CAPTURE+"auto x=view_mut(p.data,0,2)[drop(move p)];auto y=g();",
+        CAPTURE+"if(p.n==0){auto x=view_mut(p.data,0,2)[drop(move p)];return 0;}auto y=g();free(p);",
         HEAP+"auto v=view_mut(p.data,0,drop(move p));",
         HEAP+"use(view(p.data,0,1),drop(move p));",
         HEAP+"view_mut(p.data,0,2)[1]=cast<u8>(drop(move p));",
@@ -248,6 +254,11 @@ def main():
             ("slice<u8> escape(Item x){return view(x.data,0,1);}", "E0500"),
             ("#pure u8 bad(own Item* p){auto v=view(p.data,0,1);auto x=v[0];free(p);return x;}", "E0600"),
             ("async u8 wait(){auto a=make();auto v=view(a.data,0,2);await yield_now();return v[1];}", "E0500"),
+            ("async usize delay(){return 0;}async i32 test(){"+CAPTURE+
+             "auto x=view_mut(p.data,0,2)[await delay()];auto y=g();free(p);return 0;}", "E0500"),
+            ("async usize delay(){return 0;}async i32 test(){"+CAPTURE+
+             "if(p.n==0){auto x=view_mut(p.data,0,2)[await delay()];free(p);return 0;}"
+             "auto y=g();free(p);return 0;}", "E0500"),
             ("#terminates void proof(Item a){auto v=view(a.data,0,3);}", "E0700"),
         ]:
             src.write_text(PREFIX+declaration)
