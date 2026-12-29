@@ -544,6 +544,100 @@ def zero_budget_queries(cli, zero):
         assert run(cli, *args, *options) == run(zero, *args, *options)
 
 
+def positive_budget_files(cli, zero, trace):
+    """One timed symbolic traversal followed by exact cutoff and graph replay."""
+    root = work / "timed files"
+    root.mkdir()
+    path = root / "library.c100"
+    flags = ("prove", path, "--timeout", "5000")
+    path.write_text("module library;void f(){#check(true);#check(true);}")
+    for strict in ((), ("--strict",)):
+        current = report(cli, *flags, *strict, "--json", trace=trace and not strict, quiet=True)
+        reference = report(zero, *flags, *strict, "--json")
+        assert not current["timeout"] and current["proved"] == 2
+        for key in ("strict", "diagnostics", "obligations", "revision"):
+            assert current[key] == reference[key], key
+        assert current == report(cli, "prove", path, *strict, "--timeout", "9223372036854775807", "--json")
+        assert run(cli, *flags, *strict) == run(zero, *flags, *strict)
+    out = root / "cert"
+    out.write_text("original")
+    for bad in (("00",), ("01",), ("-1",), ("+1",), ("R0",), ("9223372036854775808",),
+                ("5", "--timeout", "0"), ("5", "--certify", "f", "-o", out),
+                ("5", "--certificate-coverage")):
+        assert not run(cli, "prove", path, "--json", "--timeout", *bad, status=2)
+    assert out.read_text() == "original"
+
+    # Reproduce deadline transitions deterministically, including failure of
+    # the first sample and of the read *after* a successful decision.
+    if trace:
+        def interrupted(when, *options, status=1):
+            p = subprocess.run([shutil.which("strace"), "-f", "-qq", "-e", "trace=clock_gettime",
+                                "-e", f"inject=clock_gettime:error=EIO:when={when}", cli, *flags,
+                                *options, "--json"], cwd=work, env=OFFLINE, capture_output=True, timeout=20)
+            assert p.returncode == status and b"CLOCK_PROCESS_CPUTIME_ID" in p.stderr, p
+            # No clock reads on replay, or after the deadline has latched.
+            assert p.stderr.count(b"CLOCK_PROCESS_CPUTIME_ID") == when, p.stderr
+            return json.loads(p.stdout)
+
+        for when in (1, 2, 3):
+            row = interrupted(when, "--strict")
+            assert row == report(cli, "prove", path, "--timeout", "0", "--strict", "--json", status=1)
+        guarded = interrupted(4, status=0)
+        assert guarded["timeout"] and guarded["proved"] == guarded["unknown"] == 1
+        assert guarded["obligations"][1]["enforcement"] == "guarded"
+        path.write_text("module library;void f(){#check(false);#check(true);}")
+        row = interrupted(4, "--strict")
+        assert [d["message"] for d in row["diagnostics"]] == ["check refuted", "check unknown (timeout)"]
+        path.write_text("module library;void f(){#prove(true);}")
+        assert interrupted(2)["unknown"] == 1  # mandatory even in ordinary mode
+        path.write_text("module library;i32 f(){return 0;}")
+        assert not interrupted(1, status=0)["timeout"]
+        path.write_text("module library;void f(bool x){if(x){return;}}")
+        assert interrupted(2, status=0)["timeout"]
+
+    # Exercise actual expiration too. The exact prefix depends on CPU speed.
+    path.write_text("module library;void f(){" + "#check(true);" * 1500 + "}")
+    row = report(cli, "prove", path, "--strict", "--timeout", "1", "--json", status=1)
+    assert row["timeout"] and row["unknown"] and row["proved"] + row["unknown"] == 1500
+
+    leaf, pin = root / "leaf.c100", root / "lock"
+    leaf.write_text("module leaf;pub i32 get(){return 1;}")
+    path.write_text("module library;import leaf;i32 f(){return leaf.get();}")
+    run(zero, "lock", path, "-o", pin)
+    pinned = (*flags, "--root", root, "--locked", pin)
+    assert run(cli, *pinned) == run(zero, *pinned)
+    # Mutate a dependency after the checked first frame and before replay.
+    # Neither a changed graph nor a stale lock may publish the first result.
+    bindir = root / "bin"
+    bindir.mkdir()
+    shutil.copy2(cli, bindir / "c100")
+    (bindir / "c100-plan").symlink_to(cli.with_name("c100-plan"))
+    (root / "std").symlink_to(cli.parent.parent / "std")
+    proxy = bindir / "c100-ir"
+    proxy.write_text("""#!/bin/sh
+case ${7-} in R*) printf '// changed' >> "$5/leaf.c100" || exit 2 ;; esac
+exec "$STREAM" "$@"
+""")
+    proxy.chmod(0o700)
+    original = leaf.read_bytes()
+    for command in ((*flags, "--root", root, "--json"), pinned):
+        p = subprocess.run([bindir / "c100", *command], cwd=work, capture_output=True,
+                           env=dict(OFFLINE, STREAM=cli.with_name("c100-ir")), timeout=20)
+        assert leaf.read_bytes() == original + b"// changed"
+        assert p.returncode == 2 and not p.stdout and b"incomplete" in p.stderr, p
+        leaf.write_bytes(original)
+    assert run(cli, *pinned) == run(zero, *pinned)
+    leaf.write_text(leaf.read_text() + "// changed")
+    for tool in (cli, zero):
+        rejected = report(tool, *pinned, "--json", status=1)
+        assert "inventory" not in rejected and rejected["diagnostics"][0]["code"] == "E0304"
+        assert not run(tool, *pinned, status=1)
+
+    std = cli.parent.parent / "std/core.c100"
+    for mode in ((), ("--json",), ("--strict",), ("--strict", "--json")):
+        assert run(cli, "prove", std, "--timeout", "5000", *mode) == run(cli, "prove", std, *mode)
+
+
 def strict_expired_files(cli, zero, trace):
     """A file inventory may combine strict and zero budget without a main."""
     root = work / "strict file limits"
@@ -605,6 +699,11 @@ def strict_expired_files(cli, zero, trace):
     for mode in ("7", "?", "K", "O"):
         for fields in ((), ("", root, cli.parent.parent)):
             proc = frame(mode, *fields)
+            assert proc.returncode == 2 and not proc.stdout, (mode, fields, proc)
+    for mode in ("8", "9", "T", "U", "<", "=", "X", "Y"):
+        for fields in ((), ("0",), ("00",), ("R",), ("R01",), ("R2147483647",),
+                       ("-1",), ("9223372036854775808",), ("5", "R0")):
+            proc = frame(mode, path, root, cli.parent.parent, *fields)
             assert proc.returncode == 2 and not proc.stdout, (mode, fields, proc)
     for mode in ("7", "K"):
         proc = frame(mode, path, root, cli.parent.parent)
@@ -1040,6 +1139,7 @@ if __name__ == "__main__":
         finite_domains(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_inputs(opts.cli.resolve(), opts.zero.resolve())
         zero_budget_queries(opts.cli.resolve(), opts.zero.resolve())
+        positive_budget_files(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         strict_expired_files(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)

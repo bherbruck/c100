@@ -24,11 +24,15 @@ mandatory checks remain unknown. Ordinary mode keeps runtime guards for
 optional unknown or refuted checks. Strict mode blocks any obligation
 without a positive decision. Read the `blocked` count and each obligation's
 `enforcement` field. An exit status of zero can still include guarded
-checks in ordinary mode. Standalone file proofs accept either `--strict`
-or `--timeout 0`. Positive budgets are unavailable. Omit `--json` for a text
+checks in ordinary mode. Standalone file proofs accept `--strict`,
+`--timeout MS` or both. A positive budget measures process CPU time during
+symbolic analysis. A missed deadline or clock failure leaves remaining
+supported decisions unknown. Omit `--json` for a text
 report with one line per obligation and a summary. Text reports use the
 same [two-pass comparison](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
-as project entries. They escape control bytes in filenames.
+as project entries. Positive budgets replay the cutoff in the second pass
+and compare both reports and source graphs. Text reports escape control
+bytes in filenames.
 
 Use `--root DIR` to select an import root and `--locked PIN` to require
 an exact graph. For ordinary JSON file proofs the adapter snapshots the

@@ -1648,9 +1648,29 @@ can be combined in either order for a file or a project entry.
 For example, `bin/c100 prove examples/midpoint.c100 --strict --timeout 0 --json`
 reports the blocked obligations and exits 1. File proofs use the same
 two-pass check for this combination, including files without a `main`
-and installed standard modules. Positive inventory time budgets are
-unavailable. The ordinary inventory keeps runtime guards on optional
-unknowns. It does not issue a certificate.
+and installed standard modules. The ordinary inventory keeps runtime
+guards on optional unknowns. It does not issue a certificate.
+
+For a file inventory, `bin/c100 prove examples/midpoint.c100 --strict --timeout 5000 --json`
+allows five seconds of process CPU time for symbolic analysis. Use a
+canonical decimal number of milliseconds from 0 through 9223372036854775807.
+Parsing, mandatory checks, numerical verification, rendering and graph
+revalidation fall outside this budget. It does not bound wall time.
+Project entry inventories still accept only the zero budget. Certificate
+issuance, replay and coverage do not accept a time budget.
+
+The first traversal samples Linux `CLOCK_PROCESS_CPUTIME_ID` before
+symbolic analysis and at decision points, including after checking
+supported predicates. An expired, unreadable or decreasing sample or
+elapsed time beyond the clock adapter's 2147483646 ms range latches a
+timeout at the affected decision. Earlier verdicts stand. The second
+traversal uses the first timed-out poll number (or zero for no expiry),
+so independent timing jitter cannot change the cutoff. Publication
+requires byte-identical reports and complete source graphs from both
+passes. The poll number is private and cannot be supplied as a CLI
+budget. Proof strength and the analysis cost per decision can differ
+between compilers, so a given positive budget need not expire at the
+same obligation as in stage zero.
 
 A zero budget sets the JSON `timeout` flag and adds `(timeout)` to the
 text summary only when the verifier consults the exhausted budget.

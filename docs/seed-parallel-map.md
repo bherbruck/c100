@@ -387,6 +387,17 @@ errors fail the exchange. The LLVM adapters for these policies supply
 acquire loads, the two Linux futex operations and the processor pause.
 The C100 code makes the retry, completion and failure decisions.
 
+The `//+crew` group manages reusable teams. `addTicket` reserves the
+256 MiB stack range once, releases a mapping at address zero and
+records each successful clone before waiting for readiness. This
+keeps a worker reachable for cleanup if the handshake fails.
+`stopTicket` checks the TID before polling readiness. It yields while
+a submission is still active, publishes the stop request and joins
+even if the wake fails. After every recorded slot has drained,
+`releaseTickets` detaches the arena and claim pointers before
+unmapping. Failure of an earlier join still permits cleanup and
+prevents a successful shutdown result.
+
 Use stream options `--threads-once` or `--threads-once-result` to
 compare fresh teams on the same single module. These workers read
 input directly under the caller's loan and exit before the map

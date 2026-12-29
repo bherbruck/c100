@@ -2599,6 +2599,7 @@ const i32 ENTRY_PROOF=157;
 const i32 TEXT_INVENTORY=231;
 const i32 STRICT_EXPIRED_JSON=304;
 const i32 STRICT_EXPIRED_TEXT=305;
+const i32 TIMED_INVENTORY=306; // +1 strict, +2 text
 const i32 PROJECT_COVERAGE=158;
 i32 projectProofPlan(i32 cursor,bool issue) {
     i32 end=editorDirectory(cursor+1);
@@ -2771,8 +2772,16 @@ i32 certificatePlan(i32 command, i32 cursor) {
         send(count); send(root); send(pin); send(0);
         return finiteActions(finite,timeoutArg,inventory==STRICT_INVENTORY,report);
     }
-    if (timeoutArg!=0 && !expired) { return 2; }
     if (issue && !scan && name==0 && output==0 && cache==0) {
+        send(count); send(root); send(pin); send(0);
+        if (timeoutArg!=0 && !expired) {
+            bindArgument(TIMED_INVENTORY,timeoutArg);
+            i32 action=TIMED_INVENTORY;
+            if (inventory==STRICT_INVENTORY) { action=action+1; }
+            if (!report) { action=action+2; }
+            send(action);
+            return io_finish();
+        }
         if (expired && inventory==STRICT_INVENTORY) {
             inventory=STRICT_EXPIRED_JSON;
             if (!report) { inventory=STRICT_EXPIRED_TEXT; }
@@ -2780,7 +2789,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
             if (expired) { inventory=ZERO_INVENTORY; }
             if (!report) { inventory=TEXT_INVENTORY+(inventory-INVENTORY); }
         }
-        send(count); send(root); send(pin); send(0); send(inventory);
+        send(inventory);
         return io_finish();
     }
     // A strict certificate includes a graph-wide inventory check.
