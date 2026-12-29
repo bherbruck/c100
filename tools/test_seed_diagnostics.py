@@ -2893,6 +2893,20 @@ def termination_cycles(cli, zero):
         compare(worker("caller", "a(x)") + a + b, 3)
         compare(a + worker("b", "a(x)", False), 1)
         compare(a + worker("b", "x"), 0)
+
+        # The same call can require two different obligations. Reversing
+        # declarations also reverses the traversal order at that span.
+        guarded = a.replace("{", "#requires(x <= 4294967290){")
+        inferred = worker("b", "a(x)", False)
+        for graph, count in [(guarded + b, 6), (b + guarded, 6),
+                             (guarded + inferred, 3), (inferred + guarded, 3),
+                             (guarded + b.replace("{", "#requires(x <= 2){"), 7),
+                             (guarded + b + worker("c", "b(x)"), 9)]:
+            path.write_text("module app; /* λ */\r\n" + graph)
+            expected, actual = [json.loads(run(cc, "check", path, "--json", status=1))
+                                for cc in (zero, cli)]
+            assert actual == expected, (graph, expected, actual)
+            assert len(actual["diagnostics"]) == count, actual
         for n in (49, 50, 51):
             compare("".join(worker(f"f{i}", f"f{i}(x)") for i in range(n)), n)
         # A cycle in a dependency and another in its importer retain
