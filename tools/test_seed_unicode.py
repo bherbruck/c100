@@ -87,6 +87,21 @@ i32 main(){
         Ok(point)=>{return 2;}
         Err(code)=>{#check(code==position.PositionError.InvalidUtf8);}
     }
+    // Multiple ASCII runs after 2-, 3- and 4-byte scalars, then a
+    // continuation error. The decoder must stop at the view boundary.
+    u8[17] mix=[65,194,162,65,66,226,130,172,67,240,159,152,128,68,69,194,127];
+    match(utf8.validate(view(mix,0,15))){
+        Ok(n)=>{#check(n==9);}
+        Err(code)=>{return 3;}
+    }
+    match(utf8.validate(view(mix,0,16))){
+        Ok(n)=>{return 4;}
+        Err(code)=>{#check(code==utf8.Utf8Error.Truncated);}
+    }
+    match(utf8.validate(view(mix,0,17))){
+        Ok(n)=>{return 5;}
+        Err(code)=>{#check(code==utf8.Utf8Error.InvalidContinuation);}
+    }
     return check_first(data);
 }
 """)
@@ -109,15 +124,24 @@ i32 main(){
         ("offset + 4", "offset + 5"),
         ("lead - 224", "lead - 225"),
         ("lead - 240", "lead - 241"),
-        ("offset + 2])?", "offset + 3])?"),
+        ("offset + 2];", "offset + 3];"),
+        ("third < 128 ||", "third < 127 ||"),
+        ("third - 128", "third - 129"),
+        ("fourth < 128 ||", "fourth < 127 ||"),
+        ("fourth - 128", "fourth - 129"),
+        ("usize i = start + 1;", "usize i = start + 2;"),
+        ("i < bytes.len &&", "i <= bytes.len &&"),
+        ("count = end - (offset - count)", "count = end - (count - offset)"),
         ("next <= offset", "next < offset"),
         ("next <= offset ||", "next <= offset &&"),
         ("offset = next;", "offset = offset;"),
         ("count = count + 1;", "count=count+1;count=count+1;"),
         ("scalar.next;", "scalar.next+1;"),
         ("value: value,", "value: 1/0,"),
-        ("continuation(u8 byte) {", "continuation(u8 byte) #requires(byte>0) {"),
-        ("continuation(u8 byte) {", "continuation(u8 byte) #ensures(false) {"),
+        ("decode(slice<u8> bytes, usize offset) {",
+         "decode(slice<u8> bytes, usize offset) #requires(offset>0) {"),
+        ("decode(slice<u8> bytes, usize offset) {",
+         "decode(slice<u8> bytes, usize offset) #ensures(false) {"),
     ):
         mutate(UTF, old, new)
 

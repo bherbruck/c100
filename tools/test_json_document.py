@@ -49,8 +49,10 @@ def oracle(raw):
 def samples():
     for n in range(5):
         for pieces in product([b"0", b'"x"', b"true", b",", b":", b"[", b"]", b"{", b"}"], repeat=n):
-            raw = b" ".join(pieces)
-            yield raw, oracle(raw)
+            # Exercise both adjacent punctuation and the whitespace path.
+            for sep in (b"", b" "):
+                raw = sep.join(pieces)
+                yield raw, oracle(raw)
     for value in [None, False, True, 412, -0.21, "a😀b", {"a": [0, {}, None, False]},
                   [1, 2, {"x": ["", -1.73e25], "y": []}], {"a": {"b": [{"c": True}]}}]:
         for ascii_only in (True, False):
