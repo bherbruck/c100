@@ -601,3 +601,25 @@ which endpoints close before the first readiness signal, including
 descriptor reuse during growth and a failed inherited close. See the
 [pool measurements](../bench/pool.md) for dispatch, copy and geometry
 workloads.
+
+### Buffered output
+
+The `//+flow` block supplies `flushOutput` for Linux x86-64 text
+executables and compiler tools. The caller supplies a live, readable
+buffer for the duration of the call. The C100 policy checks the channel,
+the 64 MiB limit and address wrap before handing each remaining range
+to the Linux write primitive. It advances only after a positive count
+within the requested range and retries an interrupted call at the same
+offset. A zero count, oversized result or other error stops the loop.
+Failure on standard output ends the tool with status 2. Bytes already
+written to a pipe cannot be withdrawn. Diagnostic output is best effort
+so a closed error descriptor cannot change a reported source error or
+trap to a tool failure. Signal delivery, including SIGPIPE, follows the
+calling process's signal disposition. This policy applies to blocking
+output. It does not wait for a nonblocking descriptor to become writable.
+
+The [stream tests](../tools/test_seed_stream.py) interrupt delivery
+after four bytes, then check the exact remaining offset, length and
+payload. Other cases force failure after that prefix at both optimization
+settings. The [policy tests](../tools/test_seed_parallel_native.py) compare
+the VM and native behavior with the cold implementation.
