@@ -65,6 +65,20 @@ i64 dial(i64 until,i64 timer) {
 }
 i64 denied_dial(i64 until,i64 timer) {return -13;}
 
+i64 stopped(){return 0;}
+void service_lifetime(net.Budget budget) {
+    auto service=net.Service{clock:clock,wait:wait,next:dial,close:close_key,stop:stopped,handle:handle};
+    auto plain=net.serve_peers(service,2,budget);
+    #check(plain.count==2 && plain.error==0);
+    auto stages=net.TlsStages{handshake:connected,finish:connected};
+    auto secure=net.serve_tls(service,stages,2,budget);
+    #check(secure.count==2 && secure.error==0);
+    service.handle=reject_peer;
+    stages.finish=no_close;
+    auto failed=net.serve_tls(service,stages,1,budget);
+    #check(failed.count==0 && failed.error==-32);
+}
+
 void peer_lifetime(net.Budget budget) {
     auto client=net.Client{clock:clock,wait:wait,dial:dial,close:close_key,handle:handle};
     #check(net.with_peer(client,budget)==0);
@@ -175,6 +189,7 @@ i32 main() {
     #check(budget.until==20);
     lifetime(budget);
     peer_lifetime(budget);
+    service_lifetime(budget);
     server_lifetime(budget);
     file_lifetime(budget);
     datagram_lifetime();
