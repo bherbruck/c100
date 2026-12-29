@@ -360,11 +360,30 @@ def pooled_faults(folder, ir, text, level, tools):
     first = text.index("parallel_")
     last = text.index(";", first)
     assert command([abnormal], status=101) == f"T0007 at [{first},{last})\n".encode()
+    if text == BATCH:
+        # A byte alone cannot grant work or let the owner inspect
+        # staged output. Force the wrong release value on each side.
+        publish = b"store atomic i32 %word, ptr %p release, align 4"
+        assert observed_ir.count(publish) == 1
+        for value in (b"1", b"2"):
+            stale = observed_ir.replace(publish, publish.replace(b"%word", value))
+            _, failed = compile_module(folder, "stale", stale, level, tools)
+            assert command([failed], status=101) == f"T0007 at [{first},{last})\n".encode()
+        # Interrupt the initial send and read in each of the three
+        # children and the owner. Every exchange must recover in place.
+        log = folder / "interrupts"
+        calls = subprocess.run(["strace", "-f", "-qq", "-o", log, "-e", "trace=sendto,read",
+                                "-e", "inject=sendto:error=EINTR:when=1",
+                                "-e", "inject=read:error=EINTR:when=1", observed],
+                               capture_output=True, timeout=15)
+        assert (calls.returncode, calls.stdout, calls.stderr) == (0, b"0\n", b""), calls
+        assert log.read_text().count("(INJECTED)") == 8, log.read_text()
     for fault, workers in (("mmap:error=ENOMEM", 0), ("socketpair:error=EMFILE", 0),
                            ("fork:error=EAGAIN:when=2", 1), ("close:error=EIO:when=2", 2),
                            ("read:error=EIO:when=2", 2), ("sendto:error=EIO:when=2", 3),
                            ("read:error=EIO:when=5", 3), ("read:error=EINTR:when=4", 3),
-                           ("sendto:error=EINTR:when=2", 3)):
+                           ("sendto:error=EINTR:when=2", 3), ("read:retval=2:when=2", 2),
+                           ("sendto:retval=0:when=2", 3)):
         inject(folder, observed, fault, workers, text)
     # Shutdown follows the last committed batch. Failures here affect
     # process status and still require complete child reaping.
@@ -720,7 +739,40 @@ isize gateError(i32 fd){#check(fd==3);return -5;}
 isize gateData(i32 fd){#check(fd==3);return 1;}
 isize noRead(i32 fd){#check(false);return 0;}
 bool writerOnly(i32 fd){#check(fd==4);return true;}
+void publishWork(usize state,usize flag){#check(state==8 && flag==1);}
+void publishDone(usize state,usize flag){#check(state==8 && flag==2);}
+usize takeWork(usize state){#check(state==8);return 1;}
+usize takeDone(usize state){#check(state==8);return 2;}
+isize noWire(isize fd,usize sending){#check(false);return -5;}
+isize sendWire(isize fd,usize sending){#check(fd==9 && sending==1);return 1;}
+isize readWire(isize fd,usize sending){#check(fd==9 && sending==0);return 1;}
+isize eofWire(isize fd,usize sending){#check(fd==9 && sending==0);return 0;}
+isize longWire(isize fd,usize sending){return 2;}
+usize stopWire(isize fd,usize state,usize sending){#check(fd==9 && state==8);return sending;}
+usize errorWire(isize fd,usize state,usize sending){#check(sending==1);return 2;}
+usize staleWire(isize fd,usize state,usize sending){if(sending==0){return 2;}return 1;}
+usize workWire(isize fd,usize state,usize sending){return 1;}
+void wirePolicy(){
+    #check(exchangeWorker(-1,8,0,1,badLink,forbidden,noWire)==2);
+    #check(exchangeWorker(2147483648,8,0,1,badLink,forbidden,noWire)==2);
+    #check(exchangeWorker(9,0,0,1,badLink,forbidden,noWire)==2);
+    #check(exchangeWorker(9,8,2,1,badLink,forbidden,noWire)==2);
+    #check(exchangeWorker(9,8,1,2,badLink,forbidden,noWire)==2);
+    #check(exchangeWorker(9,8,0,1,publishWork,forbidden,sendWire)==1);
+    #check(exchangeWorker(9,8,1,1,publishDone,forbidden,sendWire)==1);
+    #check(exchangeWorker(9,8,0,0,badLink,takeDone,readWire)==1);
+    #check(exchangeWorker(9,8,1,0,badLink,takeWork,readWire)==1);
+    #check(exchangeWorker(9,8,0,0,badLink,takeWork,readWire)==2);
+    #check(exchangeWorker(9,8,1,0,badLink,takeDone,readWire)==2);
+    #check(exchangeWorker(9,8,0,0,badLink,takeDone,eofWire)==2);
+    #check(exchangeWorker(9,8,1,0,badLink,forbidden,eofWire)==0);
+    #check(exchangeWorker(9,8,1,1,publishDone,forbidden,longWire)==2);
+    #check(serveWorker(9,8,stopWire,badAction)==0);
+    #check(serveWorker(9,8,errorWire,badAction)==2);
+    #check(serveWorker(9,8,staleWire,badAction)==2);
+}
 void workers(){
+    wirePolicy();
     #check(runClaims(0,0,fakeClaim,noInvoke,none));
     #check(runClaims(65536,65536,fakeClaim,noInvoke,none));
     #check(runClaims(65536,2147483648,fakeClaim,noInvoke,none));
@@ -1187,6 +1239,9 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("wire-publish", POLICY_CASE.replace("publishWork,forbidden,sendWire", "badLink,forbidden,sendWire")),
+        ("wire-receive", POLICY_CASE.replace("takeDone,readWire)==1", "forbidden,readWire)==1")),
+        ("wire-dispatch", POLICY_CASE.replace("stopWire,badAction", "workWire,badAction")),
         ("reader-byte", POLICY_CASE.replace("publishInput(1,8,255,lastByte", "publishInput(1,8,255,noByte")),
         ("reader-none", POLICY_CASE.replace("publishInput(0,8,255,noneByte", "publishInput(0,8,255,noByte")),
         ("socket-argument", POLICY_CASE.replace("socketDigits,highDescriptor", "socketDigits,badRead")),
@@ -1274,10 +1329,10 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 55
+    assert len(definitions) >= 57
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
@@ -1303,7 +1358,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops"])
+                + ["input", "tcpin", "drops", "wires", "loops"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1328,7 +1383,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop")
+              b"emit", b"name", b"drop", b"wire", b"loop")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1356,11 +1411,12 @@ def checked_policy(folder, stream, tools):
                        (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295"),
                        (43, b"115"), (44, b"1152921504606846975"), (45, b"264"), (46, b"65537"),
                        (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536"),
-                       (52, b"255"), (53, b"2147483647"), (54, b" 0\n")):
+                       (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
+                       (55, b"2147483647"), (56, b" 2\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1441,7 +1497,8 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
-                     (52, b"emit"), (53, b"name"), (54, b"drop")):
+                     (52, b"emit"), (53, b"name"), (54, b"drop"),
+                     (55, b"wire"), (56, b"loop")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
