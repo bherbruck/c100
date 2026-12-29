@@ -517,6 +517,48 @@ def signed_ranges(path, report, cli, zero):
         f: (v, actual.get(f)) for f, v in expected.items() if actual.get(f) != v}
 
 
+def disjunctive_results(path, compare, cli, zero):
+    """Only a proved alternative on this return can close the disjunction."""
+    scalars = (ROOT / "tests/replay/scalars.c100").read_text()
+    path.write_text(scalars.split("i32 sum", 1)[0])
+    for flags, status in (((), 0), (("--strict",), 0), (("--strict", "--timeout", "0"), 1)):
+        direct, cold = compare(path, *flags, status=status)
+        assert len(direct["obligations"]) == 4
+        for data in (direct, cold):
+            assert data["proved"] == (0 if status else 4)
+            assert len(occurrences(data)) == 4
+            assert all(g["enforcement"] == ("blocked" if status else "static") for g in data["obligations"])
+        assert proofs(direct) == proofs(cold)
+        if not flags:
+            graph = direct["inventory"]["formulas"]
+            assert all(root["complete"] for root in graph["roots"])
+            assert sum(term["op"] == "or" for term in graph["terms"]) == 4
+
+    path.write_text("""module wrong;
+i64 swapped(i64 x,i64 y)
+    #ensures(result<=x&&result<=y&&(result==x||result==y)){
+    if(x<y){return y;}return y;
+}
+void other(i64 x,i64 y,i64 z){#check(z==x || z==y);}
+void guarded(i8 x){#check(x+1==0 || x==x);}
+void uncertain(i64 x,i64 y) #requires(x<0 || y<0) {#check(x<0 || y>0);}
+""")
+    for flags, enforcement in (((), "guarded"), (("--strict",), "blocked")):
+        direct, cold = compare(path, *flags, status=int(bool(flags)))
+        assert proofs(direct) == proofs(cold)
+        for data in (direct, cold):
+            assert [(g["function"], g["kind"]) for g in data["obligations"]
+                    if g["enforcement"] == enforcement] == [
+                        ("swapped", "ensures"), ("other", "check"),
+                        ("guarded", "overflow"), ("uncertain", "check")]
+    # The true alternative does not discharge or bypass a trapping prefix.
+    for function, values in (("guarded", ("127",)), ("swapped", ("0", "1"))):
+        pair = [subprocess.run([cc, "eval", path, function, *values], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(p.returncode == 101 for p in pair), pair
+        assert pair[0].stderr == pair[1].stderr
+
+
 def short_circuit_results(path, compare, cli, zero):
     """Visit the prefix even when only one result can reach the branch."""
     path.write_text("""module branch;
@@ -644,6 +686,100 @@ def signed_constants(path, compare, report, cli, zero, denied):
            "overflow", b"T0001")
     denied("module negative;i32 main(){i32 n= -1;auto x=cast<u8>(n-48);return 0;}",
            "cast", b"T0009")
+
+
+def exact_sum_overflow(path, compare, cli, zero):
+    """Never evaluate MAX + 1 in the verifier's own integer type."""
+    path.write_text("""module extreme;
+const usize Last=18446744073709551615;
+const i64 Top=9223372036854775807;
+u64 next(){return 18446744073709551615+1;}
+usize swapped(){return 1+Last;}
+usize step(){return Last+0;}
+u64 halfway(){return 9223372036854775808+9223372036854775808;}
+i64 signed(){return Top+1;}
+u32 narrow(){return 4294967295+1;}
+i64 edge(){return Top+0;}
+u64 exact(){return 9223372036854775808+9223372036854775807;}
+i32 converted(){return cast<i32>(Top+0);}
+""")
+    failed = {"next", "swapped", "halfway", "signed", "narrow", "converted"}
+    for flags, enforcement in (((), "guarded"), (("--strict",), "blocked")):
+        for data in compare(path, *flags, status=int(bool(flags))):
+            assert data["refuted"] == 6 and data["proved"] == 4 and not data["unknown"]
+            assert {g["function"] for g in data["obligations"]
+                    if g["status"] == "refuted" and g["enforcement"] == enforcement} == failed
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+    for name in sorted(failed):
+        pair = [subprocess.run([cc, "eval", path, name], capture_output=True, timeout=15) for cc in (cli, zero)]
+        code = b"T0009" if name == "converted" else b"T0001"
+        assert all(p.returncode == 101 and p.stderr.startswith(code) for p in pair), pair
+        assert pair[0].stderr == pair[1].stderr
+
+
+def example_guards(folder, compare, cli, zero):
+    """Challenge stronger standalone decisions at the exact source occurrence."""
+    folder.mkdir()
+
+    def source(name):
+        return (ROOT / "examples" / (name + ".c100")).read_text()
+
+    def trap(name, code, function, kind, args=("main",), *, imported=False):
+        if imported:
+            (folder / "frames.c100").write_text(code)
+            code = source("network/scripted")
+        path = folder / (name + ".c100")
+        path.write_text(code)
+        pair = [subprocess.run([cc, "eval", path, *args], capture_output=True, timeout=20) for cc in (cli, zero)]
+        assert all(p.returncode == 101 for p in pair) and pair[0].stderr == pair[1].stderr, pair
+        error = {"overflow": 1, "check": 3, "view bounds": 6, "index bounds": 6,
+                 "invariant entry": 8, "cast": 9}[kind]
+        match = re.fullmatch(rb"T%04d at \[(\d+),(\d+)\)" % error, pair[0].stderr.strip())
+        assert match, (name, pair[0].stderr)
+        span = tuple(map(int, match.groups()))
+        for data in compare(path, "--strict", status=1):
+            g, = (g for g in data["obligations"] if g["function"] == function and g["kind"] == kind
+                  and (g["start"], g["end"]) == span)
+            assert g["enforcement"] == "blocked", (name, g)
+            if name in ("scripted", "wire", "wire6"):
+                assert g["status"] == "refuted", (name, g)
+
+    # The old u8 product domain tops out at 225. Relaxing both caps to
+    # 16 admits 256, while the concrete call from main still fits.
+    trap("wider", source("finite").replace("<= 15", "<= 16"), "product", "overflow", ("product", "16", "16"))
+    for module, fn, arg in (("frames", "respond", "request"), ("reply", "transform_main", "input")):
+        code = source("network/" + module).replace("||", "&&", 1)
+        call = f"\ni32 main(){{u8[1] a=[1];u8[1] b=[0];auto r={fn}(view(a,0,0),view_mut(b,0,1));return 0;}}"
+        for suffix, kind in (("read", "index bounds"), ("step", "overflow")):
+            if suffix == "step":
+                # Isolate the subtraction from the earlier trapping read.
+                code = code.replace("cast<usize>(" + arg + "[0])", "0")
+            trap(module + suffix, code + call, fn, kind)
+            if module == "frames":
+                trap("import" + suffix, code, fn, kind, imported=True)
+
+    # A write invalidates the loop test. None of these increments can
+    # reuse the pre-write comparison.
+    (folder / "frames.c100").write_text(source("network/frames"))
+    trap("scripted", source("network/scripted").replace(
+        "i = i + 1", "i = 18446744073709551615; i = i + 1"), "main", "overflow")
+    for suffix, fn in (("6", "ipv6"), ("", "main")):
+        tail = "i=i+1;\n    }\n    auto extra=dns.answer" + suffix + "("
+        code = source("wire")
+        assert code.count(tail) == 1
+        trap("wire" + suffix, code.replace(tail, "i=18446744073709551615;" + tail), fn, "overflow")
+
+    for value in (25, 4294967292):
+        trap("quarter", source("quarter").replace(f"== {value}", f"== {value+1}"), "main", "check")
+    trap("choice", source("seed_library").replace("cut, 255", "cut, 256"), "threshold", "cast")
+    mutable = source("seed_mutable")
+    trap("projection", mutable.replace("tail, 1", "tail, 3"), "main", "view bounds")
+    for i in (0, 1):
+        code = mutable.replace("values, 1", f"values, {3-i}").replace("tail, 1", "tail, 0")
+        trap("index", code.replace("tail[0] == 31 && tail[1]", f"tail[{i}]"), "main", "index bounds")
+    trap("tags", source("seed_tags").replace("usize i = 1", "usize i = 2").replace(
+        "items, 0, 4", "items, 0, 1"), "insertion_index", "invariant entry")
 
 
 def folded_constants(path, compare, report, cli, zero):
@@ -796,6 +932,65 @@ def signed_distances(path, report, cli, zero):
                    for cc in (cli, zero)]
         assert all(p.returncode == 101 and p.stderr.startswith(b"T0001 at ") for p in results), results
         assert results[0].stderr == results[1].stderr
+
+
+def linked_signed_sums(path, compare, cli, zero):
+    """Propagate exactly one input comparison. Keep each checked operation."""
+    sample = ROOT / "tests/replay/scalars.c100"
+    direct, cold = compare(sample, "--strict")
+    assert proofs(direct) == proofs(cold) == occurrences(cold)
+    assert direct["proved"] == 23
+    graph = direct["inventory"]["formulas"]
+    steps = [g for g in direct["obligations"] if g["function"] == "sum"]
+    assert [g["kind"] for g in steps] == ["overflow"] * 3 + ["ensures"]
+    assert all(graph["roots"][g["id"] - 1]["complete"] for g in steps)
+
+    path.write_text("""module guarded;
+i8 small(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(a<b && b<=100)
+ #ensures(-59<=result && result<=120) {auto t=a+b;return (t-a)+a;}
+i8 reverse(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(b<=100)
+ #ensures(-59<=result && result<=120) {if(b<=a){return 0;}auto t=b+a;return (t-a)+a;}
+i8 loose(i8 a,i8 b) #requires(-65<=a && a<=20) #requires(a<b && b<=100) {return a+b;}
+i8 bad(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(a<b && b<=100)
+ #ensures(-58<=result && result<=120) {auto t=a+b;return (t-a)+a;}
+i8 changed(i8 a,i8 b,i8 z) #requires(-30<=a && a<=20) #requires(a<b && b<=100)
+ {auto t=a+b; a=z; return t-a;}
+i8 either(i8 a,i8 b) #requires(-30<=a && a<=20) #requires(a<b || b<=100)
+ {return a+b;}
+i64 wide(i64 a,i64 b) #requires(a<b) {return a+b;}
+i64 cancel(i64 a,i64 b){return (a+b)-a;}
+""")
+    # Enumerate all pairs to check both inclusive endpoints and the
+    # intermediate arithmetic independently of either proof engine.
+    values = []
+    for a in range(-30, 21):
+        for b in range(a + 1, 101):
+            t = a + b
+            assert all(-128 <= n <= 127 for n in (t, t-a, (t-a)+a))
+            values.append((t-a)+a)
+    assert (min(values), max(values)) == (-59, 120)
+
+    for flags, enforcement in (((), "guarded"), (("--strict",), "blocked")):
+        for data in compare(path, *flags, status=int(bool(flags))):
+            # The first operation in changed may be conservatively
+            # undecided after a parameter is marked mutable.
+            assert [(g["function"], g["expression"]) for g in data["obligations"]
+                    if g["enforcement"] == enforcement and
+                    not (g["function"] == "changed" and g["expression"] == "a+b")] == [
+                        ("loose", "a+b"), ("bad", "#ensures(-58<=result && result<=120)"),
+                        ("changed", "t-a"), ("either", "a+b"), ("wide", "a+b"), ("cancel", "a+b")]
+            assert all(g["status"] == "proved" for g in data["obligations"]
+                       if g["function"] in ("small", "reverse"))
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not proofs(data)
+
+    for call in ("loose -65 -64", "changed 20 100 -128", "either -30 -128",
+                 "bad -30 -29", "wide 1 9223372036854775807", "cancel 1 9223372036854775807"):
+        trap = b"T0005 at " if call.startswith("bad ") else b"T0001 at "
+        pair = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(p.returncode == 101 and p.stderr.startswith(trap) for p in pair), pair
+        assert pair[0].stderr == pair[1].stderr
 
 
 def signed_peers(path, report, cli, zero):
@@ -1769,11 +1964,15 @@ def exercise(folder, cli, zero):
     byte_offsets(path, report, cli)
     unsigned_bounds(path, report, cli, zero)
     signed_ranges(path, report, cli, zero)
+    disjunctive_results(path, compare, cli, zero)
     short_circuit_results(path, compare, cli, zero)
+    exact_sum_overflow(path, compare, cli, zero)
+    example_guards(folder/"extra", compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
     signed_constants(path, compare, report, cli, zero, denied)
     signed_induction(path, compare, report, cli, denied)
     signed_distances(path, report, cli, zero)
+    linked_signed_sums(path, compare, cli, zero)
     signed_peers(path, report, cli, zero)
     signed_parameters(path, report, cli, zero)
     signed_quotients(path, report, cli, zero)
