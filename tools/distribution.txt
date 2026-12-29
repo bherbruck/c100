@@ -1,6 +1,10 @@
 - Makefile
 - README.md
 - bench/README.md
+- bench/admission-base.json
+- bench/admission-new.json
+- bench/admission-short.json
+- bench/admission.md
 - bench/async-patches.json
 - bench/async-patches.md
 - bench/auto_session.py
