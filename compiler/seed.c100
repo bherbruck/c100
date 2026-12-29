@@ -20988,12 +20988,13 @@ bool cValue(i32 ty) {
 // The secure profile binds every connected TCP key to OpenSSL. Keep the
 // handshake, payload and shutdown operations separate from plaintext I/O.
 // In particular the application cannot select a file, role or host name.
-bool tlsServe() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==10; }
+bool tlsNamedService() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==14; }
+bool tlsServe() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==10 || tlsNamedService(); }
 bool serveProfile() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==9 || tlsServe(); }
 bool udpProfile() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==7; }
 bool dnsProfile() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==6; }
 bool tcpInbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==5; }
-bool tlsNamed() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==13; }
+bool tlsNamed() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==13 || tlsNamedService(); }
 bool tlsMutual() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==11 || tlsNamed(); }
 bool tlsInbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==8 || tlsServe() || tlsMutual(); }
 bool tlsIdentity() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==12; }
@@ -21004,14 +21005,20 @@ bool tlsSignature(i32 s, i32 count, i32 a, i32 b, i32 c) {
     // loopback listener authority or select a server context, regardless
     // of the order of declarations. TOKEN_LIMIT is never a binding.
     bool next=a==116108115 && b==95110101 && c==120116000; // tls_next
-    if (next || (/* tls_stop */ a==116108115 && b==95115116 && c==111112000)) {
-        if (!tlsServe() && io_get(NATIVE_NAMES,TOKEN_LIMIT)!=0) { return false; }
-        if (next) {
+    bool stop=a==116108115 && b==95115116 && c==111112000; // tls_stop
+    bool namedNext=a==109116108 && b==115095110 && c==101120116; // mtls_next
+    bool namedStop=a==109116108 && b==115095115 && c==116111112; // mtls_stop
+    if (next || stop || namedNext || namedStop) {
+        i32 service=10;
+        if (namedNext || namedStop) { service=14; }
+        i32 selected=io_get(NATIVE_NAMES,TOKEN_LIMIT);
+        if (selected!=0 && selected!=service) { return false; }
+        if (next || namedNext) {
             if (count!=2) { return false; }
             i32 first=firstType(s);
             if (namedType(first)!=I64 || namedType(nextType(first))!=I64) { return false; }
         } else { if (count!=0) { return false; } }
-        set(NATIVE_NAMES,TOKEN_LIMIT,10);
+        set(NATIVE_NAMES,TOKEN_LIMIT,service);
         return true;
     }
     i32 profile=0;
@@ -64915,6 +64922,12 @@ frame:
 }
 
 void irAdmissionOption() {
+    if (tlsNamedService()) {
+    //|@peer_option = private constant [13 x i8] c"--mtls-serve\00"
+    irTail(8426903063984357377,12968655750796260201,8655974773286025109,8389411352744648147);
+    irTail(6657858124355826540,664293,0,0);
+        return;
+    }
     if (tlsServe()) {
     //|@peer_option = private constant [12 x i8] c"--tls-serve\00"
     irTail(8426903063984357377,12968655750796260201,8655973673774397333,7814920925278199251);
@@ -65878,9 +65891,15 @@ void irAdmissionHooks() {
     irBlob(9954929291174772779,7176081964690364531,969969603980651887,8402999771215914498,824288420992812552,8601707708065916931,7813587841860986006,1062412359037902700,1105355579456694275,8098989209936958722,10815116728174511732,15972149128230511253);
     irTail(11532164530863,0,0,0);
     if (tlsServe()) {
+        if (tlsNamedService()) {
+    //|define internal i64 @c100_import_linux_mtls_next(i64 %until, i64 %timer) {
+    irTail(10414284422986253057,8405869101509325155,8389466651834608735,9285987911648375660);
+    irTail(7883961013964993759,45015378352,0,0);
+        } else {
     //|define internal i64 @c100_import_linux_tls_next(i64 %until, i64 %timer) {
     irTail(10414284422986253057,8405869101509325155,7814976224368159839,16105116860737806195);
     irTail(12712933273386117492,175841321,0,0);
+        }
     } else {
     //|define internal i64 @c100_import_linux_next(i64 %until, i64 %timer) {
     irTail(10414284422986253057,8405869101509325155,14874931590224833631,14225861273643441780);
@@ -65891,9 +65910,15 @@ void irAdmissionHooks() {
     //|}
     irBlob(10414222815965972225,4123381228469450097,7598944509289860278,7115318445259146604,7021962857468122811,6877126320178750838,7308041971468297318,7759664400676751619,45047511397,0,0,0);
     if (tlsServe()) {
+        if (tlsNamedService()) {
+    //|define internal i64 @c100_import_linux_mtls_stop() {
+    irTail(10414284422986253057,8405869101509325155,8389466651834608735,2317428505612088172);
+    irTail(2683,0,0,0);
+        } else {
     //|define internal i64 @c100_import_linux_tls_stop() {
     irTail(10414284422986253057,8405869101509325155,7814976224368159839,8872136521765183347);
     irTail(10,0,0,0);
+        }
     } else {
     //|define internal i64 @c100_import_linux_stop() {
     irTail(10414284422986253057,8405869101509325155,17479982499681954911,45015378216);
@@ -69543,7 +69568,7 @@ void irTlsListenerAdapter() {
     irTail(11573913002384656129,7377394769140346980,14093669209085796308,9726496039833635448);
     irTail(9730706241525028262,11345594984530540030,9076008885791033972,10);
     if (tlsServe()) {
-        // After grant72 checks the arity, project away CHAIN and KEY.
+        // After grant72 checks the arity, project away the credentials.
         // quota197 sees the same four words as the plaintext worker,
         // including the private flag, and checks the count before startup.
     //|define internal i64 @batch_pin(i32 %depth, i64 %args) {
@@ -69600,12 +69625,17 @@ void irTlsListenerAdapter() {
     //|define internal void @platform_args(ptr %stack) {
     irBlob(7311138194248156929,17411206443179402395,8124045626987015343,2357926918027718757,11629898858937672857,18069297662111489757,7382683404660670821,10807640095245430183,11523936840646,0,0,0);
     if (tlsServe() || tlsMutual()) {
-        // Project out the extra count, CA, or CA and client name.
+        // Project out the count and any client trust and identity fields.
     //|  %total = load i64, ptr %stack
     irTail(11999527345764009729,174835349,0,0);
         if (tlsNamed()) {
+            if (tlsNamedService()) {
+    //|  %argc = sub i64 %total, 3
+    irTail(7094841097725249281,2871385545562543,0,0);
+            } else {
     //|  %argc = sub i64 %total, 2
     irTail(7094841097725249281,2870286033934767,0,0);
+            }
         } else {
     //|  %argc = sub i64 %total, 1
     irTail(7094841097725249281,272140057500079,0,0);

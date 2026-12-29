@@ -1750,7 +1750,10 @@ whose certificate verifies against those roots. For
 exact DNS SAN on the verified client certificate. For [up to 64 sequential
 sessions](seed-tls.md#bounded-tls-listener), use
 `--linux-loopback-tls --tls-serve CHAIN KEY PIN COUNT` and import
-`linux_tls_next` and `linux_tls_stop`. The client must verify the
+`linux_tls_next` and `linux_tls_stop`. For [repeated client authentication](seed-tls.md#bounded-mutual-tls-listener),
+use `--linux-loopback-tls --mtls-serve CHAIN KEY CA NAME PIN COUNT` with
+`linux_mtls_next` and `linux_mtls_stop`. Each admission requires the same
+verified client DNS SAN. The client must verify the
 server identity. Only the mutual TLS grants authenticate clients. These
 grants work after `build` when launching the matching program directly.
 

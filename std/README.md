@@ -82,7 +82,10 @@ in the single-use `--mtls-listen` grant. For a
 specific DNS SAN on the verified client certificate.
 For [sequential TLS sessions](../docs/seed-tls.md#bounded-tls-listener),
 use `serve_tls` with `linux_tls_next`, `linux_tls_stop` and a `TlsStages`
-record containing the handshake and shutdown callbacks. The handler
+record containing the handshake and shutdown callbacks. For
+[repeated mutual TLS](../docs/seed-tls.md#bounded-mutual-tls-listener),
+use the same service with `linux_mtls_next`, `linux_mtls_stop` and
+`--mtls-serve` to require a verified DNS SAN on every client. The handler
 borrows the established session. Both loops use one absolute budget
 and [report completed peers and the first failure](../docs/seed-platform.md#service-lifetime).
 Applications supply clock, readiness and I/O callbacks.

@@ -300,8 +300,11 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Serve [up to 64 sequential TLS 1.3 sessions](seed-tls.md#bounded-tls-listener)
   under a separate grant with one server identity. Check credential
   failures, failed handshakes, fresh session setup, the shared deadline
-  and cancellation, and ordered cleanup. Concurrent admission and
-  client authentication for repeated accepts remain open.
+  and cancellation, and ordered cleanup.
+- [x] Require [one verified client DNS SAN on every admission](seed-tls.md#bounded-mutual-tls-listener).
+  Exercise independent C100 clients with distinct keys, a rejected
+  second client, cancellation and admission exhaustion on one listener.
+  Concurrent admission remains open.
 - [x] Provide [bounded service loops](seed-platform.md#service-lifetime)
   in `std.net` for both listener grants. Check handshake and shutdown
   ordering, shared budgets, partial completion and first-error cleanup

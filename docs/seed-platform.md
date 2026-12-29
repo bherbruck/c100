@@ -402,8 +402,9 @@ This is synchronous admission. Deadline and timer checks run during each
 admission and the handler's explicit budgeted operations. They do not
 interrupt unrelated computation or close an idle listener in the
 background. For encrypted sessions, choose the separate TLS grant
-for [one connection](seed-tls.md#inbound-tls-listener) or
-[a bounded batch](seed-tls.md#bounded-tls-listener).
+for [one connection](seed-tls.md#inbound-tls-listener),
+[a bounded batch](seed-tls.md#bounded-tls-listener) or
+[a bounded batch with client authentication](seed-tls.md#bounded-mutual-tls-listener).
 
 ### Service lifetime
 
