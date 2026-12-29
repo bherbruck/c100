@@ -2443,13 +2443,20 @@ EOF
         shift "$shift_count"
         scratch
         status=0
-        compile "$mode" "$target" --schedule "$@" > "$work/report" || status=$?
-        [ "$status" -le 1 ] || exit "$status"
-        if [ ! -s "$work/report" ]; then exit "$status"; fi
-        IFS= read -r report < "$work/report" || fail 'incomplete schedule'
-        trace=${report#*'"trace":'}
-        [ "$trace" != "$report" ] || fail 'missing trace'
-        printf '%s\n' "${trace%\}}" > "$work/witness"
+        compile "$mode" "$target" --schedule "$@" > "$work/report" 2> "$work/diagnostics" || status=$?
+        # Rejected source has a diagnostic and no trial. An empty producer
+        # without a diagnostic must not masquerade as a source rejection.
+        if [ -s "$work/diagnostics" ]; then
+            cat "$work/diagnostics" >&2 || fail 'cannot write diagnostics'
+            if [ "$status" = 1 ] && [ ! -s "$work/report" ]; then exit 1; fi
+            fail 'unexpected schedule diagnostics'
+        fi
+        [ "$status" -le 1 ] || fail 'schedule producer failed'
+        # Validate every complete or failed trial before publication.
+        { printf '\000T%s%s\000' "$status" "$target" && cat "$work/report"; } > "$work/frame" ||
+            fail 'cannot stage schedule'
+        "$bin/c100-plan" --interpret < "$work/frame" > "$work/witness" || fail 'invalid schedule report'
+        [ -s "$work/witness" ] || fail 'missing witness'
         ln -T -- "$work/witness" "$out" || fail 'cannot publish schedule'
         cat "$work/report"
         exit "$status" ;;

@@ -2907,26 +2907,33 @@ i32 scheduleEvent(i32 p) {
     return p;
 }
 
-bool scheduleTrailer(i32 p) {
+// Return the first byte past the inner trace. A saved producer report
+// must match the exit status. Replays can legitimately disagree with
+// the current executor, so compare their values only after rerunning.
+i32 scheduleTrailer(i32 p,i32 status,i32 count,bool reduced) {
     /* ],"status":" */ p=scheduleText(p,8353001996582164061); p=scheduleText(p,564514);
-    if (p<0) { return false; }
+    if (p<0) { return -1; }
     i32 q=/* complete */ scheduleText(p,57371618252126179);
     bool done=q>=0;
     if (q<0) { q=/* limit */ scheduleText(p,31360513260); }
     bool bounded=!done && q>=0;
     if (q<0) { q=/* property */ scheduleText(p,68631062118136176); }
+    bool property=!done && !bounded && q>=0;
     if (q<0) { q=/* trap */ scheduleText(p,236484980); }
+    if (status>=0 && (done!=(status==0) || (reduced && (done || bounded)))) { return -1; }
     p=q;
     /* ","steps": */ p=scheduleText(p,2515193524856067618); p=scheduleText(p,58);
+    i32 steps=p;
     p=scheduleNumber(p,10000);
+    if (status>=0 && natural(steps,p)!=count) { return -1; }
     /* ,"clock": */ p=scheduleText(p,4198954775231385900);
     p=scheduleWord(p);
-    if (p<0) { return false; }
+    if (p<0) { return -1; }
     if (done) {
         /* ,"value": */ p=scheduleText(p,4198929004599546156);
-        if (p<0) { return false; }
+        if (p<0) { return -1; }
         if (scheduleRead(p)==45) {
-            if (scheduleRead(p+1)==48) { return false; }
+            if (scheduleRead(p+1)==48) { return -1; }
             p=scheduleNumber(p+1,2147483648);
         } else {
             p=scheduleNumber(p,4294967295);
@@ -2934,21 +2941,23 @@ bool scheduleTrailer(i32 p) {
     } else {
         if (!bounded || scheduleRead(p)!=125) {
             /* ,"trap":"T */ p=scheduleText(p,2482762702739280172); p=scheduleText(p,84);
-            if (p<0) { return false; }
+            if (p<0) { return -1; }
             i32 i=0;
+            i32 code=0;
             while (i<4) {
-                if (!caseDigit(scheduleRead(p))) { return false; }
+                if (!caseDigit(scheduleRead(p))) { return -1; }
+                code=10*code+(scheduleRead(p)-48);
                 p=p+1;
                 i=i+1;
             }
+            if (status>=0 && (code==0 || (code==3)!=property || (code==10)!=bounded)) { return -1; }
             /* ","start": */ p=scheduleText(p,2515765133463557666); p=scheduleText(p,58);
             p=scheduleWord(p);
             /* ,"end": */ p=scheduleText(p,256282004640044);
             p=scheduleWord(p);
         }
     }
-    /* }\n */ p=scheduleText(p,1405);
-    return p>=0 && scheduleRead(p)== -1;
+    return scheduleText(p,125);
 }
 
 void scheduleCopy(i32 p,i32 end) {
@@ -2959,9 +2968,36 @@ i32 scheduleWords() {
     i32 p=0;
     /* C100-SCHEDULE-1\n */ p=scheduleText(p,5012803918418942147); p=scheduleText(p,45676317846212);
     if (p<0 || scheduleRead(p+2000000)!= -1) { return 2; }
+    return scheduleTrace(p,-1,0,false);
+}
+
+// Private NUL T, producer status digit, selected function, NUL and
+// exactly one compact report. At most 16 prefix removals and 64 seed
+// simplifications can succeed. Each successful seed change clears at
+// least one bit. Do not emit partial evidence.
+i32 scheduleReport() {
+    i32 status=io_read(2)-48;
+    i32 end=limit(3);
+    if (status<0 || status>1 || end<0 || !taskName(3,end)) { return 2; }
+    /* {"runs": */ i32 p=scheduleText(end+1,32804612024865147);
+    if (p<0 || io_read(p)==48) { return 2; }
+    p=scheduleNumber(p,1000);
+    /* ,"reductions": */ p=scheduleText(p,7631789022330523948); p=scheduleText(p,15642457967);
+    if (p<0) { return 2; }
+    bool reduced=io_read(p)!=48;
+    p=scheduleNumber(p,80);
+    /* ,"trace": */ p=scheduleText(p,4198928383207084332);
+    if (p<0) { return 2; }
+    return scheduleTrace(p,status,end,reduced);
+}
+
+i32 scheduleTrace(i32 p,i32 status,i32 selected,bool reduced) {
+    i32 begin=p;
     /* {"schema": */ p=scheduleText(p,2505047228301496699); p=scheduleText(p,58);
+    if (status>=0 && (p<0 || io_read(p)!=49 || io_read(p+1)!=44)) { return 2; }
     p=scheduleWord(p);
     /* ,"executor": */ p=scheduleText(p,8064213133228069164); p=scheduleText(p,954738);
+    if (status>=0 && (p<0 || io_read(p)!=49 || io_read(p+1)!=44)) { return 2; }
     p=scheduleWord(p);
     /* ,"revision":"r */ p=scheduleText(p,8058012098329612588); p=scheduleText(p,30673899886);
     if (p<0 || !scheduleHex(p,p+16)) { return 2; }
@@ -2975,8 +3011,9 @@ i32 scheduleWords() {
             (c<97 || c>122) && !caseDigit(c))) { return 2; }
         p=p+1;
     }
-    if (p==target) { return 2; }
+    if (p==target || (status>=0 && keyword(target,p)!=X86_TARGET)) { return 2; }
     /* ","abi": */ p=scheduleText(p,32804265163003426);
+    if (status>=0 && (p<0 || io_read(p)!=52 || io_read(p+1)!=44)) { return 2; }
     p=scheduleWord(p);
     /* ,"function":" */ p=scheduleText(p,8058016288103567660); p=scheduleText(p,72257902);
     if (p<0) { return 2; }
@@ -2986,7 +3023,7 @@ i32 scheduleWords() {
         if (c!=95 && (c<65 || c>90) && (c<97 || c>122) && (p==name || !caseDigit(c))) { return 2; }
         p=p+1;
     }
-    if (p==name) { return 2; }
+    if (p==name || (status>=0 && (p-name!=selected-3 || !sameRange(3,selected,name)))) { return 2; }
     /* ","seed": */ p=scheduleText(p,4198924054954546722);
     i32 seed=p;
     i32 seedEnd=scheduleWord(p);
@@ -3007,8 +3044,8 @@ i32 scheduleWords() {
     if (size%2!=0 || !scheduleHex(scriptStart,p)) { return 2; }
     /* ","schedule":[ */ p=scheduleText(p,8487481300706956834); p=scheduleText(p,24549831404);
     if (p<0) { return 2; }
+    i32 count=0;
     if (scheduleRead(p)!=93) {
-        i32 count=0;
         while (true) {
             if (count>=10000) { return 2; }
             p=scheduleEvent(p);
@@ -3018,7 +3055,16 @@ i32 scheduleWords() {
             p=p+1;
         }
     }
-    if (!scheduleTrailer(p)) { return 2; }
+    p=scheduleTrailer(p,status,count,reduced);
+    if (p<0) { return 2; }
+    if (status>=0) {
+        if (p-begin>=2000000 || count>natural(budget,budgetEnd) ||
+            io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
+        copyRange(begin,p);
+        put(10);
+        return io_finish();
+    }
+    if (scheduleRead(p)!=10 || scheduleRead(p+1)!= -1) { return 2; }
     if (io_mode()==85) {
         scheduleCopy(16,io_get(0,SCHEDULE_SIZE));
         return io_finish();
@@ -4573,6 +4619,7 @@ i32 main() {
         return caseList(caseRows(0,caseEnd(0)));
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }

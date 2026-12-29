@@ -160,6 +160,40 @@ def schedule_parser(planner):
     normalize(frame+reordered.ljust(2000001))
     long_trace = encode(schedule=[event]*10000,steps=10000,status="limit",input=large.decode())
     normalize(frame+long_trace,long_trace)
+
+    # Saves only consume one complete report from the current compiler.
+    # Older identities and inconsistent step counts can be compared by
+    # replay but cannot be the output of an installed trial.
+    def save(payload, status=0, expected=None):
+        frame = b"\0T" + str(status).encode() + b"race\0" + payload
+        result = subprocess.run([planner, "--interpret"], input=frame, capture_output=True,
+                                env={"PATH": ""}, timeout=15)
+        assert result.returncode == (2 if expected is None else 0), (payload[:128], result.returncode)
+        assert not result.stderr and result.stdout == (expected or b""), result.stdout[:200]
+
+    def report(data, runs=1, reductions=0):
+        return f'{{"runs":{runs},"reductions":{reductions},"trace":'.encode() + data[:-1] + b"}\n"
+
+    save(report(trace, 1000), expected=trace)
+    save(report(long_trace), 1, long_trace)
+    prop = encode(status="property", trap="T0003", start=4, end=9)
+    save(report(prop, reductions=3), 1, prop)
+    save(report(trace), 1)
+    save(report(prop))
+    save(report(prop, reductions=81), 1)
+    save(report(prop.replace(b"T0003", b"T0002")), 1)
+    trapped = encode(status="trap", trap="T0002", start=0, end=10)
+    save(report(trapped), 1, trapped)
+    save(report(trapped.replace(b"T0002", b"T0010")), 1)
+    save(report(trace), 2)
+    for bad in (b"", report(trace)[:-2], report(trace) + b"\n", report(trace) + report(trace),
+                report(trace) + b"\0", report(trace, 0), report(trace, 1001), report(trace, reductions=1),
+                report(trace).replace(b'"trace":', b'"trace":{},"trace":'), report(b"{}\n"),
+                report(encode(value=42, schedule=[event, event], steps=2, budget=1))):
+        save(bad)
+    for key, value in (("function", "other"), ("steps", 2), ("executor", 2), ("schema", 2),
+                       ("target", "another"), ("abi", 3), ("input", "ff0")):
+        save(report(encode(value=42, **{key: value})))
     for status in ("limit","trap","property"):
         updated = encode(status=status,trap="T0003",start=1,end=2)
         reshuffled = json.dumps(json.loads(updated),sort_keys=True).encode()
@@ -1969,6 +2003,36 @@ def schedule_commands(folder):
                  ["--seed", "1", "--replay", saved], ["--replay", saved]):
         run("run", *args, "--save", refused, status=2)
         assert not refused.exists()
+    # A complete or budget-limited trace remains replayable after save.
+    for flags, code in (((), 0), (("--steps", "1"), 1)):
+        trial = run("run", *flags, "--save", refused, status=code)
+        assert run("run", "--replay", refused) == {"reproduced": True, "trace": trial["trace"]}
+        refused.unlink()
+
+    # One bad producer must never leave a witness or a success report.
+    engine = cli.with_name("c100-ir")
+    backup = engine.with_suffix(".saved")
+    output = root / "producer"
+    engine.rename(backup)
+    try:
+        engine.write_text('#!/bin/sh\ncat "$PRODUCER"\nexit "$STATUS"\n')
+        engine.chmod(0o700)
+        env["PRODUCER"] = str(output)
+        report = json.dumps(data, separators=(",", ":")).encode() + b"\n"
+        for code, payload in ((0, b""), (1, b""), (0, report[:-1]), (0, report[:-2]+b"\n"),
+                              (0, report + b"extra\n"), (0, report.replace(b'"steps":', b'"bad":')),
+                              (1, report), (2, report)):
+            env["STATUS"] = str(code)
+            output.write_bytes(payload)
+            run("run", "--save", refused, status=2)
+            assert not refused.exists()
+    finally:
+        backup.replace(engine)
+    source.write_text("module probe; async i32 run(){return true;}")
+    invalid = subprocess.run([cli, "schedule", source, "run", "--save", refused], env=env,
+                             capture_output=True, timeout=10)
+    assert invalid.returncode == 1 and b"E0400" in invalid.stderr and not invalid.stdout
+    assert not refused.exists()
     saved.unlink()
     saved.symlink_to(source)
     run("run", "--replay", saved, status=2)
