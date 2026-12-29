@@ -543,6 +543,73 @@ def mcp_requests(folder, stream):
     assert any(s["name"] == "work" for s in bindings["symbols"])
 
 
+def editor_arguments(folder, module, tools):
+    """Inspect the actual argv at execveat, without launching a checker."""
+    import json
+    import shutil
+
+    probe = adapter_probe(module, (b"exit", b"live_sys", b"cmdls109", b"editor_invoke", b"editor_exec"))
+    table = next(s for s in module.splitlines(keepends=True) if s.startswith(b"@editor_args ="))
+    names = set(re.findall(rb"@\w+", table))
+    names.update((b"@interface", b"@entry_kind", b"@editor_fd", b"@editor_path", b"@editor_name"))
+    probe += b"".join(s for s in module.splitlines(keepends=True)
+                      if s.startswith(b"@") and s.partition(b" ")[0] in names)
+    probe += b"""
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 98)
+  unreachable
+}
+define internal i64 @editor_fds(i32 %depth, i64 %fd, i64 %action, i64 %length) {
+  ret i64 %fd
+}
+define void @c100_start(ptr %stack) noreturn {
+entry:
+  store i64 7, ptr @editor_fd
+  br label %fill
+fill:
+  %i = phi i64 [30004096, %entry], [%next, %fill]
+  %slot = getelementptr i8, ptr @product, i64 %i
+  store i8 120, ptr %slot
+  %next = add i64 %i, 1
+  %more = icmp ult i64 %next, 30004224
+  br i1 %more, label %fill, label %requests
+requests:
+"""
+    name = "x"*127
+    cases = [(57, 0, 22, ["--editor-buffer"]), (57, 0, 27, ["--navigation"])]
+    for kind, scope in enumerate(([], ["--entry"], ["--locked"], ["--graph"])):
+        for op, tool in ((22, "--editor-check"), (27, "--project-navigation")):
+            cases.append((80, kind, op, [tool, *scope]))
+        if kind:
+            cases.append((80, kind, 46, ["--editor-snapshot", *scope]))
+    for kind, scope in enumerate(("--mcp-file", "--mcp-main", "--mcp-locked")):
+        for op, tool in ((22, "check"), (24, "symbols"), (25, "certify"), (26, "replay"),
+                         (44, "inventory"), (45, "coverage"), (47, "bindings")):
+            args = [scope] if kind or op >= 44 else []
+            args.append("--editor-" + tool)
+            if op in (25, 26):
+                args.append(name)
+            cases.append((70, kind, op, args))
+    cases.extend([(57, 0, 25, None), (70, 0, 46, None), (80, 4, 22, None)])
+    expected = []
+    for service, kind, op, args in cases:
+        probe += (f"  store i32 {service}, ptr @interface\n  store i32 {kind}, ptr @entry_kind\n"
+                  f"  call void @editor_invoke(i32 0, i64 {op}, i64 17)\n").encode()
+        if args:
+            expected.append(["c100-ir", *args])
+    probe += b"  call void @exit(i32 0)\n  unreachable\n}\n"
+    log = folder / "argv.trace"
+    for level in (0, 2):
+        _, exe = compile_module(folder, "editor-argv", probe, level, tools)
+        assert not command([shutil.which("strace"), "-qq", "-s", "256", "-o", log, "-e",
+                            "trace=execveat", "-e", "inject=execveat:error=EBADF", exe])
+        lines = log.read_text().splitlines()
+        assert len(lines) == len(expected), lines
+        for line, args in zip(lines, expected):
+            assert line.startswith(f'execveat(7, "", {json.dumps(args)}, NULL, AT_EMPTY_PATH)'), line
+            assert "(INJECTED)" in line, line
+
+
 def editor_descriptors(folder, module, tools):
     """Remap a pinned project and replay proof, failing closed at every step."""
     import shutil
@@ -566,7 +633,7 @@ define void @c100_start(ptr %stack) noreturn {
   store i64 6, ptr @overlay_dir
   %last = getelementptr i8, ptr @source, i64 8191
   store i8 42, ptr %last
-  %exe = call i64 @editor_fds(i64 3, i64 26, i64 8192)
+  %exe = call i64 @editor_fds(i32 0, i64 3, i64 26, i64 8192)
   %error = icmp eq i64 %exe, -1
   br i1 %error, label %denied, label %verify
 denied:
@@ -2509,7 +2576,27 @@ void mcpChildPolicy(){
     #check(mcpChild(20,5,0,0,mcpOption,mcpTask,mcpLetter,mcpEntry,mcpInput,noWatchAction,noAttach,mcpAsync));
     #check(mcpChild(18,3,1,0,mcpOption,noArgument,noArgument,noClient,noAttach,noWatchAction,noAttach,mcpCatalog));
 }
+isize prepareCommand(isize fd,isize action,isize length){#check(fd==3 && length==17);return 7;}
+isize encodeCommand(isize fd,usize first,usize second,usize third){
+    #check(fd==7 && first>0 && first<=18 && second<=18 && third<=18);
+    return cast<isize>(10000*first+100*second+third);
+}
+isize noCommand(isize fd,usize first,usize second,usize third){#check(false);return -1;}
+void commandPolicy(){
+    #check(editorInvoke(57,0,3,22,17,prepareCommand,encodeCommand)==10000);
+    #check(editorInvoke(80,0,3,27,17,prepareCommand,encodeCommand)==40000);
+    #check(editorInvoke(80,3,3,46,17,prepareCommand,encodeCommand)==80700);
+    #check(editorInvoke(70,2,3,25,17,prepareCommand,encodeCommand)==111318);
+    #check(editorInvoke(70,0,3,26,17,prepareCommand,encodeCommand)==141800);
+    #check(editorInvoke(70,0,3,44,17,prepareCommand,encodeCommand)==91500);
+    #check(editorInvoke(70,1,3,47,17,prepareCommand,encodeCommand)==101700);
+    #check(editorInvoke(57,0,3,46,17,noImage,noCommand)==-1);
+    #check(editorInvoke(70,3,3,22,17,noImage,noCommand)==-1);
+    #check(editorInvoke(80,0,3,44,17,noImage,noCommand)==-1);
+    #check(editorInvoke(80,2,3,22,17,failMapImage,noCommand)==-1);
+}
 void sessionPolicy(){
+    commandPolicy();
     mcpChildPolicy();
     editorGrantPolicy();
     editorResults();
@@ -3614,6 +3701,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("mcp-scope", POLICY_CASE.replace("editorInvoke(70,2,3,25", "editorInvoke(70,1,3,25")),
         ("mcp-proof", POLICY_CASE.replace("mcpProofName,badMcpProof,noMcp", "mcpProofName,mcpProofBytes,noMcp")),
         ("editor-replay", POLICY_CASE.replace("mapGrant,parentChannel,sendProof", "mapGrant,parentChannel,shortProof")),
         ("editor-dup", POLICY_CASE.replace("inWorker,badDup,inWorker,noStoreTask", "inWorker,checkDup,inWorker,noStoreTask")),
@@ -3778,7 +3866,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 109
+    assert len(definitions) >= 110
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -3793,7 +3881,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -3816,7 +3904,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -3846,7 +3934,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -3903,11 +3991,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -4002,7 +4090,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
@@ -4033,6 +4121,7 @@ def main():
         trap_routing(folder, stream, tools)
         image_swap(folder, compiler, tools)
         mcp_requests(folder, stream)
+        editor_arguments(folder, compiler, tools)
         editor_descriptors(folder, compiler, tools)
         editor_child(folder, compiler, tools)
         directory_identity(folder, compiler, tools)

@@ -581,6 +581,13 @@ coverage and bindings. Entry scope also supports checking, symbols,
 certificate issuance and replay. Only entry bindings accept an optional
 `--async` task name. Replay requires 1 through 8,192 bytes from descriptor
 6 before the child accepts the request.
+The compiler-only `//+argv` block selects the checker command from the
+service, entry kind, executable descriptor, action and evidence length.
+Two callbacks prepare descriptors and invoke the checker. C100 chooses
+up to three arguments from a fixed table. Slot zero ends the arguments.
+Only certification and replay can select the bounded proof name, which
+the child terminates after at most 127 bytes. Requests cannot provide
+a program path, environment or arbitrary command-line flags.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
