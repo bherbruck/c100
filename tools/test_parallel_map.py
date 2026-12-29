@@ -61,6 +61,16 @@ def live(flags):
             rejected = request("reload 3")
             assert not rejected["ok"] and rejected["revision"] == 3, rejected
             assert request("call main")["value"] == 10
+            siblings = fresh.replace("auto output = parallel_map(input, add_five)",
+                "parallel_map(view(input,0,2), view_mut(input,2,4), add_five, 2)").replace(
+                "output[0]", "input[2]")
+            src.write_text(siblings)
+            assert request("reload 3")["revision"] == 4
+            assert request("call main")["value"] == 10
+            src.write_text(siblings.replace("view_mut(input,2,4)", "view_mut(input,1,3)"))
+            rejected = request("reload 4")
+            assert not rejected["ok"] and rejected["revision"] == 4, rejected
+            assert request("call main")["value"] == 10
         finally:
             if proc.poll() is None:
                 print("quit", file=proc.stdin, flush=True)

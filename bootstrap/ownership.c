@@ -4,7 +4,7 @@
 /* Each source evaluation step is a graph vertex. Owners and handles flow forward and
  * must agree exactly at a join. Loans flow backward by union, ending at last
  * use. A path through a child loan may use an otherwise suspended parent.
- * All projections of one root overlap. */
+ * Projections of one root overlap except for a proved sibling map pair. */
 typedef enum { NONE, READ, WRITE, SHARED, EXCLUSIVE, TAKE, EMPTY, DEFINE, USE, END, EXIT, SUSPEND } Action;
 typedef struct Resource Resource;
 typedef struct Event Event;
@@ -235,7 +235,7 @@ static void expression(Flow *f, Node *n) {
                     if (out->kind==N_ID) access->map_input=in;
                     else if (out->kind==N_CALL && before && before->next &&
                              before->next->action==EXCLUSIVE && before->next->at==out->args)
-                        before->next->map_input=in;
+                        access->map_input=before->next->map_input=in;
                 }
                 track(f,arg,origin,arg==out);
                 step(f,arg,DEFINE,arg);
@@ -395,6 +395,34 @@ static bool via(Resource *path, Resource *ancestor) {
     return false;
 }
 
+/* Endpoints are checked usize literals, never computed addresses.
+ * Return no range for dynamic, reversed, empty or out-of-bounds views. */
+static Node *array_range(Node *arg, uint64_t *lo, uint64_t *hi) {
+    Node *base=arg;
+    if (arg->kind==N_CALL && !arg->left->type && arg->type->kind==TY_SLICE) base=arg->args;
+    if (base->kind!=N_ID || base->type->kind!=TY_ARRAY) return NULL;
+    *lo=0;
+    *hi=base->type->length;
+    if (base!=arg) {
+        Node *a=base->next, *b=a->next;
+        if (a->kind!=N_INT || b->kind!=N_INT || a->value>=b->value || b->value>*hi) return NULL;
+        *lo=a->value;
+        *hi=b->value;
+    }
+    return base;
+}
+
+/* Only the two exclusive accesses constructing this output may
+ * coexist with the first argument's own shared loan. No third access
+ * inherits the exception, even if it names the same array. */
+static bool sibling_views(Node *input) {
+    Node *output=input->next;
+    if (input->kind!=N_CALL || output->kind!=N_CALL) return false;
+    uint64_t a,b,c,d;
+    Node *x=array_range(input,&a,&b), *y=array_range(output,&c,&d);
+    return x && y && x->binding==y->binding && (b<=c || d<=a);
+}
+
 static const char *validate(Flow *f, Event *e, uint64_t *out) {
     Resource *p=e->path;
     if (e->action == EXIT || e->action == SUSPEND) {
@@ -432,27 +460,12 @@ static const char *validate(Flow *f, Event *e, uint64_t *out) {
     bool mut = e->action == WRITE || e->action == EXCLUSIVE || e->action == TAKE;
     for (Resource *r=f->resources; r; r=r->next) {
         if (r->owner || r->root != e->root || !(e->live[r->word] & r->mask) || via(p,r)) continue;
+        if (e->action==EXCLUSIVE && e->map_input && e->map_input==r->key && !r->exclusive &&
+            !r->reservation && sibling_views(e->map_input)) continue;
         if (mut || r->exclusive || (r->reservation && e->action == SHARED))
             return "Access conflicts with a live loan";
     }
     return NULL;
-}
-
-/* This describes the rejected loan. It cannot permit a disjoint
- * projection or replace any of the ordinary ownership checks. */
-static Node *array_range(Node *arg, uint64_t *lo, uint64_t *hi) {
-    Node *base=arg;
-    if (arg->kind==N_CALL && !arg->left->type && arg->type->kind==TY_SLICE) base=arg->args;
-    if (base->kind!=N_ID || base->type->kind!=TY_ARRAY) return NULL;
-    *lo=0;
-    *hi=base->type->length;
-    if (base!=arg) {
-        Node *a=base->next, *b=a->next;
-        if (a->kind!=N_INT || b->kind!=N_INT || a->value>=b->value || b->value>*hi) return NULL;
-        *lo=a->value;
-        *hi=b->value;
-    }
-    return base;
 }
 
 static void map_conflict(Diagnostic *d, Node *in, Node *site) {

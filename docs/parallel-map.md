@@ -41,7 +41,40 @@ implicit form borrows the entire array directly. It does not copy
 the array, choose a worker count from the host, allocate a destination
 or accept a temporary array. A mutable slice is still invalid as the
 shared input. A const binding cannot serve as the destination.
-The same array cannot be borrowed for both roles.
+Using the whole array in both roles is an error.
+
+### Disjoint views of one fixed array
+
+Both operations accept adjacent or separated ranges on the same
+named fixed array when each view appears directly in the call.
+
+```c100
+u32[6] a = [1, 2, 3, 0, 0, 0];
+parallel_map(view(a, 0, 3), view_mut(a, 3, 6), add_five, 2);
+#check(a[0] == 1 && a[3] == 6 && a[5] == 8);
+```
+
+For an array of length `N`, the read range `[a,b)` and write range
+`[c,d)` must have unsigned decimal literal endpoints, with optional
+parentheses. The checker requires `a < b <= N`, `c < d <= N` and
+either `b <= c` or `d <= a`. Every read index is therefore outside
+the write range. The comparisons use element indices directly, with
+no multiplication or address arithmetic. A literal exceeding `usize`
+fails before narrowing. At runtime the usual length and worker checks
+still apply. In particular, unequal lengths trap with T0006.
+
+Only the shared loan from that exact input expression can coexist with
+the output during its construction. Other live aliases still conflict.
+Both loans remain active through evaluation of the worker count and
+the join, so even reading `a[0]` to choose the count is invalid. A
+successful call publishes the destination range in order. Cancellation
+and worker traps leave all elements unchanged.
+
+Named slices, fields, reborrows, casts, arithmetic and dynamic bounds
+cannot establish this exception. Use separate storage in those cases.
+Ordinary function calls retain their existing whole-root borrow rules.
+
+### Conflict diagnostics
 
 When both arguments borrow the same named fixed array, `check --json`
 can include a `conflict` object on the output's E0500 live-loan
@@ -55,10 +88,8 @@ For whole arrays, `elements` covers the entire array. Direct `view`
 and `view_mut` arguments with valid unsigned literal bounds narrow it
 to the intersection. For example, `view(a,0,2)` and `view_mut(a,1,3)`
 on a three-element array both use index 1, so the reported range is
-`[1,2)`. Dynamic, empty, disjoint and out-of-bounds projections retain
-the ordinary loan diagnostic without a claimed overlap. Ownership
-still reserves the entire root, including when the projections are
-disjoint.
+`[1,2)`. Dynamic, empty, reversed and out-of-bounds projections retain
+the ordinary loan diagnostic without a claimed overlap.
 
 ## Returning a fixed array
 

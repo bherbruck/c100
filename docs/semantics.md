@@ -90,7 +90,7 @@ Run `python3 tools/test_sema.py build/c100` for positive and negative cases. The
 
 ## Conservative decisions and limits
 
-- Every projection of a root overlaps every other projection. Distinct fields and disjoint ranges can conflict. Rebinding loans and capturing closures is rejected. Use a fresh lexical binding.
+- The checker treats projections of one root as overlapping except for [proved disjoint map views](parallel-map.md#disjoint-views-of-one-fixed-array). Distinct fields and disjoint ranges can conflict. Rebinding loans and capturing closures is rejected. Use a fresh lexical binding.
 - Borrowed returns, borrowed aggregate fields, nested owners, linear arrays or records, and captures of owners or exclusive references are rejected. A captured shared loan must remain valid until the last use of the closure or its copies.
 - Arena allocation targets the innermost active arena. This matches the runtime's stack of region marks. Allocating into an outer region while an inner one is active would require a different storage discipline.
 - Fallthrough and ownership checks consider both control-flow edges even for literal conditions. A non-void function relying on an infinite loop to prevent fallthrough may require restructuring. Function conversion checks do not prove logical implication between different contracts.

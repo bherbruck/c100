@@ -50,6 +50,11 @@ def parallel_conflicts(cli, zero):
                     file.write_bytes(data[:b] + b"output" + data[b+5:])
                     for exe in (cli, zero):
                         assert json.loads(run(exe, "check", src, "--json"))["ok"]
+                    for pair_args in ("view(input,0,1),view_mut(input,1,2)",
+                                      "view(input,2,3),view_mut(input,0,1)"):
+                        file.write_text(body.replace("input, /* dst */ input", pair_args))
+                        for exe in (cli, zero):
+                            assert json.loads(run(exe, "check", src, "--json"))["ok"]
                     variants = (
                         ("view(input,0,2),view_mut(input,1,3)", (1, 2)),
                         ("view(input,1,3),view_mut(input,0,2)", (1, 2)),
@@ -57,9 +62,8 @@ def parallel_conflicts(cli, zero):
                         ("input,view_mut(input,0,2)", (0, 2)),
                         ("view(input,1,3),input", (1, 3)),
                         ("view(input,(0),3), (view_mut(input,1,(3)))", (1, 3)),
-                        # The root is still borrowed when the projections
-                        # are disjoint, empty, invalid or not literal.
-                        ("view(input,0,1),view_mut(input,1,3)", None),
+                        # Empty, invalid or nonliteral views still conflict.
+                        ("view(input,0,1),view_mut(input,1+0,3)", None),
                         ("view(input,2,2),view_mut(input,0,3)", None),
                         ("view(input,0,3),view_mut(input,1,4)", None),
                         ("view(input,1,3),view_mut(input,2,1)", None),
@@ -1783,9 +1787,10 @@ def parallel_batches(cli, zero):
             enum_call = name + "(view(a,0,1),view_mut(a,0,1),a,1)"
             compare("enum E{A};void f(){E[1] a=[E.A];" + assignment + enum_call + ";}", "E0400", enum_call)
 
-            # The checker reserves the whole allocation, including while
-            # evaluating the final argument. Named outputs must be writable.
-            case("view(a,0,1),view_mut(a,1,2),go,1", "E0500", "a")
+            # Only this pair can share a root. Its exclusive loan still
+            # covers the whole allocation while checking the final argument.
+            case("view(a,0,1),view_mut(a,1,2),go,1")
+            case("view(a,0,1),view_mut(a,1,2),go,cast<usize>(a[0])", "E0500", "a")
             case(views + ",go,cast<usize>(b[0])", "E0500", "b")
             case("view(a,0,2),dst,go,1", "E0500", "dst", setup="const auto dst=view_mut(b,0,2);")
             case("view(a,0,2),dst,go,cast<usize>(dst[0])", "E0500", "dst", setup="auto dst=view_mut(b,0,2);")

@@ -3673,6 +3673,14 @@ i32 twice(i32 n){return run(run(n));}
             denied = ask("reload 8")
             assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0400", denied
             assert ask("call twice 36")["value"] == 42
+            siblings = advanced.replace("auto b=parallel_map(a,inc);",
+                "parallel_map(view(a,1,2),view_mut(a,2,3),inc,2);").replace("return b[1]", "return a[2]")
+            reload(8, siblings, 1)
+            assert ask("call twice 36")["value"] == 42
+            source.write_text(siblings.replace("view_mut(a,2,3)", "view_mut(a,1,2)"))
+            denied = ask("reload 9")
+            assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0500", denied
+            assert ask("call twice 36")["value"] == 42
 
     pool_lifetime(exe, source, tools)
     pool_project(exe, source, tools)

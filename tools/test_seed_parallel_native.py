@@ -3361,6 +3361,10 @@ def exercise(folder, stream, tools):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
+            if name == "siblings-trap":
+                for variant in (ir, isolated, threaded, forced_serial):
+                    _, observed = compile_module(folder, "siblings", watch_output(variant, packed=True), level, tools)
+                    assert run(observed, status=status) == reference, (name, level)
             if name == "mixed-claims":
                 for variant in (ir, isolated, threaded):
                     _, observed = compile_module(folder, "claims", watch_claims(variant), level, tools)
