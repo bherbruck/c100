@@ -28467,6 +28467,18 @@ i32 ivExpr(i32 t,i32 depth) {
             // An unknown projection still has a fixed length after
             // its guard. Never substitute the longer parent extent.
             if (ivLiteral(test)!=0 && sliceType(ty) && (integerWidth(element(ty))!=0 || floatType(element(ty)))) {
+                // The view and both endpoint arithmetic guards are
+                // separate obligations. On success, equal symbolic
+                // bases cancel. A missing term or a different version
+                // of the same source name cannot supply that identity.
+                IvLine lo=ivLine(offset,0);
+                if (lo.atom>0) {
+                    IvLine hi=ivLine(end,0);
+                    if (hi.atom==lo.atom && hi.offset>=lo.offset &&
+                        hi.offset-lo.offset<=4294967295) {
+                        return ivUInt(hi.offset-lo.offset);
+                    }
+                }
                 return ivNew(IV_VAR,-9,t,ty,t);
             }
         }
