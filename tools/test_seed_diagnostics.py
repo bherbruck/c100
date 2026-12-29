@@ -211,6 +211,29 @@ def resources(cli, zero):
         for decl in ("type Table=Entry[17];", "type Table=Option<Entry>[16];",
                      "type Table=Option<Entry>[2];type Use=fn(Table)->i32;"):
             assert check(entry_record + decl)["code"] == "E0200"
+        # An oversized branch excludes runtime storage before a
+        # forward record has resolved. Either branch can be larger.
+        mixed = "type Big=u8[16385];type Row=Result<Big,Header>[2];"
+        larger = "struct Header{u8[65537] bytes;};"
+        smaller = "struct Header{i32 item;};"
+        arrays_ok(mixed + larger + "struct Archive{Row[2] rows;};")
+        arrays_refused(mixed + larger + "void f(Row entries){}", b"Row", 131076)
+        arrays_refused(mixed + smaller + "void f(Row entries){}", b"Row", 32772)
+        dag = mixed + "type X0=Row;" + "".join(
+            f"type X{i}=Result<X{i-1},X{i-1}>[1];" for i in range(1, 11))
+        arrays_ok(dag + larger)
+        arrays_refused(dag + larger + "void f(X10 rows){}", b"X10", 131086)
+        limit = f"struct Header{{u8[{largest-1}] bytes;}};"
+        exact = "Result<Header,u8[16385]>"
+        arrays_ok(f"type T={exact}[1];" + limit)
+        for body in (f"type T={exact}[2];" + limit, f"struct Box{{{exact}[2] row;}};" + limit,
+                     f"type T={exact}[1];type More=T[2];" + limit,
+                     f"type T={exact}[1];type More=Option<T>;" + limit,
+                     f"type T={exact}[1];struct Header{{u8[{largest}] bytes;}};"):
+            d = check(body)
+            ref, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
+            assert d["code"] == ref["code"] == "E0400", (body, d)
+            assert (d["start"], d["end"]) == (ref["start"], ref["end"]), (body, d, ref)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -956,6 +979,9 @@ def layout_cycles(cli, zero):
                 ("type P=F[2];type F=fn(P)->void;", "type P=F[2];"),
                 ("type P=Option<F>;type F=fn(P)->void;", "type P=Option<F>;"),
                 ("type P=own R*;" + f + "struct R{F f;};", "type P=own R*;"),
+                ("type L=u8[16385];type A=Result<L,R>[2];struct R{A table;};", "type A=Result<L,R>[2];"),
+                ("type L=u8[16385];type A=Result<L,R>[2];struct R{Q q;};struct Q{A table;};",
+                 "type A=Result<L,R>[2];"),
                 ("type Op=fn(U)->i32;type U=Option<Op>[2];", "type Op=fn(U)->i32;"),
                 ("type Op=fn()->U;type U=Option<Op>[2];", "type Op=fn()->U;"),
                 ("type A=Option<Option<R>[1]>[2];struct R{A a;};", "type A=Option<Option<R>[1]>[2];"),

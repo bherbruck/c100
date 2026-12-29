@@ -1424,7 +1424,7 @@ i32 unpackElement(i32 k) {
 }
 void checkElement(i32 k,i32 t) {
     if (k<0 || rowPayload(k) || recordType(k) || arrayType(k)) { return; }
-    if (tagged(k) && elementClass(k)!=0 && elementClass(k)!=TAG_WIDE) {
+    if (tagged(k) && (elementClass(k)==TAG_ROWS || elementClass(k)==TAG_RECORDS)) {
         exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,elementDepth(k));
     }
     reject(200,t);
@@ -1524,6 +1524,9 @@ const i32 TAG_SCALAR = 65536;
 const i32 TAG_ROWS = 131072;
 const i32 TAG_WIDE = 196608;
 const i32 TAG_RECORDS = 262144;
+// An oversized branch already excludes storage. Its sibling can
+// still be a forward record of unknown width.
+const i32 TAG_PENDING = 327680;
 // Row depth counts discriminants even across fixed arrays. Keep it
 // separate from the consecutive tag depth used by ordinary payloads,
 // so e.g. a scalar tag at depth 48 can still be boxed as a row in a
@@ -1536,7 +1539,10 @@ i32 elementDepth(i32 k) {
     return 0;
 }
 i32 elementClass(i32 k) {
-    if (largeArray(k)) { return TAG_WIDE; }
+    if (largeArray(k)) {
+        if (arrayExtent(k-LARGE_ARRAY_BASE)==0) { return TAG_PENDING; }
+        return TAG_WIDE;
+    }
     if (arrayType(k)) {
         k=sequenceLeaf(k);
         if (tagged(k)) {
@@ -1661,10 +1667,9 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 flag=elementClass(a);
     if (flag!=0 && b!=0) {
         i32 other=elementClass(b);
-        // A wide branch and an unresolved nominal sibling cannot be
-        // costed together here. Keep the tag out of element positions.
+        // Delay costing the union until both layouts are complete.
         if ((other==TAG_WIDE && flag==TAG_RECORDS) ||
-            (other==TAG_RECORDS && flag==TAG_WIDE)) { flag=0; }
+            (other==TAG_RECORDS && flag==TAG_WIDE)) { flag=TAG_PENDING; }
         else { if (other==0 || other>flag) { flag=other; } }
     }
     if (flag==TAG_SCALAR) { limit=SCALAR_TAG_DEPTH; }
@@ -1721,7 +1726,22 @@ bool declarationOnly(i32 k) {
 // 30-bit limbs on the struct keyword, separate from the nominal name,
 // its field list, and the height used for cycle detection.
 u64 layoutCells(i32 k, i32 site) {
-    if (largeArray(k)) { return arrayExtent(k-LARGE_ARRAY_BASE); }
+    if (largeArray(k)) {
+        i32 key=k-LARGE_ARRAY_BASE;
+        u64 extent=arrayExtent(key);
+        if (extent!=0) { return extent; }
+        // A zero extent belongs only to a deferred declaration. The
+        // record walk has already checked cycles. Cache each complete
+        // product before visiting another branch of a shared type DAG.
+        i32 first=io_get(ARITY,key+1);
+        u64 count=arrayExtent(key+1);
+        u64 width=layoutCells(io_get(VALUE,key),site);
+        if (width==0 || count==0 || count>MAX_LAYOUT/width) {
+            fail(400,start(first),finish(key+2));
+        }
+        saveExtent(key,width*count);
+        return width*count;
+    }
     if (arrayType(k)) {
         if (opaqueElement(k)) {
             // The provisional row already fit with unit stride. Verify
@@ -1981,7 +2001,8 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             inner=arrayElement(inner);
         }
         opaque=opaqueElement(inner);
-        if (opaque || (tagged(inner) && !nominalTag(inner) &&
+        if (tagged(inner) && elementClass(inner)==TAG_PENDING) { stride=0; }
+        else { if (opaque || (tagged(inner) && !nominalTag(inner) &&
             (rowPayload(inner) || elementClass(inner)==TAG_WIDE))) {
             // Declaration-only tags can exceed the runtime cell type.
             // Check every product before narrowing or publishing a row.
@@ -1989,17 +2010,23 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             if (stride>MAX_LAYOUT/width) { fail(400,start(t),finish(payloadEnd(t)+3)); }
             stride=stride*width;
         }
-        else { if (!scalar(inner) && !irThin(inner)) { return 0; } }
+        else { if (!scalar(inner) && !irThin(inner)) { return 0; } } }
     }
     i32 arrayKey=payloadEnd(t)+1;
     if (dimensions>TYPE_EDGES) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(arrayKey+2)); }
-    if (n==0 || n>MAX_LAYOUT/stride) { fail(400,start(t),finish(arrayKey+2)); }
+    if (n==0 || n>MAX_LAYOUT || (stride!=0 && n>MAX_LAYOUT/stride)) {
+        fail(400,start(t),finish(arrayKey+2));
+    }
     if (opaque) {
         checkElement(elem,t);
         if (stride*n>cast<u64>(ARRAY_CELLS)) { reject(200,t); }
         return packedArray(elem,cast<i32>(n));
     }
-    if (stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
+    if (stride==0) {
+        // Keep the complete source spelling for a delayed overflow.
+        // The length token already holds the two limbs of n.
+        set(ARITY,arrayKey+1,t);
+    } else { if (stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; } }
     saveExtent(arrayKey,stride*n);
     saveExtent(arrayKey+1,n);
     set(ARITY,arrayKey,dimensions);
@@ -2009,7 +2036,9 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
 
 void rejectArrayStorage(i32 k,i32 t) {
     i32 arrayKey=k-LARGE_ARRAY_BASE;
-    diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayExtent(arrayKey));
+    u64 extent=arrayExtent(arrayKey);
+    if (extent==0) { reject(200,t); }
+    diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,extent);
 }
 
 // Resolve a spelling once in its declaring module. Walking an alias can
@@ -35619,6 +35648,8 @@ void resolveSequences() {
             checkEdges(io_get(TYPE_BINDING,t+1),t+3,io_get(OPERAND,t+1)-1,0);
         }
         if (k==TYPE && largeArray(io_get(TYPE_BINDING,t+1))) {
+            // Force deferred extents even for unused aliases.
+            u64 measured=layoutCells(io_get(TYPE_BINDING,t+1),t+3);
             save(CURSOR,t);
             skipType();
             t=at();
