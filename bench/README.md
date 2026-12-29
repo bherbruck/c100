@@ -1,5 +1,9 @@
 # Application and compiler measurements
 
+The [transfer study](transfer.md) measures both tiny matrix calls
+and all six workloads. The combined llc byte sum fell from 11.24 to
+8.50 µs. Empty matrix calls still take more than 3× optimized C.
+
 The [strided fill measurements](fills.md) compare all six workloads
 in three layouts. With llc alone the original sieve improved from
 2.87× to 1.42× optimized C by median thread CPU. The earlier
