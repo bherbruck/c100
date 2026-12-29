@@ -106,6 +106,9 @@ group and the input origin of each check difference.
 
 The [0.153 comparison](0.153.md#comparison-with-the-independent-bootstrap)
 found no checker differences in 1,135 individual inputs and 1,418 graphs.
+The separate `arrayCapacity` probes cover the [0.153 array parameter gap](0.153.md#array-parameter-capacity-gap).
+At that release the installed compiler rejected 2,049 and 4,096 cells,
+while the independent bootstrap accepted both.
 These are finite regression corpora. The reports enumerate foreign
 adapter requirements and unbounded loops separately from matching runs.
 
