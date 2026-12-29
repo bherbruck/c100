@@ -58,6 +58,7 @@ $name/examples/json_encode.c100
 $name/examples/json_members.c100
 $name/examples/json_pointer.c100
 $name/examples/json_tokens.c100
+$name/examples/lanes.c100
 $name/examples/memory.c100
 $name/examples/message.c100
 $name/examples/midpoint.c100

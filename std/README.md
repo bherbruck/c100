@@ -9,7 +9,7 @@ The compiler ships these ordinary C100 sources with the toolchain. The portable 
 [std.workers](workers.c100) plans a parallel batch from explicit
 limits without opening files or creating threads. Pass
 `workers.plan(count, request, limits).width` as the map's fourth
-argument. See [CPU limits](../docs/seed-parallel-map.md#opt-in-cpu-limits)
+argument. Try the [offline example](../examples/lanes.c100). See [CPU limits](../docs/seed-parallel-map.md#opt-in-cpu-limits)
 for valid quotas, serial replay and the standalone Linux sampler.
 
 Run from the repository root.

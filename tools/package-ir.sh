@@ -188,6 +188,7 @@ examples/json_encode.c100
 examples/json_members.c100
 examples/json_pointer.c100
 examples/json_tokens.c100
+examples/lanes.c100
 examples/memory.c100
 examples/message.c100
 examples/midpoint.c100

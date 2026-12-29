@@ -1,0 +1,19 @@
+module lanes;
+import std.workers;
+
+// The caller supplies the observed bytes. This example does no I/O.
+i32 main() {
+    u8[5] group = [48, 58, 58, 47, 10]; // 0::/ and a newline
+    u8[8] quota = [51, 53, 48, 32, 49, 48, 48, 10]; // 350 100
+    u8[1] mask = [63]; // CPUs 0 through 5
+    auto limits = workers.linux_limits(view(group, 0, group.len),
+        view(quota, 0, quota.len), view(mask, 0, mask.len), 8, 5, 1, false);
+
+    // With 3.5 CPUs of quota, cap four requested workers at three.
+    auto choice = workers.plan(5, 4, limits);
+    #check(choice.width == 3 && choice.reason == workers.Reason.Quota);
+    // An empty batch still needs a valid width. It runs no jobs.
+    auto empty = workers.plan(0, 4, limits);
+    #check(empty.width == 1 && empty.active == 0);
+    return 0;
+}
