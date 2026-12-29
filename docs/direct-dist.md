@@ -3300,7 +3300,7 @@ manifest and framing, must fit in 8 MiB. Each member is limited to
 limit.
 
 The adapter requires a POSIX shell and Linux utilities `mkdir`, `mktemp`,
-`cp`, `cmp`, `cat`, `wc`, `mv` with `-T`, and `rm`. Set `C100_LLC` and
+`cp`, `cmp`, `cat`, `mv` with `-T`, and `rm`. Set `C100_LLC` and
 `C100_LD` to executable paths to select the backend and linker. Keep
 sources and tools stable throughout. No C frontend, stage zero, Make,
 Python or external archiver runs during packaging. Extract the archive
@@ -4184,10 +4184,14 @@ including hidden files, occurs exactly once.
 
 The C100 planner selects lint, interpretation or the requested native
 runs. It ends the case list with the selected action, execution mode
-and row count. The launcher requires this complete list and a matching
-byte count from the UTF-8 check of every private copy before starting
-the interpreter. A validator that exits successfully without a receipt
-cannot authorize lint or execution.
+and row count. Before copying, the planner measures the original raw
+inputs, with a 1 MiB limit for the manifest and 4 MiB per fixture.
+The manifest parser and UTF-8 fixture checks must confirm those lengths
+on the private copies. The launcher saves each confirmed length with
+its case and uses it for all selected runs. A missing or mismatched
+receipt stops the suite before lint can succeed or the interpreter
+can run. The interpreted acceptance suite used by the offline rebuild
+needs no `wc`. Native tests still use it to measure backend output.
 
 The installed planner reads each pair of private files on descriptors 3
 and 4. These pairs are the manifest and directory listing, a worker's

@@ -358,7 +358,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                 $14!="-") reject()
             next
         }
-        if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
+        if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat)$/) next
         if (self==2 && $2=="/bin/ln") {
             if (NF!=13 || $4!="ln" || $6!="-T" || $8!="--" || $10!="/proc/self/fd/9/rebuild/output.gz" ||
                 $12!="/proc/self/fd/7/c100-ir-linux-x86_64.tar.gz") reject()
@@ -411,6 +411,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                 else if (NF==7 && $6=="--project-locked") caseLists++
                 else if (NF==7 && $6=="--project") verdicts++
                 else if (NF==7 && $6=="--check-project-locked") summaries++
+                else if (NF==7 && $6=="--editor-buffer") measures++
                 else if (NF==7 && $6=="--format-map") fixtures++
                 else reject()
             }
@@ -500,7 +501,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 ||
-            fixtures!=26 || caseLists!=1 || verdicts!=26 || summaries!=1 || suite!=26) bad=1
+            measures!=1+26 || fixtures!=26 || caseLists!=1 || verdicts!=26 || summaries!=1 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
@@ -522,7 +523,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 37+replays : 19)+89) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 37+replays : 19)+89+1+26) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
@@ -850,6 +851,7 @@ exercise_cli() {
             else if ($6=="--project" && NF==7 && $4==$2) verdicts++
             else if ($6=="--check-project" && NF==7 && $4==$2) translations++
             else if ($6=="--check-project-locked" && NF==7 && $4==$2) summaries++
+            else if ($6=="--editor-buffer" && NF==7 && $4==$2) measures++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
             next
@@ -1065,7 +1067,7 @@ exercise_cli() {
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
-            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || caseLists!=3 || summaries!=3 ||
+            boundedVM!=78 || boundedNative!=52 || measures!=3*(1+26) || fixtures!=78 || caseLists!=3 || summaries!=3 ||
             verdicts!=boundedVM+boundedNative || translations!=boundedNative ||
             opt!=24 || passes!=requested*opt || links!=49 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
