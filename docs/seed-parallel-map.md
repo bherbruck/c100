@@ -696,6 +696,14 @@ and writes the approved cursor or graph metadata. The compiler selects
 lock generation or directory comparison once per source span. It still
 checks each byte in order and stops on the first mismatch.
 
+The compiler-only `//+path` block selects the private lock descriptor
+for live checks, restricts metadata to identity words outside the
+checker and chooses the editor or ordinary directory flags. It stages
+at most 4,095 filename bytes and one terminator. Embedded zero and
+out-of-byte cells fail before the open. Both successful and failed
+opens are reported to the watcher. The platform adapter retains the
+directory-mode gate, raw word and byte access, and the syscalls.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
