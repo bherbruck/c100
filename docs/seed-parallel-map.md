@@ -888,6 +888,8 @@ arguments and three callbacks for creation, and one scalar argument
 and two callbacks for shutdown.
 The `//+time` block controls [cancellation timer setup](seed-platform.md#ownership-and-waiting)
 with a signed delay and four callbacks.
+The `//+msec` block validates and converts the monotonic network clock.
+The packer checks its single clock callback.
 Both network profiles include `//+bind` to select exact loopback addresses.
 The packer checks two scalar inputs and one socket setup callback.
 Both network profiles include `//+peer` for

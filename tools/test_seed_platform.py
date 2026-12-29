@@ -643,6 +643,23 @@ def exercise(folder, app):
     run(app, "--input-file", path, path, status=2)
 
 
+def malformed_clock(stream, mode):
+    # The syscall reports success but nanoseconds are outside timespec.
+    # Keep the Linux adapter's slice check and the real conversion policy.
+    module = command([stream, mode], b"""
+module fault;
+#extern_c i64 linux_clock();
+i32 main(){ #check(linux_clock()== -75); return 0; }
+""")
+    syscall = (b'  %status = call i64 asm sideeffect "syscall", '
+               b'"={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 228, i64 %id, ptr %now)')
+    assert module.count(syscall) == 1
+    return module.replace(syscall, b"""  store i64 1, ptr %now
+  %ns = getelementptr i64, ptr %now, i64 1
+  store i64 1000000000, ptr %ns
+  %status = add i64 0, 0""")
+
+
 def verify_binds(calls, v6, count):
     # Only bind gets port zero. A subsequent endpoint observation must
     # carry the port allocated by the kernel.
@@ -921,6 +938,7 @@ def main():
         for name in ("wire.c100", "partial.c100"):
             command([args.zero, "check", NETWORK.parent / name, "--json"])
     refusals(args.stream)
+    bad_clock = malformed_clock(args.stream, MODE)
     # The bundled format lacks an installation grant. Reject attempts
     # to supply the standard transport there even with matching bytes.
     fake = APP + b"\0" + (ROOT/"std/net.c100").read_bytes() + b"\0" + (NETWORK/"frames.c100").read_bytes()
@@ -964,6 +982,7 @@ def main():
 
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             run(build("scripted", scripted))
+            run(build("bad-clock", bad_clock))
             run(build("pair-script", pair_script))
             for index, server in enumerate(servers):
                 serving = build(f"serve{index}", server)
