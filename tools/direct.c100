@@ -1328,10 +1328,10 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 guards=0;
     i32 root = 0;
     i32 pin = 0;
-    // Eval uses the same bounded call parser for FILE and --project DIR.
+    // Eval and schedule share their bounded file parsers with --project DIR.
     // An explicit directory already supplies the root. Its PIN names
     // a lock directory resolved by the ordinary entry adapter.
-    bool project=command==EVAL && keyword(cursor+1,end)==PROJECT;
+    bool project=(command==EVAL || command==SCHEDULE) && keyword(cursor+1,end)==PROJECT;
     if (project) {
         end=limit(end+1);
         if (end<0) { return 2; }
@@ -1410,6 +1410,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
         send(count); send(root); send(pin); send(save);
+        if (project) { send(APP); }
         send(SCHEDULE); send(prefix); send(replay);
         return io_finish();
     }

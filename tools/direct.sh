@@ -47,8 +47,8 @@ help_text() {
         'c100 replay --project DIR CASE [--locked DIR]' \
         'c100 exhaustive --project DIR NAME [--fuel N] [--locked DIR]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
-        'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
-        'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
+        'c100 schedule (FILE [--root DIR] | --project DIR) [--locked PIN_OR_DIR] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
+        'c100 schedule (FILE [--root DIR] | --project DIR) [--locked PIN_OR_DIR] NAME --replay FILE' \
         'c100 eval --project DIR [--locked PINS] FUNCTION [ARG ...] [--fuel N]' \
         'c100 eval --project DIR FUNCTION [--locked PINS] [ARG ...] [--fuel N]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
@@ -841,7 +841,7 @@ if [ "$outarg" != 0 ]; then
         done
     fi
     case $out in */*) parent=${out%/*}; parent=${parent:-/} ;; *) parent=. ;; esac
-    if [ "$1" = fuzz ] && [ "$project" = 61 ] && [ -n "$pins" ]; then
+    if { [ "$1" = fuzz ] || [ "$1" = schedule ]; } && [ "$project" = 61 ] && [ -n "$pins" ]; then
         [ ! "$parent" -ef "$pins" ] || fail 'cannot save a case in the lock directory'
     fi
 fi
@@ -2521,6 +2521,26 @@ schedule_trial() {
     fi
     [ "$status" -le 1 ] || fail 'schedule producer failed'
 }
+# Keep the full argv in the caller for the campaign identity recheck.
+schedule_run() {
+    shift "$((prefix+1))"
+    if [ -z "$out" ]; then
+        compile "$mode" "$target" --schedule "$@"
+        exit 0
+    fi
+    # The planner admitted --save only at the end. Preserve the
+    # original word boundaries while dropping that final pair.
+    last=$(($#-2))
+    shift_count=$#
+    for word do
+        if [ "$last" = 0 ]; then break; fi
+        set -- "$@" "$word"
+        last=$((last-1))
+    done
+    shift "$shift_count"
+    scratch
+    schedule_trial "$mode" "$target" --schedule "$@"
+}
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
 # The planner reuses the bounded input stream of the editor symbol mode.
@@ -2561,7 +2581,12 @@ campaign_fresh() {
 campaign_source=${source:-}
 campaign_pin=$pin
 campaign=
-case ${1:-} in fuzz|replay|exhaustive) campaign=1 ;; esac
+case ${1:-} in
+    fuzz|replay|exhaustive) campaign=1 ;;
+    schedule)
+        # A plain trial has no persistent artifact and needs no filesystem utilities.
+        if [ -n "$out" ] || [ "${actions##* }" != 0 ]; then campaign=1; fi ;;
+esac
 if [ "$project" = 61 ] && [ -n "$campaign" ]; then
     campaign_actions=$actions
     campaign_before=$(campaign_identity "$@") || fail 'invalid project campaign input'
@@ -2605,6 +2630,8 @@ EOF
     48) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" --require-cert "$4" "$5" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;
+    '193 '*)
+        if [ "$project" = 61 ] && [ -n "$campaign" ]; then proof_snapshot; fi ;;
     '49 '*|'2 49 '*|'64 50 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*|'39 '*) : ;;
@@ -2796,13 +2823,11 @@ EOF
         read -r op prefix replay <<EOF
 $actions
 EOF
-        shift "$prefix"
-        target=$1
-        shift
+        pick "$((prefix+1))" "$@"; target=$selected
         mode=--eval-project
         if [ -n "$pin" ]; then mode=--eval-project-locked; fi
         if [ "$replay" != 0 ]; then
-            prior=$2
+            pick "$replay" "$@"; prior=$selected
             [ -f "$prior" ] && [ ! -L "$prior" ] || fail 'invalid schedule file'
             scratch
             dd if="$prior" of="$work/input" iflag=nofollow,nonblock,fullblock conv=excl bs=2000001 count=1 status=none ||
@@ -2820,30 +2845,25 @@ EOF
             verdict=0
             "$bin/c100-plan" --interpret < "$work/frame" > "$work/json" || verdict=$?
             [ "$verdict" -le 1 ] && [ -s "$work/json" ] || fail 'invalid schedule replay'
+            if [ "$project" = 61 ]; then
+                project_current
+                [ -f "$prior" ] && [ ! -L "$prior" ] &&
+                    cmp -s -- "$work/input" "$prior" || fail 'schedule witness changed'
+                campaign_fresh "$@"
+            fi
             cat "$work/json" || fail 'cannot write replay'
             exit "$verdict"
         fi
-        if [ -z "$out" ]; then
-            compile "$mode" "$target" --schedule "$@"
-            exit 0
-        fi
-        # The planner admitted --save only at the end. Preserve the
-        # original word boundaries while dropping that final pair.
-        last=$(($#-2))
-        shift_count=$#
-        for word do
-            if [ "$last" = 0 ]; then break; fi
-            set -- "$@" "$word"
-            last=$((last-1))
-        done
-        shift "$shift_count"
-        scratch
-        schedule_trial "$mode" "$target" --schedule "$@"
+        schedule_run "$@"
         # Validate every complete or failed trial before publication.
         { printf '\000T%s%s\000' "$status" "$target" && cat "$work/report"; } > "$work/frame" ||
             fail 'cannot stage schedule'
         "$bin/c100-plan" --interpret < "$work/frame" > "$work/witness" || fail 'invalid schedule report'
         [ -s "$work/witness" ] || fail 'missing witness'
+        if [ "$project" = 61 ]; then
+            project_current
+            campaign_fresh "$@"
+        fi
         ln -T -- "$work/witness" "$out" || fail 'cannot publish schedule'
         cat "$work/report"
         exit "$status" ;;

@@ -2631,6 +2631,94 @@ def schedule_commands(folder):
     print("Schedule trials, seed wrap, failure shrinking, exclusive save, replay and mismatch checks passed")
 
 
+def project_schedules(folder):
+    """Exercise pinned trials and prevent late edits from publishing stale traces."""
+    import json
+    cli = folder/"bin/c100"
+    root = folder/"schedule $ project"
+    root.mkdir()
+    pins = root/"async pins"
+    pin = pins/"main.c100.lock"
+    source, helper = root/"main.c100", root/"helper.c100"
+    helper.write_text("module helper; pub bool ok(u8 n){return n!=42;}")
+    source.write_text("""module app; import helper;
+async i32 run(){
+    match(await read_byte()){
+        Some(n)=>{#check(helper.ok(n));}
+        None=>{return 0;}
+    }
+    return 1;
+}""")
+    graph = ("--project", root)
+    locked = (*graph, "--locked", pins)
+    file = (source, "--root", root, "--locked", pin)
+    saved, refused = root/"$ witness\n1", root/"refused"
+    env = dict(os.environ, TMPDIR=str(root), C100_LLC="/missing", C100_CLANG="/missing")
+    subprocess.run([cli, "lock", *graph, "--entry", "--async", "run", "-o", pins],
+                   env=env, capture_output=True, check=True, timeout=15)
+
+    def run(*args, status=0, error=None, **extra):
+        result = subprocess.run([cli, "schedule", *args], cwd=folder, env={**env, **extra},
+                                capture_output=True, timeout=30)
+        assert result.returncode == status, (args, result)
+        assert not refused.exists() and not list(root.rglob(".c100.*"))
+        if error is not None:
+            assert not result.stdout and error in result.stderr, result
+            return
+        assert not result.stderr
+        return json.loads(result.stdout)
+
+    empty = run(*file, "run", "--input-hex", "", PATH="")
+    assert empty == run(*graph, "run", PATH="") == run(*locked, "run", "--input-hex", "", PATH="")
+    flags = ("run", "--seed", "9", "--runs", "4", "--input-hex", "2a616263", "--shrink")
+    trial = run(*file, *flags, status=1, PATH="")
+    assert trial["trace"]["status"] == "property" and trial["trace"]["input"] == "2a"
+    assert trial == run(*locked, *flags, "--save", saved, status=1)
+    original = saved.read_bytes()
+    replay = ("run", "--replay", saved)
+    expected = {"reproduced": True, "trace": trial["trace"]}
+    for args in (file, graph, locked):
+        assert run(*args, *replay) == expected
+    for args in ((*locked, "run", "--save", saved), (*locked, "run", "--save", pins/"trial"),
+                 (*locked, "run", "--save", root/"trial.c100"), (*locked, "run", "--replay", root),
+                 (*graph, "--root", root, "run"), (*graph, "--locked", pin, "run"),
+                 (*locked, "--locked", pins, "run"), (*locked, *replay, "--save", refused)):
+        run(*args, status=2, error=b"")
+    assert not (pins/"trial").exists() and saved.read_bytes() == original
+    before = helper.read_bytes()
+    helper.write_bytes(before.replace(b"42", b"43"))
+    for args in (("run",), replay, (*flags, "--save", refused)):
+        run(*locked, *args, status=1, error=b"E0304")
+    assert not run(*graph, *replay, status=1)["reproduced"]
+    helper.write_bytes(before)
+
+    # Mutate one input after the real VM returned the correct bytes.
+    # Check both an implicit private graph and an explicit lock set.
+    engine = cli.with_name("c100-ir")
+    backup = engine.with_suffix(".saved")
+    engine.rename(backup)
+    try:
+        engine.write_text('#!/bin/sh\nstatus=0\n"$REAL" "$@" || status=$?\n'
+                          'if [ "$1" = --eval-project-locked ]; then printf "\\n" >> "$EDIT"; fi\n'
+                          'exit "$status"\n')
+        engine.chmod(0o700)
+        for args, changed, status, error in ((locked, source, 2, b"entry changed"),
+                                             (locked, pin, 2, b"lock changed"),
+                                             (graph, helper, 1, b"E0304"),
+                                             (locked, saved, 2, b"witness changed")):
+            for operation in (replay, ("run", "--save", refused)):
+                if changed == saved and operation != replay:
+                    continue
+                before = changed.read_bytes()
+                run(*args, *operation, status=status, error=error, REAL=backup, EDIT=changed)
+                assert changed.read_bytes() == before+b"\n"
+                changed.write_bytes(before)
+    finally:
+        backup.replace(engine)
+    assert saved.read_bytes() == original and run(*locked, *replay) == expected
+    print("Project schedules passed locked shrinking, replay, invalid combinations and late edit rejection")
+
+
 def async_project_commands(folder):
     """Check the same eventual result in a PATH-empty VM and both LLVM modes."""
     cli=folder/"bin/c100"
@@ -5221,6 +5309,7 @@ if __name__ == "__main__":
         project_lock_edits(folder)
         async_project_commands(folder)
         schedule_commands(folder)
+        project_schedules(folder)
         stream_commands(folder)
         from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions, helper_growth, live_file_graph
         live_commands(folder)
