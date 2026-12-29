@@ -11,7 +11,10 @@ limits without opening files or creating threads. Pass
 `workers.plan(count, request, limits).width` as the map's fourth
 argument. For a measured minimum number of items per lane, pass
 `workers.plan_grain(count, request, limits, minimum).width` instead.
-Try the [offline example](../examples/lanes.c100). See [CPU limits](../docs/seed-parallel-map.md#opt-in-cpu-limits)
+The [offline example](../examples/lanes.c100) also dispatches two
+different jobs and checks the ordered replies. See
+[dispatching different jobs](../docs/parallel-map.md#dispatching-different-jobs)
+for the hosted parallel variant and [CPU limits](../docs/seed-parallel-map.md#opt-in-cpu-limits)
 for valid quotas, serial replay and the standalone Linux sampler.
 
 Run from the repository root.

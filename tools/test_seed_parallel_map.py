@@ -355,7 +355,76 @@ i32 main(){
 """
 
 
+# Single-module native profiles must exercise the same checked policy as
+# the installed, imported example. Its dispatcher calls two distinct jobs.
+JOBS = (ROOT / "std/workers.c100").read_text().replace("module std.workers;", "module jobs;")
+JOBS += (ROOT / "examples/lanes.c100").read_text().split("import std.workers;")[1].split(
+    "i32 main()")[0].replace("workers.", "")
+JOBS += """
+u64 capture(mut u32* order,u16 slot,u8 op,u32 word){
+    *order=*order*10+cast<u32>(slot)+1;
+    return make_job(slot,op,word);
+}
+usize choose(mut u32* order){*order=*order*10+3;return 2;}
+void invalid_pair(u64 a,u64 b,u64 x,u64 y,usize expected){
+    u64[2] req=[a,b];
+    u64[2] resp=[x,y];
+    u32[2] out=[97,98];
+    match(join_jobs(view(req,0,2),view_mut(resp,0,2),view_mut(out,0,2))){
+        Ok(n)=>{#check(false);}
+        Err(k)=>{#check(k==expected);}
+    }
+    #check(out[0]==97 && out[1]==98 && resp[0]==x && resp[1]==y);
+}
+#pure #terminates
+Option<u64> cancel_first(u64 ticket) #requires(ticket != 281479271677970) {
+    if(job_kind(ticket)==0){return None;}
+    return Some(ticket);
+}
+i32 main(){
+    u32 order=0;
+    u64[2] req=[capture(&mut order,0,0,84),capture(&mut order,1,1,18)];
+    u64[2] resp=[0,0];
+    u32[2] out=[97,98];
+    #check(order==12 && req[0]==84 && req[1]==281479271677970);
+    parallel_map(req,resp,dispatch,choose(&mut order));
+    #check(order==123);
+    u64 first=resp[0];
+    u64 last=resp[1];
+    invalid_pair(req[0],req[1],first,0,1);
+    invalid_pair(req[0],req[1],first,first,1);
+    invalid_pair(req[0],req[1],last,first,0);
+    invalid_pair(req[0],req[1],first,finish_job(make_job(1,2,18),1),1);
+    invalid_pair(req[0],req[0],first,first,1);
+    invalid_pair(req[0],last,first,last,1);
+    #check(finish_job(first,42)==0 && finish_job(18446744073709551615,0)==0);
+    u64 maximum=make_job(65535,255,4294967295);
+    #check(job_data(maximum)==4294967295 && job_kind(maximum)==255);
+    match(join_jobs(view(req,0,2),view_mut(resp,0,1),view_mut(out,0,2))){
+        Ok(n)=>{return 1;}Err(k)=>{#check(k==65536 && resp[0]==first && out[0]==97);}
+    }
+    match(join_jobs(view(req,0,2),view_mut(resp,0,2),view_mut(out,0,2))){
+        Err(k)=>{return 2;}Ok(n)=>{#check(n==2 && resp[0]==0 && resp[1]==0);}
+    }
+    match(join_jobs(view(req,0,2),view_mut(resp,0,2),view_mut(out,0,2))){
+        Ok(n)=>{return 3;}Err(k)=>{#check(k==0);}
+    }
+    match(join_jobs(view(req,0,0),view_mut(resp,0,0),view_mut(out,0,0))){
+        Err(k)=>{return 4;}Ok(n)=>{#check(n==0);}
+    }
+    match(parallel_try_map(req,resp,cancel_first,2)){
+        Ok(n)=>{return 5;}Err(k)=>{#check(k==0 && resp[0]==0 && resp[1]==0);}
+    }
+    #check(out[0]==42 && out[1]==1);
+    return 0;
+}
+"""
+
+
 def whole_cases():
+    yield "jobs", JOBS, 0
+    yield "jobs-trap", JOBS.replace("dispatch(u64 ticket) {",
+        "dispatch(u64 ticket) #requires(ticket!=281479271677970) #requires(ticket!=84) {"), "T0004"
     yield "inplace", IN_PLACE, 0
     yield "inplace-packed", IN_PLACE_PACKED, 0
     # Item zero would change from zero to five. Later jobs fail with
@@ -514,6 +583,7 @@ def indexed_rejections(reject):
 
 def each_invalid_map(reject):
     """Exercise the same failures in stage builds and installed diagnostics."""
+    reject(JOBS.replace("view_mut(resp,0,1)", "view_mut(req,0,1)"), "E0500")
     indexed_rejections(reject)
     sibling_rejections(reject)
     for old, new, code in (

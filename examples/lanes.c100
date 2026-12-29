@@ -1,6 +1,26 @@
 module lanes;
 import std.workers;
 
+#pure #terminates
+u32 halve(u32 n) { return n / 2; }
+
+#pure #terminates
+bool even(u32 n) { return n % 2 == 0; }
+
+// Every branch calls a statically known worker. An unknown operation
+// keeps the request phase, so the join rejects it before publication.
+#pure #terminates
+u64 dispatch(u64 ticket) {
+    u32 word = workers.job_data(ticket);
+    u8 op = workers.job_kind(ticket);
+    if (op == 0) { return workers.finish_job(ticket, halve(word)); }
+    if (op == 1) {
+        if (even(word)) { return workers.finish_job(ticket, 1); }
+        return workers.finish_job(ticket, 0);
+    }
+    return ticket;
+}
+
 // The caller supplies the observed bytes. This example does no I/O.
 i32 main() {
     u8[5] group = [48, 58, 58, 47, 10]; // 0::/ and a newline
@@ -20,5 +40,20 @@ i32 main() {
     // An empty batch still needs a valid width. It runs no jobs.
     auto empty = workers.plan(0, 4, limits);
     #check(empty.width == 1 && empty.active == 0);
+
+    u64[2] jobs = [workers.make_job(0, 0, 84), workers.make_job(1, 1, 18)];
+    u32[2] results = [0, 0];
+    auto pair = workers.plan(jobs.len, 2, limits);
+    #check(pair.width == 2);
+    // Portable reference for freestanding and hosted targets. On a
+    // hosted runtime use the map in docs/parallel-map.md instead.
+    u64[2] replies = [dispatch(jobs[0]), dispatch(jobs[1])];
+    match (workers.join_jobs(view(jobs, 0, 2), view_mut(replies, 0, 2), view_mut(results, 0, 2))) {
+        Ok(count) => { #check(count == 2); }
+        Err(index) => { return 1; }
+    }
+    u32 half = results[0];
+    bool is_even = results[1] == 1;
+    #check(half == 42 && is_even);
     return 0;
 }
