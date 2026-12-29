@@ -1565,14 +1565,17 @@ def borrowed_project(args, entry, leaf, issue, cold):
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
     # can otherwise accept the empty file and publish the stale code.
-    call = b"%compiled = call i1 @native_exec(i64 %llc, ptr @native_llargs, i64 %ir, i64 %obj)"
+    call = b"%compiled = call i1 @native_exec(i64 %llc, ptr @native_llargs, i64 %src, i64 %dst)"
     assert module.count(call) == 1
-    altered = module.replace(call, b"""br i1 %patch, label %skip, label %make
+    altered = module.replace(call, b"""%test_candidate = load i64, ptr @native_pending
+  %patch = icmp ne i64 %dst, %test_candidate
+  br i1 %patch, label %skip, label %make
 make:
-  %built = call i1 @native_exec(i64 %llc, ptr @native_llargs, i64 %ir, i64 %obj)
+  %built = call i1 @native_exec(i64 %llc, ptr @native_llargs, i64 %src, i64 %dst)
   br label %skip
 skip:
   %compiled = phi i1 [true, %compile], [%built, %make]""")
+    altered = altered.replace(b"[%compiled, %compile]", b"[%compiled, %skip]")
     _, exe = compile_module(folder, "missing-patch", altered, 0, tools)
     source = folder / "missing.c100"
     source.write_text("module m;i32 tick(i32 n){return n+1;}")
@@ -1589,6 +1592,52 @@ skip:
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def publication_faults(module, folder, tools):
+    # Faults exist only in this test build. Select an operation via the
+    # comment on the candidate. Preserve the real compiler, linker and
+    # packet transport, including the attempted publication on recovery.
+    hook = b"define internal i32 @native_step(i32 %action, i32 %a, i32 %b) {\nentry:\n"
+    probe = b"%slot = getelementptr i32, ptr @native_probe, i32 %a\n  "
+    word = probe + b"%value = load i32, ptr %slot\n  ret i32 %value\nbad:"
+    assert module.count(hook) == module.count(word) == 1
+    altered = module.replace(hook, hook + b"""  %selector = call i32 @io_read(i32 0, i32 2)
+  %injected = icmp eq i32 %action, %selector
+  %trialfd = load i64, ptr @native_trial
+  %number64 = sext i32 %a to i64
+  %isimage = icmp eq i64 %trialfd, %number64
+  %sealing = icmp eq i32 %action, 53
+  %imageseal = and i1 %sealing, %isimage
+  %second = icmp eq i32 %selector, 56
+  %selected = select i1 %imageseal, i1 %second, i1 %injected
+  br i1 %selected, label %bad, label %continue
+continue:
+""").replace(word,probe + b"""%original = load i32, ptr %slot
+  %which = sub i32 %selector, 65
+  %damage = icmp eq i32 %which, %a
+  %mask = zext i1 %damage to i32
+  %value = xor i32 %original, %mask
+  ret i32 %value
+bad:""")
+    _, exe = compile_module(folder, "publication-faults", altered, 0, tools)
+    source = folder / "trial.c100"
+    def write(marker, value):
+        source.write_text(f"//{marker}\nmodule trial;i32 tick(i32 n){{return n+{value};}}")
+    write("-", 1)
+    with loan_session(native(exe, source, tools)) as ask:
+        handle = ask("handle tick")["handle"]
+        # 0–6 select creation, write, compilation, merge, link, object
+        # seal and probe. 8 selects the image seal. A–D flip a reply bit.
+        for marker in "01234568ABCD":
+            write(marker, 2)
+            bad = ask("reload 1")
+            assert bad["error"] == "worker failed" and bad["revision"] == 1, (marker,bad)
+            assert ask("call "+handle+" 41")["value"] == 42
+        write("-", 2)
+        assert ask("reload 1")["revision"] == 2
+        assert ask("call "+handle+" 41")["value"] == 43
+    print("Native publication rejected eight failed steps and four corrupt probe words")
 
 
 def captures(exe, source, tools):
@@ -3539,6 +3588,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="native live ") as tmp:
         folder = Path(tmp)
         missing_patch(module, folder, tools)
+        publication_faults(module, folder, tools)
         # The shipping launcher uses O0 for every guest object. Also
         # stress optimized initial images and patches in a test compiler.
         flag = b'@native_level = private constant [5 x i8] c"-O=0'

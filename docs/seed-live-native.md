@@ -643,6 +643,28 @@ snapshot, revision, handles and step state. Initial publication failure
 reports revision 0 and exits. Tool errors may also appear on standard
 error.
 
+The checked C100 function `nativeBuild` in
+[the compiler](../compiler/seed.c100) controls full builds and patches.
+The Linux adapter supplies private operations on descriptors in the
+candidate process. Ordinary C100 applications cannot call them.
+
+| Operation | Linux boundary |
+|---|---|
+| 48 | Create a temporary file or read the pending object, trial image or previous object descriptor. |
+| 49 | Write the entire IR buffer at offset zero and check the byte count. |
+| 50–52 | Invoke pinned llc, the relocatable linker or the static linker with fixed arguments and wait for its status. |
+| 53 | Seal one file against writes and resizing and prevent further seal changes. |
+| 54–55 | Exchange a probe packet with the executable and read one of four reply words. |
+
+C100 requires a previous object before requesting a patch, checks
+each operation in sequence, seals the candidate object before linking
+and seals the executable before probing it. It requires the reply
+`[1973, revision, 0, 0]`. The checker exits on any failure. The kernel
+closes its private IR and patch descriptors on exit. The parent keeps
+the current object and image until the worker and snapshot checks
+succeed. An older adapter without these operations fails the build.
+Use the complete self-rebuild to upgrade both compiler and adapter.
+
 The cache requires GNU ld with ELF COMDAT support. During a patch
 merge the pinned linker alone also receives the sealed previous object
 on descriptor 3. The host must support the
@@ -694,7 +716,10 @@ The suite exercises rollback after failed calls, failed publication,
 descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function
 definitions, executable probes and native calls. The suite also injects
-an empty patch, moves trap sites, edits dependencies and checks stable
+an empty patch, forces each of eight build steps to fail, and corrupts
+each probe word in turn. After each failure the previous revision and
+function handle must work. A valid retry must publish. The suite also
+moves trap sites, edits dependencies and checks stable
 artifact sizes over repeated equal-sized replacements. For guarded native
 sessions, traces verify that rejected evidence launches neither compiler
 backend nor linker and that a valid replacement can reuse machine code.
