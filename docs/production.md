@@ -273,7 +273,12 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Accept [one inbound TLS 1.3 connection](seed-tls.md#inbound-tls-listener)
   on a numeric IPv4 or IPv6 endpoint with an explicit server chain and
   matching key. Test split transfers, handshake failure, cancellation
-  and clean shutdown. Client authentication remains open.
+  and clean shutdown.
+- [x] Require [a verified client certificate](seed-tls.md#mutual-tls-listener)
+  on a separately granted single TLS 1.3 listener. Check both address
+  families, explicit trust roots, missing and invalid certificates,
+  provider errors, cancellation and release order. Named client
+  authorization and outbound client credentials remain open.
 - [x] Accept [one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection)
   on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
   listener before exposing the accepted stream.
@@ -285,7 +290,7 @@ both optimization settings. Keep timing separate from CI correctness.
   under a separate grant with one server identity. Check credential
   failures, failed handshakes, fresh session setup, the shared deadline
   and cancellation, and ordered cleanup. Concurrent admission and
-  peer authentication remain open.
+  client authentication for repeated accepts remain open.
 - [x] Provide [bounded service loops](seed-platform.md#service-lifetime)
   in `std.net` for both listener grants. Check handshake and shutdown
   ordering, shared budgets, partial completion and first-error cleanup
