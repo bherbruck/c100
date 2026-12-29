@@ -1555,6 +1555,163 @@ i32 main(){
         failure(b"#check(linux_incoming(start+2000,0)==-98);", pin, True)
 
 
+def process_pair_sources():
+    # A real C100 listener services two independent C100 clients. The
+    # first client cancels while the server waits for EOF. The second
+    # completes both half-closes on a fresh stream from the same bind.
+    server = batch_example().split(b"i64 respond(", 1)[0]+b"""
+i64 respond(i64 key,i64 until,i64 timer) {
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    auto budget=net.Budget{until:until,timer:timer};
+    u8[4] request=[0,0,0,0];
+    auto got=net.read_exact(io,key,view_mut(request,0,4),budget);
+    #check(got.count==4 && got.error==0 && !got.eof);
+    bool hold=request[0]==104;
+    if (hold) { #check(request[1]==111 && request[2]==108 && request[3]==100); }
+    else { #check(request[0]==112 && request[1]==105 && request[2]==110 && request[3]==103); }
+    u8[4] reply=[80,73,78,71];
+    auto prefix=net.write_all(io,key,view(reply,0,2),1,budget);
+    #check(prefix.count==2 && prefix.error==0);
+    // The first client must close on cancellation without sending another
+    // byte. The second half-closes its write side before reading the reply.
+    auto end=net.read_exact(io,key,view_mut(request,0,1),budget);
+    #check(end.eof && end.error==0 && end.count==0);
+    if (hold) { return 0; }
+    auto tail=net.write_all(io,key,view(reply,2,4),1,budget);
+    #check(tail.count==2 && tail.error==0);
+    return linux_shutdown(key);
+}
+i32 main() {
+    auto server=net.Service{clock:linux_clock,wait:linux_wait,next:linux_next,
+                            close:linux_close,stop:linux_stop,handle:respond};
+    auto budget=net.deadline_with(linux_clock,10000,0);
+    auto served=net.serve_peers(server,2,budget);
+    #check(served.error==0 && served.count==2);
+    #check(linux_next(budget.until,0)==-13);
+    return 0;
+}
+"""
+    client = (NETWORK/"peer.c100").read_bytes().split(b"i64 exchange(", 1)[0]+b"""
+#extern_c i64 linux_timer(i32 ms);
+bool cancel(){return true;}
+
+// Each driver call accepts only a single byte of the offered window.
+i64 put(i64 key,slice<u8> data){return linux_write(key,view(data,0,1));}
+i64 get(i64 key,slice_mut<u8> data){return linux_read(key,view_mut(data,0,1));}
+i64 exchange(i64 key,i64 until,i64 timer) {
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:get,write:put};
+    auto budget=net.Budget{until:until,timer:timer};
+    u8[4] request=[112,105,110,103];
+    if (cancel()) {
+        #check(timer>0);
+        request[0]=104; request[1]=111; request[2]=108; request[3]=100;
+    }
+    auto sent=net.write_all(io,key,view(request,0,4),4,budget);
+    #check(sent.count==4 && sent.error==0);
+    if (!cancel()) { #check(linux_shutdown(key)==0); }
+    u8[5] reply=[20,21,22,23,24];
+    auto got=net.read_exact(io,key,view_mut(reply,0,5),budget);
+    #check(reply[0]==80 && reply[1]==73 && reply[4]==24);
+    if (cancel()) {
+        #check(got.count==2 && got.error==-125 && !got.eof);
+        #check(reply[2]==22 && reply[3]==23);
+        return got.error;
+    }
+    #check(got.count==4 && got.error==0 && got.eof);
+    #check(reply[2]==78 && reply[3]==71);
+    return 0;
+}
+i64 release(i64 key) {
+    #check(linux_close(key)==0 && linux_close(key)==-9);
+    return 0;
+}
+i32 main() {
+    i64 timer=0;
+    if (cancel()) { timer=linux_timer(750); #check(timer>0); }
+    auto client=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_peer,
+                           close:release,handle:exchange};
+    auto budget=net.deadline_with(linux_clock,4000,timer);
+    i64 outcome=net.with_peer(client,budget);
+    #check(linux_peer(budget.until,timer)==-13);
+    if (timer>0) { #check(linux_close(timer)==0); }
+    if (outcome==-111) { return 4; }
+    if (cancel()) { #check(outcome==-125); }
+    else { #check(outcome==0); }
+    return 0;
+}
+"""
+    return server, client, client.replace(b"cancel(){return true;}", b"cancel(){return false;}")
+
+
+def process_pair(apps, audit=False):
+    import time
+    server, cancelled, complete = apps
+    log = server.parent/"service-pair.log"
+    client_log = server.parent/"client-pair.log"
+
+    def trace(path):
+        if not audit:
+            return []
+        return [shutil.which("strace"), "-qq", "-o", path, "-e", "trace=network,read,close,poll,timerfd_create"]
+
+    options = dict(env={"PATH": ""}, preexec_fn=limit_descriptors, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for family, host in ((socket.AF_INET, "127.0.0.2"), (socket.AF_INET6, "::1")):
+        pin = local_pin(family, host)
+        if audit:
+            log.unlink(missing_ok=True)
+        with subprocess.Popen([*trace(log), server, "--tcp-serve", pin, "2"], **options) as proc:
+            try:
+                deadline = time.monotonic()+5
+                if audit:
+                    while not log.exists() or not re.search(r"^listen\(.*\) += 0$", log.read_text(), re.M):
+                        assert time.monotonic()<deadline and proc.poll() is None
+                        time.sleep(0.005)
+                for exe, body, reply in ((cancelled,"hold","PI"), (complete,"ping","PING")):
+                    argv = trace(client_log)
+                    if audit and exe==complete:
+                        # Interrupt both directions after committing one byte.
+                        argv += ["-e", "inject=sendto:error=EAGAIN:when=2", "-e", "inject=read:error=EINTR:when=2"]
+                    while True:
+                        result = subprocess.run([*argv, exe, "--tcp-peer", pin], **options, timeout=6)
+                        if not audit and exe==cancelled and result.returncode==4 and time.monotonic()<deadline:
+                            # Without syscall tracing the first process can race
+                            # listen(). Only a refused connect gets a fresh grant.
+                            assert proc.poll() is None
+                            time.sleep(0.01)
+                            continue
+                        assert (result.returncode,result.stdout,result.stderr)==(0,b"",b""), result
+                        break
+                    if audit:
+                        calls = client_log.read_text()
+                        fd, = re.findall(r"^socket\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+                        assert calls.count("connect(")==calls.count("getpeername(")==1, calls
+                        assert "bind(" not in calls and "listen(" not in calls
+                        assert calls.count("close("+fd+")")==1 and "EBADF" not in calls, calls
+                        sent = re.findall(r'^sendto\('+fd+r', "(.)", 1, .*\) += 1$', calls, re.M)
+                        got = re.findall(r'^read\('+fd+r', "(.)", 1\) += 1$', calls, re.M)
+                        assert "".join(sent)==body and "".join(got)==reply, calls
+                        if exe==cancelled:
+                            timer, = re.findall(r"^timerfd_create\(.*\) += (\d+)$", calls, re.M)
+                            assert calls.count("close("+timer+")")==1 and "shutdown(" not in calls, calls
+                            assert calls.index("close("+fd+")")<calls.index("close("+timer+")")
+                        else:
+                            assert calls.count("(INJECTED)")==2 and calls.count("shutdown(")==1, calls
+                            assert "EAGAIN" in calls and "EINTR" in calls, calls
+                data = proc.communicate(timeout=6)
+                assert proc.returncode==0 and data==(b"",b""), (proc.returncode,data)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        if audit:
+            calls = log.read_text()
+            assert calls.count("bind(")==calls.count("listen(")==1 and "connect(" not in calls, calls
+            fds = re.findall(r"^(?:socket|accept4)\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            assert len(fds)==3 and calls.count("accept4(")==2 and "EBADF" not in calls, calls
+            for fd in set(fds):
+                assert calls.count("close("+fd+")")==fds.count(fd), calls
+            assert calls.index("close("+fds[1]+")")<calls.rindex("accept4(")
+
+
 def peer_grants(stream, build, audit=False):
     # Only the explicit plaintext import can accept a launcher grant.
     header = b"module peer; #extern_c i64 linux_peer(i64 until,i64 timer);"
@@ -2095,10 +2252,14 @@ def main():
     parser.add_argument("--trace", action="store_true")
     args = parser.parse_args()
     tools = tool_env()
+    pair_sources = process_pair_sources()
     if args.zero:
         command([args.zero, "prove", ROOT / "std/dns.c100", "--strict", "--json"])
         with tempfile.TemporaryDirectory(dir=ROOT/"build") as tmp:
             probe=Path(tmp)/"service.c100"
+            for source in pair_sources:
+                probe.write_bytes(source)
+                command([args.zero, "check", probe, "--json"])
             probe.write_bytes(SERVICE_SCRIPT)
             assert command([args.zero, "run", probe, "--print-result"])==b"0\n"
         for name in ("loopback.c100", "datagrams.c100", "resolver.c100", "peer.c100"):
@@ -2113,6 +2274,7 @@ def main():
     fake = APP + b"\0" + (ROOT/"std/net.c100").read_bytes() + b"\0" + (NETWORK/"frames.c100").read_bytes()
     assert command([args.stream, MODE], fake, status=1).startswith(b"E0301")
     assert command([args.stream, "--modules"], RESOURCES, status=1).startswith(b"E0700")
+    processes = [project(args.stream, MODE+"-project", source) for source in pair_sources]
     app = project(args.stream, MODE+"-project", APP)
     assert b"define internal i64 @c100_import_linux_listen" in app
     assert b"define i32 @main(" not in app and b"declare i64 @c100_import_" not in app
@@ -2153,6 +2315,7 @@ def main():
                 return compile_module(folder, label, ir, level, tools)[1]
 
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
+            process_pair([build(f"process-{i}", ir) for i, ir in enumerate(processes)], args.trace)
             peer_grants(args.stream, build, args.trace)
             listener_grants(args.stream, build, args.trace)
             batch_grants(args.stream, build, args.trace)
