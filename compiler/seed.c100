@@ -29725,12 +29725,12 @@ void checkModuleEnd() {
 }
 
 // The module keyword anchors the module list, its own namespace, source
-// base, first declaration and DFS completion flag. An edge to an unfinished
-// module closes a cycle. An edge to a finished module reuses its symbols.
+// base and first declaration. An unfinished module has a zero OPERAND,
+// so an edge back to it closes a cycle. When complete, its OPERAND points
+// just beyond its own EOF, the next file in discovery order.
 void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     if (depth > 128) { fail(303, base, base); }
     save(CURSOR, m);
-    save(SCOPE, 0);
     expect(MODULE);
     ModulePath self = moduleName();
     expect(59);
@@ -29747,6 +29747,8 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     save(MODULE_HEAD, m);
     set(VALUE, m, base);
     if (reportGraph()) { docModule(m); }
+    // Until binding, SYMBOL holds the beginning of the import list.
+    set(SYMBOL,m,at());
     while (peek() == IMPORT) {
         i32 clause = at();
         advance();
@@ -29763,7 +29765,6 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
         } else {
             i32 offset = loadPath(path, false);
             if (offset < 0) { fail(-offset, start(clause), finish(resume - 1)); }
-            i32 scope = reg(SCOPE);
             if (m==1 && editorProject()) { editorEdge(offset,start(clause),finish(resume-1)); }
             if (io_mode()==CHECK_JSON || namedEntry()) { jsonDependency(offset,path); }
             if (editorOverlay()) { editorDependency(offset,path); }
@@ -29772,17 +29773,36 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             if (irMode()) { irProfile(child); }
             if (interpreting()) { vmProfile(child); }
             resolveModule(child, offset, path, depth + 1);
-            save(SCOPE, scope);
             save(CURSOR, resume);
         }
-        if (lookup(qualifier) != 0) { fail(302, start(clause), finish(resume - 1)); }
-        if (m == 1 && mainName(qualifier)) { fail(400, start(clause), finish(resume - 1)); }
-        declare(qualifier, IMPORT, clause, resume - 1);
+        set(OPERAND,clause,qualifier);
         set(VALUE, qualifier, child);
     }
-    set(SYMBOL, m, reg(SCOPE));
     set(ARITY, m, at());
-    set(OPERAND, m, 1);
+    set(OPERAND, m, eof+1);
+}
+
+// Missing files, cycles and stale locks take precedence over duplicate
+// names. Bind only after the entire graph has loaded, visiting each file
+// once in discovery order and each import in source order. A qualifier is
+// the last component of its checked path, immediately before the semicolon.
+void bindImports() {
+    i32 m=1;
+    i32 mainClause=0;
+    while (m<reg(LEX_NEXT)) {
+        i32 clause=io_get(SYMBOL,m);
+        save(SCOPE,0);
+        while (clause<io_get(ARITY,m)) {
+            i32 qualifier=io_get(OPERAND,clause);
+            declare(qualifier,IMPORT,clause,qualifier+1);
+            if (m==1 && mainName(qualifier)) { mainClause=clause; }
+            clause=qualifier+2;
+        }
+        set(SYMBOL,m,reg(SCOPE));
+        m=io_get(OPERAND,m);
+    }
+    save(SCOPE,io_get(SYMBOL,1));
+    if (mainClause!=0) { fail(400,start(mainClause),finish(io_get(OPERAND,mainClause)+1)); }
 }
 
 // Bind every type name before expanding aliases or resolving signatures.
@@ -59545,6 +59565,7 @@ void compile() {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     projectLock();
+    bindImports();
     // A private editor probe returns only the resolved graph, never a
     // semantic success report. main still checks concurrent changes.
     if (io_mode()==EDITOR_CHECK && editorOverlay() && io_lock(28,5,0)==1) {
