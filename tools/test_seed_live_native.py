@@ -3387,8 +3387,42 @@ i32 fail(i32 x){return 12/x;}
                 assert ask("call main") == reply
             source.write_text(base.replace("x+extra", "x+extra+1"))
             row = ask("reload 7")
-            assert row["semantic_checked"] == 6 and row["semantic_reused"] == 0, row
+            assert row["semantic_checked"] == 2 and row["semantic_reused"] == 4, row
             assert ask("call main")["value"] == 43
+
+
+def shifted_constants(exe, source, tools):
+    # The second constant moves independently of its callers. Keep
+    # the same number of bytes in the first edit, then shift the trap
+    # and restore the initial token layout in successive revisions.
+    base = """module relocate;
+const i32 one=1;
+i32 change(i32 x) {return x + 1;}
+const i32 offset=40;
+i32 middle(){return offset+one;}
+i32 second(){return (1);}
+i32 fail(i32 n){return middle()/n;}
+i32 main(){return change(middle())+second();}
+"""
+    first = base.replace("x + 1", "(x)+2").replace("(1)", " 1 ")
+    later = first.replace("x) {", "x) /* comment */ {").replace("(x)+2", "(x)+3")
+    for args in ([exe, "--live", source], native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            for rev, (text, expected, reused) in enumerate(
+                    ((first, 44, 3), (later, 45, 4), (base, 43, 3)), 1):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["semantic_reused"] == reused, row
+                assert ask("call main")["value"] == expected
+                trap = ask("call fail 0")
+                assert trap["trap"] == "T0002" and text[trap["start"]:trap["end"]] == "middle()/n", trap
+                for bad in (text.replace("offset=40", "offset=41"),
+                            text.replace("offset=40", "off set=40"),
+                            text.replace("middle()/n", "absent()/n")):
+                    source.write_text(bad)
+                    assert not ask(f"reload {rev + 1}")["ok"]
+                    assert ask("call main")["value"] == expected
 
 
 def record_reload(exe, source, tools):
@@ -3444,7 +3478,7 @@ i32 unwrap(Single n){return n.x;}
                 assert ask("call main") == reply
             source.write_text(text.replace("n+711", "n+2+3"))
             row = ask("reload 4")
-            assert row["ok"] and row["semantic_reused"] == 0, row
+            assert row["ok"] and row["semantic_reused"] == 1, row
             assert ask("call main")["value"] == 46
 
         # Declaration identity, layout and effects all matter. A write,
@@ -3575,6 +3609,7 @@ def exercise(exe, folder, tools):
     count = differential(exe, source, tools)
     insert_helpers(exe, source, tools)
     mixed_reload(exe, source, tools)
+    shifted_constants(exe, source, tools)
     record_reload(exe, source, tools)
     stable_dispatch(exe, source, tools)
     heap_calls(exe, source, tools)

@@ -11345,6 +11345,9 @@ i32 liveLookup(i32 t) {
 
 const i32 LIVE_SIMPLE = 67000;
 const i32 LIVE_PLANNED = 67001;
+// A mixed snapshot with moved declarations may reuse scalar bodies
+// only. Record types and field indices still carry absolute tokens.
+const i32 PLAN_SHIFTED = 2;
 const i32 LIVE_TOTAL = 67002;
 const i32 LIVE_USED = 67003;
 const i32 LIVE_DECLS = 67004;
@@ -11579,6 +11582,35 @@ void liveDeclaration(i32 s, i32 bodyStart) {
     set(VM_FRAME,LIVE_TOTAL,i+1);
 }
 
+// Folded declarations may already have rewritten kinds or widened
+// spans. If the raw bytes differ, replay both original token streams
+// up to the opening braces. Never equate a split or joined token.
+bool livePrefixTokens(i32 a,i32 limit,i32 b,i32 oldLimit) {
+    i32 prior=liveOld(VM_FRAME,1024);
+    while (true) {
+        a=trivia(a);
+        b=triviaFrom(b,prior);
+        if (a>=limit || b>=oldLimit) { return a==limit && b==oldLimit; }
+        if (scan(0,a)==0) { return false; }
+        i32 end=finish(0);
+        if (scanFrom(0,b,prior)==0 || end>limit || finish(0)>oldLimit ||
+            end-a!=finish(0)-b || !liveBytes(a,end,b)) { return false; }
+        a=end; b=finish(0);
+    }
+    return false;
+}
+
+bool livePrefixBytes(i32 a,i32 limit,i32 b,i32 oldLimit) {
+    if (limit-a==oldLimit-b && liveBytes(a,limit,b)) { return true; }
+    if (liveProject()) { return false; }
+    i32 savedStart=start(0);
+    i32 savedEnd=finish(0);
+    bool same=livePrefixTokens(a,limit,b,oldLimit);
+    set(START,0,savedStart);
+    set(END,0,savedEnd);
+    return same;
+}
+
 // Do not skip any checks until the full signature list matches.
 // Rebuild the target map even for forward and recursive references.
 // VM_MID is temporary scratch here, before the first program runs.
@@ -11609,6 +11641,7 @@ void livePlan() {
     i32 ordinal = 0;
     i32 boundary=0;
     i32 previousBoundary=0;
+    bool shifted=false;
     while (ordinal < n) {
         i32 cacheIndex=ordinal;
         if (graph) { cacheIndex=io_get(VM_FRAME,LIVE_NAMES+ordinal); }
@@ -11621,11 +11654,9 @@ void livePlan() {
         if (brace <= s || prevBrace <= prior || s-i != prior-j ||
             brace-i != prevBrace-j || (!mixed && liveOld(VALUE,prior-1)!=0)) { return; }
         if (mixed) {
-            // Declarations, constants and contracts must match as raw
-            // bytes. Checking can replace their tokens with folded nodes.
-            if (s!=prior || end!=prevEnd || asyncDecl(s) ||
-                start(brace)-boundary!=liveOld(START,prevBrace)-previousBoundary) { return; }
-            if (!liveBytes(boundary,start(brace),previousBoundary)) { return; }
+            if (asyncDecl(s) || !livePrefixBytes(boundary,start(brace),
+                previousBoundary,liveOld(START,prevBrace))) { return; }
+            if (s!=prior || end!=prevEnd) { shifted=true; }
             boundary=finish(end);
             previousBoundary=liveOld(END,prevEnd);
             i=brace;
@@ -11689,7 +11720,29 @@ void livePlan() {
         }
         set(VM_FRAME,LIVE_PLANNED,1);
     } else {
-        if (kind(i) == 0 && liveOld(KIND,j) == 0) { set(VM_FRAME,LIVE_PLANNED,1); }
+        if (kind(i)!=0 || liveOld(KIND,j)!=0) { return; }
+        if (shifted) {
+            // Every declaration prefix matched in spelling and token
+            // count. Map constants at their own displacement, which
+            // may differ from the displacement of every caller.
+            i=1; j=1; ordinal=0;
+            while (ordinal<n) {
+                i32 s=io_get(VM_FRAME,LIVE_DECLS+ordinal);
+                i32 prior=liveOld(VM_FRAME,LIVE_NAMES+ordinal);
+                i32 brace=io_get(VM_FRAME,LIVE_OPEN+ordinal);
+                while (i<brace) {
+                    if (io_get(SYMBOL,i)==CONST) { set(VM_MID,j,i); }
+                    i=i+1; j=j+1;
+                }
+                if (liveOld(VM_FRAME,LIVE_DECLS+ordinal)!=prior) {
+                    set(VM_FRAME,LIVE_SAME+ordinal,0);
+                }
+                i=io_get(VALUE,s+1)+1;
+                j=liveOld(VALUE,prior+1)+1;
+                ordinal=ordinal+1;
+            }
+            set(VM_FRAME,LIVE_PLANNED,PLAN_SHIFTED);
+        } else { set(VM_FRAME,LIVE_PLANNED,1); }
     }
 }
 
@@ -11766,7 +11819,8 @@ bool liveReuse(i32 s) {
             // A constant may belong to a different module, on the far
             // side of an edit with a different local token displacement.
             i32 target=liveOld(LEFT,site);
-            if (liveProject() && io_get(VM_FRAME,LIVE_MIXED)==0) {
+            if ((liveProject() && io_get(VM_FRAME,LIVE_MIXED)==0) ||
+                io_get(VM_FRAME,LIVE_PLANNED)==PLAN_SHIFTED) {
                 target=io_get(VM_MID,target);
                 if (target==0 || io_get(SYMBOL,target)!=CONST) { reject(700,s); }
             }
@@ -13897,7 +13951,7 @@ bool nativePlan(i32 count,bool patch) {
     // definition was and remains scalar. The group cannot refer to
     // synthetic helpers, which are replaced with the revision marker.
     bool keep=patch && !liveProject() && io_get(VM_FRAME,LIVE_MIXED)!=0 &&
-        io_get(VM_FRAME,LIVE_PLANNED)!=0 && reg(LAMBDA_HEAD)==0 &&
+        io_get(VM_FRAME,LIVE_PLANNED)==1 && reg(LAMBDA_HEAD)==0 &&
         liveOld(0,LAMBDA_HEAD)==0 && reg(TEMPLATES)==0;
     i32 i = 0;
     i32 changed = 0;
