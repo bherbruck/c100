@@ -47,15 +47,18 @@ specific proofs use [the publication gate](build-certificates.md).
 
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
-replay operations in stage zero. Of 167 named functions across 25 standard modules,
-42 have replayable claims and 125 remain unsupported, including
+replay operations in stage zero. Of 169 named functions across 25 standard modules,
+42 have replayable claims and 127 remain unsupported, including
 `std.real.sqrt` and the `std.net` functions `with_connection` and `after_close`. The additional
 byte predicate covers `std.dns.host_byte`. It makes no claim about a
-whole DNS message, network driver or peer. All eight
+whole DNS message, network driver or peer. The UTF-8 byte-result
+certificate checks the reference continuation map on every input.
+The fast decoder checks continuation bytes directly. Its safety and
+the ASCII scan and JSON punctuation helpers are tested separately. All eight
 functions in [std.io](../std/io.c100) have replayable claims.
 
 The [standalone checker](seed-certificates.md) matches the stage-zero
-classification on all 167 declarations, including the eight typed reads
+classification on all 169 declarations, including the eight typed reads
 and writes in `std.io`. These counts are separate from the symbolic
 safety inventory.
 

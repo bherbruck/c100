@@ -10,6 +10,15 @@ pub struct Scalar {
     usize next;
 };
 
+// Reference for the byte-result-map-v1 certificate. Decode checks each
+// byte directly to keep intermediate Result values off its hot path.
+// The certificate covers this single-byte map, not the whole decoder.
+#pure #terminates
+Result<u8, Utf8Error> continuation(u8 byte) {
+    if (byte < 128 || byte > 191) { return Err(Utf8Error.InvalidContinuation); }
+    return Ok(byte - 128);
+}
+
 // Accumulate up to four payloads in base 64. Unused leading groups are zero.
 #pure #terminates
 u32 assemble(u8 a, u8 b, u8 c, u8 d) {

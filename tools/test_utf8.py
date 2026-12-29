@@ -177,6 +177,47 @@ def prove(source):
     assert proof["termination"]["proved"] == proof["termination"]["functions"] >= 4
 
 
+def check_inline_map(tmp):
+    """Compare each inline continuation position with the certified byte map."""
+    source = tmp / "inline.c100"
+    source.write_text(LIB.read_text().replace("module std.utf8;", "module inline_map;") + """
+bool agrees(slice<u8> bytes, u8 byte, u32 base) {
+    match (continuation(byte)) {
+        Ok(payload) => {
+            match (decode(bytes,0)) {
+                Ok(s) => { return s.next==bytes.len && s.value==base+cast<u32>(payload); }
+                Err(e) => { return false; }
+            }
+        }
+        Err(expected) => {
+            match (decode(bytes,0)) {
+                Ok(s) => { return false; }
+                Err(e) => { return e==expected; }
+            }
+        }
+    }
+}
+i32 main() {
+    usize i=0;
+    while (i<256) {
+        u8 b=cast<u8>(i);
+        u8[2] two=[194,b];
+        u8[3] three=[225,128,b];
+        u8[4] four=[241,128,128,b];
+        #check(agrees(view(two,0,2),b,128));
+        #check(agrees(view(three,0,3),b,4096));
+        #check(agrees(view(four,0,4),b,262144));
+        i=i+1;
+    }
+    return 0;
+}
+""")
+    run(CC, "run", source)
+    for level in ("0", "2"):
+        run(CC, "build", source, "--opt", level, "-o", tmp / "inline-map")
+        run(tmp / "inline-map")
+
+
 def main():
     prove(LIB)
     api = [a for a in json.loads(run(CC, "index", LIB))["api"] if a["public"]]
@@ -186,6 +227,7 @@ def main():
         assert a["verification"] == "verified" and a["errorType"] == "std.utf8.Utf8Error"
     with tempfile.TemporaryDirectory(prefix="c100 utf8 ") as folder:
         tmp = Path(folder)
+        check_inline_map(tmp)
         checks, probe = tmp / "checks.c100", tmp / "probe.c100"
         binary, obj, host = tmp / "run", tmp / "probe.o", tmp / "host.c"
         checks.write_text(boundaries())
