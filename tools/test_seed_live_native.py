@@ -3668,6 +3668,26 @@ i32 main(){return relay(41);}
 
 
 
+def job_reload(exe, source, tools):
+    from test_seed_parallel_map import JOBS
+    program = JOBS.replace("#check(out[0]==42 && out[1]==1);\n    return 0;", "return cast<i32>(out[0]);")
+    for compiled in (False, True):
+        source.write_text(program)
+        args = native(exe, source, tools) if compiled else [exe, "--live", source]
+        with loan_session(args) as ask:
+            assert ask("call main --pool" if compiled else "call main")["value"] == 42
+            # Change one statically dispatched arm without touching the
+            # other worker, dispatcher, capture list or join.
+            source.write_text(program.replace("n / 2", "n / 3"))
+            changed = ask("reload 1")
+            assert changed["ok"] and changed["revision"] == 2, changed
+            assert ask("call main --threads" if compiled else "call main")["value"] == 28
+            source.write_text(program.replace("#pure #terminates\nu64 dispatch", "u64 dispatch"))
+            denied = ask("reload 2")
+            assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0400", denied
+            assert ask("call main --pool" if compiled else "call main")["value"] == 28
+
+
 def map_reload(exe, source, tools):
     """Both direct engines must keep the current worker and caller paired."""
     from test_seed_parallel_native import cases
@@ -3680,6 +3700,8 @@ def map_reload(exe, source, tools):
         reference = batch([exe, "--live", source], lines)
         assert result[1] == result[2] == result[3] == reference[1], (name, result, reference)
         assert result[1].get("trap", result[1].get("value")) == expected, name
+        if name == "jobs-trap":
+            assert text[result[1]["start"]:result[1]["end"]] == "#requires(ticket!=84)"
 
     # The map loop must charge both the call and staging instruction
     # for each item, even when the worker itself does no arithmetic.
@@ -3796,6 +3818,7 @@ i32 twice(i32 n){return run(run(n));}
             assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0100", denied
             assert ask("call twice 36")["value"] == 42
 
+    job_reload(exe, source, tools)
     pool_lifetime(exe, source, tools)
     pool_project(exe, source, tools)
     pool_session_reload(exe, source, tools, "pool")

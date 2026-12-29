@@ -279,6 +279,58 @@ execution and independent worker machines. The cooperative executor is
 still single-threaded. This scope provides no handle to retain or cancel
 individual jobs.
 
+## Dispatching different jobs
+
+Use [std.workers](../std/workers.c100) to run different scalar functions
+in a single synchronous batch. The [portable example](../examples/lanes.c100)
+calls `halve` and `even` directly through a named dispatcher. For hosted
+parallel execution, replace its `replies` declaration with these two lines.
+
+```c100
+u64[2] replies = [0, 0];
+parallel_map(jobs, replies, dispatch, pair.width);
+```
+
+Construct the request array first. Its initializers run once from left
+to right on the caller, before evaluating the width at the map call.
+The scheduler can run the jobs in any order. A single lane gives serial
+replay. The [native profiles](seed-parallel-map.md#direct-llvm-workers)
+support multiple workers. The interpreter remains serial.
+
+Each request is one `u64` from `workers.make_job(ordinal, operation, payload)`.
+Use the zero-based slot within the batch as the ordinal. Bits 63–48
+carry the ordinal, 47–40 the phase (0 for a request, 1 for a reply),
+39–32 the operation and 31–0 a `u32` payload. A `#pure #terminates`
+dispatcher selects a named worker via `workers.job_kind`, decodes the
+input with `workers.job_data` and calls `workers.finish_job` with the
+original request and encoded output. The example uses one operation
+for a `u32` and another for a boolean encoded as 0 or 1. Direct calls
+keep termination checkable. An indirect call can still fail E0700.
+For an unknown operation, return the unfinished request so validation
+fails. Finishing an already finished word yields zero, an invalid reply.
+
+Only call `workers.join_jobs(requests, replies, results)` after a successful
+map. The map has already joined every worker. A trap reports the first
+failing slot's span and leaves the replies unchanged. With
+`parallel_try_map`, skip the join helper on cancellation too. The helper
+performs a checked, nonblocking copy using three disjoint views.
+
+- Unequal lengths or more than 65,536 jobs return `Err(65536)`.
+- Request slots must ascend from zero with phase 0. Reply slots and
+  operations must match the corresponding requests with phase 1. The
+  first mismatch returns `Err(index)`. Every error preserves both
+  replies and results.
+- After validating the entire batch, the helper writes the result
+  payloads in order, clears every reply and returns `Ok(count)`.
+  Reusing a consumed nonempty reply view gives `Err(0)`. Empty views
+  return `Ok(0)`.
+
+Keep the reply buffer private. These copyable words carry no lifetime
+or generation identity. A saved reply with the same header could pass
+validation in another batch. The dispatcher owns the payload encoding.
+The synchronous map blocks its caller. Cooperative async tasks still
+need a separate executor integration to run timers during a join.
+
 ## Cooperative cancellation
 
 Both stage zero and the [self-hosted C backend](seed-parallel-map.md)

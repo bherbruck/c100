@@ -177,3 +177,61 @@ Limits linux_limits(slice<u8> group, slice<u8> cpu_max, slice<u8> mask,
     return Limits{online:online, affinity:affinity, quota:quota, period:period,
                   unlimited:unlimited, user:user, callers:callers, serial:serial};
 }
+
+// Synchronous heterogeneous jobs use the existing scalar queue. A
+// request carries a 16-bit ordinal, a byte of zeroes, an operation
+// byte and one u32 payload. Replies set the phase byte to one.
+pub #pure #terminates
+u64 make_job(u16 ordinal, u8 operation, u32 payload) {
+    return cast<u64>(ordinal) * 281474976710656 +
+        cast<u64>(operation) * 4294967296 + cast<u64>(payload);
+}
+
+pub #pure #terminates
+u8 job_kind(u64 request) {
+    return cast<u8>((request / 4294967296) % 256);
+}
+
+pub #pure #terminates
+u32 job_data(u64 request) {
+    return cast<u32>(request % 4294967296);
+}
+
+pub #pure #terminates
+u64 finish_job(u64 request, u32 payload) {
+    // A second finish or malformed phase can never form a valid reply.
+    if ((request / 1099511627776) % 256 != 0) { return 0; }
+    u16 ordinal = cast<u16>(request / 281474976710656);
+    return cast<u64>(ordinal) * 281474976710656 + 1099511627776 +
+        cast<u64>(job_kind(request)) * 4294967296 + cast<u64>(payload);
+}
+
+// Call only after a successful map join. Validate the entire batch
+// before writing a single public result. A shape error uses the first
+// impossible ordinal. Other errors identify the first mismatched slot.
+pub #effects(external_write) #noalloc #noblock #terminates
+Result<usize,usize> join_jobs(slice<u64> requests, slice_mut<u64> replies, slice_mut<u32> results) {
+    usize count = requests.len;
+    if (count > 65536 || count != replies.len || count != results.len) { return Err(65536); }
+    usize i = 0;
+    while (i < count)
+        #invariant(i <= count && count <= requests.len && count <= replies.len)
+        #decreases(count - i)
+    {
+        u64 key = requests[i] / 4294967296;
+        // Bound the header explicitly before adding the reply phase.
+        if (key > 4294967295 || key / 65536 != cast<u64>(i) || key % 65536 >= 256 ||
+            replies[i] / 4294967296 != key + 256) { return Err(i); }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < count)
+        #invariant(i <= count && count <= replies.len && count <= results.len)
+        #decreases(count - i)
+    {
+        results[i] = job_data(replies[i]);
+        replies[i] = 0; // Consume the reply before returning to the caller.
+        i = i + 1;
+    }
+    return Ok(count);
+}

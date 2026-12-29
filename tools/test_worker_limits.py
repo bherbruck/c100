@@ -175,6 +175,20 @@ i32 main(){
     return src + b"return 42;}\n"
 
 
+def trace_workers(folder, exe, backend, expected, output):
+    trace = folder / "workers.log"
+    p = subprocess.run(["strace", "-qq", "-e", "trace=clone,clone3,fork,wait4,open,openat,sched_getaffinity",
+                        "-o", trace, exe], capture_output=True, timeout=30)
+    assert (p.returncode, p.stdout, p.stderr) == (0, output, b""), p
+    calls = trace.read_text()
+    assert not re.search(r"^(open|openat|sched_getaffinity)\(", calls, re.M), calls
+    threads = re.findall(r"^clone\(.*CLONE_VM.*CLONE_THREAD.* = [0-9]+$", calls, re.M)
+    forks = re.findall(r"^fork\(\)\s+= [0-9]+$", calls, re.M)
+    assert (len(threads), len(forks)) == ((expected, 0) if backend == "threads"
+                                          else (0, expected)), calls[:1000]
+    assert "clone3(" not in calls and calls.count("clone(") == len(threads)
+
+
 def exercise_limits(folder, stream, tools):
     assert w.cpu_max(b"max 100000\n") == (0, 100000, True)
     assert w.cpu_max(b"1234 1000") == (1234, 1000, False)
@@ -199,6 +213,12 @@ def exercise_limits(folder, stream, tools):
         direct, indexed = (w.program(case, 8, setup, 96, form) for form in ("map", "loop"))
         assert direct != indexed and b"parallel for (" in indexed
         assert command([stream, "--threads-result"], direct) == command([stream, "--threads-result"], indexed)
+    # Exercise the hosted variant of the portable example and verify
+    # the native pool really starts both lanes for its two distinct jobs.
+    sample = (ROOT / "examples/lanes.c100").read_bytes().split(b"import std.workers;")[1]
+    jobs = w.stream_policy() + sample.replace(b"workers.", b"").replace(
+        b"[dispatch(jobs[0]), dispatch(jobs[1])];", b"[0, 0]; parallel_map(jobs, replies, dispatch, pair.width);")
+    assert b"parallel_map(jobs," in jobs and command([stream, "--interpret"], jobs) == b"0\n"
     invalid = maps(True)
     start = invalid.index(b"parallel_map(")
     trap = f"T0006 at [{start},{invalid.index(b';',start)})\n".encode()
@@ -211,17 +231,9 @@ def exercise_limits(folder, stream, tools):
             mode = w.MODES[backend]
             module = command([stream, mode], maps())
             _, exe = compile_module(folder, "limited", module, opt, tools)
-            trace = folder / "workers.log"
-            p = subprocess.run(["strace", "-qq", "-e", "trace=clone,clone3,fork,wait4,open,openat,sched_getaffinity",
-                                "-o", trace, exe], capture_output=True, timeout=30)
-            assert (p.returncode, p.stdout, p.stderr) == (0, b"42\n", b""), p
-            calls = trace.read_text()
-            assert not re.search(r"^(open|openat|sched_getaffinity)\(", calls, re.M), calls
-            threads = re.findall(r"^clone\(.*CLONE_VM.*CLONE_THREAD.* = [0-9]+$", calls, re.M)
-            forks = re.findall(r"^fork\(\)\s+= [0-9]+$", calls, re.M)
-            assert (len(threads), len(forks)) == ((expected, 0) if backend == "threads"
-                                                  else (0, expected)), calls[:1000]
-            assert "clone3(" not in calls and calls.count("clone(") == len(threads)
+            trace_workers(folder, exe, backend, expected, b"42\n")
+            _, exe = compile_module(folder, "jobs", command([stream, mode], jobs), opt, tools)
+            trace_workers(folder, exe, backend, 0 if backend == "serial" else 2, b"0\n")
             _, exe = compile_module(folder, "invalid", command([stream, mode], invalid), opt, tools)
             assert command([exe], status=101) == trap
 

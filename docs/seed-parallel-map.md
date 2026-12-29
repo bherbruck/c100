@@ -195,7 +195,9 @@ of each staged word and leaves neighboring bytes untouched.
 
 Add `import std.workers;` to a module to choose a worker count from
 a caller-supplied snapshot. The [policy](../std/workers.c100) is part
-of the standard library. Its eight functions are pure and terminating.
+of the standard library. Its eight CPU planning helpers are pure and
+terminating. The same module provides a [checked job protocol](parallel-map.md#dispatching-different-jobs)
+with an explicit result copy after the worker join.
 No C frontend or host calls are needed by the policy. For example,
 on a host with eight CPUs online, a six-CPU mask and 3.5 CPUs of quota,
 one synchronous caller can use three lanes.
