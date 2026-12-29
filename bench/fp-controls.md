@@ -1,5 +1,65 @@
 # Strict floating-point control checks
 
+## Sharing a check with private helpers
+
+In 0.178 the public mesh solver checks floating-point controls **once
+per successful call**, down from 24,578 checks on 8,192 faces. The
+512-face case went from 1,538 to one. The direct C API keeps a
+[private readiness bit](../docs/seed-float.md#floating-point-control-checks-in-native-code)
+beside each call's status and fuel. The first reached numerical
+operation checks the controls. Private direct calls can reuse that
+check. Invalid indices at either end still trigger zero checks. The
+unoptimized mesh IR has 13 static sites in both versions.
+
+### Full O2 public calls
+
+Median thread CPU microseconds per call on one logical CPU, over 31
+paired rounds. Wins count the rounds in which the direct 0.178 build
+used less CPU time than 0.177. Ratios compare it with strict C17.
+
+| Input | C17 | Direct 0.177 → 0.178 | Change | Wins | Direct / C17 | Stage zero 0.177 → 0.178 |
+|---|---:|---:|---:|---:|---:|---:|
+| One point | 1.056 | 7.478 → 7.495 | +0.2% | 18/31 | 7.10× | 2.258 → 2.259 |
+| 512 points | 5.337 | 26.571 → 27.359 | +3.0% | 11/31 | 5.13× | 490.478 → 493.462 |
+| 512 faces | 19.870 | 70.121 → 61.383 | -12.5% | 24/31 | 3.09× | 981.852 → 998.408 |
+| 8,192 faces, nonplanar | 297.858 | 1,069.508 → 936.438 | -12.4% | 23/31 | 3.14× | 15,363.520 → 15,274.716 |
+| 8,192 faces, first index invalid | 4.283 | 178.929 → 171.399 | -4.2% | 15/31 | 40.02× | 46.476 → 44.299 |
+
+The 512-point transform has no private calls to optimize. It was
+slower in 20 rounds. The separate checked-body measurement moved
+from 8.159 to 8.164 µs, **1.69×** its own 4.817 µs C17 control.
+Both bodies checked the controls once. The test bridge bypasses
+public range validation, private staging and publication. It also
+changes code generation and batch size. The difference from the
+public call cannot be attributed to copying alone.
+
+To reach 2× C17, the public transform needs to save another 16.685 µs
+and the large mesh 340.722 µs at these medians. A bad first index
+still incurs full staging and won fewer than half its pairs.
+Range checks, private storage, checked indexing and serial divisions
+remain worth measuring separately. The C17 control uses caller
+memory directly and lacks C100's rollback guarantee.
+
+### Reproduce the export comparison
+
+Build matching independent bootstrap and standalone compilers for
+0.177 and 0.178. Use each bootstrap with its own runtime objects.
+The [samples](fp-controls.json) under `release_0_177_to_0_178`
+include the compiler digests, versions, raw thread CPU times in
+nanoseconds, library sizes and separately instrumented probe counts.
+The run used LLVM 19.1.7, GNU ld 2.44 and GCC 14.2 on a shared host.
+
+```sh
+python3 bench/fp_controls.py --reuse before/bin/c100-ir before/build/c100 after/build/c100 \
+  --stream after/bin/c100-ir --cpu 2 --rounds 31 --json build/export-reuse.json
+```
+
+[Counter tests](../tools/test_seed_import_native.py) exercise zero
+iterations, repeated public calls and checks on both sides of an
+indirect call. [Boundary tests](../tools/test_float_boundaries.py)
+alternate incompatible and restored x87 and MXCSR modes and verify
+earlier checks, skipped work, unchanged outputs and recovery.
+
 ## Paired release builds, 0.175 to 0.176
 
 **The direct 512-point transform body reached 1.77× C17. Its public
@@ -71,9 +131,8 @@ versions, including a bad index in the last face.
 The 0.176 mesh assembly still reads MXCSR and the x87 control word
 inside the face loop. Each nondegenerate face makes a fresh check,
 calls `length_scaled` with its own check, then checks again after
-that call. A useful next experiment would measure check reuse through
-a proven local callee with stable controls while retaining fresh
-checks at foreign, indirect, parallel and unknown call boundaries.
+that call. The [0.178 comparison](#sharing-a-check-with-private-helpers)
+measures reuse within a single public call.
 There are also checked indices and serial divisions in that loop.
 Probe counts alone do not apportion the time among these costs.
 

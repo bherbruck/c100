@@ -58,6 +58,11 @@ is 1e-13, with exact zeros required. No relaxed arithmetic was used.
 
 ## Steady public calls
 
+These measurements predate control-check reuse. The [newer comparison](fp-controls.md#sharing-a-check-with-private-helpers)
+measures the direct C API after sharing a successful probe with private
+helpers. It uses a C17 control and reports thread CPU time separately
+from the six-build comparison here.
+
 Median thread CPU microseconds per solve. The two 8,192-face
 cases have the same topology. Height varies on the relief grid.
 
@@ -70,8 +75,8 @@ cases have the same topology. Height varies on the relief grid.
 | C++20 | 4.37 | 19.55 | 272.52 | 271.15 |
 | Rust | 4.30 | 20.05 | 280.29 | 289.76 |
 
-Full O2 takes **6.53× C17** for the relief grid. Fast takes 8.61×.
-In the full O2 x86-64 library, each of the seven Newton iterations
+In this run full O2 took **6.53× C17** for the relief grid. Fast took 8.61×.
+In that full O2 x86-64 library, each of the seven Newton iterations
 reads MXCSR and the x87 control word three times. All 8,192 triangles
 are nondegenerate, giving 172,032 pairs of reads per solve in this
 loop alone. See [floating-point checks](geometry.md#interpreting-the-floating-point-checks)

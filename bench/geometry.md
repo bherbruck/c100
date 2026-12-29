@@ -8,6 +8,10 @@ and [Rust](geometry.rs) process the same input and output layout.
 
 ## Run
 
+For measurements after floating-point check reuse, see the
+[paired direct library runs](fp-controls.md#sharing-a-check-with-private-helpers).
+Those runs separate checked arithmetic from staging and publication.
+
 Use a Linux x86-64 checkout, Python 3.10 or later, a standalone C100
 installation with the `toolchain` command, matched LLVM `llc` and `opt`,
 and GNU `ld`. Use the installed launcher in place of `bin/c100`. A

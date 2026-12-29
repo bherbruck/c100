@@ -51,6 +51,11 @@ skipping any remaining operations. Only a successful return stores the
 result. Floating inputs and outputs cross as unmodified object bits.
 The normal 512-frame and 10,000,000-unit limits apply.
 
+The private context also holds one [floating-point readiness bit](seed-float.md#floating-point-control-checks-in-native-code).
+Each public invocation starts unchecked. A successful first operation
+can serve later direct calls on the same thread. Indirect calls clear
+the bit on entry and return. Separate callers share no control state.
+
 Record parameters pass by value under the System V AMD64 ABI. For
 records of up to 16 bytes, the import and export paths share a classifier
 for integer and SSE register lanes. If either class lacks space, the
