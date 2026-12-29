@@ -198,6 +198,83 @@ def project(folder, cc, stream, tools):
     print("Directory imports, installed library, identities and project lock checks passed")
 
 
+def grouped_qualifiers(folder, stream, tools):
+    # The same requirements occur in the alias and the implementation.
+    # Grouping the import must preserve both binding and predicate identity.
+    lib = b"""module lib;
+pub type Num=i32;
+pub enum Color {Red,Green};
+pub type Shade=Color;
+pub const Color GOOD=Color.Green;
+pub const Num K=40;
+pub const bool YES=true;
+const Num SECRET=9;
+pub i32 add(i32 n) #requires(n>0) #ensures(result==n+K){return n+K;}
+"""
+    mid = b"""module mid;
+import lib;
+pub const lib.Shade Chosen=((lib).Shade).Green;
+pub const lib.Num K=(lib).K;
+pub i32 answer(i32 n) #requires((lib).YES && n>0) #ensures(result==n+((lib)).K){
+    return (lib).add(n);
+}
+"""
+    root = b"""module entry;
+import mid; import lib;
+type Tint=lib.Shade;
+type Step=fn(i32 n)->i32 #requires(lib.YES && n>0);
+const lib.Num Base=((mid)).K;
+const bool Green=(lib.Color).Green==(mid).Chosen;
+i32 step(i32 n) #requires((lib).YES && n>0){
+    return ((mid).answer)(n);
+}
+i32 main(){
+    #check(Green && (Tint).Green==((lib).Shade).Green);
+    #check((lib /* dot */).K==Base);
+    Step op=step;
+    return op(2);
+}
+"""
+    entry = folder / "entry.c100"
+    (folder / "mid.c100").write_bytes(mid)
+    (folder / "lib.c100").write_bytes(lib)
+    # The second call violates a precondition in the imported module.
+    for text, status in ((root, 0), (root.replace(b"answer)(n)", b"answer)(n-2)"), 101)):
+        entry.write_bytes(text)
+        bundle = b"\0".join((text, mid, lib))
+        assert not command([stream, "--check-modules"], bundle)
+        expected = command([ZERO, "run", entry, "--print-result"], status=status)
+        if status:
+            clause = b"#requires((lib).YES && n>0)"
+            first = mid.index(clause)
+            assert expected == f"T0004 at [{first},{first+len(clause)})\n".encode()
+        else:
+            assert expected == b"42\n"
+        actual = command(["/bin/sh", "-c",
+                          'exec "$1" --interpret-project < "$2" 3< "$3" 4< "$4"',
+                          "groups", stream, entry, folder, BUILD.parent], status=status)
+        assert actual == expected
+        ir = command([stream, "--modules-print-result"], bundle)
+        for level in (0, 2):
+            _, program = compile_module(folder, "grouped", ir, level, tools)
+            assert command([program], status=status) == expected
+    # Keep private members hidden and enforce the actual predicate, even
+    # if the rest of the imported signature is identical.
+    for bad, code, span in (
+        (root.replace(b"((mid)).K", b"((lib)).SECRET"), "E0301", b"lib)).SECRET"),
+        (root.replace(b"(lib.Color).Green", b"(lib.Color).Blue"), "E0301", b"lib.Color).Blue"),
+        (root.replace(b"lib.YES && n>0", b"lib.YES && n>=0"), "E0400", b"step"),
+    ):
+        entry.write_bytes(bad)
+        first = bad.rindex(span)
+        last = first + len(span)
+        expected = f"{code} at [{first},{last})\n".encode()
+        for mode in ("--check-modules", "--modules-print-result"):
+            assert command([stream, mode], b"\0".join((bad, mid, lib)), 1) == expected
+        assert command([ZERO, "check", entry], status=1).startswith(
+            f"{entry}:{first}-{last}: {code} ".encode())
+
+
 def qualified_slices(folder, stream, tools):
     root = b"""module demo;
 import k;
@@ -262,6 +339,7 @@ def main():
         exercise(folder, SEEDS, stream, tools)
         project(folder, SEEDS[-1], stream, tools)
         qualified_slices(folder, stream, tools)
+        grouped_qualifiers(folder, stream, tools)
         applications(folder, stream, tools)
 
 

@@ -4505,7 +4505,24 @@ i32 applyInstance(i32 t,i32 s,i32 site) {
     return t;
 }
 
-i32 groupedInstance(i32 first,i32 name) {
+// Both grouped and ordinary qualified expressions retain their import
+// binding for predicate equality. Only a public member is a candidate.
+i32 importReference(i32 t,i32 s,i32 member) {
+    set(END,t,finish(member));
+    set(RIGHT,t,s);
+    i32 target=lookupMember(member,io_get(VALUE,s));
+    if (target!=0 && io_get(PUBLIC,target)!=0) { return target; }
+    diagnosticName(member);
+    return 0;
+}
+
+bool enumName(i32 s) {
+    return io_get(SYMBOL,s)==ENUM || (alias(s) && enumType(io_get(TYPE_BINDING,s)));
+}
+
+// Parentheses can wrap an import qualifier, an enum type or an entire
+// generic callee. Leave ordinary field access to the expression parser.
+i32 groupedName(i32 first,i32 name) {
     if (kind(name)!=ID && kind(name)!=SLICE) { return 0; }
     i32 last=name;
     while (last-name<name-first && kind(last+1)==41) { last=last+1; }
@@ -4516,20 +4533,33 @@ i32 groupedInstance(i32 first,i32 name) {
         last=member;
         while (remaining>0 && kind(last+1)==41) { last=last+1; remaining=remaining-1; }
     }
-    if (remaining!=0 || kind(last+1)!=APPLY) { return 0; }
+    if (remaining!=0) { return 0; }
+    bool application=kind(last+1)==APPLY;
+    if (!application) {
+        // A plain (name.field) needs no special handling unless a
+        // further dot selects an enum member from the imported type.
+        if (member==name || (kind(name+1)!=41 && kind(last+1)!=46)) { return 0; }
+        if (kind(name)==SLICE && kind(name+1)!=46) { return 0; }
+        if (reg(CLAUSE)!=0) { checkClausePostfix(name,recoverGroup(first,40,41)); }
+    }
     i32 s=lookup(name);
     if (member!=name) {
-        if (s==0 || io_get(SYMBOL,s)!=IMPORT) { reject(400,name); }
+        if (s==0 || io_get(SYMBOL,s)!=IMPORT) {
+            if (application) { reject(400,name); }
+            if (s==0 || last!=member || !enumName(s)) { return 0; }
+            save(CURSOR,member-1);
+            return namedValue(name,s);
+        }
         // A grouped import can have closing parentheses before the dot.
         // Retain the checked qualifier token for the binding range.
         if (bindingIndex()) { bindingUseSpan(member,start(name),finish(member)); }
-        set(END,name,finish(member));
-        set(RIGHT,name,s);
-        s=lookupIn(member,io_get(SYMBOL,io_get(VALUE,s)));
-        if (s==0 || io_get(PUBLIC,s)==0) { diagnosticName(member); reject(301,name); }
+        s=importReference(name,s,member);
+        if (s==0) { reject(301,name); }
     }
     if (kind(name)==SLICE) { set(KIND,name,ID); }
-    return applyInstance(name,s,last+1);
+    if (application) { return applyInstance(name,s,last+1); }
+    save(CURSOR,last+1);
+    return namedValue(name,s);
 }
 
 i32 primary() {
@@ -4559,7 +4589,7 @@ i32 primary() {
             if (name-t+reg(DEPTH) >= 128) { reject(100,name+1); }
             name = name+1;
         }
-        i32 selected=groupedInstance(t,name);
+        i32 selected=groupedName(t,name);
         if (selected!=0) { return selected; }
         if (kind(name) == ID && kind(name+1) == 41 &&
             (floatOp(name) != 0 || (reg(CLAUSE) == 0 && batchName(name)))) {
@@ -4671,15 +4701,14 @@ i32 primary() {
         advance();
         i32 member = at();
         expect(ID);
-        set(END, t, finish(member));
-        set(RIGHT, t, s);
-        i32 target = io_get(VALUE, s);
-        s = lookupMember(member,target);
-        if (s != 0 && io_get(PUBLIC, s) == 0) { s = 0; }
-        if (s == 0) { diagnosticName(member); }
+        s = importReference(t,s,member);
         if (peek() == 123) { return construct(t, s); }
         if (s == 0) { reject(301, t); }
     }
+    return namedValue(t,s);
+}
+
+i32 namedValue(i32 t,i32 s) {
     i32 tag = io_get(SYMBOL, s);
     if (peek() == APPLY) { return applyInstance(t,s,at()); }
     if (tag == ARENA) { reject(400, t); }
@@ -4691,7 +4720,7 @@ i32 primary() {
         }
         reject(400, t);
     }
-    if (peek() == 46 && (tag == ENUM || (alias(s) && enumType(io_get(TYPE_BINDING, s))))) {
+    if (peek() == 46 && enumName(s)) {
         advance();
         i32 name = at();
         expect(ID);
@@ -4895,7 +4924,7 @@ i32 skippedBudget(i32 rhs) {
     if (kind(target) != ID || !directName(target)) { return 0; }
     // A qualified module member has no local function read.
     i32 events = 1;
-    if (kind(target + 1) == 46) { events = 0; }
+    if (io_get(RIGHT,target)!=0) { events = 0; }
     bool moved = false;
     i32 arg = io_get(RIGHT, rhs);
     while (arg != 0) {

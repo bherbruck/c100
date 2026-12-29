@@ -181,8 +181,11 @@ code and expression span. Replaced host stubs cannot carry contracts.
 Stages 1–3 resolve scalar declarations before checking initializers. A
 constant may use another constant from the same module in either source
 order, or refer to an imported public constant by its qualified name.
-Named aliases retain the underlying scalar type. Enum members and enum
-constants compare by equality within their nominal type.
+Parentheses in expressions preserve the binding. For example, `(limits).CAPACITY`
+refers to the same public constant as `limits.CAPACITY`, and `(palette.Color).Green`
+selects the same member as `palette.Color.Green`. This also applies inside
+callback contracts. Named aliases retain the underlying scalar type. Enum
+members and enum constants compare by equality within their nominal type.
 
 ```c
 module limits;
