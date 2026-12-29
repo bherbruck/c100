@@ -1383,7 +1383,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 first=layoutElement(a);
     i32 second=layoutElement(b);
     if (a<0 || b<0) {
-        if (!tagPayload(first) || (b!=0 && !tagPayload(second))) { reject(500,t); }
+        if (!tagPayload(first) || (b!=0 && !tagPayload(second))) { ownershipError(RES_STORAGE,t); }
         // Live slots also admit inline signatures. Their synthetic
         // IDs are private to this generation. liveInterfaces compares
         // declaration tokens and nativePlan groups dispatch with its sites.
@@ -1753,7 +1753,7 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
         (largeArray(b) && arrayExtent(b-LARGE_ARRAY_BASE)==MAX_LAYOUT)) {
         fail(400,start(t),finish(end));
     }
-    if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
+    if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
     if (!tagPayload(layoutElement(a)) || (middle != end && !tagPayload(layoutElement(b)))) { fail(400, start(t), finish(end)); }
     k = internTag(a, b, t);
     set(TYPE_BINDING, t, k);
@@ -1775,7 +1775,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         if (tagSpelling(base)) { item = resolveTag(base, scope, depth); }
         else { item = resolveBase(base, scope, depth, false); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) {
-            fail(500, start(t), finish(star));
+            ownershipFailure(RES_STORAGE, start(t), finish(star));
         }
         if (item == VOID) { fail(400, start(t), finish(star)); }
         if (!addressable(item)) { reject(200, t); }
@@ -1787,7 +1787,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         i32 end = typeEnd(t);
         i32 item = resolveBase(t + 2, scope, depth, false);
         if (item == VOID) { fail(400, start(t), finish(end)); }
-        if (pointer(item) || sliceType(item) || callbackRef(item)) { fail(500, start(t), finish(end)); }
+        if (pointer(item) || sliceType(item) || callbackRef(item)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
         if (!elementType(item)) { reject(200, t); }
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
         return SLICE_BASE + packElement(item);
@@ -1797,7 +1797,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
     if (kind(last + 1) != 91) { return elem; }
     if (kind(last + 2) != INT) { reject(100, last + 2); }
     if (kind(last + 3) != 93) { reject(100, last + 3); }
-    if (pointer(elem) || sliceType(elem) || callbackRef(elem)) { fail(500, start(t), finish(last + 3)); }
+    if (pointer(elem) || sliceType(elem) || callbackRef(elem)) { ownershipFailure(RES_STORAGE, start(t), finish(last + 3)); }
     i32 i = start(last + 2);
     u64 n = 0;
     while (i < finish(last + 2)) {
@@ -2909,7 +2909,7 @@ i32 arrayLiteral() {
     i32 n = 0;
     while (true) {
         i32 item = tree(1);
-        if (handle(valueType(item)) || pointer(valueType(item)) || sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { reject(500, item); }
+        if (handle(valueType(item)) || pointer(valueType(item)) || sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { storageError(item); }
         n = n + 1;
         if (head == 0) { head = item; }
         else { set(NEXT, last, item); }
@@ -2931,6 +2931,91 @@ i32 arrayLiteral() {
     return t;
 }
 
+// Preserve the failed rule as well as its span. The same token can
+// fail different ownership checks depending on control flow.
+const i32 JSON_OWNERSHIP=5150;
+const i32 RES_CONFLICT=1;
+const i32 RES_STORAGE=2;
+const i32 RES_USED=3;
+const i32 RES_TASK_USED=4;
+const i32 RES_RETURN=5;
+const i32 RES_ASYNC_RETURN=6;
+const i32 RES_ARENA=7;
+const i32 RES_PAUSE_ARENA=8;
+const i32 RES_PAUSE_LOAN=9;
+const i32 RES_PAUSE_OWNER=10;
+const i32 RES_JOIN=11;
+const i32 RES_COPY=12;
+const i32 RES_MOVE=13;
+const i32 RES_MOVE_ARG=14;
+const i32 RES_CONST=15;
+const i32 RES_FREE=16;
+const i32 RES_FULL=17;
+const i32 RES_TEMP=18;
+const i32 RES_REBIND=19;
+const i32 RES_TASK_ASSIGN=20;
+const i32 RES_SCOPE_OWNER=21;
+const i32 RES_SCOPE_TASK=22;
+const i32 RES_CAPTURE=23;
+const i32 RES_BORROW=24;
+const i32 RES_VIEW=25;
+const i32 RES_EXIT_OWNER=26;
+const i32 RES_EXIT_TASK=27;
+const i32 RES_CALLBACK=28;
+const i32 RES_HANDLE=29;
+const i32 RES_HANDLE_STORE=30;
+const i32 RES_ERASE=31;
+
+void ownershipFailure(i32 reason, i32 begin, i32 end) {
+    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_OWNERSHIP,reason); }
+    fail(500,begin,end);
+}
+
+void ownershipError(i32 reason, i32 t) {
+    ownershipFailure(reason,start(t),finish(t));
+}
+
+// Allocation and array construction check the initializer before
+// checking whether the resulting value may reside in an aggregate.
+void storageError(i32 t) {
+    i32 ty=valueType(t);
+    i32 reason=RES_STORAGE;
+    if (handle(ty)) { reason=RES_HANDLE; }
+    if (callbackRef(ty)) { reason=RES_CALLBACK; }
+    if (kind(t)==ID) {
+        if (ownedPtr(ty)) { reason=RES_MOVE; }
+        if (mutPtr(ty) || mutableSlice(ty)) { reason=RES_COPY; }
+    }
+    ownershipError(reason,t);
+}
+
+// The live bitset can mix task handles and owners. Follow lexical
+// bindings from newest to oldest, as in the reference resource list.
+void ownershipExit(i32 begin,i32 end) {
+    i32 reason=RES_EXIT_OWNER;
+    if (sourceDetail()) {
+        i32 local=reg(SCOPE);
+        while (local!=0 && local!=reg(FILE_SCOPE)) {
+            i32 ty=bindingType(local);
+            if ((ownedPtr(ty) || handle(ty)) && liveOwner(local)) {
+                if (handle(ty)) { reason=RES_EXIT_TASK; }
+                break;
+            }
+            local=io_get(LINK,local);
+        }
+    }
+    ownershipFailure(reason,begin,end);
+}
+
+// A conflict can be deferred until the next use of a loan, even
+// across a loop backedge. Inspect the saved site, not the later use.
+void loanConflict(i32 site) {
+    i32 k=kind(site);
+    i32 reason=RES_CONFLICT;
+    if (k==PAUSE || k==WAIT || k==READ_BYTE) { reason=RES_PAUSE_LOAN; }
+    ownershipError(reason,site);
+}
+
 // A loan records both its immediate parent and its source object.
 // Parameters start their own roots. Locals have no export flag,
 // leaving their PUBLIC slots available to cache the root.
@@ -2943,26 +3028,26 @@ i32 origin(i32 s) {
 // Every projection borrows the whole source, including sibling fields.
 // An indexed temporary view inherits its checked source. Keep the
 // view mode check here so stripping it cannot upgrade shared access.
-i32 projectedRoot(i32 place, bool exclusive) {
+i32 projectedRoot(i32 place, bool exclusive, i32 reason) {
     i32 a = place;
     while (true) {
         while (kind(a) == INDEX || kind(a) == 46) { a = io_get(LEFT, a); }
         if (!sliceType(valueType(a))) { break; }
-        if (exclusive && !mutableSlice(valueType(a))) { reject(500, place); }
+        if (exclusive && !mutableSlice(valueType(a))) { ownershipError(reason, place); }
         if (a == place || !viewKeyword(kind(a))) { break; }
         a = io_get(LEFT, a);
     }
     if (kind(a) == DEREF) { a = io_get(LEFT, a); }
-    if (kind(a) != ID) { reject(500, place); }
+    if (kind(a) != ID) { ownershipError(reason, place); }
     if (exclusive && (io_get(SYMBOL, io_get(LEFT, a)) != ID || sharedPtr(valueType(a)))) {
-        reject(500, place);
+        ownershipError(reason, place);
     }
     return a;
 }
 
 i32 borrowPath(i32 t) {
     if (kind(t) == ADDRESS) { return io_get(LEFT, t); }
-    if (viewKeyword(kind(t))) { t = projectedRoot(io_get(LEFT, t), false); }
+    if (viewKeyword(kind(t))) { t = projectedRoot(io_get(LEFT, t), false, RES_VIEW); }
     if (kind(t) != ID) { reject(500, t); }
     return io_get(LEFT, t);
 }
@@ -3135,7 +3220,7 @@ i32 firstViewConflict(i32 node, i32 before) {
 // While checking an invalid mutable address on a shared view, keep
 // the first flow error until the complete place has been type checked.
 void rejectConflict(i32 node) {
-    if (reg(LOAN_PLACE) == 0) { reject(500,firstViewConflict(node,node)); }
+    if (reg(LOAN_PLACE) == 0) { loanConflict(firstViewConflict(node,node)); }
     else { if (reg(LOAN_PLACE) < 0) { save(LOAN_PLACE,node); } }
 }
 
@@ -3144,7 +3229,7 @@ void readLoan(i32 local) {
     if (pending == 0) { return; }
     if (reg(pending) != 0) { rejectConflict(reg(pending)); }
     i32 index = pending - LOAN_SITES;
-    if (reg(LOAN_RESTART + index) != 0) { reject(500, reg(LOAN_TRIGGER + index)); }
+    if (reg(LOAN_RESTART + index) != 0) { loanConflict(reg(LOAN_TRIGGER + index)); }
     if (reg(LOOP_TOKEN) != 0) { save(LOAN_READ + index, at() - 1); }
 }
 
@@ -3159,7 +3244,7 @@ void checkLoanPath(i32 local, i32 node, i32 from, i32 pending) {
     i32 last = lastUse(local);
     if (last >= from) {
         if (pending == 0) { pending = loanSlot(local); }
-        if (pending == 0 || last < at()) { reject(500, node); return; }
+        if (pending == 0 || last < at()) { loanConflict(node); return; }
         if (reg(pending) == 0) { save(pending, node); }
     }
     // An earlier read in the loop can recur. A later occurrence
@@ -3180,7 +3265,7 @@ void checkLoanPath(i32 local, i32 node, i32 from, i32 pending) {
 // still merge pending sites into the path after the loop.
 void loopLoans(i32 loop, bool repeat, bool closing) {
     i32 node = io_get(SYMBOL, loop);
-    if (repeat && node != 0) { reject(500, node); }
+    if (repeat && node != 0) { loanConflict(node); }
     i32 i = reg(LOAN_COUNT);
     while (i > 0) {
         i = i - 1;
@@ -3188,7 +3273,7 @@ void loopLoans(i32 loop, bool repeat, bool closing) {
         if (closing && target == loop) { save(LOAN_RESTART + i, 0); }
         i32 site = reg(LOAN_SITES + i);
         if (repeat && site != 0 && reg(LOAN_NAMES + i) < loop) {
-            if (reg(LOAN_READ + i) >= loop) { reject(500, site); }
+            if (reg(LOAN_READ + i) >= loop) { loanConflict(site); }
             if (!closing && target == 0) {
                 save(LOAN_RESTART + i, loop);
                 save(LOAN_TRIGGER + i, site);
@@ -3268,7 +3353,7 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     // a subview. Check the common root on every exclusive operation.
     if (action == EXCLUSIVE) { checkShared(root, node); }
     if (reg(DESTINATION) != 0 && origin(reg(DESTINATION)) == root &&
-        (action == SHARE || action == EXCLUSIVE)) { reject(500, node); }
+        (action == SHARE || action == EXCLUSIVE)) { loanConflict(node); }
     i32 token = reg(HELD);
     while (token != 0) {
         i32 link = io_get(PUBLIC, token);
@@ -3278,7 +3363,7 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
             // callback can precede the last argument of this call.
             i32 source = token;
             if (kind(token) == ERASE) { source = io_get(LEFT, token); }
-            if (action == EXCLUSIVE && capturesRoot(valueType(source), root)) { reject(500, node); }
+            if (action == EXCLUSIVE && capturesRoot(valueType(source), root)) { loanConflict(node); }
             token = link / 8;
             continue;
         }
@@ -3291,7 +3376,7 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
                     rejectConflict(node);
                 }
             } else {
-                if (conflicts(held, action)) { reject(500, node); }
+                if (conflicts(held, action)) { loanConflict(node); }
             }
         }
         token = link / 8;
@@ -3337,7 +3422,7 @@ void borrowArgument(i32 arg, i32 param) {
             if (kind(arg) == ALLOC || kind(arg) == SCOPED) { requireContext(io_get(LEFT, arg)); }
         }
         if (ownedPtr(ty) && samePointer(ty,expected)) {
-            if (kind(arg) == ID) { reject(500, arg); }
+            if (kind(arg) == ID) { ownershipError(RES_MOVE, arg); }
             // Move has cleared the source bit, but the actual argument
             // still owns the value until every argument has completed.
             save(PENDING_OWNER, 1);
@@ -3349,14 +3434,14 @@ void borrowArgument(i32 arg, i32 param) {
         else { if (!loan(ty) || !samePointer(ty,expected)) { reject(400, arg); } }
         if (kind(arg) == SCOPED) { return; }
         i32 source = borrowPath(arg);
-        if (mutPtr(ty) && io_get(SYMBOL, source) != ID) { reject(500, arg); }
+        if (mutPtr(ty) && io_get(SYMBOL, source) != ID) { ownershipError(RES_CONST, arg); }
         checkAccess(source, arg, mode(ty), at());
         hold(arg, mode(ty));
         return;
     }
     if (!sliceType(ty)) { return; }
     i32 path = borrowPath(arg);
-    if (mutableSlice(ty) && io_get(SYMBOL, path) != ID) { reject(500, arg); }
+    if (mutableSlice(ty) && io_get(SYMBOL, path) != ID) { ownershipError(RES_CONST, arg); }
     checkAccess(path, arg, mode(ty), at());
     hold(arg, mode(ty));
 }
@@ -3390,7 +3475,7 @@ i32 makeView() {
                 if (!sequence(valueType(arg))) { reject(400, arg); }
                 // Keep the original lvalue for emission and reserve
                 // the entire source while evaluating the bounds.
-                i32 parent = projectedRoot(arg, exclusive);
+                i32 parent = projectedRoot(arg, exclusive, RES_VIEW);
                 i32 path = borrowPath(parent);
                 if (exclusive) {
                     checkAccess(path, arg, EXCLUSIVE, at());
@@ -3527,6 +3612,7 @@ i32 captureBuffer(i32 ty) {
 i32 captureLayout(i32 cap) { return io_get(RIGHT, cap + 1); }
 
 void captureError(i32 code, i32 cap) {
+    if (code==500 && sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_OWNERSHIP,RES_CAPTURE); }
     if (kind(cap - 1) == 38) { fail(code, start(cap - 1), finish(cap)); }
     reject(code, cap);
 }
@@ -3559,7 +3645,9 @@ void bindCaptures(i32 s) {
                 else { checkAccess(source, cap, READ, cap); }
             }
         }
-        if (kind(cap - 1) == 38 && source == reg(DESTINATION)) { captureError(500, cap); }
+        if (kind(cap - 1) == 38 && source == reg(DESTINATION)) {
+            ownershipFailure(RES_CONFLICT,start(cap-1),finish(cap));
+        }
         i32 prior = firstCapture(s);
         while (prior != cap) {
             if (io_get(LEFT, prior) == source) { captureError(302, cap); }
@@ -3633,13 +3721,14 @@ bool liveOwner(i32 s) {
 }
 
 void needOwner(i32 t) {
-    if (kind(t) != ID || !liveOwner(io_get(LEFT, t))) { reject(500, t); }
+    if (kind(t) != ID) { ownershipError(RES_TEMP, t); }
+    if (!liveOwner(io_get(LEFT, t))) { ownershipError(RES_USED, t); }
 }
 
 void consume(i32 t, i32 node) {
-    if (kind(t) != ID) { reject(500, t); }
+    if (kind(t) != ID) { ownershipError(RES_MOVE_ARG, t); }
     i32 s = io_get(LEFT, t);
-    if (!liveOwner(s)) { reject(500, node); }
+    if (!liveOwner(s)) { ownershipError(RES_USED, node); }
     checkAccess(s, node, EXCLUSIVE, t);
     save(OWNED, reg(OWNED) - io_get(OPERAND, s));
 }
@@ -3653,7 +3742,7 @@ i32 allocation(i32 t) {
         i32 r = lookup(at());
         if (r == 0) { reject(301, at()); }
         if (io_get(SYMBOL, r) != ARENA) { reject(400, at()); }
-        if (r != reg(REGION)) { reject(500, at()); }
+        if (r != reg(REGION)) { ownershipError(RES_ARENA, at()); }
         advance();
         expect(44);
     }
@@ -3662,13 +3751,13 @@ i32 allocation(i32 t) {
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
     if (release) {
-        if (!ownedPtr(valueType(a))) { reject(500, t); }
+        if (!ownedPtr(valueType(a))) { ownershipError(RES_FREE, t); }
         if (kind(a) == ID) { consume(a, a); }
         includeEffects(reg(CURRENT), EXTERNAL);
         set(VALUE, t, VOID);
     } else {
         i32 ty = valueType(a);
-        if (handle(ty) || pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
+        if (handle(ty) || pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { storageError(a); }
         if (ty == INT) { ty = I32; }
         if (floatHint(ty)) { ty = F64; }
         // A bare constructor needs the allocated slot's payload type.
@@ -3731,8 +3820,7 @@ i32 dereference(i32 a) {
 }
 
 void invalidBorrowPlace(i32 t) {
-    if (jsonDiscovery()) { set(VM_FRAME,JSON_BORROW_PLACE,t); }
-    reject(500,t);
+    ownershipError(RES_BORROW,t);
 }
 
 i32 pointerExpr(i32 t) {
@@ -3761,7 +3849,7 @@ i32 pointerExpr(i32 t) {
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
     if (k == MOVE) {
-        if (!ownedPtr(ty)) { reject(500, a); }
+        if (!ownedPtr(ty)) { ownershipError(RES_MOVE_ARG, a); }
         consume(a, t);
         includeEffects(reg(CURRENT), EXTERNAL);
         set(VALUE, t, ty);
@@ -3772,7 +3860,11 @@ i32 pointerExpr(i32 t) {
         set(VALUE, t, dereference(a));
         return t;
     }
-    if (handle(ty) || pointer(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
+    if (handle(ty) || pointer(ty) || callbackRef(ty) || closure(ty)) {
+        if (kind(a)!=ID || (exclusive && io_get(SYMBOL,io_get(LEFT,a))!=ID)) { invalidBorrowPlace(a); }
+        if (handle(ty)) { ownershipError(RES_HANDLE_STORE,a); }
+        ownershipError(RES_STORAGE,a);
+    }
     // Unsized numeric literals have no slot. Reject them as invalid
     // places before asking whether their type has a pointer encoding.
     if (untypedNumber(ty) || kind(a)==TRUE || kind(a)==FALSE || kind(a)==CAST || kind(a)==MEMBER) {
@@ -3782,10 +3874,10 @@ i32 pointerExpr(i32 t) {
     i32 place = a;
     i32 projected = 0;
     if (kind(place) == INDEX || kind(place) == 46) { projected = place; }
-    a = projectedRoot(place, exclusive);
-    if (deferred > 0) { reject(500,deferred); }
+    a = projectedRoot(place, exclusive, RES_BORROW);
+    if (deferred > 0) { loanConflict(deferred); }
     i32 source = io_get(LEFT, a);
-    if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
+    if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { invalidBorrowPlace(a); }
     set(KIND, t, ADDRESS);
     if (inventoryMode() && exclusive) { set(VM_LOW,source,3); }
     set(LEFT, t, source);
@@ -3831,7 +3923,7 @@ i32 cancellation(i32 t) {
         i32 source = lookup(a);
         if (source == 0) { reject(301, a); }
         if (!joinHandle(bindingType(source))) { reject(400, t); }
-        if (!liveOwner(source)) { reject(500, a); }
+        if (!liveOwner(source)) { ownershipError(RES_TASK_USED, a); }
         set(LEFT, t, source);
         set(KIND, t, CANCEL);
         set(VALUE, t, VOID);
@@ -3936,7 +4028,7 @@ i32 taskExpr(i32 t) {
     }
     if (kind(a) == ID) {
         i32 binding = io_get(LEFT, a);
-        if (!liveOwner(binding)) { reject(500, t); }
+        if (!liveOwner(binding)) { ownershipError(RES_TASK_USED, t); }
         save(OWNED, reg(OWNED) - io_get(OPERAND, binding));
     }
     set(LEFT, t, a);
@@ -4307,7 +4399,7 @@ i32 primary() {
     }
     if (s == 0 && erasure(t)) {
         skipGroup();
-        fail(500, start(t), finish(at() - 1));
+        ownershipFailure(RES_ERASE, start(t), finish(at() - 1));
     }
     if (s == 0) { return variant(t); }
     if (peek() == 46 && io_get(SYMBOL, s) == IMPORT) {
@@ -4389,7 +4481,7 @@ i32 argument(i32 param) {
     while (kind(a) == 40 && kind(last) == 41) { a = a + 1; last = last - 1; }
     if (a != last || kind(a) != ID) { reject(400, t); }
     while (outer > 0) { expect(41); outer = outer - 1; }
-    if (peek() != 44 && peek() != 41) { reject(500, t); }
+    if (peek() != 44 && peek() != 41) { ownershipError(RES_ERASE, t); }
     i32 source = lookup(a);
     if (source == 0) { reject(301, a); }
     i32 tag = io_get(SYMBOL, source);
@@ -4401,7 +4493,7 @@ i32 argument(i32 param) {
         if (cap == source) { reject(400, a); }
         cap = nextCapture(cap);
     }
-    if (source == reg(DESTINATION)) { reject(500, t); }
+    if (source == reg(DESTINATION)) { loanConflict(t); }
     // borrow_fn consumes a name directly, bypassing primary().
     if (closure(ty)) { readLoan(source); }
     set(LEFT, a, source);
@@ -4483,7 +4575,7 @@ i32 holdIndexedBase(i32 base) {
     // inner views and subscripts to the underlying named storage and
     // apply the same lifetime rules as for a direct subscript.
     if (sliceType(valueType(base)) && kind(base) != ID) {
-        base = projectedRoot(io_get(LEFT, base), false);
+        base = projectedRoot(io_get(LEFT, base), false, RES_VIEW);
     }
     if (kind(base) == ID || kind(base) == ADDRESS) {
         // A projected immediate address retains the named root in
@@ -4639,7 +4731,7 @@ void rejectSkipped(i32 stmt) {
 
 void rejectConditionalMove(i32 first, i32 left, i32 rhs, i32 incoming) {
     rejectSkipped(skippedConflict(first, rhs, incoming));
-    fail(500, start(left), finish(at() - 1));
+    ownershipFailure(RES_JOIN, start(left), finish(at() - 1));
 }
 
 // The bootstrap can visit a leaking return before a mismatched loop
@@ -4728,7 +4820,11 @@ i32 tree(i32 min) {
             set(START, t, start(a));
             set(END, t, finish(at() - 1));
             if (!sequence(valueType(a))) { reject(400, t); }
-            if (owner != 0 && !liveOwner(owner)) { reject(500,firstViewConflict(t,at())); }
+            if (owner != 0 && !liveOwner(owner)) {
+                i32 site = firstViewConflict(t,at());
+                if (site == t) { ownershipError(RES_USED, t); }
+                loanConflict(site);
+            }
             if (mutableSlice(valueType(a))) { includeEffects(reg(CURRENT), EXTERNAL); }
             set(KIND, t, INDEX);
             set(LEFT, t, a);
@@ -5615,7 +5711,7 @@ i32 transferLocals(i32 t, bool restore) {
     i32 atWord = reg(ARG_WORDS);
     i32 local = reg(SCOPE);
     i32 loans = reg(LOAN_COUNT);
-    if (reg(REGION) != 0) { reject(500, t); }
+    if (reg(REGION) != 0) { ownershipError(RES_PAUSE_ARENA, t); }
     while (local != reg(FILE_SCOPE)) {
         i32 ty = bindingType(local);
         if (loan(ty) || sliceType(ty) || callbackRef(ty) || closureLoan(ty)) {
@@ -5627,7 +5723,7 @@ i32 transferLocals(i32 t, bool restore) {
             } else {
                 i32 from = io_get(RIGHT, t);
                 if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
-                if (lastUse(local) >= from) { reject(500, t); }
+                if (lastUse(local) >= from) { ownershipError(RES_PAUSE_LOAN, t); }
             }
         } else {
             bool needed = true;
@@ -5637,7 +5733,7 @@ i32 transferLocals(i32 t, bool restore) {
                 needed = live / bit % 2 == 1;
             }
             if (ownedPtr(ty)) {
-                if (needed) { reject(500, t); }
+                if (needed) { ownershipError(RES_PAUSE_OWNER, t); }
             } else {
                 if (local == 0) { reject(200, t); }
                 if (needed) {
@@ -5692,7 +5788,7 @@ i32 taskValue(i32 t) {
         /* CANCELLED() */ chars(67065078); chars(67069076); chars(76069068); chars(40041000); line();
         return v;
     }
-    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { reject(500,firstViewConflict(t,t)); }
+    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { loanConflict(firstViewConflict(t,t)); }
     i32 v = 0;
     if (k == WAIT || k == SPAWN) {
         if (kind(a) == ID) { v = atom(a); }
@@ -5909,10 +6005,10 @@ i32 emit(i32 root, i32 expected) {
         }
         if (handle(ty)) {
             if (ty != want) { reject(400, t); }
-            if (kind(t) == ID) { reject(500, t); }
+            if (kind(t) == ID) { ownershipError(RES_HANDLE, t); }
         }
         if (ownedPtr(ty) && kind(t) == ID) {
-            if (samePointer(ty,want)) { reject(500, t); }
+            if (samePointer(ty,want)) { ownershipError(RES_MOVE, t); }
             // The sole implicit conversion is an immediate argument.
             if (io_get(PUBLIC,t) != 0 && samePointer(addressType(SHARED,pointee(ty)),want)) { return atom(t); }
         }
@@ -7984,7 +8080,7 @@ i32 matchStatement() {
                 join = vmHere();
                 vmEmit(VM_JUMP,0,first);
             }
-            if (joined != -1 && joined != reg(OWNED)) { fail(500, start(matchToken), finish(at())); }
+            if (joined != -1 && joined != reg(OWNED)) { ownershipFailure(RES_JOIN, start(matchToken), finish(at())); }
             joined = reg(OWNED);
         }
         leaves = leaves * exits;
@@ -9598,7 +9694,7 @@ i32 loopStatement(i32 t) {
     set(SYMBOL, t, 0);
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) {
         earlierTaskExit(t, false);
-        fail(500, start(t), finish(at() - 1));
+        ownershipFailure(RES_JOIN, start(t), finish(at() - 1));
     }
     save(OWNED, exitOwners);
     save(LOOP_OWNED, outerOwners);
@@ -9717,7 +9813,7 @@ i32 statement() {
             save(CURSOR, io_get(PUBLIC, reg(LOOP_TOKEN)));
             skipBlock();
             earlierTaskExit(reg(LOOP_TOKEN), true);
-            fail(500, start(reg(LOOP_TOKEN)), finish(at() - 1));
+            ownershipFailure(RES_JOIN, start(reg(LOOP_TOKEN)), finish(at() - 1));
         }
         if (irMode()) { irLoopJump(k); }
         if (interpreting()) { vmLoopJump(k,t); }
@@ -9742,7 +9838,7 @@ i32 statement() {
         if (ty == VOID) { obligation(t, 0); }
         else { obligation(t, reg(LAST_EXPR)); }
         expect(59);
-        if (reg(OWNED) != 0) { fail(500, start(t), finish(at() - 1)); }
+        if (reg(OWNED) != 0) { ownershipExit(start(t), finish(at() - 1)); }
         if (irMode()) { irReturn(ty); }
         if (interpreting()) {
             i32 s = reg(CURRENT);
@@ -9843,7 +9939,7 @@ i32 statement() {
         save(FACTS, prior);
         if (a == 0) {
             restoreLoans(reg(LOOP_TOKEN), branches, z == 0);
-            if (z == 0 && reg(OWNED) != yes) { fail(500, start(t), finish(at() - 1)); }
+            if (z == 0 && reg(OWNED) != yes) { ownershipFailure(RES_JOIN, start(t), finish(at() - 1)); }
             save(OWNED, yes);
         }
         // Only one arm reaches the join if the other returns.
@@ -9891,7 +9987,7 @@ i32 valueStatement(i32 t, i32 k) {
         i32 root = tree(1);
         if (handle(valueType(root))) {
             if (k != AUTO) { reject(400, root); }
-            if (kind(root) != 40 && kind(root) != SPAWN) { reject(500, root); }
+            if (kind(root) != 40 && kind(root) != SPAWN) { ownershipError(RES_HANDLE, root); }
             if (bindingIndex()) { set(VM_ADDR,s,bindingOrigin(root)); }
             k = valueType(root);
         }
@@ -9901,7 +9997,7 @@ i32 valueStatement(i32 t, i32 k) {
         if (pointer(k)) { pointerMode(root); }
         if (callbackRef(k)) {
             if (!callbackRef(valueType(root))) { reject(400, root); }
-            reject(500, root);
+            ownershipError(RES_CALLBACK, root);
         }
         i32 v = emit(root, k);
         if (k==U32 && (certificateMode() || liveRequired())) { certKeepPrefix(reg(CURRENT),root); }
@@ -9947,13 +10043,13 @@ i32 valueStatement(i32 t, i32 k) {
         }
         if (loan(k) || sliceType(k) || closureLoan(k)) { rememberLoan(s); }
         if (loan(k) && kind(root) != SCOPED) {
-            if (mutPtr(k) && kind(root) == ID) { reject(500, root); }
+            if (mutPtr(k) && kind(root) == ID) { ownershipError(RES_COPY, root); }
             i32 path = borrowPath(root);
             set(OPERAND, s, path);
             set(PUBLIC, s, origin(path));
         }
         if (sliceType(k)) {
-            if (mutableSlice(k) && kind(root) == ID) { reject(500, root); }
+            if (mutableSlice(k) && kind(root) == ID) { ownershipError(RES_COPY, root); }
             i32 parent = borrowPath(root);
             set(OPERAND, s, parent);
             set(PUBLIC, s, origin(parent));
@@ -10053,7 +10149,9 @@ i32 valueStatement(i32 t, i32 k) {
             if (handle(valueType(base)) || loan(valueType(base)) || sliceType(valueType(base)) || closure(valueType(base)) || callbackRef(valueType(base))) {
                 if (access == 0) {
                     while (peek() != 59 && peek() != 0) { advance(); }
-                    fail(500, start(target), finish(at()));
+                    i32 reason = RES_REBIND;
+                    if (handle(valueType(base))) { reason = RES_TASK_ASSIGN; }
+                    ownershipFailure(reason, start(target), finish(at()));
                 }
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
@@ -10087,7 +10185,7 @@ i32 valueStatement(i32 t, i32 k) {
             }
             save(DESTINATION, 0);
             if (ownedPtr(valueType(base))) {
-                if (full) { fail(500, start(target), finish(at())); }
+                if (full) { ownershipFailure(RES_FULL, start(target), finish(at())); }
                 save(OWNED, reg(OWNED) + io_get(OPERAND, s));
             }
             if (provingLoop()) {
@@ -10165,7 +10263,9 @@ i32 block() {
             if ((ownedPtr(bindingType(local)) || handle(bindingType(local))) && liveOwner(local)) {
                 i32 loop = reg(LOOP_TOKEN);
                 if (loop != 0 && io_get(PUBLIC, loop) == opening) { earlierTaskExit(loop, true); }
-                fail(500, start(io_get(PUBLIC, local)), finish(io_get(TYPE_BINDING, local)));
+                i32 reason = RES_SCOPE_OWNER;
+                if (handle(bindingType(local))) { reason = RES_SCOPE_TASK; }
+                ownershipFailure(reason, start(io_get(PUBLIC, local)), finish(io_get(TYPE_BINDING, local)));
             }
             local = io_get(LINK, local);
         }
@@ -17778,7 +17878,7 @@ bool platformSignature(i32 s, i32 ty, i32 count) {
 void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (loopbackMode() && !platformSignature(s,ty,count)) { fail(400,start(first),finish(at()-1)); }
     if (reg(MODULE_ID) != 1 || mainName(s)) { fail(400,start(first),finish(at()-1)); }
-    if (sliceType(ty) || loan(ty) || callbackRef(ty)) { fail(500,start(first),finish(at()-1)); }
+    if (sliceType(ty) || loan(ty) || callbackRef(ty)) { ownershipFailure(RES_RETURN,start(first),finish(at()-1)); }
     // A supplied pin authenticates the graph, not an implementation
     // of a foreign function. Keep every proof and coverage request independent
     // of whether the launcher needed to generate a private lock.
@@ -24016,7 +24116,6 @@ const i32 JSON_REFUTATION=5124;
 const i32 JSON_LOWERING=5125;
 const i32 JSON_CORE_OPERATION=5126;
 const i32 JSON_CORE_SIGNATURE=5127;
-const i32 JSON_BORROW_PLACE=5128;
 // Only the failing path saves diagnostic context. Bind expected
 // punctuation to the offending byte so recovery cannot reuse it.
 // Source checking precedes certificate lookup. Use the same
@@ -24348,6 +24447,134 @@ bool proofMessage(i32 code) {
     return false;
 }
 
+bool ownershipMessage(i32 reason) {
+    if (reason==RES_CONFLICT) {
+        /* Access conflicts with a live loan */ irText4(8054269703540502977,8593377876898427758,8562381956226628201,3805844017253);
+        return true;
+    }
+    if (reason==RES_STORAGE) {
+        /* Owners, borrows and capturing closures cannot be stored here */ irText6(7079856110458092495,7981086210690693487,7630742256113733732,8280940483352998894,8421655944163244517,7342485492351988000); irText(3501148737636);
+        return true;
+    }
+    if (reason==RES_USED) {
+        /* Owner has already been consumed */ irText4(8341687987007634383,2374403118476243104,8349039402837177058,211384053);
+        return true;
+    }
+    if (reason==RES_TASK_USED) {
+        /* Task or join handle has already been consumed */ irText5(7656624566579294420,7839002297435403503,8275792056391700581,7983640868264947941,7263100787350040992);
+        return true;
+    }
+    if (reason==RES_RETURN) {
+        /* Cannot return a borrow */ irText3(7342138045767594179,8053706112850770676,251394418);
+        return true;
+    }
+    if (reason==RES_ASYNC_RETURN) {
+        /* Async results must be copyable */ irText4(8343983763278952897,8423938478529394293,7058199987827077408,1668706);
+        return true;
+    }
+    if (reason==RES_ARENA) {
+        /* Allocation must target the innermost arena */ irText5(8058016216418825793,7055033570611122286,2363162345910924274,8423912112232576873,3362636214432);
+        return true;
+    }
+    if (reason==RES_PAUSE_ARENA) {
+        /* Cannot suspend inside an active arena */ irText5(8495622500327862467,8349010730709252211,7188452498403324521,7983698008468206836,97);
+        return true;
+    }
+    if (reason==RES_PAUSE_LOAN) {
+        /* Live loan or reserved address across suspension */ irText6(7981433392472110284,8271932941972322208,7342436559252697846,8351854685957143027,7631273904383556000,14191);
+        return true;
+    }
+    if (reason==RES_PAUSE_OWNER) {
+        /* Live owner across suspension */ irText4(7340268682976539852,2371091873947734130,8058012265587997427,110);
+        return true;
+    }
+    if (reason==RES_JOIN) {
+        /* Owner or task liveness differs across paths */ irText5(2370508617393355727,7344710606886072564,7407760726808130286,8349615564215089509,509380105343091);
+        return true;
+    }
+    if (reason==RES_COPY) {
+        /* Exclusive borrow cannot be copied */ irText4(7344710870223092805,7152243420572676384,2363133093952075617,3463307868131);
+        return true;
+    }
+    if (reason==RES_MOVE) {
+        /* Named owner requires an explicit move */ irText5(7993815698360725710,8274193946876852581,8138449858599598565,8565764059246949612,101);
+        return true;
+    }
+    if (reason==RES_MOVE_ARG) {
+        /* move requires a named owner */ irText3(8494799975685666797,7051655195771107689,8271911569409520365);
+        return true;
+    }
+    if (reason==RES_CONST) {
+        /* Cannot pass a const binding for mutation */ irText5(7052781769709039811,8349039402808785395,7484321941390135412,7055407141760004896,232518900);
+        return true;
+    }
+    if (reason==RES_FREE) {
+        /* free requires one live owner */ irText4(8494799975685388646,2363188562389203305,7340268682976539884,114);
+        return true;
+    }
+    if (reason==RES_FULL) {
+        /* Cannot overwrite a live owner */ irText4(8565428294552105155,7008049237042526565,7993815698664748576,14693);
+        return true;
+    }
+    if (reason==RES_TEMP) {
+        /* Cannot abandon a temporary owner */ irText4(7116395114445648067,8377123046694664033,2374464694610835173,30815271919);
+        return true;
+    }
+    if (reason==RES_REBIND) {
+        /* Cannot change a borrow or closure binding */ irText5(7549866578580058307,8053706112831715169,7152221408338901362,7621360708088559596,27881271918);
+        return true;
+    }
+    if (reason==RES_TASK_ASSIGN) {
+        /* Cannot reassign a task or join handle */ irText5(7342138045767594179,2360593699626088929,7656624566579294452,7839002297435403503,101);
+        return true;
+    }
+    if (reason==RES_SCOPE_OWNER) {
+        /* Live owner at scope exit */ irText3(7340268682976539852,8133377343887003762,4014168690789);
+        return true;
+    }
+    if (reason==RES_SCOPE_TASK) {
+        /* Unconsumed task or join at scope exit */ irText5(7339697095327676245,8277197610209316964,2371572943583704352,7634046697950933491,116);
+        return true;
+    }
+    if (reason==RES_CAPTURE) {
+        /* Cannot capture a linear value, local closure or borrowed callback */ irText6(7045463420314562755,7800662291981892208,7837346401384757097,7837265551172514549,2363206383005544864,8637846459658025327); irText2(7045234443235635813,13795);
+        return true;
+    }
+    if (reason==RES_BORROW) {
+        /* Borrow requires a compatible place */ irText4(7342138148855265218,2360593870906620657,7837855058419742691,447630578290789);
+        return true;
+    }
+    if (reason==RES_VIEW) {
+        /* View requires a compatible, live place */ irText5(8494799975723136214,8054269062814464361,3227870467672537197,7050878924730562080,13027);
+        return true;
+    }
+    if (reason==RES_EXIT_OWNER) {
+        /* Live owner at function exit */ irText3(7340268682976539852,7196144389601120370,8418321898246239476);
+        return true;
+    }
+    if (reason==RES_EXIT_TASK) {
+        /* Unconsumed task or join at function exit */ irText5(7339697095327676245,8277197610209316964,2371572943583704352,2368259326373247718,245005413);
+        return true;
+    }
+    if (reason==RES_CALLBACK) {
+        /* Borrowed callbacks cannot escape a parameter */ irText5(2362586326099605442,8347297725411963107,7296345413426639264,8088892668129079795,64624510459476321);
+        return true;
+    }
+    if (reason==RES_HANDLE) {
+        /* A handle must be consumed by await or spawn */ irText5(2363179409239314497,7152163787051432685,7080101918717835119,8016921144176693369,487900200095858);
+        return true;
+    }
+    if (reason==RES_HANDLE_STORE) {
+        /* Task and join handles cannot escape a local binding */ irText6(2362625131382894804,7268114091415861226,8060804577741304556,2363196895431053428,7080136962953908321,3568802805609);
+        return true;
+    }
+    if (reason==RES_ERASE) {
+        /* borrow_fn is only valid as a callback argument */ irText6(7984178172685760482,2374438752037434528,2371009990945878262,7188742703842644065,7983676724516245611,116);
+        return true;
+    }
+    return false;
+}
+
 void jsonMessage(i32 code,i32 first,i32 end) {
     if ((code==600 || code==200) && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)!=0) {
         coreOperationMessage(io_get(VM_FRAME,JSON_CORE_OPERATION));
@@ -24445,10 +24672,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     }
     if (code==400) { /* Type or signature mismatch */ irChars(84121112); irChars(101032111); irChars(114032115); irChars(105103110); irChars(97116117); irChars(114101032); irChars(109105115); irChars(109097116); irChars(99104000); return; }
     if (code==401) { /* Value outside the target type */ irChars(86097108); irChars(117101032); irChars(111117116); irChars(115105100); irChars(101032116); irChars(104101032); irChars(116097114); irChars(103101116); irChars(32116121); irChars(112101000); return; }
-    if (code==500 && jsonDiscovery() && io_get(VM_FRAME,JSON_BORROW_PLACE)!=0) {
-        /* Borrow requires a compatible place */ irText4(7342138148855265218,2360593870906620657,7837855058419742691,447630578290789);
-        return;
-    }
+    if (code==500 && sourceDetail() && ownershipMessage(io_get(VM_FRAME,jsonTable()+JSON_OWNERSHIP))) { return; }
     if (code==500) { /* Ownership or borrowing violation */ irChars(79119110); irChars(101114115); irChars(104105112); irChars(32111114); irChars(32098111); irChars(114114111); irChars(119105110); irChars(103032118); irChars(105111108); irChars(97116105); irChars(111110000); return; }
     if (code==600 && (proofDiagnostic() || namedEntry()) && io_get(VM_FRAME,jsonTable()+1)!=0) {
         /* C imports require build --c-imports ADAPTER.c */ irText5(8352430730486894659,2363205971229636896,7159233596335225570,2371096374295622829,7159960540965528129);
@@ -28193,7 +28417,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     }
     i32 returns = block();
     if (returns == 0 && reg(OWNED) != 0) {
-        fail(500, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
+        ownershipExit(start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
     if (k != VOID && returns == 0) {
         fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
@@ -28275,13 +28499,16 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     // Diagnose an invalid root main above before the profile refuses
     // all tasks. Never register a task runtime for a freestanding unit.
     if (irTransform()) { refuseCoreTasks(); }
-    if (pointer(k) || sliceType(k) || callbackRef(k)) { fail(500, start(first), finish(last)); }
+    if (pointer(k) || sliceType(k) || callbackRef(k)) {
+        if (ownedPtr(k)) { ownershipFailure(RES_ASYNC_RETURN, start(first), finish(last)); }
+        ownershipFailure(RES_RETURN, start(first), finish(last));
+    }
     i32 arg = firstType(s);
     i32 i = 0;
     while (i < count) {
         i32 ty = namedType(arg);
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) {
-            fail(500, start(arg), finish(typeEnd(arg) + 1));
+            ownershipFailure(RES_STORAGE, start(arg), finish(typeEnd(arg) + 1));
         }
         arg = nextType(arg);
         i = i + 1;
@@ -28377,7 +28604,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     if (irMode()) { irTaskBody(s,k,io_get(ARITY,s)); }
     /* switch(PC()){case 1:; */ chars(115119105); chars(116099104); chars(40080067); chars(40041041); chars(123099097); chars(115101032); chars(49058059);
     i32 returns = block();
-    if (returns == 0 && reg(OWNED) != 0) { fail(500, start(s), finish(at() - 1)); }
+    if (returns == 0 && reg(OWNED) != 0) { ownershipExit(start(s), finish(at() - 1)); }
     if (inventoryMode()) {
         if (returns==0) { ivNote(125,at()-1,0,at()-1); }
         // Reconstruct writes only for a whole straight-line, alias-free
@@ -30318,7 +30545,7 @@ void function(i32 pass) {
         }
         if (loan(k) || sliceType(k) || callbackRef(k)) {
             if (kind(first - 1) == PUB) { first = first - 1; }
-            fail(500, start(first), finish(at() - 1));
+            ownershipFailure(RES_RETURN, start(first), finish(at() - 1));
         }
         set(ARITY, s + 1, first);
         set(VALUE, s + 1, at() - 1);
@@ -30387,7 +30614,7 @@ void callbackSignature(i32 s, bool check) {
             if (interpreting()) { vmType(input,first); }
             if (asyncDecl(s) && (pointer(input) || sliceType(input) || callbackRef(input))) {
                 if (peek() == ID) { advance(); }
-                fail(500, start(first), finish(at() - 1));
+                ownershipFailure(RES_STORAGE, start(first), finish(at() - 1));
             }
             // Both synchronous forms may forward callback arguments.
             // Closure values are never signature types. The ordinary
@@ -30452,7 +30679,10 @@ void callbackSignature(i32 s, bool check) {
             advance();
             skipGroup();
         }
-        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) {
+            if (ownedPtr(ty)) { ownershipFailure(RES_STORAGE, start(begin), finish(at() - 1)); }
+            ownershipFailure(RES_RETURN, start(begin), finish(at() - 1));
+        }
         // A named alias uses its signature keyword. Inline signatures reserve
         // the corresponding synthetic cell in inlineSignature.
         set(LEFT,s+2,-1);
@@ -30942,7 +31172,7 @@ void recordLayout() {
         }
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
-        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { ownershipFailure(RES_STORAGE, start(begin), finish(at() - 1)); }
         if (count >= 64 && exportMode()) { reject(400,begin); }
         i32 item=layoutElement(ty);
         if (!slotType(item)) { reject(200,begin); }
@@ -31524,7 +31754,7 @@ i32 declareLambda(i32 parent) {
     i32 body = at();
     skipBlock();
     set(END, t, finish(at() - 1));
-    if (loan(resultType) || sliceType(resultType) || callbackRef(resultType)) { reject(500, t); }
+    if (loan(resultType) || sliceType(resultType) || callbackRef(resultType)) { ownershipError(RES_RETURN, t); }
     ensureSlot(resultType);
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 1 >= TOKEN_LIMIT) { reject(200, t); }
@@ -31708,7 +31938,7 @@ void discoverCalls(i32 depth,i32 parentItem) {
             if (depth>1) { save(DIAGNOSTIC_SITE,-site); }
             i32 ty = readType();
             save(DIAGNOSTIC_SITE,0);
-            if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
+            if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { ownershipFailure(RES_STORAGE, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
             if (ty>=0 && !dataType(ty)) { reject(200, t); }
             // Even an unused type argument must fit the VM profile.

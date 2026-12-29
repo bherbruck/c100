@@ -1749,6 +1749,76 @@ def incomplete_files(cli, zero):
     print("UTF-8 failures and incomplete local and imported declarations matched the bootstrap")
 
 
+def ownership_messages(cli, zero):
+    """One ownership code covers place, storage, flow and suspension errors."""
+    shared = (
+        "struct S{i32* field;};",
+        "type Bad=Option<slice<u8>>;",
+        "i32* leak(){i32 n=42;return &n;}",
+        "void f(){i32 n=1;auto p=&n;auto q=&mut *p;}",
+        "void f(){i32 n=1;auto p=&mut n;auto q=p;}",
+        "void f(){i32 n=1;auto p=&n;p=&n;}",
+        "void f(){i32 n=1;auto p=&mut n;auto y=n;*p=y;}",
+        "void f(){i32 n=1;auto p=&n;while(true){auto x=*p;n=2;}}",
+        "void f(){auto x=1;auto g=fn[&x]()->i32{return x;};x=0;auto n=g();}",
+        "struct Row{u8[9] bytes;i32 tag;};void f(Row r){"
+        "auto v=view_mut(r.bytes,1,3);r.tag=7;v[0]=0;}",
+        "void f(){auto a=[1,2];auto v=view(a,0,2);auto q=view_mut(v,0,1);}",
+        "void g(mut i32* p,i32 n){}void f(){i32 n=1;g(&mut n,n);}",
+        "void g(mut i32* p){}void f(){i32 n=1;const auto p=&mut n;g(p);}",
+    )
+    hosted = (
+        "void f<T>(){}void g(){f::<slice<u8>>();}",
+        "void f<T>(){}void g(){(f)::<fn_ref(i32)->i32>();}",
+        "void f(){auto p=alloc(1);free(p);free(p);}",
+        "void f(){auto p=alloc(1);auto q=move p;auto n=*p;free(q);}",
+        "void f(){auto p=alloc(1);auto q=p;free(q);}",
+        "void f(){auto p=alloc(1);p=alloc(2);free(p);}",
+        "void f(){auto p=alloc(1);if(true){free(p);}}",
+        "void f(){auto p=alloc(1);auto g=fn[p]()->i32{return *p;};free(p);}",
+        "void f(){auto p=alloc(1);auto q=[move p];}",
+        "void f(){auto p=alloc(1);}",
+        "void f(){auto p=alloc(1);return;}",
+        "void f(){i32 n=1;free(n);}",
+        "void f(){i32 n=1;auto p=move n;}",
+        "void f(){auto x=*alloc(1);}",
+        "void f(){arena a{arena b{auto p=alloc(a,1);}}}",
+        "async void f(){arena a{auto p=alloc(a,1);await yield_now();*p=2;}}",
+        "async void f(){auto p=alloc(1);await yield_now();free(p);}",
+        "async i32 f(){i32 n=1;auto p=&n;await sleep_ticks(2);return *p;}",
+        "async i32 f(){i32 n=1;auto p=&n;auto c=await read_byte();return *p;}",
+        "async own i32* f(){return alloc(1);}",
+        "async void f(i32* p){}",
+    )
+    task = "async i32 child(){return 1;}"
+    handles = (
+        "auto j=child();",
+        "auto j=child();return;",
+        "auto j=child();j=child();",
+        "scope{auto j=spawn child();auto x=await j;auto y=await j;}",
+        "i32 n=1;auto p=&n;auto x=await child();auto y=*p;",
+    )
+    with tempfile.TemporaryDirectory() as name:
+        src = Path(name) / "loans.c100"
+
+        def check(body, *flags):
+            src.write_text("module loans;" + body + "i32 main(){return 0;}")
+            args = ("check", src, "--json", *flags)
+            expected, actual = (json.loads(run(tool, *args, status=1)) for tool in (zero, cli))
+            assert expected == actual, (body, flags, expected, actual)
+            row, = actual["diagnostics"]
+            assert row["code"] == "E0500", (body, row)
+
+        for body in shared:
+            check(body)
+            check(body, "--freestanding")
+        for body in hosted:
+            check(body)
+        for body in handles:
+            check(task + "async void f(){" + body + "}")
+    print("Ownership, loan and suspension reports matched stage zero")
+
+
 def borrowed_operands(cli, zero):
     """An immediate address still requires a place with storage."""
     targets = [(), ("--freestanding", "--target", "x86_64-pc-linux-gnu"),
@@ -2178,6 +2248,7 @@ if __name__ == "__main__":
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
     incomplete_files(args.cli.resolve(), args.zero.resolve())
+    ownership_messages(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())
     freestanding(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())
