@@ -1,10 +1,11 @@
 """Exercise both parity gates without building a compiler."""
+from collections import Counter
 from copy import deepcopy
 import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import enforce_baseline, import_cases, isolated_files, TREES
+from test_seed_parity import enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 LITERALS = json.loads((DOCS / "check-parity.json").read_bytes())
@@ -12,6 +13,23 @@ IMPORTS = json.loads((DOCS / "import-parity.json").read_bytes())
 
 
 class ParityGate(unittest.TestCase):
+    def test_callable_slot_types(self):
+        def row(position, text, **extra):
+            return dict(definition=position, type=text, file=None, **extra)
+
+        actual = [row(10, "fn(i32)->i32*"), row(20, "mut fn(i32)->i32*"),
+                  row(30, "fn(i32)->i32[2]"), row(40, "fn(i32)->i32*", callable={}),
+                  row(40, "fn(i32)->i32*"), row(50, "fn(i32)->i32[2]", callable={})]
+        expected = [row(10, "pointer"), row(20, "pointer"), row(30, "array"),
+                    row(40, "function", callable={}), row(40, "function"),
+                    row(50, "function", callable={})]
+        totals = Counter()
+        symbol_rows(expected, actual, Path(__file__), totals, lambda path: path)
+        self.assertEqual(totals["symbols"], len(expected))
+        expected[0]["type"] = "function"
+        with self.assertRaises(AssertionError):
+            symbol_rows(expected, actual, Path(__file__), Counter(), lambda path: path)
+
     def test_modes(self):
         for baseline, other in ((IMPORTS, LITERALS), (LITERALS, IMPORTS)):
             enforce_baseline(baseline, deepcopy(baseline))
