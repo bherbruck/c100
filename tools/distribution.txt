@@ -236,6 +236,8 @@
 - bench/pool_policy.py
 - bench/pool_policy_one.json
 - bench/pool_policy_three.json
+- bench/project-columns.json
+- bench/project-columns.md
 - bench/project-lock.json
 - bench/project-lock.md
 - bench/project-lock.py
