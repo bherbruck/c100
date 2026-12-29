@@ -529,14 +529,48 @@ async i32 answer(){
     errors = (
         ("slot(&a[1])", "await delay()", "await delay()"),
         ("view(a,0,1)", "view(a,0,bump(view_mut(a,0,2)))", "a"),
+        ("auto p=&mut view_mut(a,", "auto s=view_mut(a,0,2);auto p=&mut view(s,", "view(s,0,2)[slot(&a[1])]"),
         ("auto p=&mut view_mut(a,", "auto s=view_mut(a,0,2);auto p=&mut view_mut(s,", "a"),
         ("auto resumed=await job;", "auto p=&a[0];auto resumed=await job;#check(*p==21);", "await job"),
     )
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory)/"indexes.c100"
+        # Resolve the entire indexed place before reporting its flow
+        # conflicts. A later use of q or p proves an earlier conflict
+        # only if the failing control path reaches that read.
+        prefix = base.split("async i32 answer")[0] + (
+            "async i32 test(bool b){auto a=[7];auto p=view_mut(a,0,1);")
+        borrowed = "auto r=&mut view(a,0,1)[slot(&p[0])"
+        for body, code, span in (
+            (borrowed + "];return *r;}", "E0500", "view(a,0,1)[slot(&p[0])]"),
+            (borrowed + "x];return *r;}", "E0100", "x"),
+            (borrowed + "+missing];return *r;}", "E0301", "missing"),
+            (borrowed + "==0];return *r;}", "E0400", "slot(&p[0])==0"),
+            ("auto q=&mut p[0];return view(p,0,1)[slot(&a[0])]+*q;}", "E0500", "p"),
+            ("auto q=&p[0];return view_mut(p,0,1)[slot(&a[0])]+*q;}", "E0500", "p"),
+            ("auto r=&view(a,0,1)[await delay()];p[0]=0;return *r;}", "E0500", "a"),
+            ("auto q=&mut p[0];if(b){return view(p,0,1)[slot(&a[0])];}return *q;}", "E0500", "a"),
+            ("if(b){return view(a,0,1)[await delay()];}return p[0];}", "E0500", "await delay()"),
+        ):
+            src.write_text(prefix + body)
+            expected = None
+            for cc in (zero, cli):
+                d = json.loads(run(cc, "check", src, "--json", status=1))["diagnostics"][0]
+                actual = (d["start"], d["end"])
+                assert d["code"] == code and src.read_text()[slice(*actual)] == span, d
+                assert expected is None or expected == actual, d
+                expected = actual
+
         for launch in ([zero, "live", src], [cli.with_name("c100-ir"), "--live", src]):
             src.write_text(base)
             with loan_session(launch) as ask:
+                # Fail inside the place expression. The next check must
+                # still enforce a live loan in the same function.
+                src.write_text(base.replace("view_mut(a,0,2)[slot(&a[1])]",
+                                            "view(a,0,2)[missing]"))
+                row = ask("reload 1")
+                assert not row["ok"] and row["revision"] == 1, row
+                assert row["diagnostics"][0]["code"] == "E0301", row
                 for old, new, span in errors:
                     assert ask("start answer")["pending"]
                     assert ask("poll")["pending"]

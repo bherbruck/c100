@@ -2996,6 +2996,10 @@ const i32 LOAN_ROW = 1 + TEMP_SLOTS + 128;
 const i32 LOAN_READ = LOAN_ROWS + LOAN_ROW * 129;
 const i32 LOAN_RESTART = LOAN_READ + TEMP_SLOTS;
 const i32 LOAN_TRIGGER = LOAN_RESTART + TEMP_SLOTS;
+// One extra cell at 416131. A mutable borrow of a shared view
+// must fail its place check, after checking the index expression
+// but before reporting any flow conflict inside the index.
+const i32 LOAN_PLACE = LOAN_TRIGGER + TEMP_SLOTS;
 
 void rememberLoan(i32 local) {
     i32 n = reg(LOAN_COUNT);
@@ -3017,10 +3021,49 @@ i32 loanSlot(i32 local) {
     return 0;
 }
 
+// Only called on a definite rejection. A view source may already
+// conflict with a loan dereferenced or indexed later on this path.
+// Check the tracked prefix once, then walk a single suffix to the
+// cached last use. Do not predict uses across control flow.
+i32 firstViewConflict(i32 node) {
+    i32 first = node;
+    i32 use = 0;
+    i32 i = reg(LOAN_COUNT);
+    while (i > 0) {
+        i = i - 1;
+        i32 site = reg(LOAN_SITES + i);
+        if (site > 2 && site < first && kind(site) == ID &&
+            kind(site-1) == 40 && viewKeyword(kind(site-2))) {
+            i32 last = io_get(TYPE_BINDING,reg(LOAN_NAMES + i));
+            if (last >= at() && (kind(last-1) == 42 || kind(last+1) == 91)) {
+                first = site;
+                use = last;
+            }
+        }
+    }
+    i32 t = first;
+    while (t < use) {
+        i32 k = kind(t);
+        if (k == 123 || k == 125 || k == IF || k == WHILE || k == ELSE ||
+            k == AND || k == OR || k == 63 || k == FN || k == BREAK || k == CONTINUE) {
+            return node;
+        }
+        t = t + 1;
+    }
+    return first;
+}
+
+// While checking an invalid mutable address on a shared view, keep
+// the first flow error until the complete place has been type checked.
+void rejectConflict(i32 node) {
+    if (reg(LOAN_PLACE) == 0) { reject(500,firstViewConflict(node)); }
+    else { if (reg(LOAN_PLACE) < 0) { save(LOAN_PLACE,node); } }
+}
+
 void readLoan(i32 local) {
     i32 pending = loanSlot(local);
     if (pending == 0) { return; }
-    if (reg(pending) != 0) { reject(500, reg(pending)); }
+    if (reg(pending) != 0) { rejectConflict(reg(pending)); }
     i32 index = pending - LOAN_SITES;
     if (reg(LOAN_RESTART + index) != 0) { reject(500, reg(LOAN_TRIGGER + index)); }
     if (reg(LOOP_TOKEN) != 0) { save(LOAN_READ + index, at() - 1); }
@@ -3166,7 +3209,7 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
                 // A named index base is used again after its subscript.
                 // Its own path may be reborrowed within that expression.
                 if (!via(path, other) && conflicts(mode(bindingType(other)), action)) {
-                    reject(500, node);
+                    rejectConflict(node);
                 }
             } else {
                 if (conflicts(held, action)) { reject(500, node); }
@@ -3600,7 +3643,20 @@ i32 pointerExpr(i32 t) {
     advance();
     bool exclusive = k == 38 && peek() == MUT;
     if (exclusive) { advance(); }
-    i32 a = tree(7);
+    i32 a = 0;
+    i32 deferred = 0;
+    if (exclusive && peek() == VIEW) {
+        i32 previous = reg(LOAN_PLACE);
+        save(LOAN_PLACE,-1);
+        a = tree(7);
+        deferred = reg(LOAN_PLACE);
+        save(LOAN_PLACE,previous);
+        if (kind(a) == INDEX) {
+            i32 index = io_get(RIGHT,a);
+            i32 hint = valueType(index);
+            if (hint != INT && hint != USIZE && hint != PENDING_TRY) { reject(400,index); }
+        }
+    } else { a = tree(7); }
     i32 ty = valueType(a);
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
@@ -3622,6 +3678,7 @@ i32 pointerExpr(i32 t) {
     i32 projected = 0;
     if (kind(place) == INDEX || kind(place) == 46) { projected = place; }
     a = projectedRoot(place, exclusive);
+    if (deferred > 0) { reject(500,deferred); }
     i32 source = io_get(LEFT, a);
     if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
     set(KIND, t, ADDRESS);
@@ -5510,7 +5567,7 @@ i32 taskValue(i32 t) {
         /* CANCELLED() */ chars(67065078); chars(67069076); chars(76069068); chars(40041000); line();
         return v;
     }
-    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { reject(500, t); }
+    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { reject(500,firstViewConflict(t)); }
     i32 v = 0;
     if (k == WAIT || k == SPAWN) {
         if (kind(a) == ID) { v = atom(a); }
@@ -27644,6 +27701,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     save(OWNED, 0);
     save(OWNER_BIT, 1);
     save(LOAN_COUNT, 0);
+    save(LOAN_PLACE, 0);
     i32 p = firstType(s);
     i32 remaining = count;
     while (remaining > 0) {
@@ -27772,6 +27830,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     save(OWNED, 0);
     save(OWNER_BIT, 1);
     save(LOAN_COUNT, 0);
+    save(LOAN_PLACE, 0);
     save(VARIANT, 0);
     i32 resultSize = taskWords(k);
     if (resultSize > 8192) { exhausted(s,CAP_ASYNC_FRAME_WORDS,8192,resultSize); }
