@@ -798,6 +798,74 @@ def signed_distances(path, report, cli, zero):
         assert results[0].stderr == results[1].stderr
 
 
+def signed_peers(path, report, cli, zero):
+    """Only a completed operation bounds the input on a selected strict edge."""
+    forms = (("y+3", lambda y: y+3), ("y-3", lambda y: y-3), ("y*3", lambda y: y*3))
+    source = "module peers;\n"
+    expected = {}
+    for peer, evaluate in forms:
+        for lower in (True, False):
+            for reverse in (True, False):
+                for strict in (True, False):
+                    # Exhaust all i8 pairs, keeping traps in the peer
+                    # independent of the subsequent one-unit update.
+                    relation = "<" if lower else ">"
+                    if not strict:
+                        relation += "="
+                    cond = "x" + relation + peer
+                    if reverse:
+                        cond = "!(" + peer + relation + "x)"
+                    reached = []
+                    for y in range(-128, 128):
+                        p = evaluate(y)
+                        if not -128 <= p <= 127:
+                            continue
+                        for x in range(-128, 128):
+                            a, b = (p, x) if reverse else (x, p)
+                            if not lower:
+                                a, b = b, a
+                            if ((a < b) if strict else (a <= b)) != reverse:
+                                reached.append(x+1 if lower else x-1)
+                    assert reached
+                    step = "+1" if lower else "-1"
+                    name = f"peer{len(expected)}"
+                    source += f"i8 {name}(i8 x,i8 y){{if({cond}){{return x{step};}}return 0;}}\n"
+                    selected = strict != reverse
+                    if selected:
+                        assert min(reached) >= -128 and max(reached) <= 127
+                    expected[name] = ["unknown", "proved" if selected else "unknown"]
+    source += """
+        i8 stale(i8 x,i8 y,i8 z){if(x<y*3){x=z;return x+1;}return 0;}
+        i8 wide(i8 x,i16 y){if(cast<i16>(x)<y+3){return x+1;}return 0;}
+        i8 either(i8 x,i8 y){if(x<y+3 || x==127){return x+1;}return 0;}
+        i16 below(i16 x,i16 y){if(x<y-2){return x+1;}return 0;}
+        i32 triple(i32 start){i32 i=start;while(i<start+3){i=i+1;}return i;}
+        i64 above(i64 x,i64 y){if(x>y*2){return x-1;}return 0;}
+    """
+    for name in ("stale", "wide", "either"):
+        expected[name] = ["unknown", "unknown"]
+    for name in ("below", "triple", "above"):
+        expected[name] = ["unknown", "proved"]
+    path.write_text(source)
+    direct = report(cli, path, "--strict", status=1)
+    cold = report(zero, path)
+    assert sites(direct) == sites(cold) and occurrences(direct) == occurrences(cold)
+    rows = {}
+    for g in direct["obligations"]:
+        if g["kind"] == "overflow":
+            rows.setdefault(g["function"], []).append(g["status"])
+    assert rows == expected, {k: (v, rows.get(k)) for k, v in expected.items() if v != rows.get(k)}
+    expired = report(cli, path, "--timeout", "0")
+    assert occurrences(expired) == occurrences(direct)
+    assert not proofs(expired)
+    for call in ("stale 0 1 127", "wide 127 126", "either 127 0", "triple 2147483647",
+                 "above 1 9223372036854775807", "below 0 -32768"):
+        results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                   for cc in (cli, zero)]
+        assert all(p.returncode == 101 and p.stderr.startswith(b"T0001 at ") for p in results), results
+        assert results[0].stderr == results[1].stderr
+
+
 def signed_quotients(path, report, cli, zero):
     """Exhaust i8 dividend values with an independent truncation oracle."""
     declarations = ["module quotients;"]
@@ -1607,6 +1675,7 @@ def exercise(folder, cli, zero):
     signed_constants(path, compare, report, cli, zero, denied)
     signed_induction(path, compare, report, cli, denied)
     signed_distances(path, report, cli, zero)
+    signed_peers(path, report, cli, zero)
     signed_quotients(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)

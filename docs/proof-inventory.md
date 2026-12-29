@@ -304,6 +304,16 @@ accounts for strict comparisons. It can use the retained value of a
 loop variable until assignment or an incompatible control-flow merge.
 A comparison of different widths supplies no distance bound here.
 
+The other endpoint can be the result of a checked signed addition,
+subtraction or multiplication. For example, on the true branch of
+`i < start + 3`, the sum fit in its signed type, so `i + 1` fits
+when both original types agree. The comparison cannot discharge the
+overflow check for `start + 3` itself. A comparison after widening
+`i` to a larger type does not justify an increment in the smaller type.
+The [inventory tests](../tools/test_seed_inventory.py) enumerate every
+pair of signed 8-bit inputs for both directions and both polarities.
+They also check the first trap against the independent interpreter.
+
 The checker propagates intervals through up to six levels of addition,
 subtraction and multiplication. For a product it checks all four pairs
 of endpoints, including the product of two negative minima. For example,
@@ -502,6 +512,13 @@ occurrences by function and span, 469 proofs appeared only in stage zero
 and 209 only in the standalone report. The tools still have wider gaps
 than the examples and standard library. The separate compiler engine
 source is outside these counts.
+
+On the 25 tool and coordinator inputs at `58874e01`, the checked
+arithmetic endpoint rule raised the standalone proof count from 3,295
+to 3,313 of 6,900. The comparison with the 0.173 standalone driver
+found 18 gains and no losses. Both implementations selected 8,951
+sites. Stage zero proved 3,517 of 6,875 generated obligations. Differences
+in path traversal mean these totals alone cannot show proof parity.
 
 ### Standard library coverage
 
