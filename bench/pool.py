@@ -119,6 +119,13 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def native_tools():
+    # Both benchmarks always exercise full O2 as well as codegen alone.
+    opt = os.getenv("C100_OPT")
+    return {"opt": opt if opt and opt != "off" else "opt",
+            "llc": os.getenv("C100_LLC") or "llc", "ld": os.getenv("C100_LD") or "ld"}
+
+
 def build(folder, stream):
     folder.mkdir(exist_ok=True, parents=True)
     info = {"compiler_sha256": digest(stream.read_bytes()),
@@ -126,8 +133,9 @@ def build(folder, stream):
             "runner_sha256": digest(Path(__file__).read_bytes()),
             "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
             "tools": {}, "cases": {}}
-    for tool in ("opt", "llc", "ld"):
-        info["tools"][tool] = subprocess.check_output([tool, "--version"], text=True).splitlines()[0]
+    tools = native_tools()
+    for tool, executable in tools.items():
+        info["tools"][tool] = subprocess.check_output([executable, "--version"], text=True).splitlines()[0]
     for case, (_, rounds) in CASES.items():
         calls = rounds + 1
         for policy, (width, flag) in POLICIES.items():
@@ -140,9 +148,9 @@ def build(folder, stream):
                 exe = folder / name
                 ir = timed
                 if pipeline == "full":
-                    ir = subprocess.check_output(["opt", "-passes=default<O2>", "-S", "-o", "-", "-"], input=ir)
-                subprocess.run(["llc", "-O=2", "-filetype=obj", "-o", obj, "-"], input=ir, check=True)
-                subprocess.run(["ld", "-static", "--build-id=none", "-e", "_start", obj, "-o", exe], check=True)
+                    ir = subprocess.check_output([tools["opt"], "-passes=default<O2>", "-S", "-o", "-", "-"], input=ir)
+                subprocess.run([tools["llc"], "-O=2", "-filetype=obj", "-o", obj, "-"], input=ir, check=True)
+                subprocess.run([tools["ld"], "-static", "--build-id=none", "-e", "_start", obj, "-o", exe], check=True)
                 info["cases"][name] = {"source": digest(source), "program": digest(exe.read_bytes()),
                                        "calls": calls, "workers": width, "option": flag}
     (folder / "build.json").write_text(json.dumps(info, indent=2) + "\n")
