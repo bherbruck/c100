@@ -32470,7 +32470,11 @@ bool irCoreLoan(i32 k) {
     // A synchronous thin function occupies one checked slot. The
     // address names the slot, never code. samePointer checks signature,
     // contracts and effects before any conversion between aliases.
-    return irCoreScalar(pointee(k));
+    i32 item = pointee(k);
+    // A record loan occupies a single pointer slot. Its storage
+    // must still satisfy every field restriction of a by-value record.
+    if (recordType(item)) { return irCorePayload(item); }
+    return irCoreScalar(item);
 }
 
 // Record fields and tag branches may each own a one-dimensional
@@ -32630,6 +32634,9 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
             } else { if (root != pointee(ty)) { reject(700,t); } }
             irCorePlace(name);
         } else {
+            // An indirect field or element keeps the same loan root
+            // as its parent. Only the layout lookup follows the loan.
+            if (irCoreLoan(root)) { root = pointee(root); }
             if ((!sequence(root) && !recordType(root)) ||
                 (kind(path) != INDEX && kind(path) != 46) ||
                 valueType(path) != pointee(ty)) { reject(700,t); }
@@ -37008,6 +37015,17 @@ i32 irFieldAddress(i32 t, i32 depth) {
     if (irTransform()) {
         if (depth >= 128 || !irCorePayload(k)) { reject(700,t); }
         if (reg(CLAUSE) != 0) { reject(400,t); }
+        // Both p.field and (*p).field use the pointer stored in p.
+        // The checked place pays for loading p and one field offset,
+        // with no address of a temporary or copy of the record.
+        if (pointer(valueType(base)) || kind(base)==DEREF) {
+            i32 ref = base;
+            if (kind(base)==DEREF) { ref = io_get(LEFT,base); }
+            if (kind(ref)!=ID || !irCoreLoan(valueType(ref)) ||
+                pointee(valueType(ref))!=k) { reject(700,t); }
+            irCoreCharge(1);
+            return irOffset(irExpr(ref,depth+1),offset);
+        }
         // An indexed place already pays for the checked element
         // address in irIndex. Charge only the field offset here and
         // keep the original address for a write through a mutable view.
