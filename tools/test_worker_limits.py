@@ -43,10 +43,20 @@ def policy_vectors():
     for name in ("online", "affinity", "user", "callers", "period", "quota"):
         cases.append((9, 3, 1, "Missing", {name: 0}))
     cases.append((9, 3, 1, "Missing", dict(unlimited=True)))
-    lines = ["module demo;import std.workers;i32 main(){"]
+    lines = ["module demo;import std.workers;void grains(workers.Limits facts){"]
+    for i, (n, request, minimum, width, active, reason) in enumerate((
+            (0, 17, top, 17, 0, "Invalid"), (0, 3, top, 1, 0, "Empty"),
+            (3, 3, 2, 1, 1, "Grain"), (4, 3, 2, 2, 2, "Grain"),
+            (5, 3, 2, 2, 2, "Grain"), (6, 3, 2, 3, 3, "Requested"),
+            (65536, 16, top, 1, 1, "Grain"), (65536, 1, 8, 1, 1, "Requested"),
+            (65536, 16, 0, 9, 9, "Affinity"), (65536, 16, 1, 9, 9, "Affinity"))):
+        lines.append(f"auto g{i}=workers.plan_grain({n},{request},facts,{minimum});"
+                     f"#check(g{i}.width=={width} && g{i}.active=={active} && "
+                     f"g{i}.reason==workers.Reason.{reason});")
+    lines.append("} i32 main(){")
     lines.append("u8[5] cg=[48,58,58,47,10];u8[5] raw=[109,97,120,32,49];u8[2] bits=[255,1];"
                  "auto sampled=workers.linux_limits(view(cg,0,5),view(raw,0,5),view(bits,0,2),12,16,1,false);"
-                 "auto allowed=workers.plan(100,16,sampled);"
+                 "grains(sampled);auto allowed=workers.plan(100,16,sampled);"
                  "#check(allowed.width==9 && allowed.reason==workers.Reason.Affinity);")
     for i, (count, request, active, reason, changes) in enumerate(cases):
         facts = dict(online=8, affinity=6, quota=800000, period=100000, unlimited=False,
@@ -112,7 +122,7 @@ i32 main(){
         cells = ",".join(map(str, data))
         src += f"""    u8[{len(data)}] raw{i}=[{cells}];
     auto limits{i}=linux_limits(view(group,0,5),view(raw{i},0,{len(data)}),view(affinity,0,1),8,8,1,{str(invalid).lower()});
-    auto p{i}=plan({n},{requested},limits{i});
+    auto p{i}=plan_grain({n},{requested},limits{i},1);
     parallel_map(view(input,0,{n}),view_mut(output,0,{n}),copy,p{i}.width);
     #check(output[0]==1 && output[6]==7);
     output[0]=0;
@@ -121,6 +131,15 @@ i32 main(){
         # An earlier cancellation must beat a later worker's precondition
         # failure, with no staged element committed.
         src += b"""
+    auto local=plan_grain(7,7,limits2,4);
+    auto pair=plan_grain(7,7,limits2,3);
+    #check(local.width==1 && pair.width==2 && pair.reason==Reason.Grain);
+    parallel_map(input,output,copy,local.width);
+    #check(output[0]==1 && output[6]==7);
+    output[0]=0;
+    parallel_map(input,output,copy,pair.width);
+    #check(output[0]==1 && output[6]==7);
+    output[0]=0;
     match(parallel_try_map(view(input,0,7),view_mut(output,0,7),cancel,p2.width)){
         Ok(count)=>{return 1;}
         Err(index)=>{#check(index==1);}
@@ -155,7 +174,7 @@ def exercise_limits(folder, stream, tools):
         assert command([exe]) == b"42\n"
         _, exe = compile_module(folder, "vectors", vectors, opt, tools)
         assert command([exe]) == b"42\n"
-        for backend, expected in (("serial", 0), ("pool", 4), ("isolated", 11), ("threads", 4)):
+        for backend, expected in (("serial", 0), ("pool", 4), ("isolated", 13), ("threads", 4)):
             mode = w.MODES[backend]
             module = command([stream, mode], maps())
             _, exe = compile_module(folder, "limited", module, opt, tools)

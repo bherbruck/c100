@@ -14,7 +14,7 @@ pub struct Limits {
 };
 
 pub enum Reason {
-    Invalid, Empty, Serial, Missing, Requested, Online, Affinity, Quota, User, Shared, Length
+    Invalid, Empty, Serial, Missing, Requested, Online, Affinity, Quota, User, Shared, Length, Grain
 };
 
 pub struct Plan {
@@ -63,6 +63,18 @@ Plan plan(usize count, usize requested, Limits limits) {
     if (requested <= budget) { budget = requested; reason = Reason.Requested; }
     if (count < budget) { budget = count; reason = Reason.Length; }
     return Plan{width: budget, active: budget, reason: reason};
+}
+
+// Supply a measured minimum number of items per active lane. The cap
+// affects dispatch only. Every item retains its original logical index.
+// Zero and one leave the ordinary plan unchanged.
+pub #pure #terminates
+Plan plan_grain(usize count, usize requested, Limits limits, usize minimum) {
+    Plan base = plan(count, requested, limits);
+    if (base.active < 2 || minimum < 2) { return base; }
+    usize lanes = share(count, minimum);
+    if (lanes >= base.active) { return base; }
+    return Plan{width: lanes, active: lanes, reason: Reason.Grain};
 }
 
 #pure #terminates
