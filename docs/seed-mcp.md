@@ -126,9 +126,14 @@ For `E0400` on a root scalar conversion, all six analysis requests report
 the expected and actual types, for example `Expected i32, got bool`.
 The worker also distinguishes a void parameter (`E0400`) and names the
 target integer type for an out-of-range literal (`E0401`). These notes
-use a fixed grammar and scalar type list. Neither client paths nor raw
-source text can enter the note. Unclassified failures keep the general
-message and original span.
+use a fixed grammar and scalar type list. A function conversion uses
+the fixed label `function`. File requests for a single module can name
+a locally declared enum through an alias. The worker gives the byte
+offset of the declaration and the server validates the name in the
+retained source. Project-entry and dependency workers without this
+snapshot omit enum details. Neither client paths nor raw source text
+can enter the note. Unclassified failures keep the general message
+and original span.
 
 Root type, ownership, effect and proof failures can also include a
 compiler-selected reason. For instance, `E0701` can distinguish a
