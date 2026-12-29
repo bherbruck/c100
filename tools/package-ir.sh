@@ -372,13 +372,29 @@ link_module "$work/bin/c100-fmt"
 # Check every installed root in isolation from the checkout. Also resolve
 # the entire catalog as imports so replacing a standard root with an
 # unrelated, valid local module cannot bypass its declared name check.
-printf 'module catalog;\n' > "$work/catalog.c100"
 for file in $stdlib; do
     "$compiler" --check-project < "$work/$file" 3< "$work" 4< "$work" > "$work/check"
     [ ! -s "$work/check" ] || fail "unexpected checker output for $file"
-    module=${file#std/}
-    printf 'import std.%s;\n' "${module%.c100}" >> "$work/catalog.c100"
 done
+
+# Feed the observed staged directory to the rebuilt planner. The prior
+# installed planner only needs to understand the upgrade request.
+{
+    for file in "$work"/std/.c100 "$work"/std/.*.c100 "$work"/std/*.c100; do
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            [ ! -L "$file" ] && [ -f "$file" ] || fail "invalid staged module"
+            printf '%s\000' "${file#"$work/"}"
+        fi
+    done
+    printf '\000'
+} > "$work/library"
+{ printf '\000G0'; cat "$work/library"; } > "$work/request"
+"$work/bin/c100-plan" --interpret < "$work/request" > "$work/catalog.c100" ||
+    fail "invalid staged library inventory"
+{ printf '\000G1'; cat "$work/library" "$work/catalog.c100"; } > "$work/request"
+"$work/bin/c100-plan" --interpret < "$work/request" > "$work/receipt" ||
+    fail "invalid generated catalog"
+printf 'ok\n' | cmp - "$work/receipt" >&2 || fail "missing catalog verification"
 "$compiler" --check-project < "$work/catalog.c100" 3< "$work/examples" 4< "$work" > "$work/check"
 [ ! -s "$work/check" ] || fail "unexpected catalog output"
 

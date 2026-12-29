@@ -17,6 +17,42 @@ def inventory(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def standard_catalog(install):
+    """The staged planner must accept exactly the ordered library and its generated source."""
+    planner = install / "bin/c100-plan"
+    paths = sorted(p.relative_to(install) for p in (install / "std").glob("*.c100"))
+    assert paths and len(paths) == 25
+    program = b"module catalog;\n" + b"".join(
+        f"import std.{p.stem};\n".encode() for p in paths)
+    names = [str(p).encode()+b"\0" for p in paths]
+    files = b"".join(names)+b"\0"
+
+    def invoke(frame, expected=None):
+        p = subprocess.run([planner, "--interpret"], input=frame, env={"PATH": ""},
+                           capture_output=True, timeout=5)
+        assert p.returncode == (2 if expected is None else 0), (frame[:90], p)
+        assert not p.stderr and p.stdout == (expected or b""), (frame[:90], p)
+
+    generate = b"\0G0"
+    check = b"\0G1"
+    invoke(generate + files, program)
+    invoke(check + files + program, b"ok\n")
+    invoke(b"\0Lexample.c100.lock\0\0", b"example.c100\n")
+    for bad in [files[:-1], files+b"\0", files.replace(names[0], b"std/.hidden.c100\0"),
+                files.replace(names[1], names[0]), files.replace(names[2], b"std/new.c100\0"),
+                names[0]+files, files.replace(names[0]+names[1], names[1]+names[0]),
+                *[files.replace(name, b"") for name in names]]:
+        invoke(generate + bad)
+        invoke(check + bad + program)
+    for bad in (b"", program[:-1], program+b"\0", program+program,
+                program.replace(b"import std.math;\n", b""),
+                program.replace(b"std.async", b"std.net")):
+        invoke(check + files + bad)
+    invoke(generate + files + program)
+    invoke(b"\0G2" + files)
+    print("Staged library catalog generation, membership and exact verification passed")
+
+
 def standard_inventory(folder, install, source, env):
     """Neither installed nor explicit upgrade inputs may lose a hidden module."""
     cli = install / "bin/c100"
@@ -233,6 +269,7 @@ def exercise(folder, archive):
             target.write_bytes(dist.extractfile(entry).read())
             target.chmod(entry.mode)
     original = inventory(install)
+    standard_catalog(install)
     tools = folder / "unix tools"
     tools.mkdir()
     for name in ("mkdir", "mktemp", "rm", "cp", "mv", "cmp", "cat", "wc"):
