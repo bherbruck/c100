@@ -177,6 +177,29 @@ i32 main() {
 }
 """
 
+GROUPED_TAGS = """module grouped;
+type R=Result<Option<i32>,u8>;
+Option<T> box<T>(T n){return ((Some))(n);}
+R read(bool good){
+    if(!good){return (Err)(8);}
+    return ((Ok))(box::<i32>(42));
+}
+R relay(bool good){
+    Option<i32> item=read(good)?;
+    return ((Ok)(item));
+}
+i32 extract(Option<i32> arg){
+    match(arg){Some(n)=>{return n;}None=>{return -3;}}
+}
+i32 shadow(fn(i32)->i32 Some){return (Some)(41);}
+i32 inc(i32 n){return n+1;}
+i32 main(){
+    #check(shadow(inc)==42 && extract((Some)(1))==1);
+    match(relay(false)){Err(e)=>{#check(e==8);}Ok(v)=>{return -1;}}
+    match(relay(true)){Ok(v)=>{return extract(v);}Err(e)=>{return -2;}}
+}
+"""
+
 TAG_FLOW = """module flow;
 type R=Result<i32, u8>;
 R add(i32 x,i32 y){return Ok(x+y);}
@@ -713,6 +736,9 @@ i32 main(){
 
 def record_fixtures():
     from test_semantic_cache import TAGGED
+
+    yield "grouped_tags", GROUPED_TAGS, 42
+    yield "grouped_trap", GROUPED_TAGS.replace("(Some)(1)", "(Some)(1/0)"), ("T0002", "1/0")
 
     yield "unused_tag_1024", UNUSED_TAG + "i32 main(){return 0;}", 0
     # Full address range with repeated children, aliases and a callback

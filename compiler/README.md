@@ -850,6 +850,14 @@ both alternatives and copies each payload into an arm-local binding.
 Postfix `?` propagates `None` or an error of the same type. Early returns
 still check the enclosing function's postconditions.
 
+Parenthesized constructor names such as `((Some))(value)` follow
+the same contextual typing, shadowing and ownership checks. The
+standalone checker still reports broader messages for some rejected
+pointer or closure payloads, a live owner at a propagation site and
+excessive parser nesting.
+This grouping support does not extend to the built-ins `view`,
+`view_mut`, `alloc` and `free`. Use their ordinary call syntax.
+
 The profile allows up to 8,192 distinct tagged types per compilation.
 A chain of `Option` or `Result` with only scalar leaves can nest 48
 levels deep. The compiler records this property when it interns each

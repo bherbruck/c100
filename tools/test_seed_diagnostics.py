@@ -502,6 +502,69 @@ def generic_contexts(cli, zero):
     print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
 
 
+def grouped_constructors(cli, zero):
+    """Grouping a callee preserves ordinary shadowing and the surrounding slot hint."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "grouped.c100"
+
+        def compare(body, code=None, token=None, *, detailed=True):
+            src.write_text("module demo; /* λ */\r\n" + body)
+            expected, actual = [json.loads(run(cc, "check", src, "--json", status=int(bool(code))))
+                                for cc in (zero, cli)]
+            if code:
+                for report in (expected, actual):
+                    d, = report["diagnostics"]
+                    assert d["code"] == code, (body, d)
+                    assert src.read_bytes()[d["start"]:d["end"]] == token.encode(), (body, d)
+                    if not detailed:
+                        message = d.pop("message")
+                        assert message
+            assert actual == expected, (body, actual, expected)
+
+        for body in (
+                "Option<i32> f(){return (((Some)))(42);}",
+                "Option<i32> f(){Option<i32> x=(((Some))(42));return x;}",
+                "Option<i32> f(){return (Some)((Some)(42)?);}",
+                "Result<i32,u8> f(){return (Ok)(1+(Err)(8)?);}",
+                "i32 Some(i32 a){return a;}i32 f(){return (Some)(42);}",
+                "i32 Err(i32 a){return a;}i32 f(){return (Err)(42);}",
+                "i32 f(){auto Ok=fn(i32 x)->i32{return x;};return (Ok)(42);}"):
+            compare(body)
+        for body, code, token in (
+                ("Option<i32> f(){return (Some);}", "E0301", "Some"),
+                ("Option<i32> f(){return (Some)(missing);}", "E0301", "missing"),
+                ("Option<i32> f(){return (Some)(1+);}", "E0100", ")"),
+                ("Option<i32> f(){return (Some)();}", "E0400", "Some)()"),
+                ("Option<i32> f(){return (Some)(true);}", "E0400", "true"),
+                ("Option<i32> f(){return ((Some))(missing,0);}", "E0400", "Some))(missing,0)"),
+                ("Result<i32,bool> f(){return (Some)(missing);}", "E0400", "Some"),
+                ("Option<i32> f(){return ((Err))(missing);}", "E0400", "Err"),
+                ("Option<i32> f(){return (None)();}", "E0400", "None"),
+                ("Option<i32> f(){return None();}", "E0400", "None"),
+                ("Option<i32> f(){return (Some)(42)();}", "E0400", "Some)(42)"),
+                ("Result<i32,bool> f(){return (Err)();}", "E0400", "Err)()"),
+                ("void f(){return (Some)(missing);}", "E0400", "Some)(missing)"),
+                ("void f(){auto a=(((Some))(missing));}", "E0400", "Some))(missing)"),
+                ("Option<i32> f(){i32 Some=1;return (Some)(42);}", "E0400", "Some)(42)"),
+                ("Option<u8> f(){return (Some)(256);}", "E0401", "256"),
+                ("Result<i32,u8> f(){return (Ok)(1+(Err)(256)?);}", "E0401", "256"),
+                ("Option<i32> f(){return ((Some))(&(42));}", "E0500", "42")):
+            compare(body, code, token)
+
+        # The fast path still charges each pair against parser depth.
+        prefix = "Option<i32> f(){return "
+        compare(prefix + "(" * 126 + "Some" + ")" * 126 + "(42);}")
+
+        # These rejections still use broader wording in the standalone
+        # checker. Preserve both the safety check and the exact range.
+        compare(prefix + "(" * 127 + "Some" + ")" * 127 + "(42);}", "E0100", "Some", detailed=False)
+        compare("Option<i32> f(){i32 a=1;return (Some)(&a);}", "E0400", "&a", detailed=False)
+        compare("Option<fn(i32)->i32> f(i32 y){return (Some)(fn[y](i32 x)->i32{return x+y;});}",
+                "E0400", "fn[y](i32 x)->i32{return x+y;}", detailed=False)
+        compare("Option<i32> f(){auto p=alloc(42);i32 x=(Some)(*p)?;free(p);return (Some)(x);}",
+                "E0500", "Some)(*p)?", detailed=False)
+
+
 def tag_theorems(cli, zero):
     """Revalidate straight-line tag changes and helper exits on every edit."""
     with tempfile.TemporaryDirectory() as directory:
@@ -513,6 +576,8 @@ def tag_theorems(cli, zero):
         wrapper = ("Option<i32> read(Option<i32> r){return Some(r?);} "
                    "i32 main(){auto x=read(None);#prove(false);return 0;}")
         branch = wrapper.replace("#prove(false);", "match(x){Some(i)=>{#prove(false);}None=>{}}")
+        grouped = wrapper.replace("Some(r?)", "((Some))(r?)")
+        grouped_branch = branch.replace("Some(r?)", "(((Some))(r?))")
 
         def write(body):
             src.write_text("module flow; // λ\n" + body)
@@ -522,7 +587,11 @@ def tag_theorems(cli, zero):
             return json.loads(run(cc, command, src, "--json", *extra, status=status))
 
         for body in [flow % "r=None;", flow % "r=Some(4);r=None;", result % "r=Err(false);",
-                     wrapper, wrapper.replace("read(None)", "read(Some(2))"),
+                     wrapper, grouped,
+                     grouped.replace("Option<i32>", "Result<i32,bool>").replace("(Some)", "(Ok)")
+                            .replace("read(None)", "read(Err(false))"),
+                     grouped_branch.replace("read(None)", "read((Some)(2))"),
+                     wrapper.replace("read(None)", "read(Some(2))"),
                      wrapper.replace("Option<i32>", "Result<i32,bool>").replace("Some(", "Ok(")
                             .replace("read(None)", "read(Err(false))"),
                      branch.replace("read(None)", "read(Some(2))")]:
@@ -533,7 +602,7 @@ def tag_theorems(cli, zero):
             assert inspect(cli, "check", 1) == reference
             assert inspect(cli, "prove", 1)["diagnostics"] == inspect(zero, "prove", 1)["diagnostics"]
 
-        for body in [flow % "", flow % "r=None;r=Some(1);", result % "r=Ok(3);", branch]:
+        for body in [flow % "", flow % "r=None;r=Some(1);", result % "r=Ok(3);", branch, grouped_branch]:
             write(body)
             assert inspect(cli, "check", 0) == inspect(zero, "check", 0)
             for cc in (cli, zero):
@@ -541,8 +610,9 @@ def tag_theorems(cli, zero):
                 assert not any(o["kind"] == "prove" for o in report["obligations"]), report
 
         # Independently cross-check both continuations with the actual VM.
-        for value, status in (("None", 0), ("Some(2)", 101)):
-            write(branch.replace("read(None)", f"read({value})").replace("#prove", "#check"))
+        for program, value, status in ((branch, "None", 0), (branch, "Some(2)", 101),
+                                       (grouped_branch, "None", 0), (grouped_branch, "(Some)(2)", 101)):
+            write(program.replace("read(None)", f"read({value})").replace("#prove", "#check"))
             p = subprocess.run([cli.with_name("c100-ir"), "--interpret"], input=src.read_bytes(),
                                capture_output=True, timeout=10)
             assert p.returncode == status, p
@@ -557,6 +627,10 @@ def tag_theorems(cli, zero):
                      flow % "r=None;#check(false);", flow % "r=Some(1/0);",
                      (flow % "r=None;#check(false);").replace("#prove(false)", "#prove(1/0==0)"),
                      wrapper.replace("Some(r?)", "Some(r?+1)"),
+                     grouped.replace("(r?)", "(r?+1)"),
+                     grouped.replace("{return ((Some))", "{#check(false);return ((Some))"),
+                     grouped.replace("){return ((Some))", ")#requires(false){return ((Some))"),
+                     "Option<i32> Some(i32 x){return None;}" + grouped,
                      wrapper.replace("){return Some", ")#requires(false){return Some"),
                      wrapper.replace("read(None)", "read(Some(1/0))")]:
             write(body)
@@ -2926,6 +3000,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
+    grouped_constructors(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     index_reborrows(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())

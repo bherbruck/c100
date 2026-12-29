@@ -3920,17 +3920,22 @@ void statementConstructor(i32 want) {
     i32 first=at();
     i32 name=first;
     while (kind(name)==40) { name=name+1; }
-    if (kind(name)!=ID || kind(name+1)!=40) { return; }
+    if (kind(name)!=ID) { return; }
+    // Some parentheses can close around the callee. Any remaining
+    // pairs must enclose the entire call, including its payload.
+    i32 open=name+1;
+    while (first<name && kind(open)==41) { first=first+1; open=open+1; }
+    if (kind(open)!=40) { return; }
     i32 k=variantName(name);
     if (k==0 || k==NONE || lookup(name)!=0) { return; }
-    i32 close=exactSplit(name+2,reg(LEX_NEXT),41);
+    i32 close=exactSplit(open+1,reg(LEX_NEXT),41);
     if (close==0) { return; }
     i32 next=close+1;
     while (first<name && kind(next)==41) { first=first+1; next=next+1; }
     if (first!=name || kind(next)!=59) { return; }
     if (!tagged(want)) { typeFailure(constructorRule(k),start(name),finish(close)); }
     if (!compatibleTag(k,want)) { sourceTypeError(name,invalidAlternative(k)); }
-    i32 count=plainArity(name+2,close);
+    i32 count=plainArity(open+1,close);
     if (count>=0 && count!=1) { typeFailure(payloadRule(k),start(name),finish(close)); }
 }
 
@@ -4708,6 +4713,16 @@ i32 groupedName(i32 first,i32 name) {
     }
     if (remaining!=0) { return 0; }
     bool application=kind(last+1)==APPLY;
+    // A grouped constructor still takes its type from the enclosing
+    // slot. Leave bound names, bare None and specification calls to
+    // their ordinary resolution paths.
+    if (member==name && kind(name)==ID && kind(last+1)==40 && reg(CLAUSE)==0) {
+        i32 tag=variantName(name);
+        if (tag!=0 && tag!=NONE && lookup(name)==0) {
+            save(CURSOR,last+1);
+            return variant(name);
+        }
+    }
     if (!application) {
         // A plain (name.field) needs no special handling unless a
         // further dot selects an enum member from the imported type.
@@ -5006,6 +5021,9 @@ i32 invocation(i32 target) {
     if (valueType(target) >= 0 || reg(CLAUSE) != 0) {
         skipGroup();
         if (reg(CLAUSE) != 0) { rejectClause(target,CLAUSE_CALL); }
+        // A constructor used as a callee, including None(), has no
+        // expected tagged type at its own use site.
+        if (valueType(target)==PENDING_TAG) { untypedConstructor(target); }
         if (valueType(target)>=0) { typeReason(NEED_CALLABLE); }
         fail(400, start(target), finish(at() - 1));
     }
@@ -8679,11 +8697,22 @@ bool tagIdentity(i32 callNode) {
     i32 open=nextType(firstType(s));
     i32 param=typeEnd(firstType(s))+1;
     i32 ty=valueType(callNode);
-    return bindingType(param)==ty && kind(open)==123 && kind(open+1)==RETURN &&
-           positiveTag(kind(open+2)) && kind(open+3)==40 && kind(open+4)==ID &&
-           io_get(LEFT,open+4)==param && kind(open+5)==63 &&
-           io_get(LEFT,open+5)==open+4 && io_get(RIGHT,open+2)==open+5 &&
-           kind(open+6)==41 && kind(open+7)==59 && io_get(VALUE,s+1)==open+8;
+    if (bindingType(param)!=ty || kind(open)!=123 || kind(open+1)!=RETURN) { return false; }
+    // Parentheses may enclose the constructor name or the whole call.
+    // Match only the bound positive constructor with the same tag type
+    // and exactly the parameter's propagation expression as its payload.
+    i32 tag=open+2;
+    while (kind(tag)==40) { tag=tag+1; }
+    if (!positiveTag(kind(tag)) || !compatibleTag(kind(tag),ty) || valueType(tag)!=ty) { return false; }
+    i32 pairs=tag-(open+2);
+    i32 args=tag+1;
+    while (pairs>0 && kind(args)==41) { pairs=pairs-1; args=args+1; }
+    if (kind(args)!=40 || kind(args+1)!=ID || io_get(LEFT,args+1)!=param ||
+        kind(args+2)!=63 || io_get(LEFT,args+2)!=args+1 ||
+        io_get(RIGHT,tag)!=args+2 || kind(args+3)!=41) { return false; }
+    i32 semi=args+4;
+    while (pairs>0 && kind(semi)==41) { pairs=pairs-1; semi=semi+1; }
+    return pairs==0 && kind(semi)==59 && io_get(VALUE,s+1)==semi+1;
 }
 
 bool assertionTagValue(i32 root) {

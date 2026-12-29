@@ -2711,6 +2711,16 @@ i32 main(){return tick(41);}
                     assert trap["trap"] == "T0002" and hidden[trap["start"]:trap["end"]] == "x/0"
                     edit(6, original, 3)
                     assert ask("step @6")["value"] == 9
+                # Grouping a constructor name preserves payload checks
+                # and dispatch. A rejected edit cannot replace the new code.
+                rev = 5 if args == hosted else 7
+                grouped = original.replace("Ok(inc)", "((Ok))(triple)").replace("Err(triple)", "(Err)(inc)")
+                edit(rev, grouped, 3)
+                assert ask("call main")["value"] == 123 and ask("call tick -1")["value"] == 15
+                source.write_text(grouped.replace("((Ok))(triple)", "((Ok))(wrong)"))
+                rejected = ask(f"reload {rev+1}")
+                assert rejected["revision"] == rev+1 and rejected["diagnostics"][0]["code"] == "E0400"
+                assert ask("call main")["value"] == 123
                 print("quit", file=proc.stdin, flush=True)
                 assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
             finally:
