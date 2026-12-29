@@ -3381,6 +3381,17 @@ def incomplete_files(cli, zero):
         dep.write_text("module dep; /* λ */ pub struct R{")
         row = compare(src, "--root", root)
         assert row["file"] == str(dep) and row["start"] == len(dep.read_bytes()), row
+        # Type collection can reach this alias before checking the imported
+        # function. An incomplete leaf wins until the signature is repaired.
+        src.write_text("module entry; import dep; type P=dep.P; type F=fn()->P;")
+        for tail in ("i32 invalid(", "pub i32 f(i32 n,", "i32 g()", "bool h"):
+            dep.write_text("module dep; /* λ */ " + tail)
+            row = compare(src, "--root", root)
+            assert row["file"] == str(dep) and row["code"] == "E0100", row
+            assert row["start"] == row["end"] == len(dep.read_bytes()), row
+        dep.write_text("module dep; i32 invalid(){return 0;}")
+        row = compare(src, "--root", root)
+        assert row["file"] == str(src) and row["code"] == "E0301", row
     print("UTF-8 failures and incomplete local and imported declarations matched the bootstrap")
 
 
