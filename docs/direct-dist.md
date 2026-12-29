@@ -923,6 +923,12 @@ The bootstrap spelling `c100 llvm FILE` selects the same standalone backend
 and options as `c100 emit-llvm FILE`. The two compilers can produce
 different LLVM modules for the same program.
 
+For a single file without graph options, plain LLVM inspection also accepts
+a library without `main`. The raw stream spelling is `c100-ir --emit-llvm`.
+The compiler checks the module and omits the process entry for a library.
+Use `--c-api` for exported C symbols. The default raw stream, executable
+builds, runs and `--print-result` still require an entry.
+
 The single-input commands write their products to standard output.
 They run only the installed planner and compiler. The command adapter
 does not start a C compiler, optimizer, linker or application.
