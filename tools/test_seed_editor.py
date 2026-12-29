@@ -268,6 +268,15 @@ def specialized_types(exe, stream, folder, level, tools):
     source = ("module fake; i32 io_mode(){return 0;}i32 io_read(i32 i){return -1;}"
               "i32 io_write(i32 c){return 0;}i32 io_finish(){return 0;}void put(i32 c){i32 n=io_write(c);}"
               "i32 main(){if(io_mode()==85){")
+    # A well-formed successful response can still redirect a use. For
+    # the same-width q -> r proposal only, point the final use at p.
+    program = "module test; i32 f(i32 p){i32 q=p;return q;}"
+    records = command([stream, "--navigation"], program.encode())
+    q = program.index("q")
+    assert records[-6:-3] == offset(q)
+    source += "if(io_read(0)==109){" + "".join(f"put({b});" for b in records[:-6])
+    source += f"if(io_read({q})==114){{put({program.index('p')});}}else{{put({q});}}"
+    source += "".join(f"put({b});" for b in records[-5:]) + "}"
     samples.insert(0, typed+local)
     for n, data in enumerate(samples):
         source += f"if(io_read(1)=={48+n}){{" + "".join(f"put({b});" for b in data)
@@ -280,7 +289,7 @@ def specialized_types(exe, stream, folder, level, tools):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
             c = Client(proc)
-            c.request("initialize")
+            c.request("initialize", capabilities=RENAME_CAPS)
             uri = (folder / "test types.c100").as_uri()
             c.open(uri, "f0f")
             for n in range(len(samples)):
@@ -298,6 +307,17 @@ def specialized_types(exe, stream, folder, level, tools):
                         textDocument=dict(uri=uri), range=span("f0f", "f0f"))))
                     response = c.receive()
                     assert response["error"]["code"] == -32603 and "result" not in response, response
+            c.change(uri, 100, program)
+            assert not c.diagnostics(uri, 100)
+            selection = dict(textDocument=dict(uri=uri), position=span(program, "q", 1)["start"])
+            c.send(dict(id=101, method="textDocument/rename", params=dict(selection, newName="r")))
+            response = c.receive()
+            assert response["error"]["code"] == -32803 and "result" not in response, response
+            assert c.request("textDocument/definition", **selection) == [
+                dict(uri=uri, range=span(program, "i32 q=p;"))]
+            assert c.request("textDocument/rename", **selection, newName="s") == dict(documentChanges=[
+                dict(textDocument=dict(uri=uri, version=100),
+                     edits=[dict(range=span(program, "q", n), newText="s") for n in range(2)])])
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -355,6 +375,97 @@ def audit(exe, stream, folder):
     assert calls.count("close_range(") == 4 and "never-open-me" not in calls
 
 
+RENAME_CAPS = dict(workspace=dict(workspaceEdit=dict(documentChanges=True)),
+                   textDocument=dict(rename=dict(prepareSupport=True)))
+
+
+def rename_session(args, folder):
+    path = folder / "rename 🌙.c100"
+    uri = path.as_uri()
+    doc = dict(uri=uri, version=1)
+    first = "i32 adjust(i32 input){auto count=input+1;return count+count;}"
+    second = "i32 main(){i32 count=3;return adjust(count);}"
+    source = "module editing;\r\n/*" + " " * 236 + "🌙α*/ " + first + "\r\n" + second + " // count"
+    names = [span(source, "count", n) for n in range(3)]
+    pos = names[2]["start"]
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            caps = c.request("initialize", capabilities=RENAME_CAPS)["capabilities"]
+            assert caps["renameProvider"] == {"prepareProvider": True}
+            c.notify("initialized")
+            c.open(uri, source)
+
+            def prepare(point):
+                return c.request("textDocument/prepareRename", textDocument=doc, position=point)
+
+            def propose(point, name):
+                return c.request("textDocument/rename", textDocument=doc, position=point, newName=name)
+
+            def denied(name, code, version=1):
+                c.send(dict(id=100, method="textDocument/rename",
+                            params=dict(textDocument=dict(doc, version=version), position=pos, newName=name)))
+                msg = c.receive()
+                assert msg["id"] == 100 and msg["error"]["code"] == code and "result" not in msg, msg
+
+            assert prepare(pos) == names[2]
+            assert prepare(names[0]["start"]) == names[0]
+            for token in ("adjust", "main", "auto", "// count"):
+                point = span(source, token)["start"]
+                assert prepare(point) is None and propose(point, "newName") is None
+            denied("next", -32602, version=2)
+            for name in ("", "3bad", "abc;", "abc ", "🐳", "x"*4097, None, 10):
+                denied(name, -32602)
+            for name in ("input", "return"):
+                denied(name, -32803)
+                assert prepare(pos) == names[2]
+            # NAV4 parameter (shorter) and inferred local (longer). A
+            # proposal is not a mutation, even on the first successful check.
+            param = [span(source, "input", i) for i in range(2)]
+            assert propose(param[0]["start"], "x") == dict(documentChanges=[
+                dict(textDocument=doc, edits=[dict(range=r, newText="x") for r in param])])
+            edits = [dict(range=r, newText="itemCount") for r in names]
+            assert propose(pos, "itemCount") == dict(documentChanges=[dict(textDocument=doc, edits=edits)])
+            assert prepare(pos) == names[2]
+            changes = [dict(range=e["range"], text=e["newText"]) for e in reversed(edits)]
+            # Roll back a malformed batch, then apply the same proposal from
+            # the end of the document so all original ranges remain valid.
+            updated = dict(doc, version=2)
+            c.notify("textDocument/didChange", textDocument=updated,
+                     contentChanges=changes+[dict(text="", range={}, rangeLength=1)])
+            assert c.receive()["method"] == "window/logMessage"
+            assert prepare(pos) == names[2]
+            c.notify("textDocument/didChange", textDocument=updated, contentChanges=changes)
+            assert not c.diagnostics(uri, 2)
+            denied("old", -32602)
+            doc = updated
+            expected = source.replace("count", "itemCount", 3)
+            assert prepare(span(expected, "itemCount", 2)["start"]) == span(expected, "itemCount", 2)
+            main = span(expected, "count")["start"]
+            assert prepare(main) == span(expected, "count")
+            c.change(uri, 3, source.replace("input+1", "unknown+1"))
+            assert c.diagnostics(uri, 3)
+            doc = dict(doc, version=3)
+            assert prepare(pos) is None and propose(pos, "bad") is None
+            # Never emit a partial edit when the batch would exceed the
+            # 1,024-change limit. Original navigation must remain usable.
+            large = "module test;i32 f(){i32 n=0;" + "n=n;"*512 + "return n;}"
+            c.change(uri, 4, large)
+            assert not c.diagnostics(uri, 4)
+            doc = dict(doc, version=4)
+            pos = span(large, "n")["start"]
+            denied("next", -32803, version=4)
+            assert prepare(pos) == span(large, "n")
+            assert not path.exists()
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def navigation_session(args, folder, direct):
     uri = (folder / "unsaved navigation.c100").as_uri()
     doc = {"uri": uri}
@@ -398,6 +509,10 @@ def navigation_session(args, folder, direct):
                 {"uri": uri, "range": span(source, first)}]
             if direct:
                 assert caps["inlayHintProvider"] and caps["documentHighlightProvider"]
+                assert "renameProvider" not in caps  # No support for versioned documentChanges.
+                c.send(dict(id=90, method="textDocument/rename",
+                            params=dict(textDocument=doc, position=at, newName="rejected")))
+                assert c.receive()["error"]["code"] == -32601
                 assert items[0]["selectionRange"] == span(source, "adjust")
                 assert ask("hover", position={"line": 1, "character": 9999}) is None
                 highlighted = [{"range": span(source, "count", i)} for i in range(3)]
@@ -1195,7 +1310,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 c = Client(proc)
-                caps = c.request("initialize", rootUri=folder.as_uri())["capabilities"]
+                caps = c.request("initialize", rootUri=folder.as_uri(), capabilities=RENAME_CAPS)["capabilities"]
                 assert caps["diagnosticProvider"]["interFileDependencies"]
                 c.open(doc["uri"], overlay)
                 assert not pull()
@@ -1211,6 +1326,21 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                 denied("documentSymbol", version=0)
                 denied("diagnostic", version=2)
                 if compiler == driver:
+                    assert caps["renameProvider"]["prepareProvider"]
+                    denied("prepareRename", version=2)
+                    denied("rename", version=0)
+                    assert query("prepareRename", position=point) is None  # Imported declaration.
+                    selected = span(overlay, "got", 1)
+                    proposal = dict(position=selected["start"], newName="received")
+
+                    def rename(version):
+                        assert query("prepareRename", position=proposal["position"]) == selected
+                        edits = [dict(range=span(overlay, "got", n), newText="received") for n in range(2)]
+                        assert query("rename", **proposal) == dict(documentChanges=[
+                            dict(textDocument=dict(doc, version=version), edits=edits)])
+                        assert query("definition", position=point) == [definition]
+
+                    rename(1)
                     denied("inlayHint", version=0)
                     denied("documentHighlight", version=2)
                     assert query("documentHighlight", position=point) == [dict(range=span(overlay, "answer"))]
@@ -1235,6 +1365,9 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                         for modified in (changed, content+b" "):
                             assert query("definition", position=point) == [definition]
                             target.write_bytes(modified)
+                            if compiler == driver:
+                                assert query("rename", **proposal) is None
+                                assert query("prepareRename", position=proposal["position"]) is None
                             assert query("documentSymbol") == []
                             mismatch, = pull()
                             assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
@@ -1248,6 +1381,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                             assert not pull()
                             if compiler == driver:
                                 assert query("inlayHint", range=span(overlay, overlay)) == hints
+                                rename(7)
                     for target in (entry, lock, dep):
                         assert query("definition", position=point) == [definition]
                         interrupt(target)
@@ -1387,6 +1521,7 @@ def main():
             launch = [exe, "--stdio", stream]
             actual = session(launch, folder, True)
             symbols = navigation_session(launch, folder, True)
+            rename_session(launch, folder)
             inferred_locals(launch, folder, True)
             if reference is not None:
                 assert actual == reference and symbols == outline
@@ -1403,7 +1538,7 @@ def main():
                     compiler_edit(launch, folder)
             if args.trace:
                 audit(exe, stream, folder)
-    print("C100 editor passed framing, transactional edits, navigation, UTF-16 diagnostics, reuse and recovery at O0 and O2")
+    print("C100 editor passed framing, transactional edits, checked renames, navigation, UTF-16 diagnostics, reuse and recovery at O0 and O2")
 
 
 if __name__ == "__main__":

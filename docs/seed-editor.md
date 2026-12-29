@@ -252,6 +252,8 @@ UTF-16 coordinates relative to each file.
 | `textDocument/hover` | Plain-text function signature and documentation, inferred local type and name, or written declaration prefix, with a range on the selected occurrence |
 | `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
 | `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
+| `textDocument/prepareRename` | Selected identifier range for a local or parameter that can be renamed |
+| `textDocument/rename` | Versioned edits for a checked local or parameter rename in the open document |
 
 Selecting a name highlights only occurrences bound to that declaration.
 For example, highlighting `x` in one function skips identically named
@@ -266,6 +268,32 @@ includes its start and excludes its end. Positions use UTF-16 units.
 The server rejects reversed ranges and surrogate splits with `-32602`.
 Both requests use the same validated bindings, document version and
 dependency probes as hover. Failed checks return empty lists.
+
+To enable renames, advertise `workspace.workspaceEdit.documentChanges`
+at initialization. With `textDocument.rename.prepareSupport` the server
+also advertises preparation. Both requests accept a position on the
+declaration or a bound use. The server returns `null` for unchecked
+source or unsupported selections, including exports, fields, imports
+and synthetic bindings. Only disk-free and graph-aware sessions support
+rename. A supplied `textDocument.version` must match the open revision.
+
+The server builds a candidate in scratch space and checks it with the
+same compiler, project grants and lock policy. It compares the complete
+navigation table and dependency snapshot after translating byte offsets
+for the proposed edits. A proposal that would redirect a use, change an
+inferred type or alter an import cannot pass. The new name must have the
+form `[A-Za-z_][A-Za-z_0-9]*` and fit in 4,096 bytes. Malformed names
+return `-32602`. A rejected candidate, including a keyword or conflicting
+binding, returns `-32803` without edits.
+
+On success, `WorkspaceEdit.documentChanges` contains one document edit
+with the open URI, the checked version and source-ordered edits in
+original UTF-16 coordinates. Apply it only to that version. A client
+sending the edits back as sequential `didChange` ranges can send them
+last to first. The server neither writes files nor changes the open
+revision until the client reports an edit. Rename enforces the same
+1,024-change and 64 MiB work budgets as a change batch, using the larger
+of the original and candidate document sizes for every edit.
 
 Navigation also covers parameters, locals, fields and enum members.
 Function hovers include the written signature, contracts and immediately
@@ -388,7 +416,7 @@ partial hover. A checked source graph may use up to 4 MiB, including
 one separator per imported file. Responses including the dependency
 snapshot are capped at 12 MiB. The graph-only probe uses an 8 MiB
 limit and separate scratch space in the existing editor byte store.
-Outlines, reference lists, highlights and type hints return an error
+Outlines, reference lists, highlights, type hints and renames return an error
 if another item is needed after the response has passed 900,000 bytes.
 The server discards the partial response.
 
