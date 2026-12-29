@@ -602,6 +602,11 @@ frame, fetch an argument, pin the checker, pin a directory, grant
 an entry, close a descriptor and publish the service. Startup consumes
 and closes the library frame on descriptor 9 before pinning any paths.
 A failed selection releases staged descriptors in reverse order.
+The compiler-only `//+esel` block selects project editor child modes.
+It takes the argument stack and count, with callbacks to match an option,
+prepare entry descriptors, start an independent graph observation and
+publish a complete selection. An unrecognized operation continues to the
+next handler. A malformed editor request stops before reading input.
 
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
