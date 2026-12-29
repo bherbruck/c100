@@ -1690,6 +1690,20 @@ def freestanding(cli, zero):
         dep.write_text(valid + " i32 main(){return 0;}")
         source.write_text("module sample; import helper; i32 main(){return helper.n();}")
         compare(source, *flags, "--root", root)
+        for target in targets:
+            for name in ("main", "bytes_main", "transform_main"):
+                for declaration in (f"pub i32 {name}<T>(T x){{return 42;}}",
+                                    f"pub i32 {name}(i32 x){{return x;}}"):
+                    source.write_text("module sample; " + declaration)
+                    args = ("check", source, *flags, "--target", target)
+                    reports = [json.loads(run(cc, *args, status=1)) for cc in (cli, zero)]
+                    assert reports[0] == reports[1], (args, reports)
+                dep.write_text(f"module helper; pub i32 {name}<T>(T x){{return 42;}}")
+                source.write_text("module sample; import helper; "
+                                  f"i32 main(){{return helper.{name}::<i32>(0);}}")
+                compare(source, *flags, "--root", root, "--target", target,
+                        code="E0400" if name == "main" else None)
+            dep.write_text(valid)
         # Conflicting roots blame the same public declaration in either
         # order. Repeated names are ordinary duplicate declarations.
         for a, b in ((main, reader), (main, transform), (reader, transform)):

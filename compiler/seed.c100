@@ -23768,6 +23768,7 @@ const i32 JSON_EXPANSION=5123;
 const i32 JSON_REFUTATION=5124;
 const i32 JSON_LOWERING=5125;
 const i32 JSON_CORE_OPERATION=5126;
+const i32 JSON_CORE_SIGNATURE=5127;
 bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson() || taskJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
@@ -23966,6 +23967,33 @@ bool unresolvedIdentifier(i32 first,i32 end) {
     return true;
 }
 
+// Positive tokens identify an invalid entry signature. Negative ones
+// identify a generic declaration, including a reserved generic main.
+void coreSignatureMessage(i32 token) {
+    if (token<0) {
+        if (mainName(-token)) {
+            /* Only ordinary named functions may be generic */
+        irText5(7622847569403262799,7339608941682012398,8058016288103567460,7333131014550075886,56197784626885536);
+            return;
+        }
+        /* Freestanding entry  */
+        irText3(7268114525993924934,8783659153426610025,32);
+        certReportName(-token);
+        /*  cannot be generic */
+        irText2(7080172631312855456,7193316432241348709);
+        return;
+    }
+    if (mainName(token)) {
+        /* Expected i32 main() with no arguments */
+        irText5(2362586219771870277,2944693413499148777,8060461775348158505,8421053382809923744,115);
+        return;
+    }
+    /* Expected exactly one freestanding entry: i32 main(), i32 bytes_main(slice<u8> input), or i32 transform_main(slice<u8> input, slice_mut<u8> output) */
+        irText6(2362586219771870277,8016943242546805861,8423867856890376942,7983337595758786401,2334218423742921076,7584256706257514733);
+        irText6(6910658899360618803,7193290506227052781,8132837938281930341,7584566972408035957,7415100985368385843,2944693413632244079);
+        irText5(4499612688090560115,8304835244290978976,4389276179240645868,8494303120569900149,5364);
+}
+
 void coreTargetName() {
     if (coreArm()) { /* aarch64-linux-gnu */ irText2(7807783485971411169,66352481052751721); }
     else { /* x86_64-pc-linux-gnu */ irText3(7196951918033083512,7984521256275441197,117); }
@@ -24046,6 +24074,10 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         else { if (kind(io_get(VM_FRAME,JSON_REFUTATION))==ENSURES) {
             /* ensures refuted */ irText2(8233089395364525925,3463331017573);
         } else { /* nonzero divisor refuted */ irText3(7224265929844832238,7342137977058524009,27057273574); } }
+        return;
+    }
+    if (code==400 && coreJson() && io_get(VM_FRAME,JSON_CORE_SIGNATURE)!=0) {
+        coreSignatureMessage(io_get(VM_FRAME,JSON_CORE_SIGNATURE));
         return;
     }
     if (code==400 && jsonDiscovery() && io_get(VM_FRAME,JSON_EXPANSION)!=0) {
@@ -29914,6 +29946,7 @@ void function(i32 pass) {
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
         if (reg(MODULE_ID) == 1 && mainName(s)) {
             if (k != I32 || count != 0) {
+                if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,s); }
                 if (kind(first - 1) == PUB) { first = first - 1; }
                 fail(400, start(first), finish(at() - 1));
             }
@@ -30880,7 +30913,10 @@ void collectTemplates() {
             set(VM_FRAME,LIVE_SIMPLE,0);
             set(VM_FRAME,LIVE_MIXED,0);
         }
-        if (mainName(s) || (irTransform() && (irTransformName(s) || irBytesName(s)))) {
+        // The generic main restriction applies to every module. Byte
+        // entry names have special meaning in the root module only.
+        if (mainName(s) || (irTransform() && reg(MODULE_ID)==1 && (irTransformName(s) || irBytesName(s)))) {
+            if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,-s); }
             if (exported) { first = first - 1; }
             fail(400, start(first), finish(at() - 1));
         }
@@ -32235,18 +32271,22 @@ void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
         // Match the bootstrap's entry selection independently of source
         // order. Blame transform_main first, then bytes_main, then main.
         if (plainMain || irTransformName(previous)) {
+            if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,previous); }
             fail(400,start(io_get(ARITY,previous+1)),finish(io_get(VALUE,previous+1)));
         }
+        if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,s); }
         fail(400,start(first),finish(at()-1));
     }
     // Ordinary root checking validates and registers i32 main().
     if (plainMain) { return; }
     if (ty != I32 || (transform && count != 2) || (!transform && count != 1)) {
+        if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,s); }
         fail(400,start(first),finish(at()-1));
     }
     i32 p = firstType(s);
     if (namedType(p) != SLICE_BASE+packElement(U8) ||
         (transform && namedType(nextType(p)) != MUT_BASE+packElement(U8))) {
+        if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,s); }
         fail(400,start(first),finish(at()-1));
     }
     save(ENTRY,s);

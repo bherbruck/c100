@@ -1392,7 +1392,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         mode = "--transform-aarch64" if arm else "--transform"
         if name in ("packet", "gunzip"):
             ir = imported_ir(args, mode, src, arm)
-        elif name in ("seed_tags", "ws", "partial"):
+        elif name in ("seed_tags", "ws", "partial", "entry_names"):
             ir = project_ir(args.stream, mode+"-project", src)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
@@ -1485,6 +1485,17 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             # runner is the last object linked above (opt + llc O2).
             time_checksum(tmp, arm)
     print(name, "passed on x86-64 and AArch64 at O0, O2 and opt + O2", flush=True)
+
+
+def entry_helpers(tmp, args):
+    # Generic helpers can share names with the embedding entries when
+    # the helpers belong to another module. Only root main is exported.
+    (tmp / "helpers.c100").write_text(
+        "module helpers; pub T bytes_main<T>(T x){return x;} "
+        "pub T transform_main<T>(T x){return x;}")
+    source = ("module entry_names; import helpers; i32 main(){"
+              "return helpers.transform_main::<i32>(helpers.bytes_main::<i32>(42));}")
+    probe(tmp, args, "entry_names", source, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
 
 
 def retain_checks(stream):
@@ -1668,6 +1679,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        entry_helpers(tmp, args)
         probe(tmp, args, "capture", CAPTURE, capture_budget)
         probe(tmp, args, "borrow", BORROW, borrow_budget)
         probe(tmp, args, "borrowed", (ROOT/"examples/borrowed.c100").read_text(),
