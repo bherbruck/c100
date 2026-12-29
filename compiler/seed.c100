@@ -28728,7 +28728,7 @@ void ivPut(i32 f,i32 col,i32 n) { ivSet(1024+f*12+col,n); }
 i32 ivSite(i32 i,i32 col) { return io_get(VM_SITE,8*i+col); }
 i32 ivGoal(i32 i,i32 col) { return io_get(VM_END,12*i+col); }
 // Inventory never runs VM instructions. The event, goal, site and
-// fact rows end at 260003, 252011, 256007 and 260004 respectively.
+// fact rows end at 261002, 252011, 256007 and 260004 respectively.
 // Use their unused upper halves for four columns. The two most
 // frequently read fields stay together in VM_SIZE. A maximum term
 // row addresses cell 512001 there and 518144 in the shared banks.
@@ -28754,7 +28754,18 @@ i32 ivFact(i32 i,i32 col) {
     if (col==6) { return io_get(VM_HIGH,5*i+4)/IV_FN_RADIX; }
     return io_get(VM_HIGH,5*i+col);
 }
-i32 ivEvent(i32 i,i32 col) { return io_get(VM_ARG,4*i+col); }
+// Tags are token kinds below 512 or internal codes down to -74.
+// Store their signed ten-bit residue next to the 19-bit token index.
+// Untouched cells still decode as the all-zero sentinel.
+const i32 IV_EVENT_RADIX=1024;
+i32 ivEvent(i32 i,i32 col) {
+    if (col>=2) { return io_get(VM_ARG,3*i+col-1); }
+    i32 head=io_get(VM_ARG,3*i);
+    if (col==1) { return head/IV_EVENT_RADIX; }
+    i32 tag=head%IV_EVENT_RADIX;
+    if (tag>=512) { return tag-IV_EVENT_RADIX; }
+    return tag;
+}
 
 void ivBegin(i32 s) {
     i32 f=ivInc(IV_FNS,IV_FN_RADIX-1);
@@ -28766,11 +28777,11 @@ void ivBegin(i32 s) {
 }
 
 void ivNote(i32 op,i32 t,i32 root,i32 end) {
-    i32 n=ivInc(IV_EVENTS,65000)*4;
-    set(VM_ARG,n,op);
-    set(VM_ARG,n+1,t);
-    set(VM_ARG,n+2,root);
-    set(VM_ARG,n+3,end);
+    i32 n=ivInc(IV_EVENTS,87000)*3;
+    if (op<0) { op=op+IV_EVENT_RADIX; }
+    set(VM_ARG,n,t*IV_EVENT_RADIX+op);
+    set(VM_ARG,n+1,root);
+    set(VM_ARG,n+2,end);
 }
 
 // Capture an explicit continue or a reachable fallthrough. The event

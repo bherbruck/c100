@@ -502,8 +502,13 @@ are valid only within that report. The direct checker parses unused
 templates without emitting symbolic facts for them. A rejected mandatory proof
 prevents publication of the inventory.
 
-The direct tables support 20,000 definitions, 65,000 body events,
+The direct tables support 20,000 definitions, 87,000 body events,
 32,000 sites, 21,000 obligations, 256,000 terms and 52,000 facts.
+Each three-cell event stores a token index and signed ten-bit tag
+together, followed by two unmodified payloads. The index is below
+524,288, so the packed cell fits in 29 bits. The final event occupies
+cells 261,000 through 261,002. One further event fails with E0200
+before the bank is written or any report is published.
 The four extra term columns share the unused upper halves of the
 event, obligation, site and fact banks. Their indices start at 262,145
 and end at 518,144. Formula nodes count terms and facts together
