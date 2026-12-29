@@ -130,7 +130,10 @@ scratch storage or loading caller data.
 The policy uses integer addresses only for validation. Private callbacks
 read and write the table. After the last range passes, the wrapper reuses
 the table's stack space for the invocation. It stores the original view
-pointers, counts and checked staging offsets. Each by-value argument and
+pointers, counts and checked staging offsets. Loads of those private
+counts carry the LLVM range [0, 1048577), since `claimExport` already
+checked each count against 1,048,576. This fact never applies to
+incoming arguments before validation. Each by-value argument and
 the private result also have space in this frame, which remains subject
 to the 8,192-byte stack warning. No caller pointer is reconstructed from
 an address used in a range comparison.

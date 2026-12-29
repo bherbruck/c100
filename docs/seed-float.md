@@ -428,10 +428,26 @@ have returned exactly its bits, including signed zero. If it is a NaN,
 the next arithmetic operation also produces a NaN, and a comparison
 uses only the unordered result. No status flags are observable in this
 profile. The emitter restores the canonical quiet encoding at the
-outermost arithmetic result, including before a call, unary minus,
-store, conversion, return or bit inspection. Copies and sign operations
-still preserve arbitrary input payloads. The live and freestanding
-emitters retain the individual selections.
+outermost observable arithmetic result, including before a call,
+unary minus, conversion, return or bit inspection. Copies and sign
+operations still preserve arbitrary input payloads. The live and
+freestanding emitters retain the individual selections.
+
+Direct C exports also allow the internal edge to cross a private
+scalar local. Every write must be a numeric literal or same-format
+binary arithmetic. Immediate arithmetic and comparison operands
+can read the intermediate representation. At most one other read
+site may exist. That site checks the unsigned magnitude against
+infinity and substitutes the canonical quiet encoding for a NaN.
+This bit test introduces no floating operation on a skipped path.
+
+The emitter records the decision as a constant in the function's
+dominating frame block after it has visited the whole body. An address
+borrow, closure capture, other assignment or second ordinary read
+forces eager packing for the entire binding, including earlier writes
+and loop backedges. A copied or reconstructed input NaN therefore
+keeps its own payload. No runtime tag travels with a value or crosses
+the ABI. See the [mesh and geometry measurements](../bench/mesh-locals.md).
 
 The [native vector suite](../tools/test_seed_float_native.py) checks
 both widths against the rational reference, including signed zeros,

@@ -39111,6 +39111,68 @@ void irLocal(i32 name, i32 ty) {
 void irDefineLocal(i32 name, i32 ty) {
     /* %v */ irChars(37118000); irNum(name); /*  = alloca  */ irText2(7045810590277181088,32); irType(ty); irByte(10);
 }
+// Keep an arithmetic result raw while its NaN payload cannot be
+// observed. Local declarations normally link to the preceding slot.
+// Negative links below -1 encode that same token plus the number of
+// ordinary reads (two disables deferral). A late opaque write, borrow
+// or capture disables deferral for the entire binding, including prior
+// statements and loop backedges. The frame dominates every reachable
+// statement, so its final constant also covers earlier emitted stores.
+bool irPendingFloat(i32 name) {
+    i32 link=io_get(NATIVE_NAMES,name);
+    return link<= -2 && link> -2-2*TOKEN_CELLS;
+}
+
+void irEagerFloat(i32 name) {
+    if (irApi() && irPendingFloat(name)) {
+        i32 prev=(-2-io_get(NATIVE_NAMES,name))%TOKEN_CELLS;
+        set(NATIVE_NAMES,name,-2-prev-2*TOKEN_CELLS);
+    }
+}
+
+void irDelayName(i32 name) {
+    /* %delay */ irText(4183794741797); irNum(name);
+}
+
+// Observers use integer operations. Testing a signaling payload with a
+// float comparison would itself be observable on a revoked path.
+i32 irObserveFloat(i32 name,i32 ty,i32 raw) {
+    set(NATIVE_NAMES,name,io_get(NATIVE_NAMES,name)-TOKEN_CELLS);
+    i32 mag=irFresh();
+    irDef(mag); /* and  */ irText(68761441); irValue(ty,raw);
+    if (ty==F32) { /* , 2147483647\n */ irText2(3706693095592333356,21879350); }
+    else { /* , 9223372036854775807 */ irText3(3634068015580860460,3850258425058269616,907320); irByte(10); }
+    i32 nan=irFresh();
+    irDef(nan); /* icmp ugt  */ irText(2371602231517213161); irValue(ty,mag);
+    if (ty==F32) { /* , 2139095040 */ irText2(3851353709886607404,793136); irByte(10); }
+    else { /* , 9218868437227405312 */ irText3(4065872791617818668,3846304683506129332,825523); irByte(10); }
+    i32 pack=irFresh();
+    irDef(pack); /* and i1  */ irText(142449370019681); irRef(nan); /* ,  */ irText(4140); irDelayName(name); irByte(10);
+    i32 resultBits=irFresh();
+    irDef(resultBits); /* select i1  */ irText2(3590076602974417651,32); irRef(pack);
+    if (ty==F32) { /* , i32 2143289344,  */ irText2(3774800453057531948,2330843306099874099); }
+    else { /* , i64 9221120237041090560,  */ irText3(3631279001803837484,3774260146164504753,2330825783151319089); }
+    irValue(ty,raw); /* , !prof !26 */ irText2(2396367447273263148,6962); irByte(10);
+    return resultBits;
+}
+
+i32 irFloatStore(i32 name,i32 ty,i32 root,bool fresh) {
+    i32 op=kind(root);
+    bool binary=(op==43 || op==45 || op==42 || op==47) && io_get(LEFT,root)!=0;
+    if (!binary && !floatLeaf(root)) {
+        irEagerFloat(name);
+        return irExpr(root,0);
+    }
+    if (fresh) { set(NATIVE_NAMES,name,-2-io_get(NATIVE_NAMES,name)); }
+    if (!binary || !irPendingFloat(name)) { return irExpr(root,0); }
+    i32 raw=irFloatInput(root,0,ty);
+    i32 packed=irPack(ty,irUnpack(ty,raw));
+    i32 value=irFresh();
+    irDef(value); /* select i1  */ irText2(3590076602974417651,32); irDelayName(name);
+    /* ,  */ irText(4140); irValue(ty,raw); /* ,  */ irText(4140); irValue(ty,packed); irByte(10);
+    return value;
+}
+
 void irStore(i32 name, i32 ty, i32 root, bool fresh) {
     if (fresh && irTransform()) { irCoreCharge(irCoreWidth(ty,name)); }
     if (irAggregate(ty)) {
@@ -39119,7 +39181,9 @@ void irStore(i32 name, i32 ty, i32 root, bool fresh) {
         return;
     }
     if (fresh) { irLocal(name,ty); }
-    i32 v = irExpr(root,0);
+    i32 v=0;
+    if (irApi() && floatType(ty)) { v=irFloatStore(name,ty,root,fresh); }
+    else { v=irExpr(root,0); }
     /* store  */ irText(1126864517747); irValue(ty,v); irSlot(name);
 }
 
@@ -41528,7 +41592,7 @@ void irApiView(i32 field, i32 k, i32 i, bool stage) {
     i32 length=irExportField(field+1);
     i32 offset=irExportField(field+2);
     /* %buf */ irText(215839013); irNum(i); /*  = load ptr, ptr  */ irText2(8088908098326503072,18519791674014068); irRef(frameCell); irByte(10);
-    /* %len */ irText(232355365); irNum(i); /*  = load i64, ptr  */ irText2(7584504940061007520,18519791674006070); irRef(length); irByte(10);
+    /* %len */ irText(232355365); irNum(i); /*  = load i64, ptr  */ irText2(7584504940061007520,18519791674006070); irRef(length); /* , !range !27 */ irText2(2363157759148970028,907553); irByte(10);
     i32 index=irFresh();
     irDef(index); /* load i64, ptr  */ irText2(3200048646332119020,8830924832); irRef(offset); irByte(10);
     i32 base = irFresh();
@@ -41877,6 +41941,11 @@ i32 irFloatBinary(i32 t, i32 k, i32 a, i32 b, bool intermediate) {
 i32 irFloatInput(i32 t, i32 depth, i32 k) {
     if (depth > 128) { reject(700,t); }
     i32 op = kind(t);
+    if (op==ID && irApi() && reg(CLAUSE)!=ENSURES && irPendingFloat(io_get(LEFT,t))) {
+        i32 raw=irFresh();
+        irDef(raw); /* load  */ irText(8801253356); irType(k); irSlot(io_get(LEFT,t));
+        return raw;
+    }
     if ((op == 43 || op == 45 || op == 42 || op == 47) && io_get(LEFT,t) != 0 && valueType(t) == k) {
         i32 x = irFloatInput(io_get(LEFT,t),depth+1,k);
         i32 y = irFloatInput(io_get(RIGHT,t),depth+1,k);
@@ -42885,6 +42954,7 @@ i32 irClosure(i32 s) {
     while (cap != 0) {
         i32 ty = valueType(cap);
         i32 source = io_get(LEFT,cap);
+        irEagerFloat(source);
         if (irTransform()) {
             // Packing reads the binding's place. A shared entry packs
             // the address itself through one additional temporary.
@@ -43250,6 +43320,7 @@ i32 irAddress(i32 t, i32 depth) {
     }
     i32 name = io_get(LEFT,t);
     i32 ty = bindingType(name);
+    irEagerFloat(name);
     if (irAggregate(ty)) { return irBufferAddress(name); }
     i32 v = irFresh();
     irDef(v);
@@ -43370,7 +43441,10 @@ i32 irExpr(i32 t, i32 depth) {
         if (op == ID || op == RESULT) {
             /* load  */ irText(8801253356); irType(k);
             if (op == RESULT) { /* , ptr %out\n */ irText2(8493389805346623532,1396); }
-            else { irSlot(a); }
+            else {
+                irSlot(a);
+                if (irApi() && floatType(k) && irPendingFloat(a)) { return irObserveFloat(a,k,v); }
+            }
         } else {
             /* or  */ irChars(111114032); irType(k); /*  0,  */ irText(67835936);
             if (op == FALSE || op == TRUE) {
@@ -43466,7 +43540,14 @@ void irFinishFrame() {
     i32 name = io_get(NATIVE_NAMES,3);
     while (name != 0) {
         irDefineLocal(name,bindingType(name));
-        name = io_get(NATIVE_NAMES,name);
+        i32 link=io_get(NATIVE_NAMES,name);
+        if (irApi() && link<= -2) {
+            irDelayName(name); /*  = or i1 false,  */ irText2(2333890482161589920,142276671779046);
+            if (irPendingFloat(name)) { irByte(49); } else { irByte(48); }
+            irByte(10);
+            link=(-2-link)%TOKEN_CELLS;
+        }
+        name=link;
     }
     /* br label %body\n}\n */ irText2(2367089200400447842,6179631637721381);
 }
@@ -95244,6 +95325,7 @@ void irPrelude() {
     }
     if (irApi()) {
         /* !23 = !{!"branch_weights", i32 2000, i32 1}\n */ irText5(2447289699011451169,8628794764272906530,2330766323473839333,3197768504422734313,6180947670922400);
+        /* !27 = !{i64 0, i64 1048577} */ irText3(7635436469742328097,3777857093764651574,9038405230945638560); irByte(10);
         /* !26 = !{!"branch_weights", i32 1, i32 2000}\n */ irText5(2447289699011500321,8628794764272906530,2330766323473839333,3734189303581678057,6180917601931314);
     }
     irIntrinsics();
