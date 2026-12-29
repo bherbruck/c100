@@ -284,6 +284,15 @@ of a true conjunction or a false disjunction. The search examines up to
 96 path entries and comparison nodes per obligation. It uses the exact
 input term, so a bound on one parameter cannot justify a cast of another.
 
+For two terms of the same signed type, a comparison can also prove
+a minimum distance. If `end - start >= 10` on the current path,
+`start` is at most the type maximum minus ten, and `end` is at least
+the type minimum plus ten. The subtraction still has its own overflow
+check. The checker follows both orientations of a difference and
+accounts for strict comparisons. It can use the retained value of a
+loop variable until assignment or an incompatible control-flow merge.
+A comparison of different widths supplies no distance bound here.
+
 The checker propagates intervals through up to six levels of addition,
 subtraction and multiplication. For a product it checks all four pairs
 of endpoints, including the product of two negative minima. For example,
@@ -376,6 +385,23 @@ unsupported cases, stale locks and strict refusals.
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 ```
+
+### Compiler tools
+
+Pass `--tools` to the inventory test to compare every C100 tool and
+`compiler/build.c100` with the independent bootstrap. The check requires
+identical selected sites and reports differences in how often the two
+compilers generate and discharge obligations. Pass `--baseline` with
+the path to an earlier installed driver to measure gains and losses.
+
+On the 0.151 sources the signed distance rule increased the number of
+standalone proofs from 2,536 to 2,771 of 5,832 across 25 inputs. It
+retained every previous proof. The two checkers selected the same 6,682
+sites. Stage zero generated 5,272 obligations and proved 3,031. Counting
+occurrences by function and span, 469 proofs appeared only in stage zero
+and 209 only in the standalone report. The tools still have wider gaps
+than the examples and standard library. The separate compiler engine
+source is outside these counts.
 
 ### Standard library coverage
 

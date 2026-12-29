@@ -444,7 +444,7 @@ jobs:
           python3 tools/test_seed_doc.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100
           python3 tools/test_seed_diagnostics.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100
           python3 tools/test_live.py build/c100 --standalone build/c100-ir-linux-x86_64/bin/c100
-          python3 tools/test_seed_inventory.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --examples --benchmarks
+          python3 tools/test_seed_inventory.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --examples --benchmarks --tools
           python3 tools/test_seed_parity_gate.py
           python3 tools/test_seed_parity.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/check-parity.json --report build/check-parity.json
           python3 tools/test_seed_parity.py --imports --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --require-parity --compare-vm --compare-native --verify-llvm "$C100_OPT" --baseline docs/import-parity.json --report build/import-parity.json
