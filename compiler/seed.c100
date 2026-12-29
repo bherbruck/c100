@@ -29184,6 +29184,23 @@ bool ivSameMath(i32 x,i32 y,i32 depth) {
         ivSameMath(ivTerm(x,2),ivTerm(y,2),depth+1);
 }
 
+// Split a single signed literal shift. The base must itself have
+// this type on the path reaching the current expression.
+IvLine ivSignedShift(i32 ty,i32 ref) {
+    i32 op=ivTerm(ref,0);
+    IvLine missing=IvLine{atom:-1,offset:0};
+    if ((op!=43 && op!=45) || integerWidth(ty)>=0) { return missing; }
+    i32 inner=ivTerm(ref,1);
+    i64 shift=ivSmallSigned(ivTerm(ref,2));
+    if (op==43 && shift==IV_ABSENT) {
+        shift=ivSmallSigned(inner);
+        inner=ivTerm(ref,2);
+    }
+    if (shift==IV_ABSENT || !ivSignedEndpoint(inner,ty)) { return missing; }
+    if (op==45) { shift= -shift; }
+    return IvLine{atom:inner,offset:shift};
+}
+
 // A previous successful runtime guard must dominate this site. Compare
 // both endpoints with the destination type. Limit the path search even
 // for large straight-line functions containing repeated expressions.
@@ -29193,6 +29210,7 @@ bool ivSameMath(i32 x,i32 y,i32 depth) {
 // Never match the spelling of a formal or repeat an assumption about
 // a different call, loan or read.
 bool ivEarlierGuard(i32 ty,i32 ref) {
+    IvLine moved=ivSignedShift(ty,ref);
     i32 f=iv(IV_CHAIN);
     i32 left=32;
     while (f!=0 && left>0) {
@@ -29204,7 +29222,18 @@ bool ivEarlierGuard(i32 ty,i32 ref) {
             if (ivTerm(lo,0)==LE && ivTerm(hi,0)==LE &&
                 ivTerm(ivTerm(lo,1),0)==IV_LOW && ivTerm(ivTerm(lo,1),4)==ty &&
                 ivTerm(ivTerm(hi,2),0)==IV_HIGH && ivTerm(ivTerm(hi,2),4)==ty &&
-                ivTerm(lo,2)==ivTerm(hi,1) && ivSameMath(ref,ivTerm(hi,1),0)) { return true; }
+                ivTerm(lo,2)==ivTerm(hi,1)) {
+                i32 prior=ivTerm(hi,1);
+                if (ivSameMath(ref,prior,0)) { return true; }
+                // If x and x+k both fit, every integral value between
+                // them fits. Match x by its exact captured term.
+                if (moved.atom>0) {
+                    IvLine old=ivSignedShift(ty,prior);
+                    if (old.atom==moved.atom &&
+                        ((moved.offset>=0 && moved.offset<=old.offset) ||
+                         (moved.offset<=0 && moved.offset>=old.offset))) { return true; }
+                }
+            }
         }
         left=left-1;
         f=ivFact(f,4);
@@ -29899,16 +29928,11 @@ bool ivFitsRange(i32 ty,IvRange r) {
 // retain all their own obligations. No narrowing or widening can supply
 // a guard from a different type.
 bool ivScaledOffset(i32 ty,i32 ref) {
-    i32 op=ivTerm(ref,0);
-    i32 inner=ivTerm(ref,1);
-    i64 shift=ivSmallConstant(ivTerm(ref,2));
-    if (op==43 && shift==IV_ABSENT) {
-        shift=ivSmallConstant(inner);
-        inner=ivTerm(ref,2);
-    }
-    if (shift==IV_ABSENT || !ivSignedEndpoint(inner,ty)) { return false; }
+    IvLine moved=ivSignedShift(ty,ref);
+    if (moved.atom<0) { return false; }
+    i32 inner=moved.atom;
+    i64 shift=moved.offset;
     if (shift==0) { return true; }
-    if (op==45) { shift= -shift; }
     i64 offset=0;
     i32 steps=0;
     while (steps<=4 && ivTerm(inner,5)==ty) {
