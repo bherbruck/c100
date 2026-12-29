@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 from unittest.mock import patch
@@ -1014,14 +1015,14 @@ def project_imports(work, cli, zero):
     work.mkdir()
     planner = cli.with_name("c100-plan")
     for command, plan in (
-            ("c-header --project root --locked pins", [5,3,5,0,"130:0",61,131]),
+            ("c-header --project root --locked pins", [5,3,5,0,"130:0",61,290,131]),
             ("llvm --project root --locked pins --c-imports", [6,3,5,0,"130:0",61,15,141,271,142,270]),
             ("lock --project root --entry --c-imports -o pins", [7,3,0,7,"130:0",66,68,237]),
             ("lock --project root --c-imports --entry --verify pins", [7,3,7,0,"130:0",68,237]),
             ("run --project root --c-declarations header --locked pins --c-object obj",
-             [9,3,7,0,"268:5","127:9","130:0",61,128,8,129,12]),
+             [9,3,7,0,"268:5","127:9","130:0",61,290,128,8,129,12]),
             ("build --project root --c-imports source --c-object obj --opt 2 -o exec",
-             [11,3,0,11,"127:7","128:5","130:0",61,128,9,129,11])):
+             [11,3,0,11,"127:7","128:5","130:0",61,290,128,9,129,11])):
         raw = ("\0".join(command.split())+"\0\0").encode()
         assert clean(planner, data=raw, isolated=True).split() == [str(v).encode() for v in plan]
 
@@ -1258,6 +1259,22 @@ int32_t c100_import_start(int32_t x){
                     finally:
                         target.write_bytes(saved)
     assert clean(cli, "run", *locked, *prebuilt, status=42) == expected
+    # The C100 entry must already be frozen while staging the adapter.
+    tools = work/"copy tools"
+    tools.mkdir()
+    copier = tools/"cp"
+    copier.write_text("""#!/bin/sh
+set -eu
+"$REAL_CP" "$@"
+case "$4" in */adapter.o) printf " " >> "$EDIT" ;; esac
+""")
+    copier.chmod(0o700)
+    with patch.dict(os.environ, PATH=str(tools)+os.pathsep+os.environ["PATH"],
+                    EDIT=str(src), REAL_CP=shutil.which("cp")):
+        out, err = run(cli, "build", *locked, *prebuilt, "-o", app, status=2)
+        assert not out and b"source changed" in err and app.read_bytes()==previous
+        assert src.read_bytes()==root.encode()+b" "
+        src.write_text(root)
     installed_adapter_symbols(work, cli, locked, obj, app)
     # A separately selected provider is only linked for a trusted adapter.
     consumer = work/"consumer.c"

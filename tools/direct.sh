@@ -1259,9 +1259,8 @@ locked_review() {
         "$bin/c100-plan" --lock-project) || fail 'invalid final locked graph check'
     [ "$verified" = ok ] || fail 'missing final locked graph check'
 }
-# The planner selects locked translation (5 or 7) independently of
-# whether a certificate was requested. Cover link time and the last
-# evidence reads before permitting either rename or execution.
+# Recheck after link and the last evidence read when the snapshot
+# plan requires a launch receipt.
 launch_review() {
     [ -n "$review_launch" ] || return 0
     locked_review
@@ -2295,14 +2294,6 @@ perform() {
                     "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'invalid x86-64 ELF adapter or import function'
                 fi
                 snapshot_declarations
-                # Projects already hold one private root and lock.
-                # File adapters with an explicit pin need that snapshot
-                # even if there is no separate header pass.
-                if [ "$project" != 61 ] && { [ -n "$pin" ] || [ -n "$foreign_source" ] || [ -n "$declarations" ]; }; then
-                    lock_writer=--c-imports-lock
-                    proof_snapshot
-                    review_launch=1
-                fi
                 if [ -n "$foreign_source" ] || [ -n "$declarations" ]; then import_header; fi
                 if [ -n "$pin" ]; then compile --c-imports-project-locked > "$work/module.ll"
                 else compile --c-imports-project > "$work/module.ll"; fi ;;
@@ -2683,17 +2674,7 @@ campaign_fresh() {
 }
 campaign_source=${source:-}
 campaign_pin=$pin
-campaign=
-case ${1:-} in
-    fuzz|replay|exhaustive) campaign=1 ;;
-    schedule)
-        # A plain trial has no persistent artifact and needs no filesystem utilities.
-        if [ -n "$out" ] || [ "${actions##* }" != 0 ]; then campaign=1; fi ;;
-esac
-if [ "$project" = 61 ] && [ -n "$campaign" ]; then
-    campaign_actions=$actions
-    campaign_before=$(campaign_identity "$@") || fail 'invalid project campaign input'
-fi
+campaign= review_launch=
 if [ -n "$native_cache" ]; then
     cache_source=$source
     cache_pin=$pin
@@ -2701,17 +2682,21 @@ fi
 case $actions in
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
-    '47 '*) proof_snapshot ;;
-    '193 '*)
-        if [ "$project" = 61 ] && [ -n "$campaign" ]; then proof_snapshot; fi ;;
-    '49 '*|'2 49 '*|'64 50 '*)
-        if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
-    '15 '*|'39 '*) : ;;
-    '35 '*|'43 '*|'128 '*|131) if [ -n "$project_lowering" ]; then proof_snapshot; fi ;;
-    *)
-        if [ -n "$native_cache" ]; then proof_snapshot
-        elif [ "$project" = 61 ] && { [ -n "$out" ] || [ "$1" = run ]; }; then proof_snapshot
-        fi ;;
+    '290 '*|'291 '*|'292 '*|'293 '*)
+        snapshot=${actions%% *}
+        actions=${actions#* }
+        case $snapshot in
+            291) review_launch=1 ;;
+            292)
+                campaign=1
+                if [ "$project" = 61 ]; then
+                    campaign_actions=$actions
+                    campaign_before=$(campaign_identity "$@") || fail 'invalid project campaign input'
+                fi ;;
+            293) lock_writer=--c-imports-lock; review_launch=1 ;;
+        esac
+        proof_snapshot ;;
+    '47 '*|'5 '*|'7 '*) [ -n "$entries" ] || fail 'missing input snapshot' ;;
 esac
 guard_actions=$actions
 while [ "$actions" != "${actions#47 }" ]; do
@@ -2734,19 +2719,6 @@ EOF
     [ -s "$work/guard-report" ] || fail 'missing proof report'
     guard_receipt "$fn"
 done
-review_launch=
-case $actions in
-    '5 '*|'7 '*)
-        if [ -z "$native_cache" ] && { [ "$1" = build ] || [ "$1" = run ]; }; then
-            if [ "$guard_actions" != "$actions" ]; then
-                # Replay already staged the private source and pin.
-                review_launch=1
-            elif [ "$project" != 61 ]; then
-                proof_snapshot
-                review_launch=1
-            fi
-        fi ;;
-esac
 case $actions in
     '241 '*)
         read -r op fnarg timearg policy <<EOF

@@ -432,8 +432,8 @@ def cli_cases(cli, folder, tools, audit):
     pins = folder / "project pins"
     graph = ("--locked", pins)
     plan(["run", *project, *credentials, *graph, MODE, "--opt", "2"],
-         b"12 3 9 0 44:0 45:5 282:6 283:7 61 43 9 46 12")
-    plan(["build", *project, MODE, *graph, "-o", product], b"8 3 6 8 44:0 61 43 8 46 11")
+         b"12 3 9 0 44:0 45:5 282:6 283:7 61 290 43 9 46 12")
+    plan(["build", *project, MODE, *graph, "-o", product], b"8 3 6 8 44:0 61 290 43 8 46 11")
     plan(["lock", *project, "--entry", MODE, "-o", pins], b"7 3 0 7 44:0 66 68 237")
     plan(["lock", *project, MODE, "--entry", "--verify", pins], b"7 3 7 0 44:0 68 237")
     for length in (1, 2, 3):
