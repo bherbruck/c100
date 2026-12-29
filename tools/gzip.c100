@@ -9,13 +9,20 @@ i32 io_set(i32 bank, i32 index, i32 value) { return -1; }
 i32 io_write(i32 value) { return -1; }
 i32 io_finish() { return 2; }
 
+// Include the one-byte operation in the input budget. The maximum
+// decoded payload must fit in a fresh encode request on the same channel.
+i32 streamLimit() {
+    if (io_mode() == 155) { return 12582912; } // --bundle
+    if (io_mode() == 66) { return 8388608; } // --archive
+    return -1;
+}
+
 i32 inputSize() {
     if (io_mode() == 1) { return io_read(-2); }
-    if (io_mode() != 66) { return -1; }
-    // --archive provides byte reads up to 8 MiB. EOF is distinct
-    // from all byte values, including NUL. Locate it in at most 24 reads.
+    i32 hi = streamLimit();
+    if (hi < 0) { return -1; }
+    // EOF is distinct from all bytes, including NUL. At most 24 reads.
     i32 lo = 0;
-    i32 hi = 8388608;
     while (lo < hi) {
         i32 mid = (lo + hi) / 2;
         if (io_read(mid) < 0) { hi = mid; }
@@ -266,6 +273,7 @@ i32 prefix(i32 pos) {
 }
 
 i32 decode(i32 end) {
+    i32 capacity = streamLimit();
     if (end < 21 || io_read(1) != 31 || io_read(2) != 139 || io_read(3) != 8 ||
         io_read(10) != 255 || io_read(11)%8 != 3) { return 2; }
     i32 i = 4;
@@ -327,7 +335,7 @@ i32 decode(i32 end) {
             if (distance > used) { return 2; }
             pos = pos+width;
         } }
-        if (pos > limit || used+count >= 8388608) { return 2; }
+        if (pos > limit || used+count >= capacity) { return 2; }
         while (count > 0) {
             if (distance != 0) { value = io_get(0,(used-distance)%WINDOW); }
             if (io_set(0,used%WINDOW,value) != 0 || io_write(value) != 0) { return 2; }
@@ -355,7 +363,7 @@ i32 main() {
     i32 size = inputSize();
     if (size < 0 || size > 268435456) { return 2; }
     i32 start = 0;
-    if (io_mode() == 66) {
+    if (io_mode() != 1) {
         if (io_read(0) == 68) { return decode(size); }
         if (io_read(0) != 69) { return 2; }
         start = 1;

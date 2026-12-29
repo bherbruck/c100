@@ -2971,8 +2971,10 @@ type SelectCompiler = fn(usize reader,usize service,usize compiler,usize printin
 isize singleOption(usize arg,ServerSlot matches,SelectCompiler publish) {
     if (arg==0) { return -1; }
     usize key=0;
-    while (key<71 && !matches(arg,key)) { key=key+1; }
-    if (key==71) { return -1; }
+    while (key<72 && !matches(arg,key)) { key=key+1; }
+    if (key==72) { return -1; }
+    // Only the distribution writer and codec need a 12 MiB frame.
+    if (key==71) { publish(8,155,0,0); return 0; } // --bundle
     // Project sessions use the shared live setup instead of stdin.
     if (key==69) { return 3; } // --live-project
     if (key==70) { return 4; } // --live-project-locked
@@ -3183,6 +3185,7 @@ isize sourceInput(isize service,SourceRead read) {
     if (service==66 || service==89 || service==100 || service==127 || service==128) {
         bound=8388609;
     }
+    if (service==155) { bound=12582913; }
     isize used=0;
     while (used<bound) {
         isize space=bound-used;

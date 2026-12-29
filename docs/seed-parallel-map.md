@@ -428,7 +428,7 @@ retains its 4 MiB limit and ends with a newline. The LLVM module must end
 with the compiler entry terminator. The prefix selects regeneration
 (`PKE1`) or silent verification (`PKC1`). Verification exits 1 for stale
 text. Invalid framing exits 2. Packaging requires a successful silent
-verification. The compiler itself rejects `--archive`. For smaller pairs
+verification. The compiler rejects `--archive` and `--bundle`. For smaller pairs
 `--modules` and `--check-modules` still accept an unframed seed, NUL and
 module within 4 MiB.
 
@@ -637,8 +637,8 @@ the entry grant on descriptor 6 and retains the graph lock. Only
 non-rooted project pairs accept proof derivation. Both native tool pins
 must succeed before publishing a leaf grant or benchmark state.
 
-The compiler-only `//+sopt` block recognizes 71 single options. It
-maps 69 to a reader, service, compiler privilege and printing mode.
+The compiler-only `//+sopt` block recognizes 72 single options. It
+maps 70 to a reader, service, compiler privilege and printing mode.
 The other two start direct project sessions with or without a lock.
 Unknown keys leave every field untouched and exit with status 2.
 Only `--compiler` grants host stubs. `--test-interpret` arms fixture
@@ -661,7 +661,8 @@ client role becomes visible.
 
 The compiler-only `//+sget` block reads up to 4 MiB, or 8 MiB for the
 archive, documentation, graph formatter, proof scan and entry proof
-channels. A final one-byte read distinguishes exact EOF from overflow.
+channels. Only the distribution tools use the 12 MiB `--bundle` channel.
+A final one-byte read distinguishes exact EOF from overflow.
 Short reads continue. Syscall errors, including EINTR, still terminate
 the request with status 2. No partial length is published.
 
