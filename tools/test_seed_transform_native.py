@@ -1515,12 +1515,14 @@ int test_runner(void) {
 """.replace("NEED", str(2 + sum(frames.values())))
 
 
-def example_budget(frames, *, datagrams=False):
+def example_budget(frames, *, transport=None):
     # The deepest path in each example is selected by its own checks.
-    if datagrams:
+    if transport=="udp":
         calls = ("main", "datagram_lifetime", "with_datagrams", "after_close")
     elif "find" in frames:
         calls = ("main", "find", "insertion_index", "lower_bound")
+    elif "file_lifetime" in frames and transport!="tcp":
+        calls = ("main", "file_lifetime", "read_file", "fill", "ready_with", "poll", "wait")
     elif "with_connection" in frames:
         calls = ("main", "lifetime", "with_connection", "accept_connected",
                  "ready_with", "poll", "wait")
@@ -2201,7 +2203,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         mode = "--transform-aarch64" if arm else "--transform"
         if name in ("packet", "gunzip"):
             ir = imported_ir(args, mode, src, arm)
-        elif name in ("seed_tags", "ws", "partial", "partial_udp", "entry_names"):
+        elif name in ("seed_tags", "ws", "partial", "partial_tcp", "partial_udp", "entry_names"):
             ir = project_ir(args.stream, mode+"-project", src)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
@@ -2238,7 +2240,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             expected = expected[4:] + expected[:4]  # std.search, root
         if name == "ws":
             expected = expected[6:] + expected[2:6] + expected[:2]  # std.io, std.ws, root
-        if name in ("partial", "partial_udp"):
+        if name in ("partial", "partial_tcp", "partial_udp"):
             # The root ends with main. Use the stage-zero boundary so
             # adding callbacks never moves a root frame into std.net.
             root_end = next(i for i, (fn, _) in enumerate(slots, 1) if fn == "main")
@@ -2675,13 +2677,15 @@ int test_runner(void) {
 def partial_examples(tmp, args):
     source = (ROOT/"examples/partial.c100").read_text()
     probe(tmp, args, "partial", source, example_budget, "c100_run")
-    # The TCP callbacks dominate the combined scratch high-water mark.
-    # Run the original datagram checks with an independent entry to
-    # exercise the exact UDP threshold and rollback one cell below it.
-    assert source.count("i32 main()") == 1
+    # File callbacks dominate the combined scratch high-water mark.
+    # Retain independent exact TCP and UDP thresholds and rollback
+    # one cell below each requirement.
+    assert source.count("i32 main()") == 1 and source.count("file_lifetime(budget);") == 1
+    tcp = source.replace("file_lifetime(budget);", "")
+    probe(tmp, args, "partial_tcp", tcp, lambda f: example_budget(f, transport="tcp"), "c100_run")
     udp = source.replace("i32 main()", "i32 full_example()")
     udp += "\ni32 main(){datagram_lifetime();return 0;}\n"
-    probe(tmp, args, "partial_udp", udp, lambda f: example_budget(f, datagrams=True), "c100_run")
+    probe(tmp, args, "partial_udp", udp, lambda f: example_budget(f, transport="udp"), "c100_run")
 
 
 def main():

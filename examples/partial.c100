@@ -68,11 +68,57 @@ void lifetime(net.Budget budget) {
     endpoints.close=close_listener;
     #check(net.with_connection(io,endpoints,budget)==-111);
 }
+i64 denied_file(){return -13;}
+i64 zero_file(){return 0;}
+i64 no_file(){#check(false);return -5;}
+i64 no_close(i64 key){#check(false);return -5;}
+i64 end_file(i64 key,slice_mut<u8> bytes){#check(key==4 && bytes.len>0);return 0;}
+i64 full_file(i64 key,slice_mut<u8> bytes){#check(key==4);bytes[0]=7;return 1;}
+i64 bad_file(i64 key,slice_mut<u8> bytes){return 5;}
+i64 lost_access(i64 key,slice_mut<u8> bytes){return -13;}
+
+void file_lifetime(net.Budget budget) {
+    auto source=net.FileSource{clock:clock,wait:wait,open:no_file,read:read,close:no_close};
+    u8[4] data=[1,2,3,4];
+    auto expired=net.read_file(source,view_mut(data,0,4),net.Budget{until:7,timer:0});
+    #check(!expired.opened && expired.transfer.error==-110);
+    source.open=denied_file;
+    auto denied=net.read_file(source,view_mut(data,0,4),budget);
+    #check(!denied.opened && denied.transfer.error==-13 && data[0]==1);
+    source.open=zero_file;
+    auto invalid=net.read_file(source,view_mut(data,0,4),budget);
+    #check(!invalid.opened && invalid.transfer.error==-5);
+    source.open=open_listener;
+    source.close=close_listener;
+    auto cancelled=net.read_file(source,view_mut(data,0,4),net.Budget{until:20,timer:9});
+    #check(cancelled.opened && cancelled.transfer.error==-125 && data[0]==1);
+    source.read=lost_access;
+    auto lost=net.read_file(source,view_mut(data,0,4),budget);
+    #check(lost.opened && lost.transfer.error==-13);
+    source.read=read;
+    auto prefix=net.read_file(source,view_mut(data,0,4),budget);
+    #check(prefix.opened && prefix.transfer.count==3 && prefix.transfer.error==-110);
+    #check(data[0]==42 && data[2]==42 && data[3]==4);
+    source.read=end_file;
+    auto failed=net.read_file(source,view_mut(data,0,4),budget);
+    #check(failed.transfer.error==-4 && failed.transfer.count==0 && failed.transfer.eof);
+    source.close=close_key;
+    auto empty=net.read_file(source,view_mut(data,0,0),budget);
+    #check(empty.transfer.error==0 && empty.transfer.eof && empty.transfer.count==0);
+    source.read=full_file;
+    auto long_file=net.read_file(source,view_mut(data,0,3),budget);
+    #check(long_file.transfer.error==-27 && long_file.transfer.count==3 && !long_file.transfer.eof);
+    #check(data[0]==7 && data[2]==7 && data[3]==4);
+    source.read=bad_file;
+    auto oversized=net.read_file(source,view_mut(data,0,0),budget);
+    #check(oversized.transfer.error==-5 && oversized.transfer.count==0);
+}
 i32 main() {
     auto driver=net.Driver{clock:clock,wait:wait,read:read,write:write};
     auto budget=net.deadline(driver,13,0);
     #check(budget.until==20);
     lifetime(budget);
+    file_lifetime(budget);
     datagram_lifetime();
     auto tcp=net.Tcp{clock:clock,wait:wait,connected:connected,accept:accept};
     #check(net.accept_connected(tcp,4,8,budget)==4);

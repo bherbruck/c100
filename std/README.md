@@ -40,7 +40,9 @@ example](../examples/seed_library.c100) for synchronous library calls.
 ## Protocols and streams
 
 [std.net](net.c100) handles TCP completion and acceptance, partial
-stream transfers and datagram boundaries under an absolute deadline.
+stream transfers, bounded file reads and datagram boundaries under an
+absolute deadline. Its `read_file` helper acquires a read-only key, checks
+for EOF and releases it after success or failure.
 Its `with_connection` helper owns a listener and both ends of a
 local exchange until the handler returns. `with_datagrams` owns a pair
 of bound UDP endpoints and releases them even on a failed exchange.
