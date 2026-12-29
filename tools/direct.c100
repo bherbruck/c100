@@ -1772,27 +1772,30 @@ bool staticImage(i32 base,i32 bytes) {
     return executable;
 }
 
-i32 nativeRecord(i32 op) {
-    i32 start=1;
-    i32 size=0;
-    while (io_read(start)!=10) {
-        i32 digit=io_read(start)-48;
-        if (digit<0 || digit>9 || start>6) { return 2; }
-        size=size*10+digit;
-        start=start+1;
+// The key includes its canonical decimal length and newline.
+i32 nativeKeyEnd(i32 first) {
+    i32 stop=scheduleNumber(first,cast<u64>(CACHE_BYTES));
+    if (stop<0 || io_read(first)==48 || io_read(stop)!=10) { return -1; }
+    i32 size=natural(first,stop);
+    if (size<1 || io_read(stop+size)<0) { return -1; }
+    return stop+1+size;
+}
+
+i32 nativeSlot(i32 first,i32 end) {
+    i32 slot=1;
+    while (first<end) {
+        slot=(slot*257+io_read(first))%65521;
+        first=first+1;
     }
-    if (size<1 || size>CACHE_BYTES) { return 2; }
-    i32 end=start+1+size;
-    if (io_read(end-1)<0) { return 2; }
+    return slot;
+}
+
+i32 nativeRecord(i32 op) {
+    i32 end=nativeKeyEnd(1);
+    if (end<0) { return 2; }
     if (op==75) {
         if (io_read(end)!= -1) { return 2; }
-        i32 slot=1;
-        i32 i=1;
-        while (i<end) {
-            slot=(slot*257+io_read(i))%65521;
-            i=i+1;
-        }
-        i32 done=io_number(slot);
+        i32 done=io_number(nativeSlot(1,end));
         return io_finish();
     }
     i32 base=end;
@@ -1950,6 +1953,7 @@ i32 cacheTransaction(i32 bound,i32 count,i32 p) {
 i32 cachePlan() {
     i32 op=io_read(0);
     if (op==73) { return cacheIdentity(); }
+    if (op==85) { return cachePublication(); }
     if (op==78) { return cacheAdmission(); }
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     if (op!=76 && op!=66 && op!=83 && op!=84) { return 2; }
@@ -6705,6 +6709,87 @@ i32 cacheIdentity() {
         if (io_read(stop)!= -1) { return 2; }
         i32 emitted=cacheHeader(0,false);
         copyRange(start,stop);
+    }
+    return io_finish();
+}
+
+// Existing flag, slot number LF, expected uid LF, then the requested
+// and held cache directories. Require identical owner, device, inode
+// and private mode. An existing slot must be a single-link regular
+// file owned by the same user. Its entire stamp must remain stable.
+i32 cacheSlotStamp(i32 first) {
+    bool exists=io_read(first)==49;
+    if (!exists && io_read(first)!=48) { return -1; }
+    i32 owner=scheduleNumber(first+1,65520);
+    if (owner<0 || io_read(owner)!=10) { return -1; }
+    owner=owner+1;
+    i32 stop=scheduleNumber(owner,4294967294);
+    if (stop<0 || io_read(stop)!=10) { return -1; }
+    i32 base=stop+1;
+    i32 width=stop-owner;
+    if (!sameRange(owner,stop,base) || io_read(base+width)!=32) { return -1; }
+    i32 end=entryStamp(base+width+1,true,false);
+    /* 41c0 = directory, 0700 */
+    if (end<0 || triple(end-5,end)!=52049099 || io_read(end-2)!=48 ||
+        !sameRange(base,end,end)) { return -1; }
+    i32 p=end+end-base;
+    if (exists) {
+        if (!sameRange(owner,stop,p) || io_read(p+width)!=32) { return -1; }
+        p=entryStamp(p+width+1,false,true);
+    }
+    if (p<0 || io_read(p)!=43) { return -1; }
+    return p+1;
+}
+
+// After cacheSlotStamp checks the full row, its last three fields
+// are size, mtime and ctime. A hit must include all recorded bytes.
+u64 cacheSlotSize(i32 stop) {
+    i32 p=stop-3;
+    i32 fields=3;
+    while (p>0) {
+        if (io_read(p)==32) {
+            fields=fields-1;
+            if (fields==0) { return fuzzValue(p+1); }
+        }
+        p=p-1;
+    }
+    return 0;
+}
+
+// UB returns the checked stamp. UH (hit) and UM (miss) compare that
+// stamp with fresh observations before publishing. Require the same
+// slot, the exact key in the record, two matching executable images,
+// a NUL and the same bytes in the executable being published. The
+// success byte follows the last complete read. No prefix is a plan.
+i32 cachePublication() {
+    i32 op=io_read(1);
+    i32 stop=cacheSlotStamp(2);
+    if (stop<0) { return 2; }
+    if (op==66) {
+        if (io_read(stop)!= -1) { return 2; }
+        copyRange(2,stop);
+        return io_finish();
+    }
+    bool exists=io_read(2)==49;
+    if ((op!=72 && op!=77) || (op==72 && !exists) ||
+        io_read(stop)!=0 || !sameRange(2,stop,stop+1)) { return 2; }
+    i32 key=stop+stop-1;
+    i32 record=nativeKeyEnd(key);
+    if (record<0 || nativeSlot(key,record)!=natural(3,endDigits(3)) ||
+        !sameRange(key,record,record)) { return 2; }
+    i32 base=record+record-key;
+    i32 end=base;
+    while (end-base<=3*CACHE_BYTES+2 && io_read(end)>=0) { end=end+1; }
+    if (end-base<2 || (end-base-2)%3!=0 || io_read(end-1)!=43 || io_read(end)!= -1) { return 2; }
+    i32 size=(end-base-2)/3;
+    if (!staticImage(base,size) || !sameRange(base,base+size,base+size) ||
+        io_read(base+2*size)!=0 || !sameRange(base,base+size,base+2*size+1)) { return 2; }
+    if (op==72) {
+        if (cacheSlotSize(stop)!=cast<u64>(base-record+2*size)) { return 2; }
+        put(72);
+    } else {
+        if (exists) { put(82); }
+        else { put(78); }
     }
     return io_finish();
 }
