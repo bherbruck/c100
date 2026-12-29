@@ -732,6 +732,17 @@ pins are published. The checked build policy accepts exact writes of
 indices 0 through 3 reach the raw load. The host provides argument
 vectors, file operations and the staged descriptor slots.
 
+The compiler-only `//+tick` block owns benchmark and finite enumeration
+timing. Each worker has its own start stamp. A benchmark swaps its input
+paths before sampling the monotonic clock. Only the benchmark role can
+report elapsed microseconds, read peak RSS or restore the proof selector.
+Roles 1, 3 and 4 can query the entry scope. Failed clock or RSS calls
+stop the benchmark before publication. Enumeration samples process CPU
+time in milliseconds plus one. A failed read returns zero and a backward
+or out-of-range delta returns −1, so none can complete a finite proof.
+The host reads `clock_gettime` and `getrusage`, swaps the two paths,
+stores a timestamp and provides the existing selector callback.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
