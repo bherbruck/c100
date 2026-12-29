@@ -1,0 +1,66 @@
+module workers;
+
+// Snapshot for one synchronous call. Quota and period are in the same
+// units. A cgroup "max" quota has unlimited=true and quota=0.
+pub struct Limits {
+    usize online;
+    usize affinity;
+    usize quota;
+    usize period;
+    bool unlimited;
+    usize user;
+    usize callers;
+    bool serial;
+};
+
+pub enum Reason {
+    Invalid, Empty, Serial, Missing, Requested, Online, Affinity, Quota, User, Shared, Length
+};
+
+pub struct Plan {
+    usize width;
+    usize active;
+    Reason reason;
+};
+
+#pure #terminates
+usize share(usize total, usize parts) {
+    if (parts < 1) { return 1; }
+    usize whole = total / parts;
+    if (whole == 0) { return 1; }
+    return whole;
+}
+
+// The map requires a valid request even when the input is empty.
+// Width is the argument to pass through. Active counts logical lanes,
+// including the caller in serial mode. Out-of-range requests retain T0006.
+pub #pure #terminates
+Plan plan(usize count, usize requested, Limits limits) {
+    if (requested == 0 || requested > 16 || count > 65536) {
+        return Plan{width: requested, active: 0, reason: Reason.Invalid};
+    }
+    if (count == 0) { return Plan{width: 1, active: 0, reason: Reason.Empty}; }
+    if (limits.serial) { return Plan{width: 1, active: 1, reason: Reason.Serial}; }
+    if (limits.online == 0 || limits.affinity == 0 || limits.period == 0 ||
+        limits.user == 0 || limits.callers == 0 || limits.unlimited != (limits.quota == 0)) {
+        return Plan{width: 1, active: 1, reason: Reason.Missing};
+    }
+
+    // Share the host budget before applying a particular map's request.
+    // Fractional CPUs never round up to an additional worker.
+    usize budget = limits.online;
+    Reason reason = Reason.Online;
+    if (limits.affinity < budget) { budget = limits.affinity; reason = Reason.Affinity; }
+    if (!limits.unlimited) {
+        usize whole = share(limits.quota, limits.period);
+        if (whole < budget) { budget = whole; reason = Reason.Quota; }
+    }
+    if (limits.user < budget) { budget = limits.user; reason = Reason.User; }
+    if (limits.callers > 1 && budget > 1) {
+        budget = share(budget, limits.callers);
+        reason = Reason.Shared;
+    }
+    if (requested <= budget) { budget = requested; reason = Reason.Requested; }
+    if (count < budget) { budget = count; reason = Reason.Length; }
+    return Plan{width: budget, active: budget, reason: reason};
+}
