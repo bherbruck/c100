@@ -157,9 +157,9 @@ pub i64 with_connection(Tcp io, Endpoints endpoints, Budget budget) {
     return after_close(status,endpoints.close(listener));
 }
 
-// The trusted dialer owns the destination and must return a confirmed
-// stream or a negative error. It receives the original absolute deadline
-// and timer. Neither the handler nor this helper can redirect the dial.
+// The trusted dialer owns the destination. Return a confirmed stream
+// or connected datagram key, or a negative error. The handler borrows
+// the key with the original deadline and timer and cannot redirect it.
 pub type Dial = fn(i64, i64) -> i64;
 pub struct Client { Clock clock; Wait wait; Dial dial; KeyOperation close; Handler handle; };
 

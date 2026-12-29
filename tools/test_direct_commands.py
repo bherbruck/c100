@@ -3959,18 +3959,19 @@ def peer_commands(folder):
     print("Direct TCP peer grants passed file and project parsing, launch isolation and stale graph rejection")
 
 
-def listener_commands(folder):
-    """The launch selects one local address after reviewing the graph."""
+def endpoint_commands(folder, *, udp):
+    """The launch selects one numeric endpoint after reviewing the graph."""
     import shutil
     import socket
-    from test_seed_platform import incoming_example, incoming_exchange, local_pin
+    from test_seed_platform import incoming_example, incoming_exchange, local_pin, udp_example, udp_exchange
 
     cli, planner = folder/"bin/c100", folder/"bin/c100-plan"
-    flag, local, pin = "--tcp-listen", "--linux-loopback", "4:7f000002:257"
-    root = folder/"incoming $project"
+    flag, grant_role = ("--udp-peer", 316) if udp else ("--tcp-listen", 314)
+    local, pin = "--linux-loopback", "4:7f000002:257"
+    root = folder/("datagram $project" if udp else "incoming $project")
     root.mkdir()
     entry = root/"main.c100"
-    entry.write_bytes(incoming_example())
+    entry.write_bytes(udp_example() if udp else incoming_example())
     env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/cc", CC="/missing/cc")
 
     def run(*args, status=0, **overrides):
@@ -3985,14 +3986,15 @@ def listener_commands(folder):
         for value in (pin, "4:c0000201:65535", "6:20010db8"+"0"*23+"1:1"):
             for options in ([flag, value, local], [local, flag, value]):
                 args = ["run", *where, *options, "--opt", "2"]
-                role = f"314:{args.index(value)+1}"
+                role = f"{grant_role}:{args.index(value)+1}"
                 expected = ([len(args), 3, 0, 0, "36:0", role, 61, 290] if project else
                             [len(args), 0, 0, 0, role, 291])
                 assert request(args, 0).split() == [str(x).encode() for x in (*expected, 35, 9, 10, 12)]
         for value in ("", "--input-file", flag, "4:7F000002:1", "4:7f000002:01", "4:7f000002:0",
                       "4:00000000:1", "6:"+"0"*32+":1", "6:fe80"+"0"*28+":1"):
             assert not request(["run", *where, local, flag, value], 2)
-        for extra in ([flag, pin], ["--input-file", "f"], ["--tcp-peer", pin], ["--stdin"],
+        for extra in (["--tcp-listen", pin], ["--udp-peer", pin], ["--input-file", "f"],
+                      ["--tcp-peer", pin], ["--dns-query", pin, "node.test", "A"], ["--stdin"],
                       ["--async", "job"], ["--print-result"], ["--cache", "x"], ["--threads"],
                       ["--tls-peer", "ca", "name.test", pin], ["--tls", "ca", "cert", "key"]):
             assert not request(["run", *where, local, flag, pin, *extra], 2)
@@ -4005,33 +4007,37 @@ def listener_commands(folder):
             assert not request(args, 2)
 
         selected = ["--project", root] if project else [entry]
-        lock = folder/("server pins" if project else "server pin")
+        label = "udp" if udp else "server"
+        lock = folder/(label+(" pins" if project else " pin"))
         run("lock", *selected, *(["--entry"] if project else []), local, "-o", lock)
         graph = lock/"main.c100.lock" if project else lock
         original = graph.read_bytes()
         run("run", *selected, local, "--locked", lock, status=3,
-            C100_TCP_LISTEN=pin, listen_slot="1", selected=pin)
+            C100_TCP_LISTEN=pin, listen_slot="1", C100_UDP_PEER=pin, udp_slot="1", selected=pin)
         for family, host, opt in ((socket.AF_INET, "127.0.0.2", "0"), (socket.AF_INET6, "::1", "2")):
-            target = local_pin(family, host)
+            target = "PIN" if udp else local_pin(family, host)
             args = [cli, "run", *selected, flag, target, local, "--opt", opt]
             if opt == "2":
                 args.extend(["--locked", lock])
-            trace = folder/"listener exec"
+            trace = folder/(label+" exec")
             if shutil.which("strace"):
                 args = ["strace", "-qq", "-f", "-s", "512", "-e", "execve", "-o", trace, *args]
-            incoming_exchange(args, host, target, cwd=folder, env=env)
+            if udp:
+                target = udp_exchange(args, family, cwd=folder, env=env)
+            else:
+                incoming_exchange(args, host, target, cwd=folder, env=env)
             if trace.exists():
                 passed = [line for line in trace.read_text().splitlines() if target in line]
                 assert len(passed) == 2 and '/product"' in passed[1], passed
-                assert f'"--tcp-listen", "{target}"' in passed[1]
+                assert f'"{flag}", "{target}"' in passed[1]
             assert target.encode() not in original and graph.read_bytes() == original
 
         # A post-link edit must stop launch. The reserved port would
         # cause the example to exit 1 if an unchecked launch occurred.
-        linker = folder/"changed listener"
+        linker = folder/("changed "+label)
         linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
         linker.chmod(0o700)
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as held:
             held.bind(("127.0.0.2", 0))
             target = "4:7f000002:"+str(held.getsockname()[1])
             for changed in (entry, graph):
@@ -4042,7 +4048,14 @@ def listener_commands(folder):
                     assert changed.read_bytes() == saved+b" "
                 finally:
                     changed.write_bytes(saved)
-    print("TCP listener grants passed file and project runs, graph review and exclusive argument checks")
+            if udp:
+                held.setblocking(False)
+                try:
+                    packet = held.recv(64)
+                except BlockingIOError:
+                    continue
+                raise AssertionError(packet)
+    print(flag, "passed file and project runs, graph review and exclusive argument checks")
 
 
 def resolver_commands(folder):
@@ -9281,7 +9294,8 @@ if __name__ == "__main__":
         loopback_commands(folder)
         project_loopback(folder)
         peer_commands(folder)
-        listener_commands(folder)
+        endpoint_commands(folder, udp=False)
+        endpoint_commands(folder, udp=True)
         resolver_commands(folder)
         certificate_cache(folder)
         proof_issue_schedule(folder)

@@ -44,6 +44,7 @@ const i32 TCP_INPUT = 16;
 const i32 PEER_INPUT = 312;
 const i32 LISTEN_INPUT = 314;
 const i32 DNS_INPUT = 315;
+const i32 UDP_INPUT = 316;
 
 const i32 INTERPRET = 17;
 const i32 CHECKED_IR = 195;
@@ -329,6 +330,8 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size==11 && a==45045100 && b==110115045 && c==113117101 && triple(start+9,end)==114121000) { return DNS_INPUT; }
     // --tcp-listen
     if (size==12 && a==45045116 && b==99112045 && c==108105115 && triple(start+9,end)==116101110) { return LISTEN_INPUT; }
+    // --udp-peer
+    if (size==10 && a==45045117 && b==100112045 && c==112101101 && io_read(start+9)==114) { return UDP_INPUT; }
     // --tcp-peer
     if (size==10 && a==45045116 && b==99112045 && c==112101101 && io_read(start+9)==114) { return PEER_INPUT; }
     // --input-tcp
@@ -1617,7 +1620,7 @@ bool peerPin(i32 start,i32 end) {
 }
 
 // Explicit endpoint grants are run-only and distinct from async input.
-bool endpointGrant(i32 key) { return key==PEER_INPUT || key==LISTEN_INPUT || key==DNS_INPUT; }
+bool endpointGrant(i32 key) { return key==PEER_INPUT || key==LISTEN_INPUT || key==DNS_INPUT || key==UDP_INPUT; }
 
 bool validNetworkInput(i32 command,i32 input,bool local) {
     if (endpointGrant(input)) { return local && command==RUN; }

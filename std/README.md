@@ -60,10 +60,11 @@ how many completed before an error. Its `with_connection` helper owns a listener
 local exchange until the handler returns. `with_datagrams` owns a pair
 of bound UDP endpoints and releases them even on a failed exchange.
 [`with_peer`](../docs/seed-platform.md#one-outbound-tcp-peer) supplies a
-`Client` handler with a confirmed outbound stream or
+`Client` handler with a confirmed outbound stream,
 [one accepted stream](../docs/seed-platform.md#one-inbound-tcp-connection)
+or [one connected UDP socket](../docs/seed-platform.md#one-connected-udp-peer)
 under the original deadline and timer. The launcher chooses the exact
-endpoint. The dial callback acquires the stream.
+endpoint. The dial callback acquires the socket.
 Applications supply clock, readiness and I/O callbacks.
 [Handshake and shutdown](../docs/seed-tls.md#drive-a-handshake-or-shutdown)
 use `net.TlsControl` for a single connection or a pair on one thread.
