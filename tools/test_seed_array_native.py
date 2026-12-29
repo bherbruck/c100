@@ -316,7 +316,66 @@ i32 main(){{
     yield "wide_guard", text.replace("tail[1]=42;", "a[512]=1/0;"), ("T0006", "a[512]")
 
 
+def scoped_arrays():
+    # The output lives across the whole literal. Its element temporaries
+    # do not, including borrowed arguments and blocks that emit typedefs.
+    def repeat(value, n=512):
+        return ",".join([value] * n)
+
+    text = f"""module order;
+type Wide=i32[512];
+type Read=fn_ref()->i32;
+i32 invoke(Read f){{return f();}}
+i32 tick(mut i32* n){{*n=*n+1;return *n;}}
+i32 main(){{
+    i32 n=39;
+    i32 bias=41;
+    auto f=fn[&bias]()->i32{{return bias;}};
+    auto row=[42];
+    Wide a=[tick(&mut n),invoke(borrow_fn(f)),tick(&mut n),
+            view(row,0,1)[0],{repeat('0', 507)},tick(&mut n)];
+    auto again=view(row,0,1);
+    #check(a[0]==40 && a[1]==41 && a[2]==41 && a[3]==again[0] && n==42);
+    return a[511];
+}}
+"""
+    yield "wide_order", text, 42
+    yield "wide_early_trap", text.replace("tick(&mut n),invoke(borrow_fn(f))", "1/0,2/0"), ("T0002", "1/0")
+    yield "wide_nonnumeric", f"""module fields;
+struct Cell{{i32 n;}};
+type Fn=fn(i32)->i32;
+enum State{{Off,On}};
+i32 inc(i32 n){{return n+1;}}
+i32 run(){{Fn[512] ops=[{repeat('inc')}];return ops[511](41);}}
+bool yes(){{State[512] states=[{repeat('State.On')}];return states[511]==State.On;}}
+bool flags(){{bool[512] f=[{repeat('true')}];return f[511];}}
+i32 real(){{f64[512] v=[{repeat('42.0')}];return cast<i32>(v[511]);}}
+i32 main(){{
+    Cell c=Cell{{n:42}};
+    Cell[512] a=[{repeat('c')}];
+    c.n=0;
+    #check(run()==42 && yes() && flags() && real()==42);
+    return a[511].n;
+}}
+""", 42
+    # A narrow outer dimension can still have a large logical result.
+    # Reversing rows must read the old destination until both are ready.
+    yield "wide_matrix", f"""module matrix;
+type Row=u16[256];
+type Table=Row[2];
+Table make(){{return [{table(256)},{table(256)}];}}
+void flip(mut Table* a){{*a=[(*a)[1],(*a)[0]];}}
+i32 main(){{
+    Table a=make();a[1][255]=42;
+    flip(&mut a);
+    #check(a[1][255]==255);
+    return cast<i32>(a[0][255]);
+}}
+""", 42
+
+
 def cases():
+    yield from scoped_arrays()
     yield from wide_arrays()
     yield "dispatch", "module example;i32 f(){return 42;} i32 main(){auto a=[f];return a[0]();}", 42
     # Pointer loans are available in the interpreter and static backends.
@@ -410,6 +469,9 @@ def rejection(folder, env):
         ("E0500", "i32 two(slice_mut<i32> a,slice_mut<i32> b){return 0;}"
                   "i32 main(){auto a=[1];auto v=view_mut(a,0,1);return two(v,v);}"),
         ("E0200", f"i32 main(){{u16[513] a={table(513)};return 42;}}"),
+        # Two wide simultaneous values still exceed the independent
+        # 1024 temporary slots, even with scoped literal elements.
+        ("E0200", f"i32 main(){{i32 n=0;i32[512] a=[{','.join(['n']*512)}];auto b=a;return 42;}}"),
         ("E0400", f"i32 main(){{u16[257] a={table(257)};u16[1] b=a;return 42;}}"),
         ("E0500", f"i32 main(){{u16[512] a={table(512)};auto p=&a;a[511]=1;return cast<i32>((*p)[0]);}}"),
         ("E0200", f"i32 main(){{u8[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
