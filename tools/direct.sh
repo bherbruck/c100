@@ -11,13 +11,14 @@ help_text() {
     printf '%s\n' \
         'c100 --help | --version' \
         'c100 ci [--plan] [--opt 2]' \
-        'c100 lock --project DIR --entry --linux-loopback (-o NEW_DIR | --verify DIR)' \
+        'c100 build --project DIR --linux-loopback-tls [--locked DIR] [--opt 0|2] -o FILE' \
+        'c100 run --project DIR --linux-loopback-tls --tls CA CHAIN KEY [--locked DIR] [--opt 0|2]' \
         'c100 build|run --project DIR --linux-loopback [--locked DIR] [--opt 0|2] (build requires -o FILE, run accepts --input-file PATH)' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
-        'c100 lock --project DIR [--entry [--c-api | --async NAME]] (-o NEW_DIR | --verify DIR)' \
+        'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
         'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
         'c100 run|build --project DIR [--locked DIR] [--async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
@@ -407,7 +408,11 @@ case $actions in
     '36 66 68 237'|'36 68 237'|'36 61 '*)
         actions=${actions#36 }
         lock_writer=--linux-loopback-lock
-        project_loopback=1 ;;
+        project_loopback=--linux-loopback-project-locked ;;
+    '44 66 68 237'|'44 68 237'|'44 61 '*)
+        actions=${actions#44 }
+        lock_writer=--linux-loopback-tls-lock
+        project_loopback=--linux-loopback-tls-project-locked ;;
 esac
 case $actions in
     '66 68 237 '*|'68 237 '*)
@@ -1487,7 +1492,7 @@ EOF
             case $actions in
                 68)
                     if [ -n "$project_loopback" ]; then
-                        compile --linux-loopback-project-locked > /dev/null
+                        compile "$project_loopback" > /dev/null
                     elif [ -n "$lock_task" ]; then
                         compile --project-locked --async "$lock_task" > /dev/null
                     else
@@ -2427,7 +2432,7 @@ EOF
     '49 '*|'2 49 '*|'64 50 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
-    '35 '*) if [ -n "$project_loopback" ]; then proof_snapshot; fi ;;
+    '35 '*|'43 '*) if [ -n "$project_loopback" ]; then proof_snapshot; fi ;;
     *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
 esac
 guard_actions=$actions

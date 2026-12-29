@@ -53,6 +53,29 @@ after planning. Plain builds keep their static linker path. The planner
 rejects other input grants, `--linux-loopback`, `--c-api`, `--async`
 and `--print-result` in combination with the TLS profile.
 
+## Use a project entry
+
+Create a project with the example as its entry. Use the same CA, chain
+and key as above. Only the running application receives those files.
+
+```sh
+mkdir -p build/secure-app
+cp examples/network/secure.c100 build/secure-app/main.c100
+cp examples/network/frames.c100 build/secure-app/
+bin/c100 lock --project build/secure-app --entry --linux-loopback-tls -o build/tls-pins
+PATH='' bin/c100 lock --project build/secure-app --entry --linux-loopback-tls --verify build/tls-pins
+bin/c100 build --project build/secure-app --linux-loopback-tls --locked build/tls-pins --opt 2 -o build/tls-app
+build/tls-app --tls "$CA" "$CHAIN" "$KEY"
+bin/c100 run --project build/secure-app --linux-loopback-tls --locked build/tls-pins --tls "$CA" "$CHAIN" "$KEY"
+```
+
+The [project snapshot rules](seed-platform.md#use-a-project-entry) apply.
+Use the TLS flag on every command, even when supplying a reviewed lock.
+Lock verification checks the TLS declarations and the source graph.
+A mismatched lock stops compilation. A changed entry, dependency or
+lock detected after linking stops launch or publication. Executable
+caches and certificate proof requests are unavailable in this profile.
+
 ## Raw compiler interface
 
 The project flags are `--linux-loopback-tls-project`,

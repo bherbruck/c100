@@ -58,7 +58,7 @@ and tools stable throughout. Changes after the final check can go undetected.
 
 This profile accepts one optional runtime file path on `run` and rejects
 async tasks, result printing, executable caches, C API exports, certificate
-requirements and TLS. Use the separate [TLS file commands](seed-tls.md)
+requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
 for an OpenSSL-backed example.
 
 ## Run from the checkout

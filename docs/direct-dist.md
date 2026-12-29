@@ -1033,7 +1033,7 @@ the narrow Linux socket and file interface. The
 [loopback walkthrough](seed-platform.md#use-a-project-entry) shows how
 to lock the application, verify its dependencies and grant a read-only
 file. No foreign adapter or C compiler is needed. For TLS, use the separate
-[file-based OpenSSL 3 profile](seed-tls.md) and explicit certificate grants.
+[OpenSSL 3 profile](seed-tls.md#use-a-project-entry) and explicit certificate grants.
 
 ## Replay a numerical counterexample
 
