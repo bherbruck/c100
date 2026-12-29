@@ -2081,6 +2081,10 @@ i32 tooLow(i32 x){if(x< -1073741825 || x>=1073741824){return 0;}return x*2;}
 i32 weakOr(i32 x){if(512<=x || x<8704){return 270336+2*(x-512);}return 0;}
 i32 skipped(i32 x,bool run){if(run){if(x<512||x>=8704){return 0;}}return 270336+2*(x-512);}
 i32 stale(i32 x,i32 y){if(x<512||x>=8704){return 0;}x=y;return 270336+2*(x-512);}
+i32 half(i32 x,i32 y){if(x>=y||y>1073741824||x< -1073741824){return 0;}return 2*x;}
+i32 weakLink(i32 x,i32 y){if(x>y||y>1073741824||x< -1073741824){return 0;}return 2*x;}
+i32 opposite(i32 x,i32 y){if(x<=y||y< -1073741825||x>=1073741824){return 0;}return 2*x;}
+i32 unsafe(i32 x,i32 y){if(x<y||y< -1073741825||x>=1073741824){return 0;}return 2*x;}
 i32 linked(i32 i,i32 end){if(i<0 || i>=end || end>8){return 0;}return 100+2*i;}
 i32 badLink(i32 i,i32 end,i32 fresh){if(end>8){return 0;}end=fresh;if(i<0 || i>=end){return 0;}return 100+2*i;}
 i32 inverse(i32 x){if(x>= -1073741823&&x<=1073741824){return x*(-2);}return 0;}
@@ -2099,24 +2103,23 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
     for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
         results = compare(path, *flags, status=int(bool(flags)))
         for data in results:
-            for fn in ("rowIndex", "byteIndex", "low", "inverse", "wide"):
+            for fn in ("rowIndex", "byteIndex", "low", "inverse", "wide", "half", "opposite"):
                 expected = 3 if fn in ("rowIndex", "byteIndex") else 1
                 assert [g["status"] for g in rows(data, fn)] == ["proved"] * expected, fn
             for fn in ("under", "offset", "narrow"):
                 goals = rows(data, fn)
                 assert goals[0]["enforcement"] == mode and goals[-1]["status"] == "proved", fn
-            for fn in ("overflow", "negative", "coprime", "weak", "tooLow", "weakOr",
+            for fn in ("overflow", "negative", "coprime", "weak", "tooLow", "weakOr", "weakLink", "unsafe",
                        "skipped", "stale", "badLink", "below", "trap", "wideBad"):
                 assert rows(data, fn)[-1]["enforcement"] == mode, fn
-        # Signed negative divisors and linked bounds on a product
-        # are still less precise in the standalone checker.
+            assert [g["status"] for g in rows(data, "linked")] == ["proved", "proved"]
         assert rows(results[1], "signed")[-1]["status"] == "proved"
-        assert [g["status"] for g in rows(results[1], "linked")] == ["proved", "proved"]
 
     for data in compare(path, "--timeout", "0"):
         assert data["timeout"] and not data["proved"] and not data["refuted"]
 
     for call in ("overflow 0 536870735", "negative 0 536870736", "coprime 536870735 1",
+                 "weakLink 1073741824 1073741824", "unsafe -1073741825 -1073741825",
                  "weak 1073741824", "tooLow -1073741825", "weakOr 1073742336",
                  "skipped 1073742336 false", "stale 512 1073742336", "badLink 1073741824 1 2147483647",
                  "below -1073741824", "trap 128 1", "wideBad 9223372036854775808",

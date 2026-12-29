@@ -30167,9 +30167,10 @@ bool ivScaledOffset(i32 ty,i32 ref) {
 bool ivRangeFits(i32 ty,i32 ref) {
     ivSet(IV_RELATIONS,96);
     if (ivFitsRange(ty,ivLimits(ref,0,false))) { return true; }
-    if (integerWidth(ty)>=0 || (ivTerm(ref,0)!=43 && ivTerm(ref,0)!=45)) { return false; }
+    i32 op=ivTerm(ref,0);
+    if (integerWidth(ty)>=0 || (op!=43 && op!=45 && op!=42)) { return false; }
     ivSet(IV_RELATIONS,96);
-    return ivFitsRange(ty,ivLimits(ref,0,true)) || ivScaledOffset(ty,ref);
+    return ivFitsRange(ty,ivLimits(ref,0,true)) || (op!=42 && ivScaledOffset(ty,ref));
 }
 
 // Prove a nonnegative signed input or result on the continuing path,

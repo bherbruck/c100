@@ -913,6 +913,24 @@ The `guarded_intervals` tests check stale and skipped guards, strict
 diagnostics, original trap spans, and all 65,536 input pairs for each
 of 20 two-variable signed byte expressions.
 
+### Products bounded through another signed snapshot
+
+The standalone checker now retries a signed product with the same
+one-link rule used for sums and differences. For example, given
+`x>=-1073741824`, `x<y` and `y<=1073741824`, the product `2*x` fits
+in `i32`. Allowing equality in the second comparison admits
+`x=y=1073741824`, which traps. The product uses the existing rectangle
+of possible operand values and checks all four corners. Its proof
+does not use the offset rule.
+
+On `8ba14685` the retry adds nine standalone proofs and loses none.
+The report has 5,170 proved, five refuted and 4,842 unknown out of
+10,017 visits. All nine additional formulas pass the same independent
+satisfiability and implication checks. These are loop products in
+`certCheckCuts`, `certCheckWindow`, `certCheckFold` and `certCheckCalls`.
+Stage zero still cannot establish those bounds. The comparison now
+has 80 stage-zero-only and 51 standalone-only proofs.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
