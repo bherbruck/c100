@@ -410,6 +410,14 @@ parent for an upper bound on length. It stops at a field selection.
 A three-byte view of one packet gives no guarantee that the original
 slice holds three packets.
 
+The loop-free verifier can prove a constant-width interval
+`[i, i + n)` or `[i, n + i)` for a `usize` name and a literal width.
+For instance, `if (i < 4)` permits `view(packet.bytes, i, i + 1)`.
+The verifier checks addition for overflow, verifies that both endpoints
+use the same value of `i`, and proves that `i` fits within the length
+minus the width. The width must fit before subtraction. A write to `i`
+can invalidate the guard. Runtime bounds checks still apply.
+
 For a loop with `#decreases`, guard the index with the length of the
 sequence being indexed. The verifier checks the view bounds and the
 loop's progress separately. Bounds it cannot establish give `E0700`.

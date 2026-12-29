@@ -79,9 +79,31 @@ i32 main(){
 }
 """
 
+WINDOWS = TYPES + """
+#terminates void f(Doc d,usize i){
+    if(i<4){auto x=view(d.rows[1].data,i,i+1);}
+}
+#terminates void g(Doc d,usize i){
+    if(i<=2){auto x=view_mut(d.rows[1].data,i,2+i);}
+}
+#terminates void empty(Doc d,usize i){
+    if(i<=4){auto x=view(d.rows[1].data,i,i+0);}
+}
+i32 main(){
+    auto d=Doc{rows:[Row{data:[1,2,3,4]},Row{data:[5,6,7,8]}]};
+    f(d,3);f(d,4);g(d,2);g(d,3);empty(d,4);
+    return 42;
+}
+"""
+
 # Every index must be safe even for an empty view and for the
 # independently evaluated array which supplies an endpoint.
 BAD = [
+    "void f(Doc d,usize i){if(i<4){i=4;auto x=view(d.rows[1].data,i,i+1);}}",
+    "void f(Doc d,usize i){if(i<4){auto x=view(d.rows[2].data,i,i+1);}}",
+    "void f(Doc d,usize i){if(i<4){auto x=view_mut(d.rows[1].data,i,2+i);}}",
+    "void f(Doc d,usize i){if(i<4){auto x=view(d.rows[1].data,i,i+18446744073709551615);}}",
+    "void f(Doc d,usize i,usize j){if(i<4){auto x=view(d.rows[1].data,j,i+1);}}",
     "void f(Doc d){auto x=view(d.rows[2].data,0,0);}",
     "void f(Doc d){auto x=view(d.rows[0].data,0,d.rows[2].data.len);}",
     "void f(Doc d){auto x=view_mut(d.rows[0].data,4,3);}",
@@ -140,11 +162,7 @@ if __name__ == "__main__":
         for cc in STAGES[1:]:
             assert not run(cc, "emit-c", src, status=1, env=NO_TOOLS)[0]
 
-        # Arithmetic on both endpoints can exceed the seed's proof language.
-        src.write_text(TYPES + "#terminates void f(Doc d,usize i){if(i<4){"
-                       "auto x=view(d.rows[1].data,i,i+1);}}")
-        check(src, stages=STAGES[:1])
-        check(src, "E0700", stages=STAGES[1:])
+        compare(src, out, WINDOWS)
 
     print(f"Seed projected proofs passed for shared and mutable views, {len(BAD)} E0700 cases "
-          "and one conservative rejection")
+          "and guarded constant-width intervals")
