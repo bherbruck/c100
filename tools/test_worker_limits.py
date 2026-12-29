@@ -409,7 +409,8 @@ def cpu_jobs(folder, stream, tools, observe, threads=False):
                     ["--threads", "--async", "pair", "--input-hex", "41"],
                     ["--threads", "--async", "pair", "--stdin", "--stdin"],
                     ["--threads", "--async", "pair", "--print-result"],
-                    ["--threads-project", "--async", "pair"],
+                    ["--threads-project-result", "--async", "pair"],
+                    ["--threads-lock-project", "--async", "pair", "--stdin"],
                     ["--threads-once", "--async", "pair"]):
             assert not command([stream, *bad], sample, 2)
     pair = bind("pair")

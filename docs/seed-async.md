@@ -85,13 +85,15 @@ an optional `--print-result` last. Use a single module or prefix
 `--async` with `--modules`, `--locked`, `--project` or `--project-locked`.
 The last two modes require the usual directory descriptors.
 
-For a single module, `bin/c100-ir --threads --async NAME [--stdin]`
-selects the reusable Linux thread pool for ordinary joined scalar maps and
-parallel blocks. The checked `threadTaskOptions` policy accepts just these
-two forms. Without `--stdin`, the byte source is empty. Multi-module and
-project inputs, result printing, scripts and file or TCP inputs remain
-outside this profile. The higher-level `c100` command still rejects
-`--threads` together with `--async`. An ordinary batch waits synchronously.
+The installed [file and project commands](direct-dist.md#run-a-suspending-cpu-pair)
+accept `--threads --async NAME [--stdin]` to select the reusable Linux
+thread pool. The checked `threadTaskOptions` policy uses the same suffix
+`--async NAME [--stdin]` after one of three raw IR selectors. Choose
+`--threads` for a single module, `--threads-project` for a directory or
+`--threads-project-locked` for its locked graph. The directory forms keep
+the usual descriptors. Without `--stdin`, the byte source is empty.
+Result printing, scripts, file and TCP inputs remain outside this
+profile. An ordinary batch waits synchronously.
 Use [`await parallel`](#shared-memory-pair-continuations) to let the
 cooperative dispatcher run other tasks while two CPU jobs finish.
 
@@ -188,7 +190,8 @@ checks, staging, trap reporting and teardown.
   and Linux thread tickets. The test driver selects the task constructor
   identified by the same project's `--async` build and runs it on the
   emitted FIFO executor in place of the synchronous entry. This is a
-  test-only binding. Combining the flags on the CLI remains unsupported.
+  test-only binding. The [installed profile](#shared-memory-pair-continuations)
+  emits its task entry and CPU joins directly.
 
 1. The C100 coordinator admits one pair at a time and rejects an invalid
    width, a concurrent submission, an old batch number or premature
@@ -271,7 +274,7 @@ echo $?
 The expected status is 42. Each job sees a copied scalar. The two
 destination updates remain conditional on successful ordered completion.
 
-In this raw Linux x86-64 profile the experimental statement
+In the installed Linux x86-64 thread profile the experimental statement
 [`await parallel`](../spec/grammar.md#suspending-pair-extension) suspends
 the calling task while its two jobs run. Build the [cancellation and
 reuse example](../tests/parallel/cpu_await.c100) directly.
@@ -421,8 +424,8 @@ fiber scheduler. It checks the same eight dispatches, seven virtual ticks
 and result 42 using the ordinary checked serial batch.
 
 These are private tests. The adapter supplies no portable log format or
-CLI. Extending the raw thread statement to other backends still needs
-checked continuation lowering there, editor and project support,
+CLI. Extending the thread statement to other backends still needs
+checked continuation lowering there, editor support,
 live-generation pinning, general admission and replay of the complete
 installed scheduler protocol including worker loss and failed startup. Virtual timers
 provide no wall-clock bound. The thread prototype below still uses

@@ -562,6 +562,10 @@ def input_selectors(folder):
     planner = folder / "bin/c100-plan"
     for raw, expected in (
         ("lock --project root --entry --async job -o pins", "8 3 0 8 68:6 66 68 237"),
+        ("lock --project root --entry --threads --async job -o pins", "9 3 0 9 298:0 68:7 66 68 237"),
+        ("run src --threads --async job --stdin", "6 0 0 0 298:0 23:5 14:0 291 295 8 10 12"),
+        ("build --project app --threads --async job --locked pins -o out",
+         "10 3 8 10 298:0 23:6 61 290 295 8 10 11"),
         ("lock --project root --entry --freestanding --target aarch64-linux-gnu --verify pins",
          "9 3 9 0 273:0 68 237"),
         ("prove --project root --entry --async job --certify half --strict --proof-cache cache -o art --json",
@@ -610,7 +614,8 @@ def input_selectors(folder):
         path.chmod(0o700)
     for fields in ("150:2 23:3 1", "23:0 1", "13: 1", "127:-1 1", "23:02 1",
                    "150:2:2 1", "44:2 1", "999:1 1", "23:2", "45:2 1", "36:0 1", "272:0 1",
-                   "47 1 2 2", "5 8 10 12", "7 9 10 11", "291", "294 5 8 10 12"):
+                   "47 1 2 2", "5 8 10 12", "7 9 10 11", "291", "294 5 8 10 12", "298:0 1",
+                   "298:0 23:2 294 8 10 12", "298:0 23:2 295 8 10 12"):
         proc = subprocess.run([proxy / "c100", "check", "app"], cwd=proxy,
                               env={"PATH": "", "FIELDS": fields}, capture_output=True, timeout=5)
         assert proc.returncode == 2 and not proc.stdout and not (proxy / "invoked").exists(), (fields, proc)
@@ -7248,7 +7253,7 @@ def thread_commands(folder):
         assert not invoke("run",*target,"--threads","--print-result",status=1)
     lib.write_bytes(prior)
     for target in (file,project):
-        for bad in (["--threads"],["--async","entry"],["--linux-loopback"],
+        for bad in (["--threads"],["--async","entry","--print-result"],["--linux-loopback"],
                     ["--cache",root/"cache","--cache",root/"cache"],["--c-api"],["--freestanding"],
                     ["--c-object",root/"app.o"]):
             assert not invoke("build",*target,"--threads",*bad,"-o",out,status=2)
@@ -7309,6 +7314,96 @@ def thread_commands(folder):
             finally:
                 lib.write_bytes(prior)
     print("Threaded file and project commands preserve pinned graphs and reject mixed backends")
+
+
+def async_thread_commands(folder):
+    """Real suspended pairs in an import, including lock and launch review."""
+    import shutil
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder, prefix="async team ") as where:
+        root = Path(where)
+        app = root / "project"
+        app.mkdir()
+        entry, lib = app/"main.c100", app/"cpu_await.c100"
+        pins, pin, out = root/"pins", root/"file.lock", root/"app"
+        helper, body = (BUILD.parent/"tests/parallel/cpu_await.c100").read_text().split("async i32 run()")
+        lib.write_text(helper.replace("#effects", "pub #effects"))
+        entry.write_text("module app; import cpu_await; async i32 run()"+
+                         body.replace("solve(", "cpu_await.solve(")+"""
+async i32 read_one() {
+    match (await read_byte()) {
+        None => { return 1; }
+        Some(value) => { #check(value == 65); }
+    }
+    return await run();
+}
+""")
+        project, file = ["--project", app], [entry, "--root", app]
+        task = ["--threads", "--async", "run"]
+        stdin = ["--async", "read_one", "--stdin", "--threads"]
+
+        def call(*args, status=0, **extra):
+            result = subprocess.run([cli,*args], cwd=root, input=b"A", capture_output=True,
+                                    env=dict(os.environ, **extra), timeout=45)
+            assert result.returncode == status and not result.stdout, (args, result)
+            if status in (0,42):
+                assert not result.stderr, result
+            return result.stderr
+
+        call("lock", *project, "--entry", *task, "-o", pins)
+        call("lock", *project, "--entry", *task, "--verify", pins)
+        call("lock", *file, *task, "-o", pin)
+        project_pin = pins/"main.c100.lock"
+        assert pin.read_bytes() == project_pin.read_bytes() and b"cpu_await" in pin.read_bytes()
+        locked, pinned = [*project,"--locked",pins], [*file,"--locked",pin]
+        for target, flags in ((project, task), (file, stdin), (locked, stdin), (pinned, task)):
+            call("run", *target, *flags, "--opt", "0", status=42)
+        for target, flags, opt in ((locked, task, "2"), (pinned, stdin, "0")):
+            call("build", *target, *flags, "--opt", opt, "-o", out)
+            cmd = [out]
+            trace = root/"trace"
+            if shutil.which("strace"):
+                cmd = ["strace","-f","-qq","-e","trace=clone,fork,vfork","-o",trace,out]
+            result = subprocess.run(cmd, input=b"A", capture_output=True, timeout=15)
+            assert (result.returncode, result.stdout, result.stderr) == (42,b"",b""), result
+            if len(cmd)>1:
+                calls = trace.read_text()
+                assert calls.count("CLONE_THREAD")==2 and "fork(" not in calls, calls
+
+        out.write_bytes(b"previous")
+        prior = lib.read_bytes()
+        for target in (locked, pinned):
+            assert b"E0600" in call("run", *target, "--async", "run", status=1)
+            for bad in (["--cache",root/"cache"], ["--serial"], ["--print-result"],
+                        ["--input-file"], ["--input-tcp"], ["--input-hex","aa"],
+                        ["--require-cert","solve","cert"], ["--c-api"], ["--threads"]):
+                call("build", *target, *task, *bad, "-o", out, status=2)
+            call("run", *target, "--trace", *task, status=2)
+        for flags in (["--threads"], ["--serial","--async","run"], [*task,"--stdin"]):
+            call("lock", *file, *flags, "-o", out, status=2)
+        for target in (file, [*project, "--entry"]):
+            bad = root/"bad"
+            assert b"E0400" in call("lock", *target, "--threads", "--async", "missing", "-o", bad, status=1)
+            assert not bad.exists()
+        assert out.read_bytes() == b"previous"
+        lib.write_bytes(prior+b" // stale")
+        assert b"E0304" in call("lock", *project, "--entry", *task, "--verify", pins, status=1)
+        for target in (locked, pinned):
+            assert b"E0304" in call("build", *target, *task, "-o", out, status=1, C100_LLC="/missing")
+        lib.write_bytes(prior)
+        # Race the final graph and source checks after a successful link.
+        ld = root/"linker"
+        ld.write_text('#!/bin/sh\nset -eu\n"$REAL_LD" "$@"\nprintf " " >> "$MUTATE"\n')
+        ld.chmod(0o700)
+        for target, path in ((file,lib), (project,lib), (locked,project_pin), (pinned,entry)):
+            original = path.read_bytes()
+            for verb, dest in (("run", []), ("build", ["-o",out])):
+                call(verb, *target, *task, *dest, status=2, C100_LD=ld, MUTATE=path,
+                     REAL_LD=shutil.which(os.environ.get("C100_LD","ld")))
+                assert path.read_bytes() == original+b" " and out.read_bytes() == b"previous"
+                path.write_bytes(original)
+        assert not (root/"cache").exists() and not list(root.glob(".c100.*"))
+    print("Async CPU joins held imports, lock receipts and publication through final review")
 
 
 def locked_launch_edits(folder):
@@ -9450,6 +9545,7 @@ if __name__ == "__main__":
         native_publication_races(folder)
         locked_launch_edits(folder)
         thread_commands(folder)
+        async_thread_commands(folder)
         threaded_native_tests(folder)
         manifest_commands(folder)
         manifest_lint(folder)

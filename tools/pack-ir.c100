@@ -5384,12 +5384,18 @@ isize probeTicket(usize handle,isize expected,isize timeout,usize reader,
     return -1;
 }
 
-// Raw single-module LLVM only. This prefix never grants a directory,
-// script, file, socket, worker count override or alternate result ABI.
+// Match the exact reader, retaining directory and graph lock checks.
+// No script, file, socket, worker-count override or alternate result ABI.
+// Lock creation is a static pass with no input grant.
 bool threadTaskOptions(usize argc,usize argv,TaskOption matches,ArgumentWord word,
                        ArgumentByte read,SelectTask select) {
-    if ((argc!=4 && argc!=5) || argv==0 || !matches(argv,1,98) ||
-        !matches(argv,2,4)) { return false; }
+    if ((argc!=4 && argc!=5) || argv==0 || !matches(argv,2,4)) { return false; }
+    usize profile=0;
+    if (matches(argv,1,98)) { profile=156; }  // --threads
+    if (matches(argv,1,99)) { profile=15; }   // --threads-project
+    if (matches(argv,1,100)) { profile=18; }  // --threads-project-locked
+    if (matches(argv,1,101) && argc==4) { profile=17; } // --threads-lock-project
+    if (profile==0) { return false; }
     usize name=word(argv,3);
     if (name==0 || read(name,0)==0 || read(name,0)==45) { return false; }
     isize source=0;
@@ -5397,7 +5403,7 @@ bool threadTaskOptions(usize argc,usize argv,TaskOption matches,ArgumentWord wor
         if (!matches(argv,4,6)) { return false; }
         source= -1;
     }
-    select(argv,3,156,source,false);
+    select(argv,3,profile,source,false);
     return true;
 }
 

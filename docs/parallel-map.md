@@ -78,7 +78,7 @@ selection follows the [ordinary map rules](seed-parallel-map.md).
 Live calls hold one generation for both jobs through publication.
 The ordinary block does not suspend the caller or produce handles.
 The experimental [`await parallel` statement](seed-async.md#shared-memory-pair-continuations)
-adds suspension and cancellation to the raw single-module thread profile.
+adds suspension and cancellation to the installed async thread profile.
 General admission and backend parity remain open under
 [#13](https://github.com/bherbruck/c100/issues/13).
 For larger batches or jobs requiring explicit data marshalling, use

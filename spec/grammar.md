@@ -75,9 +75,10 @@ stmt        = awaitedPair | ... ;
 awaitedPair = "await" pair ;
 ```
 
-Only the installed Linux x86-64 single-module
-`c100-ir --threads --async NAME [--stdin]` profile supports this
-experimental statement. The closing brace ends the statement. In the
+The experimental statement requires the installed Linux x86-64
+[threaded async profile](../docs/direct-dist.md#run-a-suspending-cpu-pair).
+Use `--threads --async NAME [--stdin]` on a file or project build or run,
+or on a single module with `c100-ir`. The closing brace ends the statement. In the
 installed checker it requires an async body (E0400) and the selected
 profile (E0600). It adds suspension to the ordinary pair checks and
 effects. The two jobs always join. Cancellation suppresses publication.
