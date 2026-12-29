@@ -431,12 +431,13 @@ if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
 # Equal bytes need not imply equal behavior. Keep both stage launchers
 # identical but discard LLVM output when invoked as the third generation.
 case "$ALTER/${2##*/}" in
-    replay/stage[23]|library/stage[23])
+    replay/stage[23]|library/stage[23]|policy/compare-pack|policy-final/compare-pack|policy-final/pack)
         mv "$2" "$2.real"
         cat > "$2" <<'WRAPPER'
 #!/bin/sh
 case "$ALTER/${0##*/}/$1" in
     replay/stage3/--test-print-result) exit 0 ;;
+    policy/compare-pack/--archive|policy-final/pack/--archive) echo changed; exit 0 ;;
     library/stage3/--project-locked-emit-llvm) echo changed; exit 0 ;;
 esac
 case "$0" in */bin/c100-ir) exec "${0%/bin/c100-ir}/stage3.real" "$@" ;; esac
@@ -449,11 +450,13 @@ esac
     shim.chmod(0o700)
     log = folder / "linked"
     linker = dict(C100_LD=str(shim), REAL=env["C100_LD"], LOG=str(log))
-    for mismatch in ("stage3", "compare-c100-plan", "replay", "library"):
+    for mismatch in ("stage3", "compare-c100-plan", "replay", "library", "policy", "policy-final"):
         reason = rebuild("-o", dest, ALTER=mismatch, CHMOD=shutil.which("chmod"), **linker)
         assert b"self-rebuild mismatch" in reason, reason
         if mismatch == "replay":
             assert b"add_overflow.c100 --test-print-result out" in reason, reason
+        if mismatch.startswith("policy"):
+            assert b"self-rebuild mismatch regenerated runtime" in reason, reason
         if mismatch == "library":
             assert b"self-rebuild mismatch library IR" in reason, reason
         assert not dest.exists() and inventory(install) == original
@@ -464,7 +467,7 @@ esac
     rebuild("-o", dest.name, status=0, ALTER="stage1", **linker)
     assert stale.read_bytes().endswith(b"stale")
     linked = log.read_text().splitlines()
-    assert linked[:3] == ["stage1", "stage2", "stage3"], linked
+    assert linked[:4] == ["stage1", "stage2", "compare-pack", "stage3"], linked
     for tool in ["pack", "package", "gzip", "c100-plan", "c100-lsp", "c100-fmt"]:
         if tool in ("pack", "package", "gzip") or (dest / "bin" / tool).exists():
             assert linked.count(tool) == linked.count("compare-" + tool) == 1, linked

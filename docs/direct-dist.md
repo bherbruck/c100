@@ -2622,8 +2622,18 @@ bin/c100 self-rebuild -o ../c100-next
 ../c100-next/bin/c100 self-rebuild --verify
 ```
 
-The C100 command planner requests three compiler generations from the
-shipped `compiler/seed.c100`. Stage 1 may differ after an emitter change.
+The C100 command planner requests three compiler generations. The
+first two use the shipped `compiler/seed.c100`. Stage 1 may differ
+after an emitter change. Stage 2 compiles `tools/pack-ir.c100` and
+uses the resulting program and LLVM module to [regenerate the checked
+runtime functions](seed-parallel-map.md#regenerate-the-checked-functions)
+inside a private copy of the compiler. The entire regenerated file
+must match the original before it becomes the input to stage 3.
+Stage 3 builds its own generator, repeats the regeneration and verifies
+the original templates. A mismatch or unexpected diagnostic blocks
+publication. The compiler includes platform-specific LLVM templates
+alongside the generated C100 functions. Both remain trusted inputs.
+
 The LLVM IR, object files and static executables from stages 2 and 3
 must match. Both stages also interpret and translate the same 26
 acceptance cases. The adapter compares exit status, standard output

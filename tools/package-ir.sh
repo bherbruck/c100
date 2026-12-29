@@ -257,7 +257,8 @@ link_module() {
         "$work/bin/c100-plan") tool=direct ;;
         "$work/bin/c100-lsp") tool=editor ;;
         "$work/bin/c100-fmt") tool=format ;;
-        "$work/pack") tool=pack-ir ;;
+        # Stage 2 already built the generator used to produce stage 3.
+        "$work/pack") compare_module "$work/compare-pack" "$1"; return ;;
         "$work/package") tool=package ;;
         "$work/gzip") tool=gzip ;;
         "$work/mid"|"$work/modules") return 0 ;;
@@ -267,6 +268,23 @@ link_module() {
     "$stage2" --compiler < "$work/tools/$tool.c100" > "$other.ll"
     assemble "$other"
     compare_module "$other" "$1"
+}
+
+# PKE1 rewrites every generated policy block from the checked C100
+# functions in the packer's LLVM module. Never update the source snapshot.
+runtime_frame() {
+    printf '%s' "$1" > "$work/templates"
+    cat "$src" >> "$work/templates"
+    printf '\000' >> "$work/templates"
+    cat "$2.ll" >> "$work/templates"
+    printf '\000END1' >> "$work/templates"
+}
+regenerate_runtime() {
+    runtime_frame PKE1 "$1"
+    "$1" --archive < "$work/templates" > "$2" 2> "$work/runtime.err" ||
+        fail 'runtime regeneration failed'
+    [ ! -s "$work/runtime.err" ] && cmp "$src" "$2" >&2 ||
+        fail 'self-rebuild mismatch regenerated runtime'
 }
 
 src=$work/compiler/seed.c100
@@ -312,7 +330,16 @@ if [ -n "$self" ]; then
                 [ "$count" -le 3 ] || fail 'too many rebuild stages'
                 previous=$current
                 current=$work/stage$count
-                "$previous" --compiler < "$src" > "$current.ll"
+                if [ "$count" = 3 ]; then
+                    # Build the actual release compiler from the regenerated
+                    # source. The checked-in copy remains an independent gate.
+                    "$previous" --compiler < "$work/tools/pack-ir.c100" > "$work/compare-pack.ll"
+                    assemble "$work/compare-pack"
+                    regenerate_runtime "$work/compare-pack" "$work/runtime-stage2.c100"
+                    "$previous" --compiler < "$work/runtime-stage2.c100" > "$current.ll"
+                else
+                    "$previous" --compiler < "$src" > "$current.ll"
+                fi
                 assemble "$current" ;;
             compile/82)
                 [ "$count" = 3 ] || fail 'incomplete rebuild'
@@ -347,13 +374,14 @@ fi
 # this verifier from the included source, without a prebuilt generator.
 "$compiler" --compiler < "$work/tools/pack-ir.c100" > "$work/pack.ll"
 link_module "$work/pack"
-# The seed source and the packer's compiled module travel as a framed pair.
-# PKC1 requires a silent comparison. Never accept regenerated text here.
-printf 'PKC1' > "$work/templates"
-cat "$src" >> "$work/templates"
-printf '\000' >> "$work/templates"
-cat "$work/pack.ll" >> "$work/templates"
-printf '\000END1' >> "$work/templates"
+# Independently reproduce the source with the final compiler and
+# generator. Keep silent PKC1 validation on the original pair as well.
+if [ -n "$self" ]; then
+    regenerate_runtime "$work/pack" "$work/runtime-stage3.c100"
+    cmp "$work/runtime-stage2.c100" "$work/runtime-stage3.c100" >&2 ||
+        fail 'self-rebuild mismatch runtime generations'
+fi
+runtime_frame PKC1 "$work/pack"
 "$work/pack" --archive < "$work/templates" > "$work/verified" || fail "stale policy or LLVM templates"
 [ ! -s "$work/verified" ] || fail "unexpected template verifier output"
 

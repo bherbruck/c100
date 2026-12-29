@@ -356,7 +356,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             next
         }
         if ((!self && allowed($2) && $2 !~ /\/c100-lsp$/) ||
-            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|gzip|package|compare-package|compare-gzip)$/)) {
+            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|gzip|package|compare-package|compare-gzip|compare-pack)$/)) {
             if (self && $2 ~ /\/stage[123]$/) {
                 if (NF!=7 || $4!=$2) reject()
                 stage=substr($2,length($2))
@@ -385,6 +385,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 verifier=1
                 if ($2 ~ /gzip$/) gzipRuns++
                 else tarRuns++
+            }
+            if (self && $2 ~ /\/compare-pack$/) {
+                if (NF!=7 || $4!=$2 || $6!="--archive") reject()
+                verifier=1
+                regenerated++
             }
             if ($2 ~ /\/pack$/) {
                 if (NF!=7 || $4!=$2 || $6!="--archive") reject()
@@ -459,7 +464,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
-        if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
+        if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1)) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
             if (replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || replay[stage,"--project-locked-emit-llvm"]!=1 ||
@@ -474,8 +479,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
-        if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 35+4*26 : 19)+89) exit 1
+        if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 37+4*26 : 19)+89) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
