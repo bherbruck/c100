@@ -531,6 +531,11 @@ editor mode. Ten callbacks read and clear the count, wait, read
 the saved status, open, inspect and close a descriptor, read saved
 and current fields and abort on invalid queries. Tests inject
 interrupted and failed waits, failed opens and failed stat calls.
+The compiler-only `//+rows` block stages the matching watch records.
+Four scalars provide the table, directory, name and open result. Six
+callbacks read the count, stage metadata, read and store path bytes,
+publish the count and abort. A missing terminator or full table cannot
+advance the visible count.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
