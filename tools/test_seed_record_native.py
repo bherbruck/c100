@@ -171,6 +171,40 @@ i32 main() {
 }
 """
 
+ALLOCATED_ROWS = CALLBACK_ROW_TYPES + """
+type Table=Right[2];
+type Functions=Step[2];
+own Table* save(Left[2] rows){return alloc(rows);}
+i32 invoke(own Functions* p){
+    auto ops=*p;
+    free(p);
+    return ops[1](41);
+}
+i32 main() {
+    Left row=[Some(dec),Some(inc)];
+    Left[2] grid=[row,row];
+    Op[2] ops=[dec,inc];
+    auto p=save(grid);
+    grid[1][1]=None;
+    auto copy=*p;
+    free(p);
+    #check(apply(copy[1][1],41)==42 && invoke(alloc(ops))==42);
+    arena r{
+        mut Right* q=alloc(r,row);
+        mut Functions* ops2=alloc(r,ops);
+        (*q)[1]=None;
+        (*ops2)[1]=dec;
+        #check(apply((*q)[1],1)== -1 && (*ops2)[1](43)==42);
+    }
+    #check(ops[1](41)==42);
+    own Right* saved=alloc(row);
+    Right stored=*saved;
+    free(saved);
+    return apply(stored[1],41);
+}
+"""
+
+
 CALLBACK_GRID = CALLBACK_ROW_TYPES + """
 i32 main() {
     Left row=[None,Some(inc)];
@@ -581,6 +615,16 @@ i32 main(){
 TAG_NESTED_TRAP = TAG_NESTED.replace("return step(41);}None=>{return -4;", "return step(0);}None=>{return -4;")
 
 TAG_NESTED_ERRORS = [
+    ("E0400", "type A=fn(i32 x)->i32 #requires(x>0);type B=fn(i32 y)->i32 #requires(y>1);"
+              "type T=Option<B>[2];void bad(Option<A>[2] a){own T* p=alloc(a);free(p);}"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;type T=B[2];"
+              "void bad(A[2] a){arena r{mut T* p=alloc(r,a);}}"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(i32)->i32;type T=B[1];"
+              "void bad(A[2] a){own T* p=alloc(a);free(p);}"),
+    ("E0500", "type A=fn(i32)->i32;type B=fn(i32)->i32;type T=Option<B>[2];"
+              "void bad(Option<A>[2] a){own T* p=alloc(a);auto v=&*p;free(p);auto c=*v;}"),
+    ("E0500", "type A=fn(i32)->i32;type B=fn(i32)->i32;type T=Option<B>[2];"
+              "void bad(Option<A>[2] a){own T* p=alloc(a);free(p);auto v=*p;}"),
     # All conversions remain invariant through a tagged array or view.
     ("E0400", "type A=fn(i32 x)->i32 #requires(x>0);type B=fn(i32 y)->i32 #requires(y>1);"
               "void invoke(slice_mut<Option<B>> b){}void bad(Option<A>[2] a){invoke(view_mut(a,0,2));}"),
@@ -987,6 +1031,9 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "allocated_callbacks", ALLOCATED_ROWS, 42
+    yield "allocated_callbacks_trap", ALLOCATED_ROWS.replace("apply(stored[1],41)", "apply(stored[2],1/0)"), (
+        "T0006", "stored[2]")
     yield "tag_rows_callback", CALLBACK_ROWS, 42
     yield "tag_rows_callback_grid", CALLBACK_GRID, 42
     yield "tag_rows_callback_trap", CALLBACK_ROWS.replace("apply(row[1],41)", "apply(row[1],0)"), (

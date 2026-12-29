@@ -3297,6 +3297,17 @@ def packet_row_reload(exe, source, tools):
     ), ("rows[1][1]=Err([7,8])", "rows[1][2]=Err([7,1/0])", "rows[1][2]"), ("7,42]", "7,43]"))
 
 
+def allocated_row_reload(exe, source, tools):
+    from test_seed_record_native import ALLOCATED_ROWS
+
+    tagged_row_edits(exe, source, tools, ALLOCATED_ROWS, (
+        ("#requires(y>0)", "#requires(y>1)", "E0400"),
+        ("type Functions=Step[2];", "type Functions=Step[1];", "E0400"),
+        ("free(saved);", "free(saved);auto again=*saved;", "E0500"),
+    ), ("apply(stored[1],41)", "apply(stored[2],1/0)", "stored[2]"),
+        ("apply(stored[1],41)", "apply(stored[1],42)"))
+
+
 def callback_row_reload(exe, source, tools):
     from test_seed_record_native import CALLBACK_ROWS
 
@@ -3400,6 +3411,7 @@ def loan_reload(exe, source, tools):
     reading_reload(exe, source, tools)
     inbox_reload(exe, source, tools)
     callback_row_reload(exe, source, tools)
+    allocated_row_reload(exe, source, tools)
     frame_reader_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]

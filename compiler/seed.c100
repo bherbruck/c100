@@ -4550,7 +4550,12 @@ i32 allocationType(i32 t, i32 hint) {
             if (kind(t) == SCOPED) { set(VALUE, t, addressType(MUT, item)); }
             else { set(VALUE, t, addressType(OWN, item)); }
         } else {
-            if (item != valueType(a)) { reject(400, a); }
+            // Copy an existing row at its original type. Different
+            // callback aliases can name the same slot, but every
+            // dimension and nested contract must remain invariant.
+            i32 source=valueType(a);
+            if (item!=source && (!arrayType(item) || !arrayType(source) ||
+                !sameSlot(item,source))) { reject(400,a); }
         }
     }
     return valueType(t);

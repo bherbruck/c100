@@ -109,6 +109,12 @@ An empty slot does not bypass the signature check. A reload that
 introduces an incompatible conversion between stored rows leaves the
 previous revision callable.
 
+Heap and arena allocation copy an existing array at its original
+type. A destination with equivalent callback aliases is permitted for
+both direct and tagged rows. The copy has independent storage, while
+the owner's move and release checks and the arena's lifetime rules
+still apply.
+
 The C backend shares compatible wrapper typedefs so indirect calls
 use matching C function types. Copying evaluates the source once and
 reads only the active alternative. The direct backend uses the same
