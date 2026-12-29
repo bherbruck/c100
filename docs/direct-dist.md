@@ -2450,8 +2450,13 @@ refuted obligation blocks publication, including a failure in an unused
 private function. The inventory covers symbolic safety, separately
 from certificate replay and numerical accuracy. The offline audit
 checks that the verifier read each staged standard module.
-Packaging requires the exact
-list of standard sources in the adapter and rejects symlinked inputs.
+Packaging and self-rebuild require the exact top-level list of
+`std/*.c100` sources in the adapter. Hidden names including `.c100`
+itself and symlinked inputs are rejected. The adapter checks the
+inventory and compares the staged library bytes with the selected
+tree after copying and again after building the archive. Keep the
+source tree stable through publication. The checks cannot prevent a
+later write.
 The full distribution generates `examples/modules.lock`. A repack
 requires the original pin to match. The compiler builds and runs both
 examples, including the locked import graph, then compiles

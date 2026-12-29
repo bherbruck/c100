@@ -19,7 +19,10 @@ tar -tf "$archive" > "$root/names"
 # Cross-check the package adapter against both the full distribution's
 # independent manifest and the standard modules in the source checkout.
 awk '$2 ~ /^std\/.*[.]c100$/ {print $2}' tools/distribution.txt > "$root/standard"
-printf '%s\n' std/*.c100 | cmp - "$root/standard"
+for path in std/.c100 std/.*.c100 std/*.c100; do
+    if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\n' "$path"; fi
+done > "$root/standard-actual"
+cmp "$root/standard-actual" "$root/standard"
 awk '$2 ~ /^tests\/cases\/.*[.]c100$/ || $2=="tests/manifest.json" {print $2}' tools/distribution.txt > "$root/corpus"
 printf '%s\n' tests/cases/*.c100 tests/manifest.json | cmp - "$root/corpus"
 [ -s "$root/standard" ]
@@ -146,7 +149,14 @@ cp -R "$install" "$root/changed"
     mv missing tests/cases/zero.c100
     cp std/math.c100 std/zzz.c100
     rejected 'unexpected standard source'
-    mv std/zzz.c100 spare
+    mv std/zzz.c100 std/.hidden.c100
+    rejected 'unexpected hidden standard source'
+    mv std/.hidden.c100 std/.c100
+    rejected 'unexpected hidden standard source'
+    mv std/.c100 spare
+    ln -s absent std/.dangling.c100
+    rejected 'unexpected hidden standard source'
+    rm std/.dangling.c100
     mv std/math.c100 original
     ln -s ../original std/math.c100
     rejected 'invalid input std/math.c100'
