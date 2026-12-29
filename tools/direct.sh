@@ -1951,7 +1951,8 @@ if [ -n "$manifest_route" ]; then manifest_suite; fi
 # comparisons ahead of publication, cache insertion and execution.
 validate_guards() {
     case ${guard_actions-} in '47 '*) ;; *) return 0 ;; esac
-    if [ "$1" = run ] || [ "$1" = check ] || { [ "$project" != 61 ] && [ -z "$native_cache" ]; }; then
+    # Project builds and runs already recheck their inputs in project_current.
+    if [ "$1" = check ] || { [ "$project" != 61 ] && [ -z "$native_cache" ]; }; then
         [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
             cmp -s -- "$source" "$campaign_source" || fail 'guarded source changed'
         if [ -n "$campaign_pin" ]; then
@@ -2163,7 +2164,7 @@ perform() {
                 fi
                 if [ -n "$native_cache" ]; then build_save; fi ;;
             12)
-                if [ -n "$project_lowering" ]; then project_current; fi
+                if [ "$project" = 61 ]; then project_current; fi
                 validate_guards "$@"
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
@@ -2656,7 +2657,10 @@ case $actions in
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*|'39 '*) : ;;
     '35 '*|'43 '*|'128 '*|131) if [ -n "$project_lowering" ]; then proof_snapshot; fi ;;
-    *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
+    *)
+        if [ -n "$native_cache" ]; then proof_snapshot
+        elif [ "$project" = 61 ] && { [ -n "$out" ] || [ "$1" = run ]; }; then proof_snapshot
+        fi ;;
 esac
 guard_actions=$actions
 while [ "$actions" != "${actions#47 }" ]; do

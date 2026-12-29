@@ -298,6 +298,28 @@ exec "$REAL_STAT" "$@"
         assert not list(root.glob(".c100.*"))
 
     if STANDALONE:
+        # A run must not execute the linked product after an input changes.
+        # Check a real launched-program sentinel, including for an async-only
+        # entry. Entry bodies may change between runs under the same lock.
+        launch = work / "link run"
+        launch.write_text('#!/bin/sh\ncp "$STUB" "$7" || exit 1\nprintf " " >> "$EDIT"\n')
+        launch.chmod(0o700)
+        for task in ((), ("--async", "read", "--input-hex", "ff")):
+            if task:
+                entry.write_text(main.replace("i32 main()", "async i32 read()"))
+            for flags in ((), locked):
+                for path in (entry, leaf, lock) if flags else (entry, leaf):
+                    before = path.read_bytes()
+                    changed = dict(native, C100_LD=str(launch), STUB=str(hook), EDIT=str(path), TMPDIR=str(work))
+                    rejected = run(*command, *flags, *task, env=changed, status=1 if path == leaf else 2)
+                    reason = {entry: "project entry changed", lock: "project lock changed", leaf: "E0304"}
+                    assert reason[path] in rejected.stderr, rejected
+                    assert path.read_bytes() == before + b" "
+                    assert not sentinel.exists() and not list(work.glob(".c100.*"))
+                    path.write_bytes(before)
+                assert run(*command, *flags, *task, "--print-result").stdout == "298\n"
+        entry.write_text(main)
+
         # A replacement root or lock directory can contain the same
         # bytes. A renamed parent must still receive scratch cleanup.
         product_dir = work / "products"

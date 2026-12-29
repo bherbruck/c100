@@ -420,8 +420,8 @@ def task_plans(planner):
             for order in (flags, reversed(flags)):
                 args = [cmd, "--project", "root"] if project else [cmd, "src"]
                 args += [v for pair in order for v in pair]
-                # A project build creates a private lock even without --locked.
-                pinned = pin or (project and cmd == "build")
+                # Project builds and runs create a private lock even without --locked.
+                pinned = pin or project
                 plan = [len(args), *(args.index(w)+1 if w in args else 0
                                      for w in ("root", "pin", "out")),
                         f"23:{args.index('_entry2')+1}",

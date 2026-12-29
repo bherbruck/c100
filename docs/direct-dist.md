@@ -502,8 +502,12 @@ Both interpreter calls and project verification work with an empty PATH.
 As with file commands, `run` builds a temporary executable. Use
 `interpret` for a printed result with no LLVM tools. Check, run and
 build accept the same entry certificate requirements as the file
-commands. Builds compile a private entry snapshot and dependency lock
-and recheck both before replacing the executable. Before publishing
+commands. For both synchronous and async entries, project builds and
+runs compile a private entry snapshot with a private dependency lock.
+The driver generates a temporary lock when you omit `--locked`. It
+checks the original entry, any supplied lock and the imported modules
+again after linking, before launching or replacing the executable.
+Keep inputs stable through this check and launch. Before publishing
 an executable or entry certificate, the C100 planner also compares
 the original `main.c100` and any supplied `main.c100.lock` with their
 initial file metadata. An in-place edit or a replacement with identical

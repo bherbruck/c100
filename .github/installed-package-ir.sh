@@ -1002,6 +1002,11 @@ exercise_cli() {
                 else reject()
                 next
             }
+            if ($6=="--check-project-locked") {
+                if (NF!=7 || $4!=$2) reject()
+                graphChecks++
+                next
+            }
             if ($6=="--check-json" && $8=="Y") {
                 if (NF!=17 || $4!=$2 || $12!="events" || $14!="/install/bin/.." || $16!="verify") reject()
                 if ($10=="events/main.c100") taskChecks++
@@ -1070,7 +1075,25 @@ exercise_cli() {
             if ($20!=input) reject()
             next
         }
-        if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|mv)$/) next
+        # Follow each entry and lock from snapshot through the final
+        # comparison in the same scratch directory. Project lock creation
+        # stages its own entry separately under /inputs/.
+        if ($2=="/bin/cp" || $2=="/bin/cmp") {
+            copy=($2=="/bin/cp")
+            original=copy ? $10 : $12
+            scratch=copy ? $12 : $10
+            if ((original=="events/main.c100" || original=="task-pins/main.c100.lock") &&
+                scratch!="/proc/self/fd/9/inputs/main.c100") {
+                if (NF!=13 || $4!=(copy ? "cp" : "cmp") || $6!=(copy ? "-P" : "-s") || $8!="--") reject()
+                if (original=="events/main.c100") {
+                    if (!sub(/\/checked[.]c100$/, "", scratch)) reject()
+                } else if (!sub(/\/proof[.]lock$/, "", scratch)) reject()
+                if (scratch !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+$/ || ++runInput[scratch,original,copy]!=1) reject()
+                runStage[scratch]++
+            }
+            next
+        }
+        if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cat|mv)$/) next
         if ($2=="./@response file" || $2 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) next
         reject()
     }
@@ -1107,7 +1130,14 @@ exercise_cli() {
         # planner to normalize the source listing on either pass.
         baseProjectPlans=22+3
         print projectPlans, "project plans,", reviewPlans, "descriptor plans,", cachePlans, "cache plans"
-        if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
+        for (dir in runStage) {
+            if (runStage[dir]!=4) bad=1
+            runSnapshots++
+        }
+        # One file check, two cached builds, two suite locks, one proof,
+        # two guarded checks, two C libraries and both task launches.
+        if (bad || runSnapshots!=taskRuns || graphChecks!=10+taskRuns ||
+            editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||

@@ -3538,7 +3538,9 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     emitRequirements(guards);
-    bool pinned=pin!=0 || guards!=0 || command==BUILD;
+    // Both forms of native application execution need a stable graph.
+    // The launcher rechecks the same private lock before exec or rename.
+    bool pinned=pin!=0 || guards!=0 || command==BUILD || command==RUN;
     if (command==CHECK) {
         if (reportCheck) { send(REPORT_CHECK); return io_finish(); }
         if (entry) {
