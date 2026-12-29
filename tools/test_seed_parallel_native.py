@@ -1714,7 +1714,22 @@ bool writeStage(usize slot,usize data,usize count,bool retry){
     #check(retry==(slot!=1) && data==0 && count==16384);
     return slot!=5;
 }
+i32 tlsOne(usize slot,usize count){return 1;}
+i32 tlsZero(usize slot,usize count){return 0;}
+i32 tlsAgain(usize slot,usize count){#check(count==16384);return -1;}
+isize tlsWhy(usize slot,i32 rc){#check(rc==-1);return 3;}
+isize tlsNever(usize slot,i32 rc){#check(false);return 0;}
+isize tlsDenied(usize slot){return 2;}
+isize tlsUnused(usize slot){#check(false);return 0;}
 void tlsPolicy(){
+    #check(dispatchTls(5,0,0,0,tlsOne,noTlsPair,noTlsPair,noTlsPair,tlsNever,tlsDenied,tlsOutcome,nextTls)==-71);
+    #check(dispatchTls(0,1,1,8,noTlsPair,tlsOne,noTlsPair,noTlsPair,tlsNever,tlsUnused,tlsOutcome,nextTls)==1);
+    #check(dispatchTls(3,0,2,16384,noTlsPair,noTlsPair,tlsAgain,noTlsPair,tlsWhy,tlsUnused,tlsOutcome,nextTls)==-115);
+    #check(dispatchTls(4,0,3,0,noTlsPair,noTlsPair,noTlsPair,tlsZero,tlsNever,tlsUnused,tlsOutcome,nextTls)==-11);
+    #check(dispatchTls(0,0,4,0,noTlsPair,noTlsPair,noTlsPair,noTlsPair,tlsNever,tlsUnused,tlsOutcome,noTls)==-22);
+    #check(dispatchTls(0,0,1,0,noTlsPair,noTlsPair,noTlsPair,noTlsPair,tlsNever,tlsUnused,tlsOutcome,noTls)==-22);
+    #check(dispatchTls(0,0,2,16385,noTlsPair,noTlsPair,noTlsPair,noTlsPair,tlsNever,tlsUnused,tlsOutcome,noTls)==-22);
+    #check(dispatchTls(0,0,3,1,noTlsPair,noTlsPair,noTlsPair,noTlsPair,tlsNever,tlsUnused,tlsOutcome,noTls)==-22);
     #check(tlsRequest(1,0,0,0,0,0,noStage,noTls)==0);
     #check(tlsRequest(5,0,0,2,0,0,noStage,nextTls)==-71);
     #check(tlsRequest(5,0,4,3,0,0,noStage,nextTls)==-71);
@@ -1896,6 +1911,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("tls-verify", POLICY_CASE.replace("tlsNever,tlsDenied", "tlsNever,tlsUnused")),
+        ("tls-classify", POLICY_CASE.replace("tlsWhy,tlsUnused", "tlsNever,tlsUnused")),
         ("tls-no-grant", POLICY_CASE.replace("5,101,hasTls,maskPipe,initProvider", "5,101,noFlag,maskPipe,initProvider")),
         ("tls-wrong-key", POLICY_CASE.replace("keyPath,keyMatches,ticketCount", "keyPath,wrongKey,ticketCount")),
         ("tls-no-tickets", POLICY_CASE.replace("keyMatches,ticketCount", "keyMatches,noTlsPair")),
@@ -2016,7 +2033,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 74
+    assert len(definitions) >= 75
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -2030,7 +2047,7 @@ def checked_policy(folder, stream, tools):
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
-    modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant"}))
+    modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -2053,7 +2070,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -2078,7 +2095,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2134,11 +2151,11 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2222,7 +2239,7 @@ def checked_policy(folder, stream, tools):
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
-                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth")):
+                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
