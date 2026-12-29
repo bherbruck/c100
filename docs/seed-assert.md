@@ -167,6 +167,10 @@ Moving the assertion to the `None` arm produces `E0701`. An input of
 A direct call with a literal constructor also preserves the tag if the
 already checked callee takes and returns the same tagged type and its
 entire contract-free body is `return Some(x?);` or `return Ok(x?);`.
+Parentheses may surround the constructor name or the entire call.
+The checker verifies that the name denotes the constructor and that
+the payload is exactly the propagation of the bound parameter. A
+user function named `Some` or `Ok` does not qualify.
 Failure of `x?` returns from the callee. The caller continues with
 `None` or `Err`. An intervening branch, guard, borrow, unsupported call
 or write can leave the assertion unresolved. This rule supplies no

@@ -34,7 +34,11 @@ A direct call can use the target's inferred effects, including when assigning a 
 `Result<T,E>` are `Ok(value)` and `Err(error)`. Supply the expected type
 through a declaration, parameter or return type. Ambiguous constructors
 are errors. Existing functions and variables with these names take
-precedence. Payloads must be copyable and borrow-free.
+precedence. Parentheses around a constructor name preserve this rule.
+For example, `Option<i32> item = (Some)(42);` constructs a present
+value unless a binding named `Some` is visible. A constructor name
+alone does not denote a function value. Payloads must be copyable and
+borrow-free.
 
 ```c
 Result<u32, u32> nonzero(u32 x) {
