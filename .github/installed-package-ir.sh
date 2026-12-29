@@ -720,14 +720,26 @@ exercise_cli() {
         if (!issueFile($2,"product") || $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
         issueCommitted++
     }
-    FNR==1 { linker=0; map=""; editor=formatter=planner=scan=nativeReview=0 }
+    FNR==1 { linker=0; map=""; editor=formatter=planner=scan=nativeReview=lockedReview=0 }
     nativeReview && /^(open|creat)/ {
         if (!/O_RDONLY/ || !/RESOLVE_NO_SYMLINKS/ || !/RESOLVE_BENEATH/) reject()
+        # A locked file launch rechecks either the local answer graph
+        # or all four standard modules, probing the local root first.
+        if (lockedReview && nativeReview==1 && $2!="answer.c100") {
+            if ($2!=launchModule[int((lockedReview+1)/2)]) reject()
+            if (lockedReview%2) {
+                if ($1!="openat2(3, " || !/ = -1 ENOENT /) reject()
+            } else if ($1!="openat2(4, " || !/ = [0-9]+$/) reject()
+            if (++lockedReview==9) lockedModules++
+            next
+        }
+        if (lockedReview>1) reject()
         if (nativeReview==1 && $1=="openat2(3, " && $2=="answer.c100" && / = [0-9]+$/) nativeReview++
         else if (nativeReview==2 && $1=="openat2(3, " && $2=="std/math.c100" && / = -1 ENOENT /) nativeReview++
         else if (nativeReview==3 && $1=="openat2(4, " && $2=="std/math.c100" && / = [0-9]+$/) {
             nativeReview++
-            nativeGraphs++
+            if (lockedReview) lockedLocal++
+            else nativeGraphs++
         } else reject()
         next
     }
@@ -927,10 +939,15 @@ exercise_cli() {
                 if ($6=="--test-interpret") boundedVM++
                 else boundedNative++
             }
-            if ($6=="--check-json" && $10=="native") {
+            if ($6=="--check-json" && ($10=="native" || $10=="locked")) {
                 if ($4!=$2 || NF!=15 || $8!="1" || $12!="." || $14!=".") reject()
                 nativeReview=1
-                nativeChecks++
+                if ($10=="native") nativeChecks++
+                else {
+                    lockedReview=1
+                    lockedChecks++
+                    split("std/core.c100 std/slice.c100 std/math.c100 std/search.c100",launchModule," ")
+                }
                 next
             }
             if ($6=="--check-json" && $10=="entry") {
@@ -1178,9 +1195,11 @@ exercise_cli() {
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
             testInventories!=4 || demoProbes!=2 || eventProbes!=6 ||
-            reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
+            reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1+lockedChecks ||
+            projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
+            lockedChecks!=2 || lockedLocal!=1 || lockedModules!=1 ||
             nativeChecks!=2 || nativeGraphs!=nativeChecks ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5+5+1 || benchmarks!=1 ||
             keySizes!=2 || productSizes!=1 || apiInputs!=4 || lockInventories!=2*5 ||

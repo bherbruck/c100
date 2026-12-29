@@ -5838,10 +5838,12 @@ def cache_admission(planner):
         trailer = graph+b"\x000+"
         review = b"\0G"+facts
         native_compare(planner, review+trailer, prior, b"ok")
+        native_compare(planner, b"\0J"+trailer, None, b"ok")
         for damaged in (b"", graph, trailer[:-1], trailer+b"+", graph+b"\x001+", graph+trailer,
                         trailer.replace(b"abcdef", b"abcdeg"), trailer.replace(b"true", b"false"),
                         trailer.replace(b"[]", b"[{}]"), trailer+b"\x000+"):
             native_compare(planner, review+damaged, prior)
+            native_compare(planner, b"\0J"+damaged, None)
         native_compare(planner, review+trailer, prior.replace(b" 700 ",b" 701 ",1))
         for bad in (None, "/dev/null", prior[:-1], prior+b"\0", header+facts+b"+",
                     prior.replace(b"v2",b"v1"), prior.replace(b" 700 ",b" 701 ",1)):
@@ -5945,6 +5947,73 @@ def native_publication(planner, slot, image):
                     key+saved[:-1]+bytes([saved[-1]^1])+b"\0"+image+b"+", key+saved+b"x"+image+b"+",
                     payload[:-2]+bytes([payload[-2]^1])+b"+"):
         check(b"M"+empty+b"\0"+empty+damaged)
+
+
+def locked_launch_edits(folder):
+    """Never run or publish a stale locked file after link or proof review."""
+    import shutil
+    root = folder / "locked launches"
+    tools, pins = root / "tools", root / "pins"
+    tools.mkdir(parents=True)
+    cli = folder/"bin/c100"
+    entry, lib = root/"main.c100", root/"dep.c100"
+    pin, cert, product = pins/"main.c100.lock", root/"mid.cert", root/"result"
+    content = (BUILD.parent/"examples/midpoint.c100").read_text()
+    entry.write_text(content.replace("module demo;", "module demo; import dep;").replace(
+        "return 0;", "return dep.answer();"))
+    lib.write_text("module dep;pub i32 answer(){return 42;}")
+    project = ["--project", root]
+    locked = [entry, "--locked", pin]
+    guard = ["--require-cert", "midpoint", cert]
+    subprocess.run([cli, "lock", *project, "--entry", "-o", pins], check=True, cwd=root)
+    subprocess.run([cli, "prove", *locked, "--certify", "midpoint", "-o", cert], check=True, cwd=root)
+    # Alter one input immediately after the real linker, or after the
+    # last evidence read, past any earlier compiler or byte comparison.
+    (tools/"ld").write_text("""#!/bin/sh
+set -eu
+"$REAL_LD" "$@"
+if [ "$WHEN" = link ]; then printf ' ' >> "$CHANGE"; fi
+""")
+    (tools/"dd").write_text("""#!/bin/sh
+set -eu
+"$REAL_DD" "$@"
+case "$WHEN:$2" in proof:of=*/guard.*.final) printf ' ' >> "$CHANGE" ;; esac
+""")
+    for wrapper in tools.iterdir():
+        wrapper.chmod(0o700)
+    env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ["PATH"], C100_LD=str(tools/"ld"),
+               REAL_LD=shutil.which(os.environ.get("C100_LD", "ld")), REAL_DD=shutil.which("dd"))
+    for operation in ("build", "run"):
+        product.write_bytes(b"previous")
+        output = ["-o", product] if operation=="build" else []
+        for origin, phase, selected in (
+                (locked, "link", (entry, pin, lib)),
+                ([*locked, *guard], "proof", (entry, pin, lib)),
+                ([entry, *guard], "proof", (lib,)),
+                ([*project, *guard], "proof", (entry, lib)),
+                ([*project, "--locked", pins, *guard], "proof", (pin, lib))):
+            args = [cli, operation, *origin, *output]
+            if phase=="proof":
+                args.append("--print-result")
+            for path in selected:
+                before = path.read_bytes()
+                try:
+                    p = subprocess.run(args, cwd=root, env=dict(env, WHEN=phase, CHANGE=str(path)),
+                                       capture_output=True, timeout=30)
+                    assert path.read_bytes()==before+b" ", (phase,path,p)
+                    assert p.returncode==2 and not p.stdout and p.stderr, (phase,path,p)
+                    assert product.read_bytes()==b"previous" and not list(root.glob(".c100.*"))
+                finally:
+                    path.write_bytes(before)
+        for origin in (locked, [*project, "--locked", pins, *guard]):
+            p = subprocess.run([cli, operation, *origin, "--print-result", *output],
+                               env=dict(env, WHEN="normal"), cwd=root, capture_output=True, timeout=30)
+            assert p.returncode==0 and not p.stderr, p
+            if operation=="build":
+                assert not p.stdout and subprocess.check_output([product])==b"42\n"
+            else:
+                assert p.stdout==b"42\n" and product.read_bytes()==b"previous"
+    print("Locked executable builds and runs rejected late edits and recovered")
 
 
 def native_publication_races(folder):
@@ -7868,6 +7937,7 @@ if __name__ == "__main__":
         cache_admission(folder/"bin/c100-plan")
         native_cache(folder)
         native_publication_races(folder)
+        locked_launch_edits(folder)
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)
