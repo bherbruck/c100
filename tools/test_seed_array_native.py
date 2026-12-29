@@ -752,7 +752,11 @@ def rejection(folder, env):
         ("E0500", "void f(Option<u8[3]>[2] a){auto p=&a[0];a[0]=None;auto b=*p;}i32 main(){return 42;}"),
         ("E0400", "struct R{u8 a;};struct S{u8 a;};void f(Option<R>[2] a){Option<S>[2] b=a;}i32 main(){return 42;}"),
         ("E0500", "struct R{u8 a;};void f(Option<R>[2] a){auto v=view_mut(a,0,2);a[1]=None;v[0]=None;}i32 main(){return 42;}"),
-        ("E0200", "type A=Option<R>[1];struct R{u64[1024] x;};i32 main(){return 42;}"),
+        ("E0200", "type A=Option<R>[1];struct R{u64[1024] x;};void f(A a){}i32 main(){return 42;}"),
+        ("E0200", "type A=Option<R>[1];struct R{u64[1024] x;};void f(A* a){}i32 main(){return 42;}"),
+        ("E0200", "type A=Option<R>[1];struct R{u64[1024] x;};void f(slice<A> a){}i32 main(){return 42;}"),
+        ("E0200", "type A=Option<R>[1];struct R{u64[1024] x;};i32 main(){A a=[None];return 42;}"),
+        ("E0200", "type A=R[1];struct R{u64[1024] x;};void f(A a){}i32 main(){return 42;}"),
         ("E0400", "type R=Option<i32>[2];type S=Option<u32>[2];void f(Result<R,bool>[2] a){"
                   "Result<S,bool>[2] b=a;}i32 main(){return 42;}"),
         ("E0500", "type R=Option<i32>[2];void f(Result<R,bool>[2] a){"

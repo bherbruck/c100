@@ -171,6 +171,14 @@ i32 main() {
 }
 """
 
+OPAQUE_RECORD_ROWS = """
+struct Archive {u8 header; Payload segments; Triple plain; u8 tail;};
+type Payload=Result<Option<Entry>[2],Entry>[2];
+type Triple=Entry[3];
+struct Entry {u64[1024] data;};
+"""
+
+
 WIDE_DECLARATIONS = """
 type Op=fn(i32)->i32;
 type Huge=Option<u8[16385]>[2];
@@ -905,7 +913,8 @@ def storage_errors():
         "void local(){own Option<S>* p=alloc(None);free(p);}",
         "void local(){auto f=fn(S arg)->void{};}",
         "type Fn=fn()->S;void project(Fn f){auto x=f().x;}",
-        "type Rows=S[1];", "type Rows=Option<S[1]>;",
+        "type Rows=S[1];void take(Rows x){}",
+        "type Rows=Option<S[1]>;void take(Rows x){}",
     ):
         yield UNUSED_TAG + extra + "i32 main(){return 0;}"
 
@@ -1040,6 +1049,7 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "opaque_record_rows", "module archive;" + OPAQUE_RECORD_ROWS + "i32 main(){return 42;}", 42
     yield "opaque_tag_rows", "module tables;" + WIDE_DECLARATIONS + "i32 main(){return 42;}", 42
     yield "allocated_callbacks", ALLOCATED_ROWS, 42
     yield "allocated_callbacks_trap", ALLOCATED_ROWS.replace("apply(stored[1],41)", "apply(stored[2],1/0)"), (
@@ -1085,6 +1095,8 @@ def record_fixtures():
     yield "grouped_trap", GROUPED_TAGS.replace("(Some)(1)", "(Some)(1/0)"), ("T0002", "1/0")
 
     yield "unused_tag_1024", UNUSED_TAG + "i32 main(){return 0;}", 0
+    yield "unused_tag_1024_array", UNUSED_TAG + "type Rows=S[1];i32 main(){return 0;}", 0
+    yield "unused_tag_1024_option", UNUSED_TAG + "type Rows=Option<S[1]>;i32 main(){return 0;}", 0
     # Full address range with repeated children, aliases and a callback
     # signature. No value of any wide type is needed by the executable.
     yield "max_layout", (max_layout() + "type View=slice<M14>;type Fn=fn(M14)->M14;"
