@@ -629,6 +629,14 @@ output path before the adapter mutates argv or arms any test limits.
 Each selected path removes exactly one argument. The remaining
 command and its arguments still pass their normal checks.
 
+The compiler-only `//+duet` block checks live native requests, guarded
+VM project sessions and edit benchmarks. It selects the reader, service
+profile, certificate arguments and native tool indices. A project pair
+uses a locked graph. A rooted pair instead supplies a validated leaf for
+the entry grant on descriptor 6 and retains the graph lock. Only
+non-rooted project pairs accept proof derivation. Both native tool pins
+must succeed before publishing a leaf grant or benchmark state.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
