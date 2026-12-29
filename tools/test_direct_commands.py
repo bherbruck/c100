@@ -544,6 +544,9 @@ def input_selectors(folder):
         ("test --async go --input-hex ff input", "6 0 0 0 23:3 13:5 13 6 8 10 14 0 6"),
         ("run src --trace --steps 7 --seed 2 --async race --input-hex 2a",
          "11 0 0 0 23:9 13:11 36:7 286:5 285"),
+        ("run --project root --trace --steps 7 --seed 2 --async race --input-hex ff --locked pins",
+         "14 3 14 0 23:10 13:12 36:8 286:6 61 285"),
+        ("run --project root --async race --trace", "6 3 0 0 23:5 61 285"),
         ("test x --locked pin", "4 0 4 0 13 65 0 2"),
         ("test --root lib --locked pin --opt 2 --async go --input-hex ff -- x",
          "13 3 5 0 23:9 13:11 13 7 9 10 14 0 13"),
@@ -1117,9 +1120,12 @@ def run_trace_commands(folder, zero):
             return data
 
         race=BUILD.parent/"examples/cancel.c100"
+        entry=work/"main.c100"
+        entry.write_bytes(race.read_bytes())
         for flags in ((),("--steps","1"),("--seed","3","--input-hex","Ff"),
                       ("--seed",str(2**64-1),"--input-hex","")):
-            compare(race,"--trace",*flags,"--async","race")
+            expected=compare(race,"--trace",*flags,"--async","race")
+            assert run("--project",work,"--trace",*flags,"--async","race").stdout==expected
         for flags in (("--trace",),("--seed","3"),("--steps","1"),("--async","race","--trace","--opt","0"),
                       *(("--async","race","--trace",*bad) for bad in (
                           ("--print-result",),("--stdin",),("--input-file","x"),("--input-tcp","4"),
@@ -1127,6 +1133,9 @@ def run_trace_commands(folder, zero):
                           ("--seed","2","--seed","3"),("--input-hex","a"),("--seed","-1"),
                           ("--steps","1","--steps","2"),("--require-cert","race","proof")))):
             run(race,*flags,status=2)
+            run("--project",work,*flags,status=2)
+        entry.unlink()
+        entry.symlink_to(race)
         run("--project",work,"--async","race","--trace",status=2)
 
         deps=work/"deps"
@@ -1143,14 +1152,28 @@ def run_trace_commands(folder, zero):
         subprocess.run([zero,"lock",app,"--root",deps,"-o",pin],cwd=work,env=env,
                        capture_output=True,check=True,timeout=20)
         args=(app,"--locked",pin,"--root",deps,"--trace","--async")
-        assert b'"value":7' in compare(*args,"task")
-        assert b'"trap":"T0003"' in compare(*args,"trap")
-        for tool in (cli,zero):
-            for name in ("main","missing","wrong","input"):
+        # Stage zero spells this as an explicit entry, import root and lock.
+        # Exercise directory resolution and the same complete graph receipt.
+        (deps/"main.c100").write_bytes(app.read_bytes())
+        pins=work/"project locks"
+        project=("--project",deps,"--locked",pins,"--trace","--async")
+        subprocess.run([cli,"lock","--project",deps,"--entry","--async","task","-o",pins],
+                       cwd=work,capture_output=True,check=True,timeout=20)
+        assert (pins/"main.c100.lock").read_bytes()==pin.read_bytes()
+        for name,expected in (("task",b'"value":7'),("trap",b'"trap":"T0003"')):
+            trace=compare(*args,name)
+            assert expected in trace and run(*project,name).stdout==trace
+        for name in ("main","missing","wrong","input"):
+            for tool in (cli,zero):
                 assert b"E0400" in run(*args,name,tool=tool,status=1).stderr
+            assert b"E0400" in run(*project,name,status=1).stderr
         dep.write_text(dep.read_text()+" ")
         for tool in (cli,zero):
             assert b"E0304" in run(*args,"task",tool=tool,status=1).stderr
+        assert b"E0304" in run(*project,"task",status=1).stderr
+        (pins/"main.c100.lock").unlink()
+        (pins/"main.c100.lock").symlink_to(pin)
+        run(*project,"task",status=2)
 
         # A valid, unlocked replacement between check and VM cannot
         # publish a trace for a different source graph.
@@ -1166,7 +1189,11 @@ def run_trace_commands(folder, zero):
         before=dep.read_bytes()
         run(app,"--trace","--async","task","--root",deps,tool=proxy/"c100",status=2)
         assert dep.read_bytes()==before+b" "
-        compare(app,"--trace","--async","task","--root",deps)
+        before=dep.read_bytes()
+        run("--project",deps,"--trace","--async","task",tool=proxy/"c100",status=2)
+        assert dep.read_bytes()==before+b" "
+        trace=compare(app,"--trace","--async","task","--root",deps)
+        assert run("--project",deps,"--trace","--async","task").stdout==trace
 
 
 def pinned_file_tests(folder, zero):
