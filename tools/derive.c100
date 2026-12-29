@@ -698,7 +698,26 @@ i32 byte_range() {
     return predicate(20,true);
 }
 
+// Signs 0, 1 and 2 mean negative, zero and positive. Trace the
+// first matching branch and the actual return selected by its exit.
+i32 status_rows() {
+    i32 row = 0;
+    while (row < 9) {
+        i32 branch = 0;
+        while (branch < 3) {
+            i32 sign = row/3;
+            if (branch == 2) { sign = row%3; }
+            if (io_goal(3+branch) == sign) { break; }
+            branch = branch+1;
+        }
+        if (io_offer(row/3,row%3,branch,io_goal(6+branch)) != 0) { return 2; }
+        row = row+1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 30) { return status_rows(); }
     if (io_goal(2) == 24) { return literal_window(); }
     if (io_goal(2) == 25) { return byte_range(); }
     if (io_goal(2) == 22) { return propose_fold(); }

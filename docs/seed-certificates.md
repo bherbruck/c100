@@ -415,11 +415,17 @@ against the guarded window, each positional weight against the fold
 and all 256 map outputs against the proposed extrema. Repeating a
 minimizing or maximizing byte attains each reported bound.
 
-The direct compiler and stage zero now check the same 42 of 209
-declarations across 26 standard modules. The remaining 167 have no
+The direct compiler and stage zero now check the same 43 of 209
+declarations across 26 standard modules. The remaining 166 have no
 matching certificate rule. This count measures coverage of the typed
 goals in these modules. It makes no claim about whole programs or
 native code.
+
+The [status selection rule](certificate-coverage.md#status-selection)
+also covers `std.net.after_close`. The standalone extractor records the
+three guard comparisons and four actual return selectors. Its checker
+recomputes the first matching exit for all nine sign pairs and compares
+the exact binder or literal with the required status policy.
 
 ## Checking a classifier’s return range
 
