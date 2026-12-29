@@ -780,6 +780,15 @@ signed length or read error and expose at most the first 8,192 bytes.
 The extra byte can detect oversize evidence. A failed read exposes
 no bytes from a previous buffer.
 
+The compiler-only `//+memo` block restricts project snapshots to a
+private candidate. C100 checks the project mode, excludes the initial
+and active tables, and bounds the 2,048 metadata words, 1,534 saved
+pages and 11,776 working pages. A restore marks its destination as
+dirty. A text comparison requires the same source length and a cursor
+within both sources. The host provides word access, a dirty-page scan,
+single-page comparison and transfer, and a bounded first-difference
+scan. All offsets are checked before use.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
