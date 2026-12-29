@@ -2223,6 +2223,11 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
+In an interactive [native live session](seed-live-native.md#ordered-map-calls),
+use `call NAME --pool [ARG ...]` or `step NAME --pool` to allow a private
+process pool for that invocation's parallel maps. Put `--pool` before
+`--bits` when supplying floating-point values. Omit it for serial replay.
+
 Use `definition NAME [REVISION]` or `definition @HANDLE [REVISION]` to
 locate a function in the published file or project entry. The response
 includes the handle, parameter count (`arity`), `async` flag and two

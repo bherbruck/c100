@@ -63,8 +63,10 @@ lowest failing index's original trap and span. On success, results are
 copied to the output in input order after every worker joins. A launch,
 allocation, join or job failure leaves the output unchanged.
 
-Use one worker for serial scheduling. The interpreter and live backends
-always run jobs serially against the caller's execution budget. Live
+Use one worker for serial scheduling. The interpreter and hosted live
+backends run jobs serially against the caller's execution budget.
+[Standalone native live calls](seed-live-native.md#ordered-map-calls)
+also support explicit per-invocation process pools. Live
 replacement takes effect between calls. A rejected edit preserves the
 previous dispatch table. Resource limits can differ between serial
 execution and independent worker machines. The cooperative executor is

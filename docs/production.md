@@ -214,8 +214,11 @@ both optimization settings. Keep timing separate from CI correctness.
   task's generation, stage outputs and reject a worker with a failed proof.
 - [x] Check serial [native live maps](seed-live-native.md#ordered-map-calls)
   against the live interpreter, including caller and worker replacement.
-- [ ] Preserve worker generation lifetime across pooled live dispatch
-  and replacement.
+- [x] Pin [native live worker processes](seed-live-native.md#pool-lifetime-and-replay)
+  to one sealed invocation. Check growth, joins before reply, ordered
+  replay, failed edits, source spans and rollback on shutdown failure.
+- [ ] Extend live dispatch to shared-memory threads with private guest
+  stacks and fuel. Preserve generation lifetime across replacement.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Extend checked transfer and sharing beyond scalar batches to parallel
   task scopes. Test ordered results, mandatory joins, cancellation,

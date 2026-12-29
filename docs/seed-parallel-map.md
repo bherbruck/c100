@@ -532,9 +532,9 @@ runtime is required. A fatal signal, including a stack fault, can
 terminate the entire thread group. Neither backend guarantees progress
 if the operating system suspends a worker indefinitely. Choose process
 isolation for separate address spaces. Live and named-session commands
-cannot select either thread profile. Their maps remain serial within
-the pinned activation, and this pool holds no reloadable code or
-cross-generation references.
+cannot select either thread profile. Interactive native live calls
+can select an [invocation-local process pool](seed-live-native.md#pool-lifetime-and-replay).
+The thread pool holds no reloadable code or cross-generation references.
 
 ### Fresh processes and runtime limits
 
@@ -564,8 +564,9 @@ inherits process and descriptor limits. It requires Linux support for
 `mmap`, `munmap`, `fork`, `socketpair`, `read`, `sendto`, `shutdown`,
 `close`, `wait4` and `exit`. There is no timeout for a stopped worker.
 
-Both the live interpreter and [native live engine](seed-live-native.md#ordered-map-calls)
-run both map operations serially. A map completes
+The live interpreter runs both map operations serially. The
+[native live engine](seed-live-native.md#ordered-map-calls) defaults to
+serial execution and supports explicit `--pool` calls. A map completes
 before its caller returns or suspends. The active task pins its generation
 until completion, and a failed reload leaves the old worker and caller
 available. Tests cover cancellation before a later trap, an invalid edit
