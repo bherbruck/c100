@@ -664,6 +664,47 @@ exercise_cli() {
             editors++
             next
         }
+        if ($2=="/bin/dd" && $4=="dd" && $6 ~ /^if=\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
+            if (NF!=19 || $8 !~ /^of=([.]\/)+[.]c100[.][A-Za-z0-9]+\/observed$/ ||
+                $10!="iflag=nofollow,nonblock,fullblock" || $12!="conv=excl" ||
+                $14!="bs=1536011" || $16!="count=1" || $18!="status=none") reject()
+            cacheReads++
+            next
+        }
+        if ($2=="/bin/dd" && NF==15 && $4=="dd" && $8=="iflag=nofollow,nonblock,fullblock" &&
+            $12=="count=1" && $14=="status=none") {
+            if ($10=="bs=1536011" && $6 ~ /^if=\/proc\/self\/fd\/7\/[.]c100[.][A-Za-z0-9]+\/record$/) staged++
+            else if ($10=="bs=1536011" && $6 ~ /^if=([.]\/)+[.]c100[.][A-Za-z0-9]+\/observed$/) observed++
+            else if ($10=="bs=512001" && $6 ~ /^if=([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) products++
+            else if ($10=="bs=512001" && $6=="if=@response file") committed++
+            else reject()
+            next
+        }
+        if ($2=="/bin/stat" && $4=="stat" && $6=="-L") {
+            if ($8!="--printf=%n\\\\0%d %i %f %h %s %.9Y %.9Z\\\\n" || $10!="--" ||
+                $12!="/install/bin/c100" || $14!="/install/bin/c100-ir" ||
+                $16!="/install/bin/c100-plan" || $18!="/bin/llc" || $20!="/bin/ld" ||
+                NF!=21+2*requested || (requested && $22!="/bin/opt")) reject()
+            cacheIdentities++
+            next
+        }
+        if ($2=="/bin/stat" && NF==13 && $4=="stat" && $10=="--" && $8=="%u %d %i %f") {
+            if ($6=="-c" && $12=="/proc/self/fd/6/compiled code") cachePaths++
+            else if ($6=="-Lc" && $12=="/proc/self/fd/7") cacheDirs++
+            else reject()
+            next
+        }
+        if ($2=="/bin/stat" && NF==13 && $4=="stat" && $6=="-c" && $10=="--") {
+            if ($8=="%u %d %i %f %h %s %.9Y %.9Z" && $12 ~ /^\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
+                cacheSlots++
+                next
+            }
+            if ($8=="%u:%h" && ($12 ~ /^\/proc\/self\/fd\/7\/[.]c100[.][A-Za-z0-9]+\/record$/ ||
+                               $12 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/observed$/)) {
+                cacheOwners++
+                next
+            }
+        }
         if ($2=="/bin/dd") {
             if (NF!=19 || $4!="dd" || ($6!="if=mid.cert" && $6!="if=bad.cert") ||
                 $8 !~ /^of=([.]\/)+[.]c100[.][A-Za-z0-9]+\/guard[.]5([.]final)?$/ ||
@@ -845,8 +886,8 @@ exercise_cli() {
     }
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
-        # Each cached build checks the directory and key size, finds a
-        # slot, admits a record or product, then reads or writes it.
+        # A hit checks both tool snapshots and the cached executable.
+        # A miss repeats its publication checks after the output rename.
         # The compiler edit benchmark makes one separate --compiler call.
         # Include the cache hit and the two rejected true/false optimizer
         # selections. Each consults llc before resolving an optimizer.
@@ -858,7 +899,9 @@ exercise_cli() {
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
-            cacheLocks!=2 || cacheHits!=1 || cachePlans!=2*5+1 || benchmarks!=1 ||
+            cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||
+            cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
+            cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
             boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136+boundedNative || opt!=24 || passes!=requested*opt || links!=49 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1

@@ -87,12 +87,31 @@ FNR==1 {
     if ($1!="execve(" || $0 !~ / = 0$/) reject()
     if ($2 ~ /^\/bin\/(mktemp|mkdir|mv|cp|cmp|cat|rm|wc|chmod|stat|id)$/) next
     if ($2=="/bin/flock" && NF==9 && $4=="flock" && $6=="-x" && $8=="7") { locks[role]++; next }
+    if ($2=="/bin/dd") {
+        if ($4!="dd" || role !~ /-(hit|miss)$/) reject()
+        if (NF==19 && $6 ~ /^if=\/proc\/self\/fd\/7\/c100-native-[0-9]+$/ &&
+            $8 ~ /^of=([.]\/)+[.]c100[.][A-Za-z0-9]+\/observed$/ &&
+            $10=="iflag=nofollow,nonblock,fullblock" && $12=="conv=excl" &&
+            $14=="bs=1536011" && $16=="count=1" && $18=="status=none") {
+            cacheReads[role]++
+            next
+        }
+        if (NF!=15 || $8!="iflag=nofollow,nonblock,fullblock" ||
+            $12!="count=1" || $14!="status=none") reject()
+        if ($10=="bs=1536011" && $6 ~ /^if=\/proc\/self\/fd\/7\/[.]c100[.][A-Za-z0-9]+\/record$/) staged[role]++
+        else if ($10=="bs=1536011" && $6 ~ /^if=([.]\/)+[.]c100[.][A-Za-z0-9]+\/observed$/) observed[role]++
+        else if ($10=="bs=512001" && $6 ~ /^if=([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) products[role]++
+        else if ($10=="bs=512001" && $6=="if=result") committed[role]++
+        else reject()
+        next
+    }
     if ($4!=$2) reject()
     if ($2=="/project/bin/c100") { commands[role]++; next }
     if ($2=="/project/bin/c100-plan") {
         closed=1
         if (NF==5) plans[role]++
-        else if (NF!=7 || $6!="--compiler" || role !~ /-(miss|hit)$/) reject()
+        else if (NF==7 && $6=="--compiler" && role ~ /-(miss|hit)$/) cachePlans[role]++
+        else reject()
         next
     }
     if ($2=="/project/bin/c100-ir") {
@@ -140,6 +159,15 @@ END {
             checked(key, "--project-locked-print-result")
             checked(key, "--check-project-locked")
             if (locks[key]!=1 || runs[key "-run"]!=1) bad=1
+            if (j) {
+                if (cacheReads[key]!=1 || observed[key]!=1 || products[key]!=1 ||
+                    staged[key] || committed[key] || cachePlans[key]!=10) bad=1
+            } else {
+                # A hash collision on upgrade can require reading the
+                # previous entry and rejecting its different tool key.
+                if (cacheReads[key]>1 || observed[key] || products[key]!=1 ||
+                    staged[key]!=2 || committed[key]!=1 || cachePlans[key]!=12+2*cacheReads[key]) bad=1
+            }
         }
     }
     if (bad || links!=3 || generations!=3 || locks["stale"]) exit 1
