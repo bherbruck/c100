@@ -2486,6 +2486,60 @@ def imported_outcome(folder, stream, tools):
         assert run(exe, status=101) == (b"", f"T0007 at [{first},{last})\n".encode())
 
 
+def range_claims(folder, stream, tools):
+    # One static map, changing lengths around the threshold on the same
+    # team. Inspect its counter only after the last acknowledgment.
+    n = 2050
+    source = f"""module ranges;
+#pure #terminates u8 job(u8 x){{return x;}}
+i32 main(){{
+    u8[{n}] src=[{','.join(str(i%251+1) for i in range(n))}];
+    u8[{n}] dst=[{','.join('0' for _ in range(n))}];
+    usize count=2047;
+    while(count<=2050){{
+        parallel_map(view(src,0,count),view_mut(dst,0,count),job,3);
+        usize i=0;
+        while(i<{n}){{
+            if(i<count){{#check(dst[i]==src[i]);}}
+            else{{#check(dst[i]==0);}}
+            dst[i]=0;
+            i=i+1;
+        }}
+        count=count+1;
+    }}
+    return 42;
+}}
+"""
+    counter = b"  %claims = zext i32 %counter to i64\n"
+    probe = b"""  %useRanges = icmp uge i64 %n, 2048
+  %rounded = add i64 %n, 7
+  %ntickets = udiv i64 %rounded, 8
+  %njobs = select i1 %useRanges, i64 %ntickets, i64 %n
+  %expectedClaims = add i64 %njobs, 3
+  %validCounter = icmp eq i64 %claims, %expectedClaims
+  br i1 %validCounter, label %counterOK, label %counterError
+counterError:
+  call void @exit(i32 98)
+  unreachable
+counterOK:
+"""
+    for mode in ("--print-result", "--isolated-result", "--threads-result", "--threads-once-result"):
+        ir = command([stream, mode], source.encode())
+        assert ir.count(counter) == 1 and b"@grain = private constant i64 8\n" in ir
+        for level in (0, 2):
+            module = ir.replace(counter, counter + probe)
+            _, exe = compile_module(folder, "ranges", module, level, tools)
+            assert command([exe]) == b"42\n"
+    # Do not group variable-cost jobs. Even a second worker with a
+    # branch keeps this entire module on the ordinary single-job path.
+    mixed = source.replace("i32 main()", "#pure #terminates u8 other(u8 x){if(x==1){return 1;}return x;}\ni32 main()")
+    mixed = mixed.replace("return 42;", "parallel_map(src,dst,other,3); return 42;")
+    ir = command([stream, "--threads-result"], mixed.encode())
+    assert b"@grain = private constant i64 1\n" in ir
+    _, exe = compile_module(folder, "mixed", ir, 2, tools)
+    assert command([exe]) == b"42\n"
+
+
 def malformed_outcomes(folder, stream, tools):
     # No checked job can supply the worker records. Overwrite the counter,
     # launch gate and three quiescent slots from one short test-only pipe
@@ -5788,17 +5842,45 @@ usize forgedStatus(usize count,usize width,usize claims,usize optional,usize rec
     #check(records==8);
     return target;
 }
+// A failed lane may stop inside a range. Successful lanes must finish
+// their range, and no other lane can also report that range.
+usize rangeReport(usize records,usize slot,usize field){
+    if(field==1 && slot==0){return 4294967295;}
+    if(field!=0){return 0;}
+    if(slot==0){return 6;}
+    return records;
+}
+bool cancelInRange(usize job,usize index){
+    #check(job==255 && index>=2040 && index<=2044);
+    return index!=2044;
+}
+void rangeCancelled(usize job){#check(job==255);}
+void rangePolicy(){
+    #check(!runClaims(2048,255,8,fakeClaim,cancelInRange,rangeCancelled));
+    #check(runClaims(2048,256,8,fakeClaim,noInvoke,none));
+    #check(runClaims(2049,257,8,fakeClaim,noInvoke,none));
+    #check(runClaims(65536,2147483648,8,fakeClaim,noInvoke,none));
+    #check(inspectBatch(65536,2,8194,0,8,16,24,8,checkClaims,auditOutcomes,noOrigin,doneReport,onlyDone,pickDone,skipTake)==0);
+    #check(inspectBatch(65536,2,8193,0,8,16,24,8,checkClaims,auditOutcomes,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
+    #check(inspectBatch(65536,2,8195,0,8,16,24,8,checkClaims,auditOutcomes,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
+    #check(inspectBatch(65536,2,65538,0,8,16,24,8,checkClaims,auditOutcomes,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
+    #check(inspectBatch(65536,2,65538,0,8,16,24,0,checkClaims,auditOutcomes,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
+    #check(inspectBatch(65536,2,2147491841,1,8,16,24,8,checkClaims,auditOutcomes,noOrigin,lastReport,lastRank,pickFirst,takeLast)==4294967295);
+    #check(inspectBatch(2048,2,2147483650,1,7,16,24,8,checkClaims,auditOutcomes,noOrigin,rangeReport,onlyDone,pickDone,skipTake)==2147483648);
+    #check(inspectBatch(2048,2,2147483651,1,14,16,24,8,checkClaims,auditOutcomes,noOrigin,rangeReport,onlyDone,pickDone,skipTake)==2147483648);
+}
 void inspectionPolicy(){
-    #check(inspectBatch(65536,2,2147549185,0,10,16,24,checkClaims,auditOutcomes,exactOrigin,taggedReport,lastRank,pickFirst,takeTagged)==4);
-    #check(inspectBatch(65536,2,2147549185,1,8,16,24,checkClaims,auditOutcomes,noOrigin,lastReport,lastRank,pickFirst,takeLast)==4294967295);
-    #check(inspectBatch(65536,2,2147549185,0,8,16,4294967295,checkClaims,forgedStatus,noOrigin,lastReport,lastRank,pickFirst,skipTake)==2147483648);
-    #check(inspectBatch(65536,2,65538,0,8,16,4294967296,checkClaims,forgedStatus,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
-    #check(inspectBatch(65536,2,65538,0,8,16,4,checkClaims,forgedStatus,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
+    rangePolicy();
+    #check(inspectBatch(65536,2,2147549185,0,10,16,24,1,checkClaims,auditOutcomes,exactOrigin,taggedReport,lastRank,pickFirst,takeTagged)==4);
+    #check(inspectBatch(65536,2,2147549185,1,8,16,24,1,checkClaims,auditOutcomes,noOrigin,lastReport,lastRank,pickFirst,takeLast)==4294967295);
+    #check(inspectBatch(65536,2,2147549185,0,8,16,4294967295,1,checkClaims,forgedStatus,noOrigin,lastReport,lastRank,pickFirst,skipTake)==2147483648);
+    #check(inspectBatch(65536,2,65538,0,8,16,4294967296,1,checkClaims,forgedStatus,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
+    #check(inspectBatch(65536,2,65538,0,8,16,4,1,checkClaims,forgedStatus,noOrigin,doneReport,onlyDone,pickDone,skipTake)==2147483648);
     // Idle slots share zero. The last slot cannot claim the first slot's positive index.
-    #check(inspectBatch(17,16,33,0,1,16,24,checkClaims,auditOutcomes,noOrigin,wideReport,wideRank,widePick,skipTake)==0);
-    #check(inspectBatch(17,16,33,0,3,16,24,checkClaims,auditOutcomes,noOrigin,wideReport,wideRank,widePick,skipTake)==0);
-    #check(inspectBatch(17,16,33,0,2,16,24,checkClaims,forgedStatus,noOrigin,wideReport,wideRank,widePick,skipTake)==2147483648);
-    #check(inspectBatch(17,16,32,0,1,16,24,checkClaims,forgedStatus,noOrigin,wideReport,wideRank,widePick,skipTake)==2147483648);
+    #check(inspectBatch(17,16,33,0,1,16,24,1,checkClaims,auditOutcomes,noOrigin,wideReport,wideRank,widePick,skipTake)==0);
+    #check(inspectBatch(17,16,33,0,3,16,24,1,checkClaims,auditOutcomes,noOrigin,wideReport,wideRank,widePick,skipTake)==0);
+    #check(inspectBatch(17,16,33,0,2,16,24,1,checkClaims,forgedStatus,noOrigin,wideReport,wideRank,widePick,skipTake)==2147483648);
+    #check(inspectBatch(17,16,32,0,1,16,24,1,checkClaims,forgedStatus,noOrigin,wideReport,wideRank,widePick,skipTake)==2147483648);
 }
 void auditPolicy(){
     claimsPolicy();
@@ -5817,10 +5899,10 @@ void workers(){
     #check(runSerial(0,0,noInvoke,none));
     #check(runSerial(2,2,stopAt,none));
     #check(!runSerial(65536,1,stopAt,checkOne));
-    #check(runClaims(0,0,fakeClaim,noInvoke,none));
-    #check(runClaims(65536,65536,fakeClaim,noInvoke,none));
-    #check(runClaims(65536,2147483648,fakeClaim,noInvoke,none));
-    #check(!runClaims(65536,65535,fakeClaim,cancelLast,didCancel));
+    #check(runClaims(0,0,1,fakeClaim,noInvoke,none));
+    #check(runClaims(65536,65536,1,fakeClaim,noInvoke,none));
+    #check(runClaims(65536,2147483648,1,fakeClaim,noInvoke,none));
+    #check(!runClaims(65536,65535,1,fakeClaim,cancelLast,didCancel));
     #check(awaitStart(1,3,4,closeGood,gateEOF,fakeClaim)==1);
     #check(awaitStart(0,3,4,closeGood,gateEOF,fakeClaim)==0);
     #check(awaitStart(2,3,4,closeGood,gateEOF,fakeClaim)==0);
@@ -7750,6 +7832,7 @@ def main():
         server_modes(folder, stream)
         session_setup(folder, compiler, tools)
         session_exchange(folder, compiler, tools)
+        range_claims(folder, stream, tools)
         malformed_outcomes(folder, stream, tools)
         publication_faults(folder, stream, tools)
         pool_pressure(folder, stream, tools)

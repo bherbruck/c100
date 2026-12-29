@@ -171,8 +171,51 @@ def run(spec, calls):
     return [elapsed, cpu, *stamps]
 
 
+def range_program(n, calls):
+    # Packed byte arrays reach the range threshold without a large frame.
+    return f"""module wide;
+#pure #terminates u8 job(u8 x){{return x;}}
+i32 main(){{
+    u8[{n}] src=[{','.join(str(k%251+1) for k in range(n))}];
+    u8[{n}] dst=[{','.join('0' for _ in range(n))}];
+    usize i=0;
+    while(i<{calls}){{
+        parallel_map(src,dst,job,3);
+        usize j=0;
+        while(j<{n}){{#check(dst[j]==src[j]);dst[j]=0;j=j+1;}}
+        i=i+1;
+    }}
+    return 42;
+}}""".encode()
+
+
+def range_build(args, root, report):
+    tools = native_tools()
+    report["baseline"] = digest(args.range_baseline.read_bytes())
+    for key, tool in tools.items():
+        report["tools"][key] = version(tool)
+    for n in (2047, 2048, 2049, 3072):
+        src = range_program(n, args.calls)
+        for policy, flag in (("threads", "--threads-result"), ("processes", "--print-result")):
+            key = f"{policy}-{n}"
+            meta = report["cases"][key] = dict(source=digest(src), executables={})
+            for tag, compiler in (("before", args.range_baseline), ("after", args.stream)):
+                ir = subprocess.check_output([compiler, flag], input=src, env={"PATH": ""}, timeout=60)
+                module = subprocess.check_output([tools["opt"], "-passes=default<O2>", "-S", "-o", "-", "-"],
+                                                 input=instrument(ir, args.calls), timeout=120)
+                exe = root / (key + "-" + tag)
+                obj = root / "map.o"
+                subprocess.run([tools["llc"], "-O=2", "-filetype=obj", "-o", obj, "-"],
+                               input=module, check=True, timeout=120)
+                subprocess.run([tools["ld"], "-static", "--build-id=none", "-e", "_start", obj, "-o", exe],
+                               check=True, timeout=30)
+                meta["executables"][tag] = digest(exe.read_bytes())
+                yield exe.name, (exe, b"", False)
+
+
 def study(args, root, report):
-    programs = dict(build(args, root, report))
+    builder = range_build if args.range_baseline else build
+    programs = dict(builder(args, root, report))
     for spec in programs.values():
         run(spec, args.calls)
     if args.check:
@@ -197,6 +240,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
     parser.add_argument("--stage0", type=Path)
+    parser.add_argument("--range-baseline", type=Path, help="compare packed maps against this standalone stream compiler")
     parser.add_argument("--standalone-only", action="store_true")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--rounds", type=int, default=9)
@@ -208,6 +252,9 @@ def main():
         parser.error("timing requires --output")
     if args.rounds < 1 or not 2 <= args.calls <= 128:
         parser.error("choose positive rounds and 2 through 128 calls")
+    if args.range_baseline:
+        args.range_baseline = args.range_baseline.resolve(strict=True)
+        args.standalone_only = True
     if args.stage0 and args.standalone_only:
         parser.error("--standalone-only excludes --stage0")
     args.stream = args.stream.resolve(strict=True)
