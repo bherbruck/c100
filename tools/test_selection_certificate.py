@@ -139,6 +139,40 @@ def mutate(rule, test):
     assert art.read_bytes() == evidence
 
 
+def sum_cases():
+    original = ("module sums; #pure #terminates Option<u8> f(u8 x,u8 y){"
+                "if(x>255-y){return None;}return Some(x+y);}")
+    src.write_text(original)
+    args = [*issue,"--proof-cache",folder/"sum-cache"]
+    assert not run(*args)["cacheHit"] and run(*args)["cacheHit"]
+    proof = art.read_bytes()
+    gate = ("check",src,"--require-cert","f@unsigned-sum-v1",art)
+    assert run(*gate)["requiredRule"]=="unsigned-sum-v1"
+    slot, = (folder/"sum-cache").iterdir()
+    slot.write_bytes(slot.read_bytes().replace(b"sum 2 2 0 0",b"sum 2 1 0 0"))
+    assert not run(*args)["cacheHit"] and art.read_bytes()==proof
+    def rejected(row):
+        if "diagnostics" in row:
+            assert row["diagnostics"][0]["code"].startswith("E070")
+        else:
+            assert row["certificate"]=="rejected" and not row["checked"]
+
+    for old,new in (("x>","x>="),("-y","-x"),("+y","+x"),("255-","254-")):
+        src.write_text(original.replace(old,new))
+        rejected(run(*args,status=1))
+        assert art.read_bytes()==proof
+        # Forge the header to match a false theorem. For the cutoff
+        # also forge the first witness so it names that same literal.
+        bad = proof.replace(old.encode(),new.encode(),1)
+        art.write_bytes(bad.replace(b"sum 255",b"sum 254") if old=="255-" else bad)
+        rejected(run(*replay,status=1))
+        art.write_bytes(proof)
+    src.write_text(original.replace("x+y","y+x"))
+    assert run(*replay,status=1)["certificate"]=="rejected"
+    assert not run(*args)["cacheHit"] and art.read_bytes()!=proof
+    assert run(*gate)["ok"]
+
+
 def field_cases():
     original = "module packed; #pure #terminates u8 f(u64 x){return cast<u8>((x/4294967296)%256);}"
     src.write_text(original)
@@ -300,6 +334,7 @@ with tempfile.TemporaryDirectory(prefix="selection proofs ") as tmp:
     oracle()
     for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
         mutate(rule, test)
+    sum_cases()
     field_cases()
     share_cases()
     status_cases()

@@ -21,7 +21,7 @@ typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
     BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT,
-    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE, UNSIGNED_FIELD
+    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE, UNSIGNED_FIELD, UNSIGNED_SUM
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -38,6 +38,9 @@ static const RuleInfo rules[]={
     [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
         "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]",
         "natural-division-v1","nonnegative-linear-v1"},
+    [UNSIGNED_SUM]={"unsigned-sum-v1","checked-unsigned-v1","sum",7,9,
+        "[\"sub-safe\",\"overflow-iff-none\",\"add-safe\",\"some-exact\",\"termination\"]",
+        "integer-total-order-v1","nonnegative-linear-v1"},
     [UNSIGNED_FIELD]={"unsigned-field-v1","checked-unsigned-v1","bit",0,9,
         "[\"division-safe\",\"remainder-safe\",\"exact-cast\",\"field-in-bounds\","
         "\"exact-bits\",\"full-range\",\"termination\"]",
@@ -307,6 +310,49 @@ static bool select_status(Node *fn,ProofData *d) {
  * No arithmetic, literal, local, call or side effect can occur in this
  * rule. Both branches have one return and the final return is mandatory. */
 static const char *const comparisons[]={"<","<=",">",">=","==","!="};
+
+/* Match both Option constructors and the precise unsigned word type.
+ * The checker separately verifies the bound, both binder permutations
+ * and the direction of the comparison on all three order classes. */
+static bool unsigned_sum(Node *fn,ProofData *d) {
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_TERMINATES) || !(fn->flags&F_PURE) || node_extra(fn)->clauses ||
+        fn->type->effects.inferred || !fn->body) return false;
+    Type *result=fn->type->elem;
+    Node *x=node_extra(fn)->params,*y=x ? x->next : NULL;
+    if (!y || y->next || result->kind!=TY_OPTION) return false;
+    Type *t=result->elem;
+    if (t->kind!=TY_INT || t->is_signed || !same_type(x->type,t) || !same_type(y->type,t))
+        return false;
+    Node *guard=fn->body->body;
+    if (!guard || guard->kind!=N_IF || !guard->body || node_extra(guard)->other) return false;
+    Node *early=guard->body->body,*last=guard->next;
+    if (!early || early->kind!=N_RETURN || early->next || !early->left ||
+        early->left->kind!=N_VARIANT || early->left->value || early->left->args ||
+        !same_type(early->left->type,result) ||
+        !last || last->kind!=N_RETURN || last->next || !last->left ||
+        last->left->kind!=N_VARIANT || !last->left->value || !same_type(last->left->type,result))
+        return false;
+    Node *test=guard->left,*sum=last->left->args;
+    unsigned cmp=0;
+    while (cmp<6 && !op(test,comparisons[cmp])) cmp++;
+    if (cmp==6 || !op(sum,"+") || sum->next || !same_type(sum->type,t) ||
+        !op(test->right,"-") || !same_type(test->right->type,t)) return false;
+    Node *limit=test->right->left;
+    if (limit->kind!=N_INT || !same_type(limit->type,t) || limit->name[0]=='-' || !limit->value)
+        return false;
+    Node *arg[]={test->left,test->right->right,sum->left,sum->right};
+    unsigned fields[9]={cmp};
+    for (unsigned i=0;i<4;i++) {
+        if (ref(arg[i],y)) fields[1+i]=1;
+        else if (!ref(arg[i],x)) return false;
+        fields[5+i]=(limit->value>>(16*i))&65535;
+    }
+    memcpy(d->branch,fields,sizeof fields);
+    d->width=t->bits;
+    d->rule=UNSIGNED_SUM;
+    return true;
+}
 
 /* Bind the complete unsigned literals as little-endian limbs. Only
  * absent division uses the all-zero sentinel. Power-of-two tests and
@@ -1709,7 +1755,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
         memset(g,0,sizeof *g);
     }
     ProofData *d=g->entries;
-    if (!(unsigned_field(fn,d) || guarded_share(fn,d) || select_status(fn,d) ||
+    if (!(unsigned_sum(fn,d) || unsigned_field(fn,d) || guarded_share(fn,d) || select_status(fn,d) ||
           select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
           affine_function(g,fn) || byte_map(fn,d) || byte_fold(fn,d))) {
@@ -2332,6 +2378,15 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "ensures x<=result<=y\n"
             "goals sub-safe divisor-nonzero add-safe range\n",d->width,d->divisor);
         break;
+    case UNSIGNED_SUM:
+        n=snprintf(body,space,
+            "forall x y %s%u\nrequires true\nif %c%s%" PRIu64 "-%c return None\n"
+            "return Some(%c+%c)\nensures result=(x+y>U?None:Some(x+y))\n"
+            "goals sub-safe overflow-iff-none add-safe some-exact termination\n",
+            !strcmp(d->subject->type->elem->elem->name,"usize") ? "usize" : "u",
+            d->width,"xy"[r[1]],comparisons[r[0]],field_literal(r+5),
+            "xy"[r[2]],"xy"[r[3]],"xy"[r[4]]);
+        break;
     case UNSIGNED_FIELD: {
         uint64_t divisor=field_literal(r+1),modulus=field_literal(r+5);
         char operand[32]="x";
@@ -2579,7 +2634,8 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
     if (calls(d) || numerical_rule(d->rule) || d->rule==STATUS_SELECTION ||
-        d->rule==GUARDED_SHARE || d->rule==UNSIGNED_FIELD || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
+        d->rule==UNSIGNED_SUM || d->rule==GUARDED_SHARE || d->rule==UNSIGNED_FIELD ||
+        d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
         d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];

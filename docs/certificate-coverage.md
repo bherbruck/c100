@@ -48,7 +48,7 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations in stage zero. Of 214 named functions across 26 standard modules,
-46 have replayable claims and 168 remain unsupported. These include
+47 have replayable claims and 167 remain unsupported. These include
 `std.real.sqrt`, the TLS control, transfer and budget helpers,
 `std.net.with_connection`, `with_peer`, `with_datagrams`, `serve_peers`,
 `serve_tls` and the three private service helpers. The [status rule](#status-selection) covers only
@@ -75,9 +75,9 @@ python3 tools/test_certificate_matrix.py build/c100
 ```
 
 The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
-For each of the 31 current issuance rules it compares individual issuance,
+For each of the 32 current issuance rules it compares individual issuance,
 module coverage and independent replay. The remaining rule, `slice-scan-v1`,
-only replays [frozen evidence](../tests/replay/scan-v1.json). For all 32
+only replays [frozen evidence](../tests/replay/scan-v1.json). For all 33
 it compares the bound goals with the reported claims and checks the
 profile, evidence format and rule pin. It rejects a wrong pin, an
 extra goal and a modified proof row in separate trials. The linked suites
@@ -91,6 +91,7 @@ exercise additional source mutations and boundary cases separately.
 | `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. | [least](../tests/replay/scalars.c100) |
 | `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. | [greatest](../tests/replay/scalars.c100) |
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. | [select_u32](../std/core.c100) |
+| `unsigned-sum-v1` | [Optional sums](certificate-coverage.md#optional-sums) for two unsigned inputs. Check the exact overflow decision, arithmetic safety and the successful payload. | [All 96 guard and binder combinations](../tools/test_seed_certificates.py) and [replay and cache tests](../tools/test_selection_certificate.py) reject a false cutoff, stale operands and forged coefficients. | [checked_sum](../std/workers.c100) |
 | `unsigned-field-v1` | [Packed fields](certificate-coverage.md#packed-fields) of a wider unsigned integer. Check the exact source of every result bit, cast safety and full range. | [All 190 placements](../tools/test_seed_certificates.py) and [stale cache and forged constants](../tools/test_selection_certificate.py). | [job_kind](../std/workers.c100) |
 | `guarded-share-v1` | [Guarded division](certificate-coverage.md#guarded-division) over two `usize` inputs. Prove division safety, exact quotient selection and both result bounds. | [Guard combinations](../tools/test_seed_certificates.py) and [replay and cache tests](../tools/test_selection_certificate.py) reject swapped operands, a missing zero exit and forged ranks. | [share](../std/workers.c100) |
 | `status-selection-v1` | [Status selection](certificate-coverage.md#status-selection) for two signed 64-bit inputs. Preserve the primary failure, fall back to close status on success and map positive codes to −5. | [Sign and exit combinations](../tools/test_seed_certificates.py) and [stale and forged evidence](../tools/test_selection_certificate.py). | [after_close](../std/net.c100) |
@@ -202,6 +203,60 @@ tests C or its negation. The `checked-boolean-v1` profile uses
 exit and binder. The checker takes C in order 0, 1 and derives the actual
 test and exit. It checks binder identity for arbitrary X and Y. Sampling
 equal payload values would miss a swapped return.
+
+## Optional sums
+
+The `unsigned-sum-v1` rule checks a `#pure #terminates` function
+taking two values of one unsigned type T and returning `Option<T>`.
+There are no additional contracts. The accepted types are `u8`, `u16`,
+`u32`, `u64` and `usize`. The header distinguishes
+`usize64` from `u64` even though both use the same word width.
+The [worker helper](../std/workers.c100) checks for overflow before
+evaluating its addition.
+
+```c100
+#pure #terminates
+Option<usize> checked_sum(usize a, usize b) {
+    if (a > 18446744073709551615 - b) { return None; }
+    return Some(a + b);
+}
+```
+
+Let U be the maximum unsigned value of the checked width. The two
+inputs are x and y. For the actual comparison `P > U - Q`, replay
+requires P and Q to use both binders exactly once. The addition
+must also use both exactly once, in either order. The header binds
+both orders, the comparison, both tags and the exact integer literal.
+The theorem uses the mathematical sum S = x + y.
+
+Since 0 ≤ Q ≤ U, the subtraction defining D = U − Q is safe.
+If P ≤ D, the identity D − P = U − S proves the addition fits.
+The successful payload is exactly S, including when S = U.
+If P > D, P − D − 1 = S − U − 1 proves S exceeds U. Only this
+exit returns `None`, without evaluating the addition. All three
+order classes are reachable, for example at (P,Q) equal to (0,0),
+(U,0) and (U,1). The body has no loops or calls.
+
+Replay checks seven `sum` rows under `integer-total-order-v1` and
+`nonnegative-linear-v1`. The first four rows describe the exact
+maximum and linear identities. Each coefficient of x, y, U and 1
+is stored with one added, allowing −1 to be encoded as zero.
+
+| Row | Four fields |
+| --- | --- |
+| 0 | Source cutoff as four 16-bit limbs, least significant first. Check each against U. |
+| 1 | Coefficients of D |
+| 2 | Coefficients of D − P, checked against U − S |
+| 3 | Coefficients of P − D − 1, checked against S − U − 1 |
+| 4–6 | Order rank of P relative to D (0 below, 1 equal, 2 above), early exit bit, applicable residual row and number of operands evaluated in the returned addition |
+
+These claims cover only the helper. They do not prove the sequence
+of additions in `append_digit` or the complete decimal parser.
+
+```sh
+build/c100 prove std/workers.c100 --certify checked_sum -o build/sum.cert --json
+build/c100 replay-proof std/workers.c100 checked_sum build/sum.cert --json
+```
 
 ## Packed fields
 
