@@ -4449,6 +4449,29 @@ order after the session name. The raw forms are `--serve NAME FILE`
 and `--serve-watch NAME FILE`, optionally followed by the two absolute
 tool paths, then the optional proof arguments.
 
+**Native map pools**
+
+Grant `--allow-pool` when starting a native file or project server to
+permit its clients to request a process pool. The opening reply then
+includes `"pool_allowed":true`. For example, start this server in one
+terminal and send the client commands from another.
+
+```sh
+bin/c100 serve examples/parallel/batch.c100 --session maps \
+    --native /usr/bin/llc /usr/bin/ld --allow-pool
+bin/c100 client maps call main --pool
+bin/c100 client maps call main
+bin/c100 client maps stop
+```
+
+Only the first call can start workers. Use `call NAME --pool [ARG ...]`
+or `step NAME --pool` for each invocation. The server rejects client
+pool requests by default. The grant also works with `--watch` and
+`--extend`. In raw commands put `--allow-pool` before any `--extend`
+and the server mode. Workers share one
+[sealed generation](seed-live-native.md#pool-lifetime-and-replay) for
+all maps in that call and join before a queued reload can start.
+
 **Fresh evidence in a named session**
 
 Use `--derive-cert FUNCTION[@RULE]` on a file or project server to

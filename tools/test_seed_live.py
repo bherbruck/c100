@@ -3260,6 +3260,22 @@ def guarded_live(folder):
     print("Guarded live reload passed stale, truncated, missing and redirected evidence checks")
 
 
+def children(proc):
+    links = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+    if links.exists():
+        return [int(pid) for pid in links.read_bytes().split()]
+    # The per-task children file requires CONFIG_CHECKPOINT_RESTORE.
+    result = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            ppid = stat.read_bytes().rsplit(b")", 1)[1].split()[1]
+        except (PermissionError, ProcessLookupError, FileNotFoundError):
+            continue
+        if int(ppid) == proc.pid:
+            result.append(int(stat.parent.name))
+    return result
+
+
 def named_async(folder):
     """Pin a scheduler across independently connected named-session clients."""
     from concurrent.futures import ThreadPoolExecutor
@@ -3287,21 +3303,6 @@ def named_async(folder):
             peer.settimeout(5)
             peer.connect(address)
             peer.sendall(packet)
-
-    def children(proc):
-        links = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
-        if links.exists():
-            return [int(pid) for pid in links.read_bytes().split()]
-        # The per-task children file requires CONFIG_CHECKPOINT_RESTORE.
-        result = []
-        for stat in Path("/proc").glob("[0-9]*/stat"):
-            try:
-                ppid = stat.read_bytes().rsplit(b")", 1)[1].split()[1]
-            except (PermissionError, ProcessLookupError, FileNotFoundError):
-                continue
-            if int(ppid) == proc.pid:
-                result.append(int(stat.parent.name))
-        return result
 
     def fds(proc):
         return len(os.listdir(f"/proc/{proc.pid}/fd"))
@@ -3967,9 +3968,107 @@ def shared_float_calls(folder):
     print("Shared VM and native IEEE calls passed in files and projects")
 
 
+def shared_pool_calls(folder):
+    """A named server controls pool eligibility and each client chooses its own calls."""
+    import uuid
+    from test_seed_native import tool_env
+    tools = tool_env()
+    cli, raw = folder/"bin/c100", folder/"bin/c100-ir"
+    env = {"PATH": ""}
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    name = "maps-"+uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root/"main.c100"
+        leaf = root/"worker.c100"
+        pins = root/"pins"
+        worker = "#pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}"
+        caller = """i32 run(i32 x){
+    auto a=[0,x,2,3];auto b=[0,0,0,0];
+    parallel_map(a,b,inc,2);
+    parallel_map(b,a,inc,3);
+    return a[1];
+}
+i32 main(){return run(40);}
+"""
+        src.write_text("module main;"+worker+caller)
+        session = ["--session", name]
+        for args in ([cli,"serve",src,*session,"--allow-pool"],
+                     [cli,"serve",src,*session,"--allow-pool",*native,"--allow-pool"],
+                     [cli,"serve","--project",root,*session,"--async","run","--allow-pool"],
+                     [cli,"watch",src,*native,"--allow-pool"],
+                     [raw,"--allow-pool","--serve",name,src],
+                     [raw,"--allow-pool","--client",name,"status"],
+                     [raw,"--allow-pool","--live-native",src,*native[1:]]):
+            r = subprocess.run(args,env=env,input=b"",capture_output=True,timeout=5)
+            assert r.returncode==2 and not r.stdout, (args,r)
+
+        def request(*tokens):
+            r = subprocess.run([cli,"client",name,*tokens], env=env, check=True,
+                               capture_output=True, timeout=10)
+            return json.loads(r.stdout)
+
+        def lock(dest):
+            subprocess.run([cli,"lock","--project",root,"--entry","-o",dest],
+                           check=True, timeout=10)
+
+        for allowed, watched, project in ((False,False,False),(True,True,False),(True,False,True)):
+            scope = [src,*session]
+            if project:
+                src.write_text("module main;import worker;"+caller.replace(",inc,",",worker.inc,"))
+                leaf.write_text("module worker;pub "+worker)
+                lock(pins)
+                scope = ["--project",root,*session,"--locked",pins]
+            opts = ["--extend",*native]
+            if allowed:
+                opts.append("--allow-pool")
+            if watched:
+                opts = ["--watch","--root",root,"--allow-pool",*native]
+            args = [cli,"serve",*scope,*opts]
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
+                try:
+                    line = proc.stdout.readline()
+                    assert line, (args, proc.stderr.read())
+                    opening = json.loads(line)
+                    assert opening.get("pool_allowed") is (True if allowed else None), opening
+                    assert request("status").get("pool_allowed",False) is allowed
+                    pid = Path(f"/proc/{proc.pid}")
+                    handle = request("handle","run")["handle"]
+                    assert request("call",handle,"40")["value"] == 42
+                    fds = len(list((pid/"fd").iterdir()))
+                    assert not request("step",handle,"--pool","--pool")["ok"]
+                    step = request("step",handle,"--pool")
+                    assert step["ok"] == allowed, step
+                    if allowed:
+                        assert step["value"] == 2
+                        trap = request("call",handle,"--pool","89")
+                        assert trap == request("call",handle,"89") and trap["trap"] == "T0004", trap
+                        if project:
+                            assert trap["origin"] == "worker"
+                            leaf.write_text(leaf.read_text().replace("n+1", "n+2"))
+                            assert request("reload","1")["diagnostics"][0]["code"] == "E0304"
+                            assert request("call",handle,"--pool","40")["value"] == 42
+                            fresh = root/"new"
+                            lock(fresh)
+                            (fresh/"main.c100.lock").replace(pins/"main.c100.lock")
+                            patch = request("reload","1")
+                            assert patch["native_emitted"] == 1 and patch["native_reused"] == 2, patch
+                        assert request("step",handle,"--pool")["value"] == (6 if project else 4)
+                    assert len(list((pid/"fd").iterdir())) == fds, (fds, list((pid/"fd").iterdir()))
+                    assert not children(proc)
+                    assert request("stop")["ok"]
+                    assert proc.wait(timeout=5) == 0
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+    print("Named native call permissions, pinned map reload and worker drainage passed")
+
+
 def shared_sessions(folder):
     """Serve one fixed source, even when multiple clients race to publish."""
     shared_float_calls(folder)
+    shared_pool_calls(folder)
     from concurrent.futures import ThreadPoolExecutor
     import socket
     import struct
