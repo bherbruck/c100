@@ -512,10 +512,11 @@ open, duplicate and close an entry, read its descriptor or a path,
 probe the pin, publish the length, stage the selector and read evidence.
 The compiler-only `//+serv` block selects [named server
 options](direct-dist.md#share-a-running-session). Its four scalar inputs
-are the stack address, argument count, watch flag and file flag. Nine
-callbacks validate a proof request, match an option, read a word or
-byte, pin the compiler and linker, stage the session name, allocate
-the project watch table and publish the selected role and task.
+are the stack address, argument count, watch flag and file flag. Ten
+callbacks validate a supplied proof request, capture a derivation
+selector, match an option, read a word or byte, pin the compiler and
+linker, stage the session name, allocate the project watch table and
+publish the selected role and task.
 The compiler-only `//+leaf` and `//+wopt` blocks check [file and project
 watch arguments](direct-dist.md#watch-a-file-in-the-interpreter).
 The basename policy takes a text address and a byte reader. The action

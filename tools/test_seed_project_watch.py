@@ -802,6 +802,11 @@ def service_arguments(cli, root):
            ["--serve-file", entry.name, name[1]])
     launch(["serve", entry, *name, "--watch", "--extend", *guard, "--locked", pin, *backend],
            ["--extend", "--serve-file-watch-locked", entry.name, pin.name, name[1], *backend[1:], *guard])
+    derive = ["--derive-cert", "f@ordered-calls-v1"]
+    launch(["serve", entry, *name, *derive, "--watch", *backend],
+           ["--serve-watch", name[1], entry, *backend[1:], *derive])
+    launch(["serve", *project, *name, *derive, *task, "--watch", "--locked", pins],
+           ["--serve-project-watch-locked", name[1], *task, *derive])
     launch(["serve", *project, *name, *guard, *task, "--extend", "--locked", pins],
            ["--extend", "--serve-project-locked", name[1], *task, *guard])
     launch(["watch", entry, *backend, "--root", app, "--extend", *guard, "--locked", pin],
