@@ -322,11 +322,37 @@ def campaigns(cli, zero):
         # checks must still succeed before the malformed report is seen.
         stream = front/"output"
         adapter.write_text("""#!/bin/sh
-if [ "$1" = --eval-project-locked ]; then cat "$BROKEN"; exit "${RESULT:-1}"; fi
+if [ "$1" = --eval-project-locked ]; then
+    cat "$BROKEN"
+    cat "$BROKEN.err" >&2
+    exit "${RESULT:-1}"
+fi
 exec "$REAL" "$@"
 """)
         adapter.chmod(0o700)
         env = dict(os.environ, REAL=str(cli.with_name("c100-ir")), BROKEN=str(stream))
+        # A source rejection has a bounded, distinct channel. Do not
+        # echo unchecked bytes or publish a case from either stream.
+        error = front/"output.err"
+        diagnostic = b"E0301 at [3,9)\n"
+        for request in ((*locked, "--save", prior), ("replay", entry, saved)):
+            for rc, out, err in (
+                    (1, b"", diagnostic), (0, b"", diagnostic),
+                    (1, b"", b"untrusted message\n"), (1, raw+direct, diagnostic),
+                    (1, b"", diagnostic*2), (1, b"", b"E0301 at [3,9)\r\n"),
+                    (1, b"", diagnostic+b"\0"), (1, b"", diagnostic[:-1]),
+                    (1, b"", b"E0301 at [9,3)\n"), (1, b"", b"x"*4097),
+                    (1, b"", b"E0301 at [0,4194305)\n"), (2, b"", diagnostic)):
+                stream.write_bytes(out)
+                error.write_bytes(err)
+                result = subprocess.run([front/"c100", *request], capture_output=True,
+                                        env=dict(env, RESULT=str(rc)), timeout=30)
+                assert not result.stdout and not prior.exists() and saved.read_bytes() == raw
+                if rc == 1 and not out and err == diagnostic:
+                    assert result.returncode == 1 and result.stderr == diagnostic, result
+                else:
+                    assert result.returncode == 2 and err not in result.stderr, result
+        error.write_bytes(b"")
         for options in (locked, ("fuzz",entry,"target","--seed","84")):
             for payload in (raw+direct[:-2], raw.replace(b"target", b"other")+direct,
                             raw.replace(b"target", b"tar\0get")+direct):
