@@ -27450,6 +27450,9 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     if (reg(TERMINATING) != 0 || external(s) == 1 || (reg(MODULE_ID) == 1 && mainName(s))) {
         fail(400, start(first), finish(last));
     }
+    // Diagnose an invalid root main above before the profile refuses
+    // all tasks. Never register a task runtime for a freestanding unit.
+    if (irTransform()) { fail(600,0,0); }
     if (pointer(k) || sliceType(k) || callbackRef(k)) { fail(500, start(first), finish(last)); }
     i32 arg = firstType(s);
     i32 i = 0;
@@ -29398,7 +29401,6 @@ void function(i32 pass) {
     i32 first = at();
     i32 flags = promises();
     bool polling = asyncModifier();
-    if (polling && irTransform()) { reject(700,at()); }
     if (polling) { advance(); }
     i32 resultStart=at();
     i32 k = readResult(slotType);
@@ -31773,18 +31775,23 @@ bool irBytesName(i32 t) {
         triple(p+6,e) == 109097105 && triple(p+9,e) == 110000000);
 }
 void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
-    // Ordinary root checking validates and registers i32 main(). It
-    // must never overwrite a previously selected slice entry.
-    if (mainName(s)) {
-        i32 previous=reg(ENTRY);
-        if (previous!=0 && !mainName(previous)) {
+    bool plainMain=mainName(s);
+    bool transform=irTransformName(s);
+    if (!plainMain && !transform && !irBytesName(s)) { return; }
+    if (kind(first-1)==PUB) { first=first-1; }
+    i32 previous=reg(ENTRY);
+    if (previous!=0) {
+        if (equal(previous,s)==1) { fail(302,start(first),finish(at()-1)); }
+        // Match the bootstrap's entry selection independently of source
+        // order. Blame transform_main first, then bytes_main, then main.
+        if (plainMain || irTransformName(previous)) {
             fail(400,start(io_get(ARITY,previous+1)),finish(io_get(VALUE,previous+1)));
         }
-        return;
+        fail(400,start(first),finish(at()-1));
     }
-    bool transform = irTransformName(s);
-    if (!transform && !irBytesName(s)) { return; }
-    if (reg(ENTRY) != 0 || ty != I32 || (transform && count != 2) || (!transform && count != 1)) {
+    // Ordinary root checking validates and registers i32 main().
+    if (plainMain) { return; }
+    if (ty != I32 || (transform && count != 2) || (!transform && count != 1)) {
         fail(400,start(first),finish(at()-1));
     }
     i32 p = firstType(s);
