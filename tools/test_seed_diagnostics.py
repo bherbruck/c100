@@ -2115,6 +2115,41 @@ def empty_guards(cli, zero):
                         if empty:
                             assert a == b, (test, body, a, b)
 
+        # Independently enumerate both byte arguments. The only way
+        # to hit the divisor in these bodies involves taking the loop
+        # test and missing the break. Keep control-flow joins and
+        # writes in the rejected cases.
+        for guard, test, prefix, write in (
+                ("n==42", "42==n", "", lambda n, m: n),
+                ("n>0", "n>0", "", lambda n, m: n),
+                ("n>=4", "n>=4", "", lambda n, m: n),
+                ("n<8", "n<8", "", lambda n, m: n),
+                ("n>m", "n>m", "", lambda n, m: n),
+                ("n==m", "m==n", "", lambda n, m: n),
+                ("n>=4", "n>4", "", lambda n, m: n),
+                ("n>0", "n>0", "n=0;", lambda n, m: 0),
+                ("n==42", "n==42", "if(m==1){n=0;}", lambda n, m: 0 if m==1 else n)):
+            def holds(expr, n, m):
+                return {"n==42": n == 42, "42==n": 42 == n, "n>0": n > 0,
+                        "n>=4": n >= 4, "n>4": n > 4, "n<8": n < 8,
+                        "n>m": n > m, "n==m": n == m, "m==n": m == n}[expr]
+
+            valid = all(not holds(guard, n, m) or holds(test, write(n, m), m)
+                        for n in range(256) for m in range(256))
+            for tail in ("n=n/0;", "return n/0;", "n=n%0;continue;"):
+                source.write_text("module loops;#terminates u8 f(u8 n,u8 m){"
+                                  f"while({guard})#decreases(n){{{prefix}if({test}){{break;}}{tail}}}"
+                                  "return n;}")
+                for exe in (zero, cli):
+                    data = json.loads(run(exe, "check", source, "--json", status=int(not valid)))
+                    assert data["ok"] == valid, (guard, test, prefix, tail, data)
+        for unreachable in ("n=unknown;", "n=true;", "n=256;"):
+            source.write_text("module loops;#terminates u8 f(u8 n){while(n>0)#decreases(n)"
+                              "{if(n>0){break;}" + unreachable + "}return n;}")
+            a, b = (json.loads(run(exe, "check", source, "--json", status=1))
+                    for exe in (zero, cli))
+            assert a == b and a["diagnostics"][0]["code"] != "E0700", (unreachable, a, b)
+
         # An empty inner loop cannot discharge the outer backedge. The
         # marker must also expire at a break and before a later return.
         for body in ("while(n>255)#decreases(n){break;}return n/0;",
