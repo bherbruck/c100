@@ -1964,9 +1964,18 @@ unsupported syntax before name lookup.
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with
 fork, wait4, memfd_create, ftruncate and mmap. The caller supplies a regular
 file. The compiler reopens it without following a final symlink. It checks
-a candidate in a child process with a fresh anonymous file mapping. Only
-success publishes a private mapping to the parent. A call runs in a
-forked copy of the checked program. One shared page carries results and
+a candidate in a child process with a fresh anonymous file mapping.
+
+The C100 `liveSpawn` policy closes the child's file descriptor after
+the shared mapping attempt. The parent retries an interrupted wait.
+Only a successful exit from the expected child allows the parent to
+map the candidate privately. A rejected edit, failed fork or failed
+mapping leaves the previous program callable. The parent retires the
+old mapping after selecting the replacement and closes its candidate
+descriptor on every path.
+
+A call runs in a forked copy of the checked program without creating
+a new candidate mapping. One shared page carries results and
 diagnostics. A second page keeps buffered command bytes and the input
 cursor in sync when a worker takes over the session. The child executes
 no new program. The process boundary
