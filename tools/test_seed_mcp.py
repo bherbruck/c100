@@ -491,7 +491,12 @@ def installed_diagnostics(driver, project):
             "i32 main(){return missing;}",
             "i32 main(){return "+"n"*4096+";}",
             "i32 main(){return "+"n"*4097+";}",
-            "i32 main(){return true;}")):
+            "i32 main(){return true;}",
+            "isize f(){return false;} i32 main(){return 0;}",
+            "f32 f(){return false;} i32 main(){return 0;}",
+            "i32 main(){return 1.25;}",
+            "void f(void x){} i32 main(){return 0;}",
+            "u8 f(){return 256;} i32 main(){return 0;}")):
         src = project / f'diag 🌙 "{i}".c100'
         src.write_text("module demo; /* α */\r\n"+source)
         result = subprocess.run([driver, "check", src.name, "--json"], env=ENV, cwd=project,
@@ -549,12 +554,18 @@ i32 main(){
     # of the current 2048-cell limit. Keep its original valid/invalid bytes.
     note = b"Exceeded cells per array (limit 256, requested 257)\n"
     valid = header+note
+    wrong_type = b"1E0400 at [0,1)\nExpected i32, got bool\n"
+    wrong_range = b"1E0401 at [0,1)\nLiteral is outside u8 range\n"
     requests = []
     for i, data in enumerate((valid, valid[1:], b"0"+valid[1:], valid[:-1], valid+b"extra\n",
                               valid.replace(b"257", b"0257"), valid.replace(b"256", b"01"),
                               valid.replace(b"257", b"18446744073709551616"),
                               valid.replace(b"257", b"-1"), valid.replace(b"cells", b'cells"'),
                               b"1E0301 at [0,1)\n"+note, b"1E5000 at [0,1)\n",
+                              wrong_type.replace(b"bool", b'bool"'), wrong_type.replace(b"i32", b"i33"),
+                              wrong_type.replace(b"E0400", b"E0401"), wrong_type[:-1], wrong_type+b"extra",
+                              wrong_range.replace(b"u8", b"f32"), wrong_range.replace(b"u8", b"bool"),
+                              wrong_range.replace(b"E0401", b"E0400"), wrong_range[:-1],
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
         path.write_bytes(data)

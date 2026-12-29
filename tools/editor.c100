@@ -995,6 +995,48 @@ i32 resourceNumber(i32 pos) {
     return pos;
 }
 
+// The worker can name only compiler scalar types. Parse every byte,
+// including delimiters and the final newline, before copying a note.
+i32 scalarEnd(i32 first,bool integerOnly) {
+    if (!integerOnly) {
+        if (noteWord(first,228325346)) { return first+4; } // bool
+        if (noteWord(first,825830) || noteWord(first,858982)) { return first+3; } // f32 f64
+    }
+    if (io_read(first)!=105 && io_read(first)!=117) { return -1; }
+    if (io_read(first+1)==56) { return first+2; }
+    if (noteWord(first+1,6961) || noteWord(first+1,6451) || noteWord(first+1,6710)) { return first+3; }
+    if (noteWord(first+1,213824755)) { return first+5; } // size
+    return -1;
+}
+
+bool conversionNote(i32 code,i32 first,i32 note) {
+    i32 end=0;
+    if (code==400) {
+        if (noteWord(first,8271937338812969168) && noteWord(first+9,7080172631312855456) &&
+            noteWord(first+18,3464394281061)) { end=first+24; } // Parameter cannot be void
+        else {
+            if (!noteWord(first,2362586219771870277)) { return false; } // Expected
+            end=scalarEnd(first+9,false);
+            if (end<0 || !noteWord(end,1130884616236)) { return false; } // , got
+            end=scalarEnd(end+6,false);
+            if (end<0) { return false; }
+        }
+    } else {
+        if (code!=401 || !noteWord(first,7584540125225104588) || !noteWord(first+9,7334577770812133491) ||
+            io_read(first+18)!=32) { return false; } // Literal is outside
+        end=scalarEnd(first+19,true);
+        if (end<0 || !noteWord(end,3498214717728)) { return false; } // range
+        end=end+6;
+    }
+    if (io_read(end)!=10 || io_read(end+1)!=-1) { return false; }
+    if (note!=0) {
+        put(note,end-first);
+        i32 i=first;
+        while (i<end) { put(note+1+i-first,io_read(i)); i=i+1; }
+    }
+    return true;
+}
+
 bool resourceNote(i32 first,i32 note) {
     if (!noteWord(first,2362585670552714309)) { return false; } // Exceeded
     i32 i=first+9;
@@ -1060,7 +1102,10 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
         i=i+1;
     }
     if (high<low || io_read(i)!=41 || io_read(i+1)!=10) { return bad; }
-    if (io_read(i+2)!=-1 && (code!=200 || !resourceNote(i+2,note))) { return bad; }
+    if (io_read(i+2)!=-1) {
+        if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
+        else { if (!conversionNote(code,i+2,note)) { return bad; } }
+    }
     if (graphMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
     return Diagnostic{code:code,low:low,high:high};
 }
@@ -1108,7 +1153,7 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
 }
 
 void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
-    if (code==200 && byte(note)>0) {
+    if ((code==200 || code==400 || code==401) && byte(note)>0) {
         i32 i=0;
         while (i<byte(note)) { emit(byte(note+1+i)); i=i+1; }
     } else { diagnosticMessage(code,base,low,high); }
@@ -2714,7 +2759,7 @@ void checked(i32 id,i32 rc,i32 size,i32 file) {
         // refers to the import clause, never to the rejected name.
         i32 base=SOURCE;
         if (mcpEntry() || diag.code>=5000) { base=0; }
-        if (byte(NOTES)>0) { resourceFields(); }
+        if (code==200 && byte(NOTES)>0) { resourceFields(); }
         /* ,"message":" */ lit(7336231435998286124); lit(564514);
         diagnosticText(code,base,diag.low,diag.high,NOTES);
         emit(34);
