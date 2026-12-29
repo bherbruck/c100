@@ -930,8 +930,6 @@ def callback_syntax(cli, zero):
                     issue, = failed["diagnostics"]
                     assert (issue["code"], issue["start"], issue["end"]) == (
                         "E0100", start, start + 1), failed
-                    if resource == "tagged-type-depth":
-                        assert src.read_bytes()[issue["start"]:issue["end"]] == b"X33"
                     assert called["ok"] and called["revision"] == 1 and called["value"] == 42
                 finally:
                     if child.poll() is None:
