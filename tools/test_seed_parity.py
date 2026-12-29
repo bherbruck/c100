@@ -529,17 +529,18 @@ def symbol_rows(expected, actual, source, totals, location):
     functions = {(r["definition"], r["type"]) for r in actual if "callable" in r}
     def category(row):
         text = row["type"]
-        # fn()->u8[2] is a callable returning an array. Arrays of
-        # callbacks do not carry declaration-level callable metadata.
+        # A callable declaration can return an array or pointer. Arrays
+        # of callbacks and pointers to slots have no callable metadata.
+        # Their suffix describes the outer type even for shared fn(...)*.
         if (row["definition"], text) in functions:
             assert text.startswith(("fn(", "fn_ref(", "closure fn(", "async fn(")), row
             return "function"
         if text.endswith("]"):
             return "array"
-        if text.startswith(("fn(", "fn_ref(", "closure fn(", "async fn(")):
-            return "function"
         if text.endswith("*"):
             return "pointer"
+        if text.startswith(("fn(", "fn_ref(", "closure fn(", "async fn(")):
+            return "function"
         if text.startswith(("slice<", "slice_mut<")):
             return "slice"
         if text.startswith(("Result<", "Option<")):
