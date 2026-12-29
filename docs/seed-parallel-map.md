@@ -335,8 +335,8 @@ The checked scheduler uses the same `growTeam`, `dispatchTeam`,
 pool. The Linux adapter never forks in this mode. It reserves one
 256 MiB virtual range lazily. Each new slot makes the upper 8 MiB of
 its 16 MiB stack range writable, leaving the lower half inaccessible.
-The top 32 bytes hold a kernel TID, exit acknowledgment, slot index
-and atomic command word. `clone` sets the parent TID before it returns
+The top 32 bytes reserve space for the kernel TID, exit acknowledgment,
+context pointer and atomic command word. `clone` sets the parent TID before it returns
 and clears the TID on worker exit. The owner records each successful
 clone before waiting for readiness. No job starts on a partially
 created team.
@@ -399,6 +399,16 @@ lookups check the arena alignment, size and upper bound before
 computing the ticket at the end of the slot. A lookup identifies
 storage only. The owner still tracks which slots have live workers.
 
+The `//+lane` policy `ticketRecord` derives a worker's report from
+its ticket address. It requires the exact ticket position inside a
+stack slot and a separate, page-aligned claim mapping. Reports start
+at byte eight of that mapping and occupy sixteen bytes each. No
+mutable slot index is read from the stack. A null ticket identifies
+the caller. A worker with a malformed nonzero ticket exits without
+acknowledging the job, so its owner must drain the team and reject
+the batch. A missing report during owner-side clearing traps before
+the first store.
+
 The `//+post` group handles the reusable ticket protocol.
 `wakeAccepted` accepts zero or one waiter and `EINTR`. A worker
 uses `signalTicket` to publish idle with release ordering, even if
@@ -431,7 +441,7 @@ Both forms use `spawnTicket` in `//+born`. It validates the arena's
 page alignment and extent, checks that the requested slot fits and
 computes the positive ticket address before any system call. Only
 a successful `mprotect` on the upper half permits the adapter to
-write the frame and slot and invoke `clone`. The owner gets a handle
+write the frame pointer and invoke `clone`. The owner gets a handle
 only for a positive thread ID. No fallible address calculation follows
 a successful launch.
 
@@ -1223,11 +1233,12 @@ reports and select the winner. The `//+fail` block routes failures in
 both modes. The packer checks its four scalar arguments, three callbacks
 and exact depth and remainder guard sequences. It translates the two
 failure exits to `ret i64 7` so the handler cannot call `@guard`
-recursively. Thread ticket lookup also runs inside this handler.
-The packer verifies the four scalar inputs and all eleven depth,
-division and overflow guards of `//+seek`. Its failure exits return
-zero, the same result as a lookup outside the arena. The condition
-checks and branch targets remain intact.
+recursively. Thread ticket and report lookup also run inside this
+handler. The packer checks each four-scalar signature and the exact
+sequence of depth, division and overflow guards. It checks eleven
+guards for `//+seek` and fifteen for `//+lane`. Each failure exit
+returns zero, the same result as a lookup outside the arena. The
+condition checks and branch targets remain intact.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
