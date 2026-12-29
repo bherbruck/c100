@@ -330,7 +330,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|gzip|package)$/
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
-    FNR==1 { linker=compiler=first=formatter=verifier=libraryStage=framing=0 }
+    FNR==1 { linker=compiler=first=formatter=verifier=libraryStage=sampleStage=framing=0 }
     framing && /^(execve|fork|vfork|clone)/ { reject() }
     /^execve/ {
         print
@@ -394,12 +394,18 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                 else if (stage!=1 && ($6=="--tokens" || $6=="--check" ||
                                      $6=="--test-interpret" || $6=="--test-print-result"))
                     replay[stage,$6]++
+                else if (stage!=1 && ($6=="--lock-project" || $6=="--linux-loopback-lock" ||
+                                      $6=="--linux-loopback-tls-lock")) {
+                    replay[stage,$6]++
+                    sampleStage=stage
+                    sampleMode=$6
+                }
                 else if (stage!=1 && ($6=="--inventory-strict-locked" || $6=="--project-locked-emit-llvm")) {
                     replay[stage,$6]++
                     libraryStage=stage
                     libraryMode=$6
                 } else reject()
-                if (!libraryStage) verifier=1
+                if (!libraryStage && !sampleStage) verifier=1
             }
             generated++
             if ($2 ~ /\/bin\/c100-plan$/) {
@@ -459,6 +465,22 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         }
         reject()
     }
+    sampleStage && /^(open|creat)/ {
+        if (!/flags=O_RDONLY/ || !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
+        if ($1=="openat2(3, " && $2=="frames.c100" &&
+            sampleMode!="--lock-project" && / = [0-9]+$/) {
+            sampleFrames[sampleStage,sampleMode]++
+            next
+        }
+        if (!($2 in known)) reject()
+        if ($1=="openat2(3, " && / = -1 ENOENT /)
+            sampleProbes[sampleStage,$2]++
+        else if ($1=="openat2(4, " && / = [0-9]+$/) {
+            sampleReads[sampleStage,$2]++
+            sampleTotal[sampleStage,sampleMode]++
+        } else reject()
+        next
+    }
     libraryStage && /^(open|creat)/ {
         if (!($2 in known) || !/flags=O_RDONLY/ || !/RESOLVE_BENEATH/ ||
             !/RESOLVE_NO_SYMLINKS/) reject()
@@ -509,8 +531,16 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                 replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || replay[stage,"--project-locked-emit-llvm"]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
+            if (replay[stage,"--lock-project"]!=33 || replay[stage,"--linux-loopback-lock"]!=3 ||
+                replay[stage,"--linux-loopback-tls-lock"]!=1 ||
+                sampleFrames[stage,"--linux-loopback-lock"]!=2 ||
+                sampleFrames[stage,"--linux-loopback-tls-lock"]!=1 ||
+                sampleTotal[stage,"--lock-project"]!=54 || sampleTotal[stage,"--linux-loopback-lock"]!=4 ||
+                sampleTotal[stage,"--linux-loopback-tls-lock"]!=1) bad=1
             for (path in known)
-                if (libraryProbes[stage,"--inventory-strict-locked",path]!=1 ||
+                if (!sampleReads[stage,path] || sampleProbes[stage,path]!=sampleReads[stage,path] ||
+                    sampleReads[stage,path]!=sampleReads[2,path] ||
+                    libraryProbes[stage,"--inventory-strict-locked",path]!=1 ||
                     libraryProbes[stage,"--project-locked-emit-llvm",path]!=1 ||
                     libraryReads[stage,"--inventory-strict-locked",path]!=1 ||
                     libraryReads[stage,"--project-locked-emit-llvm",path]!=1) bad=1
@@ -518,8 +548,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         if (published!=(self==2 ? 1 : 0)) bad=1
         if (memberRuns!=members || gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
         # Both later stages scan the entire installation and perform three
-        # separate acceptance passes (check, interpret and print-result).
-        replays=2*(97+3*26)
+        # separate acceptance passes and lock every packaged example.
+        replays=2*(97+3*26+37)
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||

@@ -238,8 +238,15 @@ compare_replay() {
     printf '%s' "$1" >> "$work/replay"
     for generation in stage2 stage3; do
         status=0
-        "$work/$generation" "$mode" < "$work/$fixture" \
-            > "$work/$generation.out" 2> "$work/$generation.err" || status=$?
+        case $1 in
+            G|N|S)
+                "$work/$generation" "$mode" < "$work/$fixture" \
+                    3< "$work/${fixture%/*}" 4< "$work" \
+                    > "$work/$generation.out" 2> "$work/$generation.err" || status=$? ;;
+            *)
+                "$work/$generation" "$mode" < "$work/$fixture" \
+                    > "$work/$generation.out" 2> "$work/$generation.err" || status=$? ;;
+        esac
         case "$mode/$status" in
             */0|*/1|--test-interpret/101) ;;
             *) fail "failed $generation $mode $fixture (status $status)" ;;
@@ -274,7 +281,13 @@ compare_cases() {
             tests/cases/*) continue ;;
             *.c100)
                 printf '%s\000' "$fixture" >> "$work/replay"
-                compare_replay T --tokens ;;
+                compare_replay T --tokens
+                case $fixture in
+                    examples/network/secure.c100) compare_replay S --linux-loopback-tls-lock ;;
+                    examples/network/frames.c100) compare_replay G --lock-project ;;
+                    examples/network/*) compare_replay N --linux-loopback-lock ;;
+                    examples/*) compare_replay G --lock-project ;;
+                esac ;;
         esac
     done
     for fixture in $corpus; do
