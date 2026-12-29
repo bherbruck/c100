@@ -415,6 +415,27 @@ commits. Each successful dispatch pays for stack mapping, launch,
 kernel joins and unmapping. This also permits testing teardown
 failures before publication.
 
+Both forms use `spawnTicket` in `//+born`. It validates the arena's
+page alignment and extent, checks that the requested slot fits and
+computes the positive ticket address before any system call. Only
+a successful `mprotect` on the upper half permits the adapter to
+write the frame and slot and invoke `clone`. The owner gets a handle
+only for a positive thread ID. No fallible address calculation follows
+a successful launch.
+
+For a fresh team, `freshTickets` in `//+once` validates a width of
+2 through 16 before reserving one slot per worker. A failed reservation
+has no cleanup. A mapping at zero is unusable and must be released
+without installing it. For a positive mapping, the owner installs the
+range and closes the gate. `isolatedTeam` joins every recorded worker
+before `freshTickets` detaches the range and requests its release.
+Both the team and the release must succeed before publication.
+
+Fresh workers use `enterTicket` in `//+poll`. A zero gate makes the
+worker yield and retry the acquire load. Only the value `1` permits
+reading the batch frame. Any other nonzero value sends the worker
+straight to the exit acknowledgment without running a job.
+
 Both forms need Linux `mmap`, `mprotect`, `munmap`, `clone`,
 `sched_yield`, `futex` and `exit`. No C compiler, libc or pthread
 runtime is required. A fatal signal, including a stack fault, can
