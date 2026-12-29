@@ -496,7 +496,18 @@ def installed_diagnostics(driver, project):
             "f32 f(){return false;} i32 main(){return 0;}",
             "i32 main(){return 1.25;}",
             "void f(void x){} i32 main(){return 0;}",
-            "u8 f(){return 256;} i32 main(){return 0;}")):
+            "u8 f(){return 256;} i32 main(){return 0;}",
+            "i32 f(){} i32 main(){return 0;}",
+            "void f(){auto x=alloc(1);} i32 main(){return 0;}",
+            "void f(){auto p=alloc(1);free(p);free(p);} i32 main(){return 0;}",
+            "#pure void f(){free(alloc(1));} i32 main(){return 0;}",
+            "#effects(bad) void f(){} i32 main(){return 0;}",
+            "#effects(clock,clock) void f(){} i32 main(){return 0;}",
+            "void f(){#prove(false);} i32 main(){return 0;}",
+            "void f(bool b){#prove(b);} i32 main(){return 0;}",
+            "void f(u32 n){#prove(n/0>0);} i32 main(){return 0;}",
+            "#pure #terminates i32 f(i32 n){return f(n);} i32 main(){return 0;}",
+            "void f(u32 n){while(n>0)#decreases(n){}} i32 main(){return 0;}")):
         src = project / f'diag 🌙 "{i}".c100'
         src.write_text("module demo; /* α */\r\n"+source)
         result = subprocess.run([driver, "check", src.name, "--json"], env=ENV, cwd=project,
@@ -554,6 +565,7 @@ i32 main(){
     # of the current 2048-cell limit. Keep its original valid/invalid bytes.
     note = b"Exceeded cells per array (limit 256, requested 257)\n"
     valid = header+note
+    rule = b"1E0500 at [0,1)\n"
     wrong_type = b"1E0400 at [0,1)\nExpected i32, got bool\n"
     wrong_range = b"1E0401 at [0,1)\nLiteral is outside u8 range\n"
     requests = []
@@ -566,6 +578,9 @@ i32 main(){
                               wrong_type.replace(b"E0400", b"E0401"), wrong_type[:-1], wrong_type+b"extra",
                               wrong_range.replace(b"u8", b"f32"), wrong_range.replace(b"u8", b"bool"),
                               wrong_range.replace(b"E0401", b"E0400"), wrong_range[:-1],
+                              rule+b"R0\n", rule+b"R01\n", rule+b"R32\n", rule+b"R1\nextra",
+                              rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
+                              wrong_type.split(b"\n")[0]+b"\nR7\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
         path.write_bytes(data)

@@ -219,7 +219,7 @@ This path commits the new text and version together. It discards the
 document's navigation table because byte positions can change. It never
 reuses a diagnostic at shifted error locations. Project and import
 modes still check the dependency graph. A changed token or uncertain
-boundary runs a full `--check` in a new child. It returns the first
+boundary runs a full check in a new child. It returns the first
 error with its code and byte span. The server maps that span to UTF-16
 and supplies a short message. A checker execution failure yields an
 infrastructure diagnostic and cannot populate the success cache.
@@ -230,6 +230,14 @@ span must be one ASCII identifier. A longer name or an entire
 `import` clause keeps its full range and a generic message. The
 server uses the checked dependency snapshot for related locations,
 even when the entry and dependency use different line endings.
+
+The private single-buffer check uses the same input and language rules
+as `--check`. It can add a bounded type detail or a rule number to
+the first error. The editor accepts only known rules for that error code
+and supplies a fixed message. For example, the same `E0500` code can
+now distinguish a live owner at scope exit from an owner that has
+already been consumed. Project root checks use the same protocol.
+The public `--check` stream keeps its existing output format.
 
 For root capacity errors (`E0200`), push and pull diagnostics include
 the compiler's resource name, limit and requested count in the message
@@ -426,7 +434,7 @@ requests. Linux `memfd_create` supplies anonymous input and diagnostic
 files. The child redirects standard streams, marks other descriptors
 close-on-exec with `close_range` and executes the pinned file descriptor
 with `execveat` and an empty environment. Single-document requests use
-`--check` and `--navigation`. The project equivalents are `--editor-check`
+`--editor-buffer` and `--navigation`. The project equivalents are `--editor-check`
 and `--project-navigation`. The private `--editor-snapshot` operation
 only resolves inputs. Its output carries no semantic verdict. These
 operations use `--graph` for independent roots and `--entry` or `--locked`

@@ -350,7 +350,7 @@ def audit(exe, stream, folder):
             c.change(uri, 2, source)
             assert not c.diagnostics(uri, 2) and c.stats["diagnostic_reused"]
             assert c.request("textDocument/hover", textDocument={"uri": uri, "version": 2}, position=at)
-            # Two different sources, no additional --check. Navigation
+            # Two different sources, no additional check. Navigation
             # must re-anchor the declaration after the inserted CRLF.
             for version, prefix in [(3, "// edit\n"), (4, "/*🍁*/\r\n  ")]:
                 shifted = prefix + source
@@ -370,7 +370,7 @@ def audit(exe, stream, folder):
                 p.kill()
     calls = trace.read_text()
     assert calls.count("execve(") == 1 and calls.count("execveat(") == 4, calls
-    assert calls.count('["c100-ir", "--check"]') == 2
+    assert calls.count('["c100-ir", "--editor-buffer"]') == 2
     assert calls.count('["c100-ir", "--navigation"]') == 2
     assert calls.count("close_range(") == 4 and "never-open-me" not in calls
 
@@ -708,6 +708,53 @@ def compiler_edit(args, folder):
                 c.notify("textDocument/didChange", textDocument=dict(doc, version=version),
                          contentChanges=[{"text": "48 <= c" + suffix, "range": span(source, "48 <= c")}])
                 assert not c.diagnostics(uri, version) and c.stats["diagnostic_reused"]
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def diagnostic_details(launch, folder):
+    """Use only checked source spans and reject stale diagnostic reasons."""
+    cases = [
+        ("i32 f(){}", "E0400", "i32 f(){}", "Missing return on a reachable path"),
+        ("i32 f(){return true;}", "E0400", "true", "Expected i32, got bool"),
+        ("void f(){auto x=alloc(1);}", "E0500", "auto x=alloc(1);", "Live owner at scope exit"),
+        ("#pure void f(){free(alloc(1));}", "E0600", "#pure void f(){free(alloc(1));}",
+         "Function violates its #pure promise"),
+        ("#effects(bad) void f(){}", "E0600", "bad", "Unknown effect 'bad'"),
+        ("void f(){#prove(false);}", "E0701", "#prove(false);", "prove refuted"),
+        ("void f(bool b){#prove(b);}", "E0700", "#prove(b);", "prove unknown"),
+        ("void f(u32 n){#prove(n/0>0);}", "E0701", "n/0", "nonzero divisor refuted"),
+        ("void f(u32 n){while(n>0)#decreases(n){}}", "E0701", "#decreases(n)", "decreases refuted"),
+        ("void f(u32 n,u32 x){#prove(n+x>0);}", "E0700", "n+x", "Required proof not established"),
+    ]
+    uri = (folder / "no file.c100").as_uri()
+    with subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"PATH": ""}, cwd=folder) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            source = "module demo;\r\n/*🌙α*/ "
+            c.open(uri, source + "i32 f(){return 1;}")
+            for version, (body, code, token, message) in enumerate(cases, 2):
+                text = source + body
+                c.change(uri, version, text)
+                issue, = c.diagnostics(uri, version)
+                assert issue["code"] == code and issue["range"] == span(text, token), issue
+                assert issue["message"] == message, issue
+                doc = dict(uri=uri, version=version)
+                assert c.request("textDocument/diagnostic", textDocument=doc)["items"] == [issue]
+                assert c.request("textDocument/documentSymbol", textDocument=doc) == []
+                # The public stream still has the original one-line error.
+                start = text.encode().index(token.encode())
+                expected = f"{code} at [{start},{start+len(token)})\n".encode()
+                raw = subprocess.run([launch[-1], "--check"], input=text.encode(), capture_output=True, timeout=10)
+                assert raw.returncode == 1 and not raw.stdout and raw.stderr == expected, raw
+            c.change(uri, 100, source + "i32 f(){return 1;}")
+            assert not c.diagnostics(uri, 100)
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -1528,6 +1575,7 @@ def main():
             actual = session(launch, folder, True)
             symbols = navigation_session(launch, folder, True)
             rename_session(launch, folder)
+            diagnostic_details(launch, folder)
             inferred_locals(launch, folder, True)
             if reference is not None:
                 assert actual == reference and symbols == outline

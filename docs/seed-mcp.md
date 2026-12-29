@@ -129,6 +129,14 @@ target integer type for an out-of-range literal (`E0401`). These notes
 use a fixed grammar and scalar type list. Neither client paths nor raw
 source text can enter the note. Unclassified failures keep the general
 message and original span.
+
+Root type, ownership, effect and proof failures can also include a
+compiler-selected reason. For instance, `E0701` can distinguish a
+refuted decrease from a zero divisor. The server validates the worker's
+rule number against the error code before selecting the message. Unknown
+and duplicate effects include the identifier only when the checked bytes
+are available in the server.
+
 A root `E0200` with a compiler capacity note also includes `resource`,
 `limit` and `requested`, matching `check --json`. A malformed note or
 inconsistent worker response produces JSON-RPC error `-32603`.

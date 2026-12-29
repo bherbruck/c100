@@ -1009,6 +1009,24 @@ i32 scalarEnd(i32 first,bool integerOnly) {
     return -1;
 }
 
+// A rule note carries only an ordinal in a closed, code-specific set.
+// Store a distinct marker above the maximum length of any text note.
+const i32 RULE_MARK=255;
+bool ruleNote(i32 code,i32 first,i32 note) {
+    i32 limit=0;
+    if (code==400) { limit=6; }
+    if (code==500) { limit=31; }
+    if (code==600) { limit=7; }
+    if (code==700 || code==701) { limit=4; }
+    i32 n=io_read(first+1)-48;
+    if (n<1 || n>9) { return false; }
+    i32 end=first+2;
+    if (digit(io_read(end))) { n=n*10+io_read(end)-48; end=end+1; }
+    if (n>limit || io_read(end)!=10 || io_read(end+1)!=-1) { return false; }
+    if (note!=0) { put(note,RULE_MARK); put(note+1,n); }
+    return true;
+}
+
 bool conversionNote(i32 code,i32 first,i32 note) {
     i32 end=0;
     if (code==400) {
@@ -1104,7 +1122,10 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
     if (high<low || io_read(i)!=41 || io_read(i+1)!=10) { return bad; }
     if (io_read(i+2)!=-1) {
         if (code==200) { if (!resourceNote(i+2,note)) { return bad; } }
-        else { if (!conversionNote(code,i+2,note)) { return bad; } }
+        else {
+            if (io_read(i+2)==82) { if (!ruleNote(code,i+2,note)) { return bad; } }
+            else { if (!conversionNote(code,i+2,note)) { return bad; } }
+        }
     }
     if (graphMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
     return Diagnostic{code:code,low:low,high:high};
@@ -1152,7 +1173,82 @@ void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
     /* Source check failed */ lit(7549866059971262419); lit(7339080748027802085); lit(100);
 }
 
+// Match the compiler's NEED_* and RES_* reasons and the compact
+// effect and proof rules. Only a checked, locally held identifier may
+// be quoted. Workers never supply identifier bytes in this protocol.
+void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
+    if (code==400) {
+        if (reason==1) { /* Expected synchronous i32 main() */ lit(2362586219771870277); lit(8060809561385975027); lit(7051090635988154869); lit(86652777); return; }
+        if (reason==2) { /* Expected i32 main() with no arguments */ lit(2362586219771870277); lit(2944693413499148777); lit(8060461775348158505); lit(8421053382809923744); lit(115); return; }
+        if (reason==3) { /* Missing return on a reachable path */ lit(8233036925623923917); lit(2368256816533305957); lit(7116711185901981793); lit(461408840463084); return; }
+        if (reason==4) { /* Expression statement must be a void call or void await */ lit(8058012437390834757); lit(7339626757464313966); lit(7080172770627697262); lit(2362603645114536037); lit(8521315695036412131); lit(8418221378936321263); return; }
+        if (reason==5) { /* Recursive or excessively nested type */ lit(7344710869436658386); lit(8343920816611440544); lit(7339886416928552179); lit(7341403550772722291); return; }
+        if (reason==6) { /* Variant must be unsigned */ lit(7872806127870456022); lit(7992344722919995893); lit(3463318205683); return; }
+    }
+    if (code==500) {
+        if (reason==1) { /* Access conflicts with a live loan */ lit(8054269703540502977); lit(8593377876898427758); lit(8562381956226628201); lit(3805844017253); return; }
+        if (reason==2) { /* Owners, borrows and capturing closures cannot be stored here */ lit(7079856110458092495); lit(7981086210690693487); lit(7630742256113733732); lit(8280940483352998894); lit(8421655944163244517); lit(7342485492351988000); lit(3501148737636); return; }
+        if (reason==3) { /* Owner has already been consumed */ lit(8341687987007634383); lit(2374403118476243104); lit(8349039402837177058); lit(211384053); return; }
+        if (reason==4) { /* Task or join handle has already been consumed */ lit(7656624566579294420); lit(7839002297435403503); lit(8275792056391700581); lit(7983640868264947941); lit(7263100787350040992); return; }
+        if (reason==5) { /* Cannot return a borrow */ lit(7342138045767594179); lit(8053706112850770676); lit(251394418); return; }
+        if (reason==6) { /* Async results must be copyable */ lit(8343983763278952897); lit(8423938478529394293); lit(7058199987827077408); lit(1668706); return; }
+        if (reason==7) { /* Allocation must target the innermost arena */ lit(8058016216418825793); lit(7055033570611122286); lit(2363162345910924274); lit(8423912112232576873); lit(3362636214432); return; }
+        if (reason==8) { /* Cannot suspend inside an active arena */ lit(8495622500327862467); lit(8349010730709252211); lit(7188452498403324521); lit(7983698008468206836); lit(97); return; }
+        if (reason==9) { /* Live loan or reserved address across suspension */ lit(7981433392472110284); lit(8271932941972322208); lit(7342436559252697846); lit(8351854685957143027); lit(7631273904383556000); lit(14191); return; }
+        if (reason==10) { /* Live owner across suspension */ lit(7340268682976539852); lit(2371091873947734130); lit(8058012265587997427); lit(110); return; }
+        if (reason==11) { /* Owner or task liveness differs across paths */ lit(2370508617393355727); lit(7344710606886072564); lit(7407760726808130286); lit(8349615564215089509); lit(509380105343091); return; }
+        if (reason==12) { /* Exclusive borrow cannot be copied */ lit(7344710870223092805); lit(7152243420572676384); lit(2363133093952075617); lit(3463307868131); return; }
+        if (reason==13) { /* Named owner requires an explicit move */ lit(7993815698360725710); lit(8274193946876852581); lit(8138449858599598565); lit(8565764059246949612); lit(101); return; }
+        if (reason==14) { /* move requires a named owner */ lit(8494799975685666797); lit(7051655195771107689); lit(8271911569409520365); return; }
+        if (reason==15) { /* Cannot pass a const binding for mutation */ lit(7052781769709039811); lit(8349039402808785395); lit(7484321941390135412); lit(7055407141760004896); lit(232518900); return; }
+        if (reason==16) { /* free requires one live owner */ lit(8494799975685388646); lit(2363188562389203305); lit(7340268682976539884); lit(114); return; }
+        if (reason==17) { /* Cannot overwrite a live owner */ lit(8565428294552105155); lit(7008049237042526565); lit(7993815698664748576); lit(14693); return; }
+        if (reason==18) { /* Cannot abandon a temporary owner */ lit(7116395114445648067); lit(8377123046694664033); lit(2374464694610835173); lit(30815271919); return; }
+        if (reason==19) { /* Cannot change a borrow or closure binding */ lit(7549866578580058307); lit(8053706112831715169); lit(7152221408338901362); lit(7621360708088559596); lit(27881271918); return; }
+        if (reason==20) { /* Cannot reassign a task or join handle */ lit(7342138045767594179); lit(2360593699626088929); lit(7656624566579294452); lit(7839002297435403503); lit(101); return; }
+        if (reason==21) { /* Live owner at scope exit */ lit(7340268682976539852); lit(8133377343887003762); lit(4014168690789); return; }
+        if (reason==22) { /* Unconsumed task or join at scope exit */ lit(7339697095327676245); lit(8277197610209316964); lit(2371572943583704352); lit(7634046697950933491); lit(116); return; }
+        if (reason==23) { /* Cannot capture a linear value, local closure or borrowed callback */ lit(7045463420314562755); lit(7800662291981892208); lit(7837346401384757097); lit(7837265551172514549); lit(2363206383005544864); lit(8637846459658025327); lit(7045234443235635813); lit(13795); return; }
+        if (reason==24) { /* Borrow requires a compatible place */ lit(7342138148855265218); lit(2360593870906620657); lit(7837855058419742691); lit(447630578290789); return; }
+        if (reason==25) { /* View requires a compatible, live place */ lit(8494799975723136214); lit(8054269062814464361); lit(3227870467672537197); lit(7050878924730562080); lit(13027); return; }
+        if (reason==26) { /* Live owner at function exit */ lit(7340268682976539852); lit(7196144389601120370); lit(8418321898246239476); return; }
+        if (reason==27) { /* Unconsumed task or join at function exit */ lit(7339697095327676245); lit(8277197610209316964); lit(2371572943583704352); lit(2368259326373247718); lit(245005413); return; }
+        if (reason==28) { /* Borrowed callbacks cannot escape a parameter */ lit(2362586326099605442); lit(8347297725411963107); lit(7296345413426639264); lit(8088892668129079795); lit(64624510459476321); return; }
+        if (reason==29) { /* A handle must be consumed by await or spawn */ lit(2363179409239314497); lit(7152163787051432685); lit(7080101918717835119); lit(8016921144176693369); lit(487900200095858); return; }
+        if (reason==30) { /* Task and join handles cannot escape a local binding */ lit(2362625131382894804); lit(7268114091415861226); lit(8060804577741304556); lit(2363196895431053428); lit(7080136962953908321); lit(3568802805609); return; }
+        if (reason==31) { /* borrow_fn is only valid as a callback argument */ lit(7984178172685760482); lit(2374438752037434528); lit(2371009990945878262); lit(7188742703842644065); lit(7983676724516245611); lit(116); return; }
+    }
+    if (code==600) {
+        if (reason==1) { /* Function violates its #pure promise */ lit(2368259326373247686); lit(2371030468550980854); lit(7342511721717496425); lit(57367357910988832); return; }
+        if (reason==2) { /* Function violates its #noalloc promise */ lit(2368259326373247686); lit(2371030468550980854); lit(7837318273776286313); lit(7627901049211779052); lit(13043); return; }
+        if (reason==3) { /* Function violates its #noblock promise */ lit(2368259326373247686); lit(2371030468550980854); lit(7837881223729707625); lit(7627901049211908591); lit(13043); return; }
+        if (reason==4) { /* Function violates its #effects promise */ lit(2368259326373247686); lit(2371030468550980854); lit(7335689973621652073); lit(7627901049212041827); lit(13043); return; }
+        if (reason==5) { /* Incompatible function effects */ lit(7631780056875464521); lit(8414900786443155042); lit(7191011887668770793); lit(14836); return; }
+        if ((reason==6 || reason==7) && unknownName(base,low,high)) {
+            if (reason==6) { /* Unknown effect ' */ lit(7296319300294080341); lit(172654673359718); }
+            else { /* Duplicate effect ' */ lit(7343549232967334596); lit(2828774168325632672); }
+            while (low<high) { emit(byte(base+low)); low=low+1; }
+            emit(39);
+            return;
+        }
+    }
+    if (code==700) {
+        if (reason==1) { /* termination unknown */ lit(7631779987078296308); lit(8637828626725222255); lit(110); return; }
+        if (reason==2) { /* acyclic call graph unknown */ lit(7152155251842118113); lit(7557470729967187553); lit(62451706096237216); return; }
+        if (reason==3) { /* prove unknown */ lit(7772602755249338736); lit(232650734); return; }
+        if (reason==4) { /* decreases unknown */ lit(8343990395253355236); lit(62451706096237216); return; }
+    }
+    if (code==701) {
+        if (reason==1) { /* ensures refuted */ lit(8233089395364525925); lit(3463331017573); return; }
+        if (reason==2) { /* nonzero divisor refuted */ lit(7224265929844832238); lit(7342137977058524009); lit(27057273574); return; }
+        if (reason==3) { /* decreases refuted */ lit(8343990395253355236); lit(56743215391930656); return; }
+        if (reason==4) { /* prove refuted */ lit(7407235041339373936); lit(211384949); return; }
+    }
+    diagnosticMessage(code,base,low,high);
+}
+
 void diagnosticText(i32 code,i32 base,i32 low,i32 high,i32 note) {
+    if (byte(note)==RULE_MARK) { ruleMessage(code,byte(note+1),base,low,high); return; }
     if ((code==200 || code==400 || code==401) && byte(note)>0) {
         i32 i=0;
         while (i<byte(note)) { emit(byte(note+1+i)); i=i+1; }

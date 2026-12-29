@@ -282,9 +282,9 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
     // Only the terminal path may reuse SPILLS. Editor conversions carry
     // the expected and actual scalar IDs in the two numeric detail fields.
     // The syntax retry above can replace the error before any note is sent.
-    if (code==400 || code==401) {
+    if (code==400 || code==401 || code==500 || code==600 || code==700 || code==701) {
         save(SPILLS,0);
-        if (editorProject() && limit!=0) {
+        if (editorDetails() && (code==400 || code==401) && limit!=0) {
             if (limit==VOID) {
                 /* Parameter cannot be void */
                 noteWord(8271937338812969168,true,false); noteWord(7080172631312855456,true,false); noteWord(3464394281061,true,false);
@@ -302,6 +302,8 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
                 }
             }
             noteByte(10,true);
+        } else {
+            if (editorDetails()) { editorRuleNote(code); }
         }
     }
     if (code==200 && !namedEntry()) {
@@ -1077,6 +1079,7 @@ i32 effectName(i32 t) {
         triple(start(t) + 12, finish(t)) == 116101000) { return EXTERNAL; }
     // Builtins such as free and view are identifiers in this context.
     if (kind(t) == ID || viewKeyword(kind(t)) || word(t, /* free */ 102114101, 101000000) == 1) {
+        if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,UNKNOWN_EFFECT); }
         if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,UNKNOWN_EFFECT); }
         reject(600, t);
     }
@@ -1092,6 +1095,7 @@ i32 effectList() {
         while (true) {
             i32 bit = effectName(at());
             if (fitsBound(bit, mask)) {
+                if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,DUPLICATE_EFFECT); }
                 if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,DUPLICATE_EFFECT); }
                 reject(600, at());
             }
@@ -2014,12 +2018,12 @@ bool sequenceConversion(i32 ty,i32 want) {
 }
 
 void rejectConversion(i32 t,i32 want,i32 ty) {
-    if ((sourceDetail() || editorProject()) && batchScalar(want)) {
+    if ((sourceDetail() || editorDetails()) && batchScalar(want)) {
         i32 actual=ty;
         if (actual==INT) { actual=I32; }
         if (floatHint(actual)) { actual=F64; }
         if (batchScalar(actual)) {
-            if (editorProject()) {
+            if (editorDetails()) {
                 diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
                 return;
             }
@@ -2096,6 +2100,7 @@ void checkEffects() {
         save(PENDING, -1 - io_get(OPERAND, s));
         set(OPERAND, s, 0);
         if (!fitsBound(inferredBound(s), declaredBound(s))) {
+            if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,s); }
             if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,s); }
             fail(600, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
         }
@@ -2109,6 +2114,7 @@ void checkEffects() {
     while (next > CONV_BASE) {
         i32 t = reg(next - 1);
         if (reg(next) > 0 && (directName(t) || closure(valueType(t))) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
+            if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,CONVERSION_EFFECT); }
             if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_EFFECT,CONVERSION_EFFECT); }
             reject(600, t);
         }
@@ -2743,7 +2749,7 @@ u64 checkedMagnitude(i32 k, i32 t, i32 negative) {
     u64 n = magnitude(t, negative);
     if (negative != 0 && integerWidth(k) > 0) { fail(400, start(t - 1), finish(t)); }
     if (n > literalLimit(k, negative)) {
-        if (editorProject() && integerWidth(k)!=0) {
+        if (editorDetails() && integerWidth(k)!=0) {
             diagnose(401,start(t-negative),finish(t),0,k,0);
             return 0;
         }
@@ -3008,6 +3014,7 @@ const i32 RES_HANDLE_STORE=30;
 const i32 RES_ERASE=31;
 
 void ownershipFailure(i32 reason, i32 begin, i32 end) {
+    if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,reason); }
     if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_OWNERSHIP,reason); }
     fail(500,begin,end);
 }
@@ -3034,7 +3041,7 @@ void storageError(i32 t) {
 // bindings from newest to oldest, as in the reference resource list.
 void ownershipExit(i32 begin,i32 end) {
     i32 reason=RES_EXIT_OWNER;
-    if (sourceDetail()) {
+    if (sourceDetail() || editorDetails()) {
         i32 local=reg(SCOPE);
         while (local!=0 && local!=reg(FILE_SCOPE)) {
             i32 ty=bindingType(local);
@@ -3653,6 +3660,7 @@ i32 captureBuffer(i32 ty) {
 i32 captureLayout(i32 cap) { return io_get(RIGHT, cap + 1); }
 
 void captureError(i32 code, i32 cap) {
+    if (code==500 && editorDetails()) { set(CERT_STATE,EDITOR_RULE,RES_CAPTURE); }
     if (code==500 && sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_OWNERSHIP,RES_CAPTURE); }
     if (kind(cap - 1) == 38) { fail(code, start(cap - 1), finish(cap)); }
     reject(code, cap);
@@ -6111,15 +6119,14 @@ void proofFailure(i32 s, i32 code) {
             if (following!=0 && following!=reg(THEOREM)) { code=700; }
         }
         if (site != 0) {
-            if (jsonDiscovery()) {
-                if (kind(site)==PROVE || kind(site)==DECREASES) { set(VM_FRAME,jsonTable()+JSON_OBLIGATION,kind(site)); }
-                if (code==701 && site==reg(PROOF_EXPR) && (kind(site)==47 || kind(site)==37)) {
-                    set(VM_FRAME,jsonTable()+JSON_OBLIGATION,ZERO_DIVISOR);
-                }
+            if (kind(site)==PROVE || kind(site)==DECREASES) { noteProof(kind(site)); }
+            if (code==701 && site==reg(PROOF_EXPR) && (kind(site)==47 || kind(site)==37)) {
+                noteProof(ZERO_DIVISOR);
             }
             fail(code, start(site), finish(site));
         }
     } else {
+        if (editorDetails() && io_get(CERT_STATE,EDITOR_PROOF)==0) { noteProof(TERMINATES); }
         if (jsonDiscovery() && io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION)==0) { set(VM_FRAME,jsonTable()+JSON_OBLIGATION,TERMINATES); }
     }
     fail(700, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
@@ -7240,6 +7247,7 @@ void proveFunction(i32 s) {
     }
     i32 event = io_get(SYMBOL, s + 1);
     if (jsonDiscovery()) { set(VM_FRAME,JSON_REFUTATION,entryRefutation(s,event)); }
+    if (editorDetails()) { set(CERT_STATE,EDITOR_REFUTATION,entryRefutation(s,event)); }
     while (event != 0) {
         i32 root = io_get(TYPE_BINDING, event);
         save(FACTS, io_get(OPERAND, event));
@@ -7265,6 +7273,7 @@ void proveFunction(i32 s) {
         event = io_get(PUBLIC, event);
     }
     if (jsonDiscovery()) { set(VM_FRAME,JSON_REFUTATION,0); }
+    if (editorDetails()) { set(CERT_STATE,EDITOR_REFUTATION,0); }
 }
 
 // A return-only helper has no local control flow, assignments or
@@ -17655,7 +17664,7 @@ void parameter(i32 definition, i32 index) {
     if (k==VOID) {
         expect(ID);
         if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_EXPECTED,VOID); }
-        if (editorProject()) { diagnose(400,start(first),finish(at()-1),0,VOID,0); }
+        if (editorDetails()) { diagnose(400,start(first),finish(at()-1),0,VOID,0); }
         else { fail(400,start(first),finish(at()-1)); }
     }
     requireStorage(k,first);
@@ -24478,6 +24487,7 @@ const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
 
 void noteProof(i32 label) {
+    if (editorDetails()) { set(CERT_STATE,EDITOR_PROOF,label); }
     if (jsonDiscovery()) { set(VM_FRAME,jsonTable()+JSON_OBLIGATION,label); }
 }
 
@@ -24494,13 +24504,12 @@ bool effectMessage(i32 first,i32 end) {
     if (s<=0) { return false; }
     // Distinguish #effects() from #pure even when their masks agree.
     // A combined promise names the first violated restriction.
-    i32 flags=io_get(LINK,s-1);
-    i32 mask=inferredBound(s);
+    i32 promise=effectRule(s);
     /* Function violates its  */ irText3(2368259326373247686,2371030468550980854,69007977);
-    if (flags/4%2!=0) { /* #pure */ irText(27352987683); }
-    else { if (flags%2!=0 && mask%2!=0) { /* #noalloc */ irText(56223968599471907); }
-    else { if (flags/2%2!=0 && mask/4%2!=0) { /* #noblock */ irText(60674894750021411); }
-    else { /* #effects */ irText(65252846980412067); } } }
+    if (promise==1) { /* #pure */ irText(27352987683); }
+    if (promise==2) { /* #noalloc */ irText(56223968599471907); }
+    if (promise==3) { /* #noblock */ irText(60674894750021411); }
+    if (promise==4) { /* #effects */ irText(65252846980412067); }
     /*  promise */ irText(57367357910988832);
     return true;
 }
@@ -24658,6 +24667,7 @@ const i32 NEED_UNSIGNED_VARIANT=6;
 // Save the reason only on the failing edge. Use the same code and
 // span as the stream checker. Nested instances share source context.
 void typeFailure(i32 reason,i32 first,i32 last) {
+    if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,reason); }
     if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
     fail(400,first,last);
 }
@@ -28746,6 +28756,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
 // root function declarations appear. The host publishes the buffered
 // index at io_finish, after checking all bodies and effects.
 const i32 SYMBOL_INDEX = 71;
+const i32 EDITOR_BUFFER = 149;
 const i32 EDITOR_CHECK = 81;
 const i32 EDITOR_INDEX = 82;
 const i32 EDITOR_ISSUE = 83;
@@ -33850,7 +33861,7 @@ bool pinnedDirectory() {
 bool directoryMode() {
     if (isolatedBatches()) { return false; }
     if (coreProject()) { return true; }
-    return irApiProject() || foreignDirectory() || certificateProject() || vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !irApi() && !interpreting() &&
+    return irApiProject() || foreignDirectory() || certificateProject() || vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && io_mode() != NAV_SINGLE && io_mode() != EDITOR_BUFFER && io_mode() != SYMBOL_INDEX && !irApi() && !interpreting() &&
                            !irTransform() && !importStream() && !certificateMode());
 }
 bool makePin() {
@@ -33861,11 +33872,11 @@ bool makePin() {
 bool checkingOnly() {
     if (io_mode()==CHECK_JSON) { return !coreJson(); }
     if (reportGraph()) { return true; }
-    return inventoryMode() || certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
+    return inventoryMode() || certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode()==EDITOR_BUFFER || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
 bool isolatedBatches() { return io_mode() == 142 || io_mode() == 143; }
-bool moduleStream() { return !isolatedBatches() && io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !certificateMode(); }
+bool moduleStream() { return !isolatedBatches() && io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != EDITOR_BUFFER && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !certificateMode(); }
 bool irMode() { return isolatedBatches() || (loopbackMode() && !makePin()) || foreignProgram() || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
 void irByte(i32 c) { if (!irMuted()) { i32 ignored = io_write(c); } }
 void irNum(i32 n) { if (!irMuted()) { i32 ignored = io_number(n); } }
@@ -56005,7 +56016,9 @@ void irStreamSession() {
     //|  %modules = call i1 @equals(ptr %arg, ptr @flag3)
     //|  %both = call i1 @equals(ptr %arg, ptr @flag4)
     //|  %project = or i1 %modules, %both
-    //|  %check = call i1 @equals(ptr %arg, ptr @flag5)
+    //|  %plain_check = call i1 @equals(ptr %arg, ptr @flag5)
+    //|  %buffer_check = call i1 @equals(ptr %arg, ptr @editor_buffer_flag)
+    //|  %check = or i1 %plain_check, %buffer_check
     //|  %tokens = call i1 @equals(ptr %arg, ptr @flag6)
     //|  %bundle = call i1 @equals(ptr %arg, ptr @flag7)
     //|  %base = select i1 %project, i32 10, i32 8
@@ -56048,12 +56061,13 @@ void irStreamSession() {
     irBlob(11281358133060617071,7388051574484721508,17348832705104081802,6879089450238790797,3761000659817826918,9730645144641874995,15596962077144475763,7526533626783762804,2335243445051815791,8325579715457486553,15318640929144659816,8027793483764123238);
     irBlob(14465127526160818039,11034022541396440214,10836970266705621142,9773307549714446785,8487755416290626931,10333155747893638027,14731401471487127911,8487755416291404127,8329053913713767307,12136486778880117872,10865039153476103815,8325877848994005108);
     irBlob(3632029295941501436,6895684890266863528,8487755416291546824,7594967174452376459,12157695203338450040,7970992599300753543,12570838247238495655,10865039320832503650,8416799484369373812,760784120254919582,13867638188520992135,13978174386265034900);
-    irBlob(9775119511088184935,14596329946414870370,7403468920305453941,7669569175403390863,8459008516712532428,749977359702979519,14596329946468701831,7403468920305453941,11559572045242394511,8325877848994005107,3920259672093213180,10718777553107191720);
-    irBlob(7476534429602925200,7099828293486995134,8054862534943991253,13991611132602535018,11442676816809495096,7125875220445637078,11442676816826332373,16443418685657344985,11442676816843049569,3544827879162699618,10718732523187888868,7476534429602925200);
-    irBlob(8540980178540521150,14596329946699164080,7403468920305453941,7738201790721124239,8325877848994005170,3559971701903573500,10335888041310660656,8325877848994005113,3559971701903573500,9922114521462712369,7254932224042966695,7243770042862564201);
-    irBlob(13991723552777997808,17322400020445803057,8747795532839046285,9730700876161597996,7968680418017669222,9796706002261912754,8487755416291404132,10333155747893638027,15596962249761239399,8325877848994005108,3559971701903573500,13892602592280160307);
-    irBlob(13978174386265034900,12120366818018115175,10718678689505764999,7476534429602925200,9775121477514782398,8244230955492995990,18191036657905472704,6903015970604738497,13317011782211629000,7250416658884944991,6903015970603692649,13792668063980743012);
-    irBlob(7232702728439826803,753465028437242473,10853296361385597575,8819607618898915443,244,0,0,0,0,0,0,0);
+    irBlob(9775119511088184935,14596329946414870370,7403468920305453941,7669569175403390863,8459008516712532428,749977359702979519,7757967539158610055,18191036657905472704,12120707837739296705,15447259200756212359,10049160865866869673,12085606130903022707);
+    irBlob(7376808668508283487,9902194944568223631,12238074137682157223,6895123619746328171,11559572042595150294,8325877848994005107,3920259672093213180,10718777553107191720,7476534429602925200,7099828293486995134,8054862534943991253,13991611132602535018);
+    irBlob(11442676816809495096,7125875220445637078,11442676816826332373,16443418685657344985,11442676816843049569,3544827879162699618,10718732523187888868,7476534429602925200,8540980178540521150,14596329946699164080,7403468920305453941,7738201790721124239);
+    irBlob(8325877848994005170,3559971701903573500,10335888041310660656,8325877848994005113,3559971701903573500,9922114521462712369,7254932224042966695,7243770042862564201,13991723552777997808,17322400020445803057,8747795532839046285,9730700876161597996);
+    irBlob(7968680418017669222,9796706002261912754,8487755416291404132,10333155747893638027,15596962249761239399,8325877848994005108,3559971701903573500,13892602592280160307,13978174386265034900,12120366818018115175,10718678689505764999,7476534429602925200);
+    irBlob(9775121477514782398,8244230955492995990,18191036657905472704,6903015970604738497,13317011782211629000,7250416658884944991,6903015970603692649,13792668063980743012,7232702728439826803,753465028437242473,10853296361385597575,8819607618898915443);
+    irBlob(244,0,0,0,0,0,0,0,0,0,0,0);
 }
 
 void irStream2Part1() {
@@ -56189,7 +56203,8 @@ void irStream2Part1() {
     //|  %vm_request = select i1 %vm_pinned, i32 54, i32 %vm_free
     //|  %single_index = select i1 %index, i32 71, i32 %vm_request
     //|  %editor_request = select i1 %editor_analysis, i32 81, i32 82
-    //|  %regular_request = select i1 %editor_query, i32 %editor_request, i32 %single_index
+    //|  %editor_buffer_profile = select i1 %buffer_check, i32 149, i32 %single_index
+    //|  %regular_request = select i1 %editor_query, i32 %editor_request, i32 %editor_buffer_profile
     //|  %root_request = select i1 %nav_single, i32 85, i32 %regular_request
     //|  %nav_request = select i1 %nav_project, i32 86, i32 %root_request
     //|  %format_map = call i1 @equals(ptr %arg, ptr @format_flag)
@@ -56238,10 +56253,11 @@ void irStream2Part1() {
     irBlob(7881138229245708995,9730804828237382511,10227840296568188278,13991787325354843852,7597677907122860085,9730649538386946915,10227786398855818614,7021788428580069068,8567027597637871728,8540806860099313517,13869236045124723120,13978174386265034900);
     irBlob(7376812496565747303,12961835226751330191,16262628664564036447,8330380198248341427,8247620833917233046,9970885881931166819,3761001506882758512,15993626321655086648,8313573888775883496,10846815684377343343,10049160865866873027,7888463483937881203);
     irBlob(7462295667720613730,8462697317268883368,7887666398777873765,3873707774363201631,17621009052084921396,14093557359583851399,8701964513790783608,6876282928514974252,12864262497375711626,10765139614812317624,6892680832021728752,4089880287821532087);
-    irBlob(9981958309906885681,8462697317354403175,13308874450225108325,12890561832232771495,10765139614812317624,14093557359583851492,6878245055355095672,14739701679896490378,7464280286258359966,7461026649929297087,7310874409226637173,9970818260859816597);
-    irBlob(11442676817679709553,14729708437654364526,8029762985112683052,762627266999639924,7020372652743681671,8325877848994005104,13505634917276959228,8181500830433633887,7394572548187710837,3202166457445871015,6878792609758132418,11813234934338122122);
-    irBlob(15318640731408920970,8405811261856859750,7310874410366627508,8247620834589901461,11432257651582264675,7594386656462210419,8606218821034472306,8405811262237673838,5576973056815887278,12072369385818997615,7956645376949524126,11217339427723310959);
-    irBlob(764031506606026902,11034023190152442006,7964512151140997770,12551790024496541833,2691888540181426326,746978984175390318,0,0,0,0,0,0);
+    irBlob(12864262071424003121,12710959652647446456,10227885213169469535,6895123619746324172,4121974268989516246,14093557359583851492,8254945729559595640,10227839016753007199,8462650348768763596,9970872511738706352,12085606294877468017,14438452884225221215);
+    irBlob(8030629565785794159,10765139614812304495,6878792608593513968,3835028580151563891,9970814060497177316,7020697348643059057,17335873895723065206,14438389091212905613,16444393496016349807,8462697317385858930,13505634916348106085,14596329946547842399);
+    irBlob(7403468920305453941,12134825390828645799,10227839016753007239,7881223952556007116,7990572355777491041,10765139614812304993,10765139614816792842,14882132626635003582,9989939924586243952,8324859392069825905,14082559657666311535,7881692446719911817);
+    irBlob(7748173174871254190,14888521626839117678,8247620835237734256,18340639841991877987,15019738500652566955,14342397422564436910,11201707299600837630,11634052863818898018,11135724687493505209,9685387306188310433,6734136469250519274,7903382826041826178);
+    irBlob(679373,0,0,0,0,0,0,0,0,0,0,0);
 }
 
 void irStream2Part2() {
@@ -56974,7 +56990,8 @@ void irEditoreditor0() {
     //|@editor_name = private constant [8 x i8] c"c100-ir\00"
     //|@editor_flag = private constant [8 x i8] c"--stdio\00"
     //|@editor_path = private constant [1 x i8] zeroinitializer
-    //|@editor_argv = private constant [3 x ptr] [ptr @editor_name, ptr @flag5, ptr null]
+    //|@editor_buffer_flag = private constant [16 x i8] c"--editor-buffer\00"
+    //|@editor_argv = private constant [3 x ptr] [ptr @editor_name, ptr @editor_buffer_flag, ptr null]
     //|@editor_fd = internal global i64 -1
     //|define internal i1 @editor_open(ptr %path) {
     //|entry:
@@ -57002,11 +57019,11 @@ void irEditoreditor0() {
     //|  ret i1 false
     //|}
     irBlob(7881702179989926464,10787240323177810277,6760879545402422455,8244171055277744889,12085605588166436188,16983576162264376927,2321863394926638073,10749297513839055736,4614539136688154980,9901369872089594034,8410355429362348488,8800136834716807658);
-    irBlob(8820734631366520752,13934040183813966512,12968655750796244583,14517388806177732501,6892680831782414941,7462296075507687790,746872790029734197,12278051045140640320,2343713911756759288,10734471986836404013,18203816186481259152,11532165173899475824);
-    irBlob(13936595138884237701,9280076698417138023,9730738211997137776,8348385702253192294,13506512101574603641,3617858566224331112,17476122687862616373,7234662701479474336,10780387097623278466,11654072333523655611,7178046803344188039,6739205972183607905);
-    irBlob(15674929627470137098,2334682522766111894,13867831643018528473,16029289037251252358,7249323585217836320,12675930390192323954,11237545223640084327,15423309622188681686,7245563264592079785,3647746877545698299,10296006581468727860,7748173110899730086);
-    irBlob(8029253363642754198,9788349713881662147,7248099002044868966,7099654574116932738,8029253363642758072,12235865715490915011,7308977979351200885,18340864962776818339,13792668164279470507,13790692161780043438,13308909187262050570,18347344968657821607);
-    irBlob(2347744991916460715,11536088402790,0,0,0,0,0,0,0,0,0,0);
+    irBlob(8820734631366520752,7088568750210812592,7462295668743628405,13228677366453225609,6760879545356774004,3289801128219058937,2514517879658280290,7476362030374600714,10787240323177810294,6758064795551429815,7953259878671223018,6892680832551841121);
+    irBlob(10333051606285055330,746872790029734247,12278051045140640320,2343713911756759288,10734471986836404013,18203816186481259152,11532165173899475824,13936595138884237701,9280076698417138023,9730738211997137776,8348385702253192294,13506512101574603641);
+    irBlob(3617858566224331112,17476122687862616373,7234662701479474336,10780387097623278466,11654072333523655611,7178046803344188039,6739205972183607905,15674929627470137098,2334682522766111894,13867831643018528473,16029289037251252358,7249323585217836320);
+    irBlob(12675930390192323954,11237545223640084327,15423309622188681686,7245563264592079785,3647746877545698299,10296006581468727860,7748173110899730086,8029253363642754198,9788349713881662147,7248099002044868966,7099654574116932738,8029253363642758072);
+    irBlob(12235865715490915011,7308977979351200885,18340864962776818339,13792668164279470507,13790692161780043438,13308909187262050570,18347344968657821607,2347744991916460715,11536088402790,0,0,0);
     // Anonymous files avoid publishing source or blocking on a full pipe.
     // Exec with a fixed compiler action, no environment and only stdio.
     //|define internal i32 @editor_check(i32 %action, i32 %offset, i32 %size) {
@@ -62137,7 +62154,14 @@ void irStream15() {
     //|  %limit = icmp eq i32 %code, 200
     //|  %kind = sub i32 %code, 400
     //|  %typed = icmp ult i32 %kind, 2
-    //|  %supported = or i1 %limit, %typed
+    //|  %ownership = icmp eq i32 %code, 500
+    //|  %effect = icmp eq i32 %code, 600
+    //|  %proof_code = sub i32 %code, 700
+    //|  %proof = icmp ult i32 %proof_code, 2
+    //|  %rules = or i1 %ownership, %effect
+    //|  %obligation = or i1 %rules, %proof
+    //|  %basic = or i1 %limit, %typed
+    //|  %supported = or i1 %basic, %obligation
     //|  %detail = and i1 %source, %supported
     //|  br i1 %detail, label %length, label %done
     //|length:
@@ -62162,11 +62186,12 @@ void irStream15() {
     //|  br label %done
     //|done:
     //|  ret void
-    irBlob(7594476314441415363,6873453546838058849,13516851198469893998,2317598366443533173,7165919078639929979,9399986295782238565,11811174277815502839,9788345308613406563,7179690489642522219,8396916632294966127,7756171457355477113,8463256602626122902);
-    irBlob(11432257244321247344,8104637298197227884,7811882494714120882,8247620834968254345,12065267051479852387,7593558687257093276,11198328461878664044,7526754815963345764,10286350051909535649,2345450606513056144,3473614707661876272,17327814617596442169);
-    irBlob(9400383991735083637,13020580383490738167,3567546636272104664,9900729896853452850,4049353897685523851,8026196333265385504,11203252057688663263,9773226748336714596,3484592494680770921,9393779246928784558,17465995596575679835,9904714600006966649);
-    irBlob(4120851393766712474,7606736727583427127,3184080725287001967,9775191210810683586,2333888681255209314,12021228613225075673,15271999261309826402,14874975099418993280,17834933624829020532,14875006842200155783,14342404466310098548,11197250991939180646);
-    irBlob(11629596553734910563,7179710661126614663,10595429340453068655,2368502430749425572,12136855089656800818,12926725881784246457,46856511845,0,0,0,0,0);
+    irBlob(7594476314441415363,6873453546838058849,13516851198469893998,2317598366443533173,7165919078639929979,9399986295782238565,11811174277815502839,9788345308613406563,7179690489642522219,8396916632294966127,7756171457355477113,8606245890795136150);
+    irBlob(11811095095782125678,9788345321498308451,8026439185456326245,8054837291848729283,8498507380024108655,3474389413438661474,15615218436803168215,7160554561345201012,8462975127649436527,7959953593606960063,7378495362344448944,7596554902613707878);
+    irBlob(8259222976506477415,7381241221994495861,12072289582346045194,8751812083020557470,8102104868686836336,15376026520198093991,7451606228497490793,7042895923440216507,8030936715944881257,8103510297385595509,13647251618291033968,8387849219325323617);
+    irBlob(7467087980417817448,8421572301474064500,13179326291663425216,13991611752856428684,14093601240436518964,16100196746255528056,7268650792577892980,8701964533794124978,8458471528117449090,3596794332881586534,14342379126149625906,17465974970371764066);
+    irBlob(8787195725586144121,14008842948463658913,7526754815958724699,12570899432366375517,11345560364864107107,3783702787433073012,10286330980557338928,2345450606513056144,8402999903650982960,11773499615505188776,18139240404738449507,750381941641094867);
+    irBlob(9730796268178953201,7612038410080145006,11811091174444758914,8421572302125452910,11561755560179582730,11561596187264129892,8416799484285526372,9716833357365470115,11270665402187027210,14224185539651838174,17632547574927435886,3070788360319844);
     /* }\n */ irChars(125010000);
     //|define internal i32 @io_error(i32 %d, i32 %code, i32 %a, i32 %b) {
     //|%usage = icmp eq i32 %code, 0
@@ -63232,4 +63257,58 @@ u64 scalarWord(i32 k) {
     if (k==BOOL) { /* bool */ return 228325346; }
     fail(700,0,0);
     return 0;
+}
+
+// Small-bank editor workers share neither VM_FRAME nor the JSON
+// inventory. These slots follow the 1023 GRF1 path triples, ending at
+// 445071. A proof witness is tentative until the check actually fails.
+const i32 EDITOR_RULE=445072;
+const i32 EDITOR_PROOF=445073;
+const i32 EDITOR_REFUTATION=445074;
+
+bool editorDetails() { return io_mode()==EDITOR_BUFFER || editorProject(); }
+
+i32 effectRule(i32 s) {
+    if (s==CONVERSION_EFFECT) { return 5; }
+    if (s==UNKNOWN_EFFECT) { return 6; }
+    if (s==DUPLICATE_EFFECT) { return 7; }
+    if (s<=0) { return 0; }
+    i32 flags=io_get(LINK,s-1);
+    i32 mask=inferredBound(s);
+    if (flags/4%2!=0) { return 1; }
+    if (flags%2!=0 && mask%2!=0) { return 2; }
+    if (flags/2%2!=0 && mask/4%2!=0) { return 3; }
+    return 4;
+}
+
+// Rule numbers are local to each error code. E0400 and E0500 retain
+// NEED_* and RES_* directly. Never send raw source text in a note.
+i32 editorRule(i32 code) {
+    i32 reason=io_get(CERT_STATE,EDITOR_RULE);
+    if (code==400 || code==500) { return reason; }
+    if (code==600) { return effectRule(reason); }
+    i32 label=io_get(CERT_STATE,EDITOR_PROOF);
+    i32 site=io_get(CERT_STATE,EDITOR_REFUTATION);
+    if (code==700) {
+        if (site!=0 || label==TERMINATES) { return 1; }
+        if (label==TERM_CYCLE) { return 2; }
+        if (label==PROVE) { return 3; }
+        if (label==DECREASES) { return 4; }
+    }
+    if (code==701) {
+        if (site!=0 && kind(site)==ENSURES) { return 1; }
+        if (site!=0 || label==ZERO_DIVISOR) { return 2; }
+        if (label==DECREASES) { return 3; }
+        if (reg(THEOREM)!=0 && reg(PROOF_EXPR)==0) { return 4; }
+    }
+    return 0;
+}
+
+void editorRuleNote(i32 code) {
+    i32 reason=editorRule(code);
+    if (reason>0) {
+        noteByte(82,true);
+        noteNumber(cast<u64>(reason),true);
+        noteByte(10,true);
+    }
 }
