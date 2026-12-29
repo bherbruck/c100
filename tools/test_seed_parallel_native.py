@@ -6866,32 +6866,49 @@ def pair_equivalence(pack, source):
         return prefix + data[:-1].replace(b"\n", b"\n" + prefix) + b"\n"
 
     def matches(data):
-        # Equivalent greedy parser with a dictionary per block. Keep
-        # starts inside a match available to the next search.
-        latest = {}
+        # Keep the last 32 possible starts in each bucket. The reference
+        # walks forward to index the data and prices suffixes independently.
+        head, links = {}, []
+        for i in range(len(data)-3):
+            a, b, c, d = data[i:i+4]
+            bucket = (257**3*a + 257**2*b + 257*c + d) % 65536
+            links.append(head.get(bucket))
+            head[bucket] = i
+        size = len(data)
+        costs = [0]*(size+1)
+        steps = [None]*size
+        for start in reversed(range(size)):
+            best = costs[start+1]+1, -1, 0
+            prev = links[start] if start < len(links) else None
+            maximum = min(24, size-start)
+            for _ in range(32):
+                if prev is None or start-prev > 65025:
+                    break
+                length = maximum
+                while length >= 4 and data[start:start+length] != data[prev:prev+length]:
+                    length -= 1
+                for n in range(4, length+1):
+                    distance = start-prev
+                    price = 2 if n <= 11 and distance <= 255 else 3
+                    best = min(best, (price+costs[start+n], -n, distance))
+                if length == maximum:
+                    break
+                prev = links[prev]
+            costs[start], n, distance = best
+            steps[start] = -n, distance
         out = bytearray([1])
-        start = 0
-        while start < len(data):
-            stop = start + 1
-            out.append(data[start])
-            if start + 4 <= len(data):
-                def bucket(i):
-                    a, b, c, d = data[i:i+4]
-                    return (257**3*a + 257**2*b + 257*c + d) % 65536
-                prev = latest.get(bucket(start))
-                if prev is not None and start - prev <= 65025:
-                    for length in range(min(24, len(data) - start), 3, -1):
-                        if data[prev:prev+length] == data[start:start+length]:
-                            hi, lo = divmod(start - prev - 1, 255)
-                            if length <= 11 and hi == 0:
-                                out[-1:] = bytes((length-2, lo+1))
-                            else:
-                                out[-1:] = bytes((length+7, hi+1, lo+1))
-                            stop = start + length
-                            break
-                for i in range(start, min(stop, len(data)-3)):
-                    latest[bucket(i)] = i
-            start = stop
+        i = 0
+        while i < size:
+            n, distance = steps[i]
+            if n == 1:
+                out.append(data[i])
+            elif n <= 11 and distance <= 255:
+                out.extend((n-2, distance))
+            else:
+                hi, lo = divmod(distance-1, 255)
+                out.extend((n+7, hi+1, lo+1))
+            i += n
+        assert len(out) == costs[0]+1
         return bytes(out)
 
     def expand(data):
@@ -6992,6 +7009,13 @@ def pair_equivalence(pack, source):
             labels_encoded = matches(labels(prefix_bytes + target + b"\n"))
             assert labels_encoded[count+1] == 127, labels_encoded
             inputs.append(prefix_bytes + target + b"\n")
+    # The closest occurrence need not be the best copy. A literal
+    # can expose a longer overlapping copy one position later.
+    older = b"~|{}!^%$[]<*~|{}!8??~|{}!^%$[]<\n"
+    overlap = b"!!!!#!!!!!!!\n"
+    assert labels(older) == older and matches(older).endswith(b"\x09\x14\n")
+    assert labels(overlap) == overlap and matches(overlap) == b"\x01!!!!#!\x04\x01\n"
+    inputs.extend((older, overlap))
     # All eight short opcodes, both distance forms at the boundary,
     # the transition back to a long length and overlapping copies.
     for n in range(4, 13):

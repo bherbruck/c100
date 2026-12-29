@@ -544,6 +544,42 @@ Line feed and codes 32 through 255 are literal symbols for this pass.
 After restoring copies, decode the numbered operands in sequence.
 A repeated change can produce a different number at each use.
 
+The C100 packer keeps a chain of earlier positions for each four-symbol
+bucket. It visits at most 32 candidates per position in the current
+block, from nearest to farthest. A match requires equal symbols.
+Overlapping copies are valid. A collision cannot authorize a copy.
+For every position it chooses the cheapest suffix among a literal and
+all available copy lengths, including the cheaper nearby form. Ties
+favor longer copies and then shorter distances. This minimizes encoded
+bytes for the bounded set of candidates. Bank 3 holds the heads,
+block tags and links. Banks 4 and 5 hold suffix costs and choices.
+A block of 262,144 symbols fits including the final zero cost.
+
+On the compiler source from `b80b78d0`, the previous one-candidate
+encoder generated 3,086 calls. The bounded search produced 2,862 calls.
+Only generated lines changed. Here are the corresponding sizes for
+the two versions of the same source on Linux x86-64 with LLVM 19.
+
+| Measurement | Previous | Bounded search |
+| --- | ---: | ---: |
+| Source bytes | 3,570,459 | 3,513,331 |
+| Tokens | 499,850 | 493,802 |
+| Compiler LLVM bytes | 16,083,345 | 15,928,329 |
+| Object text bytes | 2,004,849 | 1,965,953 |
+| Median packing CPU seconds | 0.369 | 0.524 |
+
+The packer runs only when regenerating or checking templates. The
+runtime decoder is unchanged. For each revision compile
+`tools/pack-ir.c100` with the same 0.195 stream compiler and
+`llc -filetype=obj -O=2`, then link with GNU ld. For each packer,
+redirect the original compiler source to stdin with no arguments.
+Use the resulting source as stdin to `c100-ir --tokens` and count
+lines, then to `c100-ir --compiler` and count bytes. Pass the latter
+output on stdin to the same llc command and use GNU `size` on its
+object. The CPU measurement sums user and system time for each of
+six runs per packer in three rounds of old, new, new, old on a shared
+host. Every run reproduced its respective source byte for byte.
+
 Each generated call carries twelve little-endian 64-bit words. Commands
 can cross call boundaries. Zero padding fills the end of the last call.
 During LLVM emission the decoder uses a 65,536-cell ring and four
