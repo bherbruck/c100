@@ -318,3 +318,53 @@ git show a97a427:compiler/seed.c100 >build/subject.c100
 python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
     --lines 0 1200 1800 -- build/subject.c100
 ```
+
+## The 0.203 compiler in the cold editor
+
+On the 3,726,228-byte compiler source at `c26ee18e`, the first arena
+exceeded the 64 MiB budget by 152,256 bytes. The server discarded the
+baseline and rechecked 2,575 functions after every literal edit.
+Sharing the module pointer through the source and storing declared type
+links with other optional syntax reduced the initial arena by 3,868,512
+bytes. Rebased nodes get both their bytes and lookup scope from the new
+source. The retention limit is unchanged.
+
+| Linux x86-64 | Before | After |
+| --- | ---: | ---: |
+| Initial arena, bytes | 67,261,120 | 63,392,608 |
+| Next arena, bytes | 67,261,120 | 60,048,640 |
+| Functions checked per edit | 2,575 | 1 |
+| Semantic and IR hits per edit | 0 | 2,574 |
+| Open to first diagnostics, ms | 1,984 | 1,627 |
+| Median edit to diagnostics, ms | 756.9 | 344.2 |
+| P95 edit to diagnostics, ms | 929.9 | 493.1 |
+| Mean process CPU per edit, ms | 194.2 | 91.3 |
+| Peak process RSS, KiB | 94,504 | 131,144 |
+
+The [31 measured pairs](retention-0.203.json) showed lower latency
+and CPU consumption. Peak resident memory increased by 36,640 KiB.
+During an edit the accepted baseline and the candidate coexist.
+The retention cap covers arena storage kept between requests. It
+excludes the candidate under construction and other server buffers.
+
+Build the two cold drivers at `c26ee18e` and `af098a7f` with
+`sh bootstrap/stage0.sh --release`. The compiler source is identical.
+For each driver use the arena probe above and run
+
+```sh
+python3 bench/retention.py --compiler build/c100-probe --sample compiler/seed.c100 \
+    --lines 0 -- compiler/seed.c100
+```
+
+For timing use the ordinary release drivers and [the LSP client](../tools/test_lsp.py)
+with an empty PATH. Open the same document in two persistent processes.
+Alternate the range edit from `48 <= c` to `49 <= c` and back, starting
+with 49. For each pair shuffle the previous order with Python's
+`random.Random(653)`, initially before then after. Measure from change
+notification through matching diagnostics, excluding initialization
+and two warmup edits. Require the counts above on every response.
+P95 is the 30th sorted sample. CPU uses the change in user and system
+ticks from Linux procfs across the measured edits. Read VmHWM before
+shutdown. The two servers shared CPU 4 during concurrent builds under
+a four-CPU quota. This measures the C99 development server. The installed
+C100 editor reports diagnostic reuse separately.
