@@ -155,9 +155,11 @@ for successful results and traps.
 
 The same interpreter comparison also selects each distinct name
 declared as a zero-argument async function returning `i32` or `u32`
-in the checked API of an accepted single-file module. This includes
-result aliases. It runs the entry with an empty input script
-and verifies the standalone LLVM IR. The native comparison requires the
+in the checked root API of each accepted module or import graph.
+This includes local and imported result aliases. For a graph it uses
+the installed `emit-llvm --async` and `eval` commands with the same
+project root as the reference run. The test runs each entry with an
+empty input script and verifies the standalone LLVM IR. The native comparison requires the
 same result or trap as stage zero. Counts in `async` are per entry.
 The two intentionally endless entries in one digest-pinned module
 receive IR verification only. An entry calling foreign code requires

@@ -935,6 +935,20 @@ The compiler checks the module and omits the process entry for a library.
 Use `--c-api` for exported C symbols. The default raw stream, executable
 builds, runs and `--print-result` still require an entry.
 
+To inspect an async executable, select a zero-argument task with
+`--async NAME`. It accepts the same scripted input as a build, including
+an empty `--input-hex`. The task replaces the synchronous entry. Input
+from a live file, socket or standard input is unavailable in this mode.
+File locks and project locks apply before lowering. For a project whose
+`main.c100` has only task entries, pin the file directly.
+
+```sh
+bin/c100 llvm examples/packets.c100 --async example --input-hex 2A --print-result
+mkdir pins
+bin/c100 lock app/main.c100 --root app -o pins/main.c100.lock
+bin/c100 emit-llvm --project app --locked pins --async serve
+```
+
 The single-input commands write their products to standard output.
 They run only the installed planner and compiler. The command adapter
 does not start a C compiler, optimizer, linker or application.
