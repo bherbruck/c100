@@ -601,6 +601,7 @@ i32 main(){
                               b"1E0302 at [0,1)\nN01 1\n", b"1E0301 at [0,1)\nN0 01\n",
                               b"1E0302 at [0,1)\nN0 1\nextra", b"1E0302 at [0,1)\nN-1 1\n",
                               b"1E0302 at [0,1)\nN1234567899999 1\n", b"1E0302 at [0,1)\nN0 1",
+                              b"1E0301 at [0,0)\nR1\n", b"1E0301 at [0,1)\nR1\n",
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
         path.write_bytes(data)
@@ -941,7 +942,10 @@ def entries(exe, stream, folder, level, tools, trace):
         assert issue["file"] == "main.c100" and issue["severity"] == "error"
         assert issue["code"] == "E0301" and issue["message"] == "Unresolved name or module"
     src.write_text("module demo;")
-    assert all(not report(r)["ok"] for r in query(base, calls))
+    for reply in query(base, calls):
+        issue, = report(reply)["diagnostics"]
+        assert issue["code"] == "E0301" and issue["message"] == "Missing i32 main()", issue
+        assert issue["start"] == issue["end"] == 0
     src.write_text("module demo; i32 main(){#prove(false); return 0;}")
     assert all(report(r)["diagnostics"][0]["code"] == "E0701" for r in query(base, calls))
     src.write_text("module demo; import saved; i32 main(){return 0;}")

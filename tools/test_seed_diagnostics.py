@@ -1867,6 +1867,45 @@ def manifest_diagnostics(cli, zero):
     print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
 
 
+def project_main_diagnostics(cli, zero):
+    """Entry requirements follow syntax and declarations, preceding body checks."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        entry = root / "main.c100"
+        lib = root / "hues.c100"
+
+        def compare(src, code, message):
+            entry.write_text("module demo; " + src)
+            for action in ("check", "prove"):
+                args = (action, "--project", root, "--entry", "--json")
+                reports = [json.loads(run(tool, *args, status=1)) for tool in (zero, cli)]
+                assert reports[0] == reports[1], (action, src, reports)
+                d, = reports[0]["diagnostics"]
+                assert (d["code"], d["message"]) == (code, message), d
+                if message == "Missing i32 main()":
+                    assert d["start"] == d["end"] == 0 and d["file"] == str(entry), d
+
+        lib.write_text("module hues; pub i32 main(){return 0;} pub enum Color{Red};")
+        for body in ("", "const bool X=42;", "i32 f(){return missing;}", "import hues;",
+                     "import hues; void f() #requires(hues.Color==1){}",
+                     "import hues; i32 f(){return hues.Color;}",
+                     "void f(Option<fn(i32)->i32> cb){}"):
+            compare(body, "E0301", "Missing i32 main()")
+        for body in ("const i32 main=1;", "enum main{Red};", "struct main{i32 value;};",
+                     "type main=i32;", "i32 main(i32 x){return x;}"):
+            compare(body, "E0400", "Expected i32 main() with no arguments")
+        compare("T main<T>(T x){return x;}", "E0400", "Only ordinary named functions may be generic")
+        compare("Missing f(){return 1;}", "E0301", "Unknown name 'Missing'")
+        compare("i32 f(){return 1+;}", "E0100", "Expected expression")
+        lib.write_text("module hues; pub i32 g(){return 1+;}")
+        compare("import hues; i32 f(){return missing;}", "E0100", "Expected expression")
+
+        # File checking still permits a library with no entry point.
+        entry.write_text("module demo; i32 f(){return 42;}")
+        for tool in (zero, cli):
+            assert json.loads(run(tool, "check", entry, "--json"))["ok"]
+
+
 def qualified_value_errors(cli, zero):
     """Report declaration names separately from grouped, qualified use spans."""
     with tempfile.TemporaryDirectory() as name:
@@ -2658,6 +2697,7 @@ if __name__ == "__main__":
     forbidden_expressions(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
+    project_main_diagnostics(args.cli.resolve(), args.zero.resolve())
     qualified_value_errors(args.cli.resolve(), args.zero.resolve())
     imported_names(args.cli.resolve(), args.zero.resolve())
     declaration_modifiers(args.cli.resolve(), args.zero.resolve())

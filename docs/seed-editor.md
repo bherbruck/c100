@@ -83,7 +83,14 @@ The unsaved text replaces the root, including its import list. Each
 accepted edit, diagnostic pull and navigation query checks the entry
 signature, mandatory proofs and current on-disk dependencies. Locked
 checks compare the complete entry lock against the selected graph.
-A mismatch yields `E0304`. The saved entry's device and inode remain its
+A mismatch yields `E0304`. If the root has no `main`, the entry server
+reports `E0301` with `Missing i32 main()` at byte zero. Syntax and
+declaration errors take precedence. Initializer, contract and body
+type errors are checked after entry selection. An imported function
+named `main` cannot supply the root entry. A library opened with
+`lsp ROOT` still needs no entry point.
+
+The saved entry's device and inode remain its
 identity, so imports through a hard link to it fail with `E0303`.
 The standalone reader rejects symlinks beneath the directory grants,
 including aliases to the entry. The server never runs `main` or writes
