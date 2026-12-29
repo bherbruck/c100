@@ -73,12 +73,26 @@ per scalar or per record field.
 Calling an export with views requires Linux `mmap` and `munmap`. After
 validation the wrapper requests one private anonymous read/write mapping
 for the staged cells, at most 8 MiB per call. An all-empty call requests
-eight bytes. The kernel rounds the allocation to pages. A failed mapping
-returns `C100_CALL_NO_MEMORY` (−2). The wrapper releases the mapping on
-both success and trap. The host must permit cleanup. A syscall filter
-that blocks `munmap` is unsupported. Exports without views need no
-mapping. The checked function sees only private copies. The wrapper
-writes mutable elements and the result back only after a successful call.
+eight bytes. The kernel rounds the allocation to pages.
+
+On Linux x86-64 the default flags are `MAP_PRIVATE | MAP_ANONYMOUS`
+(0x22). For a request larger than one 4,096-byte page and at most
+1 MiB, the wrapper also requests `MAP_POPULATE` (0x8022 in total)
+if the signature has no byte views. The kernel can then populate pages
+during allocation. These calls copy data into every staging cell before
+the checked body executes. A packed `u8` view can leave seven bytes per
+charged cell unused, so any signature containing one keeps demand paging.
+The 1 MiB ceiling also keeps the largest requests on demand paging.
+
+Hosts filtering `mmap` flags must permit both forms for programs using
+these views. Population is a hint. It changes neither the size nor
+permissions of the mapping. The wrapper never retries a failed request.
+A failed mapping returns `C100_CALL_NO_MEMORY` (−2). The wrapper
+releases the mapping on both success and trap. The host must permit
+cleanup. A syscall filter that blocks `munmap` is unsupported.
+Exports without views need no mapping. The checked function sees only
+private copies. The wrapper writes mutable elements and the result
+back only after a successful call.
 See [caller responsibilities and status codes](c-api.md#records-and-borrowed-views).
 
 Direct exports exclude returned views and array, nested and tagged
@@ -254,4 +268,8 @@ replacement and verify that a competing output directory remains intact.
 The installed view tests exercise 64 mutable views plus a result, forced
 mapping failure and repeated maximum-size calls with room for only one
 mapping at a time. They use Linux `/proc/self/statm` and `RLIMIT_AS` in
-the caller to check cleanup after traps.
+the caller to check cleanup after traps. Both optimization levels
+also run real calls and instrumented copies of the same module at the
+one-page, 1 MiB and 8 MiB boundaries. The instrumented calls check
+allocation flags, returned statuses, acquisition counts and releases
+for successful, trapping, invalid, aliased and denied invocations.
