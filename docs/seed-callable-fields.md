@@ -58,7 +58,7 @@ when equivalent contracts refer to the same parameter positions.
 
 A thin field stores one pointer. Its complete signature still participates
 in cycle detection, the 32-level record and callback layout limit, and
-the 16,384-cell bound on each by-value array. On a recursive layout,
+the 32,768-cell bound on each by-value array. On a recursive layout,
 the diagnostic follows local aliases in declaration order, checking a
 callback's result before its parameters. It highlights the declaration
 revisited on the active path, including its `pub` modifier. The diagnostic
@@ -142,7 +142,7 @@ The seed emits declarations in dependency order. Record, tagged union
 and callback dependencies share a maximum height of 32. Cycles are
 rejected, including a callback taking a record containing that callback.
 Each callback occupies one cell. A stored record or fixed array can hold
-16,384 logical cells. A record must also fit in 1,023 storage words.
+32,768 logical cells. A record must also fit in 1,023 storage words.
 Signature dependencies count toward depth even though the function
 body occupies no space in the record.
 
@@ -191,7 +191,7 @@ generic instance. An array of two rows of three callbacks cannot
 replace three rows of two. A mutable slice of rows also requires a
 mutable source. The 256-edge resolved type limit allows 255 dimensions
 for a local table of `fn(i32)->i32` and 254 for a by-value parameter.
-The 16,384-cell limit applies across all rows.
+The 32,768-cell limit applies across all rows.
 
 When addressed, callback arrays of up to 256 elements use one interned
 row per element declaration. They share the 8,192 row limit with wide

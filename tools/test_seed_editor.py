@@ -1605,8 +1605,8 @@ def qualified_reports(launch, folder):
 def dependency_details(launch, folder, reference=False):
     """Compare transitive push and pull reports with a fixed root buffer."""
     cases = [
-        ("type A=Result<T,u8[16385]>[2];struct T{u8[1152921504606846974] a;};pub i32 get(){return 1;}",
-         "E0400", "Result<T,u8[16385]>[2]", "Array size overflows target address space"),
+        ("type A=Result<T,u8[32769]>[2];struct T{u8[1152921504606846974] a;};pub i32 get(){return 1;}",
+         "E0400", "Result<T,u8[32769]>[2]", "Array size overflows target address space"),
         ("struct R{fn(i32 n)->i32 #requires(n>missing) run;};pub i32 get(){return 1;}",
          "E0301", "missing", "Unknown name 'missing'"),
         ("type F=fn(i32 free,u32 /* λ */ free)->i32;pub i32 get(){return 1;}",
@@ -1650,8 +1650,8 @@ def dependency_details(launch, folder, reference=False):
          "E0400", "sizes.Size.Big", "Expected Hue, got Size"),
     ]
     if not reference:
-        cases.append(("pub i32 get(){return 42;} void f(u8[16385] a){}", "E0200", "u8",
-                      "Exceeded cells per array (limit 16384, requested 16385)"))
+        cases.append(("pub i32 get(){return 42;} void f(u8[32769] a){}", "E0200", "u8",
+                      "Exceeded cells per array (limit 32768, requested 32769)"))
     entry = folder / "main.c100"
     source = "module app; import helper; i32 main(){return helper.get();}"
     entry.write_text(source)
@@ -1894,16 +1894,16 @@ def graph_session(driver, folder, zero, trace):
                 other = {"uri": (workspace / "limit.c100").as_uri()}
                 regression = "module demo; void f(u8[257] a){}"
                 c.open(other["uri"], regression)
-                for version, count in enumerate((512, 513, 768, 769, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 257), 2):
+                for version, count in enumerate((512, 513, 768, 769, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385, 32767, 32768, 32769, 257), 2):
                     text = regression.replace("257", str(count))
                     c.change(other["uri"], version, text)
                     issues = c.diagnostics(other["uri"], version)
                     if direct:
                         assert c.request("textDocument/diagnostic", textDocument=other)["items"] == issues
                     symbols = c.request("textDocument/documentSymbol", textDocument=other)
-                    if direct and count > 16384:
+                    if direct and count > 32768:
                         assert issues == [dict(code="E0200", severity=1, source="c100", range=span(text, "u8"),
-                                              message=f"Exceeded cells per array (limit 16384, requested {count})")]
+                                              message=f"Exceeded cells per array (limit 32768, requested {count})")]
                         assert not symbols
                     else:
                         # Known gap: stage zero accepts the larger arrays too.

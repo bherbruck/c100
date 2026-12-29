@@ -271,11 +271,11 @@ i32 main(){{return prefix()+tail(511);}}
                     assert ask("call "+target+" 510")["value"] == 510
                     trap = ask("call "+target+" 512",False)
                     assert trap["trap"] == "T0006" and data[trap["start"]:trap["end"]] == "a[n]", trap
-                    src.write_text(source(kind,16385))
+                    src.write_text(source(kind,32769))
                     rejected = ask(f"reload {rev+1}",False)
                     issue, = rejected["diagnostics"]
                     assert rejected["revision"] == rev+1 and issue["code"] == "E0200"
-                    assert (issue["resource"], issue["limit"], issue["requested"]) == ("cells-per-array",16384,16385)
+                    assert (issue["resource"], issue["limit"], issue["requested"]) == ("cells-per-array",32768,32769)
                     assert ask("call "+target+" 511")["value"] == 41
     print("Live wide arrays preserved rank identity, handles, bounds spans and rollback")
 

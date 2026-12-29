@@ -295,7 +295,7 @@ The constructor stores the physical result size in the upper 32 bits
 of the state word. This preserves all slot offsets and the mapping size.
 A join checks this size against the destination's layout before copying.
 A nine-byte array uses two cells in this layout but still counts as nine
-toward the 16,384-cell logical limit. Each poll has one reusable scalar
+toward the 32,768-cell logical limit. Each poll has one reusable scalar
 slot and loads its value before a later await can overwrite it. Aggregate
 results use their usual checked temporary buffers.
 

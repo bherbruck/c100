@@ -175,7 +175,7 @@ MIXED_DECLARATIONS = """
 struct Archive {Result<A,B>[2] entries; A[1] copies;};
 type A=Result<Large,Header>[2];
 type B=Result<Header,Large>[2];
-type Large=u8[16385];
+type Large=u8[32769];
 struct Header {u8[65537] bytes;};
 """
 
@@ -190,9 +190,9 @@ struct Entry {u64[1024] data;};
 
 WIDE_DECLARATIONS = """
 type Op=fn(i32)->i32;
-type Huge=Option<u8[16385]>[2];
+type Huge=Option<u8[32769]>[2];
 type Payload=Result<Huge,Huge>[3];
-type Ops=Result<Op[16385],u32>[2];
+type Ops=Result<Op[32769],u32>[2];
 struct Archive {u8 header; Payload segments; Ops handlers; u8 tail;};
 """
 
@@ -959,7 +959,7 @@ def record_arrays():
     # Exercise the old and new limits through forward declarations,
     # aliases and inactive alternatives in both native and VM tests.
     for i, field in enumerate(("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;")):
-        for n in (129, 257, 512, 513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193):
+        for n in (129, 257, 512, 513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385):
             text = (f"module forward;struct Outer{{{field}}};type Rows=Row[{n}];"
                     "struct Row{u8 x;u8 y;};i32 main(){return 0;}")
             yield f"rows_{i}_{n}", text, 2 * n
@@ -970,7 +970,7 @@ def record_arrays():
 
 def record_limits():
     for _, text, cells in record_arrays():
-        if cells > 16384:
+        if cells > 32768:
             yield text
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
@@ -1201,7 +1201,7 @@ i32 main(){invoke();return 42;}
 """, 42
     yield "full_layout", LARGE, 0
     for name, text, cells in record_arrays():
-        if cells <= 16384:
+        if cells <= 32768:
             yield name, text, 0
     yield "poll_copy", "module limits;struct S{u8[1024] a;};async void use(S x){auto copy=x;}i32 main(){return 0;}", 0
     yield "record_frame", record_frame(8), 42
