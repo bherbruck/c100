@@ -2126,6 +2126,78 @@ def rule_pins(folder):
     summary(frame(wrong)+b"2M\0"+diagnostic+b"\0\0")
     summary(frame(wrong)+failure+diagnostic+b"\0"+row+b"\0")
 
+    # Installed joins read bounded regular files directly. The launcher
+    # retains the revision it received before replay and supplies the
+    # successful prefix length, independent of any worker output.
+    rev=json.loads(checked)["revision"][1:].encode()
+    swapped=checked.replace(rev,b"0"*16)
+    assert checked!=swapped
+    def attached(raw,*parts,expected=b""):
+        launch='exec "$@"'
+        for fd,payload in enumerate(parts,3):
+            if payload is None:
+                launch+=f' {fd}<&-'
+            elif isinstance(payload,bytes):
+                (root/f"stream{fd}").write_bytes(payload)
+                launch+=f' {fd}<stream{fd}'
+            else:
+                launch+=f' {fd}<{payload}'
+        result=subprocess.run(["/bin/sh","-c",launch,"sh",folder/"bin/c100-plan","--lock-project"],
+                              env={"PATH":""},cwd=root,input=raw,capture_output=True,timeout=8)
+        assert (result.returncode,result.stdout,result.stderr)==(0 if expected else 2,expected,b""),result
+    def command(name,tail):
+        return b"\0U"+rev+b"\n"+name.encode()+b"\0\0"+tail
+    attached(b"\0V",checked,expected=rev+b"\n")
+    attached(b"\0V",checked+checked)
+    attached(b"\0H"+valid.encode()+b"\0",receipt,expected=b"ok\n")
+    attached(b"\0H"+valid.encode()+b"\0",receipt+b"\0")
+    request=command(valid,b"0S1+")
+    stream=receipt+b"\0"
+    error=failure[3:-1]
+    denial=command(wrong,b"1A0+")
+    attached(request,checked,stream,b"",b"",expected=approved)
+    attached(denial,checked,b"",error,diagnostic,expected=rejected)
+    for broken in (None,".",swapped,checked[:-1],checked+b"\0"):
+        attached(request,broken,stream,b"",b"")
+    for broken in (None,".",b"",receipt,stream*2,b"\0"+stream,stream+b"x"*(4*1024*1024)):
+        attached(request,checked,broken,b"",b"")
+    for malformed in (request[:-1],request+b"x",command(valid,b"0S0+"),command(valid,b"0A1+"),
+                      command(valid,b"1A1+"),command("",b"0S1+"),command(valid+"\0"+valid,b"0S2+")):
+        attached(malformed,checked,stream,b"",b"")
+    attached(request,checked,stream,error,b"")
+    attached(request,checked,stream,b"",diagnostic)
+    attached(denial,checked,stream,error,diagnostic)
+    attached(denial,checked,b"",error+error,diagnostic)
+    attached(denial,checked,b"",error,diagnostic.replace(b'E0700',b'E0301'))
+    attached(command(wrong,b"1C0+"),checked,b"",error,diagnostic)
+
+    # A genuine rejection with unexpected stdout or extra diagnostics
+    # must not be published. Exercise the installed path for a stale
+    # source check even when the compiler just replayed the right proof.
+    scratch=root/"scratch"
+    scratch.mkdir()
+    swap=root/"replacement"
+    swap.write_bytes(swapped)
+    engine.write_text('''#!/bin/sh
+"$ENGINE" "$@"
+status=$?
+case "$CHANGE/$1" in
+    stale/--replay-proof-project-locked)
+        for file in "$TMPDIR"/.c100.*/check; do cat "$SWAP" > "$file" || exit 3; done ;;
+    noise/--replay-proof-project-locked) printf 'unexpected\\n' ;;
+    early/--check-json) printf x >&2 ;;
+    mixed/--check-json) if [ "$2" = A ]; then printf 'unexpected\\n' >&2; fi ;;
+esac
+exit "$status"
+''')
+    for change,guard in (("stale",good),("noise",bad),("mixed",bad),("early",good)):
+        result=subprocess.run([proxy/"c100","check",source,"--json",*guard],
+                              env=dict(env,ENGINE=str(cli.with_name("c100-ir")),TMPDIR=str(scratch),
+                                       CHANGE=change,SWAP=str(swap)),capture_output=True,timeout=10)
+        assert result.returncode==2 and not result.stdout,result
+        message={"early":b"unexpected entry diagnostics","mixed":b"unexpected rejection diagnostics"}
+        assert message.get(change,b"invalid guarded check report") in result.stderr,result
+
     # Preserve the old output and keep the backend idle on malformed
     # receipts, even with a valid, independently issued proof.
     engine.write_text('#!/bin/sh\nset -eu\n'

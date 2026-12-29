@@ -110,8 +110,15 @@ values, and constructs the JSON summary. It requires a complete typed-AST
 report with nonempty checked facts and trust assumptions. For a failed
 requirement it checks the E0700 diagnostic against the original revision,
 function and failure status. Truncated, extra or mismatched reports exit
-2 without a summary. The private frame containing the source check,
-selectors and replay reports must fit in 4 MiB.
+2 without a summary. Before replay the planner returns the validated
+revision to the launcher. The final check compares that revision with
+the source report, even after successful replay. The planner reads
+the source report, replay output, replay diagnostics and rejection
+report from separate regular files on fixed descriptors. The launcher
+supplies selectors, the number of successful replays and the terminal
+status separately. Extra stdout from a failed replay or unexpected
+diagnostics invalidate the attempt. Together the request, reports and
+framing must fit in 4 MiB.
 
 The overall certificate status is `checked` on success. A rejected proof,
 wrong pin or unsupported goal reports `rejected` and exits 1. Missing or
