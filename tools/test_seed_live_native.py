@@ -7,6 +7,7 @@ import resource
 import shutil
 import subprocess
 import tempfile
+import time
 
 from test_seed_native import BUILD, ROOT, SEEDS, oracle, scalar_fixtures, tool_env
 from test_seed_stream import command, compile_module
@@ -1256,6 +1257,75 @@ def trace(exe, source, tools):
     assert record.count("-filetype=obj") == record.count("--fatal-warnings") == 1
     # One probe and two native calls. No rebuild on identical reload.
     assert record.count('["live"], NULL, AT_EMPTY_PATH') == 3, record
+
+
+def manual_race(exe, source, tools):
+    """Replace detached inputs after the worker has checked its private copy."""
+    text = (ROOT/'examples/midpoint.c100').read_text() + "i32 tick(i32 n){return n+1;}\n"
+    candidate = text.replace("n+1", "n+2")
+    source.write_text(text)
+    cert = source.with_suffix(".cert")
+    proof = command([exe, "--certify", "midpoint"], text.encode())
+    cert.write_bytes(proof)
+    log = source.with_suffix(".race.trace")
+    # Delay the fixed compiler, linker and probe launches. Once the
+    # compiler starts, both inputs are checked and the linker has not
+    # yet published any output. Avoid relying on compilation duration.
+    args = [shutil.which("strace"), "-f", "-qq", "-e", "trace=execveat",
+            "-e", "inject=execveat:delay_enter=150ms", "-o", log,
+            *native(exe, source, tools), "--require-cert", "midpoint", cert]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def raced(path, data):
+            length = log.stat().st_size
+            print("reload 1", file=proc.stdin, flush=True)
+            deadline = time.monotonic()+10
+            while "-filetype=obj" not in log.read_text()[length:]:
+                assert time.monotonic()<deadline, log.read_text()[-1000:]
+                time.sleep(.005)
+            swap = path.with_suffix(".new")
+            swap.write_bytes(data)
+            swap.replace(path)
+            rejected = ask()
+            assert rejected["revision"] == 1 and rejected["error"] == "stale inputs", rejected
+            assert rejected["activeCertificate"] == opened["activeCertificate"], rejected
+            assert "failedCertificate" not in rejected
+            assert ask("status") == opened
+            assert ask("call @3 5")["value"] == 6
+
+        try:
+            opened = ask()
+            assert opened["revision"] == 1 and opened["native"], opened
+            assert ask("handle tick")["handle"] == "@3"
+            assert ask("step tick")["value"] == 1
+            source.write_text(candidate)
+            raced(source, text.encode())
+            source.write_text(candidate)
+            raced(cert, proof[:-1])
+            cert.write_bytes(proof)
+            assert ask("reload 1")["revision"] == 2
+            assert ask("step @3")["value"] == 3
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stdout.read() and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.stdin.close()
+                proc.wait(timeout=10)
+
+    # An unchanged, unguarded VM reload bypasses checking and emission.
+    # Failure of the parent's second sample still blocks that revision.
+    traced = [shutil.which("strace"), "-f", "-qq", "-e", "trace=newfstatat",
+              "-e", "inject=newfstatat:error=EINTR:when=2", "-o", log,
+              exe, "--live", source]
+    first, refused, retained, retry = batch(traced, "reload 1\nstatus\nreload 1\nquit\n")
+    assert refused["revision"] == 1 and refused["error"] == "stale inputs"
+    assert first == retained and retry["revision"] == 2 and retry["semantic_checked"] == 0
+    assert "INJECTED" in log.read_text()
 
 
 def guarded(exe, source, tools):
@@ -4329,6 +4399,7 @@ def exercise(exe, folder, tools):
     tool_pins(exe, source, tools)
     launch_grants(exe, source, tools)
     trace(exe, source, tools)
+    manual_race(exe, source, tools)
     guarded(exe, source, tools)
     incremental(exe, source, tools)
     project(exe, folder, tools)
