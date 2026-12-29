@@ -415,12 +415,17 @@ respectively, each with E0200 and no partial graph.
 
 This is a capacity and consistency test. The source uses placeholder
 host functions, including an `io_get` that always returns zero.
-For example, with this model the analyzer can report a zero divisor
-in `transferLocals` after `reject` and in `sampleWorker` inside a
-compound branch requiring a positive count. The real host exits on
-`io_error` and the sampler checks the count before dividing. The
-inventory alone cannot establish path feasibility, host behavior
-or safety of the installed compiler.
+For example, this model reports a zero divisor in `transferLocals`
+after `reject`. The real host exits on `io_error`. The inventory alone
+cannot establish path feasibility, host behavior or safety of the
+installed compiler.
+
+The analyzer visits the left operand before simplifying a short-circuit
+condition. In `y+1==0 && false` the addition can still trap. The true
+branch cannot run. This also explains why the stubbed zero argument
+count in `sampleWorker` no longer generates a division obligation
+inside the branch requiring a positive count. All checked sites stay
+in the inventory, including those with zero generated occurrences.
 
 Pass `--tools` to the inventory test to compare every C100 tool and
 `compiler/build.c100` with the independent bootstrap. The check requires
