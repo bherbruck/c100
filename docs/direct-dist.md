@@ -2887,8 +2887,12 @@ publication. The compiler includes platform-specific LLVM templates
 alongside the generated C100 functions. Both remain trusted inputs.
 
 The LLVM IR, object files and static executables from stages 2 and 3
-must match. Both stages also interpret and translate the same 26
-acceptance cases. The adapter compares exit status, standard output
+must match. Each stage scans every packaged C100 source, including the
+compiler itself. The offline audit expects 97 scans per stage. Both
+stages check, interpret and translate the same 26 acceptance cases.
+A lexical error must match the checker diagnostic. Both execution
+modes must reproduce each rejection. A runtime trap requires an
+accepted check. The adapter compares exit status, standard output
 and standard error byte for byte, including LLVM text, rejection
 diagnostics and trap locations. The installed test planner checks
 the interpreter observations against the manifest separately.

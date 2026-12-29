@@ -376,7 +376,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 stage=substr($2,length($2))
                 if (stage==1 && $6=="--compiler") one++
                 else if (stage==2 && $6=="--compiler") two++
-                else if (stage!=1 && ($6=="--test-interpret" || $6=="--test-print-result"))
+                else if (stage!=1 && ($6=="--tokens" || $6=="--check" ||
+                                     $6=="--test-interpret" || $6=="--test-print-result"))
                     replay[stage,$6]++
                 else if (stage!=1 && ($6=="--inventory-strict-locked" || $6=="--project-locked-emit-llvm")) {
                     replay[stage,$6]++
@@ -481,7 +482,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
-            if (replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
+            if (replay[stage,"--tokens"]!=97 || replay[stage,"--check"]!=26 ||
+                replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || replay[stage,"--project-locked-emit-llvm"]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
             for (path in known)
