@@ -1052,6 +1052,7 @@ i32 effectName(i32 t) {
         triple(start(t) + 12, finish(t)) == 116101000) { return EXTERNAL; }
     // Builtins such as free and view are identifiers in this context.
     if (kind(t) == ID || viewKeyword(kind(t)) || word(t, /* free */ 102114101, 101000000) == 1) {
+        if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,UNKNOWN_EFFECT); }
         reject(600, t);
     }
     if (io_read(start(t)) == 35) { reject(200, t); }
@@ -1065,7 +1066,10 @@ i32 effectList() {
     if (peek() != 41) {
         while (true) {
             i32 bit = effectName(at());
-            if (fitsBound(bit, mask)) { reject(600, at()); }
+            if (fitsBound(bit, mask)) {
+                if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,DUPLICATE_EFFECT); }
+                reject(600, at());
+            }
             mask = mask + bit;
             advance();
             if (peek() != 44) { break; }
@@ -2062,6 +2066,7 @@ void checkEffects() {
         save(PENDING, -1 - io_get(OPERAND, s));
         set(OPERAND, s, 0);
         if (!fitsBound(inferredBound(s), declaredBound(s))) {
+            if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,s); }
             fail(600, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
         }
         i32 edge = io_get(VALUE, s);
@@ -2074,6 +2079,7 @@ void checkEffects() {
     while (next > CONV_BASE) {
         i32 t = reg(next - 1);
         if (reg(next) > 0 && (directName(t) || closure(valueType(t))) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
+            if (jsonDiscovery()) { set(VM_FRAME,JSON_EFFECT,CONVERSION_EFFECT); }
             reject(600, t);
         }
         next = next - 2;
@@ -5888,7 +5894,10 @@ i32 emit(i32 root, i32 expected) {
         if (floatType(ty)) {
             i32 ignored = io_async(-3,-3);
             if (kind(t) == 37) { reject(400,t); }
-            if (reg(CLAUSE)==PROVE && reg(DIAGNOSTIC_SITE)>0) { reject(700,reg(DIAGNOSTIC_SITE)); }
+            if (reg(CLAUSE)==PROVE && reg(DIAGNOSTIC_SITE)>0) {
+                noteProof(PROVE);
+                reject(700,reg(DIAGNOSTIC_SITE));
+            }
             if (reg(CLAUSE) == PROVE || reg(CLAUSE) == DECREASES ||
                 (terminating(reg(CURRENT)) && reg(SPECIAL_PROOF) == 0)) {
                 reject(700,t);
@@ -5965,7 +5974,17 @@ void proofFailure(i32 s, i32 code) {
             i32 following=flowFact(ASSERT_NEXT,0);
             if (following!=0 && following!=reg(THEOREM)) { code=700; }
         }
-        if (site != 0) { fail(code, start(site), finish(site)); }
+        if (site != 0) {
+            if (jsonDiscovery()) {
+                if (kind(site)==PROVE || kind(site)==DECREASES) { set(VM_FRAME,JSON_OBLIGATION,kind(site)); }
+                if (code==701 && site==reg(PROOF_EXPR) && (kind(site)==47 || kind(site)==37)) {
+                    set(VM_FRAME,JSON_OBLIGATION,ZERO_DIVISOR);
+                }
+            }
+            fail(code, start(site), finish(site));
+        }
+    } else {
+        if (jsonDiscovery() && io_get(VM_FRAME,JSON_OBLIGATION)==0) { set(VM_FRAME,JSON_OBLIGATION,TERMINATES); }
     }
     fail(700, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
 }
@@ -7227,7 +7246,7 @@ void proveTermination() {
         if (io_get(OPERAND, s + 1) != 0) { failed = s; }
         s = io_get(LINK, s + 1);
     }
-    if (failed != 0) { unproved(failed); }
+    if (failed != 0) { noteProof(TERM_CYCLE); unproved(failed); }
     // A reached helper can depend on facts at its incoming calls. Its
     // private proof is not a declaration promise or a global proof of
     // the helper's own arithmetic for inventory or unrelated callers.
@@ -9083,6 +9102,7 @@ void variantBounds(bool first) {
     if (!terminating(reg(CURRENT)) &&
         ranged(lo, reg(OLD_LO), false) && ranged(reg(OLD_HI), hi, false)) {
         i32 clause = reg(VARIANT);
+        noteProof(DECREASES);
         fail(701, start(clause), finish(clause));
     }
     rangeRequire(ranged(reg(OLD_LO), lo, false) && ranged(hi, reg(OLD_HI), false) &&
@@ -9352,7 +9372,7 @@ bool pollPremise(i32 s,i32 root,i32 history) {
 // Above one it links deferred assertion tokens. Check after all bodies
 // so a forward declaration has the same checked clauses as an earlier one.
 void pollObligation(i32 t,i32 root) {
-    if (reg(WRITES)<0 || reg(POINTERS)!=0) { reject(700,t); }
+    if (reg(WRITES)<0 || reg(POINTERS)!=0) { noteProof(PROVE); reject(700,t); }
     set(LEFT,t,root);
     set(RIGHT,t,reg(CURRENT));
     set(TYPE_BINDING,t,reg(WRITES));
@@ -24272,6 +24292,59 @@ void coreOperationMessage(i32 op) {
     /* . Supply caller-owned storage */ irText4(2374438821203071022,8637542991786619107,7054255116200260334,13031);
 }
 
+// Failure-only metadata. A positive effect value identifies the checked
+// declaration. Proof labels describe the reported site after proof checks
+// finish, including any downgrade from refuted to unknown.
+const i32 JSON_EFFECT=5140;
+const i32 UNKNOWN_EFFECT= -1;
+const i32 DUPLICATE_EFFECT= -2;
+const i32 CONVERSION_EFFECT= -3;
+const i32 JSON_OBLIGATION=5141;
+const i32 TERM_CYCLE= -1;
+const i32 ZERO_DIVISOR= -2;
+
+void noteProof(i32 label) {
+    if (jsonDiscovery()) { set(VM_FRAME,JSON_OBLIGATION,label); }
+}
+
+bool effectMessage(i32 first,i32 end) {
+    i32 s=io_get(VM_FRAME,JSON_EFFECT);
+    if (s==CONVERSION_EFFECT) { /* Incompatible function effects */ irText4(7631780056875464521,8414900786443155042,7191011887668770793,14836); return true; }
+    if ((s==UNKNOWN_EFFECT || s==DUPLICATE_EFFECT) && unresolvedIdentifier(first,end)) {
+        if (s==UNKNOWN_EFFECT) { /* Unknown effect ' */ irText2(7296319300294080341,172654673359718); }
+        else { /* Duplicate effect ' */ irText2(7343549232967334596,2828774168325632672); }
+        while (first<end) { irByte(io_read(first)); first=first+1; }
+        irByte(39);
+        return true;
+    }
+    if (s<=0) { return false; }
+    // Distinguish #effects() from #pure even when their masks agree.
+    // A combined promise names the first violated restriction.
+    i32 flags=io_get(LINK,s-1);
+    i32 mask=inferredBound(s);
+    /* Function violates its  */ irText3(2368259326373247686,2371030468550980854,69007977);
+    if (flags/4%2!=0) { /* #pure */ irText(27352987683); }
+    else { if (flags%2!=0 && mask%2!=0) { /* #noalloc */ irText(56223968599471907); }
+    else { if (flags/2%2!=0 && mask/4%2!=0) { /* #noblock */ irText(60674894750021411); }
+    else { /* #effects */ irText(65252846980412067); } } }
+    /*  promise */ irText(57367357910988832);
+    return true;
+}
+
+bool proofMessage(i32 code) {
+    i32 label=io_get(VM_FRAME,JSON_OBLIGATION);
+    if (code==700) {
+        if (label==TERM_CYCLE) { /* acyclic call graph unknown */ irText3(7152155251842118113,7557470729967187553,62451706096237216); return true; }
+        if (label==TERMINATES) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); return true; }
+        if (label==PROVE) { /* prove unknown */ irText2(7772602755249338736,232650734); return true; }
+        if (label==DECREASES) { /* decreases unknown */ irText2(8343990395253355236,62451706096237216); return true; }
+    } else {
+        if (label==ZERO_DIVISOR) { /* nonzero divisor refuted */ irText3(7224265929844832238,7342137977058524009,27057273574); return true; }
+        if (label==DECREASES) { /* decreases refuted */ irText2(8343990395253355236,56743215391930656); return true; }
+    }
+    return false;
+}
+
 void jsonMessage(i32 code,i32 first,i32 end) {
     if ((code==600 || code==200) && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)!=0) {
         coreOperationMessage(io_get(VM_FRAME,JSON_CORE_OPERATION));
@@ -24378,6 +24451,8 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         /* C imports require build --c-imports ADAPTER.c */ irText5(8352430730486894659,2363205971229636896,7159233596335225570,2371096374295622829,7159960540965528129);
         return;
     }
+    if (code==600 && jsonDiscovery() && effectMessage(first,end)) { return; }
+    if ((code==700 || code==701) && jsonDiscovery() && proofMessage(code)) { return; }
     if (code==600) { /* Effect restriction violated */ irChars(69102102); irChars(101099116); irChars(32114101); irChars(115116114); irChars(105099116); irChars(105111110); irChars(32118105); irChars(111108097); irChars(116101100); return; }
     if (code==701 && reg(THEOREM)!=0 && reg(PROOF_EXPR)==0) {
         /* prove refuted */ irText(27361278320); irByte(32); irText(443306370249458); return;

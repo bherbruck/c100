@@ -1041,6 +1041,54 @@ def short_ownership(cli, zero):
     print("Matched conditional-transfer diagnostics and skipped-path event ordering")
 
 
+def effect_obligation_messages(cli, zero):
+    """The primary message must identify the obligation at the existing span."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "case.c100"
+
+        def diagnostic(body, code, message, compare=True):
+            src.write_text("module sample; " + body)
+            def check(exe):
+                return json.loads(run(exe, "check", src, "--json", status=1))
+            data = check(cli)
+            first = data["diagnostics"][0]
+            assert (first["code"], first["message"]) == (code, message), (body[:120], first)
+            if compare:
+                reference = check(zero)
+                assert data["revision"] == reference["revision"]
+                assert first == reference["diagnostics"][0], (first, reference)
+            return src.read_bytes()[first["start"]:first["end"]]
+
+        for flags, promise in (("#pure", "#pure"), ("#effects()", "#effects"),
+                               ("#effects(io)", "#effects"), ("#noalloc #noblock", "#noalloc"),
+                               ("#noblock", "#noblock")):
+            diagnostic(flags + " i32 bad(fn()->i32 op){return op();}", "E0600",
+                       f"Function violates its {promise} promise")
+        diagnostic("type Op=fn()->i32 #pure; i32 k(){free(alloc(1));return 0;}"
+                   "i32 f(){Op a=k;return a();}", "E0600", "Incompatible function effects")
+        diagnostic("#effects(bad) void f(){}", "E0600", "Unknown effect 'bad'")
+        diagnostic("#effects(clock,clock) void f(){}", "E0600", "Duplicate effect 'clock'")
+        diagnostic("void f(bool x){#prove(x);}", "E0700", "prove unknown")
+        diagnostic("void f(f64 x){#prove(x==x);}", "E0700", "prove unknown")
+        diagnostic("async i32 f(bool x){#prove(x);return 1;}", "E0700", "prove unknown")
+        diagnostic("#pure #terminates u8 f(u8 n){return n+1;}", "E0700", "termination unknown")
+        diagnostic("#pure #terminates i32 f(i32 n){return f(n);}", "E0700", "acyclic call graph unknown")
+        diagnostic("void f(Option<u32> x,u32 n){while(n>0)#decreases(n){"
+                   "match(x){Some(k)=>{n=n-1;}None=>{}}}}", "E0700", "decreases unknown")
+        diagnostic("void f(u32 n){while(n>0)#decreases(n){}}", "E0701", "decreases refuted")
+        for op in ("/", "%"):
+            diagnostic(f"void f(u32 n){{#prove(n{op}0>0);}}", "E0701", "nonzero divisor refuted")
+        diagnostic("void f(){#prove(false);}", "E0701", "prove refuted")
+        # Preserve fallback wording when a token is too long to quote or
+        # the failure concerns a subexpression rather than the whole claim.
+        token = "z" * 4097
+        assert diagnostic("#effects(" + token + ") void f(){}", "E0600",
+                          "Effect restriction violated", False) == token.encode()
+        assert diagnostic("void f(u32 n,u32 x){#prove(n+x>0);}", "E0700",
+                          "Required proof not established", False) == b"n+x"
+    print("Standalone effect promises and proof obligation messages matched their source spans")
+
+
 def proof_errors(cli, zero):
     """Exercise both the temporary-lock and supplied-lock rejection paths."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2121,6 +2169,7 @@ if __name__ == "__main__":
     index_reborrows(args.cli.resolve(), args.zero.resolve())
     loop_ownership(args.cli.resolve(), args.zero.resolve())
     short_ownership(args.cli.resolve(), args.zero.resolve())
+    effect_obligation_messages(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
     strict_certificates(args.cli.resolve(), args.zero.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
