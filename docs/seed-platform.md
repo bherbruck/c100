@@ -7,7 +7,7 @@ its own listener, sends a framed request and returns an uppercase response.
 and both endpoints are C100. The compiler emits internal LLVM routines
 for the Linux system calls. The executable needs neither a C frontend nor
 a C runtime, external adapter or daemon. For a separately authorized
-dynamic provider, see [direct loopback TLS](seed-tls.md).
+dynamic provider, see [direct TLS](seed-tls.md).
 
 ## Use the direct installation
 
@@ -663,7 +663,8 @@ Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. Plaintext programs need an explicit
 [peer grant](#one-outbound-tcp-peer) for an outbound remote connection.
 They have no system resolver, TLS or filesystem writes. The
-[separate TLS grant](seed-tls.md) also restricts peers to loopback. Use a trusted launch path.
+[separate TLS grant](seed-tls.md) supports a loopback pair or a
+[verified outbound client](seed-tls.md#outbound-tls-client). Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
 nonblocking regular file read may block on storage. The deadline does

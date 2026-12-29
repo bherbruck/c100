@@ -1061,11 +1061,16 @@ with an optional intervening `--extend`. A granted server must select
 a native backend before binding its socket. Each client still has to
 request the matching `--pool` or `--threads` for the individual call or step.
 
-The optional plaintext `//+dest` block runs `grantPeer` (`@peert181`)
-and `connectPeer` (`@peert182`) only for applications importing
+For plaintext applications the optional `//+dest` block runs `grantPeer`
+(`@peert181`) and `connectPeer` (`@peert182`) only when importing
 [`linux_peer`](seed-platform.md#one-outbound-tcp-peer). They validate a
 single launcher-supplied TCP destination and publish a stream key only
 after checking connection status, peer identity and the caller’s budget.
+
+The [outbound TLS client](seed-tls.md#outbound-tls-client) also uses
+`//+dest` and adds `//+vnam` for `tlsPeerName` (`@clien183`) and
+`tlsPeerTrust` (`@clien184`). They check the identity and require
+TLS 1.3 and explicit trust before the application runs.
 
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag
