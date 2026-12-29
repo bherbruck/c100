@@ -5943,6 +5943,59 @@ exec "${0%/*}/c100-plan.saved" "$@"
         actual.replace(planner)
 
     manifest_protocol(folder, entry)
+    rebuild_transcript(folder / 'bin/c100-plan')
+
+
+def rebuild_transcript(planner):
+    """Two identical but incorrect stage outcomes must block publication."""
+    import json
+    manifest = (BUILD.parent / "tests/manifest.json").read_bytes()
+    rows = json.loads(manifest)
+    prefix = b"\0B" + b"T0+-0+-" * 71
+
+    def observation(mode, status, shape):
+        return mode + (str(status).encode() + shape) * 2
+
+    cases = []
+    for row in sorted(rows, key=lambda r: r["file"]):
+        want = str(row["expect"])
+        bad = want.startswith("E")
+        trap = want.startswith("T")
+        lex = want == "E0001"
+        cases.append(Path(row["file"]).name.encode() + b"\0" +
+                     observation(b"T", int(lex), b"-+" if lex else b"+-") +
+                     observation(b"C", int(bad), b"-+" if bad else b"--") +
+                     observation(b"I", 101 if trap else int(bad), b"-+" if bad or trap else b"+-") +
+                     observation(b"L", int(bad), b"-+" if bad else b"+-"))
+
+    with tempfile.TemporaryDirectory() as temp:
+        src = Path(temp)/"manifest"
+
+        def check(frame, ok=False, data=manifest):
+            src.write_bytes(data)
+            p = subprocess.run(["/bin/sh", "-c", 'exec "$1" --project 3< "$2"', "stages", planner, src],
+                               input=frame, capture_output=True, timeout=10, env={"PATH": ""})
+            assert (p.returncode, p.stdout, p.stderr) == ((0, b"ok\n", b"") if ok else (2, b"", b"")), p
+
+        good = prefix + b"".join(cases)
+        check(good, True)
+        check(good, True, json.dumps(rows[::-1]).encode())
+        check(good, data=manifest + b"\0")
+        check(good, data=json.dumps(rows[:-1]).encode())
+        check(good, data=json.dumps([{**row, "expect": 0} for row in rows]).encode())
+        check(prefix + cases[0] + b"".join(cases[:-1]))
+        for wrong in (good[:-1], good+b"\0", good+b"\n", good[0:2]+good[9:], good[:2]+b"T0+-0+-"+good[2:]):
+            check(wrong)
+        for old, new in (
+            (b"T0+-0+-", b"T0--0--"), (b"T1-+1-+", b"T0+-0+-"),
+            (b"C0--0--", b"C0+-0+-"), (b"C1-+1-+", b"C1-+0--"),
+            (b"I101-+101-+", b"I0+-0+-"), (b"I0+-0+-", b"I101-+101-+"),
+            (b"I1-+1-+", b"I1-+1+-"), (b"L0+-0+-", b"L0--0--"),
+            (b"L1-+1-+", b"L0+-0+-"), (b"L0+-0+-", b"L00+-0+-"),
+            (b"zero.c100\0", b"fake.c100\0"),
+        ):
+            assert old in good
+            check(good.replace(old, new, 1))
 
 
 def manifest_protocol(folder, entry):

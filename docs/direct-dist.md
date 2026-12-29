@@ -3114,10 +3114,15 @@ compiler itself. The offline audit expects 97 scans per stage. Both
 stages check, interpret and translate the same 26 acceptance cases.
 A lexical error must match the checker diagnostic. Both execution
 modes must reproduce each rejection. A runtime trap requires an
-accepted check. The adapter compares exit status, standard output
-and standard error byte for byte, including LLVM text, rejection
-diagnostics and trap locations. The installed test planner checks
-the interpreter observations against the manifest separately.
+accepted check. The adapter compares standard output and standard
+error byte for byte, including LLVM text, rejection diagnostics and
+trap locations. The newly built C100 planner checks both stages'
+exit codes and output presence against the private manifest. Each
+installed case must occur exactly once. Even two identical stages
+fail if a trap returns normally, a rejected program produces LLVM,
+or a successful translation emits nothing. This removes 175 separate
+status-file comparisons. The installed test command also checks the
+interpreter's actual values, diagnostic codes and spans.
 Both compilers independently build every packaged
 C100 tool, including the archive writer. The adapter compares those
 artifacts byte for byte, runs both writers on the same manifest, checks
