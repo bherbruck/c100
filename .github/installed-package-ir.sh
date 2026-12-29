@@ -322,10 +322,16 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
 cmp "$archive" "$root/work/$name.tar"
 audit_rebuild() {
 awk -v libraries="$root/backend-libraries" -f .github/backend-inputs.awk "${3:-$root/work}/$2".*
-awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/expected")" '
+awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" '
     BEGIN {
         while ((getline path < catalog) > 0) { known[path]=1; count++ }
-        if (!count) exit 1
+        # Derive replay counts from the independent, byte-checked manifest.
+        while ((getline path < manifest) > 0) {
+            members++
+            if (path ~ /[.]c100$/) sources++
+            if (path ~ /^[^/]+\/examples\/.*[.]c100$/) examples++
+        }
+        if (!count || !sources || examples<=4) exit 1
     }
     # Compare each lock profile with the corresponding LLVM reads.
     # One extra ordinary lowering must see the entire standard catalog.
@@ -563,11 +569,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
-            if (replay[stage,"--tokens"]!=97 || replay[stage,"--check"]!=26 ||
+            if (replay[stage,"--tokens"]!=sources || replay[stage,"--check"]!=26 ||
                 replay[stage,"--test-interpret"]!=26 || replay[stage,"--test-print-result"]!=26 ||
                 replay[stage,"--inventory-strict-locked"]!=1 || completeCatalog[stage]!=1 ||
                 !assembled["/proc/self/fd/9/rebuild/catalog-stage" stage]) bad=1
-            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",33,0,54,1) ||
+            if (!sameInputs(stage,"--lock-project","--project-locked-emit-llvm",examples-4,0,54,1) ||
                 !sameInputs(stage,"--linux-loopback-lock","--linux-loopback-project-locked",3,2,4,0) ||
                 !sameInputs(stage,"--linux-loopback-tls-lock","--linux-loopback-tls-project-locked",1,1,1,0)) bad=1
             for (path in known)
@@ -581,7 +587,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
         if (gzipRuns!=(self ? 2 : 0) || otherGzip!=(self ? 1 : 0) || otherTar!=(self ? 1 : 0)) bad=1
         # Both later stages scan the entire installation and perform three
         # separate acceptance passes and lock every packaged example.
-        replays=2*(97+3*26+2*37)
+        replays=2*(sources+3*26+2*examples)
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||

@@ -3589,7 +3589,7 @@ alongside the generated C100 functions. Both remain trusted inputs.
 
 The LLVM IR, object files and static executables from stages 2 and 3
 must match. Each stage scans every packaged C100 source, including the
-compiler itself. The offline audit expects 97 scans per stage. Before
+compiler itself. The offline audit expects 99 scans per stage. Before
 the first scan, the newly rebuilt C100 planner validates the private
 manifest and ordered package inventory. It selects the operation and
 expected exit status for each stage, including the lock and lowering
@@ -3609,11 +3609,11 @@ fail if a trap returns normally, a rejected program produces LLVM,
 or a successful translation emits nothing. The installed test command
 also checks the interpreter's actual values, diagnostic codes and spans.
 
-Both stages generate locks for all 37 packaged examples. Each stage
+Both stages generate locks for all 39 packaged examples. Each stage
 uses its own lock to generate LLVM, including for libraries without an
 entry point. The adapter compares the complete locks and the emitted
 modules before either stage can publish. The planner requires both
-outputs in the right order under the same profile. The 33 ordinary
+outputs in the right order under the same profile. The 35 ordinary
 examples include the shared frames library. Three examples use the
 Linux loopback profile and one uses loopback TLS. This step opens no
 sockets and loads no TLS provider.
