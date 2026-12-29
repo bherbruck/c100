@@ -2238,7 +2238,7 @@ void rejectConversion(i32 t,i32 want,i32 ty) {
             diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
             return;
         }
-        if (conversionLabel(want) && conversionLabel(actual)) {
+        if (conversionLabel(want) && (conversionLabel(actual) || handle(actual))) {
             if (editorDetails()) {
                 set(CERT_STATE,EDITOR_EXPECTED,want);
                 set(CERT_STATE,EDITOR_ACTUAL,actual);
@@ -4791,7 +4791,9 @@ i32 parallelBatch(i32 t) {
 // binding again. Parentheses may surround the qualifier, the entire
 // name or both. They never turn arbitrary expressions into templates.
 i32 applyInstance(i32 t,i32 s,i32 site) {
-    if (s==0 || io_get(SYMBOL,s)!=TEMPLATE || io_get(RIGHT,site)!=s) { reject(400,t); }
+    if (s==0) { reject(301,t); }
+    if (io_get(SYMBOL,s)!=TEMPLATE) { typeReason(NEED_TEMPLATE); badApplication(site); }
+    if (io_get(RIGHT,site)!=s) { reject(400,t); }
     i32 instance=io_get(LEFT,site);
     save(CURSOR,io_get(OPERAND,site));
     set(LEFT,t,instance);
@@ -5015,6 +5017,7 @@ i32 primary() {
         skipGroup();
         ownershipFailure(RES_ERASE, start(t), finish(at() - 1));
     }
+    if (s==0 && peek()==APPLY) { reject(301,t); }
     if (s == 0) { return variant(t); }
     if (peek() == 46 && io_get(SYMBOL, s) == IMPORT) {
         advance();
@@ -6658,7 +6661,7 @@ i32 emit(i32 root, i32 expected) {
             set(VALUE, t, ty);
         }
         if (handle(ty)) {
-            if (ty != want) { reject(400, t); }
+            if (ty != want) { rejectConversion(t,want,ty); }
             if (kind(t) == ID) { ownershipError(RES_HANDLE, t); }
         }
         if (ownedPtr(ty) && kind(t) == ID) {
@@ -10693,7 +10696,7 @@ i32 valueStatement(i32 t, i32 k) {
         statementConstructor(k);
         i32 root = tree(1);
         if (handle(valueType(root))) {
-            if (k != AUTO) { reject(400, root); }
+            if (k != AUTO) { rejectConversion(root,k,valueType(root)); }
             if (kind(root) != 40 && kind(root) != SPAWN) { ownershipError(RES_HANDLE, root); }
             if (bindingIndex()) { set(VM_ADDR,s,bindingOrigin(root)); }
             k = valueType(root);
@@ -25518,6 +25521,8 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void conversionSpelling(i32 ty) {
+    if (joinHandle(ty)) { /* join handle */ irText2(7268114091415861226,13036); return; }
+    if (handle(ty)) { /* cold task */ irText(7775332411744401379); return; }
     if (ty==VOID) { /* void */ irText(211449846); return; }
     if (ty<0) { /* function */ irText(62416317159553766); return; }
     if (enumType(ty)) { certReportName(ty-ENUM_BASE); return; }
@@ -25869,7 +25874,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
             else { /* , got slice */ irText2(7627352875185328172,13027); }
             return;
         }
-        if (conversionLabel(expected) && conversionLabel(actual)) {
+        if (conversionLabel(expected) && (conversionLabel(actual) || handle(actual))) {
             /* Expected  */ irText(2362586219771870277); conversionSpelling(expected);
             /* , got  */ irText(1130884616236); conversionSpelling(actual);
             return;
@@ -33860,7 +33865,17 @@ void discoverCalls(i32 depth,i32 parentItem) {
             s = lookupIn(name, io_get(SYMBOL, io_get(VALUE, qualifier)));
             if (s == 0 || io_get(PUBLIC, s) == 0) { diagnosticName(name); fail(301, start(base), finish(name)); }
         }
-        if (s == 0) { reject(301, name); }
+        if (s==0) {
+            // Parameters and locals are invisible in discovery. Check the
+            // type list, but let the body diagnose the lexical binding or
+            // an earlier error in the enclosing call. Even a skipped body
+            // must fail. The root module's predicate queue is now empty.
+            if (io_get(PUBLIC,1)==0) { set(PUBLIC,1,name); }
+            advance();
+            syntaxArguments();
+            syntaxNeed(40);
+            continue;
+        }
         if (io_get(SYMBOL, s) != TEMPLATE) { typeReason(NEED_TEMPLATE); badApplication(site); }
         if (jsonDiscovery()) {
             set(VM_FRAME,JSON_TEMPLATE,s);
@@ -75163,6 +75178,9 @@ void compile(i32 profileFirst,i32 profileStop) {
     if (interpreting()) { set(VM_FRAME,1025,1); }
     instanceBodies();
     lambdaBodies();
+    // Discovery never generated an instance for an unresolved name.
+    i32 unresolved=io_get(PUBLIC,1);
+    if (unresolved!=0) { reject(301,unresolved); }
     checkEffects();
     replayAccuracy();
     adapters();
@@ -75300,9 +75318,14 @@ i32 editorSyntaxRule(i32 k) {
     return 0;
 }
 
-// Labels are fixed scalars, functions or the byte offset of an enum
-// keyword in the checked snapshot. Never interpolate an identifier.
+// Labels are fixed scalars, functions, task kinds or the byte offset
+// of an enum in the checked snapshot. Never interpolate an identifier.
 void editorTypeLabel(i32 ty) {
+    if (joinHandle(ty)) {
+        /* join handle */ noteWord(7268114091415861226,true,false); noteWord(13036,true,false);
+        return;
+    }
+    if (handle(ty)) { /* cold task */ noteWord(7775332411744401379,true,false); return; }
     if (ty==VOID) { /* void */ noteWord(211449846,true,false); return; }
     if (enumType(ty)) {
         noteByte(64,true);

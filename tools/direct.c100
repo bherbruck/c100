@@ -8249,7 +8249,11 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
     if (tag==86) { return natural(p+1,end)>0; }
     if (tag==84) {
         i32 split=bindingLabel(p+1,true);
-        return split>0 && io_read(split)==32 && bindingLabel(split+1,true)==end;
+        if (scheduleText(p+1,/* void */ 211449846)>0) { split=p+5; }
+        if (split<=0 || io_read(split)!=32) { return false; }
+        if (scheduleText(split+1,/* cold task */ 7775332411744401379)==end) { return true; }
+        if (scheduleText(scheduleText(split+1,/* join handle */ 7268114091415861226),13036)==end) { return true; }
+        return bindingLabel(split+1,true)==end;
     }
     /* Parameter cannot be void */
     if (scheduleText(scheduleText(scheduleText(p,8271937338812969168),7080172631312855456),3464394281061)==end) { return true; }
