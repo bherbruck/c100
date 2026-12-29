@@ -667,35 +667,61 @@ i32 batchValue() {
     return verdict;
 }
 
-// NUL X NUL merged output NUL status NUL. Check the producer's
-// complete response before the shell removes trailing line breaks.
-// Preserve diagnostics for a stale graph or failed interpreter.
+// The directory scan admits only visible direct children. Recheck the
+// framed record before it can supply a worker path or a result label.
+bool examplePath(i32 start,i32 end) {
+    i32 p=scheduleText(start,DIST_EXAMPLES);
+    if (p<0 || io_read(p)==46 || !suiteName(p,end)) { return false; }
+    while (p<end) {
+        i32 c=io_read(p);
+        if (!discoveryWord(c) && c!=45 && c!=46 && c!=95) { return false; }
+        p=p+1;
+    }
+    return true;
+}
+
+// NUL X sample SPACE entry SPACE revision NUL merged output NUL status
+// NUL. Keep the whole producer response until the result is validated.
 i32 exampleOutcome() {
-    if (io_read(2)!=0) { return 2; }
-    i32 stop=3;
-    while (stop<4099 && io_read(stop)>0) { stop=stop+1; }
+    i32 path=2;
+    while (io_read(path)>32) { path=path+1; }
+    if (!examplePath(2,path) || io_read(path)!=32) { return 2; }
+    i32 p=scheduleText(path+1,8822354157);
+    if (p<0) { p=scheduleText(path+1,18462342353812581); }
+    if (p<0 || io_read(p)!=114 || !scheduleHex(p+1,p+17) || io_read(p+17)!=0) { return 2; }
+    i32 begin=p+18;
+    i32 stop=begin;
+    while (stop-begin<4096 && io_read(stop)>0) { stop=stop+1; }
     if (io_read(stop)!=0) { return 2; }
     i32 end=endDigits(stop+1);
     i32 status=natural(stop+1,end);
     if (io_read(end)!=0 || io_read(end+1)!= -1) { return 2; }
     if (status==0) {
-        i32 value=resultValue(3,stop,false);
-        if (value!=3) { return value; }
-        /* returned */ lit(2362586017673589490);
+        i32 value=resultValue(begin,stop,false);
+        if (value==2) { return 2; }
+        if (value==0) {
+            /* PASS  */ lit(8765366480);
+            copyRange(2,path);
+            return io_finish();
+        }
     } else {
         if (status==101) {
-            i32 code=caseCode(3);
+            i32 code=caseCode(begin);
             if (code<=TRAP_CODE || code>TRAP_CODE+14 ||
-                caseVerdict(code,101,8388608,2,stop+1)!=0) { return 2; }
+                caseVerdict(code,101,8388608,begin-1,stop+1)!=0) { return 2; }
             if (code==TRAP_CODE+10) { return 2; }
         } else {
+            // Preserve diagnostics for a stale graph or failed interpreter.
             if (status!=1 && status!=2) { return 2; }
-            copyRange(3,stop);
+            copyRange(begin,stop);
             i32 ignored=io_finish();
             return 2;
         }
     }
-    copyRange(3,stop);
+    /* FAIL  */ lit(8750522566);
+    copyRange(2,path); put(32);
+    if (status==0) { /* returned */ lit(2362586017673589490); }
+    copyRange(begin,stop);
     if (io_finish()!=0) { return 2; }
     return 1;
 }
@@ -5976,6 +6002,7 @@ i32 examplePlan(i32 count,i32 samples) {
         while (j<samples && !used(io_get(3,j),r)) { j=j+1; }
         if (j==samples) {
             missing=true;
+            /* c100 test: no published example for  */ lit(8423868350161754339); lit(7837907680088526906); lit(7057585945355893225); lit(2370511000563300461);
             plain(r); put(10);
         }
         i=i+1;
@@ -5989,10 +6016,13 @@ i32 examplePlan(i32 count,i32 samples) {
     while (i<samples) {
         i32 sample=io_get(3,i);
         i32 entry=discoveryHead(afterList(afterList(sample+1)+1));
-        plain(sample); put(32); put(entry); put(32);
+        plain(sample); put(32);
+        if (entry==49) { /* main  */ lit(8822354157); }
+        else { if (entry!=51) { return 2; } /* example  */ lit(18462342353812581); }
         graphId(sample+1); put(32);
         i=i+1;
     }
+    put(43);
     return io_finish();
 }
 
@@ -6110,7 +6140,8 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     if (count==0) { return 2; }
     while (f<fields && discoveryHead(f)==69) {
         i32 sample=f+1;
-        if (sample>=fields || empty(sample)) { return 2; }
+        if (sample>=fields || discoveryStop(f)!=discoveryPos(f)+1 ||
+            !examplePath(discoveryPos(sample),discoveryStop(sample))) { return 2; }
         f=afterList(sample+1);
         if (f>=fields || f>16382) { return 2; }
         bool allowed=!core || discoveryHead(f)==49;
@@ -6125,6 +6156,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
         }
         f=f+1;
         if (f>=fields) { return 2; }
+        if (discoveryStop(f)!=discoveryPos(f)+1) { return 2; }
         i32 entry=discoveryHead(f);
         if (allowed && found && (entry==49 || (core && (entry==50 || entry==52)) || (!core && entry==51))) {
             graphRevision(sample+1);
@@ -6505,18 +6537,6 @@ i32 benchPlan(i32 cursor) {
 // The acceptance suite always exercises both application profiles.
 const i32 CI_RUN=220;
 const i32 CI_LIST=221;
-const i32 CI_LOCK=222;
-const i32 CI_EXAMPLES=223;
-const i32 CI_TRIALS=224;
-const i32 CI_ISSUE=225;
-const i32 CI_REPLAY=226;
-const i32 CI_DEBUG=227;
-const i32 CI_OPT=228;
-const i32 CI_VERIFY=229;
-const i32 CI_VERIFY_OPT=230;
-const i32 CI_TASKS=254;
-const i32 CI_CORE=255;
-const i32 CI_CORE_ARM=256;
 
 i32 ciPlan(i32 cursor) {
     bool preview=false;
@@ -6540,11 +6560,11 @@ i32 ciPlan(i32 cursor) {
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     send(count); send(0); send(0); send(0);
     if (preview) { send(CI_LIST); } else { send(CI_RUN); }
-    send(CI_LOCK); send(CI_EXAMPLES); send(CI_TRIALS);
-    send(CI_ISSUE); send(CI_REPLAY);
-    send(CI_DEBUG); send(CI_OPT);
-    send(CI_TASKS); send(CI_CORE); send(CI_CORE_ARM);
-    if (full) { send(CI_VERIFY_OPT); } else { send(CI_VERIFY); }
+    // The preview and the executed schedule use the same fixed names.
+    /* check-lock examples fuzz issue replay  */ lit(7196665818727937123); lit(7339111945512505451); lit(8345878021843554419); lit(7050881298861751027); lit(4217);
+    /* acceptance-O0 acceptance-O2 async-O2  */ lit(7196056931150655969); lit(7333987791410550501); lit(3647554157450656368); lit(3647554091707330720); lit(32);
+    /* core-x86_64 core-aarch64 self-rebuild */ lit(6876121157154420707); lit(7015367519295248950); lit(7342698781384178017); lit(7841847867253420908); lit(100);
+    if (full) { /* -O2 */ lit(829357); }
     return io_finish();
 }
 

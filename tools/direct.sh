@@ -121,55 +121,40 @@ case $actions in
     '220 '*|'221 '*)
         request=${actions%% *}
         jobs=${actions#* }
+        steps='check-lock examples fuzz issue replay acceptance-O0 acceptance-O2 async-O2 core-x86_64 core-aarch64 self-rebuild'
         case $jobs in
-            '222 223 224 225 226 227 228 254 255 256 229'|'222 223 224 225 226 227 228 254 255 256 230') ;;
+            "$steps"|"$steps-O2") ;;
             *) fail 'incomplete installed validation plan' ;;
         esac
-        if [ "$request" = 220 ]; then
-            work=$(mktemp -d "${TMPDIR:-.}/.c100.XXXXXXXX") || fail 'cannot create validation directory'
-            trap 'rm -rf -- "$work"' EXIT
-            trap 'exit 2' HUP INT TERM PIPE
-        fi
+        if [ "$request" = 221 ]; then printf '%s\n' $jobs; exit 0; fi
+        work=$(mktemp -d "${TMPDIR:-.}/.c100.XXXXXXXX") || fail 'cannot create validation directory'
+        trap 'rm -rf -- "$work"' EXIT
+        trap 'exit 2' HUP INT TERM PIPE
         examples=$bin/../examples
         sample=$examples/midpoint.c100
         for job in $jobs; do
+            printf 'CI %s\n' "$job" >&2
             case $job in
-                222) label=check-lock ;;
-                223) label=examples ;;
-                224) label=fuzz ;;
-                225) label=issue ;;
-                226) label=replay ;;
-                227) label=acceptance-O0 ;;
-                228) label=acceptance-O2 ;;
-                254) label=async-O2 ;;
-                255) label=core-x86_64 ;;
-                256) label=core-aarch64 ;;
-                229) label=self-rebuild ;;
-                230) label=self-rebuild-O2 ;;
-            esac
-            if [ "$request" = 221 ]; then printf '%s\n' "$label"; continue; fi
-            printf 'CI %s\n' "$label" >&2
-            case $job in
-                222) "$bin/c100" check "$bin/../examples/modules.c100" --locked "$bin/../examples/modules.lock" ;;
-                223) "$bin/c100" test --examples ;;
-                224) "$bin/c100" fuzz "$sample" midpoint --seed 84 --runs 1000 ;;
-                225)
+                check-lock) "$bin/c100" check "$bin/../examples/modules.c100" --locked "$bin/../examples/modules.lock" ;;
+                examples) "$bin/c100" test --examples ;;
+                fuzz) "$bin/c100" fuzz "$sample" midpoint --seed 84 --runs 1000 ;;
+                issue)
                     "$bin/c100" prove "$sample" --strict --certify midpoint -o "$work/mid.cert" --json > "$work/issued" || {
                         status=$?
                         cat "$work/issued" >&2
                         exit "$status"
                     } ;;
-                226)
+                replay)
                     "$bin/c100" replay-proof "$sample" midpoint "$work/mid.cert" --json > "$work/replayed"
                     cmp -s -- "$work/issued" "$work/replayed" || fail 'certificate reports disagree'
                     "$bin/c100" check "$sample" --require-cert midpoint@ordered-quotient-v1 "$work/mid.cert" ;;
-                227) "$bin/c100" test --opt 0 ;;
-                228) "$bin/c100" test --opt 2 ;;
-                254)
+                acceptance-O0) "$bin/c100" test --opt 0 ;;
+                acceptance-O2) "$bin/c100" test --opt 2 ;;
+                async-O2)
                     "$bin/c100" test --async example --opt 2 "$examples/channels.c100" "$examples/clock.c100" ;;
-                255|256)
+                core-x86_64|core-aarch64)
                     target=x86_64-pc-linux-gnu
-                    if [ "$job" = 256 ]; then target=aarch64-linux-gnu; fi
+                    if [ "$job" = core-aarch64 ]; then target=aarch64-linux-gnu; fi
                     for entry in packet gunzip; do
                         src=$examples/$entry.c100
                         pin=$work/$entry.$target.lock
@@ -177,13 +162,13 @@ case $actions in
                         "$bin/c100" check "$src" --freestanding --target "$target" --locked "$pin"
                         # A native-only LLVM installation can still lower
                         # and check AArch64 without a cross code generator.
-                        if [ "$job" = 255 ]; then
+                        if [ "$job" = core-x86_64 ]; then
                             "$bin/c100" build "$src" --freestanding --target "$target" --locked "$pin" \
                                 --opt 2 -o "$work/$entry.o"
                         fi
                     done ;;
-                229) "$bin/c100" self-rebuild --verify ;;
-                230) "$bin/c100" self-rebuild --opt 2 --verify ;;
+                self-rebuild) "$bin/c100" self-rebuild --verify ;;
+                self-rebuild-O2) "$bin/c100" self-rebuild --opt 2 --verify ;;
             esac
         done
         exit 0 ;;
@@ -241,41 +226,37 @@ if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
         exit "$code"
     ) || status=$?
     if [ "$actions" = 191 ]; then
-        case $status in
-            0) ;;
-            1)
-                for export_id in ${answer%.}; do
-                    printf 'c100 test: no published example for %s\n' "$export_id" >&2
-                done
-                exit 1 ;;
+        case $status/$answer in
+            0/*' +.') ;;
+            1/*) printf '%s' "${answer%.}" >&2; exit 1 ;;
             *) fail 'cannot read installed library and examples' ;;
         esac
         # Globbing is disabled and catalogue paths have a restricted
         # alphabet. Never evaluate a generated command or source text.
-        set -- ${answer%.}
+        set -- ${answer%+.}
         total=$1 exports=$2
         shift 2
         [ "$total" -gt 0 ] && [ "$#" -eq "$((total*3))" ] || fail 'invalid example inventory'
         outcomes=
         while [ "$#" -gt 0 ]; do
-            sample=$1 revision=$3
-            case $2 in 1) entry=main ;; 3) entry=example ;; *) fail 'invalid example entry' ;; esac
+            sample=$1 entry=$2 revision=$3
+            case $entry in main|example) ;; *) fail 'invalid example entry' ;; esac
             shift 3
             path=$home/$sample
             [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid example $sample"
             verdict=0
             result=$(
                 {
-                    printf '\000X\000'
+                    printf '\000X%s %s %s\000' "$sample" "$entry" "$revision"
                     code=0
                     "$bin/c100-ir" --test-case --eval-project "$entry" --example "$revision" \
                         < "$path" 3< "$home" 4< "$home" 2>&1 || code=$?
                     printf '\000%s\000' "$code"
                 } | "$bin/c100-plan" --interpret
             ) || verdict=$?
-            case $verdict in
-                0) printf 'PASS %s\n' "$sample" ;;
-                1) printf 'FAIL %s %s\n' "$sample" "$result" >&2 ;;
+            case $verdict/$result in
+                0/?*) printf '%s\n' "$result" ;;
+                1/?*) printf '%s\n' "$result" >&2 ;;
                 *) fail "invalid example or execution limits exceeded for $sample ($result)" ;;
             esac
             outcomes=$outcomes$verdict

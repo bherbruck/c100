@@ -258,6 +258,52 @@ def distribution(folder, install, archive, env):
     print("Compressed standalone packaging, independent decode, mismatch and exclusive publication passed")
 
 
+def example_protocol(folder, install):
+    """Exercise real discovery records, including paths a scan would never emit."""
+    stream = install / "bin/c100-ir"
+    plan = install / "bin/c100-plan"
+    lib = folder / "std/sample.c100"
+    main = folder / "examples/demo.c100"
+    lib.parent.mkdir()
+    main.parent.mkdir()
+    lib.write_text("module std.sample;pub i32 one(){return 1;}pub i32 two(){return 2;}")
+    main.write_text("module demo;import std.sample;i32 main(){return sample.one()+sample.two()-3;}")
+
+    def scan(kind, path):
+        return subprocess.check_output(["/bin/sh", "-c", '"$1" --document 0 "$2" < "$3" 3<. 4<.',
+                                        "scan", stream, kind, path], cwd=lib.parent.parent,
+                                       env={"PATH": ""}, timeout=10)
+
+    head = b"test\0--examples\0\0x86_64-pc-linux-gnu\0M\0" + scan("C", lib)
+    name = b"examples/demo.c100"
+    graph = scan("E", main)
+
+    def packet(args, frame, status=2):
+        result = subprocess.run([plan, *args], input=frame, capture_output=True, env={"PATH": ""}, timeout=5)
+        assert result.returncode == status and not result.stderr, (frame[-80:], result)
+        return result.stdout
+
+    def row(path):
+        return b"E\0" + path + b"\0" + graph
+
+    doc = ["--document", "0"]
+    good = row(name)
+    fields = packet(doc, head + good + b"Z\0", 0).split()
+    assert fields[:4] == [b"1", b"2", name, b"main"] and fields[5:] == [b"+"]
+    revision = fields[4]
+    for bad in (b"../demo.c100", b"/" + name, b"examples/.bad.c100", b"examples/../demo.c100",
+                b"examples/demo.c", b"examples/demo x.c100", b"examples/demo\nx.c100"):
+        assert not packet(doc, head + row(bad) + b"Z\0")
+    for bad in (good * 2, good[:-1] + b"extra\0", b"E" + good):
+        assert not packet(doc, head + bad + b"Z\0")
+    tail = b"\0000\n\0000\0"
+    start = b"\0X" + name + b" main "
+    assert packet(["--interpret"], start + revision + tail, 0) == b"PASS " + name
+    for bad in (start + revision[:-1], start + revision + b"x", start + b"r" + b"G" * 16,
+                b"\0X../demo.c100 main " + revision, b"\0X" + name + b" arbitrary " + revision):
+        assert not packet(["--interpret"], bad + tail)
+
+
 def strict_midpoint_ci(folder, install, env):
     """A valid midpoint certificate alone cannot authorize the CI replay job."""
     cli = install / "bin/c100"
@@ -288,9 +334,31 @@ def strict_midpoint_ci(folder, install, env):
         proof.unlink(missing_ok=True)
 
 
+def malformed_ci_plans(folder, cli, names):
+    # A truncated, repeated or reordered plan must fail before even
+    # listing the first job. Only the two trusted tool files are present.
+    with tempfile.TemporaryDirectory(dir=folder) as scratch:
+        stub = Path(scratch)
+        shutil.copy2(cli, stub / "c100")
+        planner = stub / "c100-plan"
+        reordered = names.copy()
+        reordered[8], reordered[9] = reordered[9], reordered[8]
+        for jobs in (names[:-1], names[:7] + names[8:], reordered,
+                     names[:8] + names[7:], names + ["extra"], [*names[:-1], "self-rebuild-O0"]):
+            planner.write_text("#!/bin/sh\nread -r input || :\n"
+                               f"echo '2 0 0 0 221 {' '.join(jobs)}'\n")
+            planner.chmod(0o700)
+            reply = subprocess.run([stub / "c100", "ci", "--plan"], cwd=folder,
+                                   env={"PATH": ""}, timeout=5, capture_output=True)
+            assert reply.returncode == 2 and not reply.stdout, reply
+            assert b"incomplete installed validation plan" in reply.stderr, reply
+
+
 def installed_ci(folder, install, env):
     """The real CLI validates the finite schedule before starting any job."""
     before = inventory(install)
+    with tempfile.TemporaryDirectory(dir=folder) as sample:
+        example_protocol(Path(sample), install)
     cli = install / "bin/c100"
     names = ["check-lock", "examples", "fuzz", "issue", "replay",
              "acceptance-O0", "acceptance-O2", "async-O2",
@@ -313,20 +381,7 @@ def installed_ci(folder, install, env):
         p = invoke(*options, status=2, PATH="")
         assert not p.stdout and b"CI " not in p.stderr
 
-    # A truncated, repeated or reordered plan must fail before even
-    # listing the first job. Only the two trusted tool files are present.
-    with tempfile.TemporaryDirectory(dir=folder) as scratch:
-        stub = Path(scratch)
-        shutil.copy2(cli, stub / "c100")
-        planner = stub / "c100-plan"
-        for jobs in ("", "254 255", "254 256 255", "254 255 255 256"):
-            planner.write_text("#!/bin/sh\nread -r input || :\n"
-                               f"echo '2 0 0 0 221 222 223 224 225 226 227 228 {jobs} 229'\n")
-            planner.chmod(0o700)
-            reply = subprocess.run([stub / "c100", "ci", "--plan"], cwd=folder,
-                                   env={"PATH": ""}, timeout=5, capture_output=True)
-            assert reply.returncode == 2 and not reply.stdout, reply
-            assert b"incomplete installed validation plan" in reply.stderr, reply
+    malformed_ci_plans(folder, cli, names)
 
     # No later example, proof or native command may run with stale inputs.
     lock = install / "examples/modules.lock"
