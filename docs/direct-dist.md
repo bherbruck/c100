@@ -581,8 +581,15 @@ Without `--entry`, check, lock and test use only direct children of
 The shell enumerates names, including hidden ones. The planner validates
 the list and sorts by byte value. No project scripts run. All selected
 files must be regular, with nonempty stems. The planner accepts up to
-16,384 directory entries and 4,096 selected files within the 4 MiB input
-limit. Empty suites fail. Tests use fresh interpreters by default or
+16,384 directory entries and 4,096 selected files within a 4 MiB raw
+listing, including its terminator. Empty suites fail. The planner also
+sorts each refreshed listing and compares it directly with the original
+names during lock checks, formatting, documentation and proof scans.
+Suite checks compare the listing with the names bound to the checked
+snapshots. The 8 MiB internal channel carries both sets together and
+retains the 4 MiB limit for each directory.
+
+Tests use fresh interpreters by default or
 one native optimization level with `--opt 0` or `--opt 2`. By default
 each test needs a synchronous `i32 main()` returning exactly zero. The
 suite continues after a rejected source, trap or nonzero result.

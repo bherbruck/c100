@@ -883,6 +883,7 @@ exercise_cli() {
             else if ($6=="--check-project" && NF==7 && $4==$2) translations++
             else if ($6=="--check-project-locked" && NF==7 && $4==$2) summaries++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="S") apiInputs++
+            else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="K") lockInventories++
             else if ($6=="--editor-buffer" && NF==7 && $4==$2) measures++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
@@ -1081,7 +1082,10 @@ exercise_cli() {
         # File lock takes two plans for successful publication and one
         # initial snapshot before the rejected source. Issuance adds two
         # more snapshots of the tools and the same output parent.
-        baseProjectPlans=36+3
+        # Each of the five lock publications verifies two raw
+        # inventories. The two suite writers no longer start a second
+        # planner to normalize the source listing on either pass.
+        baseProjectPlans=22+3
         print projectPlans, "project plans,", reviewPlans, "descriptor plans,", cachePlans, "cache plans"
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
@@ -1100,7 +1104,7 @@ exercise_cli() {
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5+5+1 || benchmarks!=1 ||
-            keySizes!=2 || productSizes!=1 || apiInputs!=4 ||
+            keySizes!=2 || productSizes!=1 || apiInputs!=4 || lockInventories!=2*5 ||
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||

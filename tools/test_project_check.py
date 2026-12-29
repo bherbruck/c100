@@ -223,8 +223,9 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         assert success==b",a.c100\1"+raw("0",valid,0)
         assert failure==b",a.c100\2"+raw(".",invalid,1)
 
-        def verify(data,status=2,expected=b"",timeout=5):
-            result = subprocess.run([planner,"--interpret"],input=data,env=offline,
+        def verify(data,status=2,expected=b"",timeout=5,raw=False):
+            mode = ["--scan-graph","C"] if raw else ["--interpret"]
+            result = subprocess.run([planner,*mode],input=data,env=offline,
                                     capture_output=True,timeout=timeout)
             assert (result.returncode,result.stdout,result.stderr)==(status,expected,b""),result
         request = b"\0Q,a.c100\0"
@@ -283,12 +284,19 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         prefix = b"\0C*2\0"+a+b"0a.c100\0"+b+b"1b.c100\0\0"
         rows = prefix+a+b+b"\0"
         final = b"a.c100\nb.c100\n\0"
+        listing = b"b.c100\0.note\0a.c100\0\0"
         for changed in (prefix+b+a+b"\0",prefix+a+b"\0",rows[:-1],rows+b"\0",
                         rows.replace(b"*",b"+",1),rows.replace(a,a[:-1]+b"Z",1),
                         rows.replace(b"0a.c100",b"2a.c100"),rows.replace(b"0a.c100",b"0../a.c100"),
                         rows.replace(b"0a.c100",b"0z.c100"),rows.replace(b"1b.c100",b"1a.c100"),
                         b"\0C2\0000a.c100\0001b.c100\0\0"):
             verify(changed+final)
+            verify(changed+listing,raw=True)
+        verify(rows+listing,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n",raw=True)
+        for broken in (listing[:-1],listing+b"\0",listing.replace(b".note",b"x.c100"),
+                       listing.replace(b"b.c100",b"a.c100"),listing.replace(b"a.c100",b"ab.c100"),
+                       listing.replace(b"b.c100",b"b.c100.c100"),final):
+            verify(rows+broken,raw=True)
         verify(rows+final,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n")
         for listing in (final[:-1],b"a.c100\n\0",b"a.c100\nc.c100\n\0",b"b.c100\na.c100\n\0"):
             verify(rows+listing)
@@ -301,6 +309,16 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         batch = b"\0C+4096\0"+reports+b"\0"+record*4096+b"\0"+b"\n".join(roots)+b"\n\0"
         summary = b"".join(b"OK tests/"+name+b"\n" for name in roots)
         verify(batch,0,summary+b"Checked 4096 project roots, 0 failures\n",timeout=30)
+
+        # The wide channel must also accept a full 4 MiB listing with
+        # ignored non-test entries after two full-width snapshot passes.
+        raw = b"\0".join(reversed(roots))+b"\0"+b"".join(
+            f"{i:05}".encode()+b"x"*250+b"\0" for i in range(12288))
+        rows = b"\0C+4096\0"+reports+b"\0"+record*4096+b"\0"
+        assert len(raw)==4194304
+        verify(rows+raw[:-2]+b"\0\0",0,summary+b"Checked 4096 project roots, 0 failures\n",
+               timeout=30,raw=True)
+        verify(rows+raw+b"\0",timeout=30,raw=True)
 
         # A late compiler failure or change to the inventory must not
         # display a successful prefix, even when the first roots passed.

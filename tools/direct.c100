@@ -2854,10 +2854,13 @@ i32 suiteReceipt() {
     return 1;
 }
 
+struct RootList { i32 count; i32 bank; i32 next; };
+
 // NUL C mode count NUL, then one snapshot, status and terminated
 // name per root. Compare an equally ordered probe pass and a fresh
-// LF-separated catalogue, each followed by NUL. At most 1001 bytes
-// per root including both snapshots, fitting 4096 roots in 4 MiB.
+// catalogue. The wide channel receives the raw listing after both
+// passes (at most 746 bytes per root), the narrow one a sorted LF
+// list. Keep receipt names in bank 2, independent of the merge runs.
 // A broken producer must never leave a successful prefix on the screen.
 i32 suiteResults() {
     i32 mode=io_read(2);
@@ -2880,7 +2883,7 @@ i32 suiteResults() {
         p=p+1;
         i32 end=limit(p);
         if (!suiteName(p,end) || (i!=0 && !earlier(last,p))) { return 2; }
-        i32 saved=io_set(0,i,p);
+        i32 saved=io_set(2,i,p);
         last=p;
         p=end+1;
         i=i+1;
@@ -2889,25 +2892,36 @@ i32 suiteResults() {
     p=p+1;
     i=0;
     while (i<n) {
-        i32 stop=io_get(0,i)-1;
+        i32 stop=io_get(2,i)-1;
         if (!sameRange(stop-width,stop,p)) { return 2; }
         p=p+width;
         i=i+1;
     }
     if (io_read(p)!=0) { return 2; }
     p=p+1;
-    i=0;
-    while (i<n) {
-        i32 start=io_get(0,i);
-        i32 end=limit(start);
-        if (!sameRange(start,end,p) || io_read(p+end-start)!=10) { return 2; }
-        p=p+end-start+1;
-        i=i+1;
+    if (io_mode()==127) {
+        RootList fresh=sortedRoots(p,0);
+        if (fresh.count!=n || io_read(fresh.next)!= -1) { return 2; }
+        i=0;
+        while (i<n) {
+            i32 start=io_get(2,i);
+            if (!sameRange(start,limit(start)+1,io_get(fresh.bank,i))) { return 2; }
+            i=i+1;
+        }
+    } else {
+        i=0;
+        while (i<n) {
+            i32 start=io_get(2,i);
+            i32 end=limit(start);
+            if (!sameRange(start,end,p) || io_read(p+end-start)!=10) { return 2; }
+            p=p+end-start+1;
+            i=i+1;
+        }
+        if (io_read(p)!=0 || io_read(p+1)!= -1) { return 2; }
     }
-    if (io_read(p)!=0 || io_read(p+1)!= -1) { return 2; }
     i=0;
     while (i<n) {
-        p=io_get(0,i);
+        p=io_get(2,i);
         if (io_read(p-1)==48) {
             /* OK tests/ */ lit(3451960316547048911);
             copyRange(p,limit(p)); put(10);
@@ -2941,43 +2955,30 @@ bool catalogueEarlier(i32 a,i32 b,i32 suffix) {
     return b<end;
 }
 
-i32 catalogue() {
+// Parse a single raw directory listing up through the empty name.
+// Each listing retains its own 4 MiB limit on the wider channel.
+RootList sortedRoots(i32 p,i32 suffix) {
+    RootList bad=RootList{count:0,bank:0,next:-1};
+    i32 origin=p;
     i32 n=0;
     i32 seen=0;
-    i32 p=0;
-    i32 suffix=0;
-    i32 expected=0;
-    if (io_read(0)==0 && io_read(1)==76) { suffix=5; p=2; }
-    // NUL K, the original and current LF-terminated catalogues each
-    // followed by NUL, then every lock directory member. The three
-    // lists fit in 3 * 4096 * 256 bytes before framing.
-    if (io_read(0)==0 && io_read(1)==75) {
-        suffix=5;
-        expected=2;
-        i32 stop=limit(expected);
-        if (stop<0 || stop-expected>4096*256) { return 2; }
-        i32 fresh=stop+1;
-        i32 last=limit(fresh);
-        if (last<0 || last-fresh!=stop-expected || !sameRange(expected,stop,fresh)) { return 2; }
-        p=last+1;
-    }
     while (io_read(p)!=0) {
         i32 end=limit(p);
-        if (end<0 || end-p>255 || seen==16384) { return 2; }
+        if (end<0 || end-p>255 || seen==16384) { return bad; }
         if (suffix!=0) {
             // A lock inventory covers every entry, including hidden files.
-            if (end-p<=10 || triple(end-5,end)!=46108111 || triple(end-2,end)!=99107000) { return 2; }
+            if (end-p<=10 || triple(end-5,end)!=46108111 || triple(end-2,end)!=99107000) { return bad; }
             end=end-suffix;
         }
         seen=seen+1;
         if (end-p>=5 && triple(end-5,end)==46099049 && triple(end-2,end)==48048000) {
-            if (n==4096 || !suiteName(p,end)) { return 2; }
+            if (n==4096 || !suiteName(p,end)) { return bad; }
             i32 slot=io_set(0,n,p);
             n=n+1;
-        } else { if (suffix!=0) { return 2; } }
+        } else { if (suffix!=0) { return bad; } }
         p=end+suffix+1;
     }
-    if (n==0 || io_read(p+1)!= -1) { return 2; }
+    if (n==0 || p-origin>=4194304) { return bad; }
 
     // Merge sorted runs. No recursion or dependence on the host locale.
     i32 width=1;
@@ -3007,24 +3008,57 @@ i32 catalogue() {
         bank=1-bank;
         width=width*2;
     }
-    i32 i=0;
+    i32 i=1;
     while (i<n) {
-        p=io_get(bank,i);
-        if (i>0 && !catalogueEarlier(io_get(bank,i-1),p,suffix)) { return 2; }
+        if (!catalogueEarlier(io_get(bank,i-1),io_get(bank,i),suffix)) { return bad; }
+        i=i+1;
+    }
+    return RootList{count:n,bank:bank,next:p+1};
+}
+
+// With a reference catalogue compare the complete LF-terminated
+// sequence. Without one, emit only a complete single listing.
+i32 matchRoots(i32 p,i32 suffix,i32 expected) {
+    RootList roots=sortedRoots(p,suffix);
+    if (roots.next<0 || (expected<0 && io_read(roots.next)!= -1)) { return -1; }
+    i32 i=0;
+    while (i<roots.count) {
+        p=io_get(roots.bank,i);
         i32 end=limit(p)-suffix;
-        if (expected==0) { copyRange(p,end); put(10); }
+        if (expected<0) { copyRange(p,end); put(10); }
         else {
-            if (!sameRange(p,end,expected)) { return 2; }
+            if (!sameRange(p,end,expected)) { return -1; }
             expected=expected+end-p;
-            if (io_read(expected)!=10) { return 2; }
+            if (io_read(expected)!=10) { return -1; }
             expected=expected+1;
         }
         i=i+1;
     }
-    if (expected>0) {
-        if (io_read(expected)!=0) { return 2; }
-        put(49); put(10);
+    if (expected>=0 && io_read(expected)!=0) { return -1; }
+    return roots.next;
+}
+
+i32 catalogue() {
+    i32 p=0;
+    i32 suffix=0;
+    i32 expected= -1;
+    if (io_read(0)==0 && io_read(1)==76) { suffix=5; p=2; }
+    // NUL K, the original and current LF-terminated catalogues each
+    // followed by NUL, then every lock directory member. The three
+    // lists fit in 3 * 4096 * 256 bytes before framing.
+    if (io_read(0)==0 && io_read(1)==75) {
+        suffix=5;
+        expected=2;
+        i32 stop=limit(expected);
+        if (stop<0 || stop-expected>4096*256) { return 2; }
+        i32 fresh=stop+1;
+        i32 last=limit(fresh);
+        if (last<0 || last-fresh!=stop-expected || !sameRange(expected,stop,fresh)) { return 2; }
+        p=last+1;
     }
+    p=matchRoots(p,suffix,expected);
+    if (p<0 || io_read(p)!= -1) { return 2; }
+    if (expected>=0) { put(49); put(10); }
     return io_finish();
 }
 
@@ -3043,6 +3077,43 @@ const i32 PROJECT_LIVE = 96;
 const i32 PROJECT_NATIVE = 114;
 const i32 PROJECT_SERVE = 172;
 const i32 PROJECT_SERVE_WATCH = 173;
+
+// NUL G, original LF catalogue NUL, then the raw suite listing.
+// K inserts the verification action followed by NUL before the
+// catalogue and appends the raw lock listing. With 4096 roots, the
+// catalogue and all matching locks each consume at most 1 MiB plus
+// their terminator, leaving room for a full 4 MiB source listing.
+i32 projectInventory(i32 role) {
+    if (io_read(0)!=0 || io_read(1)!=role) { return 2; }
+    if (role==67) { return suiteResults(); }
+    i32 expected=2;
+    i32 action=SUITE_VERIFY;
+    if (role==75) {
+        i32 end=endDigits(expected);
+        action=natural(expected,end);
+        if (io_read(end)!=0) { return 2; }
+        expected=end+1;
+    }
+    i32 stop=limit(expected);
+    if (stop<0 || stop-expected>4096*256) { return 2; }
+    i32 p=stop+1;
+    if (action==SUITE_VERIFY) {
+        p=matchRoots(p,0,expected);
+        if (p<0) { return 2; }
+    } else {
+        // Entry commands select main.c100 only. The launcher must
+        // leave the suite listing empty and supply the actual locks.
+        if ((action!=APP_VERIFY && action!=API_VERIFY_SET) || io_read(p)!=0 ||
+            stop-expected!=10 || triple(expected,stop)!=109097105 ||
+            triple(expected+3,stop)!=110046099 || triple(expected+6,stop)!=49048048 ||
+            io_read(expected+9)!=10) { return 2; }
+        p=p+1;
+    }
+    if (role==75) { p=matchRoots(p,5,expected); }
+    if (p<0 || io_read(p)!= -1) { return 2; }
+    put(49); put(10);
+    return io_finish();
+}
 
 // Reports and C library publication identify each obligation by its
 // base name. Repeating a name would make its status ambiguous.
@@ -4434,9 +4505,7 @@ i32 manifestPlan(i32 start) {
 // a C100 source (S), reviewed header (H) or binary adapter (A) before
 // copying it. An empty source still belongs to the parser. Only the
 // ELF verifier or the generated-header comparison can accept a copy.
-i32 abiSize() {
-    if (io_async(-2,-2)!=2) { return 2; }
-    i32 kind=io_async(-2,0);
+i32 abiSize(i32 kind) {
     i32 bytes=io_read(-2);
     if (bytes<0 || bytes>8388608) { return 2; }
     if (kind==83) {
@@ -8836,7 +8905,12 @@ i32 main() {
         return witnessWords();
     }
     if (io_mode()==131) { return nativeAdmission(); }
-    if (io_mode()==127) { return abiSize(); }
+    if (io_mode()==127) {
+        if (io_async(-2,-2)!=2) { return 2; }
+        i32 role=io_async(-2,0);
+        if (role==67 || role==71 || role==75) { return projectInventory(role); }
+        return abiSize(role);
+    }
     if (io_mode()==149) { return suiteSize(); }
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
