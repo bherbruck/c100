@@ -164,3 +164,57 @@ done
 taskset -c 2 nice -n 3 python3 ../../bench/live-compiler.py \
     ./before ./after before.c100 --rounds 21 --reuse-both --edit-cpu
 ```
+
+## Checking shifted live ranges in C100
+
+The compiler now checks the signed displacement and extent of each
+live column transfer in `columnTarget`. Both builds edited the same
+4,013,965-byte compiler from `6f28f72b`. The instruction edit changed
+`48 <= c` to `48+1 <= c` in `digit` and shifted later rows. The literal
+control changed only `48` to `49`. Each revision checked 49 functions,
+reused 2,281 and returned the expected first interpreted result.
+Both sessions rejected the final invalid edit and retained the last
+accepted result.
+
+| Edit | Range policy | Median (ms) | p95 (ms) | Mean CPU (ms) | Peak process (KiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Instructions | Original | 2,792 | 2,976 | 285.56 | 75,808 |
+| Instructions | Checked C100 | 2,706 | 3,224 | 285.56 | 77,156 |
+| Literal | Original | 2,188 | 3,662 | 244.44 | 74,660 |
+| Literal | Checked C100 | 2,040 | 2,602 | 236.67 | 75,940 |
+
+The [paired runner](live-compiler.py) took nine pairs per edit after
+two warmups. On the instruction edit, the server and its reaped
+workers used 257 Linux CPU ticks of 10 ms each with either policy.
+The literal control used 220 and 213 ticks. CPU 2 was shared with
+other builds, and p95 here is the slowest observation. These short,
+contended runs do not resolve a speed difference.
+
+Each Linux x86-64 compiler translated its own source and reproduced
+its LLVM output byte for byte. The comparison includes changes to
+the emitter as well as the runtime. Both used LLVM 19.1.7 at
+`llc -O=0` and GNU ld 2.44. The executables grew from 3,564,064 to
+3,572,320 bytes. To repeat, set `C100_IR` as above and run from the
+repository root.
+
+```sh
+mkdir -p build/range-check
+cd build/range-check
+git show 6f28f72b:compiler/seed.c100 > before.c100
+git show 5b0dea4f:compiler/seed.c100 > after.c100
+git show 96b79f6a:bench/live-compiler.py > live-compiler.py
+for stage in before after; do
+    host="$C100_IR"
+    for out in "$stage-emit" "$stage"; do
+        "$host" --compiler < "$stage.c100" > "$out.ll"
+        llc -filetype=obj -O=0 -o "$out.o" - < "$out.ll"
+        ld -static -e _start --build-id=none --fatal-warnings -o "$out" "$out.o"
+        host="./$out"
+    done
+    "$host" --compiler < "$stage.c100" | cmp "$stage.ll" -
+done
+for edit in instructions literal; do
+    taskset -c 2 nice -n 1 python3 live-compiler.py ./before ./after before.c100 \
+        --rounds 9 --edit "$edit" --reuse-both --edit-cpu
+done
+```
