@@ -666,10 +666,48 @@ def loop_ownership(cli, zero):
             array = "i32 f(bool flag){auto a=[1];auto s=" + view + "(a,0,a.len);"
             check(array + "if(flag){a[0]=2;return 3;}return s[0];}")
             check(array + "if(flag){a[0]=2;}return s[0];}", reject=True)
-        # Exceed the precise prefix without losing a later-use check.
+        # p and q0..q63 share one root. The 65th loan used to fall
+        # back to lexical order, so even a returning write failed.
         names = "".join(f"auto q{i}=&x;" for i in range(64))
-        check(scalar + names + "x=2;return *q63;}", reject=True)
+        wide = scalar + names
+        check(wide + "if(flag){x=41;return x;}return *q63;}"
+              "i32 main(){return branch(true)+branch(false);}")
+        for cc in (zero, cli):
+            assert run(cc, "eval", src, "main") == b"42\n"
+        check(wide + "if(flag){x=2;}return *q63;}", reject=True)
+        check(wide + "x=2;return *q63;}", reject=True)
+        # Snapshot rows near the parser depth limit must preserve
+        # exactly the same conflicts as a top-level branch.
+        deep = wide + "{" * 121 + "if(flag){x=2;"
+        tail = "}" * 122 + "return *q63;}"
+        check(deep + "return 2;" + tail)
+        check(deep + tail, reject=True)
         check(scalar + "{" + names + "}if(flag){x=2;return 2;}return *p;}")
+        for view in ("view", "view_mut"):
+            slices = wide + "auto a=[42];auto s=" + view + "(a,0,a.len);"
+            check(slices + "if(flag){a[0]=2;return 2;}return s[0];}")
+            check(slices + "if(flag){a[0]=2;}return s[0];}", reject=True)
+        choice = wide + "Option<i32> o=Some(2);match(o){Some(n)=>{x=n;"
+        check(choice + "return x;}None=>{return *q63;}}}")
+        check(choice + "}None=>{return 0;}}return *q63;}", reject=True)
+        # A break inside a deeper scope uses the loan count saved at
+        # loop entry. A continue can revisit an earlier use instead.
+        inner = wide + "while(flag){i32 y=0;auto r=&y;if(flag){x=2;"
+        check(inner + "return 5;}break;}return *q63;}")
+        check(inner + "break;}break;}return *q63;}", reject=True)
+        back = wide + "while(flag){i32 n=*q63;if(flag){x=2;"
+        check(back + "break;}continue;}return x;}")
+        check(back + "continue;}break;}return x;}", reject=True)
+        # This shape fills all 1,024 temporary slots. Further bindings
+        # still hit the existing resource diagnostic.
+        def many(count):
+            refs = "".join(f"auto q{i}=&x;" for i in range(count))
+            return "i32 f(bool b){i32 x=42;" + refs + f"if(b){{x=42;return x;}}return *q{count-1};}}"
+        check(many(1019))
+        src.write_text("module guard;" + many(1020))
+        error = json.loads(run(cli, "check", src, "--json", status=1))["diagnostics"][0]
+        assert (error["code"], error["resource"], error["limit"], error["requested"]) == (
+            "E0200", "temporary-slots-per-function", 1024, 1025), error
 
         # Exercise a fresh loan each trip through both interpreters.
         check(entry + "while(*p<42){" + loan + read +

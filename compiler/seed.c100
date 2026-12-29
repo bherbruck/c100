@@ -2980,16 +2980,19 @@ void hold(i32 token, i32 action) {
 // Only locals borrow another binding. Track the first potentially
 // conflicting access until a read actually needs the loan. A closure
 // capture is a read too. Each lexical block restores its incoming
-// prefix. Beyond the bounded prefix retain the lexical check.
+// prefix. Each local initializer retains at least one temporary.
+// Track all those loans, keeping the lexical fallback if a future
+// lowering can bind a loan without consuming a temporary.
 const i32 LOAN_COUNT = 262144;
 const i32 LOAN_NAMES = LOAN_COUNT + 1;
-const i32 LOAN_SITES = LOAN_NAMES + 64;
-const i32 LOAN_EXITS = LOAN_SITES + 64;
+const i32 LOAN_SITES = LOAN_NAMES + TEMP_SLOTS;
+const i32 LOAN_EXITS = LOAN_SITES + TEMP_SLOTS;
 const i32 LOAN_ROWS = LOAN_EXITS + 129;
+const i32 LOAN_ROW = 1 + TEMP_SLOTS + 128;
 
 void rememberLoan(i32 local) {
     i32 n = reg(LOAN_COUNT);
-    if (n < 64) {
+    if (n < TEMP_SLOTS) {
         save(LOAN_NAMES + n, local);
         save(LOAN_SITES + n, 0);
         save(LOAN_COUNT, n + 1);
@@ -3034,10 +3037,12 @@ void checkLoanBackedge(i32 loop) {
 
 // Conversions occupy bank zero below 262144. Use one row per parser
 // depth for either an arm or a loop, never both at the same depth.
-// Each row holds a live prefix length, up to 64 pending read sites,
-// and up to 128 loop conflicts. With enter() capped at 128 the entire
-// scratch area ends below 288000. Overwrite rows before every use.
-i32 armLoans() { return LOAN_ROWS + 193 * reg(DEPTH); }
+// Each row stores a prefix length, that many pending read sites,
+// then up to 128 loop conflicts. The prefix is frozen at entry,
+// including for a break inside a block with additional bindings.
+// With 129 rows the exclusive end is 413059, below TOKEN_CELLS.
+// Initialize only the active prefix and loops on each path.
+i32 armLoans() { return LOAN_ROWS + LOAN_ROW * reg(DEPTH); }
 i32 exitLoans() { return reg(LOAN_EXITS + reg(LOOPS)); }
 
 void saveLoans(i32 loop, i32 pathSlot, bool merge) {
@@ -3050,7 +3055,7 @@ void saveLoans(i32 loop, i32 pathSlot, bool merge) {
         if (!merge || reg(cell) == 0) { save(cell, reg(LOAN_SITES + i)); }
         i = i + 1;
     }
-    pathSlot = pathSlot + 65;
+    pathSlot = pathSlot + 1 + reg(pathSlot);
     while (loop != 0) {
         if (!merge || reg(pathSlot) == 0) { save(pathSlot, io_get(SYMBOL, loop)); }
         pathSlot = pathSlot + 1;
@@ -3069,7 +3074,7 @@ void alternateLoans(i32 pathSlot) {
         save(LOAN_SITES + i, saved);
         i = i + 1;
     }
-    pathSlot = pathSlot + 65;
+    pathSlot = pathSlot + 1 + reg(pathSlot);
     i32 loop = reg(LOOP_TOKEN);
     while (loop != 0) {
         i32 incoming = reg(pathSlot);
@@ -3087,7 +3092,7 @@ void restoreLoans(i32 loop, i32 pathSlot, bool merge) {
         if (!merge || reg(cell) != 0) { save(LOAN_SITES + i, reg(cell)); }
         i = i + 1;
     }
-    pathSlot = pathSlot + 65;
+    pathSlot = pathSlot + 1 + reg(pathSlot);
     while (loop != 0) {
         if (!merge || reg(pathSlot) != 0) { set(SYMBOL, loop, reg(pathSlot)); }
         pathSlot = pathSlot + 1;

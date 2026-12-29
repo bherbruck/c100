@@ -247,10 +247,12 @@ if no other owner or handle would escape cleanup.
   that same loan. Backedge checks can conservatively include a use
   after a nested loop in a different branch. Closure liveness and
   suspension checks continue to assume the outer loop can repeat.
-- The checker tracks these paths for the first 64 simultaneously
-  scoped local pointer and slice loans. Additional loans use the
-  conservative last occurrence in the source. That fallback can reject
-  an access even if its path returns before the later occurrence.
+- The checker tracks every local pointer and slice loan that fits
+  the function’s 1,024 temporary slots. Each branch saves only the
+  conflicts for bindings in scope on entry. A loop exit uses that
+  entry count even when an inner block declares more loans. The
+  temporary budget also covers other expressions, so a function
+  with 1,019 shared loans can use all 1,024 slots.
 
 ## Fields and array elements
 
