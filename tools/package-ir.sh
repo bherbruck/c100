@@ -207,15 +207,21 @@ standard_snapshot
 assemble() {
     [ -s "$1.ll" ] || fail "missing LLVM IR $1"
     module=$1.ll
-    # Stage 1 can include the previous compiler's platform helpers.
-    # Optimize the two fixed-point candidates from the new emitter.
-    if [ -n "$optimizer" ] && { [ "$1" = "$work/stage2" ] || [ "$1" = "$work/stage3" ]; }; then
-        "$optimizer" '-passes=default<O2>' -S -o - - < "$module" > "$1.opt.ll" ||
-            fail 'compiler optimization failed'
-        module=$1.opt.ll
-        [ -s "$module" ] || fail 'empty optimized compiler module'
+    level=2
+    # In the planner's optimized profile, stage 1 runs just once to
+    # translate the staged seed. Only stages 2 and 3 enter the fixed
+    # point comparison. Keep the tool and archive recipes unchanged.
+    if [ -n "$optimizer" ]; then
+        case $1 in
+            "$work/stage1") level=0 ;;
+            "$work/stage2"|"$work/stage3")
+                "$optimizer" '-passes=default<O2>' -S -o - - < "$module" > "$1.opt.ll" ||
+                    fail 'compiler optimization failed'
+                module=$1.opt.ll
+                [ -s "$module" ] || fail 'empty optimized compiler module' ;;
+        esac
     fi
-    "$llc" -filetype=obj -O=2 -o "$1.o" - < "$module"
+    "$llc" -filetype=obj "-O=$level" -o "$1.o" - < "$module"
     [ -f "$1.o" ] && [ ! -L "$1.o" ] && [ -s "$1.o" ] || fail "missing object $1"
     "$ld" -static -e _start --build-id=none --fatal-warnings -o "$1" "$1.o"
     [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] && [ -s "$1" ] || fail "missing executable $1"

@@ -2788,11 +2788,13 @@ bin/c100 self-rebuild --opt 2 -o ../c100-fast
 
 This mode runs LLVM `default<O2>` before code generation for the
 compiler in stages 2 and 3. It compares the optimized IR as well as
-the original IR, objects and executables. Stage 1 uses ordinary
-code generation to incorporate any changed platform helpers. Tools
-retain their original build pipeline. This option only affects the
-compiler executable. It leaves application optimization settings and
-the standard `dist` recipe unchanged.
+the original IR, objects and executables. The temporary first
+generation uses `llc -O=0` in this mode. It incorporates changed
+platform helpers, translates the staged seed once and is discarded.
+Both fixed-point generations still run through `opt` and `llc -O=2`
+independently. Tools retain their original build pipeline. This option
+only affects the compiler executable. It leaves application optimization
+settings and the standard `dist` recipe unchanged.
 
 Use absolute paths to matching `C100_LLC` and `C100_OPT` or put
 `llc` and its sibling `opt` on an absolute PATH. Missing, disabled or

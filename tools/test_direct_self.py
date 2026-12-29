@@ -351,6 +351,32 @@ def installed_ci(folder, install, env):
     print("Installed CI passed lock, examples, trials, replay, O0, O2, tasks, core targets and self-verification")
 
 
+def codegen_trace(folder, llc):
+    # Observe the actual backend calls without changing their inputs.
+    trace = folder / "code generation"
+    wrapper = folder / "llc"
+    wrapper.write_text(r"""#!/bin/sh
+set -eu
+if [ "$#" = 5 ] && [ "$1" = -filetype=obj ] && [ "$3" = -o ]; then
+    case "$4" in
+        /proc/self/fd/9/rebuild/*.o) printf '%s %s\n' "${4##*/}" "$2" >> "$LLC_TRACE" ;;
+    esac
+fi
+exec "$REAL_LLC" "$@"
+""")
+    wrapper.chmod(0o700)
+
+    def check(first):
+        calls = [row.split() for row in trace.read_text().splitlines()]
+        assert [name for name, _ in calls if name.startswith("stage")] == [
+            "stage1.o", "stage2.o", "stage3.o"], calls
+        assert all(level == (first if name == "stage1.o" else "-O=2")
+                   for name, level in calls), calls
+        trace.unlink()
+
+    return dict(C100_LLC=str(wrapper), REAL_LLC=llc, LLC_TRACE=str(trace)), check
+
+
 def exercise(folder, archive):
     # Only the independent test reads tar. The installed command runs
     # without tar, make, Python, a C toolchain or the original checkout.
@@ -483,7 +509,9 @@ esac
     stale.write_bytes(stale.read_bytes() + b"stale")
     assert b"installed executable mismatch bin/c100-lsp" in rebuild("--verify")
     log.write_text("")
-    rebuild("-o", dest.name, status=0, ALTER="stage1", **linker)
+    trace, check_codegen = codegen_trace(folder, env["C100_LLC"])
+    rebuild("-o", dest.name, status=0, ALTER="stage1", **linker, **trace)
+    check_codegen("-O=2")
     assert stale.read_bytes().endswith(b"stale")
     linked = log.read_text().splitlines()
     assert linked[:4] == ["stage1", "stage2", "compare-pack", "stage3"], linked
@@ -512,7 +540,8 @@ exit 1
         reason = rebuild("--opt", "2", "-o", full, source=dest, C100_OPT=str(broken), REAL=opt)
         assert b"compiler optimization failed" in reason and not full.exists()
         assert inventory(dest) == original
-        rebuild("--opt", "2", "-o", full, source=dest, status=0, C100_OPT=opt)
+        rebuild("--opt", "2", "-o", full, source=dest, status=0, C100_OPT=opt, **trace)
+        check_codegen("-O=0")
         optimized = inventory(full)
         changed = {file for file in original if original[file] != optimized.get(file)}
         assert optimized.keys() == original.keys() and changed == {Path("bin/c100-ir")}, changed
