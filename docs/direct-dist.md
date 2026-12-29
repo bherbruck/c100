@@ -1926,7 +1926,8 @@ bin/c100 schedule examples/packets.c100 example --replay packets.json
 ```
 
 Supply `--root DIR` and `--locked PIN` before the function name.
-Use `--save FILE` last. Replay takes no other trial options.
+Use `--save FILE` last. An explicit empty script (`--input-hex ''`)
+behaves like an omitted script. Replay takes no other trial options.
 The planner accepts 1 to 1,000 trials, with a default of one. Each
 trial starts from one checked graph in a fresh fork of the compiler.
 The VM has no application file or socket input. Seed increments wrap
@@ -1937,9 +1938,14 @@ For traps and failed checks, `--shrink` tries shorter input prefixes
 and simpler seeds. A candidate must preserve the trap code and byte
 range. Seed changes must also preserve or lower the dispatch count.
 Before reporting, the parent executes the selected trial again and
-checks the outcome and dispatch count. Saving requires GNU `ln` for
-exclusive publication in the destination directory. A failure or
-limit still produces a witness and exits 1.
+checks the outcome and dispatch count. Before saving, the C100 planner
+validates the complete producer report against the selected function,
+current executor and exit status. It checks dispatch counts against
+the trace and budget. A malformed, incomplete or extra report exits 2
+without publishing a witness. The launcher uses GNU `ln` for exclusive
+publication in the destination directory. A failed trial or limit
+still produces a witness and exits 1. A rejected source exits 1 with
+a diagnostic and no witness.
 
 Replay uses GNU `dd` to snapshot at most 2,000,001 bytes. The planner
 rejects files larger than 2,000,000 bytes, duplicate or unknown fields
