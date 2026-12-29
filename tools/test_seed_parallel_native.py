@@ -1188,6 +1188,39 @@ void takeOne(usize item,usize claimant,usize destination,usize words){
     #check(item==1 && claimant==0 && destination==8 && words==1);
 }
 void skipRoot(usize item,usize claimant,usize destination,usize words){#check(false);}
+bool lastSlot(usize i,usize before,usize after){
+    #check(i<8 && before==0 && after==512);return i==7;
+}
+bool noSlot(usize i,usize before,usize after){#check(false);return false;}
+bool occupied(usize i,usize before,usize after){return false;}
+bool retireLast(usize i,usize before,usize after){
+    #check(i==7 && ((before==512 && after==1) || (before==1 && after==0)));
+    return true;
+}
+void eraseLast(usize i){#check(i==7);}
+isize spillMap(usize bytes){#check(bytes==512 || bytes==8440);return 16384;}
+isize spillZero(isize handle,usize bytes){#check(handle==0 && bytes==512);return -1;}
+isize spillDrop(isize handle,usize bytes){#check(handle==16384 && bytes==8440);return -12;}
+void ownerPolicy(){
+    #check(ownerStorage(512,0,0,8192,lastSlot,none,badRead,unexpected)==11776);
+    #check(ownerStorage(512,1,11776,8192,retireLast,eraseLast,badRead,unexpected)==0);
+    #check(ownerStorage(512,1,11776,8192,occupied,none,badRead,unexpected)==-1);
+    #check(ownerStorage(512,1,11777,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(512,0,0,8192,occupied,none,spillMap,unexpected)==16384);
+    #check(ownerStorage(512,0,0,8192,occupied,none,nullMap,spillZero)==-1);
+    #check(ownerStorage(512,0,0,8192,occupied,none,refused,unexpected)==-1);
+    #check(ownerStorage(8440,0,0,8192,noSlot,none,spillMap,unexpected)==16384);
+    #check(ownerStorage(8440,1,16384,8192,noSlot,none,badRead,spillDrop)==-12);
+    #check(ownerStorage(8440,1,4096,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(8440,1,8192,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(8,1,-1,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(8,0,1,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(8,2,0,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(0,0,0,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(7,0,0,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(8448,0,0,8192,noSlot,none,badRead,unexpected)==-1);
+    #check(ownerStorage(8,0,0,9223372036854771712,noSlot,none,badRead,unexpected)==-1);
+}
 void rootsPolicy(){
     #check(reserveTask(8527872,testReserve,unexpected)==8192);
     #check(reserveTask(8527872,refused,unexpected)==-12);
@@ -1577,6 +1610,7 @@ i32 main(){
     queues();
     readerPolicy();
     rootsPolicy();
+    ownerPolicy();
     memory();
     mappings();
     joins();
@@ -1613,6 +1647,8 @@ def checked_policy(folder, stream, tools):
         ("ok", POLICY_CASE),
         ("audit-origin", POLICY_CASE.replace("exactOrigin,taggedReport", "noOrigin,taggedReport")),
         ("zero-map", POLICY_CASE.replace("8527872,nullMap,rollbackZero", "8527872,nullMap,unexpected")),
+        ("owner-clear", POLICY_CASE.replace("retireLast,eraseLast", "retireLast,none")),
+        ("owner-zero", POLICY_CASE.replace("nullMap,spillZero", "nullMap,unexpected")),
         ("root-take", POLICY_CASE.replace("finalPoll,oneItem,takeOne", "finalPoll,oneItem,skipRoot")),
         ("audit-rank", POLICY_CASE.replace("lastReport,lastRank", "lastReport,onlyDone")),
         ("audit-take", POLICY_CASE.replace("pickFirst,takeLast", "pickFirst,skipTake")),
@@ -1717,7 +1753,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 63
+    assert len(definitions) >= 64
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -1733,10 +1769,18 @@ def checked_policy(folder, stream, tools):
     modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"ports", "slots", "waits", "times", "views", "steps", "peers"}))
     modules.append((views, {"views", "cells"}))
+    # Both declaration orders must retain the staged view's scratch path.
+    foreign = b"#extern_c void sink(slice<u8> data);"
+    local = b"i32 main(){auto p=alloc(42);free(p);return 0;}"
+    for body in (foreign+local, local+foreign):
+        both = command([stream, "--c-imports"], b"module mixed;"+body)
+        assert both.count(b"ptr @cell_map, ptr @cell_unmap)") == 4  # 2 views, 2 bank callbacks
+        assert both.count(b"ptr @lend_map, ptr @lend_unmap)") == 2
+        modules.append((both, {"views", "cells", "lease"}))
     modules.append((command([stream, "--c-api"], b"module x;pub void f(slice<u8> a){}"), {"range", "stage"}))
     modules.append((command([stream, "--c-api"], b"module x;pub i32 f(){return 42;}"), set()))
     owner = b"module heap;i32 main(){auto p=alloc(42);free(p);return 0;}"
-    modules.append((command([stream, "--print-result"], owner), {"cells"}))
+    modules.append((command([stream, "--print-result"], owner), {"cells", "lease"}))
     arena = b"module region;i32 main(){arena a{auto p=alloc(a,42);}return 0;}"
     modules.append((command([stream, "--print-result"], arena), set()))
     for mode in ("--transform", "--transform-aarch64"):
@@ -1746,7 +1790,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1771,7 +1815,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1801,11 +1845,11 @@ def checked_policy(folder, stream, tools):
                        (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536"),
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
-                       (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n")):
+                       (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1888,7 +1932,7 @@ def checked_policy(folder, stream, tools):
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
-                     (61, b"root"), (62, b"root")):
+                     (61, b"root"), (62, b"root"), (63, b"bank")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

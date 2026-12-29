@@ -415,7 +415,9 @@ Descriptor tasks also include `//+emit` for checked result publication.
 The `//+name` block validates the TCP descriptor argument. File and TCP
 tasks use `//+drop` to retire their owned descriptor once.
 The `//+heap` block contains [`mapCells`](seed-native.md#owned-values-and-loans)
-for owner and imported-view mappings. Arena-only programs do not need it.
+for owner and imported-view storage. Only programs with heap owners
+include `//+bank` for checked slot acquisition, release and fallback
+mapping. Arena-only programs need neither block.
 The `//+reap`, `//+gate` and `//+stop` blocks provide the shared wait
 policy, isolated startup and joins, and pool endpoint teardown.
 Persistent pools also include `//+wire` for both directions of each
@@ -480,7 +482,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all sixty-three runtime
+The two-input verification additionally checks all sixty-four runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
