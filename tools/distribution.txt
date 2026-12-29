@@ -562,6 +562,7 @@
 - docs/0.202.md
 - docs/0.203.md
 - docs/0.204.md
+- docs/0.205.md
 - docs/0.21.md
 - docs/0.22.md
 - docs/0.23.md
