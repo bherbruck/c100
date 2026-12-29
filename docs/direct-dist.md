@@ -3665,10 +3665,18 @@ delay requests.
 
 Session names accept 1 to 64 ASCII letters, digits, underscores, dots
 or hyphens. Linux abstract Unix sockets disappear on exit. The address
-contains a protocol prefix, the effective user ID and the name. Both
-ends check peer credentials. All processes with that user ID in the
-same network namespace are trusted to call, edit or stop sessions.
-There is no filesystem socket or network listener. Use trusted paths.
+contains a protocol prefix, the effective user ID and the name. All
+processes with that user ID in the same network namespace are trusted
+to call, edit or stop sessions. There is no filesystem socket or network
+listener. Use trusted paths.
+
+The C100 `sessionOpen` policy publishes a listener only after both
+bind and listen succeed. A client must connect and verify the server
+before sending a command. The server applies the same `sessionPeer`
+check to each accepted connection. The kernel must return the full
+12-byte `SO_PEERCRED` record with a matching unsigned user ID.
+Missing, incomplete or mismatched credentials close the connection.
+A failed setup closes the new descriptor without publishing it.
 
 One client sends one NUL-delimited argument vector in a sequenced packet.
 The name and request together fit 32,768 bytes. The C100 `sessionAccept`
