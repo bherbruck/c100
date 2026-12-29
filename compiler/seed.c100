@@ -1694,7 +1694,7 @@ i32 resolveBase(i32 t, i32 scope, i32 depth, bool payload) {
         // Only simple aliases need expansion. The declaration's arity
         // slot marks a pending visit until its canonical type is known.
         if (io_get(ARITY, s) != 0 || depth >= 128) {
-            fail(400, start(s - 1), finish(io_get(OPERAND, s)));
+            typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s)));
         }
         set(ARITY, s, 1);
         k = resolveType(s + 2, io_get(SYMBOL, io_get(VALUE, s)), depth + 1);
@@ -4462,7 +4462,7 @@ i32 argument(i32 param) {
         if (sliceType(ty) && ty!=expected &&
             (!sliceType(expected) || !sequenceConversion(ty,expected))) { reject(400,arg); }
         if ((expected==BOOL && (ty==INT || floatHint(ty) || numberType(ty))) ||
-            (ty==BOOL && numberType(expected))) { reject(400,arg); }
+            (ty==BOOL && numberType(expected))) { rejectConversion(arg,expected,ty); }
         return arg;
     }
     i32 t = at();
@@ -9629,7 +9629,7 @@ i32 loopStatement(i32 t) {
         expect(41);
         set(END, clause, finish(at() - 1));
         set(LEFT, clause, measure);
-        if (integerWidth(valueType(measure)) <= 0) { reject(400, clause); }
+        if (integerWidth(valueType(measure)) <= 0) { typeFailure(NEED_UNSIGNED_VARIANT,start(clause),finish(clause)); }
         // Type check and validate literals, but never execute a
         // proof-only expression in the generated binary.
         save(ALIAS_CHECK, 1);
@@ -10223,7 +10223,7 @@ i32 valueStatement(i32 t, i32 k) {
                 (kind(target) == WAIT || kind(target) == READ_BYTE ||
                  kind(target) == BATCH || handle(valueType(target)) ||
                  valueType(target)==INT || floatHint(valueType(target)) || scalar(valueType(target)))) {
-                fail(400, start(t), finish(at()));
+                typeFailure(NEED_VOID_STATEMENT, start(t), finish(at()));
             }
             permitWait(target);
             i32 ignored = emit(target, VOID);
@@ -24575,6 +24575,42 @@ bool ownershipMessage(i32 reason) {
     return false;
 }
 
+const i32 JSON_TYPE_REASON=5134;
+const i32 NEED_SYNC_MAIN=1;
+const i32 NEED_MAIN_PARAMETERS=2;
+const i32 NEED_PATH_RETURN=3;
+const i32 NEED_VOID_STATEMENT=4;
+const i32 NEED_TYPE_CYCLE=5;
+const i32 NEED_UNSIGNED_VARIANT=6;
+
+// Save the reason only on the failing edge. Use the same code and
+// span as the stream checker. Nested instances share source context.
+void typeFailure(i32 reason,i32 first,i32 last) {
+    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
+    fail(400,first,last);
+}
+
+void typeFailureMessage(i32 reason) {
+    if (reason==NEED_SYNC_MAIN) {
+        /* Expected synchronous i32 main() */ irText4(2362586219771870277,8060809561385975027,7051090635988154869,86652777); return;
+    }
+    if (reason==NEED_MAIN_PARAMETERS) {
+        /* Expected i32 main() with no arguments */ irText5(2362586219771870277,2944693413499148777,8060461775348158505,8421053382809923744,115); return;
+    }
+    if (reason==NEED_PATH_RETURN) {
+        /* Missing return on a reachable path */ irText4(8233036925623923917,2368256816533305957,7116711185901981793,461408840463084); return;
+    }
+    if (reason==NEED_VOID_STATEMENT) {
+        /* Expression statement must be a void call or void await */ irText6(8058012437390834757,7339626757464313966,7080172770627697262,2362603645114536037,8521315695036412131,8418221378936321263); return;
+    }
+    if (reason==NEED_TYPE_CYCLE) {
+        /* Recursive or excessively nested type */ irText4(7344710869436658386,8343920816611440544,7339886416928552179,7341403550772722291); return;
+    }
+    if (reason==NEED_UNSIGNED_VARIANT) {
+        /* Variant must be unsigned */ irText3(7872806127870456022,7992344722919995893,3463318205683); return;
+    }
+}
+
 void jsonMessage(i32 code,i32 first,i32 end) {
     if ((code==600 || code==200) && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)!=0) {
         coreOperationMessage(io_get(VM_FRAME,JSON_CORE_OPERATION));
@@ -24653,6 +24689,10 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         } else {
             /* ' exceeds depth 48 */ irText2(8343366009563467815,4064643005978079776);
         }
+        return;
+    }
+    if (code==400 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TYPE_REASON)!=0) {
+        typeFailureMessage(io_get(VM_FRAME,jsonTable()+JSON_TYPE_REASON));
         return;
     }
     if (code==400 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_EXPECTED)==VOID) {
@@ -28420,7 +28460,7 @@ void functionBody(i32 s, i32 k, i32 count) {
         ownershipExit(start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
     if (k != VOID && returns == 0) {
-        fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
+        typeFailure(NEED_PATH_RETURN, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
     if (returns == 0) { obligation(at() - 1, 0); }
     if (certificateMode() || liveRequired()) { certRemember(s,body); }
@@ -28493,7 +28533,10 @@ void refuseCoreTasks() {
 void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     i32 last = at() - 1;
     if (kind(first - 1) == PUB) { first = first - 1; }
-    if (reg(TERMINATING) != 0 || external(s) == 1 || (reg(MODULE_ID) == 1 && mainName(s))) {
+    if (reg(MODULE_ID) == 1 && mainName(s)) {
+        typeFailure(NEED_SYNC_MAIN,start(first),finish(last));
+    }
+    if (reg(TERMINATING) != 0 || external(s) == 1) {
         fail(400, start(first), finish(last));
     }
     // Diagnose an invalid root main above before the profile refuses
@@ -28612,7 +28655,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
         if (reg(WRITES)>=0 && reg(POINTERS)==0) { set(VM_LOW,s+1,1); }
         ivClose(s,0);
     }
-    if (k != VOID && returns == 0) { fail(400, start(io_get(ARITY, s + 1)), finish(at() - 1)); }
+    if (k != VOID && returns == 0) { typeFailure(NEED_PATH_RETURN, start(io_get(ARITY, s + 1)), finish(at() - 1)); }
     put(125);
     if (irMode()) {
         if (returns == 0) { irReturn(k); }
@@ -30539,7 +30582,7 @@ void function(i32 pass) {
             if (k != I32 || count != 0) {
                 if (coreJson()) { set(VM_FRAME,JSON_CORE_SIGNATURE,s); }
                 if (kind(first - 1) == PUB) { first = first - 1; }
-                fail(400, start(first), finish(at() - 1));
+                typeFailure(NEED_MAIN_PARAMETERS, start(first), finish(at() - 1));
             }
             save(ENTRY, s);
         }
@@ -31170,7 +31213,7 @@ void recordLayout() {
         if (lookupIn(name, io_get(ARITY, s)) != 0) {
             fail(302, start(begin), finish(at() - 1));
         }
-        if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
+        if (ty == STRUCT_BASE + s) { typeFailure(NEED_TYPE_CYCLE, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { ownershipFailure(RES_STORAGE, start(begin), finish(at() - 1)); }
         if (count >= 64 && exportMode()) { reject(400,begin); }
@@ -31200,7 +31243,7 @@ void recordLayout() {
 // on the fn token and reject recursive signatures before emitting C.
 i32 defineCallback(i32 s, i32 depth) {
     i32 height = io_get(VALUE, s + 2);
-    if (height < 0) { fail(400, start(s - 1), finish(io_get(OPERAND, s))); }
+    if (height < 0) { typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s))); }
     if (depth >= 32 || depth + height > 32) { reject(200, s); }
     if (height > 0) { return height; }
     set(VALUE, s + 2, -1);
@@ -31275,7 +31318,7 @@ i32 recordWords(i32 s,u64 total,bool opaque) {
 // cache hit so the limit is independent of declaration order.
 i32 defineRecord(i32 s, i32 depth) {
     i32 height = io_get(VALUE, s - 1);
-    if (height < 0) { fail(400, start(s - 1), finish(io_get(OPERAND, s))); }
+    if (height < 0) { typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s))); }
     if (depth >= 32 || depth + height > 32) { reject(200, s); }
     if (height > 0) { return height; }
     set(VALUE, s - 1, -1);

@@ -670,6 +670,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     corpus = hashlib.sha256()
     groups = {name: Counter() for name in (*TREES.values(), "literal")}
     wording = Counter()
+    wording_gaps = []
     for origin, data in sources():
         group = TREES.get(origin.partition("/")[0], "literal")
         digest = hashlib.sha256(data).digest()
@@ -684,9 +685,15 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
             actual_contexts, actual_messages = [], []
             actual_revision, diagnostic = check([cli, "check", source, "--json"],
                                                 specializations=actual_contexts, primary=actual_messages)
-            if expected and expected == diagnostic and expected[0] in ("E0001", "E0100"):
-                assert actual_messages == messages and len(messages) == 1, (origin, actual_messages, messages)
-                wording[expected[0]] += 1
+            if expected and expected == diagnostic:
+                assert len(messages) == len(actual_messages) == 1
+                code = expected[0]
+                if messages == actual_messages:
+                    wording[code] += 1
+                else:
+                    assert code not in ("E0001", "E0100"), (origin, actual_messages, messages)
+                    wording_gaps.append(dict(origin=origin, sha256=digest.hex(), code=code,
+                                             reference=messages[0], standalone=actual_messages[0]))
             assert actual_contexts == contexts, (origin, actual_contexts, contexts)
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
@@ -733,7 +740,10 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
         report["primaryMessages"] = wording
-        print("Matching lexer and parser messages", json.dumps(wording, sort_keys=True))
+        report["messageDifferences"] = wording_gaps
+        assert sum(wording.values()) + len(wording_gaps) == counts["rejected"]
+        print("Matching primary messages", json.dumps(wording, sort_keys=True))
+        print("Different primary messages", len(wording_gaps))
         report["bindings"] = index
         assert sum(token_totals[k] for k in ("accepted", "rejected")) == report["inputs"]
         report["tokens"] = token_totals
@@ -785,8 +795,20 @@ def enforce_baseline(previous, report):
                     report["groups"].get(group), ("accepted", "rejected"))
         if report["revisionMismatches"] > previous["revisionMismatches"]:
             raise SystemExit("More import revision mismatches")
+    if "messageDifferences" in previous:
+        if "messageDifferences" not in report:
+            raise SystemExit("Missing primary diagnostic difference inventory")
+
+        def difference_key(item):
+            # A line-number change in the test harness is immaterial.
+            return tuple(item[k] for k in ("sha256", "code", "reference", "standalone"))
+
+        before = Counter(map(difference_key, previous["messageDifferences"]))
+        after = Counter(map(difference_key, report["messageDifferences"]))
+        if after - before:
+            raise SystemExit(f"New primary diagnostic differences {list((after - before).keys())}")
     metrics = {
-        "primaryMessages": ("E0001", "E0100"),
+        "primaryMessages": previous.get("primaryMessages", {}).keys(),
         "tokens": ("accepted", "rejected", "spans"),
         "libraryLLVM": ("verified", "explicitAdapter"),
         "bindings": previous.get("bindings", {}).keys(),
