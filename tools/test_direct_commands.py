@@ -5108,6 +5108,7 @@ def project_bindings(folder):
                    b"E0302 at [0,1)\nD1 1", b"E0302 at [0,5000)\nD0 4097",
                    b"E0400 at [0,1)\nR27", b"E0400 at [0,1)\nR32",
                    b"E0400 at [0,1)\nR77", b"E0400 at [0,1)\nR067",
+                   b"E0401 at [0,1)\nR2", b"E0401 at [0,1)\nR01",
                    b"E0400 at [0,1)\nTi32 cold task!",
                    b"E0400 at [0,1)\nTi32 join hand",
                    b"E0400 at [0,1)\nTjoin handle i32",
@@ -5136,7 +5137,8 @@ def project_bindings(folder):
                        ("0400", "T%100 join handle"), ("0400", "T!cold task %100"),
                        ("0400", "Tbool i32"), ("0400", "R2"), ("0400", "R67"), ("0400", "R68"),
                        ("0400", "R69"), ("0400", "R70"), ("0400", "R71"), ("0400", "R72"),
-                       ("0400", "R73"), ("0400", "R74"), ("0400", "R75"), ("0400", "R76"), ("0701", "R1")):
+                       ("0400", "R73"), ("0400", "R74"), ("0400", "R75"), ("0400", "R76"),
+                       ("0401", "R1"), ("0701", "R1")):
         line = f"E{code} at [0,9)".encode()
         result = diagnostic(line + b"\n" + note.encode())
         assert result.returncode == 0 and result.stdout == line + b"\n", result
@@ -5154,7 +5156,7 @@ def project_bindings(folder):
     ok = b"\0000\0"
     rejected = b"\0001\0"
     raw(ok,0)
-    for code,limit in ((100,21),(301,1),(400,76),(401,0),(500,31),(600,7),(700,4),(701,4)):
+    for code,limit in ((100,21),(301,1),(400,76),(401,1),(500,31),(600,7),(700,4),(701,4)):
         line = b"E%04d at [0,0)\n"%code
         for rule in range(1,limit+1):
             frame = line+b"R%d\n"%rule+rejected

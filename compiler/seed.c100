@@ -1054,13 +1054,21 @@ void declare(i32 t, i32 k, i32 first, i32 last) {
 // range check. Test the prefix before extending it to avoid overflow.
 const u64 MAX_DECIMAL = 18446744073709551615;
 
+// E0401 rule 1 is independent of destination-specific literal limits.
+// Both the signed expression and a dimension retain their whole span.
+const i32 DECIMAL_OVERFLOW=1;
+void decimalOverflow(i32 first,i32 last) {
+    typeReason(DECIMAL_OVERFLOW);
+    fail(401,start(first),finish(last));
+}
+
 u64 magnitude(i32 t, i32 negative) {
     i32 i = start(t);
     u64 x = 0;
     while (i < finish(t)) {
         u64 d = cast<u64>(io_read(i) - 48);
         if (x > MAX_DECIMAL / 10 || (x == MAX_DECIMAL / 10 && d > MAX_DECIMAL % 10)) {
-            fail(401, start(t - negative), finish(t));
+            decimalOverflow(t-negative,t);
         }
         x = x * 10 + d;
         i = i + 1;
@@ -2206,7 +2214,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
     while (i < finish(last + 2)) {
         u64 digitValue = cast<u64>(io_read(i) - 48);
         if (n > (MAX_DECIMAL - digitValue) / 10) {
-            fail(401, start(t), finish(last + 3));
+            decimalOverflow(t,last+3);
         }
         n = n * 10 + digitValue;
         i = i + 1;
@@ -26768,6 +26776,10 @@ void jsonMessage(i32 code,i32 first,i32 end) {
             /* , got  */ irText(1130884616236); conversionSpelling(actual);
             return;
         }
+    }
+    if (code==401 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TYPE_REASON)==DECIMAL_OVERFLOW) {
+        /* Integer is out of range */ irText3(7584566647990335305,2363753218522730611,27329802482);
+        return;
     }
     if (code==401 && sourceDetail() && integerWidth(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED))!=0) {
         /* Literal is outside  */ irText3(7584540125225104588,7334577770812133491,32); scalarSpelling(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED));
@@ -87442,6 +87454,7 @@ i32 editorRule(i32 code) {
     if (code==100) { return editorSyntaxRule(io_get(CERT_STATE,EDITOR_TOKEN)); }
     if (code==301 && reason==NEED_MAIN) { return 1; }
     if (code==400 || code==500) { return reason; }
+    if (code==401 && reason==DECIMAL_OVERFLOW) { return reason; }
     if (code==600) { return effectRule(reason); }
     i32 label=io_get(CERT_STATE,EDITOR_PROOF);
     i32 site=io_get(CERT_STATE,EDITOR_REFUTATION);

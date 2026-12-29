@@ -1056,7 +1056,7 @@ bool nameNote(i32 first,i32 span,i32 note) {
 bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
-    if (code==301) { limit=1; }
+    if (code==301 || code==401) { limit=1; }
     if (code==400) { limit=76; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
@@ -1464,6 +1464,7 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         emit(marks[cast<usize>(reason-9)]); emit(39);
         return;
     }
+    if (code==401 && reason==1) { /* Integer is out of range */ lit(7584566647990335305); lit(2363753218522730611); lit(27329802482); return; }
     if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
         if (reason==42) { /* View requires a source, lower and upper bounds */ lit(8494799975723136214); lit(8063276262069205353); lit(8637817235902626165); lit(8136459879992277349); lit(7268202310417560304); lit(115); return; }

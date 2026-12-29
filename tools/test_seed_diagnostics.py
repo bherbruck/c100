@@ -813,6 +813,18 @@ def numeric_contexts(cli, zero):
                 d, = b["diagnostics"]
                 assert d["code"] == code and src.read_bytes()[d["start"]:d["end"]] == site.encode(), d
 
+        # Reject decimal magnitudes beyond u64 before applying a
+        # destination limit. Preserve the sign and the entire array type.
+        for free in (True, False):
+            compare("u64 f(){return 18446744073709551615;}i32 main(){return 0;}", free=free)
+            compare("i64 f(){return -9223372036854775808;}i32 main(){return 0;}", free=free)
+            compare("i32 f(){return 2147483648;}", "2147483648", "E0401", free)
+            for digits in ("18446744073709551616", "00018446744073709551616", "9"*40):
+                compare(f"u64 f(){{return {digits};}}", digits, "E0401", free)
+                compare(f"i64 f(){{return -{digits};}}", "-"+digits, "E0401", free)
+                compare(f"type A=u8[{digits}];", f"u8[{digits}]", "E0401", free)
+        compare("const u64 K=18446744073709551616;", "18446744073709551616", "E0401")
+        compare("void f(){u8[1] a=[1];auto k=a[18446744073709551616];}", "18446744073709551616", "E0401")
         for ty in ("i32", "u64", "f32"):
             sig = f"{ty} take({ty} x){{return x;}}"
             run_body = task + sig + "async " + ty + " run(){"

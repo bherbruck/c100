@@ -159,7 +159,11 @@ requires 1,024 words. Its declaration compiles and a value fails with
 `E0200`. A zero length or an array, record or tagged value beyond the
 target address range fails with `E0400`. The JSON checker and editor
 identify which layout failed and report the complete offending type
-or record declaration, including a public record's `pub` modifier.
+or record declaration, including a public record's `pub` modifier. For
+decimal integers beyond `u64`, the checker reports `E0401` on the signed
+literal or complete array type before applying destination or layout
+limits. A representable integer outside the destination type still
+receives a type-specific range diagnostic.
 
 ## Owned values and loans
 
