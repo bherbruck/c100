@@ -8,16 +8,22 @@ integer kernels and their combined and split layouts. For [3D point
 transforms and bounding boxes](geometry.md) see the strict floating-point
 oracle and per-tool measurements. The [process pool study](pool.md)
 compares warm and cold calls with serial and isolated execution.
-These offline checks verify results
-without imposing a speed threshold.
+The [UTF-8 and JSON tests](text.md) compare every output word on both
+valid and malformed input. The [allocator tests](alloc.md) measure arena
+reuse, growing collections and mapping calls. These offline checks verify
+results without imposing a speed threshold.
 
 ```sh
 cli=build/c100-ir-linux-x86_64/bin/c100
 python3 bench/pipeline.py --cli "$cli" --zero build/c100 --check
 python3 bench/geometry.py --standalone "$cli" --stage0 build/c100 --check --points 128
+python3 bench/alloc.py --standalone "$cli" --standalone-only --check
+python3 bench/text.py --standalone "$cli" --standalone-only --check
 ```
 
-Both use the extracted standalone installation and the source bootstrap.
+All four use the extracted standalone installation. The first two also
+use the source bootstrap. For the last two, replace `--standalone-only`
+with `--stage0 build/c100` to run all six comparison lanes.
 Install the matching LLVM tools and the C, C++ and Rust compilers used
 for the comparisons. The standalone compiler does not depend on those
 comparison compilers.

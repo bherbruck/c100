@@ -7,6 +7,12 @@
 - bench/admission-short.json
 - bench/admission.md
 - bench/admission.py
+- bench/alloc-results.json
+- bench/alloc.c
+- bench/alloc.c100
+- bench/alloc.md
+- bench/alloc.py
+- bench/alloc.rs
 - bench/async-patches.json
 - bench/async-patches.md
 - bench/auto_session.py
@@ -199,6 +205,13 @@
 - bench/task-replay.json
 - bench/task-replay.md
 - bench/task_replay.py
+- bench/text-host.c
+- bench/text-results.json
+- bench/text.c
+- bench/text.c100
+- bench/text.md
+- bench/text.py
+- bench/text.rs
 - bench/tool-rechecks.json
 - bench/tool-sessions.md
 - bench/tool_sessions.py

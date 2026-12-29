@@ -105,7 +105,10 @@ both optimization settings. Keep timing separate from CI correctness.
   adapter and [edit timings](../bench/mesh.md#an-edit-through-the-first-validated-result).
   Larger buffers, parallel runs, compute timings and strict square root
   remain open in the [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
-  Allocation, text and service workloads remain open.
+  [Arena and collection growth](../bench/alloc.md) and
+  [UTF-8 and JSON](../bench/text.md) compare six builds with full output
+  checks. The first measurements exceeded the 2× CPU target for collection
+  growth, UTF-8 and JSON. Service and parallel comparisons remain open.
 - [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
   workers. Preserve deterministic serial execution, isolation, ordered
   failures, cancellation, joins, generation lifetime and atomic output.
