@@ -105,10 +105,9 @@ the target address range fail with `E0400`.
 
 The [ownership checks](seed-ownership.md) apply to allocation, moves,
 explicit release, reborrowing and projections. Heap allocation evaluates
-the initializer once and uses an anonymous private Linux mapping sized
-for the private layout. An owner transfer passes the address. Small
-allocations each incur a system call and consume a mapping, which can
-limit throughput and scale.
+the initializer once before reserving storage. An owner transfer
+passes the address. A move neither allocates another slot nor returns
+the existing one.
 
 The compiler embeds [`mapCells`](../tools/pack-ir.c100) in programs that
 allocate or free owners or need [import scratch](seed-imports.md). The
@@ -117,13 +116,32 @@ by eight. The owner ceiling is 1,055 words, enough for the largest
 materializable 1,023-cell record plus 32 tag cells. The independent
 type, temporary and nesting limits still apply. The compiler supplies
 the same private width for allocation and release, including byte arrays
-packed into words. Linux rounds each request to pages.
+packed into words. Even an empty record uses a physical word.
 
-Two native adapters issue `mmap` and `munmap`. C100 accepts a positive
-mapping handle for new storage, requires a positive handle for release
-and accepts only a zero release status. A failed request traps with
-`T0007` at its expression. A release is never retried. The OS reclaims
-remaining mappings on process exit.
+Programs with owners also embed [`ownerStorage`](../tools/pack-ir.c100).
+Each executable has one page-aligned 4,096-byte zero-initialized bank,
+plus eight 64-bit state words. For requests up to 512 bytes, C100 tries
+each slot once. A successful atomic compare-and-exchange changes a
+free slot's state from zero to the exact byte count. All slot addresses
+have 512-byte alignment. Release requires the slot's base address and
+recorded width. The state becomes 1 while a fixed-size inline primitive
+clears all 512 bytes. Only then does the state return to zero. Acquire
+and release ordering transfers the cleared bytes to the next claimant.
+The scan takes at most eight attempts even under contention.
+
+Releasing an interior address, an inactive slot or a different width
+fails. The language's ownership checks prevent stale access after reuse.
+These private handles do not authenticate a forged address of the same
+width. Neither raw owners nor the bank API cross a C interface.
+
+Larger requests and failed scans use anonymous private Linux mappings.
+Imported views keep their separate staging mappings and scratch limits.
+Two adapters issue `mmap` and `munmap`. The owner policy rejects a
+nonpositive handle, a misaligned or overlapping mapping and a nonzero
+release status. A zero-address mapping is released once before failure.
+Linux rounds the exact byte request to pages. A failed request traps
+with `T0007` at its expression. Releases are never retried. The OS
+reclaims remaining mappings and the bank on process exit.
 
 Arena slots use stack storage and the existing loop stack restores.
 A borrowed field or element addresses its source storage. Loading an
@@ -131,9 +149,10 @@ aggregate by value makes a separate copy. Narrow scalar field projections
 access the low bytes of a word on little-endian Linux x86-64. The
 [direct tests](../tools/test_seed_ownership_native.py) cover checked
 loans, trap order, typed results, full-size arrays, mapping failures
-and cleanup. Syscall traces match the exact address and byte count for
-a scalar and a packed record, including failures with null results,
-nonzero release status and a trapping initializer.
+and cleanup. Eight concurrent native callers fill and release the
+slots with changing widths. Syscall traces check both slot exhaustion
+and a 520-byte request. Faults cover null mappings, nonzero release
+status, wrong widths and a trapping initializer.
 
 ## Closures and borrowed callbacks
 

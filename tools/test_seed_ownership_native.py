@@ -47,6 +47,9 @@ i32 main(){
 
 
 def fixtures():
+    yield pressure(), 42
+    yield ("module heap; struct Empty{}; i32 main(){auto p=alloc(Empty{});"
+           "auto v=*p;free(p);return 42;}"), 42
     yield PACKED, 42
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42
@@ -76,34 +79,125 @@ def fixtures():
     yield "module saved; i32 main(){auto a=[1];auto v=view(a,0,1);auto p=&v[0];return *p;}", 1
 
 
+def pressure():
+    declarations = "".join(f"auto p{i}=alloc({i});" for i in range(8))
+    retained = "".join(f"#check(*p{i}=={i});free(p{i});" for i in (7, 6, 4, 2, 0, 1, 5))
+    return ("module pressure; i32 main(){" + declarations +
+            "auto overflow=alloc(42);free(p3);auto pair=alloc([1,2]);"
+            "#check((*pair)[1]==2);free(pair);" + retained +
+            "i32 n=*overflow;free(overflow);return n;}")
+
+
+def concurrent(folder, ir, tools):
+    # Private bridges exercise the real compiled callbacks from independent
+    # native threads. They are absent in production programs and public APIs.
+    import ctypes as ct
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    bridge = b"""
+define i64 @base() { ret i64 ptrtoint (ptr @owner_page to i64) }
+define i64 @take(i64 %n) {
+  %p = call i64 @lend_map(i32 0, i64 %n)
+  ret i64 %p
+}
+define i64 @drop(i64 %p, i64 %n) {
+  %s = call i64 @lend_unmap(i32 0, i64 %p, i64 %n)
+  ret i64 %s
+}
+"""
+    obj, lib = folder/"threads.o", folder/"threads.so"
+    command([tools["C100_LLC"], "-O=2", "-relocation-model=pic", "-filetype=obj", "-o", obj, "-"], ir+bridge)
+    command([tools["C100_LD"], "-shared", "-Bsymbolic", "-z", "defs", "-o", lib, obj])
+    api = ct.CDLL(str(lib.resolve()))
+    for fn, n in ((api.base, 0), (api.take, 1), (api.drop, 2)):
+        fn.argtypes = [ct.c_int64]*n
+        fn.restype = ct.c_int64
+    base = api.base()
+    assert base > 0 and base % 4096 == 0
+    assert api.take(0) < 0 and api.take(7) < 0 and api.take(8448) < 0
+    barrier = threading.Barrier(8, timeout=15)
+
+    def use(thread):
+        for turn in range(64):
+            n = 8 * (1 + (turn + thread) % 64)
+            address = api.take(n)
+            assert base <= address < base+4096 and address % 512 == 0
+            assert ct.string_at(address, 512) == bytes(512)
+            # Poison all private bytes, including padding a wider owner might read.
+            ct.memset(address, thread+1, 512)
+            barrier.wait()
+            assert api.drop(address, 8 if n != 8 else 16) != 0
+            assert api.drop(address+8, n) != 0
+            assert ct.string_at(address, 512) == bytes([thread+1])*512
+            assert api.drop(address, n) == 0
+            assert api.drop(address, n) != 0
+            barrier.wait()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(use, range(8)))
+    assert ct.string_at(base, 4096) == bytes(4096)
+
+
 def failures(folder, compiler, tools):
     trace = folder / "trace"
     args = ["strace", "-qq", "-e", "trace=mmap,munmap", "-o", trace]
     source = b"module heap; i32 main(){auto p=alloc(42);i32 n=*p;free(p);return n;}"
+    widths = b"@owner_width = internal global [8 x i64] "
+    full = widths + b"[" + b", ".join([b"i64 8"]*8) + b"]"
+    big = b"alloc([" + b",".join([b"0"]*64+[b"42"]) + b"])"
+    large = b"module large;i32 main(){auto p="+big+b";i32 n=(*p)[64];free(p);return n;}"
     # One word for a scalar or thin slot. A packed record uses one for start,
     # two for nine bytes and one for tail. The arena needs no syscall.
     for program, size, reserve, release in (
             (source, 8, b"alloc(42)", b"free(p)"),
             (scalar.THIN_HEAP.encode(), 8, b"alloc(inc)", b"free(p)"),
-            (PACKED.encode(), 32, b"alloc(q)", b"free(heap)")):
+            (PACKED.encode(), 32, b"alloc(q)", b"free(heap)"),
+            (pressure().encode(), 8, b"alloc(42)", b"free(overflow)"),
+            (large, 520, big, b"free(p)")):
         ir = command([compiler, "--print-result"], program)
         assert ir.count(b"define internal i64 @cells16(") == 1
-        assert ir.count(f"call i64 @cells16(i32 0, i64 {size//8}, i64 0,".encode()) == 2
+        assert ir.count(f"call i64 @cells16(i32 0, i64 {size//8}, i64 0,".encode()) == (
+            18 if program == pressure().encode() else 2)
+        assert ir.count(widths+b"zeroinitializer") == 1
+        if program == source:
+            concurrent(folder, ir, tools)
         for level in (0, 2):
-            _, exe = compile_module(folder, "heap", ir, level, tools)
+            forced = ir
+            if program not in (pressure().encode(), large):
+                _, exe = compile_module(folder, "heap", ir, level, tools)
+                assert run(*args, exe) == (b"42\n", b"") and not trace.read_bytes()
+                # Retain the exact original failure sites under slot pressure.
+                forced = ir.replace(widths+b"zeroinitializer", full)
+            _, exe = compile_module(folder, "heap", forced, level, tools)
             assert run(*args, exe) == (b"42\n", b"")
             allocated, released = trace.read_text().splitlines()
             assert allocated.startswith(f"mmap(NULL, {size}, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS,")
             address = allocated.split()[-1]
             assert address.startswith("0x") and released.startswith(f"munmap({address}, {size})")
             for fault, site in (("mmap:error=ENOMEM", reserve), ("mmap:retval=0", reserve),
+                                ("mmap:retval=1", reserve),
                                 ("munmap:error=ENOMEM", release), ("munmap:retval=1", release)):
                 start = program.index(site)
                 expected = f"T0007 at [{start},{start+len(site)})\n".encode()
-                assert run(*args, "-e", "inject="+fault, exe, status=101) == (b"", expected)
-                # No release on a rejected reservation and no retry on
-                # a failed release, which could target a reused address.
-                assert len(trace.read_text().splitlines()) == (1 if site == reserve else 2)
+                # A zero-address mapping must be released once before failure.
+                # Never retry a failed release, even during this rollback.
+                zero = fault == "mmap:retval=0"
+                extra = ["-e", "inject=munmap:error=ENOMEM"] if zero else []
+                assert run(*args, "-e", "inject="+fault, *extra, exe, status=101) == (b"", expected)
+                calls = trace.read_text().splitlines()
+                assert len(calls) == (1 if site == reserve and not zero else 2)
+                if zero:
+                    assert calls[1].startswith(f"munmap(NULL, {size})")
+
+        if program == source:
+            # Wrong widths must fail at the actual release without an OS call.
+            corrupt = ir.replace(b"i64 %bytes, i64 1, i64 %handle,", b"i64 16, i64 1, i64 %handle,")
+            assert corrupt != ir
+            _, exe = compile_module(folder, "mismatch", corrupt, 2, tools)
+            start = program.index(release)
+            expected = f"T0007 at [{start},{start+len(release)})\n".encode()
+            assert run(*args, exe, status=101) == (b"", expected) and not trace.read_bytes()
 
     # A failing initializer precedes both the policy and its callbacks.
     failed = source.replace(b"alloc(42)", b"alloc(42/0)")

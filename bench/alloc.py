@@ -95,7 +95,20 @@ def validate(exe):
                 fixture_sha256=sha256(fixtures).hexdigest())
 
 
-def audit(exe, directory):
+def exhausted():
+    # Keep the original workload and allocation spans. This untimed wrapper
+    # holds all slots through each request to exercise the mapping fallback.
+    call = "run_batch(&mut out,op,rounds,seed);"
+    if SOURCE.count(call) != 1:
+        raise ValueError("cannot locate the batch call")
+    source = SOURCE.replace(call, "pressure(&mut out,op,rounds,seed);")
+    body = "".join(f"auto p{i}=alloc({i});" for i in range(8))
+    body += "run_batch(out,op,rounds,seed);"
+    body += "".join(f"#check(*p{i}=={i});free(p{i});" for i in range(8))
+    return source + "void pressure(mut Output* out,usize op,usize rounds,usize seed){" + body + "}\n"
+
+
+def audit(exe, directory, fallback):
     """Trace only untimed standalone processes. Pair each unmap with its mapping."""
     log = directory/"trace"
     trace = ["strace", "-qq", "-o", log, "-e", "trace=mmap,munmap"]
@@ -122,7 +135,7 @@ def audit(exe, directory):
             else:
                 raise ValueError(line)
         expected = [8527872]  # one guarded root task
-        if name == "collection":
+        if name == "collection" and fallback:
             for n in range(1, 65):
                 width = 4
                 expected.append(32)
@@ -136,14 +149,18 @@ def audit(exe, directory):
         calls = Counter(size for size in observed[1:-1] if size > 0)
         result[name] = dict(requests=64, task_bytes=expected[0], owner_mmaps_by_bytes=dict(calls),
                             owner_munmaps=sum(calls.values()), unmatched=len(active))
-    # Inject failure after the root stack mapping and before any owner
-    # is published. No payload or verifier response can mask this trap.
+    if not fallback:
+        return result
+    # Inject failure after the root stack mapping and before the first
+    # collection allocation. No verifier response can mask this trap.
     position = SOURCE.index("alloc([0,0,0,0])")
     end = position + len("alloc([0,0,0,0])")
     fail = subprocess.run([*trace, "-e", "inject=mmap:error=ENOMEM:when=2", exe],
                           capture_output=True, input=packet("collection", 63, 1), timeout=10)
     if (fail.returncode, fail.stdout, fail.stderr) != (101, b"", f"T0007 at [{position},{end})\n".encode()):
         raise ValueError(f"missing allocation failure trap: {fail}")
+    if len(log.read_text().splitlines()) != 2:
+        raise ValueError("unexpected mapping calls on allocation failure")
     result["failure_span"] = [position, end]
     return result
 
@@ -299,12 +316,15 @@ def setup(args, record):
     return configs
 
 
-def build(folder, config):
+def build(folder, config, source=None):
     folder.mkdir()
     command, env = config
     for name in ("alloc.c100", "alloc.c", "alloc.rs"):
         if name in command:
-            shutil.copyfile(HERE/name, folder/name)
+            if name == "alloc.c100" and source is not None:
+                (folder/name).write_text(source)
+            else:
+                shutil.copyfile(HERE/name, folder/name)
     before = CLOCK()
     proc = subprocess.run([*command, "-o", "program"], env=env, cwd=folder, capture_output=True, timeout=120)
     ns = CLOCK()-before
@@ -323,7 +343,10 @@ def trials(args, configs, root, record):
         row = record["variants"][name]
         row.update(file_bytes=metadata["file_bytes"], sha256=metadata["sha256"], validation=validate(exe))
         if args.audit and name in ("fast", "full"):
-            row["audit"] = audit(exe, root)
+            row["audit"] = audit(exe, root, args.legacy_mappings)
+            if not args.legacy_mappings:
+                probe, _ = build(root/(name+"-pressure"), configs[name], exhausted())
+                row["pressure"] = dict(validation=validate(probe), audit=audit(probe, root, True))
     if args.check:
         return
     # All binaries have passed the complete oracle before any measured phase.
@@ -418,6 +441,8 @@ def main():
     parser.add_argument("--stage0-revision", help="source commit of the bootstrap compiler")
     parser.add_argument("--check", action="store_true", help="deterministic validation only")
     parser.add_argument("--audit", action="store_true", help="trace standalone allocation syscalls with strace")
+    parser.add_argument("--legacy-mappings", action="store_true",
+                        help="audit a pre-pool compiler that maps every owner")
     parser.add_argument("--cpu", type=int)
     parser.add_argument("--seed", type=int, default=20808)
     parser.add_argument("--samples", type=int, default=21)
@@ -428,6 +453,8 @@ def main():
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.legacy_mappings and not args.audit:
+        parser.error("--legacy-mappings requires --audit")
     if args.standalone_only and args.stage0:
         parser.error("--stage0 conflicts with --standalone-only")
     if not 1 <= args.rounds <= 65535 or min(args.samples, args.builds, args.edits, args.startups, args.warmup) < 1:
