@@ -347,7 +347,7 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-A stored fixed array or record can hold up to 16,384 logical cells. A
+A stored fixed array or record can hold up to 32,768 logical cells. A
 record must also fit in 1,023 eight-byte storage words. The checker
 caches both widths in dependency order. An array counts its length
 times the logical size of its element.
@@ -355,10 +355,10 @@ A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. An array with one such record fits.
 A record with a `u8[512]` buffer and the same length field costs 513
-cells. An array of 31 such records fits. Thirty-two elements require
-16,416 cells. The seed reports `E0200` with `cells-per-array`, a limit
-of 16,384 and a request for 16,416. Stage zero accepts the larger array.
-The same gap remains for a parameter of 16,385 single-cell elements.
+cells. An array of 63 such records fits. Sixty-four elements require
+32,832 cells. The seed reports `E0200` with `cells-per-array`, a limit
+of 32,768 and a request for 32,832. Stage zero accepts the larger array.
+The same gap remains for a parameter of 32,769 single-cell elements.
 Removing that gap requires separating the checked length of a
 declaration from the storage a particular operation needs. In
 particular, a parameter can describe a buffer too large for the
@@ -366,14 +366,14 @@ compiler's copy, frame or scratch budgets. A declaration-only extent
 is never a usable buffer address.
 
 The [frame reader test](../tools/test_seed_array_native.py) checks a
-callback signature for a complete 16,384-byte frame. The
+callback signatures for 16,384-byte and 32,768-byte frames. The
 [freestanding test](../tools/test_seed_transform_native.py) processes
-16,384 bytes through the public borrowed-view ABI. Its window begins
-at byte 8,192. It checks the final byte, an out-of-bounds lookup,
+both sizes through the public borrowed-view ABI. Each window starts
+halfway through its frame. It checks the final byte, an out-of-bounds lookup,
 preservation of the input, and output and result rollback. The fixed
 frame itself is not constructed as a local.
 
-The array and temporary limits are independent. A 16,384-cell parameter
+The array and temporary limits are independent. A 32,768-cell parameter
 can be indexed directly. A `u8[8184]` temporary takes 1,024 slots,
 one identifier and 1,023 eight-byte words. Even one extra byte
 requires another word and exceeds the temporary budget. Ordinary and async
@@ -399,7 +399,7 @@ separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
 its storage. Stored arrays use the same 256-edge type limit as aliases.
 The 8,192-entry row type table is shared by array types used as
 elements of arrays or slices, tagged elements and element types of
-arrays with 257 through 16,384 elements.
+arrays with 257 through 32,768 elements.
 For the latter, repeated uses share one entry per element type and
 256-element length band.
 

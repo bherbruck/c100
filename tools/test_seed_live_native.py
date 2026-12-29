@@ -963,7 +963,7 @@ i32 main(){return tick(41);}
     rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(255))
     for decl, code in (("type L=u8[1152921504606846974];struct Box{Result<i32,L> value;};", "E0200"),
                        ("struct Box{Option<Entry>[2] v;};struct Entry{u64[1024] a;};", "E0200"),
-                       (rank + "struct Box{A129[16385] value;};", "E0200"),
+                       (rank + "struct Box{A129[32769] value;};", "E0200"),
                        (rank + "struct Box{A255 value;};", "E0400")):
         text = "module sizes;" + decl + "i32 main(){return 42;}"
         edited = text + "void take(Box x){}"
@@ -3488,13 +3488,13 @@ def frame_reader_reload(exe, source, tools):
             assert error["diagnostics"][0]["code"] == "E0400", error
             assert ask("call main")["value"] == 42
             if args[0] == exe:
-                # Stage zero accepts a 16,385-byte parameter.
-                source.write_text(WIDE_PROGRAM.replace("16384", "16385"))
+                # Stage zero accepts a 32,769-byte parameter.
+                source.write_text(WIDE_PROGRAM.replace("16384", "32769"))
                 error = ask("reload 1")
                 assert not error["ok"] and error["revision"] == 1, error
                 d, = error["diagnostics"]
                 assert (d["code"], d["resource"], d["limit"], d["requested"]) == (
-                    "E0200", "cells-per-array", 16384, 16385), error
+                    "E0200", "cells-per-array", 32768, 32769), error
                 assert ask("call main")["value"] == 42
             broken = WIDE_PROGRAM.replace("1,3),1", "1,3),2")
             source.write_text(broken)

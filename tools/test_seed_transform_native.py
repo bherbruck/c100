@@ -1359,42 +1359,45 @@ i32 main() {
 
 # The fixed callback is checked against its complete frame type.
 # Public ABI 2 supplies the actual bytes through borrowed views.
-FRAME_WINDOWS = array_tests.WIDE_READERS + """
-i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+def frame_windows(size):
+    readers = array_tests.WIDE_READERS.replace("u8[16384]", f"u8[{size}]")
+    return readers + f"""
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {{
     auto codec=reader();
-    auto high=view(src,8192,16384);
-    dst[8192]=codec.window(high,0);
-    usize index=8191;
-    if (src[0]==1) { index=8192; }
-    dst[16383]=codec.window(high,index);
-    return cast<i32>(dst[16383]);
-}
+    auto high=view(src,{size//2},{size});
+    dst[{size//2}]=codec.window(high,0);
+    usize index={size//2-1};
+    if (src[0]==1) {{ index={size//2}; }}
+    dst[{size-1}]=codec.window(high,index);
+    return cast<i32>(dst[{size-1}]);
+}}
 """
 
 
-def frame_budget(frames):
-    need = 32768 + frames["transform_main"] + max(frames["reader"], frames["window"])
-    return """
-static uint8_t input[16384], guarded[16386];
-int test_runner(void) {
-    input[8192]=41; input[16383]=42;
-    for (uint8_t mode=0; mode<2; ++mode) {
+def frame_budget(frames, size):
+    need = 2*size + frames["transform_main"] + max(frames["reader"], frames["window"])
+    return f"""
+enum {{ SIZE={size}, NEED={need} }};
+static uint8_t input[SIZE], guarded[SIZE+2];
+int test_runner(void) {{
+    input[SIZE/2]=41; input[SIZE-1]=42;
+    for (uint8_t mode=0; mode<2; ++mode) {{
         input[0]=mode;
-        for (size_t n=NEED-1; n<=NEED; ++n) {
-            guarded[0]=3; guarded[8193]=7; guarded[16384]=9; guarded[16385]=5;
+        for (size_t n=NEED-1; n<=NEED; ++n) {{
+            guarded[0]=3; guarded[SIZE/2+1]=7; guarded[SIZE]=9; guarded[SIZE+1]=5;
             scratch[n]=87;
             int32_t result=-1;
-            int trap=checked_run(scratch,n,input,16384,guarded+1,16384,&result);
+            int trap=checked_run(scratch,n,input,SIZE,guarded+1,SIZE,&result);
             CHECK(trap==(n<NEED ? 7 : mode ? 6 : 0));
-            CHECK(scratch[n]==87 && guarded[0]==3 && guarded[16385]==5);
-            CHECK(input[0]==mode && input[8192]==41 && input[16383]==42);
-            CHECK(guarded[8193]==(trap ? 7 : 41) && guarded[16384]==(trap ? 9 : 42));
+            CHECK(scratch[n]==87 && guarded[0]==3 && guarded[SIZE+1]==5);
+            CHECK(input[0]==mode && input[SIZE/2]==41 && input[SIZE-1]==42);
+            CHECK(guarded[SIZE/2+1]==(trap ? 7 : 41) && guarded[SIZE]==(trap ? 9 : 42));
             CHECK(result==(trap ? -1 : 42));
-        }
-    }
+        }}
+    }}
     return 0;
-}
-""".replace("NEED", str(need))
+}}
+"""
 
 
 CALLBACK_TABLE = CALLBACK_ROW_TYPES + """
@@ -2937,7 +2940,9 @@ def main():
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
-        probe(tmp, args, "frame_windows", FRAME_WINDOWS, frame_budget)
+        for size in (16384, 32768):
+            probe(tmp, args, "frame_windows", frame_windows(size),
+                  lambda frames, size=size: frame_budget(frames, size))
         probe(tmp, args, "callback_table", CALLBACK_TABLE, callback_table_budget)
         probe(tmp, args, "inbox_loans", INBOX_LOANS, reading_budget)
         probe(tmp, args, "reading_loans", READING_LOANS, reading_budget)
