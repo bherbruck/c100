@@ -476,6 +476,9 @@ second pass copies repeated sequences within a single run. Control
 byte 1 starts a fresh history. Bytes 11 through 31 copy 4 through
 24 pair codes from an earlier position. The next two bytes encode
 the distance as `255 * (high - 1) + low`, with both bytes in 1..255.
+Bytes 2 through 9 copy 4 through 11 pair codes. For those lengths
+the packer omits the high digit when it is one. The single remaining
+byte gives the distance directly in the range 1 through 255.
 A copy may overlap its source. The decoder copies forward and never
 reads before the start of the run. The largest distance is 65,025.
 Line feed and codes 32 through 255 are literals.

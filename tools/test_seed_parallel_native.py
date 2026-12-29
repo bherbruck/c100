@@ -5427,7 +5427,10 @@ def pair_equivalence(pack, source):
                     for length in range(min(24, len(data) - start), 3, -1):
                         if data[prev:prev+length] == data[start:start+length]:
                             hi, lo = divmod(start - prev - 1, 255)
-                            out[-1:] = bytes((length+7, hi+1, lo+1))
+                            if length <= 11 and hi == 0:
+                                out[-1:] = bytes((length-2, lo+1))
+                            else:
+                                out[-1:] = bytes((length+7, hi+1, lo+1))
                             stop = start + length
                             break
                 for i in range(start, min(stop, len(data)-3)):
@@ -5440,10 +5443,13 @@ def pair_equivalence(pack, source):
         window = bytearray()
         stream = iter(data[1:])
         for code in stream:
-            if 11 <= code <= 31:
-                back = 255*(next(stream)-1) + next(stream)
+            if 2 <= code <= 9 or 11 <= code <= 31:
+                if code < 10:
+                    length, back = code + 2, next(stream)
+                else:
+                    length, back = code - 7, 255*(next(stream)-1) + next(stream)
                 assert 1 <= back <= len(window)
-                for _ in range(code-7):
+                for _ in range(length):
                     window.append(window[-back])
             else:
                 assert code == 10 or code >= 32
@@ -5470,6 +5476,17 @@ def pair_equivalence(pack, source):
     # disallowed distance. Repetition crosses a complete ring wrap.
     for distance in (255, 256, 65025, 65026):
         inputs.append(b"~|{}" + b"!"*(distance-4) + b"~|{}\n")
+    # All eight short opcodes, both distance forms at the boundary,
+    # the transition back to a long length and overlapping copies.
+    for n in range(4, 13):
+        for distance in (255, 256):
+            token = b"~|{}!^%$[]<>"[:n]
+            data = token + b"?"*(distance-n) + token + b"\n"
+            expected = (bytes((n-2, 255)) if distance == 255 and n <= 11 else
+                        bytes((n+7, 1 + (distance-1)//255, 1 + (distance-1)%255)))
+            assert matches(data).endswith(expected + b"\n")
+            inputs.append(data)
+        inputs.append(b"!"*(n+1) + b"\n")
     inputs.append(b"!"*262143 + b"\n")
     # Check every packed word in the installed source independently.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
