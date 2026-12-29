@@ -4192,6 +4192,10 @@ i32 manifestFiles(i32 p,i32 rows,bool installed) {
 // each followed by stdout/stderr presence bits. The adapter compares
 // the bytes separately, without loading large LLVM or token streams.
 i32 replayPair(i32 p,i32 mode,i32 status) {
+    if (io_read(1)==80) {
+        put(mode); send(status);
+        return p;
+    }
     if (p<0 || io_read(p)!=mode) { return -1; }
     p=p+1;
     i32 output=45;
@@ -4215,9 +4219,11 @@ i32 replayPair(i32 p,i32 mode,i32 status) {
     return p;
 }
 
-// Match the observed case by exact basename, independently of manifest
-// order. Require one replay per installed case. The other source paths
-// must exactly match the published data inventory in archive order.
+// NUL P produces one route per archive member, then one per installed
+// test, in archive order. Each route is a list of mode/status pairs or
+// a dash for an unused input. No paths or command arguments are emitted.
+// NUL B independently checks the observed transcript against the same
+// inventory and manifest, never against a plan supplied by the adapter.
 i32 rebuildReplay() {
     i32 size=io_read(-2);
     if (size<2 || size>65536) { return 2; }
@@ -4225,14 +4231,30 @@ i32 rebuildReplay() {
     if (start!=size+1 || caseRows(start,io_read(-2))!=INSTALLED_COUNT) { return 2; }
     i32 last=publishedData(2);
     if (last<0 || last>=size || io_read(last)!=0) { return 2; }
+    bool plan=io_read(1)==80;
     i32 p=last+1;
+    if (plan) {
+        if (p!=size) { return 2; }
+        // Require the full set before writing the first instruction.
+        i32 row=1;
+        while (row<=INSTALLED_COUNT) {
+            i32 end=io_get(2,row);
+            if (!installedCase(io_get(1,row),end-5) || scheduleText(end-5,DIST_MODULE)!=end) { return 2; }
+            row=row+1;
+        }
+    }
+    i32 firstCase=0;
     i32 file=2;
     while (file<last) {
         i32 next=limit(file);
         if (next<=file+5 || next>=last) { return 2; }
-        if (scheduleText(next-5,DIST_MODULE)==next && scheduleText(file,DIST_TESTS)<0) {
-            if (p+next-file>=size || !sameRange(file,next+1,p)) { return 2; }
-            p=replayPair(p+next-file+1,84,0);
+        bool moduleFile=scheduleText(next-5,DIST_MODULE)==next;
+        if (moduleFile && scheduleText(file,DIST_TESTS)<0) {
+            if (!plan) {
+                if (p+next-file>=size || !sameRange(file,next+1,p)) { return 2; }
+                p=p+next-file+1;
+            }
+            p=replayPair(p,84,0);
             // Resolve the installed entry with its actual import and
             // platform grants. The shared frames library has no imports.
             i32 entry=scheduleText(file,DIST_EXAMPLES);
@@ -4250,11 +4272,20 @@ i32 rebuildReplay() {
                 p=replayPair(p,grant+32,0);
             }
             if (p<0) { return 2; }
-        }
+        } else { if (plan) {
+            if (moduleFile && firstCase==0) { firstCase=file; }
+            put(45);
+        } }
+        if (plan) { put(10); }
         file=next+1;
     }
+    if (plan) { p=firstCase; }
     i32 count=0;
     while (count<INSTALLED_COUNT) {
+        if (plan) {
+            /* tests/cases/ */ p=scheduleText(scheduleText(p,DIST_TESTS),1645991489763);
+            if (p<0) { return 2; }
+        }
         i32 end=limit(p);
         if (end<=p+5 || end>=size || end-p>255 || !installedCase(p,end-5)) { return 2; }
         i32 row=manifestRow(p,end);
@@ -4276,8 +4307,10 @@ i32 rebuildReplay() {
         p=replayPair(p,73,interpreted);
         p=replayPair(p,76,checked);
         if (p<0 || p>size) { return 2; }
+        if (plan) { put(10); }
         count=count+1;
     }
+    if (plan) { put(43); put(10); return io_finish(); }
     if (p!=size) { return 2; }
     /* ok\n */ lit(177647);
     return io_finish();
@@ -9211,7 +9244,7 @@ i32 main() {
     if (io_mode()==18 || io_mode()==19) { return manifestFrame(io_mode()==19); }
     if (io_mode()==15 || io_mode()==16) {
         if (io_read(0)!=0) { return 2; }
-        if (io_mode()==15 && io_read(1)==66) { return rebuildReplay(); }
+        if (io_mode()==15 && (io_read(1)==66 || io_read(1)==80)) { return rebuildReplay(); }
         if (io_mode()==15 && io_read(1)==79) { return caseOutcome(); }
         if (io_mode()==16 && io_read(1)==65) { return caseTranslation(); }
         return 2;

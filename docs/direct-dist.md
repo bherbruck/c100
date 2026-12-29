@@ -3294,14 +3294,20 @@ alongside the generated C100 functions. Both remain trusted inputs.
 
 The LLVM IR, object files and static executables from stages 2 and 3
 must match. Each stage scans every packaged C100 source, including the
-compiler itself. The offline audit expects 97 scans per stage. Both
-stages check, interpret and translate the same 26 acceptance cases.
+compiler itself. The offline audit expects 97 scans per stage. Before
+the first scan, the newly rebuilt C100 planner validates the private
+manifest and ordered package inventory. It selects the operation and
+expected exit status for each stage, including the lock and lowering
+profiles for examples. The adapter takes paths only from its fixed
+source list. Both stages check, interpret and translate the same 26
+acceptance cases.
 A lexical error must match the checker diagnostic. Both execution
 modes must reproduce each rejection. A runtime trap requires an
 accepted check. The adapter compares standard output and standard
 error byte for byte, including LLVM text, rejection diagnostics and
-trap locations. The newly built C100 planner checks both stages'
-exit codes and output presence against the private manifest. It
+trap locations. A separate invocation of the rebuilt planner checks
+both stages' actual exit codes and output presence directly against
+the private manifest and inventory, independently of the schedule. It
 matches the source paths to the ordered package inventory and requires
 each installed case exactly once. Even two identical stages
 fail if a trap returns normally, a rejected program produces LLVM,
@@ -3330,6 +3336,10 @@ Every nonempty pair still goes through `cmp`. This reduced the same
 work to 532 launches. Lock comparisons brought the total to 643.
 Adding the locked LLVM comparisons brings it to 754, including the
 shell, 498 compiler runs and 74 comparisons for the examples.
+The schedule preflight replaced one redundant copy of a lexical
+diagnostic. A trace of the same inputs before and after the change
+recorded 754 launches each time, with two planner calls, 246 comparisons
+and seven diagnostic copies in the current version.
 To check the count, trace
 `execve` with `strace -f` for the `compare_cases` block and its verdict
 in [package-ir.sh](../tools/package-ir.sh). Count successful launches,
