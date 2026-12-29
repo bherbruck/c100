@@ -55,7 +55,7 @@ The separate development distribution still includes the C99 driver.
 ### Cutover checks
 
 - [x] [Build midpoint](seed-native.md) and arithmetic and contract failures using the installed C100 compiler, LLVM and a linker. Audit subprocesses and inputs offline with no C frontend, headers, stage zero, Make or Python. Reject unsupported features without fallback.
-- [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest. Compare stage 2 and 3 interpreter results, diagnostics and LLVM translations on all 26 cases.
+- [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest. Compare stage 2 and 3 checked instructions, interpreter results, diagnostics and LLVM translations on all 26 cases. Validate interpreter values and diagnostic codes against the manifest.
 - [x] [Upgrade a source checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler) with the previous standalone release. Compare the resulting archive with the independent bootstrap.
 - [x] Publish a [compressed standalone release](direct-dist.md#publish-a-compressed-standalone-release) with the installed planner and C100 archive tools. Verify the decoded bytes and reject stale or competing output.
 - [x] Have stages 2 and 3 independently check the [locked standard library](direct-dist.md#rebuild-an-installed-compiler-and-tools). Compare strict proof reports, LLVM IR and object bytes before publication. The catalog covers all 26 bundled modules. Host adapters and additional runtime ports remain separate requirements.

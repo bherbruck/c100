@@ -585,13 +585,15 @@ if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
 # Equal bytes need not imply equal behavior. Keep both stage launchers
 # identical but discard LLVM output when invoked as the third generation.
 case "$ALTER/${2##*/}" in
-    replay/stage[23]|tokens/stage[23]|library/stage[23]|example/stage[23]|policy/compare-pack|policy-final/compare-pack|policy-final/pack)
+    wrong/stage[23]|listing/stage[23]|replay/stage[23]|tokens/stage[23]|library/stage[23]|example/stage[23]|policy/compare-pack|policy-final/compare-pack|policy-final/pack)
         mv "$2" "$2.real"
         cat > "$2" <<'WRAPPER'
 #!/bin/sh
 case "$ALTER/${0##*/}/$1" in
     tokens/stage3/--tokens) echo changed; exit 0 ;;
     replay/stage3/--test-print-result) exit 0 ;;
+    listing/stage3/--eval) echo changed; exit 0 ;;
+    wrong/stage[23]/--test-interpret) echo 'T0002 at [33,47)' >&2; exit 101 ;;
     policy/compare-pack/--archive|policy-final/pack/--archive) echo changed; exit 0 ;;
     library/stage3/--project-locked-emit-llvm)
         if [ -f "${0%/*}/catalog.lock" ]; then echo changed; exit 0; fi ;;
@@ -607,13 +609,17 @@ esac
     shim.chmod(0o700)
     log = folder / "linked"
     linker = dict(C100_LD=str(shim), REAL=env["C100_LD"], LOG=str(log))
-    for mismatch in ("stage3", "compare-c100-plan", "tokens", "replay", "library", "example", "policy", "policy-final"):
+    for mismatch in ("stage3", "compare-c100-plan", "tokens", "replay", "wrong", "listing", "library", "example", "policy", "policy-final"):
         reason = rebuild("-o", dest, ALTER=mismatch, CHMOD=shutil.which("chmod"), **linker)
         assert b"self-rebuild mismatch" in reason, reason
         if mismatch == "tokens":
             assert b"compiler/seed.c100 --tokens out" in reason, reason
         if mismatch == "replay":
             assert b"add_overflow.c100 --test-print-result out" in reason, reason
+        if mismatch == "listing":
+            assert b"add_overflow.c100 --eval out" in reason, reason
+        if mismatch == "wrong":
+            assert b"add_overflow.c100 interpreter result" in reason, reason
         if mismatch.startswith("policy"):
             assert b"self-rebuild mismatch regenerated runtime" in reason, reason
         if mismatch == "example":
