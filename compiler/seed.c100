@@ -32208,6 +32208,13 @@ i32 irCoreWidth(i32 k, i32 t) {
     // just the base and extent even when elements span multiple cells.
     if (arrayType(k) && irCorePayload(arrayElement(k))) { return cells(k); }
     if (sliceType(k) && irCorePayload(element(k))) { return 2; }
+    if (callbackRef(k)) { return 2; }
+    if (closure(k)) {
+        // A concrete closure has a statically known target. The checked
+        // value stores only its packed environment, rounded to cells.
+        auto layout = bindingCaptureFields(-k,false);
+        return (layout.bytes+7)/8;
+    }
     if (k == VOID || irCorePayload(k)) { return tagCells(k); }
     reject(700,t);
     return 0;
@@ -32238,7 +32245,11 @@ void irCoreBegin(i32 s, i32 ty, i32 count) {
     }
     // Hidden environment, arguments and optional contract snapshots.
     if (peek() == REQUIRES || peek() == ENSURES) { args = args*2; }
-    set(NATIVE_NAMES,1,1+args);
+    irCoreStart(s,1+args);
+}
+
+void irCoreStart(i32 s, i32 slots) {
+    set(NATIVE_NAMES,1,slots);
     set(NATIVE_NAMES,2,0);
     // Depth was checked first. %needed includes the link word and
     // is defined in the dominating frame block emitted by irEnd.
@@ -32248,20 +32259,29 @@ void irCoreBegin(i32 s, i32 ty, i32 count) {
     /* %remaining = sub i64 %budget, %needed\n */ irText5(7985932508438559013,7584496832077582439,7336244694158416438,7334559695810074228,1380);
 }
 
+// A shared capture already stores an address in its unpacked slot.
+void irCorePlace(i32 name) {
+    if (kind(name-1) != 38) { irCoreCharge(1); }
+}
+
 // Every expression reserves its result, even a result read. Index
 // addresses are charged in irIndex for both reads and assignments.
 void irCoreExpr(i32 t, i32 op, i32 ty) {
     irCoreCharge(irCoreWidth(ty,t));
-    if (op == ID && !directName(t) && io_get(NATIVE_NAMES,io_get(LEFT,t)) != -1) { irCoreCharge(1); }
+    if (op == ID && !directName(t) && io_get(NATIVE_NAMES,io_get(LEFT,t)) != -1) {
+        irCorePlace(io_get(LEFT,t));
+    }
+    if (op == ERASE) { irCorePlace(io_get(LEFT,io_get(LEFT,t))); }
     if (op == 45 && io_get(LEFT,t) == 0 && io_get(RIGHT,t) != 0) { irCoreCharge(1); }
     if (viewKeyword(op)) { irCoreCharge(2); }
     if (op == 40) {
-        // A direct target is a single constant. irCall evaluates other
-        // targets as expressions once, before any arguments. Both reserve
-        // an empty environment followed by copied arguments.
+        // Direct functions and concrete closures need an entry constant.
+        // Other calls read it from the computed target. Every call owns
+        // one environment slot followed by copied arguments.
         i32 target = io_get(LEFT,t);
-        if (!irCoreThin(valueType(target))) { reject(700,t); }
-        if (directName(target)) { irCoreCharge(1); }
+        i32 callee = valueType(target);
+        if (!irCoreThin(callee) && !closure(callee) && !callbackRef(callee)) { reject(700,t); }
+        if (directName(target) || closure(callee)) { irCoreCharge(1); }
         irCoreCharge(1);
         i32 p = io_get(RIGHT,t);
         while (p != 0) {
@@ -32277,7 +32297,7 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
         irCoreCharge(irCoreWidth(io_get(SYMBOL,reg(CURRENT)),t));
         set(NATIVE_NAMES,2,io_get(NATIVE_NAMES,2)+1);
     }
-    if (op == BATCH || op == ERASE || op == ADDRESS ||
+    if (op == BATCH || op == ADDRESS ||
         op == MOVE || op == DEREF || floatBuiltin(op)) { reject(700,t); }
 }
 
@@ -32997,7 +33017,7 @@ void irProfile(i32 first) {
         i32 k = kind(i);
         // Unknown directives are language errors in every engine.
         if (k == UNSUPPORTED) { reject(200,i); }
-        if (irTransform() && ((k == FN && kind(i+1) != 40) || k == 38 || k == MUT || k == MOVE ||
+        if (irTransform() && (k == 38 || k == MUT || k == MOVE ||
             k == F32 || k == F64 || k == DECIMAL)) { reject(700,i); }
         // '&' is only admitted inside an explicit capture list.
         if (k == FN && kind(i+1) == 91) {
@@ -36513,8 +36533,12 @@ i32 irSequenceBase(i32 base, i32 depth) {
             irCoreCharge(2);
             return irFieldAddress(base,depth);
         }
-        irCoreCharge(3);
-        if (kind(base) == ID) { return irBufferAddress(io_get(LEFT,base)); }
+        irCoreCharge(2);
+        if (kind(base) == ID) {
+            irCorePlace(io_get(LEFT,base));
+            return irBufferAddress(io_get(LEFT,base));
+        }
+        irCoreCharge(1);
     }
     return irExpr(base,depth);
 }
@@ -36611,8 +36635,12 @@ i32 irFieldAddress(i32 t, i32 depth) {
         }
         // Both reads and writes form the base address and the field
         // offset. Only a temporary base evaluates a record value.
-        irCoreCharge(2);
-        if (kind(base) == ID) { return irOffset(irBufferAddress(io_get(LEFT,base)),offset); }
+        irCoreCharge(1);
+        if (kind(base) == ID) {
+            irCorePlace(io_get(LEFT,base));
+            return irOffset(irBufferAddress(io_get(LEFT,base)),offset);
+        }
+        irCoreCharge(1);
     }
     return irOffset(irExpr(base,depth+1),offset);
 }
@@ -36868,6 +36896,12 @@ i32 irClosure(i32 s) {
     while (cap != 0) {
         i32 ty = valueType(cap);
         i32 source = io_get(LEFT,cap);
+        if (irTransform()) {
+            // Packing reads the binding's place. A shared entry packs
+            // the address itself through one additional temporary.
+            irCorePlace(source);
+            if (kind(cap-1) == 38) { irCoreCharge(1); }
+        }
         i32 dst = irOffset(env,offset);
         if (kind(cap-1) == 38) {
             /* store ptr %v */ irText2(8280361622994418291,1938080); irNum(source); /* , ptr  */ irText(1130358378540); irRef(dst); irByte(10);
@@ -36893,6 +36927,11 @@ void irBindCaptures(i32 s) {
     i32 cap = firstCapture(s);
     while (cap != 0) {
         bool shared = kind(cap-1) == 38;
+        if (irTransform()) {
+            i32 width = irCoreWidth(valueType(cap),cap);
+            if (shared) { width = 1; }
+            irCoreCharge(width);
+        }
         i32 field = 0;
         if (shared) { field = irFresh(); irDef(field); }
         else { /* %v */ irChars(37118000); irNum(cap); /*  =  */ irChars(32061032); }
@@ -36936,26 +36975,40 @@ void irThinAdapter(i32 t) {
     bool aggregateReturn = irAggregate(ty);
     if (aggregateReturn) { ty = VOID; }
     /* define internal  */ irText2(7985589326853026532,144474610905844); irType(ty); /*  @adapt */ irText(514047935537184); irNum(t); /* (i32 %depth */ irText2(8127749562200552616,13428);
-    irApiContext();
+    if (irTransform()) { /* , ptr %api, i64 %budget */ irText3(8125220535809085484,7082615902904522345,31352025717); } else { irApiContext(); }
     if (aggregateReturn) { /* , ptr %out */ irText2(8493389805346623532,116); }
     /* , ptr %env */ irText2(7983357147546914860,118); irAdapterArgs(s);
-    irFunctionStart(false);
+    irFunctionStart(irTransform());
     i32 ok = irFresh();
     // Test the incoming unsigned depth before consuming this frame.
     // An incremented comparison can wrap for a malformed caller.
     irDef(ok); /* icmp ult i32 %depth, 512 */ irText3(65781212536074729,57299029952623776,28364831700171376); irByte(10);
     irGuard(ok,11,start(t),finish(t));
+    if (irTransform()) {
+        // Hidden environment, copied input, loaded entry and result.
+        // Reuse the environment slot when calling the real function.
+        set(NATIVE_NAMES,3,0);
+        irCoreStart(t,2+irCoreWidth(io_get(SYMBOL,s),t));
+        i32 p = firstType(s);
+        i32 n = io_get(ARITY,s);
+        while (n > 0) {
+            irCoreCharge(irCoreWidth(namedType(p),p));
+            p = nextType(p);
+            n = n-1;
+        }
+    }
     if (irApi()) { irApiTick(); }
     /* %code = load ptr, ptr %env\n */ irText3(7800503962278031781,2331118200329679087,787491300333894256);
     if (ty != VOID) { /* %answer =  */ irText2(4414032514645733541,32); }
     /* call  */ irText(8818208995); irType(ty); /*  %code(i32 %next */ irText2(3734226460315538080,514323907170354);
-    irApiContext();
+    if (irTransform()) { /* , ptr %api, i64 %remaining */ irText3(8125220535809085484,8235537407511369321,58471267840849637); } else { irApiContext(); }
     if (aggregateReturn) { /* , ptr %out */ irText2(8493389805346623532,116); }
     irAdapterArgs(s); /* )\nret  */ irText(1130863822121); irType(ty);
     if (ty != VOID) { /*  %answer */ irText(64624617298875040); }
     irByte(10);
     irApiFault(ty);
-    /* }\n */ irChars(125010000);
+    if (irTransform()) { irFinishFrame(); }
+    else { /* }\n */ irChars(125010000); }
 }
 
 // Require a unary self-call with a body immediately after the argument

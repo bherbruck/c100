@@ -1629,7 +1629,8 @@ def freestanding(cli, zero):
         return reports[0]
 
     for example in ("packet", "modules", "ledger", "seed_slices", "seed_mutable", "seed_tags", "ws",
-                    "callback", "seed_dispatch", "seed_enums", "seed_lambdas", "seed_structs", "partial", "seed_nested"):
+                    "callback", "seed_dispatch", "seed_enums", "seed_lambdas", "seed_structs", "partial",
+                    "seed_nested", "borrowed", "callables"):
         compare(ROOT / "examples" / (example + ".c100"), "--json", "--freestanding")
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)

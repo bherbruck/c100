@@ -231,9 +231,18 @@ mock clock, wait and transfer functions through `std.net` driver records.
 All targets come from checked code in the object. No callback pointer
 crosses the embedding boundary.
 
-The direct profile excludes captures, `fn_ref`, callable or array
-payloads of tagged types, arrays of arrays, allocation, pointer
-operations, floating point, workers and tasks. Unsupported
+A [capturing lambda](../examples/callables.c100) can copy local values
+or share them with `&` inside its capture list. Copied captures retain
+their original values. Shared captures keep a read-only loan for the
+environment's lifetime. A [borrowed callback](../examples/borrowed.c100)
+passes a code pointer and a context as a synchronous `fn_ref`. The
+callee cannot store or return it. A concrete lambda uses its own entry
+and environment. Borrowing a thin function binding adds a typed adapter
+that reads the live binding before forwarding to the checked function.
+
+The direct profile excludes callable or array payloads of tagged types,
+arrays of arrays, allocation, pointer operations, floating point,
+workers and tasks. Unsupported
 operations in unused concrete functions also cause rejection. The wider
 language profile remains available through the stage-zero driver.
 
@@ -242,7 +251,13 @@ An array costs its length times the logical width of its element.
 A thin function occupies one cell. An indirect call evaluates its target
 once before its arguments. It reserves an empty environment cell and
 argument copies and passes the same remaining depth and scratch budget
-as a direct call.
+as a direct call. A `fn_ref` occupies two cells. A concrete closure
+occupies its packed capture size rounded up to whole cells. Its lifted
+body reserves one cell per shared address and the full logical width
+of each copied value. A thin adapter adds one depth level and charges
+its own link, environment, arguments, loaded entry and result. A trap
+in the adapter or callback aborts publication like any other failed call.
+
 Reading or writing a field charges the base address and field offset.
 In `rows[i].count` the checked index provides that address. There is no
 intermediate copy of the row. Each additional field projection costs
