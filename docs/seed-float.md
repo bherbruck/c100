@@ -343,8 +343,8 @@ The Linux x86-64 backend carries values as integer payloads through
 calls, storage and bit conversions. Before a checked numerical operation
 it validates MXCSR and the x87 control word against the same masks as
 the hosted profile. Unsupported modes trap with T0014. LLVM arithmetic
-uses the declared format without fast-math flags. Each result is repacked
-immediately, with canonical arithmetic NaNs. The sign operations work
+uses the declared format without fast-math flags. All observable arithmetic
+results have canonical NaNs. The sign operations work
 on the stored bits. Float-to-integer casts split the exponent and
 significand, truncate the magnitude with bounded shifts in i128 and
 apply the checked integer narrowing guard. Nonfinite or oversized inputs
@@ -398,3 +398,27 @@ stages and a standalone stream compiler. They exercise rounding at both
 optimization levels, traps with source spans and injected incompatible
 floating environments. The [offline job](../.github/installed-native.sh)
 also checks separate and fused rounding in a statically linked program.
+
+## Intermediate arithmetic NaNs
+
+For direct scalar arithmetic, the emitter can omit the canonical NaN
+selection on an internal edge of a same-format expression. It admits
+only a binary sum, difference, product or quotient that feeds another
+such operation or a comparison directly. Each instruction keeps its
+declared precision and original evaluation order. There is no
+reassociation or implicit fusion.
+
+If the intermediate result is a number, the omitted selection would
+have returned exactly its bits, including signed zero. If it is a NaN,
+the next arithmetic operation also produces a NaN, and a comparison
+uses only the unordered result. No status flags are observable in this
+profile. The emitter restores the canonical quiet encoding at the
+outermost arithmetic result, including before a call, unary minus,
+store, conversion, return or bit inspection. Copies and sign operations
+still preserve arbitrary input payloads. The live and freestanding
+emitters retain the individual selections.
+
+The [native vector suite](../tools/test_seed_float_native.py) checks
+both widths against the rational reference, including signed zeros,
+subnormals, signaling and quiet NaNs, cancellation, infinity and
+division by zero. See the [paired geometry runs](../bench/fp-controls.md#intermediate-nans-in-arithmetic-chains).

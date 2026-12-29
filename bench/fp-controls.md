@@ -70,6 +70,38 @@ python3 bench/fp_controls.py --stream after/bin/c100-ir \
     --cpu 2 --rounds 31 --json build/reuse.json
 ```
 
+## Intermediate NaNs in arithmetic chains
+
+Both compilers in this [paired experiment](fp-chains.json) make one
+environment probe per 512-point transform. The [updated emitter](../docs/seed-float.md#intermediate-arithmetic-nans)
+reduces six static NaN selections in the affine expression to one.
+Each product and sum still rounds separately. Compare columns within
+this run, as clock speeds and contention differ between experiments.
+
+Median thread CPU microseconds for 512 points, 61 rounds on one Linux
+CPU, LLVM 19.1.7 full O2 and GCC 14.2.0 with strict flags.
+
+| Interface | Before | After | C17 | After / C17 |
+| --- | ---: | ---: | ---: | ---: |
+| Checked body with a test bridge | 7.790 | 5.096 | 2.567 | 1.99× |
+| Public call including transactional staging | 20.890 | 18.174 | 2.737 | 6.64× |
+
+The body is near the 2× target on this input. The public call still
+spends substantially more time outside the calculation. Both C17
+controls use caller buffers directly. They have no publication barrier
+or private staging. Raw samples include one-point inputs, probe counts,
+compiler digests and tool versions. Each round shuffles implementations.
+The harness checks complete output bits outside the timed region.
+
+Run with standalone stream compilers built on either side of this
+change. The measured compiler executables used llc O0 on the same
+source snapshot apart from the NaN changes.
+
+```sh
+python3 bench/fp_controls.py --chains "$OLD_STREAM" --stream "$NEW_STREAM" \
+    --rounds 61 --json build/fp-chains.json
+```
+
 ## Earlier experiment with memory operands
 
 An alternative addressing mode shrank the mesh object by 107 bytes at

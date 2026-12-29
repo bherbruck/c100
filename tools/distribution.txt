@@ -93,6 +93,7 @@
 - bench/extensions.py
 - bench/fills.json
 - bench/fills.md
+- bench/fp-chains.json
 - bench/fp-controls.json
 - bench/fp-controls.md
 - bench/fp_controls.py

@@ -73,6 +73,47 @@ def fused():
     return "\n".join(parts + body + ["return 42;}"])
 
 
+def chains():
+    """A payload can escape through a sign, bit cast, call or stored result."""
+    code = ["module chains;"]
+    calls = ["i32 main(){"]
+    for fmt in (SINGLE, DOUBLE):
+        w = fmt.width
+        f, u = f"f{w}", f"u{w}"
+        code.append(f"""
+{u} observe{w}({f} a){{return {f}_bits(a);}}
+void chain{w}({u} a,{u} b,{u} c,{u} flipped,{u} product,{u} negative,{u} final){{
+    {f} x={f}_from_bits(a);
+    {f} y={f}_from_bits(b);
+    {f} z={f}_from_bits(c);
+    {f} value=((x*y+z)/(y-z))-x;
+    #check({f}_bits(value)==final);
+    #check(observe{w}(x*y)==product);
+    #check({f}_bits(-(x*y))==negative);
+    #check({f}_bits(-x)==flipped);
+    #check(((x*y+z)/(y-z)-x!=value)==(value!=value));
+    #check(((x*y+z)/(y-z)-x<z)==(value<z));
+}}""")
+        one, inf, sign = fmt.one, fmt.inf, fmt.sign
+        special = (0, sign, 1, sign|1, fmt.unit-1, one, inf-1, inf, inf|sign,
+                   inf+1, sign|fmt.nan|37)
+        rng = Random(945+w)
+        cases = [(x, y, rng.choice(special)) for x in special for y in special]
+        cases += [(one+1,one+1,sign|(one+2)), (one,one,one), (inf,0,one)]
+        cases.extend(tuple(rng.getrandbits(w) for _ in range(3)) for _ in range(64))
+        for i, (x, y, z) in enumerate(cases):
+            if i % 48 == 0:
+                calls.append(f"batch{w}_{i}();")
+                code.append(f"void batch{w}_{i}(){{")
+            product = fmt.mul(x,y)
+            quotient = fmt.div(fmt.add(product,z),fmt.add(y,z^sign))
+            final = fmt.add(quotient,x^sign)
+            code.append(f"chain{w}({x},{y},{z},{x^sign},{product},{product^sign},{final});")
+            if i % 48 == 47 or i == len(cases)-1:
+                code.append("}")
+    return "\n".join(code + calls + ["return 42;}"])
+
+
 def proof_example():
     proof = (ROOT / "examples/numerical/multiply_add.c100").read_text()
     return proof + "\ni32 main(){return cast<i32>(fused(2,10,1)+separate(2,10,1));}"
@@ -141,6 +182,7 @@ def fixtures():
     yield "shadow", SHADOW, None
     yield "casts", casts(), None
     yield "fused", fused(), None
+    yield "chains", chains(), None
     yield "proof", proof_example(), None
     for i, (trap, text) in enumerate(TRAPS):
         yield f"trap{i}", ("module safety;f64 guard(f64 x) #requires(finite(x))"
@@ -198,6 +240,10 @@ def main():
             else:
                 assert expected == (b"42\n", b""), (name, expected)
             ir = command([stream, "--print-result"], text.encode())
+            if name == "chains":
+                # One stored result, one call argument and one sign
+                # operand per width. Comparisons need no payload.
+                assert ir.count(b"fcmp uno") == 6
             for cc in SEEDS:
                 assert command([cc, "emit-llvm", src, "--print-result"]) == ir, (name, cc)
             for level in (0, 2):
