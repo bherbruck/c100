@@ -791,7 +791,7 @@ The C100 planner reads NUL-separated arguments. Its result contains
 argument indices and a sequence of fixed operation numbers. The
 installed shell adapter keeps paths in the original argument vector
 and passes them directly to programs or file operations. It never
-evaluates the plan as shell code. It uses `cat` to report nonzero test results. It runs `mktemp`, `rm` and GNU `mv`
+evaluates the plan as shell code. It runs `mktemp`, `rm` and GNU `mv`
 for temporary storage and publication, and GNU `stat` for file lock
 snapshots. `C100_LLC` and `C100_LD` each
 select one executable. Invoke the adapter through its installed path
@@ -1146,8 +1146,14 @@ file or TCP input flags. The installed manifest requires a separate
 invocation without these task options.
 
 Success requires a clean build, normal execution and a result of exactly
-zero. The planner checks the entire decimal result, including 256 which would
-wrap to a successful process status. The runner prints each path and
+zero. The launcher pipes the complete result and process status to the
+same C100 validator used by interpreted project tests. The selected
+task mode comes from the launcher before any program output. The
+validator checks the full decimal line, including 256 which would wrap
+to a successful process status. It reports a nonzero value directly
+from the checked bytes. Extra output, a missing value on success or
+a value alongside a trap is a tool error. Only the interpreter can
+report a source rejection during execution. The runner prints each path and
 verdict to standard error along with compiler diagnostics or trap codes
 and byte intervals. A failure in one program leaves the others eligible
 to run. Each program gets its own private temporary directory under

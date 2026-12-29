@@ -623,8 +623,11 @@ i32 testPlan(i32 end) {
 // output. An ordinary process status would confuse 256 with success.
 // A nonzero i32 returns 3. Malformed or missing output is a tool error.
 i32 testResult() {
-    // The adapter prefixes a task result with '@'. Only task entries
-    // admit u32 as well as i32. Do not widen ordinary test results.
+    // The launcher sends the task flag separately from program
+    // stdout. The first result byte must never select the type.
+    if (io_read(0)==0 && io_read(1)==82) { return batchValue(true); }
+    // Older standalone planner probes provide just the decimal line
+    // and an optional '@' prefix, without a producer status.
     i32 i = 0;
     bool task=io_read(0)==64;
     if (task) { i=1; }
@@ -655,24 +658,44 @@ i32 resultValue(i32 i,i32 end,bool task) {
     return 3;
 }
 
-// Preserve the interpreter's exact output, including embedded NULs and
+// Native process failures are tool errors. Only the interpreter
+// can report an ordinary source rejection with status 1.
+i32 batchError(bool native,i32 status) {
+    if (native) {
+        if (status>0 && status<=255) {
+            /* c100: unexpected program status  */
+            lit(7340257179331205347); lit(8088908237089896568); lit(8423564662021945330); lit(8833038945);
+            i32 sent=io_number(status);
+            put(10);
+        } else {
+            /* c100: missing or invalid test result LF */
+            lit(8346213561723001059); lit(7584566972532897011); lit(7343263394303605614); lit(8419998053532449395); lit(10);
+        }
+        i32 ignored=io_finish();
+    }
+    return 2;
+}
+
+// Preserve the worker's exact output, including embedded NULs and
 // newlines, until we know it is one complete result of the required type.
-// NUL R task result NUL process-status NUL.
-i32 batchValue() {
+// NUL R task result NUL process-status NUL. The launcher selects the
+// backend through the planner mode, independently of worker bytes.
+i32 batchValue(bool native) {
     i32 task=io_read(2);
-    if (task!=48 && task!=49) { return 2; }
+    if (task!=48 && task!=49) { return batchError(native,0); }
     i32 stop=3;
     while (stop<16 && io_read(stop)>0) { stop=stop+1; }
-    if (io_read(stop)!=0) { return 2; }
+    if (io_read(stop)!=0) { return batchError(native,0); }
     i32 end=endDigits(stop+1);
     i32 status=natural(stop+1,end);
-    if (io_read(end)!=0 || io_read(end+1)!= -1) { return 2; }
-    if (status==1 || status==101) {
-        if (stop!=3) { return 2; }
+    if (io_read(end)!=0 || io_read(end+1)!= -1) { return batchError(native,0); }
+    if ((!native && status==1) || status==101) {
+        if (stop!=3) { return batchError(native,0); }
         return status;
     }
-    if (status!=0) { return 2; }
+    if (status!=0) { return batchError(native,status); }
     i32 verdict=resultValue(3,stop,task==49);
+    if (verdict==2) { return batchError(native,0); }
     if (verdict==3) {
         /* Returned */ lit(2362586017673589458);
         copyRange(3,stop);
@@ -8937,7 +8960,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }
         if (io_read(0)==0 && io_read(1)==88) { return exampleOutcome(); }
         if (io_read(0)==0 && io_read(1)==89) { return exampleSummary(); }
-        if (io_read(0)==0 && io_read(1)==82) { return batchValue(); }
+        if (io_read(0)==0 && io_read(1)==82) { return batchValue(false); }
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }

@@ -2076,15 +2076,18 @@ perform() {
                 } ;;
             63) compile --project > /dev/null ;;
             64) compile --project-locked > /dev/null ;;
-            65)
+            14|65)
+                verdict=--interpret
+                if [ "$action" = 14 ]; then verdict=--check; fi
                 (
-                    if [ -n "$task" ]; then printf '\000R1'; else printf '\000R0'; fi
+                    if [ -n "$task" ]; then printf '\000R1'; else printf '\000R0'; fi || exit 2
                     status=0
-                    if [ -n "$pin" ]; then compile --interpret-project-locked || status=$?
+                    if [ "$action" = 14 ]; then "$work/product" || status=$?
+                    elif [ -n "$pin" ]; then compile --interpret-project-locked || status=$?
                     else compile --interpret-project || status=$?
                     fi
                     printf '\000%s\000' "$status"
-                ) | "$bin/c100-plan" --interpret >&2 ;;
+                ) | "$bin/c100-plan" "$verdict" >&2 ;;
             250|251|252|253)
                 case $action in
                     250) check_kind=T ;;
@@ -2153,24 +2156,6 @@ perform() {
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
                 elif [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
                 else "$work/product"; fi ;;
-            14)
-                "$work/product" > "$work/result" || {
-                    status=$?
-                    if [ "$status" = 101 ]; then exit 101; fi
-                    fail "unexpected program status $status"
-                }
-                check_file=$work/result
-                if [ -n "$task" ]; then
-                    check_file=$work/task-result
-                    { printf '@' && cat "$work/result"; } > "$check_file" || fail 'cannot read task result'
-                fi
-                "$bin/c100-plan" --check < "$check_file" || {
-                    status=$?
-                    [ "$status" = 3 ] || fail 'missing or invalid test result'
-                    printf 'Returned ' >&2
-                    cat "$work/result" >&2
-                    exit 3
-                } ;;
             15) api_snapshot; snapshot_declarations ;;
             140)
                 compile "$lock_writer" > "$work/pin"

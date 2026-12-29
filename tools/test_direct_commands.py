@@ -121,6 +121,22 @@ def test_batch_protocol(planner):
         check(b"R0" + value + b"\0000\0")
     for tail in (b"\0000", b"\0000\0x", b"\00000\0", b"\0001\0", b"\000101\0", b"\0003\0"):
         check(b"R00\n" + tail)
+    def native(frame, status=2, output=b"c100: missing or invalid test result\n"):
+        p = subprocess.run([planner,"--check"],input=b"\0R"+frame,capture_output=True,
+                           env={"PATH":""},timeout=10)
+        assert (p.returncode,p.stdout,p.stderr)==(status,output,b""),(frame[:60],p)
+
+    native(b"00\n\0000\0",0,b"")
+    native(b"0-2147483648\n\0000\0",3,b"Returned -2147483648\n")
+    native(b"14294967295\n\0000\0",3,b"Returned 4294967295\n")
+    native(b"1\000101\0",101,b"")
+    for rc in (1,2,3,127,255):
+        native(b"00\n\0%d\0"%rc,2,b"c100: unexpected program status %d\n"%rc)
+    for broken in (b"",b"20\n",b"0",b"0@0\n",b"1@0\n",b"00\n\0000",b"00\n\0",
+                   b"00\n\0000\0x",b"00\n\0000\0000\0",b"00\n\000101\0",
+                   b"00\n\00000\0",b"00\n\000256\0",b"04294967295\n\0000\0",
+                   b"14294967296\n\0000\0",b"0-2147483649\n\0000\0"):
+        native(broken)
     check(b"B0\0", 0, b"PASS")
     check(b"B101\0", 0, b"FAIL (trap)")
     check(b"B255\0", 0, b"ERROR (tool or input)")
@@ -818,6 +834,31 @@ def exercise_programs(folder):
         out, err = batch(good, status=2, **{tool: 'false'})
         assert out == b'0 passed, 0 failed, 1 errors\n'
         assert b'ERROR (tool or input)' in err
+    # A controlled backend supplies invalid program responses to the
+    # real test launcher. A leading @ from the program cannot opt into
+    # task results, and no program output is reread through cat.
+    import shutil
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        tools = Path(tmp)
+        for name in ("mktemp","rm","cp"):
+            (tools/name).symlink_to(shutil.which(name))
+        for name,body in (("llc",'printf x > "$4"'),
+                          ("ld",'while [ "$1" != -o ]; do shift; done; cp "$FIXTURE" "$2"'),
+                          ("case",r'printf "%b" "$VALUE"; exit "$STATUS"')):
+            script = tools/name
+            script.write_text("#!/bin/sh\nset -eu\n"+body+"\n")
+            script.chmod(0o700)
+        fake = dict(C100_LLC=str(tools/"llc"),C100_LD=str(tools/"ld"),
+                    PATH=str(tools),FIXTURE=str(tools/"case"))
+        for value,rc in ((r"@0\n",0),(r"@4294967295\n",0),(r"0\n\0000\000",0),
+                         ("",0),(r"0\n",1),(r"0\n",101),("",3)):
+            out,err = batch(good,status=2,VALUE=value,STATUS=str(rc),**fake)
+            assert out==b"0 passed, 0 failed, 1 errors\n" and b"ERROR (tool or input)" in err
+            assert b"Returned " not in err and b"FAIL (" not in err and b"PASS " not in err
+        task = tools/"task.c100"
+        task.write_text("module answer; async u32 high(){return 4294967295;}")
+        out,err = batch(task,"--async","high",status=1,VALUE=r"4294967295\n",STATUS="0",**fake)
+        assert out==b"0 passed, 1 failed, 0 errors\n" and b"Returned 4294967295\n" in err
     for args in (['--'], ['--root', '.'], [good, '--opt', '1'], [good, '--opt', '2', '--opt', '0'],
                  [good, '--locked', 'pin'], [good, '-o', 'out'], [good, '--root', ''],
                  [good, '--unknown'], [good, '--async', '1bad'], [good, '--async', 'go', '--stdin'],
