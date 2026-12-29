@@ -29,7 +29,7 @@ int main(void) {
     data[0] = '3';
     assert(!decimal_bits(&ctx, (Span){&s, 0, 1}, 16, &bits));
     assert(!decimal_bits(&ctx, (Span){&s, 5, 3}, 32, &bits));
-    assert(!decimal_bits(&ctx, (Span){&s, 0, SIZE_MAX}, 64, &bits));
+    assert(!decimal_bits(&ctx, (Span){&s, 0, UINT32_MAX}, 64, &bits));
     assert(!decimal_bits(&ctx, (Span){NULL, 0, 1}, 32, &bits));
     assert(!decimal_bits(&ctx, (Span){&s, 0, 1}, 32, NULL));
     assert(bits == 17);
