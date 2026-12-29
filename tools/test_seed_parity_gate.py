@@ -193,6 +193,41 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "imported " + group):
                     enforce_baseline(IMPORTS, report)
 
+    def test_secondary_diagnostics(self):
+        source = Path("/example/main.c100")
+        files = {"main.c100": b"main", "lib.c100": b"x+y"}
+        first = dict(code="E0700", file=str(source), severity="error", start=0, end=4,
+                     message="termination unknown")
+        second = dict(first, file="/example/lib.c100", end=3, message="overflow unknown")
+
+        def inspect(detail):
+            args = ["compiler", "check", source]
+            data = dict(ok=False, schema=1, revision="abc", diagnostics=[first, detail])
+            result = CompletedProcess(args, 1, json.dumps(data).encode(), b"")
+            notes = []
+            with patch("subprocess.run", return_value=result):
+                check(args, files=files, specializations=[], secondary=notes)
+            return notes
+
+        notes = inspect(second)
+        self.assertEqual(notes, [[1, "lib.c100", "E0700", 0, 3, "overflow unknown"]])
+        for change in (dict(end=4), dict(file="/example/no.c100"), dict(severity="warning")):
+            with self.assertRaises(AssertionError):
+                inspect(dict(second, **change))
+        for base in (LITERALS, IMPORTS):
+            previous = dict(base, secondaryDiagnostics=dict(inputs=1, diagnostics=1),
+                            secondaryDifferences=[])
+            report = deepcopy(previous)
+            report["secondaryDiagnostics"]["inputs"] = 0
+            with self.assertRaisesRegex(SystemExit, "secondaryDiagnostics coverage"):
+                enforce_baseline(previous, report)
+            for mismatch in ([], inspect(dict(second, message="check unknown")),
+                             inspect(dict(second, start=1)), inspect(dict(second, code="E0701"))):
+                report = deepcopy(previous)
+                report["secondaryDifferences"].append(dict(sha256="a", reference=notes, standalone=mismatch))
+                with self.assertRaisesRegex(SystemExit, "New secondary"):
+                    enforce_baseline(previous, report)
+
     def test_imported_specializations(self):
         source = Path("/example/main.c100")
         files = {"main.c100": b"call()", "lib.c100": b"other()"}

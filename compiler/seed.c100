@@ -6878,6 +6878,18 @@ void proofFailure(i32 s, i32 code) {
 
 void unproved(i32 s) { proofFailure(s, 700); }
 
+// Keep the failed obligation separate from the termination summary.
+// This path only reports unknowns. A failed proof supplies no witness.
+void pendingProof(i32 label,i32 site,i32 end) {
+    if (jsonDiscovery() && terminating(reg(CURRENT))) {
+        i32 base=jsonTable();
+        set(VM_FRAME,base+JSON_PENDING_SITE,site);
+        set(VM_FRAME,base+JSON_PENDING_KIND,label);
+        set(VM_FRAME,base+JSON_PENDING_END,end);
+    }
+    unproved(reg(CURRENT));
+}
+
 void requireProof(bool ok) {
     if (!ok) { unproved(reg(CURRENT)); }
 }
@@ -6913,12 +6925,15 @@ void obligation(i32 key, i32 root) {
         if (k == RETURN || k == 125) { loopReturn(root); }
         else {
             i32 ignored = rangeExpr(root, 0);
-            if (k == CHECK) { rangePredicate(root, true, false, 0); }
+            if (k == CHECK && !knownRange(root,true,false,0)) { pendingProof(CHECK,key,finish(at())); }
         }
         return;
     }
     i32 s = reg(CURRENT);
-    if (terminating(s)) { deferredObligation(s, key, root); }
+    if (terminating(s)) {
+        if (kind(key)==CHECK && jsonDiscovery()) { set(END,key,finish(at())); }
+        deferredObligation(s, key, root);
+    }
 }
 
 void deferredObligation(i32 s, i32 key, i32 root) {
@@ -7790,7 +7805,7 @@ void safeExpression(i32 t, i32 depth) {
         i32 clause = io_get(ARITY, s - 1);
         while (clause != 0) {
             if (kind(clause) == REQUIRES) {
-                requireProof(establish(io_get(LEFT, clause), true, 0));
+                if (!establish(io_get(LEFT, clause), true, 0)) { pendingProof(REQUIRES,t,finish(t)); }
             }
             clause = io_get(RIGHT, clause);
         }
@@ -7864,6 +7879,7 @@ void safeExpression(i32 t, i32 depth) {
     if (unsignedType && (k == 43 || k == 42) &&
         fitsUnsigned(k, unsignedMax(a, depth + 1), unsignedMax(b, depth + 1),
                      literalLimit(valueType(t), 0))) { return; }
+    if (k==43 || k==45 || k==42) { pendingProof(TERM_OVERFLOW,t,finish(t)); }
     unproved(reg(CURRENT));
 }
 
@@ -7921,7 +7937,7 @@ bool literalIncrements(i32 s) {
 }
 
 // A rejected total function can also have a concrete, reachable
-// refutation. Report one only for the first eager return or initializer
+// refutation. Report one only for a first eager return, match or initializer
 // in a zero-input proof root. No guards, prior statements, helper calls,
 // branch predicates or short-circuit expressions establish reachability.
 // This diagnostic never establishes a fact or changes proof acceptance.
@@ -7930,23 +7946,46 @@ i32 entryRefutation(i32 s,i32 event) {
     i32 opening=s+3;
     i32 clause=io_get(ARITY,s-1);
     if (clause!=0) {
-        if (kind(clause)!=ENSURES || io_get(RIGHT,clause)!=0 ||
-            kind(io_get(LEFT,clause))!=FALSE || clause!=opening) { return 0; }
+        if (kind(clause)!=ENSURES || io_get(RIGHT,clause)!=0 || clause!=opening) { return 0; }
+        i32 test=io_get(LEFT,clause);
+        if (kind(test)==EQ && kind(io_get(LEFT,test))==RESULT && kind(io_get(RIGHT,test))==INT) {
+            // Only an unconditional, immediate literal return witnesses
+            // inequality. A failed proof on its own remains unknown.
+            i32 actual=io_get(TYPE_BINDING,event);
+            i32 wanted=io_get(RIGHT,test);
+            if (kind(clause+6)==123 && event==clause+7 && kind(event)==RETURN &&
+                io_get(PUBLIC,event)==0 && io_get(OPERAND,event)==0 && kind(actual)==INT &&
+                integerWidth(valueType(actual))!=0 && valueType(actual)==valueType(wanted) &&
+                magnitude(actual,0)!=magnitude(wanted,0)) { return clause; }
+            return 0;
+        }
+        if (kind(test)!=FALSE) { return 0; }
         opening=clause+4;
     }
     if (kind(opening)!=123) { return 0; }
     // Deferred obligations are linked in reverse source order.
     while (io_get(PUBLIC,event)!=0) { event=io_get(PUBLIC,event); }
     if (io_get(OPERAND,event)!=0) { return 0; }
-    if (kind(event)==RETURN) {
+    if (kind(event)==RETURN || (kind(event)==ID && matchHead(event))) {
         if (event!=opening+1) { return 0; }
     } else {
         if (kind(event)!=59 || !(scalar(kind(opening+1)) || kind(opening+1)==AUTO) ||
             kind(opening+2)!=ID || kind(opening+3)!=61) { return 0; }
     }
     i32 t=io_get(TYPE_BINDING,event);
+    // Projection of a single-field literal eagerly evaluates its only
+    // initializer. Never skip an earlier field, call or guard.
+    if (kind(t)==46 && kind(io_get(LEFT,t))==RECORD) {
+        i32 field=io_get(LINK,io_get(LEFT,t));
+        if (field==0 || io_get(LINK,field)!=0) { return 0; }
+        t=io_get(RIGHT,field);
+    }
     while (kind(t)==SOME || kind(t)==OK || kind(t)==ERR) { t=io_get(RIGHT,t); }
     if (kind(t)==63 && kind(io_get(LEFT,t))==NONE) { return clause; }
+    if (jsonDiscovery() && (kind(t)==43 || kind(t)==42) && integerWidth(valueType(t))!=0 &&
+        kind(io_get(LEFT,t))==INT && kind(io_get(RIGHT,t))==INT &&
+        !fitsUnsigned(kind(t),magnitude(io_get(LEFT,t),0),magnitude(io_get(RIGHT,t),0),
+                      literalLimit(valueType(t),0))) { return t; }
     if ((kind(t)==47 || kind(t)==37) && integerWidth(valueType(t))!=0 &&
         kind(io_get(LEFT,t))==INT && kind(io_get(RIGHT,t))==INT && magnitude(io_get(RIGHT,t),0)==0) { return t; }
     return 0;
@@ -8001,7 +8040,7 @@ void proveFunction(i32 s) {
             continue;
         }
         safeExpression(root, 0);
-        if (kind(event) == CHECK) { requireProof(establish(root, true, 0)); }
+        if (kind(event)==CHECK && !establish(root,true,0)) { pendingProof(CHECK,event,finish(event)); }
         if (kind(event) == RETURN || kind(event) == 125) {
             save(RETURNED, root);
             clause = io_get(ARITY, s - 1);
@@ -25423,6 +25462,10 @@ const i32 UNKNOWN_EFFECT= -1;
 const i32 DUPLICATE_EFFECT= -2;
 const i32 CONVERSION_EFFECT= -3;
 const i32 JSON_OBLIGATION=5141;
+const i32 JSON_PENDING_SITE=5142;
+const i32 JSON_PENDING_KIND=5143;
+const i32 JSON_PENDING_END=5144;
+const i32 TERM_OVERFLOW= -3;
 const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
 
@@ -25457,6 +25500,9 @@ bool effectMessage(i32 first,i32 end) {
 bool proofMessage(i32 code) {
     i32 label=io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION);
     if (code==700) {
+        if (label==TERM_OVERFLOW) { /* overflow unknown */ irText2(2373325975306468207,487903953876853); return true; }
+        if (label==CHECK) { /* check unknown */ irText2(7772602756819940451,232650734); return true; }
+        if (label==REQUIRES) { /* requires unknown */ irText2(2371030401997894386,487903953876853); return true; }
         if (label==TERM_CYCLE) { /* acyclic call graph unknown */ irText3(7152155251842118113,7557470729967187553,62451706096237216); return true; }
         if (label==TERMINATES) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); return true; }
         if (label==PROVE) { /* prove unknown */ irText2(7772602755249338736,232650734); return true; }
@@ -26005,7 +26051,9 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if (code==304) { /* Dependency lock mismatch */ irChars(68101112); irChars(101110100); irChars(101110099); irChars(121032108); irChars(111099107); irChars(32109105); irChars(115109097); irChars(116099104); return; }
     if ((code==700 || code==701) && jsonDiscovery() && io_get(VM_FRAME,JSON_REFUTATION)!=0) {
         if (code==700) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); }
-        else { if (kind(io_get(VM_FRAME,JSON_REFUTATION))==ENSURES) {
+        else { i32 op=kind(io_get(VM_FRAME,JSON_REFUTATION));
+        if (op==43 || op==42) { /* overflow refuted */ irText2(2373325975306468207,443306370249458); return; }
+        if (op==ENSURES) {
             /* ensures refuted */ irText2(8233089395364525925,3463331017573);
         } else { /* nonzero divisor refuted */ irText3(7224265929844832238,7342137977058524009,27057273574); } }
         return;
@@ -26326,6 +26374,18 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         if (refuted!=0) {
             irByte(44);
             jsonDiagnostic(701,start(refuted),finish(refuted),0,0,0,note,0);
+        } else {
+            i32 base=jsonTable();
+            i32 site=io_get(VM_FRAME,base+JSON_PENDING_SITE);
+            if (io_get(VM_FRAME,base+JSON_OBLIGATION)==TERM_CYCLE) {
+                irByte(44);
+                set(VM_FRAME,base+JSON_OBLIGATION,TERMINATES);
+                jsonDiagnostic(700,begin,end,0,0,0,note,0);
+            } else { if (site!=0) {
+                irByte(44);
+                set(VM_FRAME,base+JSON_OBLIGATION,io_get(VM_FRAME,base+JSON_PENDING_KIND));
+                jsonDiagnostic(700,start(site),io_get(VM_FRAME,base+JSON_PENDING_END),0,0,0,note,0);
+            } }
         }
     }
     irByte(93);

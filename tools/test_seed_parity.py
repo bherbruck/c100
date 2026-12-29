@@ -197,6 +197,16 @@ def compare_wording(code, messages, actual_messages, origin, digest, wording, wo
                                  reference=messages[0], standalone=actual_messages[0]))
 
 
+def compare_secondary(expected, actual, origin, digest, counts, differences):
+    if not expected and not actual:
+        return
+    if expected != actual:
+        differences.append(dict(origin=origin, sha256=digest.hex(), reference=expected, standalone=actual))
+        return
+    counts["inputs"] += 1
+    counts["diagnostics"] += len(expected)
+
+
 def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     emission, execution = Counter(), Counter()
     debug, optimized = Counter(), Counter()
@@ -206,6 +216,7 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     tasks = Counter()
     binding_totals = Counter()
     frames = Counter()
+    secondary, differences = Counter(), []
     wording = Counter()
     wording_gaps = []
     changed_revisions = 0
@@ -240,11 +251,13 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
             args = ["check", root / ENTRY, "--root", root, "--json"]
             try:
                 contexts, messages = [], []
+                notes, observed_notes = [], []
                 actual_contexts, actual_messages = [], []
                 revision, expected = check([zero, *args], files=files,
-                                           specializations=contexts, primary=messages)
+                                           specializations=contexts, primary=messages, secondary=notes)
                 actual, got = check([cli, *args], files=files,
-                                    specializations=actual_contexts, primary=actual_messages)
+                                    specializations=actual_contexts, primary=actual_messages, secondary=observed_notes)
+                compare_secondary(notes, observed_notes, origin, digest, secondary, differences)
                 assert actual_contexts == contexts, (origin, actual_contexts, contexts)
                 if contexts:
                     frames["inputs"] += 1
@@ -308,7 +321,8 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     report = dict(schema=1, mode="imports", installedCLI=True, corpusSHA256=corpus.hexdigest(),
                 inputs=len(seen), counts=counts, groups=groups, outcomes=outcomes,
                 revisionMismatches=changed_revisions, gaps=gaps,
-                primaryMessages=wording, messageDifferences=wording_gaps, callerFrames=frames)
+                primaryMessages=wording, messageDifferences=wording_gaps, callerFrames=frames,
+                secondaryDiagnostics=secondary, secondaryDifferences=differences)
     assert sum(wording.values()) + len(wording_gaps) == counts["rejected"]
     print("Matching imported primary messages", json.dumps(wording, sort_keys=True))
     print("Different imported primary messages", len(wording_gaps))
@@ -365,7 +379,7 @@ def compare_tokens(zero, cli, source, data, origin, totals):
     totals["accepted"] += 1
 
 
-def check(argv, data=None, *, files=None, specializations=None, primary=None):
+def check(argv, data=None, *, files=None, specializations=None, primary=None, secondary=None):
     p = subprocess.run(argv, input=data if data is not None else b"", capture_output=True,
                        env={"PATH": "", "LC_ALL": "C"}, timeout=15)
     assert p.returncode in (0, 1), (argv, p.returncode, p.stderr[:160])
@@ -395,6 +409,21 @@ def check(argv, data=None, *, files=None, specializations=None, primary=None):
             if specializations:
                 frames = {f[0] for f in specializations}
                 first = next(d for i, d in enumerate(diagnostics) if i not in frames)
+        if secondary is not None:
+            callers = {f[0] for f in specializations or ()}
+            for i, d in enumerate(diagnostics):
+                if i in callers or d is first:
+                    continue
+                assert d["severity"] == "error" and re.fullmatch(r"E\d{4}", d["code"]), d
+                name = str(Path(d["file"]).relative_to(argv[2].parent))
+                if files is None:
+                    assert d["file"] == str(argv[2]), d
+                    size = argv[2].stat().st_size
+                else:
+                    assert name in files, d
+                    size = len(files[name])
+                assert 0 <= d["start"] <= d["end"] <= size, d
+                secondary.append([i, name, d["code"], d["start"], d["end"], d["message"]])
         assert first["severity"] == "error", first
         if primary is not None:
             primary.append(first["message"])
@@ -763,6 +792,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     corpus = hashlib.sha256()
     groups = {name: Counter() for name in (*TREES.values(), "literal")}
     frames = Counter()
+    secondary, differences = Counter(), []
     wording = Counter()
     wording_gaps = []
     for origin, data in sources():
@@ -771,16 +801,18 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         corpus.update(digest)
         source.write_bytes(data)
         contexts, messages = [], []
+        notes, observed_notes = [], []
         revision, expected = check([zero, "check", source, "--json"],
-                                   specializations=contexts, primary=messages)
+                                   specializations=contexts, primary=messages, secondary=notes)
         got = check([stream, "--check"], data)
         if cli:
             compare_tokens(zero, cli, source, data, origin, token_totals)
             actual_contexts, actual_messages = [], []
             actual_revision, diagnostic = check([cli, "check", source, "--json"],
-                                                specializations=actual_contexts, primary=actual_messages)
+                                                specializations=actual_contexts, primary=actual_messages, secondary=observed_notes)
             if expected and expected == diagnostic:
                 compare_wording(expected[0], messages, actual_messages, origin, digest, wording, wording_gaps)
+            compare_secondary(notes, observed_notes, origin, digest, secondary, differences)
             assert actual_contexts == contexts, (origin, actual_contexts, contexts)
             if contexts:
                 frames["inputs"] += 1
@@ -832,6 +864,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
         report["callerFrames"] = frames
+        report["secondaryDiagnostics"] = secondary
+        report["secondaryDifferences"] = differences
         report["primaryMessages"] = wording
         report["messageDifferences"] = wording_gaps
         assert sum(wording.values()) + len(wording_gaps) == counts["rejected"]
@@ -912,7 +946,19 @@ def enforce_baseline(previous, report):
         after = Counter(map(difference_key, report["messageDifferences"]))
         if after - before:
             raise SystemExit(f"New primary diagnostic differences {list((after - before).keys())}")
+    if "secondaryDifferences" in previous:
+        if "secondaryDifferences" not in report:
+            raise SystemExit("Missing secondary diagnostic difference inventory")
+
+        def secondary_key(item):
+            return json.dumps([item[k] for k in ("sha256", "reference", "standalone")])
+
+        before = Counter(map(secondary_key, previous["secondaryDifferences"]))
+        after = Counter(map(secondary_key, report["secondaryDifferences"]))
+        if after - before:
+            raise SystemExit(f"New secondary diagnostic differences {list((after - before).keys())}")
     metrics = {
+        "secondaryDiagnostics": ("inputs", "diagnostics"),
         "callerFrames": ("inputs", "callers"),
         "primaryMessages": previous.get("primaryMessages", {}).keys(),
         "tokens": ("accepted", "rejected", "spans"),
