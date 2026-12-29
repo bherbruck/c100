@@ -2909,13 +2909,49 @@ void hold(i32 token, i32 action) {
     save(HELD, token);
 }
 
-// Later uses conflict immediately. An earlier use in a loop matters
-// only if the access can reach a backedge that revisits that use before
-// the binding is defined again. Keep the first potential conflict on
-// each such loop. An inner break need not rule out an outer backedge.
+// Only locals borrow another binding. Track the first potentially
+// conflicting access until a read actually needs the loan. A closure
+// capture is a read too. Each lexical block restores its incoming
+// prefix. Beyond the bounded prefix retain the lexical check.
+const i32 LOAN_COUNT = 262144;
+const i32 LOAN_NAMES = LOAN_COUNT + 1;
+const i32 LOAN_SITES = LOAN_NAMES + 64;
+const i32 LOAN_EXITS = LOAN_SITES + 64;
+const i32 LOAN_ROWS = LOAN_EXITS + 129;
+
+void rememberLoan(i32 local) {
+    i32 n = reg(LOAN_COUNT);
+    if (n < 64) {
+        save(LOAN_NAMES + n, local);
+        save(LOAN_SITES + n, 0);
+        save(LOAN_COUNT, n + 1);
+    }
+}
+
+i32 loanSlot(i32 local) {
+    i32 n = reg(LOAN_COUNT);
+    while (n > 0) {
+        n = n - 1;
+        if (reg(LOAN_NAMES + n) == local) { return LOAN_SITES + n; }
+    }
+    return 0;
+}
+
+void readLoan(i32 local) {
+    i32 pending = loanSlot(local);
+    if (pending != 0 && reg(pending) != 0) { reject(500, reg(pending)); }
+}
+
+// A later occurrence may be in an unreachable sibling. Keep checking
+// every enclosing loop that could revisit a use before redefinition:
+// even a sibling read can become reachable on a subsequent iteration.
 void checkLoanUse(i32 local, i32 node, i32 from) {
     i32 last = lastUse(local);
-    if (last >= from) { reject(500, node); return; }
+    if (last >= from) {
+        i32 pending = loanSlot(local);
+        if (pending == 0 || last < at()) { reject(500, node); return; }
+        if (reg(pending) == 0) { save(pending, node); }
+    }
     i32 loop = reg(LOOP_TOKEN);
     while (loop > local) {
         if (last >= loop && io_get(SYMBOL, loop) == 0) { set(SYMBOL, loop, node); }
@@ -2926,6 +2962,69 @@ void checkLoanUse(i32 local, i32 node, i32 from) {
 void checkLoanBackedge(i32 loop) {
     i32 node = io_get(SYMBOL, loop);
     if (node != 0) { reject(500, node); }
+}
+
+// Conversions occupy bank zero below 262144. Use one row per parser
+// depth for either an arm or a loop, never both at the same depth.
+// Each row holds a live prefix length, up to 64 pending read sites,
+// and up to 128 loop conflicts. With enter() capped at 128 the entire
+// scratch area ends below 288000. Overwrite rows before every use.
+i32 armLoans() { return LOAN_ROWS + 193 * reg(DEPTH); }
+i32 exitLoans() { return reg(LOAN_EXITS + reg(LOOPS)); }
+
+void saveLoans(i32 loop, i32 pathSlot, bool merge) {
+    // A break or continue may still have inner locals in scope. Only
+    // bindings visible on entry to the loop can reach its successor.
+    if (!merge) { save(pathSlot, reg(LOAN_COUNT)); }
+    i32 i = 0;
+    while (i < reg(pathSlot)) {
+        i32 cell = pathSlot + 1 + i;
+        if (!merge || reg(cell) == 0) { save(cell, reg(LOAN_SITES + i)); }
+        i = i + 1;
+    }
+    pathSlot = pathSlot + 65;
+    while (loop != 0) {
+        if (!merge || reg(pathSlot) == 0) { save(pathSlot, io_get(SYMBOL, loop)); }
+        pathSlot = pathSlot + 1;
+        loop = io_get(LINK, loop);
+    }
+}
+
+// Start the second arm with the incoming conflicts. Keep the first
+// arm's final state until we know which arms reach the join.
+void alternateLoans(i32 pathSlot) {
+    i32 i = 0;
+    while (i < reg(pathSlot)) {
+        i32 cell = pathSlot + 1 + i;
+        i32 saved = reg(cell);
+        save(cell, reg(LOAN_SITES + i));
+        save(LOAN_SITES + i, saved);
+        i = i + 1;
+    }
+    pathSlot = pathSlot + 65;
+    i32 loop = reg(LOOP_TOKEN);
+    while (loop != 0) {
+        i32 incoming = reg(pathSlot);
+        save(pathSlot, io_get(SYMBOL, loop));
+        set(SYMBOL, loop, incoming);
+        pathSlot = pathSlot + 1;
+        loop = io_get(LINK, loop);
+    }
+}
+
+void restoreLoans(i32 loop, i32 pathSlot, bool merge) {
+    i32 i = 0;
+    while (i < reg(pathSlot)) {
+        i32 cell = pathSlot + 1 + i;
+        if (!merge || reg(cell) != 0) { save(LOAN_SITES + i, reg(cell)); }
+        i = i + 1;
+    }
+    pathSlot = pathSlot + 65;
+    while (loop != 0) {
+        if (!merge || reg(pathSlot) != 0) { set(SYMBOL, loop, reg(pathSlot)); }
+        pathSlot = pathSlot + 1;
+        loop = io_get(LINK, loop);
+    }
 }
 
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
@@ -3162,6 +3261,7 @@ void bindCaptures(i32 s) {
         if ((tag != ID && tag != CONST) || source <= io_get(ARITY, reg(CURRENT) + 1) ||
             source >= cap) { captureError(400, cap); }
         i32 ty = bindingType(source);
+        if (loan(ty) || sliceType(ty)) { readLoan(source); }
         if (handle(ty) || ownedPtr(ty) || mutPtr(ty) || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
         i32 item = ty;
         if (sharedPtr(ty)) { item = pointee(ty); }
@@ -3907,6 +4007,7 @@ i32 primary() {
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
         i32 ty = valueType(t);
+        if (loan(ty) || sliceType(ty)) { readLoan(s); }
         if (sequence(ty) || recordType(ty) ||
             (reg(POINTERS) == 1 && (scalar(ty) || tagged(ty) || loan(ty) || irThin(ty)))) {
             checkAccess(s, t, READ, t);
@@ -7212,6 +7313,8 @@ i32 matchStatement() {
     i32 count = 0;
     i32 incoming = reg(OWNED);
     i32 joined = -1;
+    i32 branches = armLoans();
+    saveLoans(reg(LOOP_TOKEN), branches, false);
     while (count < 2) {
         save(OWNED, incoming);
         i32 first = at();
@@ -7271,6 +7374,8 @@ i32 matchStatement() {
             ivNote(IV_TAG_ARM,arm,witnessToken,binding);
         }
         i32 exits = block();
+        if (count == 0) { alternateLoans(branches); }
+        else { if (leaves == 0) { restoreLoans(reg(LOOP_TOKEN), branches, exits == 0); } }
         if (inventoryMode()) {
             if (witnessToken!=0) { set(END,first,finish(at()-1)); }
             if (witnessToken>0 && exits!=0) { ivNote(IV_TAG_END,matchToken,0,0); }
@@ -8872,6 +8977,11 @@ i32 loopStatement(i32 t) {
     i32 exitOwners = reg(OWNED);
     set(OPERAND, t, exitOwners);
     save(LOOPS, reg(LOOPS) + 1);
+    // The false test, every break and any path returning to the test
+    // may reach an enclosing loop. Function exits cannot.
+    i32 exits = armLoans();
+    save(LOAN_EXITS + reg(LOOPS), exits);
+    saveLoans(outerToken, exits, false);
     i32 ignored = block();
     if (deferred) {
         // No jump can enter a loop body past its test. Its deferred
@@ -8887,6 +8997,7 @@ i32 loopStatement(i32 t) {
         ivNote(-2,t,test,0);
     }
     if (ignored == 0) { checkLoanBackedge(t); }
+    restoreLoans(outerToken, exits, ignored == 0);
     set(LINK, t, 0);
     set(SYMBOL, t, 0);
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
@@ -8973,6 +9084,7 @@ i32 statement() {
             else { backedge(); }
         }
         if (k == CONTINUE) { checkLoanBackedge(reg(LOOP_TOKEN)); }
+        saveLoans(io_get(LINK, reg(LOOP_TOKEN)), exitLoans(), true);
         if (inventoryMode() && k==CONTINUE) { ivRepeat(t); }
         if (inventoryMode() && k==BREAK) { set(VM_OP,reg(LOOP_TOKEN),-1); }
         advance();
@@ -9075,7 +9187,10 @@ i32 statement() {
         if (proving) { premise(t + 1, root); }
         i32 incoming = reg(OWNED);
         if (assertionsOnly() && kind(root)==FALSE) { rangeEdge(DEAD_ARM,0,0); }
+        i32 branches = armLoans();
+        saveLoans(reg(LOOP_TOKEN), branches, false);
         i32 a = block();
+        alternateLoans(branches);
         if (irMode()) {
             if (a == 0) { irJump(join); }
             irLabel(no);
@@ -9104,6 +9219,7 @@ i32 statement() {
         }
         save(FACTS, prior);
         if (a == 0) {
+            restoreLoans(reg(LOOP_TOKEN), branches, z == 0);
             if (z == 0 && reg(OWNED) != yes) { fail(500, start(t), finish(at() - 1)); }
             save(OWNED, yes);
         }
@@ -9206,6 +9322,7 @@ i32 valueStatement(i32 t, i32 k) {
             set(PUBLIC, s, t);
             set(TYPE_BINDING, s, at());
         }
+        if (loan(k) || sliceType(k)) { rememberLoan(s); }
         if (loan(k) && kind(root) != SCOPED) {
             if (mutPtr(k) && kind(root) == ID) { reject(500, root); }
             i32 path = borrowPath(root);
@@ -9390,6 +9507,7 @@ i32 valueStatement(i32 t, i32 k) {
 i32 block() {
     enter();
     i32 ownerBase = reg(OWNER_BIT);
+    i32 outerLoans = reg(LOAN_COUNT);
     i32 arrays = reg(TYPE_COUNT);
     i32 outer = reg(SCOPE);
     expect(123);
@@ -9415,6 +9533,7 @@ i32 block() {
         reject(500, at() - 1);
     }
     save(OWNER_BIT, ownerBase);
+    save(LOAN_COUNT, outerLoans);
     put(125); put(10);
     save(SCOPE, outer);
     save(TYPE_COUNT, arrays);
@@ -26454,6 +26573,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     save(PENDING_OWNER, 0);
     save(OWNED, 0);
     save(OWNER_BIT, 1);
+    save(LOAN_COUNT, 0);
     i32 p = firstType(s);
     i32 remaining = count;
     while (remaining > 0) {
@@ -26578,6 +26698,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     save(PENDING_OWNER, 0);
     save(OWNED, 0);
     save(OWNER_BIT, 1);
+    save(LOAN_COUNT, 0);
     save(VARIANT, 0);
     i32 resultSize = taskWords(k);
     if (resultSize > 8192) { exhausted(s,CAP_ASYNC_FRAME_WORDS,8192,resultSize); }

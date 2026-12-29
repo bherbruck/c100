@@ -302,6 +302,91 @@ def loop_ownership(cli, zero):
                       "(a,0,a.len);while(true){i32 n=s[0];a[0]=2;" + action +
                       "}return 42;}", reject=action == "continue;")
 
+        # The two arms start with the same pending conflicts. Only
+        # paths that reach a backedge must preserve the earlier use.
+        scalar = "i32 branch(bool flag){i32 x=1;auto p=&x;"
+        start_loop = "while(true){i32 n=*p;"
+        end_loop = "}return x;}"
+        for first in (True, False):
+            def arms(write, other):
+                left, right = (write, other) if first else (other, write)
+                return "if(flag){" + left + "}else{" + right + "}"
+
+            for finish in ("break;", "return 42;"):
+                for other in ("continue;", ""):
+                    check(scalar + start_loop + arms("x=2;" + finish, other) + end_loop)
+            # A write that falls through still reaches a later continue,
+            # except when the join unconditionally leaves the loop.
+            joined = scalar + start_loop + arms("x=2;", "continue;")
+            check(joined + end_loop, reject=True)
+            check(joined + "break;" + end_loop)
+            check(scalar + start_loop + arms("x=2;continue;", "break;") +
+                  end_loop, reject=True)
+            # A break can reach uses after the loop.
+            check(scalar + start_loop + arms("x=2;break;", "continue;") +
+                  "}return *p;}", reject=True)
+            # An inner break can reach a different loop's backedge.
+            outer = scalar + start_loop + "while(n>0){"
+            check(outer + arms("x=2;break;", "continue;") +
+                  "}continue;" + end_loop, reject=True)
+            check(outer + arms("x=2;return 3;", "continue;") +
+                  "}continue;" + end_loop)
+            # Every path back to the inner guard can later exit it.
+            check(outer + arms("x=2;continue;", "return 1;") +
+                  "}continue;" + end_loop, reject=True)
+            # A conflict before the fork is inherited by both arms.
+            check(scalar + start_loop + "x=2;" + arms("break;", "continue;") +
+                  end_loop, reject=True)
+            for action, reject in (("break;", False), ("", True)):
+                changed = "Some(v)=>{x=2;" + action + "}"
+                other_arm = "None=>{continue;}"
+                branches = changed + other_arm if first else other_arm + changed
+                check(scalar + "Option<i32> o=Some(1);" + start_loop +
+                      "match(o){" + branches + "}" + end_loop, reject=reject)
+
+        # All 128 combinations of read location, terminal edge, sibling
+        # behavior, branch order, nesting and a post-loop read. An inner
+        # break reaches the outer continue and can revisit either read.
+        for nested in (False, True):
+            for guard_read in (False, True):
+                head = "i32 n=*p;" if guard_read else "i32 n=0;"
+                for terminal in ("break;", "return 2;"):
+                    write = ("" if guard_read else "auto y=*p;") + "x=2;" + terminal
+                    for sibling in ("", "continue;", "auto k=*p;continue;",
+                                    "if(*p==1){continue;}"):
+                        for left, right in ((write, sibling), (sibling, write)):
+                            fork = "if(n>0){" + left + "}else{" + right + "}"
+                            branch = loop + fork + "}continue;" if nested else fork
+                            for after in ("", "auto m=*p;"):
+                                text = scalar + loop + head + branch + "}" + after + "return x;}"
+                                reject = terminal == "break;" and (nested or bool(after))
+                                check(text, reject=reject)
+
+        # A tainted path that reaches a join must not disappear when
+        # another arm returns. A nested break carries outer loans only.
+        for first in (True, False):
+            for exit_arm in ("", "return 3;"):
+                write, other = "x=2;", exit_arm
+                left, right = (write, other) if first else (other, write)
+                fork = "if(flag){" + left + "}else{" + right + "}"
+                check(scalar + fork + "return *p;}", reject=True)
+                check(scalar + loop + fork + "break;}return *p;}", reject=True)
+                check(scalar + loop + fork + "continue;}return *p;}", reject=True)
+        check(scalar + "if(flag){x=2;return x;}return *p;}")
+        check(scalar + "if(flag){x=2;}auto f=fn[p]()->i32{return *p;};return f();}", reject=True)
+        check(scalar + "if(flag){x=2;return x;}auto f=fn[p]()->i32{return *p;};return f();}")
+        check(scalar + "while(flag){if(flag){x=2;continue;}else{return *p;}}return x;}", reject=True)
+        check(scalar + "while(flag){i32 y=0;auto q=&y;x=2;break;}return *p;}", reject=True)
+        check(scalar + "while(flag){i32 y=0;auto q=&y;y=2;break;}return *p;}")
+        for view in ("view", "view_mut"):
+            array = "i32 f(bool flag){auto a=[1];auto s=" + view + "(a,0,a.len);"
+            check(array + "if(flag){a[0]=2;return 3;}return s[0];}")
+            check(array + "if(flag){a[0]=2;}return s[0];}", reject=True)
+        # Exceed the precise prefix without losing a later-use check.
+        names = "".join(f"auto q{i}=&x;" for i in range(64))
+        check(scalar + names + "x=2;return *q63;}", reject=True)
+        check(scalar + "{" + names + "}if(flag){x=2;return 2;}return *p;}")
+
         # Exercise a fresh loan each trip through both interpreters.
         check(entry + "while(*p<42){" + loan + read +
               "*p=n+1;continue;}auto resultp=*p;free(p);return resultp;}")
@@ -313,8 +398,8 @@ def loop_ownership(cli, zero):
         from test_seed_live_native import loan_session
         def edit(ref, edge, value):
             src.write_text("module guard;" + entry + loan + "while(*p<2){" +
-                           f"i32 n=*{ref};*p={value};{edge};" +
-                           "}auto y=*p;free(p);return y;}")
+                           f"i32 n=*{ref};if(n==1){{*p={value};{edge};" +
+                           "}else{continue;}}auto y=*p;free(p);return y;}")
         for launch in ([zero, "live", src], [cli.with_name("c100-ir"), "--live", src]):
             edit("viewp", "break", 2)
             with loan_session(launch) as ask:
