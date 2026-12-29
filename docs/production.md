@@ -259,6 +259,10 @@ both optimization settings. Keep timing separate from CI correctness.
   against an exact numeric endpoint, DNS SAN and explicit trust file.
   Exercise both address families offline through the installed `run`
   command and directly built executables.
+- [x] Accept [one inbound TLS 1.3 connection](seed-tls.md#inbound-tls-listener)
+  on a numeric IPv4 or IPv6 endpoint with an explicit server chain and
+  matching key. Test split transfers, handshake failure, cancellation
+  and clean shutdown. Client authentication remains open.
 - [x] Accept [one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection)
   on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
   listener before exposing the accepted stream. Reusable external

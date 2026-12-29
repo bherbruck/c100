@@ -65,6 +65,8 @@ of bound UDP endpoints and releases them even on a failed exchange.
 or [one connected UDP socket](../docs/seed-platform.md#one-connected-udp-peer)
 under the original deadline and timer. The launcher chooses the exact
 endpoint. The dial callback acquires the socket.
+For [one inbound TLS session](../docs/seed-tls.md#inbound-tls-listener),
+use `linux_admit` as the dial callback and complete the handshake before I/O.
 Applications supply clock, readiness and I/O callbacks.
 [Handshake and shutdown](../docs/seed-tls.md#drive-a-handshake-or-shutdown)
 use `net.TlsControl` for a single connection or a pair on one thread.

@@ -76,6 +76,7 @@ const i32 REPORT_CHECK = 164;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
 const i32 TLS_PEER = 313;
+const i32 TLS_LISTEN = 317;
 const i32 REQUIRE_CERT = 33;
 
 const i32 FROM_FLAG = 146;
@@ -227,6 +228,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 20 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
         triple(start+15,end) == 107045116 && triple(start+18,end) == 108115000) { return LOOPBACK_TLS; }
+    // --tls-listen
+    if (size==12 && a==45045116 && b==108115045 && c==108105115 && triple(start+9,end)==116101110) { return TLS_LISTEN; }
     // --tls-peer
     if (size==10 && a==45045116 && b==108115045 && c==112101101 && io_read(start+9)==114) { return TLS_PEER; }
     // --tls
@@ -3749,15 +3752,17 @@ i32 dnsEnd(i32 end) {
     return end;
 }
 
-// The local pair takes three paths. A client takes CA, host and address.
+// A TLS endpoint takes a CA and host or chain and key, then a numeric pin.
 // Keep only positions in the plan and never treat a flag as a credential.
-i32 tlsEnd(i32 end,bool client) {
+i32 tlsEnd(i32 end,i32 endpoint) {
     i32 i=0;
     while (i<3) {
         i32 start=end+1;
         end=limit(start);
         if (end<0 || (io_read(start)==45 && io_read(start+1)==45)) { return -1; }
-        if (client && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
+        if (endpoint==TLS_LISTEN && ((i<2 && io_read(start)==45) ||
+                                     (i==2 && !peerPin(start,end)))) { return -1; }
+        if (endpoint==TLS_PEER && ((i==0 && io_read(start)==45) || (i==1 && !tlsHost(start,end)) ||
                        (i==2 && !peerPin(start,end)))) { return -1; }
         i=i+1;
     }
@@ -3766,11 +3771,11 @@ i32 tlsEnd(i32 end,bool client) {
 
 // An async file or TCP slot belongs to the resumed program. Loopback
 // files, exact TCP endpoints and TLS credentials are separate grants.
-void launchArguments(i32 task,i32 input,i32 argument,i32 credentials,bool client) {
+void launchArguments(i32 task,i32 input,i32 argument,i32 credentials,i32 endpoint) {
     taskArguments(task,input,argument);
     if (task==0 && input==FILE_INPUT) { planSelector(NET_GRANT,argument); }
     if (endpointGrant(input)) { planSelector(input,argument); }
-    if (client) { planSelector(TLS_PEER,credentials); return; }
+    if (endpoint!=0) { planSelector(endpoint,credentials); return; }
     if (credentials!=0) {
         planSelector(TLS_GRANT,credentials);
         planSelector(TLS_CHAIN,credentials+1);
@@ -3980,7 +3985,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool local=false;
     bool secure=false;
     i32 credentials=0;
-    bool tlsClient=false;
+    i32 tlsEndpoint=0;
     i32 input=0;
     i32 task=0;
     i32 dataArg=0;
@@ -4057,10 +4062,10 @@ i32 projectPlan(i32 command,i32 start) {
             secure=key==LOOPBACK_TLS;
             continue;
         }
-        if (key==TLS_FILES || key==TLS_PEER) {
+        if (key==TLS_FILES || key==TLS_PEER || key==TLS_LISTEN) {
             if (command!=RUN || credentials!=0) { return 2; }
-            tlsClient=key==TLS_PEER;
-            end=tlsEnd(end,tlsClient);
+            if (key!=TLS_FILES) { tlsEndpoint=key; }
+            end=tlsEnd(end,tlsEndpoint);
             if (end<0) { return 2; }
             credentials=index+1;
             index=index+3;
@@ -4203,7 +4208,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) { return projectLockPlan(api,entry,pin,task); }
-    launchArguments(task,input,dataArg,credentials,tlsClient);
+    launchArguments(task,input,dataArg,credentials,tlsEndpoint);
     if (trace) { return tracePlan(true,seed,steps); }
     bindArgument(BUILD_CACHE,nativeCache);
     if (entry) { send(APP); } else { send(SUITE); }
@@ -8110,7 +8115,7 @@ i32 filePlan(i32 command, i32 end) {
     i32 adapter = 0;
     i32 declarations = 0;
     i32 credentials = 0;
-    bool tlsClient=false;
+    i32 tlsEndpoint=0;
     i32 task = 0;
     i32 input = 0;
     i32 argument = 0;
@@ -8147,10 +8152,10 @@ i32 filePlan(i32 command, i32 end) {
             importProfile = true;
             continue;
         }
-        if (key == TLS_FILES || key == TLS_PEER) {
+        if (key == TLS_FILES || key == TLS_PEER || key == TLS_LISTEN) {
             if (command != RUN || credentials != 0) { return 2; }
-            tlsClient=key==TLS_PEER;
-            end=tlsEnd(end,tlsClient);
+            if (key!=TLS_FILES) { tlsEndpoint=key; }
+            end=tlsEnd(end,tlsEndpoint);
             if (end<0) { return 2; }
             credentials=index+1;
             index=index+3;
@@ -8269,7 +8274,7 @@ i32 filePlan(i32 command, i32 end) {
     emitExports(exports);
     adapterArguments(declarations,object,adapter);
     bindArgument(BUILD_CACHE,nativeCache);
-    launchArguments(task,input,argument,credentials,tlsClient);
+    launchArguments(task,input,argument,credentials,tlsEndpoint);
     if (trace) { return tracePlan(false,seed,steps); }
     if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
     if (!api) {
@@ -8314,8 +8319,8 @@ i32 filePlan(i32 command, i32 end) {
     }
     // An explicit endpoint grant also needs the file graph pinned
     // through the final link and checked again before launch.
-    if (endpointGrant(input) || tlsClient) { send(SNAPSHOT_REVIEW); }
-    loopbackPlan(secure,pin!=0 || endpointGrant(input) || tlsClient);
+    if (endpointGrant(input) || tlsEndpoint!=0) { send(SNAPSHOT_REVIEW); }
+    loopbackPlan(secure,pin!=0 || endpointGrant(input) || tlsEndpoint!=0);
     if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     if (secure) { send(TLS_LINK); } else { send(LINK); }
     if (publish) { send(PUBLISH); } else { send(EXECUTE); }

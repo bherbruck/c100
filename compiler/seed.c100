@@ -20735,22 +20735,26 @@ bool cValue(i32 ty) {
 bool udpProfile() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==7; }
 bool dnsProfile() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==6; }
 bool tcpInbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==5; }
+bool tlsInbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==8; }
 bool tlsOutbound() { return io_get(NATIVE_NAMES,TOKEN_LIMIT)==3; }
 
 bool tlsSignature(i32 s, i32 count, i32 a, i32 b, i32 c) {
     // One TLS profile per executable. A remote client cannot introduce
     // loopback listener authority or select a server context, regardless
     // of the order of declarations. TOKEN_LIMIT is never a binding.
-    if (/* dial */ a==100105097 && b==108000000 && c==0) {
-        if (count!=2 || io_get(NATIVE_NAMES,TOKEN_LIMIT)==4) { return false; }
+    bool inbound=a==97100109 && b==105116000 && c==0; // admit
+    if (inbound || (/* dial */ a==100105097 && b==108000000 && c==0)) {
+        if (count!=2 || io_get(NATIVE_NAMES,TOKEN_LIMIT)==4 ||
+            (inbound && tlsOutbound()) || (!inbound && tlsInbound())) { return false; }
         i32 first=firstType(s);
         if (namedType(first)!=I64 || namedType(nextType(first))!=I64) { return false; }
-        set(NATIVE_NAMES,TOKEN_LIMIT,3);
+        if (inbound) { set(NATIVE_NAMES,TOKEN_LIMIT,8); }
+        else { set(NATIVE_NAMES,TOKEN_LIMIT,3); }
         return true;
     }
     if (/* listen, connect, accept, paired */ a==108105115 || a==99111110 ||
         a==97099099 || a==112097105) {
-        if (tlsOutbound()) { return false; }
+        if (tlsOutbound() || tlsInbound()) { return false; }
         set(NATIVE_NAMES,TOKEN_LIMIT,4);
     }
     if (count == 0) {
@@ -62037,6 +62041,7 @@ frame:
 }
 
 void irPeerAdapter() {
+    if (tlsInbound()) { irTlsListenerOption(); } else {
     if (dnsProfile()) { irDnsOption(); } else {
     if (tlsMode()) {
     //|@peer_option = private constant [11 x i8] c"--tls-peer\00"
@@ -62054,6 +62059,7 @@ void irPeerAdapter() {
     irBlob(8426903063984357377,12968655750796260201,8655972574262769557,7166402578936847827,2514517879642140016,10,0,0,0,0,0,0);
             }
         }
+    }
     }
     }
     //|@peer_target = internal global [32 x i8] zeroinitializer
@@ -62080,7 +62086,9 @@ void irPeerAdapter() {
     irBlob(13723726580150406005,17554712111597369090,5549426831172205834,9972265130519198050,5909699917483701107,5981650033106600341,13949238850237013363,11275151474229052020,9730718164486378466,8416799484391486346,9716833527452041427,18404810980898888970);
     irBlob(7711681496057342466,7567003356372484098,6487176886831961603,7311029599354193289,240665438891268384,11532170222954,0,0,0,0,0,0);
     if (dnsProfile()) { irDnsPolicy(); return; }
-    if (tlsMode()) { irDialLaunch(); } else {
+    if (tlsMode()) {
+        if (tlsInbound()) { irTlsListener(); } else { irDialLaunch(); }
+    } else {
     //|define internal void @platform_args(ptr %stack) {
     //|  %argc = load i64, ptr %stack
     //|  %base = ptrtoint ptr %stack to i64
@@ -62109,7 +62117,7 @@ void irPeerAdapter() {
     //|  ret i64 %now
     //|}
     irBlob(10414284422986253057,7738201634885363056,2983762780798094518,13868676098013428512,11919163326793486470,250079068242801831,8606219114545424420,687370,0,0,0,0);
-    if (tcpInbound()) { irIncomingStream(); return; }
+    if (tcpInbound() || tlsInbound()) { irIncomingStream(); return; }
     if (udpProfile()) { irUdpPeer(); return; }
     if (tlsMode()) {
     //|define internal i64 @c100_import_linux_dial(i64 %until, i64 %timer) {
@@ -63187,7 +63195,15 @@ void irIncomingAdapter() {
     //|  %now = call i64 @incom186(i32 %depth, i64 %previous, i64 %until, i64 %timer, ptr @peer_clock, ptr @poll_pair)
     //|  ret i64 %now
     //|}
+    irBlob(10414284422986253057,11123723500407186326,14087414349663799908,7837781119069615216,16627699690438420384,8872136944867657413,342400521175664394,10028391703795740977,7953283735886984126,6895122564409290081,4396269552818485602,10842263275426184458);
+    irBlob(8541763102204981092,7598944510419496809,8431776911334884716,80843190285332334,7738201635041816619,7021216738350952638,8606219114545443433,687370,0,0,0,0);
+    if (tlsInbound()) {
+    //|define internal i64 @c100_import_linux_admit(i64 %until, i64 %timer) {
+    irBlob(10414284422986253057,8405869101509325155,7897729867521092703,14225861273643441848,755232725940398452,0,0,0,0,0,0,0);
+    } else {
     //|define internal i64 @c100_import_linux_incoming(i64 %until, i64 %timer) {
+    irBlob(10414284422986253057,8405869101509325155,7176028027234970719,8421591520915123567,3004021251154209897,686880,0,0,0,0,0,0);
+    }
     //|  %length = load i64, ptr @peer_length
     //|  store i64 0, ptr @peer_length
     //|  %address = ptrtoint ptr @peer_target to i64
@@ -63196,10 +63212,9 @@ void irIncomingAdapter() {
     //|  %result = call i64 @incom187(i32 0, i64 %length, i64 %address, i64 %slot, i64 %until, i64 %timer, ptr @lookup_fd, ptr @incoming_window, ptr @poll_pair, ptr @new_socket, ptr @begin_bind, ptr @listen_fd, ptr @peer_accept, ptr @incoming_address, ptr @peer_install, ptr @retire_fd)
     //|  ret i64 %result
     //|}
-    irBlob(10414284422986253057,11123723500407186326,14087414349663799908,7837781119069615216,16627699690438420384,8872136944867657413,342400521175664394,10028391703795740977,7953283735886984126,6895122564409290081,4396269552818485602,10842263275426184458);
-    irBlob(8541763102204981092,7598944510419496809,8431776911334884716,80843190285332334,7738201635041816619,7021216738350952638,8606219114545443433,11919163326793478920,6879377719732171943,246854746443251972,723957273701311177,902706782447634161);
-    irBlob(14516393359964710914,15645758824035844752,7178046803539395206,9689530009931948129,11345560365405711453,248371544196842612,4021441190694193703,233626490630081718,11372725355479811416,1422684923146302963,8603404429242674690,7450469728549735519);
-    irBlob(7596656010696220566,7189603189363220629,242916461242511461,9973732366978749975,10304992263924901471,687370,0,0,0,0,0,0);
+    irBlob(16314417638571542273,865640764606037638,9732007422079725834,15674929632015705242,13939792046405022870,9904004929672519910,3812995413525634443,755973808271554592,11132945576996205447,8419606540566360676,3561625353838429888,271676268883621688);
+    irBlob(8402999771165607257,7598915540697276357,6877126320178770029,6874628480563045478,8030127555780843127,13723146881769368684,7738151126066226542,7088549709331218109,189315464378082454,8390317584999383602,10778828061404249094,7234574899502694050);
+    irBlob(755771921809792424,0,0,0,0,0,0,0,0,0,0,0);
 }
 
 // The checked C100 worker builds a private canonical question. There
@@ -66253,6 +66268,343 @@ void irDnsAdapter() {
 // grant72 checks argc before dial_grant may inspect argv. The adapter
 // projects --tls-peer CA HOST PIN to the two words consumed by peert181.
 // The validated hostname remains private for both SAN matching and SNI.
+void irTlsListenerOption() {
+    //|@peer_option = private constant [13 x i8] c"--tls-listen\00"
+    irBlob(8426903063984357377,12968655750796260201,8655974773286025109,7814920925278199251,16527261296122146163,2594,0,0,0,0,0,0);
+}
+
+void irTlsListener() {
+    //+stls
+    /*~
+define internal i1 @servr195(i32 %depth, i64 %p42120~:FA3~:FA6, ptr~:F<9) "no-builtins" {
+entry:
+  br label %frame
+body:
+%next = add ~;tA1
+%x28464 = icmp ult~:ZB512
+br i1 ~:b<,~;X=b28465~:HC6
+~:@;:
+call void @guard(i1 false,~;X:11~:A;206816~:E=7058)
+unreachable
+~;H:5:
+%ou~<x:lloca i1
+store~>Y@0~>Y<v~:F:
+~:XE3~:XA3
+~:XE~?W=~:X:6
+~:X;~:K:~:X:9~:XA9
+~>C:70 = load i64~:YA0
+~:Y;1 = or i64 0, 16
+~:P;2~?c=n~<:<~:O:0,~:B<1
+~?g@72~?XB73~:HC4
+~:@;:
+~An?~:K:6
+~:@:3:
+~;@;7~<dM
+~:Y;8~<dB28
+~:P;9~<dJ7~<d=8
+~;pD5
+~:@;:
+~:RD6
+~:@;:
+~:s:80 = phi i1 [~;F<2,~:e<4 ],~:O>9~:O=5 ]
+~>R@80~>CB8~>aC81
+~:@:2:
+~<BC84
+~:@:1:
+~;@;5~>RL3
+~:Y;6~>RB0
+~:O;7~>Q=eq~:T:~:O;5~>Q<86
+~;oD3
+~:@;:
+~:RD4
+~:@;:
+~:s;8~>QF80~>;<82~>Q@87~:O=3 ]
+~>QA8~>BB9~>`D9
+b~:O::
+~<BC92
+b~:Y::
+~;@:93~>QL6
+~:Y;4~>QC
+~:O;5~>QI93~>Q<94
+~;oD1
+~:@;:
+~:RD2
+~:@;:
+~:s;6~>QG8~>;<90~>Q@95~:O=1 ]
+~>Q@96~>BB67~:HC8
+~:@:7:
+~:g;7~=X<1~=W:
+~JH;~;E>7~>K<out
+~<r?post
+~;@:8:
+~:P?~:K:9
+~:@;:
+~;;;8~?X=ptr~;F<~?X:9
+~:Y;9~:Y=~?xD3
+%x28500~<Y<~?x<
+~:O;1 = ~Op:i~?u>8~Sa;next~SF<~:P:9~:F?500)
+~:B;2~;OC
+~:O;3~AN=~J>@501~AN;502
+~?`?50~LZB50~RfB505
+~:@;:
+~>YB507
+~:@:4:
+~;@;~>YN
+~:Y;~>YN
+~:Y:1~>YD
+~:O;~>YF50~>YJ50~>YA10)
+~:B;~>YC45
+~:P;~>ZJ1~>Z=12
+~=fD6
+~:@;:
+~:RD7
+~:@;:
+~:s;4~EoE~?Y:~:e;5~Eo?51~:O>6 ]
+~@H@1~?yC1~XfB516
+~:@;:
+~<BC18
+~:@:5:
+~;@;~?h>~@HE
+~:Y:20~:Y=~@HD6
+~:Y;1~>rB0
+~:O;2~@HF19~@HJ2~^O=~:F:1)
+~:B;3~;OC
+~:O;4~@GI22~@G<23
+~=eD7
+~:@;:
+~:RD8
+~:@;:
+~:s;5~@GF14~?q<16~@G@2~:O>7 ]
+~@G@2~?xC2~LLB527
+~:@;:
+~<BC29
+~:@:6:
+~;@:3~?g>~@GE
+~:Y;1~:Y=~@GE
+~:Y;2~>qC
+~:O;3~@GF30~@GJ31~:FA2)
+~:B;4~;OB45
+~:P;5~@HI33~@H<34
+~=fD8
+~:@;:
+~:RD9
+~:@;:
+~:s;~RLF~?Y:~:e;7~@H@3~:O>8 ]
+~QCB53~ap=out
+~;i?post
+post:
+%answer~?K>1~:j?
+ret~;C:~:\;
+~gg::
+~?e;9~de?ptr
+~:N;6~:N?i64
+~:N;3~:NB
+~:N;0~:NB
+~<T?body
+}
+~kSP6~@n;~hw<~?l:p421~Ql>p42202~:FA5~=M<~:F:8~:F@1~=g=~:F:~CE=~:F:~V<=p42220~lGF
+~lG;
+~lGF
+body:
+~CM: ~lGH
+~@Q;7~Bo=~lGH
+~GL@3~YAB53~]wB539
+~:@;:
+~ES:~lGY7200~:E>676)
+~lG@
+~;H:8:
+%~lGD
+~CQ<~?M<~?g:~>Y:v~:F:
+~:XC~?y:~:X=202
+~:XE~@K=~:X:5
+~:X;~:K:~:X:~@]=~:X:8
+~:XD1~@o=v~:F:
+~:XE~AA=~:X:4
+~:XE~AS=~:X:7
+~:XD2~o`@220
+~@?:43~FY>~KkB99
+~:Y;~JUC0
+~:O;~JT>~bg@54~JT=44
+~Ab@4~NuC4~AqC46
+~:@:7:
+~Ci?~:K:9
+~:@:6:
+~;@:50~<cJ202
+~:Y;1~<cC
+~:O;2~<cI50~<c<51
+~;oD8
+~:@;:
+~:RD9
+~:@;:
+~:s;3~M>F4~Lh=4~M>A52~:O=8 ]
+~>Q@5~_jC5~>`C54
+~:@:5:
+~<BC57
+~:@:4:
+~;@;~_j>~>QD5
+~:Y;9~>QC
+~:O:60~>QJ8~>Q=9
+~;oD6
+~:@;:
+~:RD7
+~:@;:
+~:s:61~>QF53~>;<5~]sA60~:O=6 ]
+~>Q@61~>BB4~nAB541
+~:@:0:
+~:g;2~=X<~ii;
+~En;~;E>~Hg=out
+~<r?post
+~;@:1:
+~:P?~:K:2
+~:@;:
+~;;;7~?X=~XlB208
+~:Y;~?xK199
+~:Y;~?xC772
+~:Q:70~:QB0
+~:O;1~YD>~=;=7~RN;n~YCC68~:FA~RZ=x28570)
+~:B:66 = xo~>T:~:J:71, true
+~?fA~]CC7~DMC72
+~:@:3:
+~>_C75
+~:@:2:
+~;@:76~>?=~>_C11
+~:Y;~??>~>_E
+~:Y;~??K202
+~:Y;9~>Q>32~<s;7~Vg<~>RD77~:FA8)
+~:B:8~?g=32 0, 1
+~:O;1~F>=ne~:T:~:O:79~F><80
+~=oD4
+~:@;:
+~:RD5
+~:@;:
+~:s;2~F>F66~Eh<73~F>@81~:O=4 ]
+~@Q@82~@BB6~@QC64
+~:@:3:
+~:g;3~=X<~F>;
+~F>C83~?K<out
+~<r?post
+~;@:4:
+~:P?~:K:5
+~:@;:
+~;;;~@x>~AXD4
+~:Y;~@xK199
+~:Y;9~:YJ205
+~:Y:9~@X=~FF;1
+~:O;1~AnF8~FGK8~FGA8~FGA90)
+~:B;2~;\<~B;<
+~:O;3~B;I91~B;<92
+~@M@9~@>C9~PjC94
+~:@:5:
+~?FC97
+~:@:4:
+~;@;~>f>~?FD7
+~:Y;~>fK199
+%x28600~>PF9~vEK99)
+%~:l:1~=vC
+~:O;2~=vH600~=v;601
+~=BD6
+~:@;:
+~:RD7
+~:@;:
+~:s;3~ExF9~R==9~R=@60~VU=96 ]
+~?d?60~?dC8~vFC85
+~:@:4:
+~:g;~\^=~Ex;
+~ExB60~?>=out
+~<r?post
+~;@:5:
+~:P?~:K:6
+~:@;:
+~;;;5~@K=~@kC20
+~:Y;~Mw>~@kE
+~:Y;7~<Y<~EX;0
+~:O;8~AAE605~AAI606~:FA7)
+~:B;9~;O<~AN<
+~:O:10~AN=eq~:T:~:O:0~YR<609
+~>WC1~bO=out
+~>@?post
+post:
+~n^<~=\>~d]=out
+~oAC
+~ja::
+%~>V;~g_?ptr
+~:N:17~:NB
+~:N;4~:NB
+~:N;1~:NB
+~:N:~>l:~:N?
+~:N;5~:N?i64
+~:N;2~:NB
+%~@I;~:NB
+~=h?body
+}
+    |*/
+    irBlob(10418225072660202241,13129463173205110899,8126015951977283724,3676912225818325556,2970413141482407684,7599087893540119072,755232694854906988,7392976244955514272,8747238847058633074,7249257684978771361,18194302764573131427,3823279508559245471);
+    irBlob(11193555718471561777,14231105195174774399,13142842322574091425,13991669689267658801,4050477909430513969,4050196452805326385,13790692111597363112,8391735688093269770,16143878960266972041,15494355751616709807,2235530404624011013,9280194841634931766);
+    irBlob(9161740257170079748,6376856541395870300,3905045495122667401,12638629650143061258,6389203075477689727,776729756400200456,79195070106026623,3315278251046744636,9887373980853536450,5728438996039198832,9249129596228960174,170328376352857215);
+    irBlob(14159207034617814122,735047717201805066,7422248748434221831,78363298045034783,2262778570483043431,147678048150185729,12072309465095980089,11986189253614830228,10767948718712059247,16317755315425148682,17870598162356507081,7962518855920627648);
+    irBlob(6377032581271352526,152873933563962792,2262497099381806268,1816415637423285761,1107351154653652994,12564790081552652802,80887883624201855,10808954899971250838,80946050868445471,2275444946867658644,10808954850245579777,9196034424130896159);
+    irBlob(11643334939218482015,258080326213154597,363395245928271895,363849306163209595,1009710175286380831,3462706349762020742,772091407463747076,437753018349521533,3616445506461972749,231943093064369924,505586262912086279,2956084497273520951);
+    irBlob(441115277747881503,280685764239826471,12620781736875734535,1153773640993914372,1154618065924048642,155099370257122357,3544633100125406170,302884697043702019,3967957381513950224,15506512104097911046,6558681663460148753,12179022042043581452);
+    irBlob(369176444193211679,2234069151033401236,7422248188144215809,369134619356868735,14547313235277885691,3603471806128980494,9195998621174478647,6015124708184560467,9620353457209178249,9195033772284048501,17812136769689295820,11799555277457129751);
+    irBlob(12466822696570192923,293531139419891054,7783656996597549013,2234382910071378098,3797104502390199218,357962512125067800,2287829830995155645,78592163475128323,80605228929254005,6708395416683676248,6789179806808867343,2260271559597850542);
+    irBlob(7673893079402617090,7567206852095419141,12467628081337074207,2048581612198665952,7928044192242232838,1455803977344430386,4048751462785814017,3645670573625704724,439321974331159088,166,0,0);
+    irTlsListenerAdapter();
+}
+
+void irTlsListenerAdapter() {
+    //|define internal i64 @listen_word(i32 %depth, i64 %address, i64 %index) {
+    //|  %stack = inttoptr i64 %address to ptr
+    //|  %pin = icmp eq i64 %index, 3
+    //|  %i = select i1 %pin, i64 5, i64 %index
+    //|  %slot = getelementptr i64, ptr %stack, i64 %i
+    //|  %value = load i64, ptr %slot
+    //|  ret i64 %value
+    //|}
+    //|define internal i1 @listen_grant(i32 %depth, i64 %args) {
+    //|  %length = call i64 @peert181(i32 0, i64 3, i64 %args, ptr @listen_word, ptr @peer_flag, ptr @peer_byte, ptr @peer_save)
+    //|  %stack = inttoptr i64 %args to ptr
+    //|  %first = getelementptr ptr, ptr %stack, i64 3
+    //|  %cert = load i64, ptr %first
+    //|  %second = getelementptr ptr, ptr %stack, i64 4
+    //|  %key = load i64, ptr %second
+    //|  %ok = call i1 @servr195(i32 0, i64 %length, i64 %cert, i64 %key, ptr @peer_byte)
+    //|  br i1 %ok, label %save, label %done
+    //|save:
+    //|  store i64 %length, ptr @peer_length
+    //|  br label %done
+    //|done:
+    //|  ret i1 %ok
+    //|}
+    //|define internal void @platform_args(ptr %stack) {
+    //|  %argc = load i64, ptr %stack
+    //|  %args = ptrtoint ptr %stack to i64
+    //|  %started = call i1 @grant72(i32 0, i64 %argc, i64 %args, ptr @listen_grant, ptr @tls_block_pipe, ptr @tls_initialize)
+    //|  br i1 %started, label %context, label %bad
+    //|context:
+    //|  %method = call ptr @TLS_server_method()
+    //|  %server = call ptr @SSL_CTX_new(ptr %method)
+    //|  store ptr %server, ptr @tls_server
+    //|  %handle = ptrtoint ptr %server to i64
+    //|  %first = getelementptr ptr, ptr %stack, i64 3
+    //|  %cert = load i64, ptr %first
+    //|  %second = getelementptr ptr, ptr %stack, i64 4
+    //|  %key = load i64, ptr %second
+    //|  %ready = call i1 @servr196(i32 0, i64 %handle, i64 %cert, i64 %key, ptr @tls_limits, ptr @tls_chain, ptr @tls_private, ptr @tls_match, ptr @tls_tickets)
+    //|  br i1 %ready, label %done, label %bad
+    //|done:
+    //|  ret void
+    //|bad:
+    //|  call void @exit(i32 2)
+    //|  unreachable
+    //|}
+    irBlob(10414284422986253057,7252896977503218028,14224747450714852534,14093669183552906394,14309491870124747128,265581370580839019,10840312783486656535,735074619380641769,10840338904472643975,11345560364101285279,14225682194026134388,9719442503274793577);
+    irBlob(18352130043533947814,330011831068128373,13938929420052096880,8387849218513138535,8408332038436208744,11470704039636842545,8124110027177722419,577419042829086821,8530225647473949026,11962800591648368741,10160905791682537830,16317861291383993247);
+    irBlob(12210251492086687366,7748172902805365939,748920979283147109,8552462757184729991,271761900473758066,7308151925304968594,188011848316290681,11603527689925073780,721455563237732337,7274636542757353738,363370583605470643,7901396722053611514);
+    irBlob(7766059518947475807,147741804366787331,10869869299557401138,15645623606141045108,13863377908204505734,230307193101717652,148902536385380752,11340731761017798168,244725352920738659,7312272992484496910,11291478209176192936,649374429467079800);
+    irBlob(13863328048598583201,12714610984364576969,9775107044743819382,5499831451274710274,8603404018944066399,180366024839463932,7531999935611011868,220960790276957367,823879590861741996,8143089190709128962,8071031460982686518,248745184495169794);
+    irBlob(12810497951556294154,577541277710025707,14386876267022739828,172741405410171530,11124466023137414379,10139494810262999969,7549874518192828960,11532167504481,0,0,0,0);
+}
+
 void irDialLaunch() {
     //+vnam
     /*~
@@ -72832,7 +73184,7 @@ void irOpenSSL() {
     irOpenSSL0();
     irOpenSSL1();
     irOpenSSL2();
-    if (tlsOutbound()) { irNumericEndpoint(); } else { irOpenSSL3(); }
+    if (tlsOutbound() || tlsInbound()) { irNumericEndpoint(); } else { irOpenSSL3(); }
     irOpenSSL4();
     irProviderRetirement();
     irOpenSSL6();

@@ -1118,6 +1118,12 @@ The [outbound TLS client](seed-tls.md#outbound-tls-client) also uses
 `tlsPeerTrust` (`@clien184`). They check the identity and require
 TLS 1.3 and explicit trust before the application runs.
 
+The [inbound TLS server](seed-tls.md#inbound-tls-listener) reuses
+`//+dest` and `//+recv` with server session installation. It adds
+`//+stls` for `tlsListenerGrant` (`@servr195`) and `tlsListenerContext`
+(`@servr196`). Before bind, they check the grant, require TLS 1.3
+and a matching server identity, and disable caching and tickets.
+
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag
 table. It selects the live extension, test fixture, or native test
