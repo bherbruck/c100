@@ -620,6 +620,17 @@ i32 main(){
 
 
 def fixtures():
+    # A typedef first introduced by a synchronous check has block scope.
+    # Test both the next assertion and the binding after that assertion.
+    yield "scoped_views", """module views;
+i32 main(){
+    i32[2] a=[20,22];
+    #check(view(a,0,1)[0]==20);
+    #check(view(a,1,2)[0]==22);
+    auto both=view(a,0,2);
+    return both[0]+both[1];
+}
+""", 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
     yield "tags", TAGS, 42
