@@ -108,6 +108,120 @@ i32 main(){
 POINTER_ALIAS_TRAP = POINTER_ALIASES.replace("saved(41)", "saved(0)")
 
 
+# A and B are equivalent. Strict has a different guard. Exercise
+# value copies, thin and borrowed dispatch, a mutable slot and an owner
+# whose saved array remains callable after free.
+CALLBACK_ROWS = """module slots;
+type A=fn(i32 n)->i32 #requires(n>0);
+type B=fn(i32 x)->i32 #requires(x>0);
+type Strict=fn(i32 x)->i32 #requires(x>1);
+type Table=A[2];
+type Pair=B[2];
+type Map=fn(A[2])->Table;
+type Inspect=fn(slice<A>)->i32;
+type Write=fn_ref(slice_mut<A>)->i32;
+type Edit=fn(mut Table*)->i32;
+type Take=fn(own Table*)->i32;
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+i32 strict(i32 n) #requires(n>1){return n+2;}
+Pair reverse(B[2] row){return [row[1],row[0]];}
+i32 read(slice<B> row){return row[0](43);}
+i32 write(slice_mut<B> row){row[0]=inc;return row[1](41);}
+i32 apply(Write w,slice_mut<A> row){return w(row);}
+i32 edit(mut Pair* p){
+    auto old=*p;
+    auto slot=&mut (*p)[0];
+    *slot=dec;
+    return old[0](41);
+}
+i32 consume(own Pair* p){
+    Pair row=*p;
+    free(p);
+    return row[0](43);
+}
+T id<T>(T value){return value;}
+i32 main(){
+    Table original=[inc,dec];
+    auto first=id::<Table>(original);
+    auto second=id::<Pair>(first);
+    auto extra=id::<Strict[2]>([strict,strict]);
+    #check(extra[0](40)==42);
+    Map turn=reverse;
+    auto reversed=turn(second);
+    Inspect inspect=read;
+    #check(inspect(view(reversed,0,2))==42);
+    auto set=write;
+    #check(apply(borrow_fn(set),view_mut(reversed,0,2))==42);
+    #check(reversed[0](41)==42 && original[0](41)==42);
+    Edit change=edit;
+    #check(change(&mut reversed)==42 && reversed[0](43)==42);
+    auto heap=alloc(reversed);
+    Take take=consume;
+    return take(move heap);
+}
+"""
+CALLBACK_ROWS_TRAP = CALLBACK_ROWS.replace("free(p);\n    return row[0](43);",
+                                           "free(p);\n    return row[0](0);")
+CALLBACK_TAG_ROWS = """module dispatch;
+type A=fn(i32)->i32;
+type B=fn(i32)->i32;
+type Table=A[2];
+type Other=B[2];
+type Read=fn(Table*)->i32;
+type Choice=Option<A[2]>;
+type Pick=Option<B[2]>;
+i32 inc(i32 n){return n+1;}
+i32 dec(i32 n){return n-1;}
+i32 consult(Other* p){return (*p)[0](41);}
+Choice wrap(Pick input){return input;}
+Result<i32,Table> pass(Result<i32,Other> answer){return Ok(answer?);}
+i32 main(){
+    Table data=[inc,dec];
+    Read read=consult;
+    #check(read(&data)==42);
+    Choice saved=Some(data);
+    auto copy=wrap(saved);
+    auto p=&mut data;
+    (*p)[0]=dec;
+    match(copy){
+        Some(row)=>{#check(row[0](41)==42);}
+        None=>{return 0;}
+    }
+    match(pass(Err(data))){
+        Ok(n)=>{return -1;}
+        Err(row)=>{return row[0](43);}
+    }
+}
+"""
+# An inferred callback row typedef must precede the matrix that uses it.
+CALLBACK_MATRIX = """module local_rows;
+type A=fn(i32)->i32;
+type B=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+i32 dec(i32 n){return n-1;}
+type Table=A[2];
+type Pair=B[2];
+type Matrix=Table[2];
+i32 main(){
+    Matrix grid=[[inc,inc],[inc,inc]];
+    auto p=&mut grid;
+    auto row=&mut (*p)[1];
+    (*row)[0]=dec;
+    return grid[1][0](43);
+}
+"""
+CALLBACK_WIDE = """module large;
+type A=fn(i32)->i32;
+type B=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+i32 dec(i32 n){return n-1;}
+type Wide=A[257];type Alt=B[257];
+void update(mut Alt* x){(*x)[256]=inc;}
+i32 main(){Wide a=[""" + ",".join(["dec"]*257) + """];update(&mut a);return a[256](41);}
+"""
+
+
 POINTER_TRAP = """module callback_trap;
 type Read=fn(i32* p,i32 n)->i32 #requires(n>0);
 i32 get(i32* p,i32 n)#requires(n>0){return *p;}
@@ -116,6 +230,19 @@ i32 main(){i32 x=42;Read f=get;return f(&x,0);}
 
 POINTER_ERRORS = {
     "E0400": [
+        "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(A[2])->i32;"
+        "i32 g(B[3] v){return 0;}i32 main(){F f=g;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(slice<A>)->i32;"
+        "i32 g(slice_mut<B> v){return 0;}i32 main(){F f=g;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;type F=fn(slice<A>)->i32;"
+        "i32 g(slice<B> v){return 0;}i32 main(){F f=g;return 0;}",
+        "type A=fn(i32 n)->i32 #requires(n>0);type B=fn(i32 x)->i32 #requires(x>1);"
+        "type F=fn(A[2])->i32;i32 g(B[2] v){return 0;}i32 main(){F f=g;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;type Row=A[2];type Pair=B[2];"
+        "i32 g(Row* v){Pair* p=v;return 0;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32 #pure;Option<A[2]> g(Option<B[2]> x){return x;}",
+        "type A=fn(i32)->i32;type B=fn(i32)->i32;type Row=A[2];type Pair=B[2];"
+        "i32 g(Row* v){mut Pair* p=v;return 0;}",
         "type A=fn(i32 n)->i32 #requires(n>0);type B=fn(i32 x)->i32 #requires(x>1);"
         "type F=fn(mut Option<A>*)->i32;i32 sink(mut Option<B>* p){return 0;}"
         "i32 main(){F f=sink;return 0;}",
@@ -136,6 +263,9 @@ POINTER_ERRORS = {
         "void put(i32* x){}i32 main(){Write f=put;return 0;}",
     ],
     "E0500": [
+        "type A=fn(i32)->i32;type Row=A[2];void bad(mut Row* p){auto q=&mut (*p)[0];auto f=(*p)[1];*q=f;}",
+        "type A=fn(i32)->i32;type Row=A[2];void bad(own Row* p){auto q=&(*p)[0];free(p);auto v=*q;}",
+        "type A=fn(i32)->i32;type Row=A[2];void bad(Row* p){auto q=&mut (*p)[0];}",
         "type A=fn(i32)->i32;type B=fn(i32)->i32;type F=fn(own A*)->i32;"
         "i32 sink(own B* p){free(p);return 0;}i32 add(i32 n){return n+1;}"
         "i32 main(){F f=sink;own A* p=alloc(add);auto loan=&*p;auto n=f(move p);return (*loan)(n);}",
@@ -654,6 +784,14 @@ TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
 def thin_checks(src, out):
     compare(src, out, POINTER_CALLS)
     compare(src, out, POINTER_LAYOUTS)
+    compare(src, out, CALLBACK_ROWS)
+    # Ten functions and one borrowed adapter. Table and Pair share id,
+    # while the stricter predicate requires a separate instance.
+    assert run(STAGES[-1], "emit-c", src)[0].count(b"{p(") == 13
+    compare(src, out, CALLBACK_ROWS_TRAP, b"T0004")
+    compare(src, out, CALLBACK_TAG_ROWS)
+    compare(src, out, CALLBACK_WIDE)
+    compare(src, out, CALLBACK_MATRIX)
     compare(src, out, POINTER_ALIASES)
     compare(src, out, POINTER_ALIAS_TRAP, b"T0004")
     compare(src, out, POINTER_TRAP, b"T0004")

@@ -104,10 +104,46 @@ Synchronous callback aliases take data,
 or [borrowed callback](seed-borrowed.md) parameters and return data,
 a thin callback or `void`. A pointer parameter adds its pointee to the
 signature dependencies, including when the pointee is another callback.
-When a signature itself contains a callback sequence, use the same
-element declaration on both sides of the signature. The seed treats
-such nested sequence types by identity. A borrowed `fn_ref`
-can only appear as a parameter. [Captureless lambdas](seed-lambdas.md)
+A callback can itself take an array or slice of thin functions.
+Equivalent callback declarations are interchangeable when the array
+length or slice access mode also matches. This applies to pointers to
+a whole callback array and to arrays stored inside a tag.
+
+```c100
+module slots;
+type Op = fn(i32) -> i32;
+type Step = fn(i32) -> i32;
+type Table = Op[2];
+type Pair = Step[2];
+type Edit = fn(mut Table*) -> void;
+
+i32 inc(i32 n) { return n + 1; }
+i32 dec(i32 n) { return n - 1; }
+void patch(mut Pair* p) { (*p)[1] = inc; }
+
+i32 main() {
+    Table slots = [dec, dec];
+    Edit update = patch;
+    update(&mut slots);
+    return slots[1](41);
+}
+```
+
+A generic instance for `Table` can also serve `Pair`. The compiler looks
+up candidate instances by array length, then compares the complete
+element signatures. A different guard requires a separate instance.
+Changing a guard on only one of two previously interchangeable aliases
+can break an assignment. Live reload rejects that edit and keeps the
+previous code. A consistent change to the callable interface requires
+restarting the session.
+
+For multidimensional tables, keep the same row type on both sides of a
+conversion. The alias comparison applies to direct callback elements.
+When addressed, callback arrays of up to 256 elements use one interned
+row per element declaration. They share the 8,192 row limit with wide
+and nested arrays.
+
+A borrowed `fn_ref` can only appear as a parameter. [Captureless lambdas](seed-lambdas.md)
 can supply thin callback slots.
 [Capturing lambdas](seed-lambdas.md#explicit-captures) can use thin
 callbacks but cannot themselves occupy such a slot.
