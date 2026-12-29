@@ -642,6 +642,7 @@ i32 main(){
                               wrong_type.split(b"\n")[0]+b"\nR27\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0400 at [0,1)\nR32\n", b"1E0400 at [0,1)\nTi32 bool\n",
                               b"1E0400 at [0,1)\nR77\n", b"1E0400 at [0,1)\nR034\n",
+                              b"1E0401 at [0,1)\nR2\n", b"1E0401 at [0,1)\nR01\n",
                               b"1E0400 at [0,1)\nTi32 cold task!\n",
                               b"1E0400 at [0,1)\nTi32 join hand\n",
                               b"1E0400 at [0,1)\nTjoin handle i32\n",
