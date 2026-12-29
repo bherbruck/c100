@@ -1296,7 +1296,7 @@ const i32 WIDE_RANK = 512 + 8192;
 bool addressable(i32 k) {
     if (tagged(k)) { return true; }
     while (arrayType(k)) { k = arrayElement(k); }
-    return scalarPayload(k) || recordType(k) || irThin(k);
+    return rowPayload(k) || recordType(k) || irThin(k);
 }
 
 i32 addressType(i32 access, i32 item) {
@@ -1422,7 +1422,7 @@ i32 unpackElement(i32 k) {
     if (k > CALLBACK_BASE && k < CALLBACK_BASE + TOKEN_CELLS) { return CALLBACK_BASE - k; }
     return k;
 }
-bool elementType(i32 k) { return k < 0 || scalarPayload(k) || recordType(k) || arrayType(k); }
+bool elementType(i32 k) { return k < 0 || rowPayload(k) || recordType(k) || arrayType(k); }
 i32 arrayElement(i32 k) {
     i32 rank=(k-ARRAY_BASE)/256;
     if (wideArray(k)) { rank=rank-8192; }
@@ -1457,9 +1457,9 @@ i32 cells(i32 k) {
         width=width*arrayLength(k);
         k=arrayElement(k);
     }
-    // Only scalar-leaf tags are admitted in arrays. Their complete
-    // union width is known before record dependencies are resolved.
-    if (tagged(k) && scalarPayload(k)) { return width*tagCells(k); }
+    // Each admitted tagged element has a complete union width before
+    // record dependencies are resolved. Count even the inactive tail.
+    if (tagged(k) && rowPayload(k)) { return width*tagCells(k); }
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
         if (count < 0) { reject(200,k-STRUCT_BASE); }
@@ -1504,11 +1504,23 @@ const i32 TAG_LINK_RADIX = 16384;
 // Bits 14 and 15 are the transform visit state. Bit 16 certifies that
 // every leaf is scalar. Such a tag needs at most 49 logical cells,
 // independent of the number of shared branches in its type graph.
+// Bit 17 is disjoint from bit 16. It identifies a tag whose leaves
+// are scalars or fixed scalar rows, including at least one row. Such
+// tags retain the aggregate depth bound and full logical layout cost.
 const i32 TAG_SCALAR = 65536;
+const i32 TAG_ROWS = 131072;
 const i32 SCALAR_TAG_DEPTH = 48;
 bool scalarPayload(i32 k) {
+    if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)/TAG_SCALAR%2==1; }
+    return scalar(k);
+}
+bool rowPayload(i32 k) {
     if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)>=TAG_SCALAR; }
     return scalar(k);
+}
+bool rowAlternative(i32 k) {
+    if (arrayType(k)) { return scalar(sequenceLeaf(k)); }
+    return rowPayload(k);
 }
 // The last cell before the tag table records how many sequence
 // typedefs are visible at file scope, independent of the block stack.
@@ -1590,6 +1602,8 @@ i32 internTag(i32 a, i32 b, i32 t) {
     if (scalarPayload(a) && (b==0 || scalarPayload(b))) {
         limit=SCALAR_TAG_DEPTH;
         flag=TAG_SCALAR;
+    } else {
+        if (rowAlternative(a) && (b==0 || rowAlternative(b))) { flag=TAG_ROWS; }
     }
     if (depth>=limit && reg(DIAGNOSTIC_SITE)<0) { expansionLimit(-reg(DIAGNOSTIC_SITE),-limit); }
     if (depth>=limit) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,limit,depth+1); }
@@ -1875,7 +1889,7 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             stride=stride*cast<u64>(arrayLength(inner));
             inner=arrayElement(inner);
         }
-        if (tagged(inner) && scalarPayload(inner)) { stride=stride*cast<u64>(tagCells(inner)); }
+        if (tagged(inner) && rowPayload(inner)) { stride=stride*cast<u64>(tagCells(inner)); }
         else { if (!scalar(inner) && !irThin(inner)) { return 0; } }
     }
     i32 arrayKey=payloadEnd(t)+1;
@@ -2777,7 +2791,7 @@ void publishSequence(i32 k) {
     if (tagged(k)) { u64 size = layoutCells(k,at()); }
     // A later hoisted matrix may depend on this row. Emit even a
     // reused typedef at file scope before its first dependent array.
-    bool hoist=(arrayType(k) || (tagged(k) && scalarPayload(k))) &&
+    bool hoist=(arrayType(k) || (tagged(k) && rowPayload(k))) &&
                cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
     if (hoist) {
         if (!newArrayWrapper(k)) { return; }

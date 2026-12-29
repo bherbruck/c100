@@ -173,7 +173,9 @@ Larger declarations are checked without allocating storage
 and cannot be used as values. This includes record fields and tagged
 alternatives with oversized scalar or thin callback arrays. Each stored
 fixed array occupies at most 16,384 guest cells, counting the full width
-of records and nested arrays.
+of records and nested arrays. A tagged element reserves the full width
+of its larger payload and one discriminant. This includes packed byte
+arrays inside `Option` or `Result` slots.
 Tasks, async callbacks, async templates and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 

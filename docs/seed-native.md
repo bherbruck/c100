@@ -42,20 +42,26 @@ return. The ordinary semantic checker runs. The emitter preserves
 verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
-fixed arrays of integers, floats, Booleans, enums, records or scalar-leaf
-tagged values, and borrowed views. For example, `Option<i32>[2]` and
+fixed arrays of integers, floats, Booleans, enums, records or tagged
+values with scalar or fixed scalar-array leaves, and borrowed views.
+For example, `Option<i32>[2]` and
 `slice_mut<Result<Option<u8>,u8>>` use the same element layout as a
 standalone tagged value. Each array element reserves one discriminant
 plus its largest payload, even for `None`. A typed row can start with
 `None` or a constructor. An inferred row needs a typed element first.
-Arrays and views whose tagged element contains a record, array or
-callback remain outside this subset. A fixed array can itself be the element of another array or a view.
+A tagged element may include a fixed array of scalars or a matrix
+of such rows. For example, `Option<u8[9]>[2]` uses 20 logical cells
+including the two discriminants. The usual 32-level aggregate depth
+limit applies. Tagged elements containing records, callbacks or arrays
+whose own leaves are tagged remain outside this subset.
+
+A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. Each stored record or fixed array can
 use up to 16,384 logical cells. A record also needs to fit in 1,023
 storage words. An unused record or tag declaration can contain larger
-scalar, scalar-leaf tagged and thin callback arrays
-up to the target address limit. The checker validates every field and
+scalar, supported tagged and thin callback arrays up to the target
+address limit. The checker validates every field and
 alternative, including the discriminant, without allocating LLVM storage
 for the layout. Arrays of records still have the stored array limit.
 Each byte counts as one logical cell. Against the function's 1,024

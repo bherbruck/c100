@@ -157,6 +157,13 @@ def resources(cli, zero):
             arrays_ok(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}")
         for count in (8193, 12288):
             arrays_refused(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}", b"Pair", count*2)
+        # Count the complete inactive row of an Option. Byte packing
+        # never reduces the logical width under a discriminant.
+        arrays_ok("void f(Option<u8[1023]>[16] a){}")
+        arrays_refused("void f(Option<u8[1024]>[16] a){}", b"Option", 16400)
+        arrays_refused("void f(Option<u8[16384]>[1] a){}", b"Option", 16385)
+        arrays_ok("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[2340] a){}")
+        arrays_refused("type Row=u8[3];type R=Result<Row[2],u32>;void f(R[2341] a){}", b"R", 16387)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -244,6 +251,8 @@ def resources(cli, zero):
             arrays_ok("void f(" + "Option<"*depth + "u8" + ">"*depth + " x){}")
         capacity(check("void f(" + "Option<"*49 + "u8" + ">"*49 + " x){}"), "tagged-type-depth", 48, 49)
         capacity(check("void f(" + "Option<"*33 + "u8[1]" + ">"*33 + " x){}"), "tagged-type-depth", 32, 33)
+        arrays_ok("void f(" + "Option<"*32 + "u8[1]" + ">"*32 + "[2] x){}")
+        capacity(check("void f(" + "Option<"*33 + "u8[1]" + ">"*33 + "[2] x){}"), "tagged-type-depth", 32, 33)
         grid = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(32))
         check(grid, status=0)
         grid += "type A33=A32[1];"
