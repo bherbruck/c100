@@ -264,17 +264,28 @@ i32 main(){return run(0);}
 MATRIX_ALIAS_TRAP = MATRIX_ALIASES.replace("return run(0);", "return run(4);")
 
 
-# Keep each literal and postfix walk within the expression budget
-# while converting through two full-rank callback aliases.
-def deep_callbacks(depth):
-    rows = "".join(f"type A{i+1}=A{i}[1];type B{i+1}=B{i}[1];" for i in range(depth))
-    return ("module deep;type A0=fn(i32)->i32;type B0=fn(i32)->i32;" + rows +
-            "i32 inc(i32 n){return n+1;}" +
-            f"B{depth} copy(A{depth} x){{return x;}}i32 main(){{" +
-            f"A{depth//2} inner=" + "["*(depth//2) + "inc" + "]"*(depth//2) + ";" +
-            f"A{depth} a=" + "["*(depth-depth//2) + "inner" + "]"*(depth-depth//2) + ";" +
-            "auto b=copy(a);auto row=b" + "[0]"*(depth//2) + ";" +
-            "return row" + "[0]"*(depth-depth//2) + "(41);}")
+def deep_rows(depth, *, local=False, scalar=False):
+    """Keep each literal and postfix walk within the expression budget."""
+    leaf = "i32" if scalar else "fn(i32)->i32"
+    text = ["module deep;", f"type A0={leaf};type B0={leaf};"]
+    text.extend(f"type A{i+1}=A{i}[1];type B{i+1}=B{i}[1];" for i in range(depth))
+    if not scalar:
+        text.append("i32 inc(i32 n){return n+1;}")
+    if not local:
+        text.append(f"B{depth} copy(A{depth} x){{return x;}}")
+    text.append("i32 main(){")
+    value = "42" if scalar else "inc"
+    for i in range(0, depth, 64):
+        chunk = min(64, depth-i)
+        text.append(f"A{i+chunk} x{i}=" + "["*chunk + value + "]"*chunk + ";")
+        value = f"x{i}"
+    text.append(f"B{depth} b=" + (value if local else f"copy({value})") + ";")
+    value = "b"
+    for i in range(0, depth, 64):
+        text.append(f"auto y{i}=" + value + "[0]"*min(64, depth-i) + ";")
+        value = f"y{i}"
+    text.append("return " + value + (";}" if scalar else "(41);}"))
+    return "".join(text)
 
 
 CALLBACK_WIDE = """module large;
@@ -891,8 +902,10 @@ def thin_checks(src, out):
     # Eight ordinary functions and one id body shared by Grid and Table.
     assert run(STAGES[-1], "emit-c", src)[0].count(b"{p(") == 9
     compare(src, out, MATRIX_ALIAS_TRAP, b"T0004")
-    for depth in (33, 128):
-        compare(src, out, deep_callbacks(depth))
+    for depth in (33, 129, 254):
+        compare(src, out, deep_rows(depth))
+    compare(src, out, deep_rows(255, local=True))
+    compare(src, out, deep_rows(256, local=True, scalar=True))
     compare(src, out, POINTER_ALIASES)
     compare(src, out, POINTER_ALIAS_TRAP, b"T0004")
     compare(src, out, POINTER_TRAP, b"T0004")

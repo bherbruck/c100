@@ -334,8 +334,10 @@ takes an independent snapshot and `*p = copy;` replaces the full array.
 An indexed read computes the address before evaluating the index, then
 checks the bound and loads the element from the original storage.
 
-Use a type alias for each row shape. Materialized arrays allow up to
-128 dimensions and 2,048 logical cells across all dimensions. Each
+Use a type alias for each row shape. A local scalar array can use all
+256 levels of the resolved type. Passing it by value allows 255
+dimensions, or 254 through a pointer parameter. The same 2,048-cell
+budget applies across all dimensions. Each
 subscript checks its own bound before evaluating the next index. The
 following function takes an exclusive loan of a complete table and
 writes through a view of its second row.

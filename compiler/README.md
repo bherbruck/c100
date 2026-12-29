@@ -378,9 +378,10 @@ including arrays inside `Option` and `Result`. Nested arrays use a type
 alias for each inner dimension. For example, `type Row=u8[3];` and
 `type Grid=Row[2];` define a six-cell grid. Indexing checks each dimension
 separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
-its storage. Stored arrays support up to 128 dimensions. The 8,192-entry
-row type table is shared by array types used as elements of arrays or
-slices and element types of arrays with 257 through 2,048 elements.
+its storage. Stored arrays use the same 256-edge type limit as aliases.
+The 8,192-entry row type table is shared by array types used as
+elements of arrays or slices and element types of arrays with 257
+through 2,048 elements.
 For the latter, repeated uses share one entry per element type and
 256-element length band.
 
@@ -396,24 +397,28 @@ an opaque declaration for such records and tagged types.
 An unused scalar array alias can describe up to 256 dimensions and
 `2^60 - 1` cells without allocating a value. The resolved type path
 also counts each record field, tag, pointer, slice and function
-signature toward the 256-edge language limit. An array of
-`fn(i32)->i32` therefore allows at most 255 dimensions in an alias.
-The independent 128-dimensional storage limit is lower than the C99
-compiler's limit. Declare the inner rows first. Each unresolved forward
+signature toward the 256-edge language limit. A local scalar array
+can use all 256 dimensions. A local array of `fn(i32)->i32` can use
+255. Passing either by value uses another edge for the enclosing
+function, so the maxima are 255 and 254 respectively. The compiler
+reports `E0400` at the overflowing declaration.
+
+Declare the inner rows first. Each unresolved forward
 row traverses three syntax nodes in the resolver's separate 256-node
 budget. For example, a chain ending in `type A0=i32;` permits 84 forward
 rows and rejects 85. Expression nesting and postfix operations also
-retain their own bounds. Layout
-checking performs division before multiplication to catch overflow.
+retain their own bounds.
+
+Layout checking performs division before multiplication to catch overflow.
 The compiler records each oversized dimension on its bracket token,
 outside the packed value IDs. The editor can display the exact type.
 A record field or an `Option` or `Result` alternative can describe such
 an array too. For example, `type L=u8[1048576]; type T=Option<L>;`
 declares a 1,048,577-cell layout without allocating it. If an array exceeds
-either storage limit, the containing record or tag also has no runtime
-representation. This includes a one-cell array with more than 128 dimensions.
+the storage limit, the containing record or tag also has no runtime
+representation.
 Callback signature cycles remain errors. Trying to store a wide array
-directly reports `E0200` with the requested width or rank. Arrays of records
+directly reports `E0200` with the requested width. Arrays of records
 still need a materializable layout. The 64-field and 32-level limits still
 apply to record declarations.
 
@@ -1194,8 +1199,10 @@ from the hash chain link. Array IDs store the low eight bits of length
 minus one. Above 256 elements, the interned row pairs the element ID with
 the upper three bits of that length code. The chain link uses the low 14
 bits of the second row word, including zero for the end of a chain.
-The lookup compares both keys before reusing a rank. The largest encodable array type ID is 812,670,975, below the first
-slice ID of 900,000,000.
+Bits 14–16 carry the upper length bits and bits 17–25 cache the
+element's dimension count (0 through 256). The lookup compares both
+keys before reusing a rank. The largest encodable array type ID is
+812,670,975, below the first slice ID of 900,000,000.
 
 Pointers use compact element ranks for arrays. The maximum payload
 271,736,831 fits the stride of 280,000,000. Ownership and the two loan
