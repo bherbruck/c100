@@ -1404,11 +1404,17 @@ def freestanding(cli, zero):
             source.write_text("module sample; " + body)
             compare(source, *flags, code=code)
 
-        # The standalone profile accepts only slice entries. A hosted
-        # main must not pass through an ordinary JSON check by mistake.
-        source.write_text("module sample; i32 main(){return 0;}")
-        report = json.loads(run(cli, "check", source, *flags, status=1))
-        assert report["diagnostics"][0]["code"] == "E0400"
+        main = "i32 main(){return -17;}"
+        reader = "i32 bytes_main(slice<u8> data){return 1;}"
+        source.write_text("module sample; " + main)
+        for target in targets:
+            compare(source, "--target", target, *flags)
+        dep.write_text(valid + " i32 main(){return 0;}")
+        source.write_text("module sample; import helper; i32 main(){return helper.n();}")
+        compare(source, *flags, "--root", root)
+        for body in (main + reader, reader + main):
+            source.write_text("module sample; " + body)
+            compare(source, *flags, code="E0400")
 
         # A hosted check accepts this helper. The direct transform
         # emitter rejects its layout while charging the function frame.
