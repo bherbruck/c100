@@ -14,6 +14,11 @@ typedef enum {
     K_FLOAT, K_FLOAT_CAST, K_PARALLEL
 } Op;
 
+/* K_PARALLEL always reads its worker from a and five arguments from b.
+ * For a pair, dst is the second direct worker slot. Only a cancellable
+ * batch needs an actual result slot. */
+enum { BATCH_MAP, BATCH_TRY, BATCH_PAIR };
+
 /* Every operation belongs to its function's source. Store the source once
  * in Function.origin and retain both full file-relative byte offsets. */
 typedef struct { uint32_t start, end; } InsRange;

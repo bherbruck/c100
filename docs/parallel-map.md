@@ -18,7 +18,7 @@ The [self-hosted stages](seed-parallel-map.md) can also check and build the exam
 
 ## Parallel blocks
 
-Use a block to apply one worker to two scalar inputs and publish two
+Use a block to run two independent scalar jobs and publish their
 results after a single implicit join. This is a synchronous operation.
 Save the following as `pair.c100` and run `c100 run pair.c100 --threads`
 on Linux x86-64, or use `c100 interpret pair.c100` for serial replay.
@@ -26,8 +26,11 @@ on Linux x86-64, or use `c100 interpret pair.c100` for serial replay.
 ```c
 module pair;
 
-#pure #terminates i32 job(i32 n) #requires(n < 100) {
+#pure #terminates i32 increment(i32 n) #requires(n < 100) {
     return n + 1;
+}
+#pure #terminates i32 advance_two(i32 n) #requires(n < 99) {
+    return n + 2;
 }
 
 i32 main() {
@@ -36,10 +39,10 @@ i32 main() {
     i32 left = 0;
     i32 right = 0;
     parallel {
-        left = job(a);
-        right = job(b);
+        left = increment(a);
+        right = advance_two(b);
     }
-    #check(left == 32 && right == 10);
+    #check(left == 32 && right == 11);
     return 0;
 }
 ```
@@ -51,19 +54,24 @@ Neither destination may be a source, including the other arm's source.
 Reads must respect active exclusive loans. Writes must respect all live
 loans, including captures by reference. Neither arm can use a captured
 binding, an expression, a field or a subscript. Both worker names must
-resolve directly to the same synchronous unary `#pure #terminates`
-function. Input types must match the parameter and output types must
-match the return type. All ordinary batch effects and limits apply.
+resolve directly to synchronous unary `#pure #terminates` functions.
+The arms may name different workers or reuse one. Both must accept
+the same scalar input type and return the same scalar result type.
+Preconditions and source spans belong to each function independently.
+All ordinary batch effects and limits apply.
 
 The caller copies the two inputs in source order into private storage.
 The checked map requests two workers and stages both results privately.
-A worker trap preserves both destinations. If both workers trap, the
-first arm wins with its original worker span. Launch or join failure
+Each claimed index selects its worker, even when the inputs are equal
+or both jobs run on one lane. A worker trap preserves both destinations.
+If both workers trap, the first arm wins with its original worker span.
+Launch or join failure
 uses the whole block span. Only a successful join reaches the two
 scalar stores, with no intervening user code. Both stores invalidate
 previous proof facts. The proof inventory reports the batch obligation
 as unknown. The binding index records one `parallel_map` operation with
-two-element array types and `defaultWorkers` equal to 2.
+two-element array types and `defaultWorkers` equal to 2. If the arms
+differ, the [index](seed-mcp.md) also reports `secondWorker`.
 
 The interpreter and `--serial` run the same jobs in order. Native worker
 selection follows the [ordinary map rules](seed-parallel-map.md).
@@ -71,10 +79,8 @@ Live calls hold one generation for both jobs through publication.
 The block does not suspend the caller or produce handles. The broader
 structured concurrency work in [#13](https://github.com/bherbruck/c100/issues/13)
 still needs asynchronous admission, cancellation and general joins.
-For different worker bodies today, use an explicit
-[checked dispatcher](#dispatching-different-jobs). A future compiler
-dispatcher could use that same indexed protocol to select each arm
-without adding a second join or allowing arbitrary shared state.
+For larger batches or jobs requiring explicit data marshalling, use
+a [checked dispatcher](#dispatching-different-jobs).
 
 ## Indexed parallel loops
 

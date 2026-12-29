@@ -16,6 +16,10 @@ typedef void (*MapJob)(Machine *, uint64_t *result, uint64_t *args);
 void rt_parallel(Machine *m, MapJob job, const uint64_t *args,
                  uint64_t start, uint64_t end);
 
+/* Two checked scalar jobs, selected by claim index. Their function
+ * pointers remain valid until the complete batch has joined. */
+void rt_parallel_pair(Machine *, MapJob, MapJob, const uint64_t *, uint64_t, uint64_t);
+
 /* A None result requests cancellation. The lowest cancelled index (or
  * count on success) becomes the Result payload in checked IR. An earlier
  * trap takes precedence, exactly as in a serial scan. */
@@ -23,6 +27,7 @@ uint64_t rt_parallel_try(Machine *m, MapJob job, const uint64_t *args,
                          uint64_t start, uint64_t end);
 
 #ifdef C100_SHARED
+void rt_parallel_pair_serial(Machine *, MapJob, MapJob, const uint64_t *, uint64_t, uint64_t);
 void rt_parallel_serial(Machine *, MapJob, const uint64_t *, uint64_t, uint64_t);
 uint64_t rt_parallel_try_serial(Machine *, MapJob, const uint64_t *, uint64_t, uint64_t);
 #endif

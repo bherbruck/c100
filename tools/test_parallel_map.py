@@ -29,7 +29,33 @@ def check_paths(code, trap=None):
             assert run(exe,status=expected).stderr==reference
 
 
+def pair_live(flags):
+    from test_seed_parallel_map import PAIR_DISTINCT
+    program = PAIR_DISTINCT.split("#check(left")[0] + "return left+right;}"
+    src.write_text(program)
+    with subprocess.Popen([CC, "live", src, *flags], cwd=ROOT, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        def request(command):
+            print(command, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+        try:
+            assert json.loads(proc.stdout.readline())["ok"]
+            assert request("call main")["value"] == 43
+            src.write_text(program.replace("n+2", "n+3"))
+            edited = request("reload 1")
+            assert edited["ok"] and edited["revision"] == 2, edited
+            assert request("call main")["value"] == 44
+            src.write_text(program.replace("other(b)", "other(left)"))
+            assert not request("reload 2")["ok"]
+            assert request("call main")["value"] == 44
+        finally:
+            if proc.poll() is None:
+                print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=15) == 0
+
+
 def live(flags):
+    pair_live(flags)
     source = SAMPLE.split("#check")[0] + "return cast<i32>(output[0]);}"
     src.write_text(source)
     with subprocess.Popen([CC,"live",src,*flags], cwd=ROOT, text=True,

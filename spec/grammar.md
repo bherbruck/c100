@@ -61,8 +61,9 @@ arm        = ID "=" ID "(" ID ")" ";" ;
 ```
 
 Only the prefix `parallel { ID =` in statement position selects this
-form. Both arms must resolve to the same named unary worker. Sources
-are scalar locals or parameters, and the two distinct destinations
+form. Both arms resolve to named unary workers, which may be different
+functions with matching scalar input and output types. Sources are
+scalar locals or parameters, and the two distinct destinations
 must be writable and disjoint from both sources. The closing brace
 joins the batch. See [parallel blocks](../docs/parallel-map.md#parallel-blocks)
 for type, effect, trap and publication rules.

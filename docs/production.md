@@ -158,7 +158,8 @@ both optimization settings. Keep timing separate from CI correctness.
 - [ ] [#13](https://github.com/bherbruck/c100/issues/13) Add structured
   CPU work with linear handles, bounded admission and replay. Keep the
   cooperative executor responsive while joining. A compiler-generated
-  dispatcher still needs capture checking and typed results. Extend
+  dispatcher covers two named scalar workers. Broader scopes still
+  need capture checking and heterogeneous result types. Extend
   the [async join prototype](seed-async.md#async-worker-join-prototype)
   to general admission, independent I/O, multiple waiters, live
   generation ownership and equivalent execution in all backends.
@@ -209,7 +210,7 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
 - [x] [#14](https://github.com/bherbruck/c100/issues/14) Infer a [fixed array result](parallel-map.md#returning-a-fixed-array) for `auto output = parallel_map(input, worker);` and charge its frame storage once. Check worker traps, loans, effects and mixed scalar widths.
 - [x] [#11](https://github.com/bherbruck/c100/issues/11) Prove [disjoint input and output views](parallel-map.md#disjoint-views-of-one-fixed-array) with literal bounds on one named fixed array for both map operations. Preserve the loans through later arguments and the join.
-- [x] [#13](https://github.com/bherbruck/c100/issues/13) Join [two scalar assignments](parallel-map.md#parallel-blocks) to the same checked worker in one synchronous block. Check active loans, stale proofs, deterministic traps, both destinations on failure, serial replay and live reload.
+- [x] [#13](https://github.com/bherbruck/c100/issues/13) Join [two scalar assignments](parallel-map.md#parallel-blocks) in one synchronous block, including two distinct workers with matching signatures. Check active loans, stale proofs, reverse-order traps, both destinations on failure, partial thread startup, serial replay and live reload.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Exercise [shared-memory completion](seed-async.md#waiting-for-shared-memory-work) in the private FIFO prototype with two real Linux threads. Cancel the coordinator, reject early retirement and drain after worker loss or partial clone.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Test a [private async join prototype](seed-async.md#async-worker-join-prototype) on two real pooled processes. Require timer progress during pending jobs, ordered cancellation drain, exact trap selection and complete reaping on partial launch.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Dispatch [different scalar jobs](parallel-map.md#dispatching-different-jobs) within a bounded synchronous map. Check ordered replies before publication and test cancellation, traps, worker creation, serial replay and live rollback.

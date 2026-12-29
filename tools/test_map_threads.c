@@ -98,6 +98,48 @@ static void meet(void) {
     assert(!rc || rc == PTHREAD_BARRIER_SERIAL_THREAD);
 }
 
+/* Equal arguments force dispatch by arm. A serial fallback cannot
+ * pass the barrier, and neither worker sees the caller's Machine. */
+static void first_arm(Machine *m, uint64_t *out, uint64_t *args) {
+    meet();
+    calculate(m,out,args);
+}
+
+static void second_arm(Machine *m, uint64_t *out, uint64_t *args) {
+    meet();
+    calculate(m,out,args);
+    ++*out;
+}
+
+static void pair_call(Machine *m, MapJob a, MapJob b, size_t n, size_t width, int live) {
+    uint64_t args[]={(uintptr_t)input,n,(uintptr_t)output,n,width};
+    if (setjmp(m->unwind)) return;
+    if (live) rt_parallel_pair_serial(m,a,b,args,BEGIN,END);
+    else rt_parallel_pair(m,a,b,args,BEGIN,END);
+}
+
+static void checked_pair(void) {
+    Machine m={0};
+    m.fuel=777;
+    input[0]=input[1]=3;
+    output[0]=output[1]=0;
+    assert(!pthread_barrier_init(&barrier,NULL,2));
+    pair_call(&m,first_arm,second_arm,2,2,0);
+    assert(!pthread_barrier_destroy(&barrier));
+    assert(!m.trap && m.fuel==777 && output[0]==16 && output[1]==17);
+    rt_clear(&m);
+    for (int live=0;live<=1;++live) {
+        for (int bad=0;bad<4;++bad) {
+            Machine denied={0};
+            pair_call(&denied,bad==0 ? NULL : unexpected,bad==1 ? NULL : unexpected,
+                      bad==2 ? 3 : 2,bad==3 ? 1 : 2,live);
+            assert(denied.trap==BOUNDS && denied.start==BEGIN && denied.end==END);
+            assert(output[0]==16 && output[1]==17);
+            rt_clear(&denied);
+        }
+    }
+}
+
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t done = PTHREAD_COND_INITIALIZER;
 static pthread_key_t marker;
@@ -330,6 +372,7 @@ static void failures(void) {
 int main(void) {
     alarm(60);
     invalid();
+    checked_pair();
     run(calculate, 1, C100_MAP_MAX_WORKERS, 0, 0, 0);
     run(calculate, N, 1, 0, 0, 0);
     run(calculate, C100_MAP_MAX_JOBS, C100_MAP_MAX_WORKERS, 0, 0, 0);

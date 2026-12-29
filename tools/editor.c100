@@ -1151,7 +1151,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=23; }
     if (code==301 || code==401) { limit=1; }
-    if (code==400) { limit=104; }
+    if (code==400) { limit=103; }
     if (code==500) { limit=33; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1590,7 +1590,6 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==101) { /* Expected the parallel for input */ lit(2362586219771870277); lit(7837331041908520052); lit(7584566991174447852); lit(245201006); return; }
         if (reason==102) { /* Expected a local parallel input */ lit(2362586219771870277); lit(8088943279484899425); lit(7584540261067815265); lit(245201006); return; }
         if (reason==103) { /* Expected independent parallel outputs */ lit(2362586219771870277); lit(7334599278900885353); lit(7843449304861129326); lit(8425042651529098853); lit(115); return; }
-        if (reason==104) { /* Expected the same parallel worker */ lit(2362586219771870277); lit(2363183705412433012); lit(2367089546928894192); lit(3944348432375); return; }
         if (reason==85) { /* Expected parallel_map(input, output, worker[, workers]) */ lit(2362586219771870277); lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(3222267460029512608); lit(6766600366770092960); lit(41); return; }
         if (reason==86) { /* Expected parallel_try_map(input, output, worker[, workers]) */ lit(2362586219771870277); lit(6906717971318354160); lit(7589061315683842420); lit(8425035347680655470); lit(7774831137404041968); lit(7774831137403631973); lit(11202787685); return; }
         if (reason==87) { /* parallel_map requires scalar elements */ lit(6906717971318354160); lit(7632412998792655085); lit(7050815259713270514); lit(8421053378525220978); lit(115); return; }
@@ -2065,7 +2064,7 @@ bool batchToken(i32 tag,i32 start,i32 last) {
 void batchHover(i32 tag) {
     emit(34);
     if (tag==NAV_PAIR) {
-        /* parallel { x = job(a); y = job(b); } | Same #pure #terminates worker, independent scalar outputs. Two workers, one join. */ lit(2367089546928894192); lit(7124598969432150139); lit(2340327860103442600); lit(9025474573136082922); lit(2540478163958906400); lit(8271935050409097968); lit(8593377366049010925); lit(7985587369413376367); lit(8421053071689003748); lit(8016912076112460192); lit(6071058590590581365); lit(8271898203652634615); lit(8058209870855804531); lit(767849);
+        /* parallel { x = f(a); y = g(b); } | Matching #pure #terminates signatures, independent scalar outputs. Two workers, one join. */ lit(2367089546928894192); lit(7012554336515264635); lit(2940430448996130217); lit(5566995630331450594); lit(2540486996604287585); lit(8271935050409097968); lit(8305146989897299181); lit(8343986688392672233); lit(7983689368086401068); lit(7837265668387615460); lit(8425042651529099617); lit(8065528566206961523); lit(7988965069429503474); lit(206118130978917);
         emit(34); return;
     }
     if (tag==NAV_FOR) {

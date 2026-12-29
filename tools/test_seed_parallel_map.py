@@ -434,6 +434,8 @@ i32 main(){
     return 0;
 }
 """
+PAIR_DISTINCT = PAIR.replace("i32 main()", """#pure #terminates i32 other(i32 n) #requires(n<99) {return n+2;}
+i32 main()""").replace("job(b)", "other(b)").replace("right==10", "right==11")
 PAIR_PACKED = """module packed;
 #pure #terminates u8 scale(bool b){if(b){return 255;}return 42;}
 #pure #terminates bool flip(u8 b){return b==42;}
@@ -454,6 +456,22 @@ i32 main(){
 
 
 def whole_cases():
+    yield "pair-distinct", PAIR_DISTINCT, 0
+    # Equal inputs still select the arm by claim index. Repeated batches
+    # must not retain the preceding table when the worker order changes.
+    yield "pair-switch", PAIR_DISTINCT.replace("    return 0;", """
+    parallel { left=other(b); right=job(b); }
+    #check(left==11 && right==10);
+    parallel { left=job(b); right=job(b); }
+    #check(left==10 && right==10);
+    return 0;"""), 0
+    yield "pair-bytes", PAIR_PACKED.replace("void run", """
+#pure #terminates u8 lower(bool b){if(b){return 1;}return 42;}
+void run""").replace("y=scale(b)", "y=lower(a)").replace("y==42", "y==1").replace(
+        "!a && b", "!a && !b"), 0
+    yield "pair-ordered", PAIR_DISTINCT.replace("#requires(n<100)", "#requires(n<31)").replace(
+        "#requires(n<99)", "#requires(n<9)"), "T0004"
+    yield "pair-second", PAIR_DISTINCT.replace("#requires(n<99)", "#requires(n<9)"), "T0004"
     yield "pair", PAIR, 0
     yield "pair-packed", PAIR_PACKED, 0
     yield "pair-trap", PAIR.replace("#requires(n<100)",
@@ -642,8 +660,14 @@ def pair_rejections(reject):
         ("i32 main()", "#noblock i32 main()", "E0600"),
     ):
         reject(PAIR.replace(old,new), code)
-    reject(PAIR.replace("i32 main()", "#pure #terminates i32 other(i32 n){return n;} i32 main()")
-           .replace("job(b)", "other(b)"), "E0400")
+    for worker in ("#pure i32 other(i32 n){return n;}",
+                   "#terminates i32 other(i32 n){return n;}",
+                   "#pure #terminates i32 other(u32 n){return 1;}",
+                   "#pure #terminates i32 other(i32 n,i32 m){return n;}",
+                   "#pure #terminates u8 other(i32 n){return 1;}"):
+        reject(PAIR.replace("i32 main()", worker + " i32 main()").replace("job(b)", "other(b)"), "E0400")
+    reject(PAIR.replace(PAIR_CALL, "auto f=job;" + PAIR_CALL.replace("job(b)", "f(b)")), "E0400")
+    reject(PAIR_DISTINCT.replace("other(b)", "other(left)"), "E0400")
     reject(PAIR.replace("i32 main()", "const i32 c=9; i32 main()").replace("job(b)", "job(c)"), "E0400")
     captured = PAIR_CALL.replace("left", "x").replace("right", "y")
     reject(PAIR.replace(PAIR_CALL, "auto f=fn[a,b](i32 x,i32 y)->i32{" +

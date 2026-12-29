@@ -7,7 +7,7 @@
 #include <string.h>
 
 typedef struct {
-    MapJob job;
+    MapJob job, second;
     const uint64_t *input;
     uint64_t *staged;
     size_t count, next, failed, running;
@@ -40,7 +40,7 @@ static void *work(void *arg) {
          * regions, unwind target or scheduler to the worker. */
         Machine m = {.depth = map->caller_depth};
         uint64_t option[2] = {0};
-        int trap = invoke(&m, map->job, map->input[i],
+        int trap = invoke(&m, i==1 && map->second ? map->second : map->job, map->input[i],
                           map->cancellable ? option : &map->staged[i]);
         /* None and traps compete by index. An earlier None replaces a
          * later trap with zero, but failed still prevents further claims. */
@@ -93,7 +93,7 @@ static int launch(Map *map, size_t width) {
     return error;
 }
 
-static uint64_t batch(Machine *m, MapJob job, const uint64_t *args,
+static uint64_t batch(Machine *m, MapJob job, MapJob second, const uint64_t *args,
                       uint64_t start, uint64_t end, int cancellable) {
     if (!job || !map_arguments(args)) rt_fail(m, BOUNDS, start, end);
     if (!args[1]) return 0;
@@ -107,7 +107,8 @@ static uint64_t batch(Machine *m, MapJob job, const uint64_t *args,
     if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &prior))
         rt_fail(m, ALLOCATION, start, end);
     Map map = {
-        .caller_depth = m->depth, .job = job, .input = (const uint64_t *)(uintptr_t)in,
+        .caller_depth = m->depth, .job = job, .second = second,
+        .input = (const uint64_t *)(uintptr_t)in,
         .count = count, .failed = count, .cancellable = cancellable,
         .gate = PTHREAD_MUTEX_INITIALIZER, .done = PTHREAD_COND_INITIALIZER
     };
@@ -125,10 +126,16 @@ static uint64_t batch(Machine *m, MapJob job, const uint64_t *args,
 
 void rt_parallel(Machine *m, MapJob job, const uint64_t *args,
                  uint64_t start, uint64_t end) {
-    batch(m, job, args, start, end, 0);
+    batch(m, job, NULL, args, start, end, 0);
+}
+
+void rt_parallel_pair(Machine *m, MapJob first, MapJob second, const uint64_t *args,
+                      uint64_t start, uint64_t end) {
+    if (!second || args[1]!=2 || args[4]!=2) rt_fail(m,BOUNDS,start,end);
+    batch(m,first,second,args,start,end,0);
 }
 
 uint64_t rt_parallel_try(Machine *m, MapJob job, const uint64_t *args,
                          uint64_t start, uint64_t end) {
-    return batch(m, job, args, start, end, 1);
+    return batch(m, job, NULL, args, start, end, 1);
 }
