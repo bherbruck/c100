@@ -30,6 +30,8 @@ For a count of tracked `.c100` files and bytes by directory, open a
 successful [editor workflow run](https://github.com/bherbruck/c100/actions/workflows/editor.yml)
 and see **C100 source inventory** in its summary. This includes tests,
 benchmarks and packed data in the [compiler](compiler/seed.c100).
+The summary also counts files and bytes marked detectable by
+[the repository rules](.gitattributes).
 
 GitHub's language chart currently omits C100. The
 [GitHub Linguist proposal](https://github.com/bherbruck/c100/tree/main/editors/linguist)

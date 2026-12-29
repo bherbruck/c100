@@ -1,9 +1,9 @@
 name: C100 editor grammar
 on:
   push:
-    paths: ['editors/**', '**/*.c100', '.github/workflows/editor.yml']
+    paths: ['**/.gitattributes', 'editors/**', '**/*.c100', '.github/workflows/editor.yml']
   pull_request:
-    paths: ['editors/**', '**/*.c100', '.github/workflows/editor.yml']
+    paths: ['**/.gitattributes', 'editors/**', '**/*.c100', '.github/workflows/editor.yml']
   workflow_dispatch:
 
 permissions:

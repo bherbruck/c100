@@ -148,6 +148,25 @@ async function test() {
       cwd, encoding: 'utf8'
     }).split('\0').filter(Boolean);
     assert(names.includes('compiler/seed.c100'), 'expected a full C100 checkout');
+    // The public chart needs a registered Linguist language. Show how
+    // the checkout's explicit rules filter our sources independently.
+    const attrs = execFileSync('git', ['check-attr', '--cached', '-z', '--stdin',
+      'linguist-detectable', 'linguist-language'], {
+      cwd, encoding: 'utf8', input: names.join('\0') + '\0'
+    }).split('\0');
+    assert.equal(attrs.pop(), '');
+    assert.equal(attrs.length, names.length * 6);
+    const included = new Set();
+    for (const [index, name] of names.entries()) {
+      const [file, key, flag, again, languageKey, override] = attrs.slice(index * 6, index * 6 + 6);
+      assert.deepEqual([file, key, again, languageKey], [name, 'linguist-detectable', name, 'linguist-language']);
+      assert(['set', 'unset'].includes(flag), 'missing explicit C100 detection rule for ' + name);
+      assert(['unspecified', 'C100'].includes(override), 'unexpected language override for ' + name);
+      if (flag === 'set') included.add(name);
+    }
+    assert(included.has('compiler/seed.c100'), 'the compiler should be marked detectable');
+    assert(!included.has('bench/geometry.c100'), 'benchmarks should be excluded');
+    let includedBytes = 0;
     // Only literal labels reach the Actions summary, even for unusual paths.
     const areas = ['compiler', 'tools', 'std', 'examples', 'bench', 'tests', 'editors'];
     const totals = new Map([...areas, 'Other', 'Total'].map(key => [key, { files: 0, bytes: 0 }]));
@@ -157,6 +176,7 @@ async function test() {
       const file = path.join(cwd, name);
       assert(fs.lstatSync(file).isFile(), name);
       const source = fs.readFileSync(file);
+      if (included.has(name)) includedBytes += source.length;
       const text = source.toString('utf8');
       const dir = name.split('/', 1)[0];
       for (const key of [areas.includes(dir) ? dir : 'Other', 'Total']) {
@@ -181,8 +201,10 @@ async function test() {
       '| Directory | .c100 files | Bytes |', '|---|---:|---:|',
       ...Array.from(totals, ([dir, row]) => row.files ?
         `| ${dir} | ${row.files} | ${row.bytes} |` : '').filter(Boolean),
-      '', 'Tracked .c100 files checked by the TextMate grammar. Counts include tests,',
-      'benchmarks and packed compiler data. GitHub Linguist reports languages separately.', ''
+      '', 'The total includes tests, benchmarks and packed compiler data.', '',
+      `The repository marks **${included.size} files** (**${includedBytes} bytes**) as detectable`,
+      `and excludes ${names.length - included.size} .c100 files from language statistics.`,
+      'GitHub still needs to register C100 in Linguist before the language can appear in its chart.', ''
     ].join('\n');
     console.log(report);
     if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
