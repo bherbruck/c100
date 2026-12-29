@@ -136,9 +136,12 @@ both optimization settings. Keep timing separate from CI correctness.
   Measure staging, startup and the crossover
   by workload. Test cancellation, trap rollback and an in-flight edit
   across backends. Keep explicit process isolation available.
-- [ ] [#10](https://github.com/bherbruck/c100/issues/10) Measure the
-  serial crossover, account for affinity and quotas, then evaluate
-  chunking and bounded stealing against the simple queue.
+- [ ] [#10](https://github.com/bherbruck/c100/issues/10) The
+  [opt-in C100 policy](seed-parallel-map.md#opt-in-cpu-limits) caps
+  workers from caller-supplied limits, including affinity and quota.
+  Measure the serial crossover with uncontended CPUs, coordinate
+  simultaneous callers and compare chunking and bounded stealing with
+  the simple queue before making automatic choices.
 - [ ] [#11](https://github.com/bherbruck/c100/issues/11) Prove disjoint
   writes and safe captures across parallel constructs in both compilers.
   Reject uncertain access even with one worker.
