@@ -9,6 +9,15 @@ void ipv6() {
                    192,12,0,28,0,1,1,2,3,4,0,16,32,1,13,184,0,17,34,51,68,85,102,119,136,153,170,255,99];
     auto ok=dns.answer6(view(ask,0,27),view(packet,0,55));
     #check(ok.error==0 && ok.ttl==16909060);
+    // An explicit resolver can set RA without claiming authority.
+    packet[2]=129;
+    packet[3]=128;
+    auto via=dns.resolver_answer6(view(ask,0,27),view(packet,0,55));
+    #check(via.error==0 && via.address[0]==32 && via.address[15]==255 && via.ttl==16909060);
+    auto not_authoritative=dns.answer6(view(ask,0,27),view(packet,0,55));
+    #check(not_authoritative.error==-74);
+    packet[2]=133;
+    packet[3]=0;
     usize i=0;
     while (i<16) {
         #check(ok.address[i]==address[i]);
@@ -65,6 +74,15 @@ i32 main() {
                    192,12,0,1,0,1,0,0,0,60,0,4,127,0,0,1,99];
     auto ok=dns.answer(view(ask,0,27),view(packet,0,43));
     #check(ok.error==0 && ok.address==2130706433 && ok.ttl==60);
+    // An explicit resolver can set RA without claiming authority.
+    packet[2]=129;
+    packet[3]=128;
+    auto via=dns.resolver_answer(view(ask,0,27),view(packet,0,43));
+    #check(via.error==0 && via.address==2130706433 && via.ttl==60);
+    auto not_authoritative=dns.answer(view(ask,0,27),view(packet,0,43));
+    #check(not_authoritative.error==-74);
+    packet[2]=133;
+    packet[3]=0;
     usize i=0;
     while (i<43) {
         auto bad=dns.answer(view(ask,0,27),view(packet,0,i));
