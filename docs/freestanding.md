@@ -261,6 +261,20 @@ an exclusive loan, and a loan of one field or element also restricts
 conflicting uses of its siblings. A write through `&mut dst[i]` changes
 the staged output and is discarded if a later operation traps.
 
+A named scalar loan `p` can be reborrowed with `&*p`. If `p` is
+exclusive, `&mut *p` also grants an exclusive child loan. While that
+child is live, the parent cannot be used. A shared child still permits
+reads through the parent. For example, the last use of `q` here
+precedes the write through `p`.
+
+```c100
+void increment(mut i32* p) {
+    auto q = &*p;
+    i32 old = *q;
+    *p = old + 1;
+}
+```
+
 An immediate read such as `*(&x)` or `*(&mut x)` copies the value before
 the next operand. To write through a loan, bind it to a name first.
 
@@ -282,15 +296,17 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, borrows of whole aggregates, reborrows
-such as `&*p`, floating point, workers and tasks.
+arrays of arrays, allocation, borrows of whole aggregates, floating
+point, workers and tasks.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
 A scalar loan occupies one cell. Taking an address charges one cell for
 the unary expression plus the cost of locating the borrowed place. For
 a field or indexed element, this is the same path as for an assignment.
-An immediate read still pays both costs and one cell for the loaded value.
+For a reborrow, locating the place loads the parent pointer from its
+binding. It does not read the pointee. An immediate read adds one cell
+for the loaded value.
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
 A thin function occupies one cell. An indirect call evaluates its target
