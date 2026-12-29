@@ -767,6 +767,16 @@ i32 main(){
                 check(profile + bonus, mode, "name", tools["C100_LLC"], tools["C100_LD"])
                 check(2, mode, "name", "--async", "")
                 check(2, mode, "name", *proof[:-1])
+                mode = "--serve-file" + watch + lock
+                names = ["source", "pin"] if lock else ["source"]
+                check(profile + bonus, mode, *names, "name")
+                check(profile + bonus + 8, mode, *names, "name", *proof)
+                check(profile + bonus, mode, *names, "name", tools["C100_LLC"], tools["C100_LD"])
+                check(2, mode, *names)
+                check(2, mode, *names, "name", "--async", "job")
+                check(2, mode, *names, "name", *proof[:-1])
+                for index in range(len(names)):
+                    check(2, mode, *names[:index], "../outside", *names[index+1:], "name")
 
 
 def reader_probe(stream, program):
@@ -1043,7 +1053,8 @@ def startup_prefix(folder, stream, tools):
                      "--serve-watch", "--serve-project", "--serve-project-locked",
                      "--serve-project-watch", "--serve-project-watch-locked", "--watch-file",
                      "--watch-file-locked", "--watch-project", "--watch-project-locked",
-                     "--live-file", "--live-file-locked"):
+                     "--live-file", "--live-file-locked", "--serve-file", "--serve-file-locked",
+                     "--serve-file-watch", "--serve-file-watch-locked"):
             check(17, "--extend", flag)
         for denied in ("--project", "--extend", "--test-case", "--live-project-watch", "--watch"):
             check(2, "--extend", denied)
@@ -3507,7 +3518,7 @@ void routingPolicy(){
     #check(editorRoute(91,22,0,0)==0);
 }
 bool startupKey(usize stack,usize index,usize flag){
-    #check(index>=2 && index<=3 && flag<58);
+    #check(index>=2 && index<=3 && (flag<58 || (flag>=87 && flag<=90)));
     if(index==2){return flag==stack/100;}
     return flag==stack%100;
 }
@@ -3519,6 +3530,10 @@ void prefixPolicy(){
     #check(startupPrefix(3140,3,startupKey)==1);
     #check(startupPrefix(3157,3,startupKey)==1);
     #check(startupPrefix(3158,3,startupKey)==-1);
+    #check(startupPrefix(3186,3,startupKey)==-1);
+    #check(startupPrefix(3187,3,startupKey)==1);
+    #check(startupPrefix(3190,3,startupKey)==1);
+    #check(startupPrefix(3191,3,startupKey)==-1);
     #check(startupPrefix(3233,3,startupKey)==2);
     #check(startupPrefix(3236,3,startupKey)==3);
     #check(startupPrefix(3237,3,startupKey)==-1);
@@ -3624,6 +3639,14 @@ bool followLocked(usize stack,usize argc,bool automatic,bool file){
 }
 bool clientWords(usize stack,usize argc){#check(stack==86 && argc==4);return true;}
 void clientRole(usize role,usize name){#check(role==2 && name==0);}
+bool pinRooted(usize stack,usize argc,usize file,usize locked,usize manual){
+    #check(file==1 && manual==1 && argc==3+locked);
+    return (stack==90 && locked==1) || (stack==87 && locked==0);
+}
+bool launchRooted(usize stack,usize argc,bool automatic,bool file){
+    #check(!file && argc==3);
+    return (stack==90+16 && automatic) || (stack==87+8 && !automatic);
+}
 void servicePolicy(){
     #check(editorService(0,3,noBackend,denyLaunchCall,denyLaunchCall,noFrontProof,noEditorQuery)==-1);
     #check(editorService(9,68,noBackend,denyLaunchCall,denyLaunchCall,noFrontProof,noEditorQuery)==-1);
@@ -3631,14 +3654,17 @@ void servicePolicy(){
     #check(editorService(85,4,multiKey,denyLaunchCall,rejectChild,noFrontProof,noEditorQuery)==-1);
     #check(editorService(17,3,multiKey,denyLaunchCall,denyLaunchCall,rejectedFrontProof,noEditorQuery)==-1);
     #check(editorService(14,3,multiKey,denyLaunchCall,denyLaunchCall,skipFrontProof,frontQuery)==1);
-    #check(liveService(9,2,noBackend,denyLaunchCall,noServerSlot,noServerSlot,badLink)==-1);
-    #check(liveService(86,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink)==-1);
-    #check(liveService(86,4,multiKey,denyLaunchCall,denySlot,noServerSlot,badLink)==-1);
-    #check(liveService(86,4,multiKey,denyLaunchCall,clientWords,noServerSlot,clientRole)==2);
-    #check(liveService(40,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink)==1);
-    #check(liveService(40,6,multiKey,denyLaunchCall,noServerSlot,denySlot,badLink)==-1);
-    #check(liveService(51,3,multiKey,followLocked,noServerSlot,noServerSlot,badLink)==4);
-    #check(liveService(24,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink)==0);
+    #check(liveService(9,2,noBackend,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==-1);
+    #check(liveService(86,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==-1);
+    #check(liveService(86,4,multiKey,denyLaunchCall,denySlot,noServerSlot,badLink,noWatchRequest)==-1);
+    #check(liveService(86,4,multiKey,denyLaunchCall,clientWords,noServerSlot,clientRole,noWatchRequest)==2);
+    #check(liveService(40,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==1);
+    #check(liveService(40,6,multiKey,denyLaunchCall,noServerSlot,denySlot,badLink,noWatchRequest)==-1);
+    #check(liveService(51,3,multiKey,followLocked,noServerSlot,noServerSlot,badLink,noWatchRequest)==4);
+    #check(liveService(24,3,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==0);
+    #check(liveService(90,4,multiKey,denyLaunchCall,noServerSlot,noServerSlot,badLink,noWatchRequest)==-1);
+    #check(liveService(90,5,multiKey,launchRooted,noServerSlot,noServerSlot,badLink,pinRooted)==4);
+    #check(liveService(87,4,multiKey,launchRooted,noServerSlot,noServerSlot,badLink,pinRooted)==3);
 }
 isize narrowFrame(isize offset,isize space){
     #check(offset>=0 && space==4194305-offset);

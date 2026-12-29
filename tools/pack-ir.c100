@@ -2878,6 +2878,11 @@ isize startupPrefix(usize stack,usize argc,TaskOption matches) {
             if (matches(stack,3,op)) { return 1; }
             op=op+1;
         }
+        op=87; // rooted file servers
+        while (op<=90) {
+            if (matches(stack,3,op)) { return 1; }
+            op=op+1;
+        }
         return -1;
     }
     if (!matches(stack,2,32)) { return 0; } // --test-case
@@ -3158,7 +3163,7 @@ isize editorService(usize stack,usize argc,TaskOption matches,LaunchService star
 // 3 for a project or 4 for a locked project. Other compiler commands
 // continue with proof and task selection.
 isize liveService(usize stack,usize argc,TaskOption matches,LaunchService serve,
-                  ServerSlot stage,ServerSlot proof,PublishServer publish) {
+                  ServerSlot stage,ServerSlot proof,PublishServer publish,WatchRequest watch) {
     if (stack==0 || argc<3 || argc>67) { return -1; }
     if (matches(stack,2,40)) { // --live
         if (argc==3 || (argc==6 && proof(stack,2))) { return 1; }
@@ -3171,7 +3176,22 @@ isize liveService(usize stack,usize argc,TaskOption matches,LaunchService serve,
     }
     usize key=46;
     while (key<=51 && !matches(stack,2,key)) { key=key+1; }
-    if (key>51) { return 0; }
+    if (key>51) {
+        // --serve-file[-watch][-locked] ENTRY [PIN] SESSION ...
+        // Use the same leaf grants as --live-file. The server gets the
+        // remaining argv starting at the name, like a project server.
+        key=87;
+        while (key<=90 && !matches(stack,2,key)) { key=key+1; }
+        if (key>90) { return 0; }
+        usize pinned=(key-87)%2;
+        usize prefix=1+pinned;
+        if (argc<3+prefix || argc>8+prefix || stack>18446744073709551599) { return -1; }
+        if (argc>=4+prefix && matches(stack,4+prefix,4)) { return -1; }
+        if (!watch(stack,2+prefix,1,pinned,1)) { return -1; }
+        if (!serve(stack+8*prefix,argc-prefix,key>=89,false)) { return -1; }
+        if (pinned==1) { return 4; }
+        return 3;
+    }
     bool automatic=key==47 || key>=50;
     if (!serve(stack,argc,automatic,key<=47)) { return -1; }
     if (key<=47) { return 2; }
@@ -3909,7 +3929,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==117) { ints=2; limit=11; }
     if (index==118) { ints=1; limit=3; }
     if (index==119) { ints=2; limit=7; }
-    if (index==120 || index==121) { ints=2; limit=7; }
+    if (index==120) { ints=2; limit=7; }
+    if (index==121) { ints=2; limit=8; }
     if (index==122) { ints=1; limit=2; }
     if (index==123) { ints=9; limit=10; }
     if (index==124) { ints=6; limit=10; }
