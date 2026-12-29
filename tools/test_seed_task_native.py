@@ -376,14 +376,28 @@ def descriptor_faults(folder, env):
     bad_file = b"c100: expected a regular input file\n"
     bad_socket = b"c100: expected a connected TCP stream descriptor\n"
 
-    def compile_reader(flag, body="return await one();", corrupt=False):
+    def compile_reader(flag, body="return await one();", corrupt=None):
         source.write_text(READER.replace("BODY", body))
         ir, _ = run(SEEDS[-1], "emit-llvm", source, "--async", "probe", flag, env=env)
-        if corrupt:
+        if corrupt == "pending":
             # Simulate a wakeup without a matching notification token.
             point = b"  ret i64 %pending\n"
             assert ir.count(point) == 1
             ir = ir.replace(point, b"  ret i64 0\n")
+        elif corrupt == "payload":
+            # A malformed report cannot reach the result store, even
+            # after a valid transfer. The sentinel must not execute.
+            point = b"i64 %target, i64 %wide, ptr @input_deliver"
+            entry = b"  %out = inttoptr i64 %destination to ptr\n"
+            assert ir.count(point) == ir.count(entry) == 1
+            ir = ir.replace(point, point.replace(b"%wide", b"256")).replace(
+                entry, entry + b"  call void @guard(i1 false, i32 3, i32 0, i32 0)\n")
+        elif corrupt == "repeat":
+            point = b"  call void @finish_input()\n"
+            assert ir.count(point) == 1
+            ir = ir.replace(point, point * 2)
+        else:
+            assert corrupt is None
         if level and env.get("C100_OPT"):
             ir = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], ir)
         return compile_module(folder, "owned", ir, level, env)[1]
@@ -435,7 +449,22 @@ def descriptor_faults(folder, env):
                 assert "mmap(" not in text and "read(" not in text
         trace(app, folder, status=2, error=bad_file)
 
+        app = compile_reader("--input-file", corrupt="repeat")
+        trace(app, path, faults=("close:error=EINTR",))
+        app = compile_reader("--input-file", corrupt="payload")
+        trace(app, path, faults=("close:error=EINTR",), status=101, error=failed)
+
         app = compile_reader("--input-tcp")
+        # Even a prefix naming a valid socket must not reach fcntl
+        # with additional arguments, malformed digits or overflow.
+        with test_tcp.connection() as (reader, writer):
+            fd = reader.fileno()
+            token = str(fd)
+            for malformed in ((), ("",), ("2",), ("0"+token,), ("+"+token,),
+                              (token, "extra"), (token+"x",), (token+" ",),
+                              (token.encode()+b"\xff",), ("2147483648",), ("9"*1024,)):
+                text = trace(app, *malformed, fds=(fd,), status=2, error=bad_socket)
+                assert "fcntl(" not in text and "mmap(" not in text
         for faults, status, error in (
             ((), 42, b""),
             (("fcntl:error=EMFILE",), 2, bad_socket),
@@ -495,7 +524,7 @@ def descriptor_faults(folder, env):
 """)
         text = trace(app)
         assert text.count("read(") == 1 and text.count("poll(") == 1
-        app = compile_reader("--stdin", corrupt=True)
+        app = compile_reader("--stdin", corrupt="pending")
         text = trace(app, data=b"*", status=101, error=b"T0012 at [0,0)\n")
         assert "read(" not in text
 
