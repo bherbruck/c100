@@ -131,14 +131,18 @@ build/race
 
 ### Stack allocation and rollback
 
-The direct executor embeds `acquireTask` and `releaseTask` from the
+The direct executor embeds `reserveTask`, `acquireTask` and `releaseTask` from the
 [checked C100 runtime functions](../tools/pack-ir.c100). Three private
-callbacks issue `mmap`, `mprotect` and `munmap`. C100 treats a positive
+callbacks issue `mmap`, `mprotect` and `munmap`. The reservation policy
+checks the 8,527,872-byte request before mapping. A negative result owns
+nothing. Address zero is a valid reservation but also the empty task link,
+so C100 attempts exactly one release and rejects it without protection.
+The creation trap stays `T0007` even if cleanup fails. C100 treats a positive
 mapping result as an opaque handle and returns it to the constructor
 only once the low guard page is inaccessible. On protection failure
 it tries to unmap that reservation exactly once. Even if cleanup fails,
 the constructor traps at its original declaration span without publishing
-a handle. Failed initial reservations never reach either page operation.
+a handle.
 A normal join releases the mapping once, with release failures reported
 at the runtime span `[0,0)`. A fatal trap still exits the process. Linux
 then reclaims any remaining mappings, including suspended ancestors.
@@ -212,10 +216,17 @@ PYTHON
 
 ### Checked FIFO scheduler
 
-Eleven scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
+Twelve scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
 the direct task executor. They use opaque task handles and private typed
 callbacks. A zero link ends a queue. There is no per-turn allocation.
 
+* `driveRoot` requires a task, a destination and an idle executor before
+  spawning the root. When the scheduler returns, the ready head and tail,
+  timer list, reader list and pending notification must all be empty.
+  The adapter clears the active task and saved driver context before
+  the policy consumes the result. If the detached task differs from the
+  root, the active task remains set or a queue still holds work, `T0012`
+  stops the process before the result is copied or the stack is freed.
 * `spawnTask` accepts a cold task with no claimant. Awaiting a cold child
   uses the separate claim-before-enqueue path below.
 * `appendReady` clears the outgoing link, appends a task behind any
