@@ -105,7 +105,7 @@ typedef struct Diagnostic {
     const char *code, *message;
     struct Diagnostic *next;
     Span map_input;
-    uint64_t map_length;
+    uint64_t map_start, map_end;
 } Diagnostic;
 
 /* A long-running client may retain a bounded number of retired, cleared

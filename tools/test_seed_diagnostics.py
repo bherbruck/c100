@@ -19,7 +19,7 @@ def run(*argv, status=0):
 
 
 def parallel_conflicts(cli, zero):
-    """Pin both byte spans and the half-open element range of a whole-array conflict."""
+    """Pin both byte spans and the half-open element range of a fixed-array conflict."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         src = root / "main.c100"
@@ -50,12 +50,41 @@ def parallel_conflicts(cli, zero):
                     file.write_bytes(data[:b] + b"output" + data[b+5:])
                     for exe in (cli, zero):
                         assert json.loads(run(exe, "check", src, "--json"))["ok"]
-                    # Arbitrary view expressions have no whole-array witness.
-                    views = body.replace("input, /* dst */ input", "view(input,0,2),view_mut(input,1,3)")
-                    file.write_text(views)
-                    for exe in (cli, zero):
-                        item, = json.loads(run(exe, "check", src, "--json", status=1))["diagnostics"]
-                        assert item["code"] == "E0500" and "conflict" not in item, item
+                    variants = (
+                        ("view(input,0,2),view_mut(input,1,3)", (1, 2)),
+                        ("view(input,1,3),view_mut(input,0,2)", (1, 2)),
+                        ("view(input,1,2),view_mut(input,0,3)", (1, 2)),
+                        ("input,view_mut(input,0,2)", (0, 2)),
+                        ("view(input,1,3),input", (1, 3)),
+                        ("view(input,(0),3), (view_mut(input,1,(3)))", (1, 3)),
+                        # The root is still borrowed when the projections
+                        # are disjoint, empty, invalid or not literal.
+                        ("view(input,0,1),view_mut(input,1,3)", None),
+                        ("view(input,2,2),view_mut(input,0,3)", None),
+                        ("view(input,0,3),view_mut(input,1,4)", None),
+                        ("view(input,1,3),view_mut(input,2,1)", None),
+                        ("view(input,0,2),view_mut(input,0,1+1)", None),
+                        ("view(input,0,1+1),view_mut(input,0,2)", None),
+                    )
+                    for args, overlap in variants:
+                        file.write_text(body.replace("input, /* dst */ input", args))
+                        data = file.read_bytes()
+                        first = data.index(b"input", data.index(name.encode()))
+                        last = data.index(b"input", first+5)
+                        reports = [json.loads(run(exe, "check", src, "--json", status=1)) for exe in (cli, zero)]
+                        assert reports[0] == reports[1], (args, reports)
+                        row, = reports[0]["diagnostics"]
+                        assert row["code"] == "E0500" and row["file"] == str(file), row
+                        if overlap is None:
+                            assert "conflict" not in row, row
+                            continue
+                        witness = dict(pair, input=dict(start=first, end=first+5),
+                                       output=dict(start=last, end=last+5),
+                                       elements=dict(start=overlap[0], end=overlap[1]))
+                        assert row["conflict"] == witness, row
+                        file.write_bytes(data[:last]+b"output"+data[last+5:])
+                        for exe in (cli, zero):
+                            assert json.loads(run(exe, "check", src, "--json"))["ok"]
 
 
 def array_syntax(cli, zero):

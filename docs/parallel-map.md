@@ -43,15 +43,22 @@ or accept a temporary array. A mutable slice is still invalid as the
 shared input. A const binding cannot serve as the destination.
 The same array cannot be borrowed for both roles.
 
-When both arguments name the same fixed array, `check --json` includes
-a `conflict` object on the output's E0500 live-loan diagnostic. Its
-`kind` is `parallel-map` for either operation. The `input` and `output`
-ranges are half-open byte offsets in the diagnostic's file.
-`elements` gives the half-open index range of the array. Each range
-has `start` and `end` fields. The `suggestion` recommends a separate
-destination of equal length. The primary span and text stay the same.
-Explicit views and uncertain aliases retain ordinary loan diagnostics.
-An absent range never authorizes shared writes.
+When both arguments borrow the same named fixed array, `check --json`
+can include a `conflict` object on the output's E0500 live-loan
+diagnostic. Its `kind` is `parallel-map` for either operation. The
+`input` and `output` ranges are half-open byte offsets of the two
+array names in the diagnostic's file. Each range has `start` and `end`
+fields. The primary span and text stay the same. The `suggestion`
+recommends a separate destination of equal length.
+
+For whole arrays, `elements` covers the entire array. Direct `view`
+and `view_mut` arguments with valid unsigned literal bounds narrow it
+to the intersection. For example, `view(a,0,2)` and `view_mut(a,1,3)`
+on a three-element array both use index 1, so the reported range is
+`[1,2)`. Dynamic, empty, disjoint and out-of-bounds projections retain
+the ordinary loan diagnostic without a claimed overlap. Ownership
+still reserves the entire root, including when the projections are
+disjoint.
 
 ## Worker and batch limits
 
