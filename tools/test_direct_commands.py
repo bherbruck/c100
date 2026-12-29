@@ -5799,6 +5799,17 @@ def cache_admission(planner):
         request = b"\0F"+facts
         prior = header+facts
         native_compare(planner, request, prior, b"ok")
+        # NUL G, used for final publication, requires an exact successful
+        # locked check and the adapter's independent process status.
+        graph = b'{"schema":1,"revision":"r0123456789abcdef","ok":true,"diagnostics":[]}\n'
+        trailer = graph+b"\x000+"
+        review = b"\0G"+facts
+        native_compare(planner, review+trailer, prior, b"ok")
+        for damaged in (b"", graph, trailer[:-1], trailer+b"+", graph+b"\x001+", graph+trailer,
+                        trailer.replace(b"abcdef", b"abcdeg"), trailer.replace(b"true", b"false"),
+                        trailer.replace(b"[]", b"[{}]"), trailer+b"\x000+"):
+            native_compare(planner, review+damaged, prior)
+        native_compare(planner, review+trailer, prior.replace(b" 700 ",b" 701 ",1))
         for bad in (None, "/dev/null", prior[:-1], prior+b"\0", header+facts+b"+",
                     prior.replace(b"v2",b"v1"), prior.replace(b" 700 ",b" 701 ",1)):
             native_compare(planner, request, bad)
@@ -5909,7 +5920,10 @@ def native_publication_races(folder):
     root = folder/"native slot races"
     tools, cache, out = root/"tools", root/"cache", root/"app"
     tools.mkdir(parents=True)
-    (root/"main.c100").write_text("module app; i32 main(){return 42;}")
+    source, leaf = root/"main.c100", root/"leaf.c100"
+    source.write_text("module app; import dep; i32 main(){return dep.answer()+0;}")
+    (root/"dep.c100").write_text("module dep; import leaf; pub i32 answer(){return leaf.value();}")
+    leaf.write_text("module leaf; pub i32 value(){return 42;}")
     ready, go = root/"ready", root/"go"
     command = [folder/"bin/c100", "build", "--project", root, "--cache", cache, "-o", out]
     env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ["PATH"],
@@ -5986,27 +6000,41 @@ esac
     pins = root/"pins"
     subprocess.run([command[0],"lock","--project",root,"--entry","-o",pins],
                    cwd=root,check=True,timeout=30)
-    source = root/"main.c100"
     pin = pins/"main.c100.lock"
+    file_build = [command[0], "build", source, "--cache", cache, "-o", out]
     saved_slot = root/"saved slot"
     original = slot.read_bytes()
     for fault in ("hit_input","miss_input"):
         if fault=="miss_input":
             slot.rename(saved_slot)
-        for path in (source,pin):
+        # Exercise the command's private dependency lock too. A stale
+        # executable or record must never escape on either review path.
+        for args, path in [([*command, "--locked", pins], p) for p in (source, pin, leaf)] + [
+                ([*file_build, "--locked", pin], p) for p in (source, pin, leaf)] + [
+                (command, leaf), (file_build, leaf)]:
             before = path.read_bytes()
-            with subprocess.Popen([*command,"--locked",pins],cwd=root,stdout=subprocess.PIPE,
+            with subprocess.Popen(args, cwd=root,stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE,env=dict(env,FAULT=fault)) as proc:
                 try:
                     deadline = time.monotonic()+25
                     while not ready.exists() and proc.poll() is None and time.monotonic()<deadline:
                         time.sleep(.01)
                     assert ready.is_file(),(fault,path)
-                    path.write_bytes(before.replace(b"42",b"43") if path==source else before+b" ")
+                    if path == pin:
+                        path.write_bytes(before+b" ")
+                    else:
+                        stamp = path.stat()
+                        path.write_bytes(before.replace(b"42", b"43").replace(b"+0", b"+1"))
+                        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
                 finally:
                     go.touch()
                     stdout,stderr = proc.communicate(timeout=30)
-                assert proc.returncode==2 and not stdout and b"project input, destination or compiler changed" in stderr, (fault,path,stderr)
+                message = b"project input, destination or compiler changed"
+                if path == leaf:
+                    message = b"invalid final native graph check"
+                elif "--project" not in args:
+                    message = b"source changed" if path == source else b"lock changed"
+                assert proc.returncode==2 and not stdout and message in stderr, (fault,args,path,stderr)
             assert out.read_bytes()==b"previous" and not list(root.rglob(".c100.*"))
             if fault=="hit_input":
                 assert list(cache.iterdir())==[slot] and slot.read_bytes()==original

@@ -8325,9 +8325,13 @@ i32 nativeInputs() {
 }
 
 // IB creates a canonical key prefix. IF compares that complete prefix
-// against fresh raw facts before execution or cache publication.
+// against fresh raw facts. The installed driver uses NUL G for the
+// last publication gate. Follow fresh tool facts with one successful
+// locked check, NUL, worker exit status and '+'. The actual adapter
+// always appends the status, even when the worker fails after writing.
 i32 cacheIdentity() {
-    bool final=io_read(1)==70;
+    bool graph=io_mode()==17 && io_read(1)==71;
+    bool final=io_read(1)==70 || graph;
     if (!final && io_read(1)!=66) { return 2; }
     i32 start=2;
     if (final && io_mode()!=17) { start=cacheHeader(start,true); }
@@ -8337,9 +8341,15 @@ i32 cacheIdentity() {
     if (final) {
         i32 other=stop;
         if (io_mode()==17) {
-            // NUL F carries only fresh facts. The saved prefix on fd 3
-            // cannot fill gaps in the report or supply a missing '+'.
-            if (io_read(stop)!= -1) { return 2; }
+            // Keep NUL F for older launchers. Never let the saved
+            // prefix on fd 3 fill a gap in the report or its trailer.
+            i32 last=stop;
+            if (graph) {
+                last=checkSuccessEnd(checkRevision(stop));
+                if (last<0 || io_read(last)!=0 || io_read(last+1)!=48 || io_read(last+2)!=43) { return 2; }
+                last=last+3;
+            }
+            if (io_read(last)!= -1) { return 2; }
             i32 saved=plannerFile(3);
             if (saved<0) { return 2; }
             other=cacheHeader(saved,true);
@@ -9181,7 +9191,7 @@ i32 main() {
         i32 op=io_read(1);
         if (op==75 || op==82 || op==87) { return nativeRecord(op); }
         if (op==73) { return nativeInputs(); }
-        if (op==70) { return cacheIdentity(); }
+        if (op==70 || op==71) { return cacheIdentity(); }
         if (op==104 || op==109) { return cachePublication(); }
         if (op==65) { return caseTranslation(); }
         if (io_read(1)==110) { return normalizeSchedule(); }

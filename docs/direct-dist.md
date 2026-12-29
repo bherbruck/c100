@@ -542,8 +542,11 @@ Keep inputs stable through this check and launch. Before publishing
 an executable or entry certificate, the C100 planner also compares
 the original `main.c100` and any supplied `main.c100.lock` with their
 initial file metadata. An in-place edit or a replacement with identical
-bytes can invalidate a build, including a native cache hit. Keep
-inputs stable through the final rename.
+bytes can invalidate a build, including a native cache hit. Cached
+file and project builds recheck the imports against the private lock
+after reviewing the candidate executable. Publication requires a fresh
+successful compiler report and zero exit status. Keep inputs stable
+through the final rename.
 
 For a [freestanding project](freestanding.md#direct-stream-transforms),
 add `--freestanding` to entry checks, lock creation or verification,
