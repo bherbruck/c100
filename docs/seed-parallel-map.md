@@ -472,6 +472,11 @@ The `//+live`, `//+mark` and `//+span` blocks implement the
 [native live heap](seed-live-native.md#heap-ownership).
 The resident `//+proj` block checks projected heap accesses before each
 copy. The packer checks three scalar inputs and one extent callback.
+The `//+word` block compares NUL-terminated launcher arguments against
+compiler service names and plaintext or TLS grant flags. The packer
+checks two string handles and a byte reader. The match ends at the
+first differing byte or shared terminator, subject to Linux x86-64's
+131,072-byte argument limit including the terminator.
 The compiler-only `//+hexs` and `//+opts` blocks decode scripted bytes
 and select [async compiler options](seed-async.md#direct-llvm-tasks).
 The packer checks the decoder's text handle and two callbacks, then

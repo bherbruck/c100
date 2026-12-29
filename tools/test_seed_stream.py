@@ -1,6 +1,7 @@
 """Exercise the installed single-module compiler without a C runtime."""
 import json
 import os
+import re
 import resource
 import signal
 import time
@@ -47,6 +48,7 @@ def check(folder, first, source, level, tools):
     pair_bounds(folder, first, level, tools)
     snapshot_reads(folder, first, level, tools)
     output_writes(folder, first, level, tools)
+    option_matches(folder, first, level, tools)
     packet_exchange(folder, first, level, tools)
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
@@ -100,6 +102,61 @@ def printed_results(folder, compiler, level, tools):
         proc = subprocess.run([exe], capture_output=True, timeout=10,
                               env={"PATH": ""}, preexec_fn=lambda: os.close(1))
         assert (proc.returncode, proc.stdout, proc.stderr) == (2, b"", b"")
+
+
+def option_matches(folder, module, level, tools):
+    # Probe the real matcher independently of service selection. Every
+    # compiler option must compare exactly, including shared prefixes.
+    constants = dict(re.findall(rb'^@(\w+) = private constant \[\d+ x i8\] c"([^"]*)\\00"',
+                                module, re.M))
+    words = {b"--tls", b"--input-file", constants[b"require_flag"]}
+    for table in (b"task_keys", b"single_keys"):
+        row, = [line for line in module.splitlines() if line.startswith(b"@"+table+b" = ")]
+        entries = re.findall(rb"ptr @(\w+)", row)
+        assert entries and len(entries) == row.count(b"ptr @")
+        words.update(constants[key] for key in entries)
+    triples = []
+    for word in sorted(words):
+        for value in (word, b"", word[:-1], word+b"x", word+b"\xff", word.upper()):
+            triples.extend((value, word, b"1" if value == word else b"0"))
+    probe = adapter_probe(module, (b"exit", b"task_fetch", b"exact157", b"equals"))
+    probe += b"""
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 98)
+  unreachable
+}
+define void @c100_start(ptr %stack) noreturn {
+entry:
+  %argc = load i64, ptr %stack
+  %args = getelementptr ptr, ptr %stack, i64 1
+  br label %loop
+loop:
+  %i = phi i64 [1, %entry], [%next, %check]
+  %done = icmp eq i64 %i, %argc
+  br i1 %done, label %pass, label %check
+check:
+  %arg = getelementptr ptr, ptr %args, i64 %i
+  %key = getelementptr ptr, ptr %arg, i64 1
+  %out = getelementptr ptr, ptr %arg, i64 2
+  %text = load ptr, ptr %arg
+  %name = load ptr, ptr %key
+  %answer = load ptr, ptr %out
+  %digit = load i8, ptr %answer
+  %expected = icmp eq i8 %digit, 49
+  %match = call i1 @equals(ptr %text, ptr %name)
+  %ok = icmp eq i1 %expected, %match
+  %next = add i64 %i, 3
+  br i1 %ok, label %loop, label %fail
+fail:
+  call void @exit(i32 99)
+  unreachable
+pass:
+  call void @exit(i32 0)
+  unreachable
+}
+"""
+    _, exe = compile_module(folder, "option-matches", probe, level, tools)
+    command([exe, *triples])
 
 
 def fixture_limits(folder, compiler, level, tools):
