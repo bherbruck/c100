@@ -293,7 +293,7 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
         }
         if ((n->left && !simple(n->left,changes,false)) || (n->right && !simple(n->right,changes,false)) ||
             (n->body && !simple(n->body,changes,false)) || (node_extra(n)->other && !simple(node_extra(n)->other,changes,false)) ||
-            (n->clauses && !simple(n->clauses,changes,false))) return false;
+            (node_extra(n)->clauses && !simple(node_extra(n)->clauses,changes,false))) return false;
     }
     return true;
 }

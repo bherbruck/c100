@@ -162,7 +162,7 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
             g.call=r;
         } else if (!binary(r,"*") || !reference(r->left,x) || !reference(r->right,y)) return false;
     }
-    Node *p=fn->clauses;
+    Node *p=node_extra(fn)->clauses;
     if (!p || p->kind!=N_REQUIRES || !binary(p->left,"&&")) return false;
     Node *test=p->left;
     if (z) {
@@ -195,7 +195,7 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
 
 bool numerical_increment(Node *fn) {
     if (!signature(fn,1)) return false;
-    Node *x=fn->params,*r=returned(fn),*p=fn->clauses;
+    Node *x=fn->params,*r=returned(fn),*p=node_extra(fn)->clauses;
     unsigned width=fn->type->elem->bits;
     uint64_t one=width==64 ? UINT64_C(0x3ff0000000000000) : 0x3f800000;
     if (!p || p->kind!=N_REQUIRES || !unary(p->left,"finite",x)) return false;
@@ -526,7 +526,7 @@ bool numerical_check(Context *c,long timeout) {
     for (Module *m=c->modules; m; m=m->next) {
         for (Node *fn=m->decls; fn; fn=fn->next) {
             if (fn->kind!=N_FUNC) continue;
-            for (Node *q=fn->clauses; q; q=q->next) {
+            for (Node *q=node_extra(fn)->clauses; q; q=q->next) {
                 if (q->kind!=N_ACCURACY) continue;
                 ProductGoal goal;
                 if (++count>64 || !numerical_product(fn,&goal) || goal.clause!=q) {

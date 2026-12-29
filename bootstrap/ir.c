@@ -458,7 +458,7 @@ static void guard(Builder *b, Node *n, unsigned code) {
 
 static void finish(Builder *b, Node *n) {
     b->post = true;
-    for (Node *p = b->fn->decl->clauses; p; p = p->next)
+    for (Node *p = node_extra(b->fn->decl)->clauses; p; p = p->next)
         if (p->kind == N_ENSURES) guard(b, p, ENSURE);
     b->post = false;
     unwind(b, n, NULL);
@@ -526,7 +526,7 @@ static void statement(Builder *b, Node *n) {
     case N_WHILE: {
         Loop loop = {b->fn->count, 0, b->region, b->loop};
         b->loop = &loop;
-        for (Node *p = n->clauses; p; p = p->next)
+        for (Node *p = node_extra(n)->clauses; p; p = p->next)
             if (p->kind == N_INVARIANT) guard(b, p, INVARIANT);
         unsigned cond = expr(b, n->left);
         unsigned end = emit(b, n, K_BRANCH, 0, cond, 0, 0);
@@ -583,7 +583,7 @@ static void function(Builder *b, Function *f) {
     for (Node *p = decl->params; p; p = p->next)
         bind(b, p, slots(b, width(b, p->type)));
     f->input = f->slots;
-    if (decl->clauses) {
+    if (node_extra(decl)->clauses) {
         for (Node *p = decl->params; p; p = p->next) {
             Local *local = p->codegen;
             unsigned w = width(b, p->type);
@@ -597,7 +597,7 @@ static void function(Builder *b, Function *f) {
         bind(b, p, at);
         emit(b,p,K_UNPACK,at,0,capture_offset(p),capture_size(p));
     }
-    for (Node *p = decl->clauses; p; p = p->next)
+    for (Node *p = node_extra(decl)->clauses; p; p = p->next)
         if (p->kind == N_REQUIRES) guard(b, p, REQUIRE);
     if (decl->flags & F_ASYNC) emit(b,decl,K_COLD,0,0,0,0);
     statement(b, decl->body);
@@ -760,7 +760,7 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
         /* The semantic dependency walk covers the body. A constant used
          * only in a pre/postcondition can change its emitted guard too. */
         bool checked = edit==EDIT_BODY || (d->kind==N_FUNC && d->body &&
-            (d->body->state & BODY_REUSED) && (edit!=EDIT_CONSTANTS || !d->clauses));
+            (d->body->state & BODY_REUSED) && (edit!=EDIT_CONSTANTS || !node_extra(d)->clauses));
         if (old && checked && reuse(ctx, f, old)) p->reused++;
         else {
             /* Functions are lowered one at a time. Reuse a single growable

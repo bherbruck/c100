@@ -47,6 +47,7 @@ typedef struct {
     Node *type_args; /* type application or explicit generic call */
     Node *effect_names; /* N_ID list, empty #effects() distinguished by F_EFFECTS */
     Node *generic_origin, *generic_parent, *generic_use; /* specialization provenance */
+    Node *clauses; /* requires, ensures, invariant, decreases (each predicate in left) */
     Node *other; /* else N_BLOCK or NULL */
     Node *captures; /* lambda captures (F_REF if by reference) */
     size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
@@ -70,7 +71,6 @@ struct Node {
     Node *next; /* sibling list, NULL-terminated, always in source order */
     Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
     Node *params; /* parameters, record fields, enum members or match binding */
-    Node *clauses; /* requires, ensures, invariant, decreases (each predicate in left) */
     Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */
     Node *left; /* first operand, callee, base, initializer, condition or statement expression */
     Node *right; /* second operand, index, assignment RHS */

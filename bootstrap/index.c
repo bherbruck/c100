@@ -184,7 +184,7 @@ static void effects(FILE *out, unsigned mask) { effect_names_list(out,mask,true)
 static void clauses(FILE *out, Node *fn, NodeKind which) {
     bool first = true;
     fputc('[',out);
-    for (Node *q = fn->clauses; q; q=q->next)
+    for (Node *q = node_extra(fn)->clauses; q; q=q->next)
         if (q->kind == which || (which==N_ENSURES && q->kind==N_ACCURACY)) {
         if (!first) fputc(',',out);
         Span expression = q->span;
@@ -462,7 +462,7 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
         if (!node_extra(n)->generic_origin) visit(node_extra(n)->type_args,caller,stream,first,refs);
         visit(n->params,caller,stream,first,refs);
         visit(node_extra(n)->captures,caller,stream,first,refs);
-        visit(n->clauses,caller,stream,first,refs);
+        visit(node_extra(n)->clauses,caller,stream,first,refs);
         visit(n->body,caller,stream,first,refs);
         visit(node_extra(n)->other,caller,stream,first,refs);
         visit(n->left,caller,stream,first,refs);

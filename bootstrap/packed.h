@@ -44,7 +44,7 @@ static bool packed_tree(const Node *n) {
         default: return false;
         }
         if (!packed_tree(n->left) || !packed_tree(n->right) || !packed_tree(n->body) ||
-            !packed_tree(node_extra(n)->other) || !packed_tree(n->clauses)) return false;
+            !packed_tree(node_extra(n)->other) || !packed_tree(node_extra(n)->clauses)) return false;
     }
     return true;
 }
@@ -231,7 +231,7 @@ static bool *packed_program(const Program *p) {
     packed_visit(&calls,p->entry->id);
     for (unsigned i=0; i<calls.count; ++i) {
         const Function *f=table[calls.queue[i]];
-        if (!packed_ir(p,f,&calls) || !packed_tree(f->decl->clauses) ||
+        if (!packed_ir(p,f,&calls) || !packed_tree(node_extra(f->decl)->clauses) ||
             !packed_tree(f->decl->body)) goto fallback;
     }
     free(calls.queue);

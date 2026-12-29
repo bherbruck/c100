@@ -203,7 +203,7 @@ Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t
 static Outcome tool_buffer(Node *function, const unsigned char *data, size_t size,
                            size_t scratch, uint64_t fuel, ToolIO *tool, size_t limit) {
     Outcome failed = {.trap=-1};
-    if (!function || !data || !tool || size>limit || function->flags || function->clauses ||
+    if (!function || !data || !tool || size>limit || function->flags || node_extra(function)->clauses ||
         !function->params || scratch>limit || !function->codegen ||
         strcmp(function->type->elem->name,"i32")) return failed;
     Type *t = function->params->type;

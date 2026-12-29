@@ -333,7 +333,7 @@ static void statement(Flow *f, Node *n) {
     case N_WHILE: {
         Event *head = f->head, *done = f->done;
         f->head = step(f,n,NONE,NULL);
-        for (Node *p=n->clauses; p; p=p->next) expression(f,p->left);
+        for (Node *p=node_extra(n)->clauses; p; p=p->next) expression(f,p->left);
         expression(f,n->left);
         Event *branch = step(f,n,NONE,NULL);
         branch->alt = f->done = vertex(f,n);

@@ -61,7 +61,7 @@ static bool rejected(Witness *w, Outcome out) {
     /* A failed requirement inside the target is a bug in the caller.
      * Only a rejection at the target's own entry filters a sample. */
     if (out.trap != REQUIRE || out.depth != 1) return false;
-    for (Node *q = w->fn->clauses; q; q = q->next)
+    for (Node *q = node_extra(w->fn)->clauses; q; q = q->next)
         if (q->kind == N_REQUIRES && q->span.source == out.span.source &&
             q->span.start == out.span.start && q->span.end == out.span.end)
             return true;

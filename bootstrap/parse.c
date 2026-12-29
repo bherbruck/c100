@@ -241,8 +241,6 @@ typedef struct {
     unsigned depth;
     bool async_body;
     Spellings names;
-    Node *available;
-    unsigned left;
     jmp_buf recovery;
 } Parser;
 
@@ -308,19 +306,8 @@ static void enter(Parser *p) {
     if (++p->depth > 128) error(p, "Parser nesting limit exceeded");
 }
 
-/* A typed run keeps array alignment without rounding each individual
- * node up to the arena's long-double alignment. */
-static Node *new_node(Parser *p) {
-    if (!p->left) {
-        p->left = 16;
-        p->available = arena_alloc(p->ctx, p->left * sizeof(Node));
-    }
-    --p->left;
-    return p->available++;
-}
-
 static Node *node(Parser *p, NodeKind kind) {
-    Node *n = new_node(p);
+    Node *n = arena_alloc(p->ctx, sizeof(Node));
     n->span = p->token->span;
     n->kind = kind;
     n->module = p->module;
@@ -331,7 +318,7 @@ static Node *node(Parser *p, NodeKind kind) {
  * much deeper than the recursive descent stack that built it. */
 static Node *finish(Parser *p, Node *n) {
     const NodeExtra *extra = node_extra(n);
-    Node *children[] = {n->type_ref, n->params, n->clauses, n->body, extra->other,
+    Node *children[] = {n->type_ref, n->params, extra->clauses, n->body, extra->other,
                         extra->captures, n->left, n->right, n->args, extra->type_args,
                         extra->type_params, extra->effect_names};
     unsigned height = 1;
@@ -411,7 +398,7 @@ static Node *parenthesized(Parser *p) {
     return n;
 }
 
-static Node *clauses(Parser *p, bool loop) {
+static void clauses(Parser *p, Node *owner, bool loop) {
     Node *head = NULL, **tail = &head;
     for (;;) {
         NodeKind k;
@@ -428,7 +415,7 @@ static Node *clauses(Parser *p, bool loop) {
         tail = &n->next;
         if (k == N_DECREASES) break;
     }
-    return head;
+    if (head) extend_node(p->ctx,owner)->clauses = head;
 }
 
 static Node *params(Parser *p, bool optional_names) {
@@ -483,7 +470,7 @@ static Node *type(Parser *p) {
         expect(p, "->");
         n->type_ref = base(p);
         n->flags |= flags(p,n);
-        n->clauses = clauses(p, false);
+        clauses(p, n, false);
     } else if (is(p->token, "slice_mut") || is(p->token, "slice")) {
         n->kind = N_SLICE;
         if (is(p->token, "slice_mut")) n->flags |= F_MUT;
@@ -785,7 +772,7 @@ static Node *statement(Parser *p) {
     } else if (eat(p, "while")) {
         n->kind = N_WHILE;
         n->left = parenthesized(p);
-        n->clauses = clauses(p, true);
+        clauses(p, n, true);
         n->body = block(p);
     } else if (eat(p, "arena")) {
         n->kind = N_ARENA;
@@ -897,9 +884,9 @@ static Node *decl(Parser *p) {
             expect(p, ">");
         }
         n->params = params(p, false);
-        n->clauses = clauses(p, false);
+        clauses(p, n, false);
         if (n->flags & F_C_IMPORT) {
-            if (n->flags != F_C_IMPORT || n->clauses || node_extra(n)->type_params)
+            if (n->flags != F_C_IMPORT || node_extra(n)->clauses || node_extra(n)->type_params)
                 error(p,"Expected a private synchronous C import prototype");
             Node *empty = node(p,N_BLOCK);
             expect(p,";");
@@ -920,7 +907,7 @@ static Node *decl(Parser *p) {
 static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool list) {
     Node *head = NULL, **tail = &head;
     for (; n; n=n->next) {
-        Node *copy = new_node(p);
+        Node *copy = arena_alloc(p->ctx, sizeof(Node));
         copy->kind = n->kind;
         copy->height = n->height;
         copy->flags = n->flags;
@@ -929,11 +916,11 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         if (n->name) copy->name = spelling(p->ctx,&p->names,n->name,strlen(n->name));
         /* Most of these links are empty. The new node is zero-filled. */
 #define CHILD(field) do { if (n->field) copy->field = clone_tree(p,n->field,base,offset,true); } while (0)
-        CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
+        CHILD(params); CHILD(type_ref); CHILD(body);
         if (n->extra) {
             extend_node(p->ctx,copy)->clause_offset = n->extra->clause_offset;
             CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
-            CHILD(extra->other); CHILD(extra->captures);
+            CHILD(extra->clauses); CHILD(extra->other); CHILD(extra->captures);
         }
         CHILD(right); CHILD(args);
         if (n->kind == N_ACCURACY) {

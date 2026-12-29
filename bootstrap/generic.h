@@ -52,7 +52,7 @@ static void specialize_tree(Checker *c, Node *list, Node *fn) {
             }
         }
 #define DESCEND(field) specialize_tree(c,n->field,fn)
-        DESCEND(type_ref); DESCEND(params); DESCEND(clauses); DESCEND(body);
+        DESCEND(type_ref); DESCEND(params); specialize_tree(c,node_extra(n)->clauses,fn); DESCEND(body);
         if (n->extra) DESCEND(extra->other);
         DESCEND(left); DESCEND(right); DESCEND(args);
         if (n != fn && n->extra) DESCEND(extra->type_args);

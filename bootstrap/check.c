@@ -257,8 +257,8 @@ static bool invocation(Comparison *m, const Type *a, const Type *b) {
     for (; x && y; x=x->next,y=y->next)
         if (!compare_types(m,x->type,y->type)) return false;
     if (x || y) return false;
-    x = a->decl->clauses;
-    y = b->decl->clauses;
+    x = node_extra(a->decl)->clauses;
+    y = node_extra(b->decl)->clauses;
     for (; x && y; x=x->next,y=y->next)
         if (x->kind==N_ACCURACY || y->kind==N_ACCURACY ||
             x->kind != y->kind || !equal_expr(m,x->left,y->left)) return false;
@@ -468,7 +468,7 @@ static Type *resolve(Checker *c, Node *n) {
             if (t->flags & F_ASYNC) storable(c,p,p->type);
         }
         if (n->kind != N_FN_TYPE) push(&c->temporary,&c->functions,n);
-        if (n->clauses) {
+        if (node_extra(n)->clauses) {
             if (!c->fn) push(&c->temporary,&c->contracts,n);
             else {
                 n->type = t;
@@ -1269,7 +1269,7 @@ static bool statement(Checker *c, Node *n) {
     }
     case N_WHILE:
         expr(c,n->left,BOOL);
-        EACH(p,n->clauses) clause(c,p);
+        EACH(p,node_extra(n)->clauses) clause(c,p);
         c->loops++;
         block(c,n->body);
         c->loops--;
@@ -1353,7 +1353,7 @@ static void contract(Checker *c, Node *fn) {
     c->fn = fn;
     c->locals = NULL;
     EACH(p,fn->params) bind(c,p,false);
-    EACH(p,fn->clauses) clause(c,p);
+    EACH(p,node_extra(fn)->clauses) clause(c,p);
     c->locals = scope;
     c->fn = saved;
 }
@@ -1580,7 +1580,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->right) replay_body(c,n->right,prior->right);
         if (n->body) replay_body(c,n->body,prior->body);
         if (node_extra(n)->other) replay_body(c,node_extra(n)->other,node_extra(prior)->other);
-        if (n->clauses) replay_body(c,n->clauses,prior->clauses);
+        if (node_extra(n)->clauses) replay_body(c,node_extra(n)->clauses,node_extra(prior)->clauses);
         if (n->kind == N_LOCAL) {
             if (rebind) n->type = n->left->type;
             replay_bind(c,n);

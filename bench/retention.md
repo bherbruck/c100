@@ -287,3 +287,34 @@ git show ec14a02:compiler/seed.c100 >build/subject.c100
 python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
     --lines 0 1200 -- build/subject.c100
 ```
+
+## Sparse contract lists
+
+At `a97a427`, the 2,965,399-byte compiler left 906,560 bytes of the
+64 MiB retention budget free. The bootstrap now keeps each contract list
+the optional metadata of its function, function type or loop. An empty
+list needs no allocation. On Linux x86-64 the metadata grows from 80
+to 88 bytes and the common node shrinks from 152 bytes to 144, a
+multiple of the arena alignment. Parsing and cloning can allocate one
+node at a time without alignment waste or partially used runs. Each
+clone owns its list and retains the original clause offsets.
+
+With GCC 14.2.0 at `-O2`, opening the same compiler saved **3,671,808
+bytes**, leaving 4,578,368 bytes free. The growth trials now check one
+function per edit and reuse the remaining IR bodies on both the edit
+and its repair. The retention limit and fallback behavior are unchanged.
+
+| Added lines | Functions | Open before | Open after | First edit before | First edit after | Functions checked per edit before / after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 2,023 | 66,202,304 | 62,530,496 | 64,038,560 | 60,694,592 | 1 / 1 |
+| 1,200 | 2,063 | 67,778,112 | 64,040,736 | 67,778,112 | 62,204,832 | 2,063 / 1 |
+| 1,800 | 2,083 | 68,533,760 | 64,730,816 | 68,533,760 | 62,894,912 | 2,083 / 1 |
+
+All arena sizes are bytes. Build the [linker probe](#reproduce) before
+and after the layout change and run these commands in each checkout.
+
+```sh
+git show a97a427:compiler/seed.c100 >build/subject.c100
+python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
+    --lines 0 1200 1800 -- build/subject.c100
+```
