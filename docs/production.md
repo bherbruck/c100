@@ -215,6 +215,11 @@ both optimization settings. Keep timing separate from CI correctness.
   and [short-call costs](../bench/buffer-validation.md). See the
   [placement experiment](../bench/placement.md) and
   [short transfers and reduction alignment](../bench/short.md). See also [recursive and tiny calls](../bench/entry-cost.md).
+  The [guarded shifts](../bench/shifts.md) and [strided fills](../bench/fills.md)
+  brought all six large kernels in each layout within twice C by median
+  CPU time on the measured machine for both LLVM pipelines. These runs
+  exclude tiny matrices. Their costs and tail latencies remain separate
+  from the six-kernel result.
 - [ ] For each supported target, publish reproducible build instructions,
   negative and differential results, sanitizer coverage, extracted-package
   tests and limitations. Resolve outstanding production blockers and
