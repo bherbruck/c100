@@ -245,10 +245,12 @@
 - bench/placement.json
 - bench/placement.md
 - bench/placement.py
+- bench/pool-affinity.json
 - bench/pool-one.json
 - bench/pool-three.json
 - bench/pool.md
 - bench/pool.py
+- bench/pool_affinity.py
 - bench/pool_policy.py
 - bench/pool_policy_one.json
 - bench/pool_policy_three.json
