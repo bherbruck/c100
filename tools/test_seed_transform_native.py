@@ -2279,6 +2279,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                     pins = project/"pins"
                     graph = ("--project", project, *flags)
                     run(args.cli, "lock", *graph, "--entry", "-o", pins, env=env)
+                    assert run(args.cli, "emit-llvm", *graph, "--locked", pins, env={"PATH": ""}) == ir
                     out = project/"project.o"
                     run(args.cli, "build", *graph, "--locked", pins, "--opt", "2", "-o", out, env=env)
                     assert out.read_bytes() == obj.read_bytes()
