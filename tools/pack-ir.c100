@@ -1879,6 +1879,71 @@ isize sessionTask(isize action,isize channel,usize word,SessionStatus launch,
     return reap();
 }
 
+// A session has one owner and at most one worker. Arm the death signal
+// before checking parent identity to cover an owner exit during fork.
+// A failed child must exit here, before either session can continue.
+type SessionPair = fn(slice_mut<i32> endpoints)->isize;
+type SessionClose = fn(isize fd)->void;
+type SessionStore = fn(isize pid,isize channel)->void;
+type SessionAbort = fn(isize code)->void;
+isize sessionLaunch(isize listener,isize peer,SessionPair pair,SessionStatus self,
+                    SessionStatus spawn,SessionStatus arm,SessionStatus parent,
+                    SessionClose close,SessionStore publish,SessionAbort abortTask) {
+    i32[2] endpoints=[-1,-1];
+    if (pair(view_mut(endpoints,0,2))!=0) { return -1; }
+    isize owner=cast<isize>(endpoints[0]);
+    isize worker=cast<isize>(endpoints[1]);
+    if (owner<0 || worker<0 || owner==worker) {
+        if (worker>=0) { close(worker); }
+        if (owner>=0 && owner!=worker) { close(owner); }
+        return -1;
+    }
+    isize server=self();
+    isize pid=-1;
+    if (server>0) { pid=spawn(); }
+    if (pid==0) {
+        isize armed=arm();
+        isize current=parent();
+        if (armed!=0 || current!=server) {
+            abortTask(99);
+            return -1;
+        }
+        close(listener);
+        close(peer);
+        close(owner);
+        publish(-1,worker);
+        return 0;
+    }
+    close(worker);
+    if (pid<0) {
+        close(owner);
+        return -1;
+    }
+    publish(pid,owner);
+    return 1;
+}
+
+// Drop the registration before closing the channel. Only retry wait4
+// on interruption. The shared result is valid on two exact exit codes.
+isize sessionCollect(isize pid,isize channel,SessionStore publish,
+                     SessionClose close,WaitChild collect) {
+    if (pid<=0 || pid>2147483647) { return -1; }
+    publish(-1,-1);
+    close(channel);
+    i32[1] status=[-1];
+    while (true) {
+        status[0]=-1;
+        isize got=collect(pid,view_mut(status,0,1));
+        if (got==pid) {
+            if (status[0]==0) { return 1; }
+            if (status[0]==256) { return 2; }
+            return -1;
+        }
+        if (got!=-4) { return -1; }
+    }
+    return -1;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -2025,6 +2090,7 @@ void emit(i32 size) {
 // @picks81 selects the async entry, input and module access mode.
 // @saves82 stages NUL-terminated argument words within a single budget.
 // @pause83 routes private suspension and resume packets in live sessions.
+// @lives84 and @lives85 launch and collect the private session worker.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -2127,6 +2193,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+opts\n */ 753073588951265071)) { return 62; }
     if (bytesAt(p+4,/* //+save\n */ 749135073943170863)) { return 63; }
     if (bytesAt(p+4,/* //+sess\n */ 753072442262105903)) { return 64; }
+    if (bytesAt(p+4,/* //+life\n */ 749117515999424303)) { return 65; }
     return 0;
 }
 
@@ -2227,6 +2294,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==81) { ints=2; limit=5; }
     if (index==82) { ints=2; limit=6; }
     if (index==83) { ints=3; limit=10; }
+    if (index==84) { ints=2; limit=10; }
+    if (index==85) { ints=2; limit=5; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -2407,6 +2476,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==62) { first=81; limit=82; prefix=495722916208; }
     if (policy==63) { first=82; limit=83; prefix=495623496051; }
     if (policy==64) { first=83; limit=84; prefix=435728769392; }
+    if (policy==65) { first=84; limit=86; prefix=495623498092; }
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
@@ -2441,14 +2511,14 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || index==83)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=83) {
+        if (index>=36 && index<=85) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -2580,10 +2650,10 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[64] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[65] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[85] starts=[
-        0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[87] starts=[
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -2620,7 +2690,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,85));
+            n=policyBytes(p,policy,view_mut(starts,0,87));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -2655,7 +2725,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=64)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=65)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
