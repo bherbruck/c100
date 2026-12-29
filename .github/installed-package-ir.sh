@@ -425,8 +425,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                 if (NF!=7 || $4!=$2) reject()
                 verifier=1
                 if ($2 ~ /\/package$/ && $6=="--check") { framing=1; memberRuns++ }
-                else if ($6!="--archive") reject()
-                else if ($2 ~ /gzip$/) gzipRuns++
+                else if ($2 ~ /\/gzip$/ && $6=="--archive") vectorRuns++
+                else if ($6!="--bundle") reject()
+                else if ($2 ~ /\/compare-gzip$/) otherGzip++
+                else if ($2 ~ /\/gzip$/) gzipRuns++
+                else if ($2 ~ /\/compare-package$/) otherTar++
                 else tarRuns++
             }
             if (self && $2 ~ /\/compare-pack$/) {
@@ -546,7 +549,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                     libraryReads[stage,"--project-locked-emit-llvm",path]!=1) bad=1
         }
         if (published!=(self==2 ? 1 : 0)) bad=1
-        if (memberRuns!=members || gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
+        if (memberRuns!=members || vectorRuns!=1 || tarRuns!=1) bad=1
+        if (gzipRuns!=(self ? 2 : 0) || otherGzip!=(self ? 1 : 0) || otherTar!=(self ? 1 : 0)) bad=1
         # Both later stages scan the entire installation and perform three
         # separate acceptance passes and lock every packaged example.
         replays=2*(97+3*26+37)

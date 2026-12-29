@@ -180,18 +180,45 @@ def services(work):
         assert not out.exists() and not list(work.glob(".c100-gzip-*"))
 
 
+def stream_tool(work, name, source, level):
+    ir = run(args.standalone.absolute(), "--compiler", input=(ROOT / source).read_bytes()).stdout
+    obj = work / "stream.o"
+    exe = work / (name + "-" + level)
+    run(os.environ.get("C100_LLC", "llc"), "-O=" + level, "-filetype=obj", "-o", obj, "-",
+        input=ir)
+    run(os.environ.get("C100_LD", "ld"), "-static", "-e", "_start", "--build-id=none",
+        "--fatal-warnings", "-o", exe, obj)
+    return exe
+
+
+def distribution_frame(work, codec):
+    # An optimized compiler can push the total past 8 MiB even when
+    # every individual member fits. Keep both per-file checks in force.
+    writer = stream_tool(work, "package", "tools/package.c100", "2")
+    contents = [bytes(4 << 20), b"x" * (4 << 20)]
+    frame = b"+ bin/a\n- src/b\n\0" + b"".join(
+        str(len(data)).encode() + b"\n" + data for data in contents)
+    assert not run(writer, "--archive", input=frame, status=2).stdout
+    tar = run(writer, "--bundle", input=frame).stdout
+    wire = run(codec, "--bundle", input=b"E" + tar).stdout
+    assert gzip.decompress(wire) == tar
+    assert run(codec, "--bundle", input=b"D" + wire).stdout == tar
+    assert not run(codec, "--archive", input=b"D" + wire, status=2).stdout
+    with tarfile.open(fileobj=io.BytesIO(tar), mode="r:") as reader:
+        assert reader.getnames() == ["bin/a", "src/b"]
+        for item, mode, data in zip(reader, (0o755, 0o644), contents):
+            assert item.mode == mode and reader.extractfile(item).read() == data
+    too_large = b"- src/b\n\0004194305\n" + bytes((4 << 20) + 1)
+    for invalid in (too_large, frame[:-1], frame + b"\0"):
+        assert not run(writer, "--bundle", input=invalid, status=2).stdout
+
+
 def standalone(work):
     if not args.standalone:
         return []
-    ir = run(args.standalone.absolute(), "--compiler", input=(ROOT / SOURCE).read_bytes()).stdout
     results = []
     for level in ("0", "2"):
-        obj = work / "stream.o"
-        exe = work / ("stream-" + level)
-        run(os.environ.get("C100_LLC", "llc"), "-O=" + level, "-filetype=obj", "-o", obj, "-",
-            input=ir)
-        run(os.environ.get("C100_LD", "ld"), "-static", "-e", "_start", "--build-id=none",
-            "--fatal-warnings", "-o", exe, obj)
+        exe = stream_tool(work, "stream", SOURCE, level)
         results.append(exe)
         assert not run(exe, status=2).stdout
         # A corrupt trailer or nonzero padding must discard even a fully
@@ -214,18 +241,20 @@ def standalone(work):
     # Check the last byte at the input boundary and the decoded size
     # independently. Write one zero then enough distance-one copies to
     # overflow the limit in a single block. zlib can split large streams.
-    full = bytes(8388607)
-    wire = run(results[-1], "--archive", input=b"E" + full).stdout
-    assert gzip.decompress(wire) == full
-    assert run(results[-1], "--archive", input=b"D" + wire).stdout == full
-    assert not run(results[-1], "--archive", input=b"E" + full + b"x", status=2).stdout
-    repeats = len(full) // 258 + 1
-    excess = bytes(1 + repeats * 258)
-    bits = "110" + "00110000" + "1100010100000" * repeats + "0000000"
-    data = int(bits[::-1], 2).to_bytes((len(bits)+7)//8, "little")
-    wire = HEADER + data + struct.pack("<II", zlib.crc32(excess), len(excess))
-    assert gzip.decompress(wire) == excess and data[0] & 7 == 3
-    assert not run(results[-1], "--archive", input=b"D" + wire, status=2).stdout
+    for flag, capacity in (("--archive", 8 << 20), ("--bundle", 12 << 20)):
+        full = bytes(capacity - 1)
+        wire = run(results[-1], flag, input=b"E" + full).stdout
+        assert gzip.decompress(wire) == full
+        assert run(results[-1], flag, input=b"D" + wire).stdout == full
+        assert not run(results[-1], flag, input=b"E" + full + b"x", status=2).stdout
+        repeats = len(full) // 258 + 1
+        excess = bytes(1 + repeats * 258)
+        bits = "110" + "00110000" + "1100010100000" * repeats + "0000000"
+        data = int(bits[::-1], 2).to_bytes((len(bits)+7)//8, "little")
+        wire = HEADER + data + struct.pack("<II", zlib.crc32(excess), len(excess))
+        assert gzip.decompress(wire) == excess and data[0] & 7 == 3
+        assert not run(results[-1], flag, input=b"D" + wire, status=2).stdout
+    distribution_frame(work, results[-1])
     return results
 
 

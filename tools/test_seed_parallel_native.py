@@ -549,6 +549,7 @@ i32 main(){
     if(io_read(1)<0){return 1;}
     if(io_read(4194303)==90 && io_read(4194304)<0){return 4;}
     if(io_read(8388607)==90 && io_read(8388608)<0){return 8;}
+    if(io_read(12582911)==90 && io_read(12582912)<0){return 12;}
     return 98;
 }
 """
@@ -558,7 +559,7 @@ i32 main(){
         _, exe = compile_module(folder, "source-input", module, level, tools)
         assert not command([exe])
         assert not command([exe, "--check"], b"A", 1)
-        for size, flags in ((4, ["--check"]), (8, ["--archive"])):
+        for size, flags in ((4, ["--check"]), (8, ["--archive"]), (12, ["--bundle"])):
             # Make the boundary cases sparse. The final sentinel must be
             # readable only when EOF is exactly at the permitted length.
             with (folder / "input").open("w+b") as data:
@@ -726,6 +727,7 @@ i32 main(){
     # from the preceding raw adapter. Keep these independent of the packer.
     expected = {
         "--archive": (8, 66, 0, 0),
+        "--bundle": (8, 155, 0, 0),
         "--inventory-locked": (15, 95, 0, 0),
         "--inventory-strict-locked": (15, 96, 0, 0),
         "--inventory-expired-locked": (15, 97, 0, 0),
@@ -3400,7 +3402,7 @@ void pairPolicy(){
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
     #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
 }
-bool rawKey(usize text,usize key){#check(key<71);return text==key+1;}
+bool rawKey(usize text,usize key){#check(key<72);return text==key+1;}
 void noMode(usize reader,usize service,usize compiler,usize printing){#check(false);}
 void hostMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==0 && compiler==1 && printing==0);
@@ -3411,9 +3413,13 @@ void fixtureMode(usize reader,usize service,usize compiler,usize printing){
 void versionMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==148 && compiler==0 && printing==0);
 }
+void bundleMode(usize reader,usize service,usize compiler,usize printing){
+    #check(reader==8 && service==155 && compiler==0 && printing==0);
+}
 void optionPolicy(){
     #check(singleOption(0,noServerSlot,noMode)==-1);
-    #check(singleOption(72,rawKey,noMode)==-1);
+    #check(singleOption(73,rawKey,noMode)==-1);
+    #check(singleOption(72,rawKey,bundleMode)==0);
     #check(singleOption(70,rawKey,noMode)==3);
     #check(singleOption(71,rawKey,noMode)==4);
     #check(singleOption(10,rawKey,hostMode)==0);
@@ -3497,6 +3503,12 @@ isize wideFrame(isize offset,isize space){
     if(offset==0){return space-1;}
     #check(offset==8388608);return 0;
 }
+isize bundleFrame(isize offset,isize space){
+    #check(offset>=0 && space==12582913-offset);
+    if(offset==0){return 1;}
+    if(offset==1){return space-1;}
+    #check(offset==12582912);return 0;
+}
 isize fullFrame(isize offset,isize space){return space;}
 isize overFrame(isize offset,isize space){return space+1;}
 isize interruptedInput(isize offset,isize space){
@@ -3508,6 +3520,9 @@ void sourcePolicy(){
     #check(sourceInput(126,narrowFrame)==4194304);
     #check(sourceInput(129,narrowFrame)==4194304);
     #check(sourceInput(66,wideFrame)==8388608);
+    #check(sourceInput(155,bundleFrame)==12582912);
+    #check(sourceInput(155,fullFrame)==-1);
+    #check(sourceInput(155,interruptedInput)==-1);
     #check(sourceInput(89,wideFrame)==8388608);
     #check(sourceInput(100,wideFrame)==8388608);
     #check(sourceInput(127,wideFrame)==8388608);
@@ -4717,6 +4732,8 @@ def checked_policy(folder, stream, tools):
     for name, fixture in [
         ("ok", POLICY_CASE),
         ("task-name", POLICY_CASE.replace("taskInput(2,4,0,0,0,0,2,3,4", "taskInput(2,4,0,0,0,0,2,3,3")),
+        ("bundle-mode", POLICY_CASE.replace("service==155", "service==66")),
+        ("bundle-input", POLICY_CASE.replace("sourceInput(155,bundleFrame)", "sourceInput(66,bundleFrame)")),
         ("frame-width", POLICY_CASE.replace("sourceInput(128,wideFrame)", "sourceInput(129,wideFrame)")),
         ("editor-service", POLICY_CASE.replace("stack==82 && argc==4 && editor", "stack==82 && argc==4 && !editor")),
         ("client-role", POLICY_CASE.replace("role==2 && name==0", "role==3 && name==0")),
@@ -4892,6 +4909,8 @@ def checked_policy(folder, stream, tools):
     # Only the trusted packer reads framed pairs. Normal compiler input,
     # including --modules, still stops at 4 MiB.
     assert command([stream, "--archive"], b"PKC1"+framed, 2) == b""
+    assert command([stream, "--bundle"], b"module test; i32 main(){return 42;}", 2) == b""
+    assert command([pack, "--bundle"], b"PKC1"+framed, 2) == b""
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
