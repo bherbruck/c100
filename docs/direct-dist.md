@@ -1342,6 +1342,17 @@ mandatory checking and fit the direct VM profile. File commands accept
 `--root` and `--locked`. JSON mode uses the file-proof snapshot utilities
 and scratch space. The text command works with an empty `PATH`.
 
+The VM performs the enumeration once. Before printing either format, the
+C100 planner checks the complete worker report against the requested
+target and strictness, worker exit status and a fresh check of the graph
+revision. It checks domain size and trial counts for consistency with the
+verdict. A witness must match the graph, target, fuel and final trial's
+bit pattern. A strict refutation must also match the diagnostic's trap
+and span. The VM remains responsible for the signature and execution of
+each input. JSON mode also compares the source and any supplied lock
+with their snapshots. Keep inputs stable through the command. A malformed
+report or a detected change discards the result and exits 2.
+
 The first argument occupies the low bits. Only a failure of the target's
 own requirement at the outermost call filters a bit pattern. A failing
 nested requirement is a counterexample. Each call has 100,000 direct VM

@@ -56,6 +56,9 @@ import leaf;
 pub #pure u8 test(u8 x) #requires(x>0) { return leaf.bounded(x); }
 #pure u8 zero(){return 0;}
 #pure i8 signed(i8 x){return 0 - x;}
+#pure i16 half(i16 x){return 0 - x;}
+#pure void mixed(bool a,i8 b){#check(!a || b>=0);}
+#pure void pair(u8 a,u8 b){#check(a!=1 || b!=2);}
 #pure u8 last(u8 x){return x+1;}
 #pure void boolean(bool x){#check(x);}
 #pure bool flag(bool x) #requires(x) {return x;}
@@ -97,6 +100,9 @@ u8 impure(u8 a){return a;}
     assert compare("flag", "proved", *lock)[0]["rejected"] == 1
     assert compare("none", "infeasible", *lock)[0]["rejected"] == 2
     assert compare("signed", "refuted")[1]["args"] == [-128]
+    assert compare("half", "refuted")[1]["args"] == [-32768]
+    assert compare("mixed", "refuted")[1]["args"] == [True, -128]
+    assert compare("pair", "refuted")[1]["args"] == [1, 2]
     assert compare("boolean", "refuted")[1]["args"] == [False]
     last, trap = compare("last", "refuted")
     assert last["accepted"] == last["domain"] == 256 and trap["args"] == [255]
@@ -149,6 +155,7 @@ u8 impure(u8 a){return a;}
     standard = report(cli, "prove", lib, "--exhaustive", "space", "--json", "--strict",
                       offline=False, quiet=True)
     assert standard["status"] == "proved" and standard["accepted"] == 256
+    finite_frames(cli, app, modules, leaf, pin, trace)
     # Earlier source failures must still gate finite verification.
     leaf.write_text(leaf.read_text() + "\n")
     stale = report(cli, *base, "--exhaustive", "zero", *lock, "--json", status=1, offline=False)
@@ -157,6 +164,80 @@ u8 impure(u8 a){return a;}
     bad = report(cli, *base, "--exhaustive", "zero", "--timeout", "0", "--json",
                  status=1, offline=False)
     assert "backend" not in bad and bad["diagnostics"][0]["code"] == "E0701"
+
+
+def finite_frames(cli, app, modules, leaf, pin, trace):
+    """The command cannot publish mismatched, stale or partial VM output."""
+    source = (app, "--root", modules, "--locked", pin)
+    base = ("prove", *source, "--strict", "--exhaustive")
+    # The text path uses the same planner, with no file writes or helper tools.
+    assert run(cli, *base, "zero", trace=trace, quiet=True).startswith(b"zero proved")
+    check = run(cli, "check", *source, "--json", quiet=True)
+    proved = run(cli, *base, "zero", "--json", offline=False, quiet=True)
+    failed = run(cli, *base, "last", "--json", status=1, offline=False, quiet=True)
+
+    def frame(name, report, rc):
+        return b"\0".join((b"", b"A3" + name, b"5000", report, rc, check, b"0", b"+"))
+
+    def plan(packet, expected=2):
+        p = subprocess.run([cli.with_name("c100-plan"), "--interpret"], input=packet, cwd=work,
+                           env=OFFLINE, capture_output=True, timeout=10)
+        assert p.returncode == expected and not p.stderr, (p, packet[:200])
+        return p.stdout
+
+    ok = frame(b"zero", proved, b"0")
+    bad = frame(b"last", failed, b"1")
+    assert plan(ok, 0) == proved and plan(bad, 1) == failed
+    revision = json.loads(check)["revision"].encode()
+    for packet in (ok[:-1], ok + b"x", ok.replace(check, b""), ok.replace(proved, b"{}\n"),
+                   ok.replace(proved, proved * 2), ok.replace(proved, proved + b"\x00"),
+                   ok.replace(b"A3zero", b"A3last"), ok.replace(b"5000", b"0", 1),
+                   ok.replace(b'"domain":1', b'"domain":3'), ok.replace(b'"accepted":1', b'"accepted":0'),
+                   ok.replace(b'"timeout":false', b'"timeout":true'), ok.replace(b'"limit":false', b'"limit":true'),
+                   ok.replace(check, check.replace(revision, b"r0000000000000000")),
+                   frame(b"zero", proved, b"1"), frame(b"last", failed, b"2"),
+                   bad.replace(b"A3last", b"A2last"), bad.replace(b"T0001", b"T0011", 1),
+                   bad.replace(b"[255]", b"[254]"), bad.replace(b'"fuel":100000', b'"fuel":99999'),
+                   bad.replace(b'"origin":"finite"', b'"origin":"."'),
+                   bad.replace(b'"accepted":256', b'"accepted":257'),
+                   bad.replace(b'"vm":"direct-vm-1","revision":"' + revision,
+                               b'"vm":"direct-vm-1","revision":"r0000000000000000')):
+        assert packet not in (ok, bad)
+        assert not plan(packet)
+
+    foreign = work / "finite foreign.c100"
+    foreign.write_text("module m; #extern_c i32 step(i32 x); #pure bool yes(){return true;}")
+    assert not run(cli, "prove", foreign, "--exhaustive", "yes", status=1)
+
+    # Change an input or append junk after the single successful VM evaluation.
+    proxy = work / "finite-proxy" / "bin"
+    proxy.mkdir(parents=True)
+    for name in ("c100", "c100-plan"):
+        shutil.copy2(cli.with_name(name), proxy / name)
+    engine = proxy / "c100-ir"
+    engine.write_text(r"""#!/bin/sh
+set -eu
+"$ENGINE" "$@"
+case $1 in --eval-project|--eval-project-locked)
+    printf . >>"$COUNT"
+    if [ -n "$EDIT" ]; then printf ' ' >>"$EDIT"; else printf '\000'; fi ;;
+esac
+""")
+    engine.chmod(0o700)
+    count = proxy / "trials"
+    for changed, opts in ((app, ("--json",)), (leaf, ("--json",)), (pin, ("--json",)),
+                          (leaf, ()), (None, ()), (None, ("--json",))):
+        count.write_bytes(b"")
+        before = changed.read_bytes() if changed else None
+        env = dict(os.environ, ENGINE=cli.with_name("c100-ir"), COUNT=count, EDIT=changed or "")
+        # An unlocked text invocation detects an import change by revision.
+        args = ("prove", app, "--root", modules, "--exhaustive") if not opts else base
+        p = subprocess.run([proxy / "c100", *args, "zero", *opts], env=env, cwd=work,
+                           capture_output=True, timeout=15)
+        assert p.returncode == 2 and not p.stdout and count.read_bytes() == b".", (p, changed)
+        if changed:
+            assert changed.read_bytes() == before + b" "
+            changed.write_bytes(before)
 
 
 def entry_inputs(cli, zero):
