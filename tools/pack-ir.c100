@@ -2864,6 +2864,12 @@ isize proofOptions(usize stack,usize argc,usize editor,TaskOption matches,
 // including the child's separate proof bytes on action 21. The caller
 // exits on a negative result rather than falling through to that path.
 #pure isize editorRoute(isize service,isize action,isize offset,isize value) {
+    // File proof workers have no mailbox. Route only CPU start/read to
+    // the clock dispatcher, retaining the original action and query.
+    if (action==63 && service==128) {
+        if ((offset==0 || offset==1) && value==0) { return 65; }
+        return -1;
+    }
     // The proof planner has no live image or mailbox.
     if (action==65) {
         if (service==0 && offset>=0 && offset<=3 && value==0) { return 65; }

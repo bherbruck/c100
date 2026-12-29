@@ -61,7 +61,7 @@ help_text() {
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove --project DIR --entry [--async NAME] --exhaustive NAME [--strict] [--timeout MS] [--json] [--locked PINS]' \
         'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
-        'c100 prove FILE [--json] [--strict] [--timeout 0] [--root DIR] [--locked PIN]' \
+        'c100 prove FILE [--json] [--strict] [--timeout MS] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
@@ -381,7 +381,7 @@ directory_names() {
     done
     printf '\000'
 }
-project= pins= entries= proof_task= manifest_route= lock_task=
+project= pins= entries= proof_task= proof_ms= manifest_route= lock_task=
 lock_writer=--lock-project project_lowering= core_receipt=
 trace_seed=0 trace_steps=10000
 task= inputmode=0 script= runtime_arg= grant= tls_ca= tls_chain= tls_key=
@@ -414,6 +414,7 @@ while :; do
              [ -f "$declarations" ] && [ ! -L "$declarations" ] || fail 'invalid C declarations' ;;
         68) lock_task=$selected ;;
         157) proof_task=$selected ;;
+        306) proof_ms=$selected ;;
         23) task=$selected ;;
         36) trace_seed=$selected ;;
         286) trace_steps=$selected ;;
@@ -842,15 +843,30 @@ entry_proof_pass() {
         exit 2
     }
 }
+proof_passes() {
+    if [ -z "$proof_ms" ]; then
+        entry_proof_pass && entry_proof_pass && printf '\002'
+        return
+    fi
+    # Time only the first traversal. Replay its decision cutoff over a
+    # fresh graph, retaining the byte-exact report and input comparison.
+    (proof_task=$proof_ms; entry_proof_pass && printf '\005') | (
+        IFS= read -r proof_task || exit 2
+        case $proof_task in D|R[0-9]*) ;; *) exit 2 ;; esac
+        "$bin/c100-ir" --prove-entry R || exit 2
+        [ "$proof_task" != D ] || exit 2
+        entry_proof_pass && printf '\002'
+    )
+}
 joined_proof() {
-    (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry J ||
+    proof_passes | "$bin/c100-ir" --prove-entry J ||
         { [ "$?" = 1 ] && exit 1; fail 'incomplete entry proof'; }
 }
 # Status 3 is a checked first-pass diagnostic. Never expose a partial
 # first report when a second pass fails. The join enforces both rules.
 text_proof() {
     status=0
-    summary=$( (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry T) || status=$?
+    summary=$( proof_passes | "$bin/c100-ir" --prove-entry T) || status=$?
     case $status in
         0|1) printf '%s\n' "$summary"; exit "$status" ;;
         3) printf '%s\n' "$summary" >&2; exit 1 ;;
@@ -876,19 +892,23 @@ case $actions in
             *) fail 'invalid proof options' ;;
         esac
         text_proof ;;
-    231|232|233|304|305)
+    231|232|233|304|305|306|307|308|309)
         if [ "$source" -ef "$bin/../std/${source##*/}" ]; then
             case $actions in
                 231) proof_options=H ;; 232) proof_options=I ;; 233) proof_options=J ;;
                 304) proof_options=7 ;; 305) proof_options=K ;;
+                306) proof_options='<' ;; 307) proof_options='=' ;;
+                308) proof_options=X ;; 309) proof_options=Y ;;
             esac
         else
             case $actions in
                 231) proof_options=L ;; 232) proof_options=M ;; 233) proof_options=N ;;
                 304) proof_options='?' ;; 305) proof_options=O ;;
+                306) proof_options=8 ;; 307) proof_options=9 ;;
+                308) proof_options=T ;; 309) proof_options=U ;;
             esac
         fi
-        if [ "$actions" = 304 ]; then joined_proof; exit 0; fi
+        case $actions in 304|306|307) joined_proof; exit 0 ;; esac
         text_proof ;;
     158)
         (graph_pass --scan-graph && graph_pass --scan-graph repeat && printf '\002') | "$bin/c100-ir" --scan-graph J ||

@@ -4751,6 +4751,10 @@ isize proofReading(isize query,usize start,ClockRead sample,TaskAction save){
     return timingRequest(65,query,0,0,0,start,sample,noSwapTime,save,noPeakTime,noRestoreTime);
 }
 void clockPolicy(){
+    #check(editorRoute(128,63,0,0)==65 && editorRoute(128,63,1,0)==65);
+    #check(editorRoute(128,63,-1,0)==-1 && editorRoute(128,63,2,0)==-1);
+    #check(editorRoute(128,63,0,1)==-1 && editorRoute(128,65,0,0)==-1);
+    #check(editorRoute(127,63,0,0)==0 && editorRoute(129,63,1,0)==0);
     #check(editorRoute(0,65,0,0)==65 && editorRoute(0,65,3,0)==65);
     #check(editorRoute(0,65,4,0)==-1 && editorRoute(70,65,1,0)==-1);
     #check(proofReading(0,0,proofMax,saveProofTime)==1);
