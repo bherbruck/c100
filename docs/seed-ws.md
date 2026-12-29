@@ -27,7 +27,7 @@ alternative. Constructing, copying and changing a field need no allocation.
 The record layout pass visits both alternatives before emitting the containing
 type. A path through a record's fields may contain up to 32 records and tags
 combined. Inline arrays contribute their element's depth. A stored record
-must fit in 4,096 logical cells and 1,023 storage words. A tagged field
+must fit in 8,192 logical cells and 1,023 storage words. A tagged field
 charges one word for the discriminant and the larger alternative's full
 logical size for the payload. Larger declarations
 can be checked without allocating a value. The checker verifies the depth

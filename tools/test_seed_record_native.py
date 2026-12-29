@@ -569,10 +569,10 @@ def packed_packets():
     yield "packed_owner", source.replace("auto p=first;", "own Packet* p=alloc(first);").replace(
         "return n;", "free(p);return n;"), 42
 
-    # Keep the prior boundary and exercise both current ceilings.
+    # Retain the earlier widths and exercise all 1,023 storage words.
     # Each mixed record needs 1,023 words. Replacing one more byte
     # with a full word makes storage fail at the same logical width.
-    for cells, words in ((2048, 876), (4096, 584)):
+    for cells, words in ((2048, 876), (4096, 584), (8177, 1)):
         length = cells - words
         assert words + (length + 7) // 8 == 1023
         a = ",".join(map(str, range(words)))
@@ -635,7 +635,7 @@ def record_arrays():
     # Exercise the old and new limits through forward declarations,
     # aliases and inactive alternatives in both native and VM tests.
     for i, field in enumerate(("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;")):
-        for n in (129, 257, 512, 513, 1024, 1025, 2048, 2049):
+        for n in (129, 257, 512, 513, 1024, 1025, 2048, 2049, 4096, 4097):
             text = (f"module forward;struct Outer{{{field}}};type Rows=Row[{n}];"
                     "struct Row{u8 x;u8 y;};i32 main(){return 0;}")
             yield f"rows_{i}_{n}", text, 2 * n
@@ -646,13 +646,13 @@ def record_arrays():
 
 def record_limits():
     for _, text, cells in record_arrays():
-        if cells > 4096:
+        if cells > 8192:
             yield text
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
     # Both bounds matter, and a tag keeps its full union width.
     for fields in ("u64[877] a;u8[1171] b;", "u64[585] a;u8[3511] b;",
-                   "u8[4096] a;bool b;", "Option<u8[1023]> v;"):
+                   "u64[2] a;u8[8175] b;", "u8[8192] a;bool b;", "Option<u8[1023]> v;"):
         yield f"module limits;struct S{{{fields}}};void use(S value){{}}i32 main(){{return 0;}}"
 
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
@@ -805,7 +805,7 @@ i32 main(){invoke();return 42;}
 """, 42
     yield "full_layout", LARGE, 0
     for name, text, cells in record_arrays():
-        if cells <= 4096:
+        if cells <= 8192:
             yield name, text, 0
     yield "poll_copy", "module limits;struct S{u8[1024] a;};async void use(S x){auto copy=x;}i32 main(){return 0;}", 0
     yield "record_frame", record_frame(8), 42
@@ -844,7 +844,7 @@ def compare(folder, env):
         assert len(modules) == 1, name
         ir, errors = modules.pop()
         assert not errors and b"#include" not in ir and b"_start" in ir, name
-        if name in ("layout_1023", "packed_1023", "packed_2048", "mixed_2048", "mixed_4096"):
+        if name in ("layout_1023", "packed_1023", "packed_2048", "mixed_2048", "mixed_4096", "mixed_8177"):
             # No separate alloca for a field. Copies of the record use
             # its full physical width, including the final partial byte group.
             width = {"packed_1023": b"128", "packed_2048": b"257"}.get(name, b"1023")

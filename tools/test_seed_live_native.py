@@ -906,7 +906,7 @@ i32 main(){return tick(41);}
     # already consumes the last edge before a by-value function call.
     rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(255))
     for decl, code in (("type L=u8[1152921504606846974];struct Box{Result<i32,L> value;};", "E0200"),
-                       (rank + "struct Box{A129[4097] value;};", "E0200"),
+                       (rank + "struct Box{A129[8193] value;};", "E0200"),
                        (rank + "struct Box{A255 value;};", "E0400")):
         text = "module sizes;" + decl + "i32 main(){return 42;}"
         edited = text + "void take(Box x){}"

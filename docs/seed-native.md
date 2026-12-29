@@ -46,7 +46,7 @@ fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. Each stored record or fixed array can
-use up to 4,096 logical cells. A record also needs to fit in 1,023
+use up to 8,192 logical cells. A record also needs to fit in 1,023
 storage words. An unused record or tag declaration can contain larger
 scalar and thin callback arrays
 up to the target address limit. The checker validates every field and
@@ -104,7 +104,7 @@ Fixed array fields made entirely of nonnegative integer literals are
 written directly into the fresh record buffer. A short final byte group
 retains zero padding. Mixed arrays keep their own storage and evaluate
 each element in order. The [record tests](../tools/test_seed_record_native.py)
-exercise records through 4,096 logical cells and 1,023 storage words.
+exercise records through 8,177 logical cells and 1,023 storage words.
 A record with `u64[584]` and `u8[3512]` fields reaches both limits.
 Replacing one byte with another `u64` keeps the logical size but
 requires 1,024 words. Its declaration compiles and a value fails with
