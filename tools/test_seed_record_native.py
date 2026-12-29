@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_seed_array_native import small_stack
+from test_seed_array_native import layout_widths, small_stack
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, tool_env
 
 
@@ -1276,7 +1276,7 @@ def compare(folder, env):
             # No separate alloca for a field. Copies of the record use
             # its full physical width, including the final partial byte group.
             width = {"packed_1023": b"128", "packed_2048": b"257"}.get(name, b"1023")
-            assert set(re.findall(rb"alloca i64, i64 (\d+)", ir)) == {width}
+            assert layout_widths(ir) == {width}
             assert set(re.findall(rb"call void @copy_cells\(.*?, i64 (\d+)\)", ir)) == {width}
         for level in ("0", "2"):
             cc = SEEDS[(i + int(level)) % len(SEEDS)]
