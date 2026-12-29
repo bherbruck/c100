@@ -1,64 +1,74 @@
 {
   "async": {
     "explicitAdapter": 1,
-    "matchedResult": 95,
+    "matchedResult": 98,
     "matchedTrap": 14,
-    "nativeResult": 95,
+    "nativeResult": 98,
     "nativeTrap": 14,
     "unboundedLoopExcluded": 2,
-    "verified": 111
+    "verified": 114
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 2161,
-    "arenaNames": 41,
-    "calls": 1565,
-    "modules": 864,
-    "symbols": 17392,
-    "taskEvents": 298,
+    "api": 3032,
+    "arenaNames": 44,
+    "calls": 9171,
+    "modules": 916,
+    "symbols": 53105,
+    "taskEvents": 304,
     "templateNames": 105,
     "templates": 105
   },
-  "corpusSHA256": "e84d499fd192a0bec47b234ce75e750612b1bd03dcb2c164c25d24008ed53ccf",
+  "corpusSHA256": "583f8f806646d230b36b7a353dea6bfedb97fa4b39dab38558c8f565674a864b",
   "counts": {
-    "accepted": 864,
-    "rejected": 161
+    "accepted": 916,
+    "rejected": 168
   },
   "gaps": [],
   "groups": {
+    "benchmark": {
+      "accepted": 5
+    },
     "example": {
       "accepted": 32
     },
     "literal": {
-      "accepted": 832,
+      "accepted": 838,
       "rejected": 161
+    },
+    "test": {
+      "accepted": 22,
+      "rejected": 7
+    },
+    "tool": {
+      "accepted": 19
     }
   },
-  "inputs": 1025,
+  "inputs": 1084,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 5,
-    "verified": 482
+    "verified": 496
   },
   "llvm": {
-    "explicitAdapter": 14,
-    "verified": 363
+    "explicitAdapter": 15,
+    "verified": 400
   },
   "nativeO2": {
-    "matchedResult": 307,
-    "matchedTrap": 55,
+    "matchedResult": 334,
+    "matchedTrap": 65,
     "unboundedLoopExcluded": 1
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1024,
-    "rejected": 1,
-    "spans": 96798
+    "accepted": 1082,
+    "rejected": 2,
+    "spans": 248342
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 306,
+    "matchedResult": 333,
     "matchedResultWithExplicitFuel": 1,
-    "matchedTrap": 55
+    "matchedTrap": 65
   }
 }
