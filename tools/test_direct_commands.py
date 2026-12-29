@@ -1884,6 +1884,37 @@ exec "$REAL_IR" "$@"
                                             C100_LD=shim,REAL_LD=os.environ.get("C100_LD","ld"))
         assert target.read_bytes()==before+b"x"
         target.write_bytes(before)
+    # The final proof and declaration comparisons can also span an edit.
+    # Recheck the graph after both, even for header-only inspection.
+    import shutil
+    tools = folder/"API comparison tools"
+    tools.mkdir()
+    compare = tools/"cmp"
+    compare.write_text("""#!/bin/sh
+set -eu
+"$REAL_CMP" "$@"
+case "$PHASE:${4-}" in
+    proof:*/guard.*.compare|review:*/reviewed.h)
+        if [ ! -f "$MARK" ]; then : > "$MARK"; printf " " >> "$EDIT"; fi ;;
+esac
+""")
+    compare.chmod(0o700)
+    mark = tools/"edited"
+    control = dict(PATH=str(tools)+os.pathsep+os.environ["PATH"], MARK=mark, REAL_CMP=shutil.which("cmp"))
+    for target, command, phase in (
+            (dependency, (*locked, *first, "-o", absent), "proof"),
+            (pin, (*checked, *first), "review"),
+            (external, ("build", *single, "--c-api", "--c-declarations", pinned/"c100.h", "-o", absent), "review"),
+            (dependency, ("c-header", *graph, "--c-api", *first), "proof"),
+            (entry, ("llvm", *graph, "--c-api", *first), "proof")):
+        before = target.read_bytes()
+        try:
+            error = run(*command, status=2, EDIT=target, PHASE=phase, **control)
+            assert error and target.read_bytes()==before+b" ", (command, target, error)
+            mark.unlink()
+        finally:
+            target.write_bytes(before)
+    assert inspect_export(cli, *graph, "--c-api", *first) == (pinned/"c100.h").read_bytes()
     print("C exports passed file, project, selector, evidence replay and late-edit checks")
 
 

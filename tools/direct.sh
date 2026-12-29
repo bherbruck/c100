@@ -1254,14 +1254,17 @@ native_report() {
     compile --check-json 1 "$1" . . 2>&1 || status=$?
     printf '\000%s+' "$status"
 }
+locked_review() {
+    verified=$({ printf '\000J' && native_report locked; } |
+        "$bin/c100-plan" --lock-project) || fail 'invalid final locked graph check'
+    [ "$verified" = ok ] || fail 'missing final locked graph check'
+}
 # The planner selects locked translation (5 or 7) independently of
 # whether a certificate was requested. Cover link time and the last
 # evidence reads before permitting either rename or execution.
 launch_review() {
     [ -n "$review_launch" ] || return 0
-    verified=$({ printf '\000J' && native_report locked; } |
-        "$bin/c100-plan" --lock-project) || fail 'invalid final locked graph check'
-    [ "$verified" = ok ] || fail 'missing final locked graph check'
+    locked_review
     [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
         cmp -s -- "$campaign_source" "$source" || fail 'source changed'
     if [ -n "$campaign_pin" ]; then
@@ -1792,7 +1795,7 @@ EOF
         fi
     done
 }
-api_validate() {
+api_inputs() {
     open_parent "$api_root"
     [ /proc/self/fd/6 -ef "$root" ] || fail 'API root changed'
     api_file "$api_source"
@@ -1802,7 +1805,18 @@ api_validate() {
         cmp -- "$pin" "$src" > /dev/null || fail 'API lock changed'
     fi
     exec 6<&-
+}
+api_validate() {
+    api_inputs
     compile --check-project-locked
+    if [ -n "$api_guards" ] || [ -n "$declarations" ]; then
+        api_evidence compare "$@"
+        recheck_declarations
+        # A proof or reviewed header may take time to read. Check the
+        # held root, entry, supplied lock and imported bytes again.
+        api_inputs
+        locked_review
+    fi
 }
 api_lower() {
     optimize "$1"
@@ -2234,7 +2248,7 @@ perform() {
                     --build-id=none --version-script "$work/map" -o "$work/api/libc100.so" \
                     "$work/module.o" || fail 'library link failed' ;;
             21) api_inspect ;;
-            142) api_validate; api_evidence compare "$@"; recheck_declarations ;;
+            142) api_validate "$@" ;;
             269) cat -- "$work/api/c100.h" ;;
             270) cat -- "$work/module.ll" ;;
             276) import_header ;;
