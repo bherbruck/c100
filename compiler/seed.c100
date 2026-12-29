@@ -28698,7 +28698,14 @@ bool ivCan(i32 test,i32 depth) {
     i32 x=ivTerm(test,1);
     i32 y=ivTerm(test,2);
     if (op==AND) { return ivCan(x,depth+1) && ivCan(y,depth+1); }
+    // A retained disjunction holds when either side follows from the
+    // current path alone. Do not assume either side as a premise.
+    if (op==OR) { return ivCan(x,depth+1) || ivCan(y,depth+1); }
     if ((op==LE || op==60) && ivOrdered(test)) { return true; }
+    // Signed operands are outside the nonnegative order graph. A
+    // selected comparison still orders these two exact snapshots.
+    if (op==LE && ivTerm(x,0)==IV_VAR && ivTerm(y,0)==IV_VAR &&
+        integerWidth(ivTerm(x,4))<0 && ivTerm(x,4)==ivTerm(y,4) && ivCompared(test,false)) { return true; }
     if ((op==EQ || op==33) && ivEnumPath(test)) { return true; }
     if (op!=LE && op!=EQ && op!=60) { return false; }
     if (op!=60 && ivSameValue(x,y)) { return true; }

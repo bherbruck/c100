@@ -315,6 +315,15 @@ accounts for strict comparisons. It can use the retained value of a
 loop variable until assignment or an incompatible control-flow merge.
 A comparison of different widths supplies no distance bound here.
 
+For a retained disjunction, one alternative proved on the current path
+suffices. No particular alternative can be inferred from a true disjunction.
+For example, the standalone inventory now proves both exits of `least`
+and `greatest` in `tests/replay/scalars.c100`. A selected comparison orders
+the two input snapshots, and the returned snapshot matches one side of
+the equality disjunction. All four postconditions remain separate
+obligations. A true right operand cannot erase an overflow check on the
+left, and an expired proof budget still blocks strict verification.
+
 The other endpoint can be the result of a checked signed addition,
 subtraction or multiplication. For example, on the true branch of
 `i < start + 3`, the sum fit in its signed type, so `i + 1` fits

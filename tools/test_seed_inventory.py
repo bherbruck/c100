@@ -517,6 +517,48 @@ def signed_ranges(path, report, cli, zero):
         f: (v, actual.get(f)) for f, v in expected.items() if actual.get(f) != v}
 
 
+def disjunctive_results(path, compare, cli, zero):
+    """Only a proved alternative on this return can close the disjunction."""
+    scalars = (ROOT / "tests/replay/scalars.c100").read_text()
+    path.write_text(scalars.split("i32 sum", 1)[0])
+    for flags, status in (((), 0), (("--strict",), 0), (("--strict", "--timeout", "0"), 1)):
+        direct, cold = compare(path, *flags, status=status)
+        assert len(direct["obligations"]) == 4
+        for data in (direct, cold):
+            assert data["proved"] == (0 if status else 4)
+            assert len(occurrences(data)) == 4
+            assert all(g["enforcement"] == ("blocked" if status else "static") for g in data["obligations"])
+        assert proofs(direct) == proofs(cold)
+        if not flags:
+            graph = direct["inventory"]["formulas"]
+            assert all(root["complete"] for root in graph["roots"])
+            assert sum(term["op"] == "or" for term in graph["terms"]) == 4
+
+    path.write_text("""module wrong;
+i64 swapped(i64 x,i64 y)
+    #ensures(result<=x&&result<=y&&(result==x||result==y)){
+    if(x<y){return y;}return y;
+}
+void other(i64 x,i64 y,i64 z){#check(z==x || z==y);}
+void guarded(i8 x){#check(x+1==0 || x==x);}
+void uncertain(i64 x,i64 y) #requires(x<0 || y<0) {#check(x<0 || y>0);}
+""")
+    for flags, enforcement in (((), "guarded"), (("--strict",), "blocked")):
+        direct, cold = compare(path, *flags, status=int(bool(flags)))
+        assert proofs(direct) == proofs(cold)
+        for data in (direct, cold):
+            assert [(g["function"], g["kind"]) for g in data["obligations"]
+                    if g["enforcement"] == enforcement] == [
+                        ("swapped", "ensures"), ("other", "check"),
+                        ("guarded", "overflow"), ("uncertain", "check")]
+    # The true alternative does not discharge or bypass a trapping prefix.
+    for function, values in (("guarded", ("127",)), ("swapped", ("0", "1"))):
+        pair = [subprocess.run([cc, "eval", path, function, *values], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(p.returncode == 101 for p in pair), pair
+        assert pair[0].stderr == pair[1].stderr
+
+
 def short_circuit_results(path, compare, cli, zero):
     """Visit the prefix even when only one result can reach the branch."""
     path.write_text("""module branch;
@@ -1761,6 +1803,7 @@ def exercise(folder, cli, zero):
     byte_offsets(path, report, cli)
     unsigned_bounds(path, report, cli, zero)
     signed_ranges(path, report, cli, zero)
+    disjunctive_results(path, compare, cli, zero)
     short_circuit_results(path, compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
     signed_constants(path, compare, report, cli, zero, denied)
