@@ -122,6 +122,48 @@ THIN_BAD = {
 }
 
 
+IMMEDIATE = """module immediate;
+enum State { Idle, Ready };
+struct Box { i32 value; };
+#pure i32 load(i32 x) { return *(&x); }
+i32 reset(i32 old, mut i32* p) { *p = 0; return old; }
+usize next(mut i32* calls) { *calls = *calls + 1; return 0; }
+i32 main() {
+    i32 value = 41;
+    auto named = &mut value;
+    #check(*named + *(&value) == 82);
+    auto shared = &value;
+    #check(*shared + *(&mut value) == 82);
+    #check(reset(*(&((value))), &mut value) == 41 && value == 0);
+    value = 42;
+    #check(reset(*(&mut value), &mut value) == 42 && value == 0);
+    bool ok = true;
+    State state = State.Ready;
+    #check(*(&ok) && *(&mut state) == State.Ready);
+    u64 top = 18446744073709551615;
+    #check(*(&top) == 18446744073709551615);
+    f32 f = 21.0;
+    f64 g = 21.0;
+    #check(cast<i32>(*(&f)) + cast<i32>(*(&mut g)) == 42);
+    i32 calls = 0;
+    auto rows = [Box{value: 41}];
+    #check(*(&mut rows[next(&mut calls)].value) == 41 && calls == 1);
+    i32 x = load(41);
+    auto p = &mut x;
+    #check(*(&*p) == 41 && *(&mut *p) == 41);
+    auto read = fn[&x]() -> i32 { return *(&x); };
+    return read() + 1;
+}
+"""
+
+IMMEDIATE_TRAP = """module trap;
+i32 main() {
+    auto row = [42];
+    return *(&row[1]);
+}
+"""
+
+
 TRANSFERS = """module transfers;
 #pure i32 read(i32* p){ return *p; }
 own i32* take(own i32* item){ return move item; }
@@ -374,6 +416,8 @@ TYPED_BAD = {
         "u8 n=42;u16* p=&n;",
         "arena r{auto n=otherMut(alloc(r,42));}",
         "u8 n=42;auto p=&n;*p=3;",
+        "i32 x=1;*(&x)=0;",
+        "i32 x=1;*(&mut x)=0;",
         "own u16* p=alloc(3);u32 a=*p;free(p);",
         "own bool* p=alloc(false);bool b=p;free(p);",
         "u8 n=42;auto p=&n;auto z=*n;",
@@ -401,6 +445,14 @@ TYPED_BAD = {
         "free(p);auto n=f();",
         "bool flag=false;auto p=&mut flag;bool n=flag;*p=n;",
         "u16 n=1;auto p=&mut n;while(*p==n){}",
+        "i32 x=1;auto p=&mut x;auto n=*(&x)+*p;",
+        "i32 x=1;auto p=&x;auto n=*(&mut x)+*p;",
+        "i32 x=1;x=*(&x)+1;",
+        "i32 x=1;auto n=held(&mut x,*(&x));",
+        "i32 x=1;auto n=held(&mut x,*(&mut x));",
+        "i32 x=1;auto n=readOnly(&x,*(&mut x));",
+        "i32 x=1;auto g=fn[&x]()->i32{return x;};auto n=*(&mut x)+g();",
+        "const i32 x=1;auto n=*(&mut x);",
         "Left a=Left.X;auto p=&a;a=Left.X;auto n=*p;",
         "u8 n=1;auto p=&mut n;auto f=fn[n]()->u8{return n;};*p=f();",
         "own u8* p=alloc(1);auto q=alloc(move p);",
@@ -413,6 +465,7 @@ TYPED_BAD = {
     ],
 }
 TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
+                "i32 held(mut i32* p,i32 x){return x;}i32 readOnly(i32* p,i32 x){return x;}"
                 "usize other(usize* n){return *n;}i8 otherMut(mut i8* p){return *p;}")
 
 
@@ -450,6 +503,8 @@ def thin_checks(src, out):
 
 def typed_checks(src, out):
     compare(src, out, TYPED)
+    compare(src, out, IMMEDIATE)
+    compare(src, out, IMMEDIATE_TRAP, b"T0006")
     src.with_name("prim.c100").write_text("module prim;pub type Word=u64;pub enum State{One,Two};"
                                           "pub own Word* make(){return alloc(0);}")
     compare(src, out, QUALIFIED)
@@ -469,6 +524,7 @@ def typed_checks(src, out):
         ("E0500", "type P=own bool*;async void bad(P p){free(p);}"),
         ("E0500", "async void bad(){own i64* p=alloc(1);await yield_now();free(p);}"),
         ("E0600", "#pure u64 impure(mut u64* n){return *n;}"),
+        ("E0600", "#pure i32 bad(i32 n){return *(&mut n);}"),
         ("E0600", "#noalloc void bad(){auto p=alloc(false);free(p);}"),
     ]:
         src.write_text("module demo;" + text)

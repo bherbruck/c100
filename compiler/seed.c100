@@ -3639,8 +3639,9 @@ i32 allocationType(i32 t, i32 hint) {
     return valueType(t);
 }
 
-// Explicit *p and implicit p.field both dereference a named pointer.
-// A borrow's read was checked at the ID. Owners also need a live slot.
+// Named loans were checked at the ID. An immediate *(&place)
+// consumes a checked scalar address as a value before the next operand.
+// Owners still need a named live slot. Aggregate roots remain named.
 i32 dereference(i32 a) {
     i32 ty = valueType(a);
     if (!pointer(ty)) { reject(400, a); }
@@ -3648,7 +3649,9 @@ i32 dereference(i32 a) {
         needOwner(a);
         checkAccess(io_get(LEFT, a), a, READ, a);
     }
-    if (kind(a) != ID) { reject(200, a); }
+    if (kind(a) != ID && !(kind(a) == ADDRESS && loan(ty) && scalar(pointee(ty)))) {
+        reject(200, a);
+    }
     if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
     return pointee(ty);
 }
@@ -5448,6 +5451,14 @@ i32 pointerValue(i32 t) {
         }
         line();
         return dest;
+    }
+    if (k == DEREF && kind(a) == ADDRESS) {
+        // Evaluate a projected address (including its indices) exactly
+        // once and load the scalar before any subsequent argument.
+        i32 address = pointerValue(a);
+        i32 value = newTemp(valueType(t));
+        put(42); temp(address); line();
+        return value;
     }
     if (k == ADDRESS && io_get(RIGHT, t) != 0) {
         // Preserve the typed C lvalue. A copy of any intermediate
@@ -9864,6 +9875,8 @@ i32 valueStatement(i32 t, i32 k) {
             if (access != 0) { base = io_get(LEFT, access); }
             i32 ptr = placePointer(base, access);
             if (ptr != 0) {
+                // Even an exclusive address temporary is not a writable place.
+                if (kind(ptr) != ID) { reject(400, target); }
                 i32 path = io_get(LEFT, ptr);
                 if (sharedPtr(valueType(ptr)) || io_get(SYMBOL, path) != ID) { reject(400, target); }
                 checkAccess(path, target, EXCLUSIVE, at());
@@ -33206,10 +33219,11 @@ void irProfile(i32 first) {
         if (core && k == MOVE) { reject(700,i); }
         if (core && k == 38) {
             // Explicit captures are skipped as a group below. Other
-            // addresses must start with &name or &mut name. The typed
-            // expression guard rejects projected and non-scalar places.
+            // addresses must start with a name after optional grouping.
+            // The typed guard rejects projected and non-scalar places.
             i32 name = i+1;
             if (kind(name) == MUT) { name = name+1; }
+            while (kind(name) == 40) { name = name+1; }
             if (kind(name) != ID) { reject(700,i); }
         }
         if (core && k == MUT && kind(i-1) != 38) {

@@ -510,6 +510,16 @@ Both forms of allocation charge `alloc`. Moving, freeing and
 dereferencing an owner or mutable pointer charge `external`.
 Reading through a shared pointer can remain pure.
 
+An immediate scalar read such as `*(&x)` or `*(&mut x)` ends its loan as
+soon as it has copied the value. In `reset(*(&x), &mut x)`, the first
+argument gets the previous value before the second argument borrows
+`x`. In the reverse order, the exclusive loan remains live through
+the call and prevents a read of `x`. The same checks apply to a scalar
+field or array element. For example, `*(&rows[next()].value)` evaluates
+the subscript once and checks its bounds before reading the field.
+To write, use a named mutable pointer. A temporary such as `*(&mut x)`
+is not a writable place.
+
 ## Limits and checks
 
 - Use a named pointer for field and element access. The seed rejects
