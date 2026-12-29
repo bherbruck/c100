@@ -1210,6 +1210,8 @@ exercise_cli() {
         # record, tool identity and product. A miss also checks the
         # committed product before inserting the record.
         # The compiler edit benchmark makes one separate --compiler call.
+        # Saved, replayed and resumed trials also use --project to
+        # validate the private diagnostic and report descriptors.
         # Five campaign reports use the planner. Offline fuzz and
         # enumeration each check the graph before and after the run.
         # Replay and resume each read the original case twice.
@@ -1263,7 +1265,7 @@ exercise_cli() {
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
             boundedVM!=78 || boundedNative!=52 || measures!=3*(1+26) || fixtures!=78 || caseLists!=3 || summaries!=3 ||
-            verdicts!=boundedVM+boundedNative || translations!=boundedNative ||
+            verdicts!=boundedVM+boundedNative+caseSaves+caseReplays+caseResumes || translations!=boundedNative ||
             opt!=24 || passes!=requested*opt || links!=49 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
