@@ -132,6 +132,9 @@ number of function bodies checked by each interpreter.
 
 ## Function-level native edits
 
+See [standalone tool launch and reap costs](native-launch.md) for paired
+measurements of the checked C100 supervisor under shared load.
+
 Run `python3 bench/patch.py` for the [native publication measurements](patch-results.md).
 A saved handle exercises an unchanged call chain after every patch. The benchmark checks the number
 of emitted functions and loaded images. The cold sample includes startup and a full native build.

@@ -198,6 +198,9 @@
 - bench/move-results.md
 - bench/native-compiler.json
 - bench/native-compiler.md
+- bench/native-launch.json
+- bench/native-launch.md
+- bench/native-launch.py
 - bench/numerical_proofs.py
 - bench/pack-pairs.json
 - bench/pack.json
