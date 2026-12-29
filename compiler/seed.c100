@@ -8995,6 +8995,13 @@ i32 statement() {
     }
     if (k == PROVE) { theorem(t); return 0; }
     if (k == CHECK) {
+        // A synchronous assertion consumes its Boolean immediately.
+        // End the generated C scope only after all guard paths and
+        // proof obligations have read it. Suspension can extend the
+        // lifetime of a spill, so keep the async accounting unchanged.
+        bool localCheck=reg(POLLING)==0 && !asyncDecl(reg(CURRENT));
+        i32 watermark=reg(TEMP);
+        if (localCheck) { put(123); }
         advance();
         i32 v = condition();
         obligation(t, reg(LAST_EXPR));
@@ -9002,6 +9009,7 @@ i32 statement() {
         if (irMode()) { irGuard(irExpr(reg(LAST_EXPR),0),3,start(t),finish(at()-1)); }
         if (interpreting()) { vmGuard(reg(LAST_EXPR),3,t,at()-1); }
         /* if(! */ chars(105102040); put(33); temp(v); /* )trap(3 */ chars(41116114); chars(97112040); put(51); span(t); line();
+        if (localCheck) { put(125); save(TEMP,watermark); }
         return 0;
     }
     if (k == IF) {

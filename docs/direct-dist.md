@@ -125,12 +125,17 @@ python3 tools/test_extension_flow.py --standalone "$C100_HOME/bin/c100"
 ### Identify an exhausted compiler resource
 
 The standalone checker reports `E0200` when a function needs more than
-1,024 temporary slots. A generated fixture with many inline `#check`
-assertions can hit this limit. Array setup and the subexpressions of
-each assertion also consume slots, so the number of assertions that
-fits varies. Split large groups of assertions into helper functions
-and pass each helper a view of the same data. Each function has its own
-budget and all checks still execute.
+1,024 temporary slots. A synchronous `#check` opens a temporary scope.
+After the condition has run and the guard has consumed its Boolean,
+the next statement can reuse the expression slots. Locals and other
+previously reserved storage stay charged. Async bodies keep the existing
+accounting because a suspension can extend the lifetime of a temporary.
+
+The [issue 4 tests](../tools/test_seed_transform_native.py) pad the
+combined byte-sum workload up to 2,400 logical frame slots. The
+standalone checker can compile all these shapes while retaining the
+entire ABI scratch charge. One cell too few still traps before the
+first write. A late failed assertion discards staged output.
 
 A direct call to a synchronous named function can reuse argument
 slots after the call. This applies when the parameters and result are
@@ -144,7 +149,7 @@ A plain diagnostic retains the original half-open byte span and adds a
 second line. For example,
 
 ~~~text
-E0200 at [5965,5966)
+E0200 at [6461,6462)
 Exceeded temporary slots per function (limit 1024, requested 1025)
 ~~~
 

@@ -50,9 +50,14 @@ def resources(cli):
         helpers = "".join(f"void part{i}(slice<f64> b){{" + "".join(checks[i:i+16]) + "}" for i in parts)
         calls = "".join(f"part{i}(view(b,0,b.len));" for i in parts)
         check(helpers + "i32 main(){" + values + calls + "return 42;}", status=0)
-        d = check(inline)
+        # A completed synchronous check consumes its Boolean. Keep the
+        # same 192 computations, first as checks, then as retained locals.
+        check(inline, status=0)
+        assert run(cli, "interpret", src) == b"42\n"
+        retained = "".join(c.replace("#check", f"bool q{i}=") for i, c in enumerate(checks))
+        d = check("i32 main(){" + values + retained + "return 42;}")
         capacity(d)
-        assert src.read_bytes()[:d["start"]].count(b"#check") == 186 and d["end"] == d["start"] + 1
+        assert src.read_bytes()[:d["start"]].count(b"bool q") == 186 and d["end"] == d["start"] + 1
         expected = f'E0200 at [{d["start"]},{d["end"]})\n{d["message"]}\n'.encode()
         for mode in ("--check", "--print-result", "--interpret"):
             p = subprocess.run([stream, mode], input=src.read_bytes(), capture_output=True, timeout=10)
@@ -71,9 +76,19 @@ def resources(cli):
         entry.write_text("module entry; import fixture; i32 main(){return 0;}")
         project = json.loads(run(cli, "check", entry, "--root", src.parent, "--json", status=1))
         assert project["diagnostics"] == [d], project
-        at_limit = "void f(){" + "#check(true);" * 1024
+        at_limit = "void f(){" + "".join(f"bool v{i}=true;" for i in range(1024))
         check(at_limit + "}", status=0)
         capacity(check(at_limit + "#check(true);}"))
+        late = "i32 main(){" + "#check(true);" * 2400 + "#check(false);return 0;}"
+        check(late, status=0)
+        start = src.read_bytes().index(b"#check(false)")
+        failed = subprocess.run([stream, "--interpret"], input=src.read_bytes(),
+                                capture_output=True, timeout=10)
+        assert failed.returncode == 101 and not failed.stdout
+        assert failed.stderr == f"T0003 at [{start},{start+14})\n".encode(), failed.stderr
+        async_limit = "async void f(){" + "#check(true);" * 1024
+        check(async_limit + "}", status=0)
+        capacity(check(async_limit + "#check(true);}"))
         capacity(check("void f(u8[257] a){}"), "cells-per-array", 256, 257)
         capacity(check("struct Pair{u8 a;u8 b;}; void f(Pair[129] a){}"), "cells-per-array", 256, 258)
         capacity(check(f"void f(u8[{2**60 - 1}] a){{}}"), "cells-per-array", 256, 2**60 - 1)
@@ -115,7 +130,7 @@ def resources(cli):
                               text=True, env={"PATH": ""}) as child:
             try:
                 assert json.loads(child.stdout.readline())["ok"]
-                src.write_text(module + "i32 main(){" + "#check(true);" * 1025 + "return 0;}")
+                src.write_text(module + at_limit.replace("void f", "i32 main") + "return 0;}")
                 out, _ = child.communicate("reload 1\ncall main\nquit\n", timeout=10)
                 failed, called = map(json.loads, out.splitlines())
                 assert child.returncode == 0 and not failed["ok"] and failed["revision"] == 1

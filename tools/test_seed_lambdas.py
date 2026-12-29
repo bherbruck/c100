@@ -355,7 +355,8 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:
         check(src, "E0200" if n > 64 else None, STAGES[1:])
 
     # Keep temporary exhaustion independent of lambda metadata exhaustion.
-    src.write_text("module demo; i32 main(){" + "#check(true);"*52423 +
+    retained = "".join(f"bool v{i}=true;" for i in range(1024))
+    src.write_text("module demo; i32 main(){" + retained +
                    "{}auto f=fn()->void{};return 0;}")
     check(src, "E0200", STAGES[1:])
 
