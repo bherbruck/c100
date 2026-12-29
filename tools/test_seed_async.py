@@ -439,12 +439,7 @@ def diagnostics(src):
         assert code in allowed, (text, expected, code)
     for code, text in BAD:
         src.write_text("module demo;\n" + text)
-        if "continue;" in text or "return await t;" in text:
-            # Stage zero can diagnose at a different edge in the flow graph.
-            check(src, code, [ZERO])
-            check(src, code, SEEDS)
-        else:
-            check(src, code)
+        check(src, code)
 
 
 def limits(src):

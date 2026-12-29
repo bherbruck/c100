@@ -4387,7 +4387,10 @@ i32 skippedConflict(i32 first, i32 rhs, i32 incoming) {
             }
         }
     }
-    next = next + 1;
+    return skippedPrefix(next + 1, budget, incoming);
+}
+
+i32 skippedPrefix(i32 next, i32 budget, i32 incoming) {
     while (budget > 0 && next - at() < 128) {
         i32 k = kind(next);
         if (k == 123) { next = next + 1; continue; }
@@ -4426,14 +4429,53 @@ i32 skippedConflict(i32 first, i32 rhs, i32 incoming) {
     return 0;
 }
 
+void rejectSkipped(i32 stmt) {
+    if (stmt == 0) { return; }
+    i32 end = stmt;
+    while (kind(end) != 59 && kind(end) != 0 && kind(end) != 123 && kind(end) != 125) { end = end + 1; }
+    if (kind(end) == 59) { fail(500, start(stmt), finish(end)); }
+}
+
 void rejectConditionalMove(i32 first, i32 left, i32 rhs, i32 incoming) {
-    i32 stmt = skippedConflict(first, rhs, incoming);
-    if (stmt != 0) {
-        i32 end = stmt;
-        while (kind(end) != 59 && kind(end) != 0 && kind(end) != 123 && kind(end) != 125) { end = end + 1; }
-        if (kind(end) == 59) { fail(500, start(stmt), finish(end)); return; }
-    }
+    rejectSkipped(skippedConflict(first, rhs, incoming));
     fail(500, start(left), finish(at() - 1));
+}
+
+// The bootstrap can visit a leaking return before a mismatched loop
+// join. Each consumed outer task costs a take and either a suspension
+// or a join definition. A jump or scope exit adds an event. The false
+// edge visits the loop exit and then the return. Ties favor the body.
+// Only probe a known-bad transfer, after the body.
+void earlierTaskExit(i32 loop, bool extra) {
+    if (reg(POLLING) != 0) {
+        i32 incoming = io_get(OPERAND, loop);
+        i32 budget = -2;
+        if (extra) { budget = budget + 1; }
+        if (kind(io_get(PUBLIC, loop) + 1) == PAUSE) { budget = budget + 1; }
+        i32 local = reg(SCOPE);
+        i32 missing = 0;
+        while (local != reg(FILE_SCOPE) && local != 0) {
+            i32 tag = io_get(SYMBOL, local);
+            if (local < loop && (tag == ID || tag == CONST) && handle(bindingType(local))) {
+                i32 bit = io_get(OPERAND, local);
+                if (bit > 0 && incoming / bit % 2 == 1 && !liveOwner(local)) {
+                    missing = local;
+                    budget = budget + 2;
+                }
+            }
+            local = io_get(LINK, local);
+        }
+        if (missing != 0 && budget > 0) {
+            // At the end of the enclosing block the first binding
+            // has its own scope-exit event before any implicit return.
+            i32 first = io_get(PUBLIC, missing);
+            if (peek() == 125 && first > 1 && kind(first - 1) == 123 &&
+                io_get(TYPE_BINDING, missing) + 1 == loop) {
+                fail(500, start(first), finish(loop - 1));
+            }
+            rejectSkipped(skippedPrefix(at(), budget, incoming));
+        }
+    }
 }
 
 i32 tree(i32 min) {
@@ -9321,7 +9363,10 @@ i32 loopStatement(i32 t) {
     restoreLoans(outerToken, exits, ignored == 0);
     set(LINK, t, 0);
     set(SYMBOL, t, 0);
-    if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
+    if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) {
+        earlierTaskExit(t, false);
+        fail(500, start(t), finish(at() - 1));
+    }
     save(OWNED, exitOwners);
     save(LOOP_OWNED, outerOwners);
     save(LOOP_TOKEN, outerToken);
@@ -9438,6 +9483,7 @@ i32 statement() {
         if (reg(OWNED) != expected) {
             save(CURSOR, io_get(PUBLIC, reg(LOOP_TOKEN)));
             skipBlock();
+            earlierTaskExit(reg(LOOP_TOKEN), true);
             fail(500, start(reg(LOOP_TOKEN)), finish(at() - 1));
         }
         if (irMode()) { irLoopJump(k); }
@@ -9863,6 +9909,7 @@ i32 block() {
     enter();
     i32 ownerBase = reg(OWNER_BIT);
     i32 outerLoans = reg(LOAN_COUNT);
+    i32 opening = at();
     i32 arrays = reg(TYPE_COUNT);
     i32 outer = reg(SCOPE);
     expect(123);
@@ -9881,6 +9928,8 @@ i32 block() {
         i32 local = reg(SCOPE);
         while (local != outer) {
             if ((ownedPtr(bindingType(local)) || handle(bindingType(local))) && liveOwner(local)) {
+                i32 loop = reg(LOOP_TOKEN);
+                if (loop != 0 && io_get(PUBLIC, loop) == opening) { earlierTaskExit(loop, true); }
                 fail(500, start(io_get(PUBLIC, local)), finish(io_get(TYPE_BINDING, local)));
             }
             local = io_get(LINK, local);
