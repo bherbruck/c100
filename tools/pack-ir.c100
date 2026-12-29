@@ -2604,6 +2604,95 @@ isize editorGrants(isize service,isize exe,isize action,isize length,
     return saved;
 }
 
+// File requests may only ask for inventory, coverage or bindings.
+// Entry requests use the launcher's directory descriptors. They may
+// additionally check, index, certify or replay a single named proof.
+type McpPublish = fn(usize profile,usize mode,bool bindings,usize task,isize bytes)->void;
+bool mcpChild(usize stack,usize argc,usize file,usize locked,TaskOption matches,
+              ArgumentWord word,ArgumentByte fetch,WatchValue prepare,
+              SessionAttach duplicate,WatchAction stage,SessionAttach read,
+              McpPublish publish) {
+    if (stack==0 || argc<3 || argc>5 || file>1 || locked>1 ||
+        (file==1 && locked==1)) { return false; }
+    // The seven MCP operations occupy consecutive slots in task_keys.
+    usize op=14;
+    while (op<=20 && !matches(stack,3,op)) { op=op+1; }
+    if (op>20 || (file==1 && op<18)) { return false; }
+    usize profile=81+op-14; // check, symbols, certify, replay
+    if (op==18) { profile=145; } // inventory
+    if (op==19) { profile=146; } // coverage
+    bool bindings=op==20;
+    if (bindings) { profile=86; }
+    bool named=op==16 || op==17;
+    usize task=0;
+    if (bindings && file==0 && argc==5) {
+        if (!matches(stack,4,4)) { return false; } // --async
+        task=word(stack,5);
+        if (task==0 || fetch(task,0)==0) { return false; }
+    } else {
+        if (named) {
+            if (argc!=4) { return false; }
+        } else {
+            if (argc!=3) { return false; }
+        }
+    }
+    isize bytes=0;
+    if (file==0) {
+        isize fd=prepare(cast<isize>(locked));
+        if (fd<0 || duplicate(fd,0)!=0) { return false; }
+        if (named && !stage(stack,1,3)) { return false; }
+        if (op==17) {
+            bytes=read(6,8193);
+            if (bytes<1 || bytes>8192) { return false; }
+        }
+    }
+    publish(profile,15,bindings,task,bytes);
+    return true;
+}
+
+// The child may execute only the pinned checker. Select up to three
+// argument slots in editor_args. Zero terminates argv. Slot 18 points
+// to the bounded name and is only reachable for certificate operations.
+type EditorPrepare = fn(isize exe,isize action,isize evidence)->isize;
+type EditorCommand = fn(isize executable,usize first,usize second,usize third)->isize;
+isize editorInvoke(usize service,usize kind,isize exe,isize action,isize evidence,
+                   EditorPrepare prepare,EditorCommand invoke) {
+    usize first=0;
+    usize second=0;
+    usize third=0;
+    if (action==22) { first=2; } // project check
+    if (action==27) { first=4; } // project navigation
+    if (service==57) {
+        if (kind!=0 || first==0) { return -1; }
+        first=first-1; // buffer check or navigation
+    } else {
+        if (service==80) {
+            if (kind>3) { return -1; }
+            if (action==46) { first=8; } // snapshot
+            if (first==0) { return -1; }
+            if (kind!=0) { second=4+kind; } // entry, locked or graph
+            else { if (action==46) { second=5; } }
+        } else {
+            if (service!=70 || kind>2) { return -1; }
+            if (action==24) { first=12; } // symbols
+            if (action==25) { first=13; second=18; } // issue
+            if (action==26) { first=14; second=18; } // replay
+            if (action==44) { first=15; } // inventory
+            if (action==45) { first=16; } // coverage
+            if (action==47) { first=17; } // bindings
+            if (first==0) { return -1; }
+            if (kind!=0 || first>=15) {
+                third=second;
+                second=first;
+                first=9+kind; // MCP file, main or locked
+            }
+        }
+    }
+    isize executable=prepare(exe,action,evidence);
+    if (executable<3) { return -1; }
+    return invoke(executable,first,second,third);
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -2860,6 +2949,8 @@ void emit(i32 size) {
 // @ident103 and @facts104 revalidate directory identities and load editor entries.
 // @child105 and @reply106 stage requests and collect bounded checker results.
 // @efdes107 arms the project watchdog and maps directory and replay grants.
+// @query108 selects MCP child operations and stages authorized requests.
+// @cmdls109 selects the fixed argument vector for each checker operation.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -2981,6 +3072,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+edit\n */ 753342917592690479)) { return 81; }
     if (bytesAt(p+4,/* //+resp\n */ 752228017315196719)) { return 82; }
     if (bytesAt(p+4,/* //+efds\n */ 753055953647775535)) { return 83; }
+    if (bytesAt(p+4,/* //+mcpq\n */ 752506185083203375)) { return 84; }
+    if (bytesAt(p+4,/* //+argv\n */ 753903728585289519)) { return 85; }
     return 0;
 }
 
@@ -3104,6 +3197,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==105) { ints=5; limit=15; }
     if (index==106) { ints=4; limit=7; }
     if (index==107) { ints=8; limit=13; }
+    if (index==108) { ints=4; limit=12; }
+    if (index==109) { ints=5; limit=7; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -3303,6 +3398,8 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==81) { first=105; limit=106; prefix=431315576931; }
     if (policy==82) { first=106; limit=107; prefix=521510348146; }
     if (policy==83) { first=107; limit=108; prefix=495622317669; }
+    if (policy==84) { first=108; limit=109; prefix=521610294641; }
+    if (policy==85) { first=109; limit=110; prefix=495739759971; }
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
@@ -3337,14 +3434,14 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || index==109)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=107) {
+        if (index>=36 && index<=109) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -3475,9 +3572,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[83] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[85] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[109] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[111] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -3517,7 +3614,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,109));
+            n=policyBytes(p,policy,view_mut(starts,0,111));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -3552,7 +3649,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=83)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=85)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
