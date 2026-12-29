@@ -18,6 +18,13 @@ installed standard library. To edit a project's `main.c100` with
 entry checks and optional dependency locks, use
 [`bin/c100 lsp --project DIR`](#editing-a-project-entry).
 
+The installed C100 planner selects the service and its directory grants
+before starting library discovery. Without a root, LSP checks open buffers
+only. An explicit root enables project imports. Both the root and any
+lock directory must be readable directories whose final component is
+not a symlink, even with trailing slashes. Prefix a literal `-` or a
+relative name beginning with `--` with `./`, for example `./--project`.
+
 ## Discover the installed library
 
 All installed `bin/c100 lsp` modes advertise schema 1 under

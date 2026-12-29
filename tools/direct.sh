@@ -162,7 +162,7 @@ esac
 # Keep the scanner off the user's PATH and out of the working tree.
 # A missing final marker invalidates the whole scan, including any
 # successful compilation earlier in the pipeline.
-if [ "$actions" = 51 ] || [ "$actions" = 57 ] || [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
+if [ "${actions%% *}" = 51 ] || [ "${actions%% *}" = 57 ] || [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
     home=$bin/..
     catalogue() (
         export LC_ALL=C
@@ -550,35 +550,47 @@ EOF
         fi
         exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
-    51|57)
+    51|57|'51 '*|'57 '*)
+        # The C100 grant chooses the launch protocol. Capture only its
+        # argument slots and validate directory types before the scan.
+        case $actions in
+            '51 1'|'51 3'|'51 4'|'51 5') service=--lsp-library; format=lsp ;;
+            '57 2'|'57 4'|'57 5') service=--mcp-library; format=mcp ;;
+            *) fail 'incomplete editor plan' ;;
+        esac
+        root=.
+        if [ "$dirarg" != 0 ]; then
+            pick "$dirarg" "$@"; directory "$selected"; root=$path
+        fi
+        if [ "$pinarg" != 0 ]; then
+            pick "$pinarg" "$@"; directory "$selected"; pins=$path
+        fi
         # Only fixed installation inputs reach the scanner. Keep RPC
         # stdin separate and close the startup descriptor in the editor.
-        service=--lsp-library
-        format=lsp
-        if [ "$actions" = 57 ]; then service=--mcp-library; format=mcp; fi
         library=$(catalogue "$format" | "$bin/c100-plan" --document 0) || fail 'cannot read installed library and examples'
         exec 9<<EOF
 $library
 EOF
         unset library
-        if [ "$actions" = 57 ]; then
-            if [ "$argc" -le 2 ]; then exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${2:-.}" "$home"; fi
-        fi
-        if [ "$argc" = 1 ]; then exec "$bin/c100-lsp" "$service" "$bin/c100-ir"; fi
-        # Canonical absolute paths identify the source URIs independently
-        # of the client. The suffix preserves trailing newlines in names.
-        install=$(CDPATH= cd -P -- "$bin/.." && printf '%s.' "$PWD") || fail 'invalid installation root'
-        if [ "$argc" = 2 ]; then directory "$2"; else directory "$3"; fi
+        set -- "$service" "$bin/c100-ir"
+        case $actions in
+            '51 1') exec "$bin/c100-lsp" "$@" ;;
+            '57 2') exec "$bin/c100-lsp" "$@" "$root" "$home" ;;
+        esac
+        # Recheck the grants after scanning before resolving physical
+        # paths for source URIs. The suffix retains trailing newlines.
+        install=$(CDPATH= cd -P -- "$home" && printf '%s.' "$PWD") || fail 'invalid installation root'
+        directory "$root"
         root=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid project root'
-        if [ "$argc" = 2 ]; then
-            exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --graph
-        fi
-        if [ "$argc" = 5 ]; then
-            directory "$5"
-            pins=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid lock directory'
-            exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --entry "${pins%.}"
-        fi
-        exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --entry ;;
+        set -- "$@" "${root%.}" "${install%.}"
+        case $actions in
+            '51 3') exec "$bin/c100-lsp" "$@" --graph ;;
+            '51 4'|'57 4') exec "$bin/c100-lsp" "$@" --entry ;;
+            '51 5'|'57 5')
+                directory "$pins"
+                pins=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid lock directory'
+                exec "$bin/c100-lsp" "$@" --entry "${pins%.}" ;;
+        esac ;;
     '13 '*)
         actions=${actions#13 }
         # Optional task arguments can be zero. Only the last zero

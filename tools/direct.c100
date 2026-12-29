@@ -4622,6 +4622,67 @@ i32 ciPlan(i32 cursor) {
     return io_finish();
 }
 
+// Editor startup grants follow START_EDITOR or START_MCP. A missing
+// LSP root grants only open buffers. A missing MCP root grants ".".
+// Both project profiles restrict requests to main.c100.
+const i32 EDIT_BUFFER=1;
+const i32 EDIT_FILES=2;
+const i32 EDIT_GRAPH=3;
+const i32 EDIT_ENTRY=4;
+const i32 EDIT_LOCKED=5;
+
+// Do not turn a missing directory value into an option-shaped grant.
+// A literal "-" also has special meaning to cd. Use ./ for these names.
+i32 editorDirectory(i32 start) {
+    i32 end=limit(start);
+    if (end<0 || io_read(start)!=45) { return end; }
+    // Match the launcher's removal of trailing directory separators.
+    i32 last=end;
+    while (last>start+1 && io_read(last-1)==47) { last=last-1; }
+    if (last==start+1 || io_read(start+1)==45) { return -1; }
+    return end;
+}
+
+i32 editorPlan(i32 command,i32 end) {
+    i32 action=START_EDITOR;
+    i32 grant=EDIT_BUFFER;
+    if (command==MCP) { action=START_MCP; grant=EDIT_FILES; }
+    i32 count=1;
+    i32 root=0;
+    i32 pin=0;
+    if (io_read(end+1)>0) {
+        i32 first=end+1;
+        end=limit(first);
+        if (end<0) { return 2; }
+        if (keyword(first,end)==PROJECT) {
+            end=editorDirectory(end+1);
+            if (end<0) { return 2; }
+            grant=EDIT_ENTRY;
+            count=3;
+            root=3;
+            if (io_read(end+1)>0) {
+                first=end+1;
+                end=limit(first);
+                if (end<0 || keyword(first,end)!=PIN) { return 2; }
+                end=editorDirectory(end+1);
+                if (end<0) { return 2; }
+                grant=EDIT_LOCKED;
+                count=5;
+                pin=5;
+            }
+        } else {
+            if (editorDirectory(first)<0) { return 2; }
+            if (command==LSP) { grant=EDIT_GRAPH; }
+            count=2;
+            root=2;
+        }
+    }
+    if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    send(count); send(root); send(pin); send(0);
+    send(action); send(grant);
+    return io_finish();
+}
+
 i32 commandPlan() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
@@ -4645,34 +4706,7 @@ i32 commandPlan() {
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
     if (command == SERVE || command == CLIENT) { return sessionPlan(command,end); }
-    if (command == MCP || command == LSP) {
-        i32 count=1;
-        if (io_read(end+1)>0) {
-            i32 first=end+1;
-            end=limit(first);
-            if (end<0) { return 2; }
-            count=2;
-            i32 key=keyword(first,end);
-            if (key==PIN) { return 2; }
-            if (key==PROJECT) {
-                end=limit(end+1);
-                if (end<0) { return 2; }
-                count=3;
-                if (io_read(end+1)>0) {
-                    first=end+1;
-                    end=limit(first);
-                    if (end<0 || keyword(first,end)!=PIN) { return 2; }
-                    end=limit(end+1);
-                    if (end<0) { return 2; }
-                    count=5;
-                }
-            }
-        }
-        if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-        send(count); send(0); send(0); send(0);
-        if (command == MCP) { send(START_MCP); } else { send(START_EDITOR); }
-        return io_finish();
-    }
+    if (command==MCP || command==LSP) { return editorPlan(command,end); }
     if (command == FUZZ || command == ENUMERATE || command == REPLAY_CASE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
     if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==DOCUMENT || command==FORMAT || command==LIVE) {
