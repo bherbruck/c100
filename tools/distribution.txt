@@ -533,6 +533,7 @@
 - docs/0.19.md
 - docs/0.190.md
 - docs/0.191.md
+- docs/0.192.md
 - docs/0.20.md
 - docs/0.21.md
 - docs/0.22.md
