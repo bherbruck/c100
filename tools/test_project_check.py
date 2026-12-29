@@ -322,6 +322,32 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         def tested(data, status=2, summary=b"", timeout=5):
             verify(data,status,summary,timeout,raw=True,role="J")
         entries = b"\0J(2\0"+a+b"a.c100\0"+b+b"b.c100\0\0"
+        # Authorize execution only after consuming every named probe
+        # and writing the entire compact stream, including embedded NULs.
+        first_row = b"a.c100\0"+pa
+        last_row = b"b.c100\0"+pb
+        preflight = b"\0q(2\0"+first_row+last_row+b"\0"
+        verify(preflight,100,entries[5:])
+        with open(os.devnull,"rb") as unwritable:
+            blocked = subprocess.run([planner,"--interpret"],input=preflight,env=offline,
+                                     stdout=unwritable,stderr=subprocess.PIPE,timeout=5)
+            assert blocked.returncode==2 and not blocked.stderr,blocked
+        for broken in (preflight[:-1],preflight+b"\0",preflight.replace(b"2",b"02",1),
+                       preflight.replace(b"2",b"1",1),b"\0q(0\0\0",b"\0q(4097\0\0",
+                       preflight.replace(b"q(",b"q*"),preflight.replace(b"q(",b"q)"),
+                       preflight.replace(last_row,b""),preflight.replace(last_row,first_row),
+                       preflight.replace(first_row+last_row,last_row+first_row),
+                       preflight.replace(b"b.c100",b"bad.c100",1),
+                       preflight.replace(pb,pb.replace(b"b.c100",b"a.c100")),
+                       preflight.replace(pb,pb.replace(b"(",b")")),
+                       preflight.replace(pb,pb.replace(b"/0",b"/1")),
+                       preflight.replace(pb,pb.replace(b"/0",b"/00")),
+                       preflight.replace(pb,pb.replace(b"/0",b"/100")),
+                       preflight.replace(pb,pb.replace(b"\1",b"\2")),
+                       preflight.replace(pb,pb+b"\0/0\0"),
+                       preflight.replace(pb,pb.replace(b,b"000z"+b[4:])),
+                       preflight.replace(pb,pb.replace(b,b[:-1]+b"Z"))):
+            verify(broken)
         test_rows = entries+probes
         listing = b"b.c100\0.ignore\0a.c100\0\0"
         pair = test_rows+listing
@@ -339,6 +365,10 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
             tested(pair+suffix)
         stale = b"0304"+a[4:]
         unresolved = entries.replace(a,stale)+observed(b"a.c100",stale)+pb+b"\0"+listing
+        stale_probe = observed(b"a.c100",stale)
+        verify(preflight.replace(pa,stale_probe),100,entries[5:].replace(a,stale))
+        verify(preflight.replace(pa,stale_probe.replace(b"/1",b"/0")))
+        verify(preflight.replace(pa,stale_probe.replace(b"\2",b"\1")))
         tested(unresolved.replace(b"/1",b"/0",1)+b"1 0 \0")
         tested(unresolved.replace(b"\2",b"\1",1)+b"1 0 \0")
         tested(unresolved+b"0 0 \0")
@@ -365,6 +395,10 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
                timeout=30,raw=True)
         verify(rows+raw+b"\0",timeout=30,raw=True)
         tests = b"".join(record+name+b"\0" for name in roots)
+        preflight = b"\0q)4096\0"+b"".join(
+            name+b"\0"+observed(name,record,b")") for name in roots)+b"\0"
+        verify(preflight,100,tests+b"\0",timeout=30)
+        verify(preflight[:-1],timeout=30)
         tests = b"\0J)4096\0"+tests+b"\0"+final_probes+b"\0"
         tested(tests+raw[:-2]+b"\0\0"+b"255 "*4096+b"\0",2,
                b"0 passed, 0 failed, 4096 errors\n",timeout=30)
