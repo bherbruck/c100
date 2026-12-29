@@ -50,6 +50,14 @@ typed peer can select `f32`, including for an integer literal. Casts of
 direct literals also select the floating destination. Converting a
 typed number between formats requires an explicit cast.
 
+Nested `abs` and `fma` calls take their precision from the expected
+floating type. For example, `f32 n=abs(fma(16777216,1,1));` yields
+16777216. With `auto` the same expression yields 16777217 in `f64`.
+Without an expected type, the first operand other than a literal
+arithmetic expression determines the precision. An all-literal
+intrinsic defaults to `f64`. A later operand of another precision
+still needs an explicit conversion.
+
 The converter accepts at most 1,200 bytes of unsigned spelling and an
 explicit exponent magnitude up to 4,096. It extracts bits from an exact
 integer ratio and rounds once to nearest, ties to even. Overflow can

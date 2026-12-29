@@ -220,9 +220,15 @@ def check_ieee(issue, replay, interchange):
                 wide = code.replace(quote.encode(), b"18446744073709551615,18446744073709551615")
                 interchange(wide, "f")
                 assert replay(wide, proof, "f", 1).startswith(b"E0700")
+            fused, separate = evidence
+            if a == b == c == 1:
+                # The nested intrinsic now type-checks in both widths,
+                # but does not prove the specified product of x and y.
+                nested = fused[0].replace(b"fma(x,y,z)", b"fma(abs(fma(1,2,3)),y,z)")
+                refusal = issue(nested, "f", 1)
+                assert refusal.startswith(b"E0700") and replay(nested, fused[1], "f", 1) == refusal
             # Replace only the proof rows, retaining the source-matched
             # header. The arithmetic claim can be valid under both modes.
-            fused, separate = evidence
             switched = separate[1].split(b"\nmad ")[0]+b"\nmad "+fused[1].split(
                 b"\nfma ", 1)[1].replace(b"\nfma ", b"\nmad ")
             assert replay(separate[0], switched, "f", 1).startswith(b"E0700")
