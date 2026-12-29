@@ -4545,7 +4545,7 @@ i32 publishedData(i32 p) {
     /* examples/json_members.c100 */ p=artifact(p,DIST_EXAMPLES,7123453734282852842,1898853,DIST_MODULE);
     /* examples/json_pointer.c100 */ p=artifact(p,DIST_EXAMPLES,7985937146468628970,1880820,DIST_MODULE);
     /* examples/json_tokens.c100 */ p=artifact(p,DIST_EXAMPLES,7338544837473073642,14830,DIST_MODULE);
-    /* examples/lanes.c100 */ p=artifact(p,DIST_EXAMPLES,495622971756,0,DIST_MODULE);
+    /* examples/lanes.c100 */ p=artifact(p,DIST_EXAMPLES,31083704556,0,DIST_MODULE);
     /* examples/memory.c100 */ p=artifact(p,DIST_EXAMPLES,4188364567277,0,DIST_MODULE);
     /* examples/message.c100 */ p=artifact(p,DIST_EXAMPLES,447768031982317,0,DIST_MODULE);
     /* examples/midpoint.c100 */ p=artifact(p,DIST_EXAMPLES,65789617518490861,0,DIST_MODULE);
