@@ -114,6 +114,18 @@ int32_t c100_import_change(int32_t n) {
 
 LIBRARY = r"""module receipt;
 f64 scale(f64 x){ return x*2.0; }
+f64 repeat(f64 x,i32 steps) {
+    #check(steps>=0);
+    i32 i=0;
+    while(i<steps){
+        x=scale(x);
+        i=i+1;
+    }
+    return x;
+}
+f64 forward(f64 x,i32 steps){ return repeat(x,steps); }
+pub f64 chain(f64 x,i32 steps){ return forward(x,steps); }
+
 pub f64 first(slice_mut<f64> data,i32 count) {
     data[0]=4.5;
     #check(count>=0);
@@ -128,6 +140,7 @@ pub f64 first(slice_mut<f64> data,i32 count) {
 
 CALLER = r"""#include "c100.h"
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 static void probe(int count, int expected) {
@@ -141,18 +154,77 @@ static void probe(int count, int expected) {
     }
 }
 
+/* No host FP arithmetic or comparisons in these probes. In particular a
+   skipped operation must copy the NaN payload and a trap must leave the
+   original output bits intact, even after a successful call. */
+#define INPUT_BITS UINT64_C(0x3ff4000000000000) /* 1.25 */
+#define RESULT_BITS UINT64_C(0x4014000000000000) /* 5.0 */
+#define SENTINEL UINT64_C(0x7ff80000feedbeef)
+#define PAYLOAD UINT64_C(0x7ff8000000001234)
+#define NEG_ZERO UINT64_C(0x8000000000000000)
+
+static void chain(uint64_t bits, int steps, int status, uint64_t expected) {
+    uint64_t actual=SENTINEL;
+    double x, out;
+    memcpy(&x,&bits,sizeof x);
+    memcpy(&out,&actual,sizeof out);
+    assert(c100_receipt_chain(x,steps,&out)==status);
+    memcpy(&actual,&out,sizeof actual);
+    assert(actual==expected);
+}
+
+static void changed_mode(void) {
+    chain(INPUT_BITS,2,14,SENTINEL);
+    chain(PAYLOAD,0,0,PAYLOAD);
+    chain(INPUT_BITS,-1,3,SENTINEL);
+    chain(INPUT_BITS,1,14,SENTINEL);
+}
+
+static void expect_mxcsr(unsigned value) {
+    unsigned current;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(current));
+    assert(((current^value)&~0x3fu)==0); /* ignore sticky status flags */
+}
+
 int main(void) {
     unsigned saved;
     __asm__ __volatile__("stmxcsr %0" : "=m"(saved));
     unsigned bad=saved|0x8000u;
     probe(2,0);
+    chain(INPUT_BITS,2,0,RESULT_BITS);
     __asm__ __volatile__("ldmxcsr %0" : : "m"(bad) : "memory");
+    changed_mode();
     probe(-1,3);
     probe(0,0);
     probe(1,0);
     probe(2,14);
     probe(2,14);
+    expect_mxcsr(bad);
     __asm__ __volatile__("ldmxcsr %0" : : "m"(saved) : "memory");
+    probe(2,0);
+    chain(NEG_ZERO,2,0,NEG_ZERO);
+
+    /* Change SSE rounding independently of flush-to-zero and x87. */
+    bad=(saved&~0x6000u)|0x2000u;
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(bad) : "memory");
+    changed_mode();
+    expect_mxcsr(bad);
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(saved) : "memory");
+    chain(INPUT_BITS,2,0,RESULT_BITS);
+
+    /* Warm the common leaf via a different export immediately before
+       changing x87 alone. The next export must start unchecked. */
+    unsigned short original, down, current;
+    __asm__ __volatile__("fnstcw %0" : "=m"(original));
+    down=(unsigned short)((original & ~0x0c00u) | 0x0400u);
+    probe(2,0);
+    __asm__ __volatile__("fldcw %0" : : "m"(down) : "memory");
+    changed_mode();
+    probe(2,14);
+    __asm__ __volatile__("fnstcw %0" : "=m"(current));
+    assert(current==down);
+    __asm__ __volatile__("fldcw %0" : : "m"(original) : "memory");
+    chain(INPUT_BITS,2,0,RESULT_BITS);
     probe(2,0);
     return 0;
 }
@@ -216,7 +288,7 @@ def verify(folder, driver, level):
     check([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
            "-I", library, adapter, library / "libc100.so", "-o", caller])
     check([caller], env={"PATH": ""})
-    print(f"{driver} O{level} passed 48 FP paths and 7 staged calls", flush=True)
+    print(f"{driver} O{level} passed 48 FP paths and 26 export calls", flush=True)
 
 
 if __name__ == "__main__":
