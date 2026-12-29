@@ -458,9 +458,11 @@ still needs sufficient native stack independently of the scratch count.
 The direct compiler uses compact byte storage for staged data and retains
 the one-cell-per-byte charge. After the pairwise range checks, one
 shared copy helper transfers whole groups of 16 bytes with alignment
-one, then any remaining bytes individually. A zero length touches no
-memory. A local status word propagates the first trap to the caller
-without publishing either result.
+one, then any remaining bytes individually. On x86-64 LLVM receives
+a 32-byte alignment hint for the copy loop’s instructions. Either buffer
+can still start at any byte. A zero length touches no memory. A local
+status word propagates the first trap to the caller without publishing
+either result.
 
 The [cross-target test](../tools/test_seed_transform_native.py) needs
 a stage-zero executable for slot counts, lock comparison and reference
