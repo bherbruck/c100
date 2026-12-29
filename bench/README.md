@@ -44,6 +44,9 @@ comparison compilers.
 
 ## Edit latency protocol
 
+The [block reuse study](block-reuse.md) measures the CPU and latency of
+compiler edits that preserve or shift token indices.
+
 The [flat record study](live-records.md) measures 31 paired compiler edits
 and separates fresh checks from instruction relocation.
 
