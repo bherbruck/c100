@@ -76,9 +76,13 @@ with their own array fields. Each stored record or fixed array can
 use up to 16,384 logical cells. A record also needs to fit in 1,023
 storage words. An unused record or tag declaration can contain larger
 scalar, supported tagged and thin callback arrays up to the target
-address limit. The checker validates every field and
-alternative, including the discriminant, without allocating LLVM storage
-for the layout. Arrays of records still have the stored array limit.
+address limit. For example, `type Pair=Option<u8[16385]>[2];` has
+32,772 logical cells. A further declaration can use `Pair` inside
+a record, fixed array or tag. The compiler checks each extent and
+discriminant without allocating LLVM storage. Using this row as a
+value, pointer target or view element exceeds the storage budget.
+Arrays of records still have the stored array limit. Tagged elements
+with declaration-only record leaves remain unsupported.
 Each byte counts as one logical cell. Against the function's 1,024
 temporary slots the checker charges an identifier and one slot per
 copied cell. Record and array temporaries use their packed

@@ -1424,7 +1424,7 @@ i32 unpackElement(i32 k) {
 }
 void checkElement(i32 k,i32 t) {
     if (k<0 || rowPayload(k) || recordType(k) || arrayType(k)) { return; }
-    if (tagged(k) && elementClass(k)!=0) {
+    if (tagged(k) && elementClass(k)!=0 && elementClass(k)!=TAG_WIDE) {
         exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,elementDepth(k));
     }
     reject(200,t);
@@ -1508,14 +1508,14 @@ const i32 TAG_TABLE = 212992;
 // Bucket links range from 0 to 8192. Transform validation stores its
 // own state above these links, independent of signature equivalence.
 const i32 TAG_LINK_RADIX = 16384;
-// Bits 14 and 15 are the transform visit state. Bit 16 certifies that
-// every leaf is scalar. Such a tag needs at most 49 logical cells,
-// independent of the number of shared branches in its type graph.
-// The two higher classifications retain the aggregate depth limit.
-// Thin callbacks and scalar rows have fixed widths. Record widths may
-// be provisional during alias collection, including through a tag.
+// Bits 14 and 15 are the transform visit state. Bits 16..18 hold
+// a class code. TAG_SCALAR needs at most 49 logical cells. The other
+// classes retain the aggregate depth limit. TAG_WIDE carries a known
+// declaration-only extent, never a runtime element. Record widths can
+// still be provisional during alias collection, including through a tag.
 const i32 TAG_SCALAR = 65536;
 const i32 TAG_ROWS = 131072;
+const i32 TAG_WIDE = 196608;
 const i32 TAG_RECORDS = 262144;
 // Row depth counts discriminants even across fixed arrays. Keep it
 // separate from the consecutive tag depth used by ordinary payloads,
@@ -1529,6 +1529,7 @@ i32 elementDepth(i32 k) {
     return 0;
 }
 i32 elementClass(i32 k) {
+    if (largeArray(k)) { return TAG_WIDE; }
     if (arrayType(k)) {
         k=sequenceLeaf(k);
         if (tagged(k)) {
@@ -1548,7 +1549,7 @@ i32 elementClass(i32 k) {
 bool rowPayload(i32 k) {
     if (!tagged(k)) { return scalar(k); }
     i32 flag=elementClass(k);
-    return flag==TAG_SCALAR || (flag!=0 && elementDepth(k)<=32);
+    return flag==TAG_SCALAR || ((flag==TAG_ROWS || flag==TAG_RECORDS) && elementDepth(k)<=32);
 }
 bool nominalTag(i32 k) {
     return tagged(k) && elementClass(k)==TAG_RECORDS;
@@ -1653,7 +1654,11 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 flag=elementClass(a);
     if (flag!=0 && b!=0) {
         i32 other=elementClass(b);
-        if (other==0 || other>flag) { flag=other; }
+        // A wide branch and an unresolved nominal sibling cannot be
+        // costed together here. Keep the tag out of element positions.
+        if ((other==TAG_WIDE && flag==TAG_RECORDS) ||
+            (other==TAG_RECORDS && flag==TAG_WIDE)) { flag=0; }
+        else { if (other==0 || other>flag) { flag=other; } }
     }
     if (flag==TAG_SCALAR) { limit=SCALAR_TAG_DEPTH; }
     if (depth>=limit && reg(DIAGNOSTIC_SITE)<0) { expansionLimit(-reg(DIAGNOSTIC_SITE),-limit); }
@@ -1945,8 +1950,13 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             stride=stride*cast<u64>(arrayLength(inner));
             inner=arrayElement(inner);
         }
-        if (tagged(inner) && rowPayload(inner) && !nominalTag(inner)) {
-            stride=stride*cast<u64>(tagCells(inner));
+        if (tagged(inner) && !nominalTag(inner) &&
+            (rowPayload(inner) || elementClass(inner)==TAG_WIDE)) {
+            // Declaration-only tags can exceed the runtime cell type.
+            // Check every product before narrowing or publishing a row.
+            u64 width=layoutCells(inner,t);
+            if (stride>MAX_LAYOUT/width) { fail(400,start(t),finish(payloadEnd(t)+3)); }
+            stride=stride*width;
         }
         else { if (!scalar(inner) && !irThin(inner)) { return 0; } }
     }

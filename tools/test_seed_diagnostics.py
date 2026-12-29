@@ -183,6 +183,24 @@ def resources(cli, zero):
         arrays_ok("type Op=fn(i32)->i32;void f(Option<Op>[8192] rows){}")
         arrays_refused("type Op=fn(i32)->i32;void f(Option<Op>[8193] rows){}", b"Option", 16386)
         arrays_refused("type Op=fn(i32)->i32;void f(Option<Op[2]>[5462] rows){}", b"Option", 16386)
+        # A nested tagged declaration can exceed the storage budget
+        # without materializing a value. Keep extents at target width.
+        prefix = "type Large=u8[16385];type Pair=Option<Large>[2];"
+        arrays_ok(prefix + "type Grid=Result<Pair,Pair>[3];struct B{Grid archive;};")
+        arrays_ok("type Fn=fn(i32)->i32;type Row=Result<Fn[16385],u8>[2];")
+        arrays_refused(prefix + "void f(Pair rows){}", b"Pair", 32772)
+        arrays_refused(prefix + "type Grid=Result<Pair,Pair>[3];void f(Grid rows){}", b"Grid", 98319)
+        largest = 2**60 - 1
+        full = f"Option<u8[{largest-1}]>"
+        arrays_ok(f"type Max={full}[1];")
+        arrays_ok(f"struct Full{{Result<u8[{largest//3-1}],u8>[3] archive;}};")
+        for body in (f"type Max={full}[2];", f"struct Full{{{full}[2] archive;}};",
+                     f"type Top={full}[1];type More=Option<Top>;",
+                     f"struct Full{{{full}[1] archive;u8 extra;}};"):
+            d = check(body)
+            ref, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
+            assert d["code"] == ref["code"] == "E0400", (body, d)
+            assert (d["start"], d["end"]) == (ref["start"], ref["end"]), (body, d, ref)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -394,10 +412,12 @@ def resources(cli, zero):
             assert (proc.returncode, proc.stdout, proc.stderr) == (1, b"", expected), (mode, proc)
 
         # Keep the last valid program live after each failed edit.
-        for edit, resource, limit, requested in (
-                (at_limit.replace("void f", "i32 main") + "return 0;}", slots, 1024, 1025),
-                (levels + "type Table=X33[1];i32 main(){return 0;}", "tagged-type-depth", 32, 33),
-                ("void f(u8[16385] a){} i32 main(){return 0;}", "cells-per-array", 16384, 16385)):
+        for edit, resource, limit, requested, token in (
+                (at_limit.replace("void f", "i32 main") + "return 0;}", slots, 1024, 1025, None),
+                (levels + "type Table=X33[1];i32 main(){return 0;}", "tagged-type-depth", 32, 33, b"X33"),
+                ("type Pair=Option<u8[16385]>[2];void f(Pair rows){}i32 main(){return 0;}",
+                 "cells-per-array", 16384, 32772, b"Pair"),
+                ("void f(u8[16385] a){} i32 main(){return 0;}", "cells-per-array", 16384, 16385, b"u8")):
             check("i32 main(){return 42;}", status=0)
             with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env={"PATH": ""}) as child:
@@ -409,10 +429,8 @@ def resources(cli, zero):
                     assert child.returncode == 0 and not failed["ok"] and failed["revision"] == 1
                     issue, = failed["diagnostics"]
                     capacity(issue, resource, limit, requested)
-                    if resource == "cells-per-array":
-                        assert src.read_bytes()[issue["start"]:issue["end"]] == b"u8"
-                    if resource == "tagged-type-depth":
-                        assert src.read_bytes()[issue["start"]:issue["end"]] == b"X33"
+                    if token is not None:
+                        assert src.read_bytes()[issue["start"]:issue["end"]] == token
                     assert called["ok"] and called["revision"] == 1 and called["value"] == 42
                 finally:
                     if child.poll() is None:
