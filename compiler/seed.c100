@@ -584,11 +584,13 @@ i32 punctuation(i32 c) {
     return 0;
 }
 
-void validate(i32 base) {
-    i32 i = base;
-    // Validate the complete input before tokenizing, including comments.
+// Validate the complete input before tokenizing, including comments.
+// No byte index can equal -1, so an ordinary scan runs to EOF.
+void validate(i32 base) { validateSpan(base,base,-1); }
+
+void validateSpan(i32 base,i32 i,i32 stop) {
     // Ordinary ASCII needs neither a lookahead nor a second load.
-    while (true) {
+    while (i!=stop) {
         i32 c = io_read(i);
         if (c < 0) { break; }
         if (c == 0 || (c == 13 && io_read(i + 1) != 10)) { fail(1, i, i + 1); }
@@ -14646,6 +14648,26 @@ LiveWindow liveLexEdit(i32 prior,i32 prefix,i32 suffix,i32 delta) {
     return LiveWindow{first:1,stop:TOKEN_CELLS};
 }
 
+bool continuationByte(i32 offset) {
+    i32 c=io_read(offset);
+    return c>=128 && c<192;
+}
+
+// Both outer ranges match bytes of the last successfully validated
+// file. Recheck the preceding character because its final byte or
+// required LF may have changed. At the far edge consume any matching
+// continuation bytes before trusting the rest of that suffix. This
+// preserves the original leading-byte diagnostic and byte-zero BOM rule.
+void liveValidate(i32 prefix,i32 suffix,i32 length) {
+    i32 first=prefix;
+    if (first>0) {
+        first=first-1;
+        while (first>0 && continuationByte(first)) { first=first-1; }
+    }
+    while (suffix<length && continuationByte(suffix)) { suffix=suffix+1; }
+    validateSpan(0,first,suffix);
+}
+
 LiveWindow liveLex(i32 rev,bool guarded) {
     LiveWindow all=LiveWindow{first:1,stop:TOKEN_CELLS};
     if (liveProject() || guarded || io_read(16383)<0) { i32 initial=lex(0); return all; }
@@ -14657,7 +14679,6 @@ LiveWindow liveLex(i32 rev,bool guarded) {
     }
     if (prior>0 && size>=16384 && io_lock(45,prior,prior)==size &&
         io_read(4194304)<0) {
-        validate(0);
         i32 length=size;
         if (io_read(size-1)<0 || io_read(size)>=0) {
             i32 lo=16384;
@@ -14678,6 +14699,7 @@ LiveWindow liveLex(i32 rev,bool guarded) {
         i32 suffix=prefix+128;
         if (delta>0) { suffix=suffix+delta; }
         if (suffix>=length || !liveBytes(suffix,length,suffix-delta)) { suffix=length+1; }
+        liveValidate(prefix,suffix,length);
         all=liveLexEdit(prior,prefix,suffix,delta);
     } else { i32 first=lex(0); }
     i32 saved=io_lock(43,1,reg(LEX_NEXT)-1);

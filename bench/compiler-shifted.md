@@ -175,3 +175,101 @@ PY
 Sum each matching pair of phase totals in microseconds and divide by
 16,000 to obtain ms per edit. Use `body_totals_us` for relocation
 and checking and `phase_totals_us` for lexing and declarations.
+
+## Validating the edited bytes
+
+A separate [paired study](compiler-validation.json) compares `e145ad1`
+and `c551f87` on the 3,053,354-byte compiler at `e145ad1`. Every edit
+checked 46 functions and reused 2,009 in both builds. The lexer compares
+unchanged ranges byte for byte with the last accepted source. It now
+uses that comparison to retain input validation outside the change.
+It rechecks the preceding character, including CR before a possible LF,
+and consumes any UTF-8 continuation bytes at the far edge of the edit.
+
+### Live sessions
+
+Each compiler handled two warmups and 11 measured edits. In each pair
+the driver randomized compiler order and verified the first interpreted
+answer. A final unknown name produced E0301 and left the previous answer
+callable. Session CPU includes startup, warmup, edits, that rejection
+and reaped child processes.
+
+| Edit | Median ms before → after | P95 ms before → after | Faster pairs | Session CPU ms before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Literal | 500.36 → 468.49 | 899.78 → 606.19 | 7 of 11 | 3,248.77 → 3,195.33 |
+| Parentheses | 561.76 → 414.18 | 1,039.85 → 898.42 | 8 of 11 | 3,644.60 → 2,868.01 |
+
+P95 is the maximum with 11 samples. The single rejected literal edit
+took 448 → 840 ms. Peak process RSS grew by 112 KiB for the literal
+and 188 KiB for parentheses. Concurrent builds shared the four-CPU
+Linux x86-64 host. The small samples cannot establish a stable tail
+latency or the size of the CPU improvement.
+
+### Separate phase runs
+
+Two commands per case and build each measured six edits after two
+warmups. The rows pool both passes. Lexing includes byte comparison and
+token restoration. Command CPU includes the two cold calls and validation.
+
+| Edit | Mean lex ms | Mean body ms | P95 ms | Mean CPU ms per command |
+| --- | ---: | ---: | ---: | ---: |
+| Literal | 81.82 → 44.74 | 338.60 → 361.36 | 892.18 → 868.34 | 3,331.45 → 3,084.78 |
+| Parentheses | 145.22 → 86.09 | 326.71 → 314.45 | 876.05 → 891.01 | 3,489.77 → 3,409.39 |
+
+The largest remaining cost was body checking and relocation.
+The literal body phase and parentheses p95 increased in this series.
+Absolute times vary substantially across runs on this machine.
+
+### Reproduce the input validation study
+
+Use the same 0.138 installation and LLVM 19.1.7 toolchain as in the
+copy study. Set `base` to the installation directory. Build the second
+compiler with the first and check that each regenerates its LLVM.
+
+```sh
+set -eu
+study=build/input-validation
+mkdir -p "$study"
+bootstrap="$base/bin/c100-ir"
+for rev in e145ad1 c551f87
+do
+    dir="$study/$rev"
+    mkdir -p "$dir"
+    cp -R "$base/." "$dir/"
+    git show "$rev:compiler/seed.c100" >"$dir/source.c100"
+    "$bootstrap" --compiler <"$dir/source.c100" >"$dir/seed.ll"
+    llc -filetype=obj -O=2 -o "$dir/seed.o" - <"$dir/seed.ll"
+    ld -static -e _start --build-id=none --fatal-warnings \
+        -o "$dir/bin/c100-ir" "$dir/seed.o"
+    bootstrap="$dir/bin/c100-ir"
+    "$bootstrap" --compiler <"$dir/source.c100" | cmp - "$dir/seed.ll"
+done
+PYTHONPATH=bench python3 - "$study" >"$study/phases.json" <<'PY'
+import json, resource, subprocess, sys
+from pathlib import Path
+from compiler_edits import ORIGINAL, EDITS, validate
+def cpu():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+study = Path(sys.argv[1])
+pairs = [(e, rev) for e in ("literal", "parentheses") for rev in ("e145ad1", "c551f87")]
+rows = []
+for edit, rev in pairs + pairs[::-1]:
+    start = cpu()
+    raw = subprocess.check_output([study/rev/"bin/c100", "bench", study/"e145ad1/source.c100",
+        "--replace", ORIGINAL, EDITS[edit], "--samples", "6", "--warmup", "2",
+        "--call", "digit", "48"])
+    elapsed = (cpu() - start)*1000
+    row = json.loads(raw)
+    assert validate(row, "standalone-vm", 6) == 2055 and row["reused"] == [2009]*6
+    build = "before" if rev == "e145ad1" else "after"
+    rows.append(dict(edit=edit, build=build, command_cpu_ms=elapsed, **row))
+print(json.dumps(rows, indent=2))
+PY
+for edit in literal parentheses
+do
+    python3 bench/live-compiler.py "$study/e145ad1/bin/c100-ir" \
+        "$study/c551f87/bin/c100-ir" "$study/e145ad1/source.c100" \
+        --rounds 11 --reuse-both --edit "$edit" >"$study/live-$edit.json"
+done
+```

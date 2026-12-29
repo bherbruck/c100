@@ -458,6 +458,42 @@ def live_token_edits(folder):
                 return rows[1]["value"]
             return rows[0]["diagnostics"][0]
 
+        # Put a four-byte character across each end of the verified
+        # 128-byte gap. Damage the leading or trailing side while all
+        # bytes in the outer ranges still match the accepted snapshot.
+        edge = 16384
+        suffix = edge + 128
+        tail_bytes = b" " * 256 + b"*/ i32 main(){return 42;}"
+        for character, split in [(b"\r\n", 1)] + [(b"\xf0\x9f\x9a\x80", i) for i in (1, 2, 3)]:
+            start = b"module tokens; /*".ljust(edge-split) + character
+            valid = start.ljust(suffix-split) + character + tail_bytes
+            src.write_bytes(valid)
+            with live_session(cli, src) as ask:
+                # Fail at the first character crossing the prefix. A
+                # truncation exactly at the matched boundary must fail too.
+                bad = [valid[:edge] + b" " + valid[edge+1:], valid[:edge]]
+                if len(character) == 4:
+                    # Remove the second lead and leave orphaned continuation
+                    # bytes in the exact suffix, in both shift directions.
+                    changed = valid[:edge] + b"\x96" + valid[edge+1:suffix-split]
+                    for shift in (0, 3):
+                        bad.append(changed + b" "*(split+shift) + valid[suffix:])
+                    if split < 3:
+                        bad.append(changed + b" "*split + valid[suffix+1:])
+                # Byte validation precedes scanning, even when the edit
+                # also inserts a lexical error or changes the file start.
+                bad += [b"\xef\xbb\xbf" + valid, b"@" + valid[1:] + b"\0"]
+                for data in bad:
+                    expected = cold(data)
+                    failed = ask("reload 1", False)
+                    assert expected["code"] == "E0001" and failed["diagnostics"] == [expected], failed
+                    assert failed["revision"] == 1 and ask("call main")["value"] == 42
+                fixed = valid[:edge+1] + b" " + valid[edge+1:]
+                if len(character) == 4:
+                    fixed = valid[:edge] + b"\x96" + valid[edge+1:]
+                assert cold(fixed) == 42
+                assert ask("reload 1")["revision"] == 2 and ask("call main")["value"] == 42
+
         for backend in ([], native):
             for lane in range(8 if not backend else 1):
                 original = head + b" "*lane + middle + tail

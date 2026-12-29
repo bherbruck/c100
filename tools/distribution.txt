@@ -48,6 +48,7 @@
 - bench/compiler-paired.json
 - bench/compiler-shifted.json
 - bench/compiler-shifted.md
+- bench/compiler-validation.json
 - bench/compiler_edits.py
 - bench/diagnostics-results.md
 - bench/diagnostics.py

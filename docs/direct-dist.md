@@ -1572,9 +1572,16 @@ can rewrite all three during lowering, so only the copy made before
 parsing is eligible. Each candidate has its own storage. Only a successful
 publication can replace the previous image.
 
-For every edit, the compiler still validates the complete
-input, including UTF-8 and comments. It compares the raw prefix in
-eight-byte words. The copied tokens must end at least two bytes before
+Every byte, including comments, must pass input validation before
+scanning. The compiler compares the raw prefix in eight-byte words.
+Only exact byte matches with the last accepted file can retain their
+previous validation. The new scan revalidates the character immediately
+before the uncertain region, including any CR that requires a following
+LF. At the far edge it checks any trailing UTF-8 continuation bytes
+before trusting the matched suffix. If the suffix differs, validation
+continues to EOF.
+
+The copied tokens must end at least two bytes before
 the first uncertain byte, preserving the scanner's lookahead for a
 decimal point followed by a digit. Scanning resumes from that token's
 end, including any comment or space before the next token.

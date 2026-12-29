@@ -1,0 +1,644 @@
+{
+  "paired": [
+    {
+      "functions": 2055,
+      "source_bytes": 3053354,
+      "sha256": "f98b61d2aa1cab0c2dd0d9b8658b01f6d091e228b09c7180ba8bb880220d400b",
+      "rounds": 11,
+      "edit": "literal",
+      "results": {
+        "before": {
+          "checked": 46,
+          "reused": 2009,
+          "cold_ms": 3076.742155,
+          "peak_process_kib": 62560,
+          "rejected_ms": 448.025238,
+          "session_user_ms": 2613.686,
+          "session_system_ms": 635.083,
+          "median_ms": 500.356462,
+          "p95_ms": 899.77543,
+          "sha256": "43cbffa9bd067d135972cd73ebcf75c9a6428aac2799f47e11d77a00e8d4bf05",
+          "samples_ms": [
+            622.977163,
+            356.209929,
+            899.77543,
+            639.617184,
+            359.705058,
+            534.675069,
+            363.718148,
+            538.997695,
+            434.122417,
+            500.356462,
+            496.961067
+          ]
+        },
+        "after": {
+          "checked": 46,
+          "reused": 2009,
+          "cold_ms": 2661.271852,
+          "peak_process_kib": 62672,
+          "rejected_ms": 839.630847,
+          "session_user_ms": 2392.359,
+          "session_system_ms": 802.9689999999999,
+          "median_ms": 468.487891,
+          "p95_ms": 606.186831,
+          "sha256": "eac339ad28b89c62e68c5fa959a2cc8ebd1e5dea8dc7f8f6656ab0edf8a2e74b",
+          "samples_ms": [
+            606.186831,
+            548.316608,
+            468.487891,
+            388.956692,
+            384.332846,
+            407.085139,
+            299.710397,
+            503.861002,
+            434.719613,
+            470.023227,
+            595.083962
+          ]
+        }
+      }
+    },
+    {
+      "functions": 2055,
+      "source_bytes": 3053354,
+      "sha256": "f98b61d2aa1cab0c2dd0d9b8658b01f6d091e228b09c7180ba8bb880220d400b",
+      "rounds": 11,
+      "edit": "parentheses",
+      "results": {
+        "before": {
+          "checked": 46,
+          "reused": 2009,
+          "cold_ms": 2408.59232,
+          "peak_process_kib": 63664,
+          "rejected_ms": 983.196323,
+          "session_user_ms": 3010.6929999999998,
+          "session_system_ms": 633.903,
+          "median_ms": 561.7637,
+          "p95_ms": 1039.847127,
+          "sha256": "43cbffa9bd067d135972cd73ebcf75c9a6428aac2799f47e11d77a00e8d4bf05",
+          "samples_ms": [
+            494.858936,
+            547.303237,
+            804.553277,
+            379.918645,
+            625.582231,
+            801.928193,
+            561.7637,
+            393.407479,
+            1039.847127,
+            1008.015211,
+            405.382373
+          ]
+        },
+        "after": {
+          "checked": 46,
+          "reused": 2009,
+          "cold_ms": 2139.395034,
+          "peak_process_kib": 63852,
+          "rejected_ms": 597.804751,
+          "session_user_ms": 2366.812,
+          "session_system_ms": 501.19499999999994,
+          "median_ms": 414.175634,
+          "p95_ms": 898.42183,
+          "sha256": "eac339ad28b89c62e68c5fa959a2cc8ebd1e5dea8dc7f8f6656ab0edf8a2e74b",
+          "samples_ms": [
+            425.531175,
+            315.68052,
+            530.849242,
+            402.33699,
+            704.893174,
+            444.134262,
+            339.651034,
+            414.175634,
+            350.703341,
+            898.42183,
+            387.32329
+          ]
+        }
+      }
+    }
+  ],
+  "phases": [
+    {
+      "edit": "literal",
+      "build": "before",
+      "command_cpu_ms": 3144.5860000000002,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 62640,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        2702925,
+        2271403
+      ],
+      "p50_us": 593361,
+      "p95_us": 727949,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        727949,
+        593361,
+        609896,
+        460728,
+        508403,
+        631731
+      ],
+      "ready_us": [
+        724759,
+        593074,
+        609322,
+        454613,
+        508125,
+        625456
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 67196,
+        "relocate": 664812,
+        "check": 1193547
+      },
+      "phase_totals_us": {
+        "snapshot": 22506,
+        "lex": 540118,
+        "declarations": 633570,
+        "plan": 183960,
+        "bodies": 1925555,
+        "finish": 1846,
+        "publish": 207794,
+        "execute": 16719
+      }
+    },
+    {
+      "edit": "literal",
+      "build": "after",
+      "command_cpu_ms": 2963.8469999999993,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 62572,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        2468372,
+        2897313
+      ],
+      "p50_us": 484922,
+      "p95_us": 791994,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        492766,
+        435232,
+        791994,
+        655993,
+        447077,
+        484922
+      ],
+      "ready_us": [
+        492028,
+        429393,
+        784760,
+        627302,
+        445216,
+        479369
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 49017,
+        "relocate": 571812,
+        "check": 1270417
+      },
+      "phase_totals_us": {
+        "snapshot": 23770,
+        "lex": 277507,
+        "declarations": 669362,
+        "plan": 179567,
+        "bodies": 1891246,
+        "finish": 18354,
+        "publish": 198262,
+        "execute": 49916
+      }
+    },
+    {
+      "edit": "parentheses",
+      "build": "before",
+      "command_cpu_ms": 3491.322,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 63664,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        3047479,
+        2694071
+      ],
+      "p50_us": 581300,
+      "p95_us": 876049,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        693219,
+        730698,
+        581300,
+        876049,
+        567712,
+        564259
+      ],
+      "ready_us": [
+        683428,
+        727928,
+        579530,
+        875768,
+        562204,
+        561014
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 55404,
+        "relocate": 891839,
+        "check": 1062421
+      },
+      "phase_totals_us": {
+        "snapshot": 20461,
+        "lex": 919086,
+        "declarations": 706598,
+        "plan": 155320,
+        "bodies": 2009664,
+        "finish": 1698,
+        "publish": 177045,
+        "execute": 23365
+      }
+    },
+    {
+      "edit": "parentheses",
+      "build": "after",
+      "command_cpu_ms": 3500.5930000000003,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 63576,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        2944355,
+        2243850
+      ],
+      "p50_us": 535798,
+      "p95_us": 860351,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        535798,
+        860351,
+        711662,
+        439973,
+        476709,
+        676052
+      ],
+      "ready_us": [
+        526031,
+        830415,
+        707475,
+        435537,
+        476416,
+        675752
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 186602,
+        "relocate": 776322,
+        "check": 1031920
+      },
+      "phase_totals_us": {
+        "snapshot": 22963,
+        "lex": 542663,
+        "declarations": 653908,
+        "plan": 252510,
+        "bodies": 1994844,
+        "finish": 1795,
+        "publish": 182943,
+        "execute": 48919
+      }
+    },
+    {
+      "edit": "parentheses",
+      "build": "after",
+      "command_cpu_ms": 3318.186999999998,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 63672,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        1411774,
+        2334191
+      ],
+      "p50_us": 477083,
+      "p95_us": 891013,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        512794,
+        891013,
+        477083,
+        492183,
+        323728,
+        450803
+      ],
+      "ready_us": [
+        504950,
+        888299,
+        463924,
+        489735,
+        314210,
+        421851
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 61243,
+        "relocate": 701880,
+        "check": 1015461
+      },
+      "phase_totals_us": {
+        "snapshot": 21738,
+        "lex": 490384,
+        "declarations": 492065,
+        "plan": 103228,
+        "bodies": 1778584,
+        "finish": 1719,
+        "publish": 195251,
+        "execute": 64635
+      }
+    },
+    {
+      "edit": "parentheses",
+      "build": "before",
+      "command_cpu_ms": 3488.2169999999987,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 63592,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        2370911,
+        2516999
+      ],
+      "p50_us": 616010,
+      "p95_us": 873404,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        564705,
+        500331,
+        656292,
+        817625,
+        873404,
+        616010
+      ],
+      "ready_us": [
+        564431,
+        494390,
+        655990,
+        813629,
+        868054,
+        606433
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 61547,
+        "relocate": 897076,
+        "check": 952189
+      },
+      "phase_totals_us": {
+        "snapshot": 36257,
+        "lex": 823561,
+        "declarations": 732940,
+        "plan": 273948,
+        "bodies": 1910812,
+        "finish": 14251,
+        "publish": 211158,
+        "execute": 25440
+      }
+    },
+    {
+      "edit": "literal",
+      "build": "after",
+      "command_cpu_ms": 3205.713000000003,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 62568,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        2649949,
+        3658855
+      ],
+      "p50_us": 535950,
+      "p95_us": 868339,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        535950,
+        868339,
+        531878,
+        459765,
+        580002,
+        867983
+      ],
+      "ready_us": [
+        529612,
+        859044,
+        500802,
+        450394,
+        572698,
+        858875
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 151562,
+        "relocate": 695806,
+        "check": 1597671
+      },
+      "phase_totals_us": {
+        "snapshot": 19569,
+        "lex": 259333,
+        "declarations": 642291,
+        "plan": 162761,
+        "bodies": 2445039,
+        "finish": 11852,
+        "publish": 230580,
+        "execute": 72492
+      }
+    },
+    {
+      "edit": "literal",
+      "build": "before",
+      "command_cpu_ms": 3518.3150000000014,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 6,
+      "warmup": 2,
+      "peak_rss_kib": 62552,
+      "results": [
+        1,
+        0
+      ],
+      "cold_us": [
+        2035717,
+        2497709
+      ],
+      "p50_us": 490292,
+      "p95_us": 892181,
+      "totals": {
+        "semantic_checked": 276,
+        "semantic_reused": 12054,
+        "ir_reused": 12054,
+        "proof_reused": 0
+      },
+      "times_us": [
+        892181,
+        880201,
+        490292,
+        760500,
+        388608,
+        439464
+      ],
+      "ready_us": [
+        887367,
+        874920,
+        488536,
+        760135,
+        386495,
+        439189
+      ],
+      "reused": [
+        2009,
+        2009,
+        2009,
+        2009,
+        2009,
+        2009
+      ],
+      "body_totals_us": {
+        "resolve": 41622,
+        "relocate": 662814,
+        "check": 1433254
+      },
+      "phase_totals_us": {
+        "snapshot": 110310,
+        "lex": 441736,
+        "declarations": 767673,
+        "plan": 151809,
+        "bodies": 2137690,
+        "finish": 27798,
+        "publish": 199626,
+        "execute": 14604
+      }
+    }
+  ]
+}
