@@ -95,3 +95,5 @@ clock includes private snapshot reads. Stage zero works in memory. Neither
 includes launching the command, file watching, native compilation or
 linking. Concurrent release checks shared the four-CPU quota on a Xeon
 Platinum 8573C. Tail timings are sensitive to scheduling.
+
+See [declaration prefix reuse](live-prefixes.md) for a larger compiler and CPU timings.
