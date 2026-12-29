@@ -660,6 +660,66 @@ void replace(i32 slot, i32 base, i32 buffer, i32 size) {
     set(USED,get(USED)-prev+size);
 }
 
+// Skip only scanner trivia. The JSON decoder and range editor guarantee
+// well-formed UTF-8, but NUL and lone CR are invalid even inside comments.
+// A slash not starting a comment is a code byte, including in "x / *p".
+i32 triviaEnd(i32 pos,i32 end) {
+    bool line=false;
+    bool block=false;
+    while (pos<end) {
+        i32 c=byte(pos);
+        if (c==0 || (c==13 && (pos+1==end || byte(pos+1)!=10))) { return -1; }
+        if (line) {
+            if (c==10) { line=false; }
+        } else {
+            if (block) {
+                if (c==42 && pos+1<end && byte(pos+1)==47) {
+                    block=false;
+                    pos=pos+1;
+                }
+            } else {
+                if (c==47 && pos+1<end) {
+                    line=byte(pos+1)==47;
+                    block=byte(pos+1)==42;
+                    if (!line && !block) { return pos; }
+                    pos=pos+1;
+                } else {
+                    if (c!=32 && c!=9 && c!=10 && c!=13) { return pos; }
+                }
+            }
+        }
+        pos=pos+1;
+    }
+    if (block) { return -1; }
+    return end;
+}
+
+// These punctuation bytes always form standalone tokens. Anywhere
+// else, keep a nonempty gap nonempty, even if it only held a comment.
+// This preserves maximal munch for names, numbers and compound operators.
+bool delimiter(i32 c) {
+    return c==40 || c==41 || c==44 || c==59 || c==91 || c==93 || c==123 || c==125;
+}
+
+bool sameCode(i32 a,i32 old,i32 b,i32 size) {
+    i32 left=a+old;
+    i32 right=b+size;
+    i32 prev=0;
+    while (true) {
+        i32 x=triviaEnd(a,left);
+        i32 y=triviaEnd(b,right);
+        if (x<0 || y<0) { return false; }
+        if (x==left || y==right) { return x==left && y==right; }
+        i32 c=byte(x);
+        if (c!=byte(y) || c>=128) { return false; }
+        if ((x==a)!=(y==b) && prev!=0 && !delimiter(prev) && !delimiter(c)) { return false; }
+        prev=c;
+        a=x+1;
+        b=y+1;
+    }
+    return false;
+}
+
 bool continuation(i32 c) { return c>=128 && c<192; }
 
 // LSP coordinates are UTF-16. Clamp past the line or file, reject
@@ -1134,14 +1194,19 @@ void document(i32 params, i32 kind, i32 id) {
     }
     if (reused && navCurrent(slot)) { set(NAV_REV,rev); }
     if (!reused) {
-        // Retain one previous clean text for exact repairs. No fingerprints,
-        // stale spans or assumptions about which edits leave a body valid.
+        // Only disk-free, clean diagnostics survive a change to trivia.
+        // Navigation contains byte offsets and must be recomputed.
         auto diag=Diagnostic{code:0,low:0,high:0};
         if (get(SAVED)==slot+1 && size==get(SAVED_SIZE) && equal(BASELINE,buffer,size)) {
             reused=true;
         } else {
-            if (hit<0) { diag.code= -1; }
-            else { diag=check(buffer,size,slot); }
+            if (io_mode()==57 && exists && meta(slot,ERROR)==0 && sameCode(base,old,buffer,size)) {
+                reused=true;
+                if (get(NAV_SLOT)==slot+1) { set(NAV_SLOT,0); }
+            } else {
+                if (hit<0) { diag.code= -1; }
+                else { diag=check(buffer,size,slot); }
+            }
         }
         if (io_mode()==57 && exists && meta(slot,ERROR)==0) {
             copy(BASELINE,base,old);

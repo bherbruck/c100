@@ -126,6 +126,68 @@ def frame(data):
     return b"content-LENGTH:\t%d \r\nContent-Type: application/vscode-jsonrpc\r\n\r\n" % len(data) + data
 
 
+def trivia_edits(args, folder):
+    """Compare each changed snapshot with a newly opened, uncached document."""
+    uri, cold = [(folder / name).as_uri() for name in ("edit.c100", "cold.c100")]
+    source = "module demo; i32 f(){return 12 / 4;}"
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"PATH": ""}, cwd=folder) as p:
+        try:
+            c = Client(p)
+            c.request("initialize")
+            c.open(uri, source)
+            version = 1
+
+            def compare(candidate, reuse=None):
+                nonlocal version
+                version += 1
+                c.change(uri, version, candidate)
+                actual = c.diagnostics(uri, version)
+                hit = c.stats["diagnostic_reused"]
+                if reuse is not None:
+                    assert hit == reuse, (candidate, hit, actual)
+                c.notify("textDocument/didOpen", textDocument=dict(uri=cold, version=1, text=candidate))
+                fresh = c.diagnostics(cold, 1)
+                assert not c.stats["diagnostic_reused"]
+                assert fresh == actual, (candidate, fresh, actual)
+                c.notify("textDocument/didClose", textDocument=dict(uri=cold))
+                assert not c.diagnostics(cold, None)
+                return hit
+
+            # Include leading and trailing positions, the middle of tokens,
+            # the two sides of a division sign and slash/comment ambiguity.
+            hits = 0
+            for index in range(len(source) + 1):
+                for insert in ["\t", "/*🙂*/", "// */\r\n", "/*/"]:
+                    hits += compare(source[:index] + insert + source[index:])
+                    version += 1
+                    c.change(uri, version, source)
+                    assert not c.diagnostics(uri, version)
+            assert hits > 30, hits
+            compare(source.replace("return ", "return/*🚀*/"), True)
+            compare(source.replace(" / ", " /* * / */ /\n"), True)
+            for bad in ["//\0", "/*\r*/", "/*", "//\r", "/*/"]:
+                compare(source + bad, False)
+                compare(source + "\n// reset " + str(version), False)
+            compare(source.replace("return ", "return"), False)
+            compare("// shifted\n" + source.replace("return ", "return"), False)
+            compare(source.replace("12", "19"), False)
+            # Contract and numeric lexemes must remain unsplit. Rejection
+            # followed by another edit cannot reuse a diagnostic at old spans.
+            check = "module test; #pure bool f(){return 1.25e-2 <= 3.0;}"
+            compare(check, False)
+            for a, b in [("#pure", "# pure"), ("1.25", "1. 25"),
+                         ("e-2", "e- 2"), ("<=", "< =")]:
+                compare(check.replace(a, b), False)
+                compare(check, True)
+            c.request("shutdown")
+            c.notify("exit")
+            assert p.wait(timeout=10) == 0
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
 def recovery(args, folder):
     for data in (b"Content-Length: 2\r\n\r\n{", b"Content-Length: -1\n\n",
                  b"Content-Length: 5242881\n\n", b"x"*4096,
@@ -235,10 +297,18 @@ def audit(exe, stream, folder):
             c.change(uri, 2, source)
             assert not c.diagnostics(uri, 2) and c.stats["diagnostic_reused"]
             assert c.request("textDocument/hover", textDocument={"uri": uri, "version": 2}, position=at)
-            c.change(uri, 3, source.replace("5", "wrong"))
-            assert c.diagnostics(uri, 3)[0]["code"] == "E0301"
-            c.change(uri, 4, source)
-            assert not c.diagnostics(uri, 4) and c.stats["diagnostic_reused"]
+            # Two different sources, no additional --check. Navigation
+            # must re-anchor the declaration after the inserted CRLF.
+            for version, prefix in [(3, "// edit\n"), (4, "/*🍁*/\r\n  ")]:
+                shifted = prefix + source
+                c.change(uri, version, shifted)
+                assert not c.diagnostics(uri, version) and c.stats["diagnostic_reused"]
+            symbol, = c.request("textDocument/documentSymbol", textDocument={"uri": uri})
+            assert symbol["selectionRange"] == span(shifted, "f")
+            c.change(uri, 5, shifted.replace("5", "wrong"))
+            assert c.diagnostics(uri, 5)[0]["code"] == "E0301"
+            c.change(uri, 6, shifted)
+            assert not c.diagnostics(uri, 6) and c.stats["diagnostic_reused"]
             c.request("shutdown")
             c.notify("exit")
             assert p.wait(timeout=10) == 0
@@ -246,10 +316,10 @@ def audit(exe, stream, folder):
             if p.poll() is None:
                 p.kill()
     calls = trace.read_text()
-    assert calls.count("execve(") == 1 and calls.count("execveat(") == 3, calls
+    assert calls.count("execve(") == 1 and calls.count("execveat(") == 4, calls
     assert calls.count('["c100-ir", "--check"]') == 2
-    assert calls.count('["c100-ir", "--navigation"]') == 1
-    assert calls.count("close_range(") == 3 and "never-open-me" not in calls
+    assert calls.count('["c100-ir", "--navigation"]') == 2
+    assert calls.count("close_range(") == 4 and "never-open-me" not in calls
 
 
 def navigation_session(args, folder, direct):
@@ -446,6 +516,12 @@ def compiler_edit(args, folder):
                     assert issues == [("E0301", where, 1, "c100")]
                 else:
                     assert not issues and c.stats["diagnostic_reused"]
+            # Exercise comments throughout the compiler before returning to
+            # a changed token. These are successive ranged edits, not undo.
+            for version, suffix in [(4, " /* first */"), (5, " /* second */")]:
+                c.notify("textDocument/didChange", textDocument=dict(doc, version=version),
+                         contentChanges=[{"text": "48 <= c" + suffix, "range": span(source, "48 <= c")}])
+                assert not c.diagnostics(uri, version) and c.stats["diagnostic_reused"]
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -525,8 +601,13 @@ def project_session(exe, stream, folder, trace):
             values.write_text(clean)
             c.change(uri, 5, source)
             assert not c.diagnostics(uri, 5) and not c.stats["diagnostic_reused"]
+            # A trivia-only entry change cannot hide a changed import.
+            values.write_text(clean.replace("42", "missing"))
+            c.change(uri, 6, source + "// trivia")
+            assert c.diagnostics(uri, 6) == [first] and not c.stats["diagnostic_reused"]
+            values.write_text(clean)
             # Ignore the client rootUri. Only the explicitly pinned project is visible.
-            for version, module in enumerate(("outside", "escape"), 6):
+            for version, module in enumerate(("outside", "escape"), 7):
                 c.change(uri, version, f"module app; import {module};")
                 denied, = c.diagnostics(uri, version)
                 assert denied["code"] == "E0301", denied
@@ -541,7 +622,7 @@ def project_session(exe, stream, folder, trace):
         assert "unsaved.c100" not in actions and actions.count("execve(") == 1
         assert 'openat2(3, "pkg/util.c100"' in actions
         assert 'openat2(4, "std/math.c100"' in actions
-        assert actions.count('["c100-ir", "--editor-check"]') == 9
+        assert actions.count('["c100-ir", "--editor-check"]') == 10
         assert actions.count('["c100-ir", "--project-navigation"]') == 4
 
 
@@ -1215,6 +1296,7 @@ def main():
             inferred_locals(launch, folder, True)
             if reference is not None:
                 assert actual == reference and symbols == outline
+            trivia_edits(launch, folder)
             recovery(launch, folder)
             specialized_types(exe, stream, folder, level, tools)
             sub = folder / str(level)

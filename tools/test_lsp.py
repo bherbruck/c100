@@ -82,7 +82,7 @@ class Client:
 
     def work(self, checked=None, semantic=None, ir=None, diagnostic=False):
         if STANDALONE:
-            # The installed editor reports exact snapshot reuse. The
+            # The installed editor reports diagnostic reuse. The
             # hosted server additionally tracks work by function.
             assert self.stats == {"diagnostic_reused": diagnostic}, self.stats
         else:
