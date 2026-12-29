@@ -9399,7 +9399,7 @@ void unitStep(i32 t, i32 x, bool up) {
         set(VM_FRAME,JSON_REFUTATION,t);
     }
     if (!safe && up) {
-        if (jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+        if (jsonDiscovery() && trialArithmetic(t,false)) { set(VM_FRAME,JSON_REFUTATION,t); }
         pendingProof(TERM_OVERFLOW,t,finish(t));
     }
     rangeRequire(safe);
@@ -9597,8 +9597,8 @@ i32 constantLeaf(i32 target) {
 }
 
 // Diagnostic replay for a failed unsigned operation on the first trip
-// through a loop. Try one concrete input, the maximum of each unsigned
-// parameter. Reject unsupported expressions and every untracked write.
+// through a loop. Try concrete unsigned inputs at the type endpoints.
+// Reject unsupported expressions and every untracked write.
 // No part of this interpreter contributes facts to the proof.
 const i32 JSON_TRIAL_TEST=5145;
 const i32 JSON_TRIAL_BRANCH=5146;
@@ -9734,38 +9734,48 @@ bool resetTrial(i32 t) {
     return trialGuard(test,loop,0,false)==1 || trialGuard(test,loop,0,true)==1;
 }
 
-bool trialOverflow(i32 t) {
+// A direct division or remainder may occur in the first assignment
+// as well as a return. Evaluate guard, skipped branch and operands
+// with the same concrete input. A trapping guard supplies no witness.
+bool trialArithmetic(i32 t,bool low) {
     i32 loop=reg(LOOP_TOKEN);
     i32 s=reg(CURRENT);
     if (loop==0 || reg(LOOPS)!=1 || reg(INVARIANTS)!=0 || !terminating(s) ||
         io_get(ARITY,s-1)!=0 || reg(LAST_EXPR)!=t || t<4 || at()!=t+2 ||
-        kind(t-2)!=RETURN || kind(t+2)!=59 || io_get(LEFT,t)!=t-1 || io_get(RIGHT,t)!=t+1) { return false; }
+        kind(t+2)!=59 || io_get(LEFT,t)!=t-1 || io_get(RIGHT,t)!=t+1) { return false; }
+    bool division=kind(t)==47 || kind(t)==37;
+    i32 stmtAt=t-2;
+    if (kind(stmtAt)!=RETURN) {
+        if (!division || kind(stmtAt)!=61 || kind(stmtAt-1)!=ID) { return false; }
+        stmtAt=stmtAt-1;
+    }
     if (!trialPrefix(s,loop)) { return false; }
     i32 p=0;
     i32 body=io_get(PUBLIC,loop);
     i32 base=jsonTable();
-    if (body<=loop || body>=t-2 || kind(body)!=123 || kind(body-4)!=DECREASES ||
-        kind(body-2)!=ID || trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_TEST),loop,0,false)!=1) { return false; }
+    if (body<=loop || body>=stmtAt || kind(body)!=123 || kind(body-4)!=DECREASES ||
+        kind(body-2)!=ID || trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_TEST),loop,0,low)!=1) { return false; }
     p=body+1;
     if (kind(p)==IF) {
         i32 opening=io_get(VM_FRAME,base+JSON_TRIAL_THEN);
-        if (opening<=p || opening>=t-2 || kind(opening)!=123 ||
+        if (opening<=p || opening>=stmtAt || kind(opening)!=123 ||
             io_get(VM_FRAME,base+JSON_TRIAL_BRANCH)!=p ||
-            trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_PREDICATE),loop,0,false)!=0) { return false; }
+            trialGuard(io_get(VM_FRAME,base+JSON_TRIAL_PREDICATE),loop,0,low)!=0) { return false; }
         // The entire then block is skipped. Require its matching brace
         // to immediately precede the return. No else or intervening write.
         i32 nesting=1;
         p=opening+1;
-        while (nesting>0 && p<t-2) {
+        while (nesting>0 && p<stmtAt) {
             if (kind(p)==123) { nesting=nesting+1; }
             if (kind(p)==125) { nesting=nesting-1; }
             p=p+1;
         }
         if (nesting!=0) { return false; }
     }
-    if (p!=t-2) { return false; }
-    TrialValue x=trialOperand(t-1,loop,false);
-    TrialValue y=trialOperand(t+1,loop,false);
+    if (p!=stmtAt) { return false; }
+    TrialValue x=trialOperand(t-1,loop,low);
+    TrialValue y=trialOperand(t+1,loop,low);
+    if (division) { return x.known && y.known && y.n==0; }
     return x.known && y.known && !fitsUnsigned(kind(t),x.n,y.n,literalLimit(valueType(t),0));
 }
 
@@ -9959,6 +9969,11 @@ i32 rangeExpr(i32 t, i32 depth) {
         // For unsigned x and positive y, both x/y and x%y are at
         // most x. Only the remainder is strictly below y. Use the
         // operand snapshots so later writes cannot move these bounds.
+        if (depth==0 && jsonDiscovery() && literalKey(y) && keyNumber(y)==0 &&
+            (trialArithmetic(t,false) || trialArithmetic(t,true))) {
+            set(VM_FRAME,JSON_REFUTATION,t);
+            unproved(reg(CURRENT));
+        }
         rangeRequire(ranged(0, y, true));
         // floor(x/y) < x requires both a positive x and y >= 2.
         // x%y < y <= x also covers a guard expressed as y-1 < x.
@@ -9995,7 +10010,7 @@ i32 rangeExpr(i32 t, i32 depth) {
     // lo + floor((hi - lo) / d) lies in [lo,hi] for d >= 1,
     // and strictly below hi when lo < hi and d >= 2.
     if ((k==43 || k==42) && kind(b)!=47) {
-        if (depth==0 && jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
+        if (depth==0 && jsonDiscovery() && trialArithmetic(t,false)) { set(VM_FRAME,JSON_REFUTATION,t); }
         pendingProof(TERM_OVERFLOW,t,finish(t));
     }
     rangeRequire(k == 43 && kind(b) == 47);

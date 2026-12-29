@@ -2021,6 +2021,39 @@ def stalled_backedge(cli, zero):
     print("Stalled first backedges matched stage zero and excluded unverified paths")
 
 
+def divisor_trials(cli, zero):
+    """Use one consistent first iteration for each zero divisor witness."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "divide.c100"
+        for ty in ("u8", "u16", "u32", "u64", "usize"):
+            for op in ("/", "%"):
+                for action in ("return ", "n="):
+                    for guard in ("n>0", "n==0"):
+                        body = f"{action}n{op}0;"
+                        path.write_text(f"module divide;/* λ */#terminates {ty} f({ty} n){{"
+                                        f"while({guard})#decreases(n){{{body}}}return n;}}")
+                        a, b = (json.loads(run(exe, "check", path, "--json", status=1))
+                                for exe in (zero, cli))
+                        assert a == b, (ty, guard, body, a, b)
+                        summary, detail = b["diagnostics"]
+                        assert summary["code"] == "E0700" and detail["code"] == "E0701"
+                        assert detail["message"] == "nonzero divisor refuted"
+                        assert path.read_bytes()[detail["start"]:detail["end"]] == f"n{op}0".encode()
+        # No endpoint reaches the division on these paths. A high guard
+        # and a low branch must never be combined into a single witness.
+        for body in ("{while(n>0)#decreases(n){if(n>0){break;}n=n/0;}}",
+                     "{while(n==0)#decreases(n){if(n==0){break;}n=n%0;}}",
+                     "{while(n==42)#decreases(n){n=n/0;}}",
+                     "{n=0;while(n>0)#decreases(n){n=n/0;}}",
+                     "#requires(n==0){while(n>0)#decreases(n){n=n%0;}}"):
+            path.write_text("module divide;#terminates void f(u8 n)" + body)
+            result = subprocess.run([cli, "check", path, "--json"], capture_output=True, timeout=10)
+            data = json.loads(result.stdout)
+            assert result.returncode in (0, 1) and data["ok"] == (result.returncode == 0)
+            assert not any(d["code"] == "E0701" for d in data["diagnostics"]), (body, data)
+    print("Replayed first-iteration division and remainder witnesses")
+
+
 def empty_guards(cli, zero):
     """Compare exact unsigned endpoints and their reachable neighbours."""
     with tempfile.TemporaryDirectory() as directory:
@@ -2306,6 +2339,7 @@ def effect_obligation_messages(cli, zero):
     """The primary message must identify the obligation at the existing span."""
     stalled_backedge(cli, zero)
     empty_guards(cli, zero)
+    divisor_trials(cli, zero)
     decreasing_strides(cli, zero)
     secondary_proof_messages(cli, zero)
     with tempfile.TemporaryDirectory() as directory:
