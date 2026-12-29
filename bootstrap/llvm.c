@@ -18,6 +18,7 @@ typedef struct {
     FILE *out;
     unsigned id;
     bool core, async, patch, packed, shared;
+    bool fp_local, fp_checked;
     const unsigned *map; /* one-based private offsets, zero stays in scratch */
     Promotion *work;
 } Emitter;
@@ -183,12 +184,31 @@ static unsigned floating_operand(Emitter *e, unsigned at, unsigned bits, const c
     return z;
 }
 
+/* Reuse only on paths dominated by an actual check in this invocation.
+ * Joins consult a private bit, initialized false and invalidated by calls.
+ * No speculative guard at entry: an empty loop or an earlier failure must
+ * never observe the FP environment. Coroutine dispatch retains every check. */
+static void floating_environment(Emitter *e, Ins x) {
+    if (e->fp_checked) return;
+    unsigned n=0;
+    if (e->fp_local) {
+        n=++e->id;
+        line("  %%v%u = load i1, ptr %%fpReady\n"
+             "  br i1 %%v%u, label %%fpPass%u, label %%fpProbe%u\nfpProbe%u:\n",n,n,n,n,n);
+    }
+    line("  call void @rt_float_env(ptr %%m, i64 %zu, i64 %zu)\n",(size_t)x.span.start,(size_t)x.span.end);
+    if (e->fp_local) {
+        line("  store i1 true, ptr %%fpReady\n  br label %%fpPass%u\nfpPass%u:\n",n,n);
+        e->fp_checked=true;
+    }
+}
+
 /* Keep source operands as words at frame boundaries, including NaN payloads.
  * No fast-math flags or implicit multiply/add contraction. */
 static void floating(Emitter *e, Ins x) {
     unsigned op=(x.imm>>16)&65535, bits=x.imm&65535;
     const char *type=bits==32 ? "float" : "double";
-    line("  call void @rt_float_env(ptr %%m, i64 %zu, i64 %zu)\n",(size_t)x.span.start,(size_t)x.span.end);
+    floating_environment(e,x);
     if (op==FP_NEG || op==FP_ABS || op==FP_FINITE) {
         uint64_t sign=UINT64_C(1)<<(bits-1);
         unsigned a=load(e,x.a), z=++e->id;
@@ -422,6 +442,11 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         a = load(e, x.a);
         line("  call void @rt_release(ptr %%m, i64 %%v%u)\n", a);
         break;
+    }
+    if (e->fp_local && (x.op==K_CALL || x.op==K_PARALLEL || x.op==K_ALLOC ||
+                        x.op==K_FREE || x.op==K_RELEASE)) {
+        line("  store i1 false, ptr %%fpReady\n");
+        e->fp_checked=false;
     }
     line("  br label %%i%u\n", pc+1);
 }
@@ -910,6 +935,25 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                  local ? "unneeded" : hot ? "accepted" : !optimize ? "disabled" :
                  !packed ? "outside-packed-profile" : !loop ? "acyclic" : "no-candidates");
         }
+        bool *fp_targets=NULL;
+        if (!core && !e->async) {
+            for (unsigned i=0; i<f->count; ++i) if (f->code[i].op==K_FLOAT) {
+                /* Fall back to independent guards if this optional pass
+                 * cannot afford a byte per instruction. */
+                fp_targets=calloc(f->count,sizeof *fp_targets);
+                break;
+            }
+        }
+        e->fp_checked=false;
+        e->fp_local=fp_targets!=NULL;
+        if (fp_targets) {
+            for (unsigned i=0; i<f->count; ++i) {
+                Ins x=f->code[i];
+                if ((x.op==K_BRANCH || x.op==K_JUMP) && x.imm<f->count)
+                    fp_targets[x.imm]=true;
+            }
+            line("  %%fpReady = alloca i1\n  store i1 false, ptr %%fpReady\n");
+        }
         if (e->async) coroutine(e,f);
         else {
             unsigned offsets[CLEAR_LIMIT], clears=0;
@@ -954,6 +998,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
              * reserved for function entry. patch_resolve maps the location to
              * the current source even if this machine code predates edits. */
             Ins x = f->code[i];
+            if (fp_targets && fp_targets[i]) e->fp_checked=false;
             if (selected) x.span = (InsRange){f->id,i+1};
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
@@ -969,6 +1014,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (local || hot) local_instruction(e,&leaf,x,i);
             else instruction(e, x, i);
         }
+        free(fp_targets);
         line("}\n");
     }
     release_promotion(&work);

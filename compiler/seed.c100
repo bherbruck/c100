@@ -31422,6 +31422,7 @@ void functionBody(i32 s, i32 k, i32 count) {
             irCoreCharge(1);
         }
         if (returns == 0) { irReturn(k); }
+        irFpJoin();
         irText(359411808240); // post:
     }
     if (interpreting()) { set(VM_END,s,vmHere()); }
@@ -31606,6 +31607,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     put(125);
     if (irMode()) {
         if (returns == 0) { irReturn(k); }
+        irFpJoin();
         /* post:\n */ irText(359411808240);
     }
     if (interpreting()) { set(VM_END,s,vmHere()); }
@@ -38051,7 +38053,27 @@ void irStore(i32 name, i32 ty, i32 root, bool fresh) {
     /* store  */ irText(1126864517747); irValue(ty,v); irSlot(name);
 }
 
-void irLabel(i32 n) { irByte(98); irNum(n); /* :\n */ irChars(58010000); }
+// Compiler-only state, above TOKEN_LIMIT. Positive means this function
+// needs a private readiness bit, zero means no FP or opaque call yet.
+// A prior call without that bit may be reached again by a backedge,
+// so negative states only reuse guards along a straight-line path.
+// Magnitude two means the current continuation is already checked.
+const i32 IR_FP_STATE = TOKEN_CELLS-1;
+
+void irFpJoin() {
+    i32 state = io_get(NATIVE_NAMES,IR_FP_STATE);
+    if (state == 2 || state == -2) { set(NATIVE_NAMES,IR_FP_STATE,state/2); }
+}
+
+void irFpBarrier() {
+    if (io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
+        /* store i1 false, ptr %fpReady\n */ irText4(2333890478679521907,8421873579854606566,7260812599750119538,1401);
+        set(NATIVE_NAMES,IR_FP_STATE,1);
+    } else { set(NATIVE_NAMES,IR_FP_STATE,-1); }
+}
+
+void irLabel(i32 n) { irFpJoin(); irSingleLabel(n); }
+void irSingleLabel(i32 n) { irByte(98); irNum(n); /* :\n */ irChars(58010000); }
 void irJump(i32 n) { /* br label %b */ irText2(2367089200400447842,12581); irNum(n); irByte(10); }
 void irBranchHint(i32 v, i32 yes, i32 no, i32 hint) {
     /* br i1  */ irText(1112885705058); irRef(v); /* , label %b */ irText2(2684623863781462060,98); irNum(yes); /* , label %b */ irText2(2684623863781462060,98); irNum(no);
@@ -40590,7 +40612,7 @@ void irGuard(i32 v, i32 code, i32 begin, i32 end) {
     i32 pass = irFresh();
     i32 trap = irFresh();
     irBranchHint(v,pass,trap,1);
-    irLabel(trap);
+    irSingleLabel(trap);
     if (irApi() || irTransform()) {
         /* store i32  */ irText2(3632053071269067379,32); irNum(code); /* , ptr %api\nbr label %fault\n */ irText3(8125220535809085484,7333416423459947881,786357170341498988);
     } else {
@@ -40604,7 +40626,7 @@ void irGuard(i32 v, i32 code, i32 begin, i32 end) {
         /* , i32  */ irText(1113042079788); irNum(begin-reg(SOURCE_BASE)); /* , i32  */ irText(1113042079788); irNum(end-reg(SOURCE_BASE));
         /* )\nunreachable\n */ irText2(7550151937012614441,2897949025);
     }
-    irLabel(pass);
+    irSingleLabel(pass);
 }
 
 void irOpName(i32 op, bool signedOp, i32 width) {
@@ -40642,9 +40664,32 @@ void irIntrinsics() {
 // Emit the control check and optional fused helper only when referenced.
 void irFloatEnv(i32 t) {
     if (!liveMode() && io_get(NATIVE_NAMES,1) == 0) { set(NATIVE_NAMES,1,1); }
+    // Keep first use at the original operation, after argument evaluation.
+    // A loop may revisit it without changing the thread controls. Never
+    // share readiness across calls, activations or suspension points.
+    bool reuse = !liveMode() && reg(TASK_RUNTIME)==0 && reg(POLLING)==0 && !irTransform();
+    i32 state = io_get(NATIVE_NAMES,IR_FP_STATE);
+    if (reuse && (state == 2 || state == -2)) { return; }
+    i32 ready = 0;
+    if (reuse && state >= 0) {
+        i32 cached = irFresh();
+        i32 probe = irFresh();
+        ready = irFresh();
+        irDef(cached); /* load i1, ptr %fpReady\n */ irText3(2330831928017057772,7324474989914929776,22966881);
+        irBranch(cached,ready,probe);
+        irSingleLabel(probe);
+    }
     i32 ok = irFresh();
     irDef(ok); /* call i1 @fpEnv()\n */ irText2(4629919537806651619,5811225737918566);
     irGuard(ok,14,start(t),finish(t));
+    if (reuse) {
+        if (state >= 0) {
+            /* store i1 true, ptr %fpReady\n */ irText4(2333890478679521907,8280361607666432372,8775693977024828064,10);
+            irJump(ready);
+            irSingleLabel(ready);
+            set(NATIVE_NAMES,IR_FP_STATE,2);
+        } else { set(NATIVE_NAMES,IR_FP_STATE,-2); }
+    }
 }
 
 void irFormat(i32 k) {
@@ -42002,6 +42047,7 @@ i32 irCall(i32 t, i32 depth) {
         p = io_get(NEXT,p);
     }
     /* )\n */ irChars(41010000);
+    irFpBarrier();
     i32 pass = 0;
     if (irApi() || irTransform()) { pass = irApiCheck(); }
     if (leaf != 0) {
@@ -42109,13 +42155,13 @@ i32 irExpr(i32 t, i32 depth) {
         irDef(v); /* or  */ irChars(111114032); irType(k); /*  0,  */ irText(67835936); irMagnitude(floatLiteral(t)); irByte(10);
         return v;
     }
-    if ((op >= WAIT && op <= CANCELLED) || op == NOW_TICKS) { return irTaskExpr(t,op,k,a,depth); }
-    if (op == BATCH) { return irBatch(t,depth); }
+    if ((op >= WAIT && op <= CANCELLED) || op == NOW_TICKS) { i32 v = irTaskExpr(t,op,k,a,depth); irFpBarrier(); return v; }
+    if (op == BATCH) { i32 v = irBatch(t,depth); irFpBarrier(); return v; }
     if (op == ERASE) { return irBorrow(t); }
     if (op == FN && closure(k)) { return irClosure(-k); }
     if (op == 40) { return irCall(t,depth); }
     if (op == 63) { return irTry(t,depth); }
-    if (op == ALLOC || op == FREE || op == SCOPED) { return irAllocation(t,depth); }
+    if (op == ALLOC || op == FREE || op == SCOPED) { i32 v = irAllocation(t,depth); irFpBarrier(); return v; }
     if (op == ADDRESS) { return irAddress(t,depth); }
     if (op == MOVE) { return irExpr(a,depth+1); }
     if (op == DEREF) {
@@ -42192,6 +42238,7 @@ i32 irExpr(i32 t, i32 depth) {
 }
 
 void irBegin(i32 s, i32 ty, i32 count) {
+    set(NATIVE_NAMES,IR_FP_STATE,0);
     bool aggregateReturn = irAggregate(ty);
     if (irTransform() && aggregateReturn) { i32 width = irCoreWidth(ty,s); }
     if (aggregateReturn) { i32 size = irCells(ty); ty = VOID; }
@@ -42257,6 +42304,10 @@ void irEnd(i32 ty) {
 
 void irFinishFrame() {
     /* frame:\n */ irText(46000672110950);
+    if (io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
+        /* %fpReady = alloca i1\nstore i1 false, ptr %fpReady\n */ irText6(2374403118409200421,2360888404450234429,2363206177122326761,3227901595417581801,5972222986778654752,2939760869);
+    }
+    set(NATIVE_NAMES,IR_FP_STATE,0);
     if (irTransform()) { /* %needed = add i64 0,  */ irText3(4413970936864798501,2335357517877031072,529968); irNum(io_get(NATIVE_NAMES,1)+1); irByte(10); }
     i32 name = io_get(NATIVE_NAMES,3);
     while (name != 0) {
