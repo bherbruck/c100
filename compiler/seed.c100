@@ -9057,12 +9057,14 @@ bool signedAtom(i32 t) {
 // at s+1. Require the matching global declaration and completed fold.
 // A local const, mutable copy or raw expression token is not evidence.
 // Never put signed values into literalKey's unsigned order graph.
-bool signedConstant(i32 s) {
+bool foldedBinding(i32 s) {
     if (s<=0 || s>=reg(LEX_NEXT)-1 || kind(s)!=ID || io_get(SYMBOL,s)!=CONST ||
-        integerWidth(valueType(s))>=0 || io_get(TYPE_BINDING,s+1)!=2) { return false; }
+        io_get(TYPE_BINDING,s+1)!=2) { return false; }
     i32 constSite=io_get(OPERAND,s+1);
     return constSite>0 && constSite<s && kind(constSite)==CONST && io_get(SYMBOL,constSite)==s;
 }
+
+bool signedConstant(i32 s) { return foldedBinding(s) && integerWidth(valueType(s))<0; }
 
 bool signedKey(i32 x) { return signedAtom(x) || signedConstant(x); }
 
@@ -25495,7 +25497,7 @@ const i32 IV_SITES=3;
 const i32 IV_GOALS=4;
 const i32 IV_TERMS=5;
 const i32 IV_TERM_LIMIT=256000;
-const i32 IV_FACT_LIMIT=32000;
+const i32 IV_FACT_LIMIT=43000;
 const i32 IV_FACTS=6;
 const i32 IV_CONTEXT=7;
 const i32 IV_OWNER=8;
@@ -25534,7 +25536,7 @@ void ivPut(i32 f,i32 col,i32 n) { ivSet(1024+f*12+col,n); }
 i32 ivSite(i32 i,i32 col) { return io_get(VM_SITE,8*i+col); }
 i32 ivGoal(i32 i,i32 col) { return io_get(VM_END,12*i+col); }
 // Inventory never runs VM instructions. The event, goal, site and
-// fact rows end at 260003, 252011, 256007 and 256007 respectively.
+// fact rows end at 260003, 252011, 256007 and 258005 respectively.
 // Use their unused upper halves for four columns. The two most
 // frequently read fields stay together in VM_SIZE. A maximum term
 // row addresses cell 512001 there and 518144 in the shared banks.
@@ -25547,11 +25549,21 @@ i32 ivTerm(i32 i,i32 col) {
     if (col==4) { return io_get(VM_SITE,IV_TERM_BASE+i); }
     return io_get(VM_HIGH,IV_TERM_BASE+i);
 }
-i32 ivFact(i32 i,i32 col) { return io_get(VM_HIGH,8*i+col); }
+// Context and owner are function IDs in 0..20000. Their combined
+// value is at most 400040000. Roles 1..5 leave room for polarity.
+// Keep the predicate, token, basis and chain in their own columns.
+const i32 IV_FN_RADIX=20001;
+i32 ivFact(i32 i,i32 col) {
+    if (col==0) { return io_get(VM_HIGH,6*i)%8; }
+    if (col==7) { return io_get(VM_HIGH,6*i)/8; }
+    if (col==5) { return io_get(VM_HIGH,6*i+5)%IV_FN_RADIX; }
+    if (col==6) { return io_get(VM_HIGH,6*i+5)/IV_FN_RADIX; }
+    return io_get(VM_HIGH,6*i+col);
+}
 i32 ivEvent(i32 i,i32 col) { return io_get(VM_ARG,4*i+col); }
 
 void ivBegin(i32 s) {
-    i32 f=ivInc(IV_FNS,20000);
+    i32 f=ivInc(IV_FNS,IV_FN_RADIX-1);
     set(VM_OP,s,f);
     ivPut(f,0,s);
     ivPut(f,1,reg(MODULE_ID));
@@ -25658,6 +25670,7 @@ const i32 IV_HIGH=3;
 const i32 IV_LOW=4;
 const i32 IV_WIDE=5;
 const i32 IV_BIG=6;
+const i32 IV_FOLDED=7;
 i32 ivNew(i32 op,i32 a,i32 b,i32 ty,i32 token) {
     i32 n=ivInc(IV_TERMS,IV_TERM_LIMIT);
     set(VM_SIZE,2*n,op);
@@ -25692,9 +25705,13 @@ i64 ivKnown(i32 ref) {
 // never receive a value above their arithmetic budget.
 bool ivExactPositive(i32 r) {
     i32 op=ivTerm(r,0);
-    return op==IV_NUM || op==IV_WIDE || op==IV_HIGH || op==IV_BIG;
+    return op==IV_NUM || op==IV_WIDE || op==IV_HIGH || op==IV_BIG || op==IV_FOLDED;
 }
 u64 ivUnsigned(i32 r) {
+    if (ivTerm(r,0)==IV_FOLDED) {
+        Number folded=savedNumber(ivTerm(r,1)+1);
+        return folded.size;
+    }
     if (ivTerm(r,0)==IV_BIG) { return magnitude(ivTerm(r,1),0); }
     if (ivTerm(r,0)==IV_HIGH) { return literalLimit(ivTerm(r,4),0); }
     return cast<u64>(ivKnown(r));
@@ -25711,6 +25728,19 @@ i64 ivSmallConstant(i32 r) {
     return IV_ABSENT;
 }
 
+// Compare signed endpoints and wide constants without casting a
+// magnitude to i64. Only accept an exact subtraction from zero.
+bool ivExactNegative(i32 r) {
+    if (ivTerm(r,0)==IV_LOW) { return integerWidth(ivTerm(r,4))<0; }
+    if (ivTerm(r,0)!=45 || ivLiteral(ivTerm(r,1))!=0) { return false; }
+    i32 right=ivTerm(r,2);
+    return ivExactPositive(right) && ivUnsigned(right)!=0;
+}
+u64 ivNegativeSize(i32 r) {
+    if (ivTerm(r,0)==IV_LOW) { return literalLimit(ivTerm(r,4),1); }
+    return ivUnsigned(ivTerm(r,2));
+}
+
 i32 ivOp(i32 op,i32 a,i32 b) {
     if (a==0 || (op!=33 && b==0)) { return 0; }
     if (op==LE || op==60 || op==EQ) {
@@ -25721,12 +25751,17 @@ i32 ivOp(i32 op,i32 a,i32 b) {
             if (op==60) { return ivTruth(first<second); }
             return ivTruth(first==second);
         }
-        i64 left=ivSmallConstant(a);
-        i64 right=ivSmallConstant(b);
-        if (left!=IV_ABSENT && right!=IV_ABSENT) {
-            if (op==LE) { return ivTruth(left<=right); }
-            if (op==60) { return ivTruth(left<right); }
-            return ivTruth(left==right);
+        if (ivExactNegative(a)) {
+            if (ivExactPositive(b)) { return ivTruth(op!=EQ); }
+            if (ivExactNegative(b)) {
+                u64 leftSize=ivNegativeSize(a);
+                u64 rightSize=ivNegativeSize(b);
+                if (op==LE) { return ivTruth(leftSize>=rightSize); }
+                if (op==60) { return ivTruth(leftSize>rightSize); }
+                return ivTruth(leftSize==rightSize);
+            }
+        } else {
+            if (ivExactPositive(a) && ivExactNegative(b)) { return ivNumber(0); }
         }
     }
     i64 x=ivKnown(a);
@@ -25771,19 +25806,19 @@ const i32 IV_ENSURES=5;
 void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
     if (predicate==0 || iv(IV_PRUNE)!=0) { return; }
     i32 n=ivInc(IV_FACTS,IV_FACT_LIMIT);
-    set(VM_HIGH,n*8,role);
-    set(VM_HIGH,n*8+1,predicate);
-    set(VM_HIGH,n*8+2,t);
-    set(VM_HIGH,n*8+3,basis);
-    set(VM_HIGH,n*8+4,iv(IV_CHAIN));
-    set(VM_HIGH,n*8+5,iv(IV_CONTEXT));
-    set(VM_HIGH,n*8+6,iv(IV_OWNER));
+    i32 encoded=role;
+    if (positive) { encoded=encoded+8; }
+    set(VM_HIGH,n*6,encoded);
+    set(VM_HIGH,n*6+1,predicate);
+    set(VM_HIGH,n*6+2,t);
+    set(VM_HIGH,n*6+3,basis);
+    set(VM_HIGH,n*6+4,iv(IV_CHAIN));
+    set(VM_HIGH,n*6+5,iv(IV_OWNER)*IV_FN_RADIX+iv(IV_CONTEXT));
     // Skip derived guards in the bounded path view in O(1). These
     // indices sit above the last possible certReturnSlot entry.
     i32 path=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     if (role==IV_SOURCE || role==IV_REQUIRES) { path=n; }
     set(CERT_STATE,IV_PATH_BASE+n,path);
-    if (positive) { set(VM_HIGH,n*8+7,1); }
     ivSet(IV_CHAIN,n);
 }
 
@@ -27509,9 +27544,20 @@ i32 ivExpr(i32 t,i32 depth) {
     }
     if (op==ID) {
         if (integerWidth(ty)==0 && ty!=BOOL && !tagged(ty) && !sliceType(ty)) { return 0; }
-        if (io_get(SYMBOL,a)==CONST && io_get(OPERAND,a)<0 && integerWidth(ty)>0 &&
-            kind(io_get(OPERAND,a+1))==CONST && io_get(SYMBOL,io_get(OPERAND,a+1))==a &&
-            kind(-io_get(OPERAND,a))==INT) { return ivExpr(-io_get(OPERAND,a),depth+1); }
+        // A binding is reusable only after checking the whole initializer.
+        // Keep wide magnitudes out of the u32 arithmetic rules, including
+        // the positive magnitude of the most negative signed integer.
+        if ((integerWidth(ty)!=0 || ty==BOOL) && foldedBinding(a) && valueType(a)==ty) {
+            Number folded=savedNumber(a+1);
+            i32 foldedTerm=0;
+            if (folded.size<=4294967295) { foldedTerm=ivUInt(cast<i64>(folded.size)); }
+            else {
+                if (!folded.negative && folded.size==literalLimit(ty,0)) { return ivNew(IV_HIGH,0,0,ty,0); }
+                foldedTerm=ivNew(IV_FOLDED,a,0,ty,0);
+            }
+            if (folded.negative) { return ivOp(45,ivNumber(0),foldedTerm); }
+            return foldedTerm;
+        }
         i32 ref=ivReadValue(a,ty);
         if (ref==0 && iv(IV_OWNER)==iv(IV_CONTEXT) && ivTracks(a)) {
             ref=ivNew(IV_VAR,-7,t,ty,t);
@@ -27647,6 +27693,7 @@ i32 ivExpr(i32 t,i32 depth) {
             u64 size=magnitude(t+1,1);
             if (size==literalLimit(ty,1)) { return ivNew(IV_LOW,0,0,ty,0); }
             if (size<=4294967295) { return ivOp(45,ivNumber(0),ivUInt(cast<i64>(size))); }
+            return ivOp(45,ivNumber(0),ivNew(IV_BIG,t+1,0,ty,0));
         }
         if (b==0) { return 0; }
         i32 x=ivExpr(b,depth+1);
@@ -28595,10 +28642,10 @@ void ivReportTerm(i32 i) {
         }
         if (a>=0) { /* ,"input": */ irText(4198994976398004524); irNum(a); }
     } else {
-        if (op<=IV_BIG) {
+        if (op<=IV_FOLDED) {
             /* number","value":" */ irText2(2474881473150941934,19396580704202998);
             if (op==IV_NUM) { irNum(a); }
-            if (op==IV_BIG) { ivMagnitude(magnitude(a,0)); }
+            if (op==IV_BIG || op==IV_FOLDED) { ivMagnitude(ivUnsigned(i)); }
             if (op==IV_WIDE) { ivMagnitude(cast<u64>(ivKnown(i))); }
             if (op==IV_LOW || op==IV_HIGH) { ivLimit(ty,op==IV_LOW); }
             irByte(34);

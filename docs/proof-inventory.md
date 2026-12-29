@@ -370,11 +370,13 @@ templates without emitting symbolic facts for them. A rejected mandatory proof
 prevents publication of the inventory.
 
 The direct tables support 20,000 definitions, 65,000 body events,
-32,000 sites, 21,000 obligations, 256,000 terms and 32,000 facts.
+32,000 sites, 21,000 obligations, 256,000 terms and 43,000 facts.
 The four extra term columns share the unused upper halves of the
 event, obligation, site and fact banks. Their indices start at 262,145
 and end at 518,144. Formula nodes count terms and facts together
-with a combined limit of 288,000.
+with a combined limit of 299,000. Each six-cell fact row encodes
+polarity with its role and combines owner and context in base 20,001.
+The highest fact cell is 258,005, below the first shared term cell.
 The expression traversal limit is 128 levels with a two-million-step
 analysis budget. The ordinary stream size limits apply. Exhausting an
 accounting table rejects the request before emitting the inventory.
@@ -390,6 +392,17 @@ unsupported cases, stale locks and strict refusals.
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 ```
 
+### Folded constants
+
+The direct inventory reads an integer or Boolean constant only when
+its global declaration links back to the same symbol and the initializer
+has completed type checking and evaluation. A name or the first literal
+of an expression alone gives no evidence. A negative constant is a
+mathematical subtraction from zero. Comparisons use unsigned magnitudes,
+including for the minimum signed 64-bit integer. The bounded arithmetic
+rules still accept magnitudes only through the unsigned 32-bit maximum.
+Failure of an arithmetic check retains the runtime guard.
+
 ### Compiler tools
 
 The `--tools` test also runs `c100 prove compiler/seed.c100 --json` on
@@ -397,8 +410,8 @@ the compiler as ordinary source. It checks every formula and site
 reference, reconciles counts and requires zero omitted roots. Both
 checkers must select the same source sites. A proof in one and a
 refutation for the same occurrence in the other fail the test. A
-separate generated program must fail at term 256,001 with E0200
-and no partial graph.
+pair of generated inputs must fail at term 256,001 and fact 43,001
+respectively, each with E0200 and no partial graph.
 
 This is a capacity and consistency test. The source uses placeholder
 host functions, including an `io_get` that always returns zero.

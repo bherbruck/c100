@@ -517,6 +517,66 @@ def signed_ranges(path, report, cli, zero):
         f: (v, actual.get(f)) for f, v in expected.items() if actual.get(f) != v}
 
 
+def folded_constants(path, compare, report, cli, zero):
+    # Forward and compound initializers must resolve completely. Endpoint
+    # comparisons must keep mathematical signs, including the i64 minimum.
+    body = """module folded;
+const i32 Span=Stride*3+7;
+const i32 Stride=280000000;
+const i32 Debt= -25;
+const i64 Lower= -9223372036854775808;
+const i64 Below= -4294967297;
+const i64 Upper=9223372036854775807;
+const u64 Beyond=9223372036854775808+5;
+const u64 Biggest=18446744073709551615;
+const bool Gate=Span>0;
+const i8 Narrow=120+7;
+i32 arithmetic(){return Span+Debt;}
+void assertions(){
+  #check(Span==840000007);
+  #check(Debt < 0);
+  #check(Gate);
+  #check(Beyond>9223372036854775808);
+  #check(Upper==9223372036854775807);
+  #check(Lower<0);
+  #check(Lower==-9223372036854775808);
+  #check(-9223372036854775807>Lower);
+  #check(Below < -4294967296);
+  #check(Below != -4294967296);
+  #check(Below <= -4294967297);
+  #check(Biggest==18446744073709551615);
+}
+i8 boundary(){return Narrow+1;}
+i32 main(){assertions();return arithmetic();}"""
+    path.write_text(body)
+    direct, cold = compare(path)
+    for data in (direct, cold):
+        assert data["refuted"] == 1 and data["unknown"] == 0, data["inventory"]["symbolic"]
+        failed, = (g for g in data["obligations"] if g["status"] == "refuted")
+        assert failed["expression"] == "Narrow+1" and failed["enforcement"] == "guarded"
+    results = [subprocess.run([cc, "eval", path, "boundary"], capture_output=True, timeout=15)
+               for cc in (cli, zero)]
+    assert all(p.returncode == 101 and p.stderr.startswith(b"T0001 at ") for p in results), results
+    assert results[0].stderr == results[1].stderr
+    for compiler in (cli, zero):
+        timed = report(compiler, path, "--timeout", "0")
+        assert timed["proved"] == timed["refuted"] == 0
+
+    path.write_text(body.replace("120+7", "120+6").replace("Stride*3+7", "Stride*3+6"))
+    direct, cold = compare(path)
+    for data in (direct, cold):
+        assert data["refuted"] == 1
+        failed, = (g for g in data["obligations"] if g["status"] == "refuted")
+        assert failed["expression"] == "#check(Span==840000007);"
+
+    # The caller's variable and the local constant are not global
+    # initializers, even when a token with a similar name was folded.
+    path.write_text("""module folded; const i32 Base=10;
+        void f(i32 arg){const i32 local=arg; #check(local==Base);}""")
+    for data in compare(path):
+        assert data["proved"] == data["refuted"] == 0 and data["unknown"] == 1
+
+
 def signed_distances(path, report, cli, zero):
     """A distance fact applies only to the two values that established it."""
     forms = (
@@ -1335,6 +1395,7 @@ def exercise(folder, cli, zero):
     byte_offsets(path, report, cli)
     unsigned_bounds(path, report, cli, zero)
     signed_ranges(path, report, cli, zero)
+    folded_constants(path, compare, report, cli, zero)
     signed_distances(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
@@ -2163,27 +2224,28 @@ def compiler_report(cli, zero):
     assert cold["inventory"]["symbolic"] == checks.tally(cold["obligations"])
     delta = compare_tool(path, cold, new)
     graph = inv["formulas"]
-    assert graph["nodeLimit"] == 288000 and graph["omitted"] == 0
+    assert graph["nodeLimit"] == 299000 and graph["omitted"] == 0
     assert len(graph["terms"]) > 131072 and len(graph["facts"]) > 0
     assert inv["siteCounts"]["generated"] and inv["symbolic"]["total"]
     print(json.dumps({"tree": "compiler as ordinary source", "sites": inv["siteCounts"],
                       "terms": len(graph["terms"]), "facts": len(graph["facts"]),
                       "standalone": inv["symbolic"], "stageZero": cold["inventory"]["symbolic"],
                       "changes": delta}))
-    # Each check adds 32 NOT nodes. Reach the term limit before any
-    # other table fills and ensure no partial graph escapes.
+    # Reach each limit independently and require atomic failure.
+    cases = [("terms", 256000, 65, ("#check(" + "!"*32 + "x);")*128),
+             ("facts", 43000, 100, ("#check("+" && ".join(["x"]*10)+");")*50)]
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"overflow.c100"
-        body = ("#check(" + "!"*32 + "x);")*128
-        path.write_text("module overflow;"+"".join(
-            f"void f{i}(bool x){{{body}}}" for i in range(65)))
-        run = subprocess.run([cli, "prove", path, "--json"], capture_output=True, timeout=120)
-        assert run.returncode == 1, (run.stderr[:500], run.stdout[:500])
-        rejected = json.loads(run.stdout)
-        assert not rejected["ok"] and "inventory" not in rejected and "obligations" not in rejected
-        error, = rejected["diagnostics"]
-        assert error["code"] == "E0200" and error["resource"] == "inventory-terms"
-        assert error["limit"] == 256000 and error["requested"] == 256001
+        for resource, limit, functions, body in cases:
+            path.write_text("module overflow;"+"".join(
+                f"void f{i}(bool x){{{body}}}" for i in range(functions)))
+            run = subprocess.run([cli, "prove", path, "--json"], capture_output=True, timeout=120)
+            assert run.returncode == 1, (run.stderr[:500], run.stdout[:500])
+            rejected = json.loads(run.stdout)
+            assert not rejected["ok"] and "inventory" not in rejected and "obligations" not in rejected
+            error, = rejected["diagnostics"]
+            assert error["code"] == "E0200" and error["resource"] == "inventory-"+resource
+            assert error["limit"] == limit and error["requested"] == limit+1
 
 
 def tooling_report(cli, zero, baseline):
