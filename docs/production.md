@@ -111,7 +111,8 @@ both optimization settings. Keep timing separate from CI correctness.
   failures, cancellation, joins, generation lifetime and atomic output.
   The [process pool](seed-parallel-map.md#direct-llvm-workers) has
   [measurements](../bench/pool.md) and failure tests. Checked C100 handles team width, growth,
-  dispatch, buffer validation, isolated startup, the worker claim loop,
+  dispatch, buffer validation, isolated startup, persistent worker
+  handshakes, shared mapping lifetime, the worker claim loop,
   failure ordering and teardown. LLVM still handles individual atomics,
   typed job calls, data movement and system calls. Compare
   serial, reusable process and shared-memory thread modes on one program
@@ -149,6 +150,9 @@ both optimization settings. Keep timing separate from CI correctness.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.
+  The [standalone import planner](direct-dist.md#installed-builds-with-imports)
+  rejects non-function definitions of C100 imports and checks executable
+  ranges. Prebuilt objects cannot establish C signature compatibility.
   The [bootstrap adapters](ffi.md) cover specific trusted services.
 - [ ] Bound callback lifetimes, model effects and ownership transfer,
   and handle stale callbacks, traps and errors without unwinding through C.

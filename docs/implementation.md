@@ -69,7 +69,10 @@ and revalidates the on-disk inputs before reporting.
 For the [acceptance suites](direct-dist.md#acceptance-cases), the
 planner checks manifest syntax, case inventory, results and spans.
 It also validates interpreter output and counts outcomes for file and
-project tests. The shell opens files and starts children. The Linux
+project tests. For [library examples](direct-dist.md#test-the-published-library-examples)
+the planner checks signed results, traps and completion. For a
+[schedule replay](direct-dist.md) it validates the trace and compares
+the normalized witness. The shell opens files and starts children. The Linux
 entry code arms time and file limits in each test interpreter and
 generated test program.
 For discovery the planner receives checked catalogue records from the
@@ -98,14 +101,20 @@ adapter runs a matching LLVM `opt` on checked IR before llc unless
 the version words from both tools. Saving a VM failure also requires
 GNU `ln -T` for exclusive hard-link publication. For standalone C libraries using ABI 1
 or ABI 2, the planner emits a GNU ld export list and checks the resulting ELF function symbols.
-The adapter runs both compiler modes on one private copy, then uses
+For imported adapters the planner checks ELF symbol types and executable
+ranges. Only an explicit C source build checks declarations against
+the generated C header. For exports the adapter runs both compiler
+modes on one private copy, then uses
 LLVM PIC lowering and GNU ld to create the library. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
 services. The [installed self-rebuild](direct-dist.md#rebuild-an-installed-compiler-and-tools)
 compiles `tools/pack-ir.c100` to check the emitter templates and
 the compiled C100 runtime policies. Team size, growth, dispatch, failure
 selection, worker launch gates, wait retries, ordered joins and shutdown
-decisions come from this module. It also controls
+decisions come from this module. Its
+[pool policies](seed-parallel-map.md#direct-llvm-workers) also coordinate
+worker handshakes, shared mapping size and lifetime, publication and
+release. The adapter owns the atomic operations and system calls. It also controls
 task stack reservations, rollback and release, activation, FIFO dispatch,
 timer wakeups, scripted input consumption, suspension, resumption and completion,
 cancellation, single-waiter joins, result consumption,
