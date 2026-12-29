@@ -102,8 +102,8 @@ execution and verification flags for check-only operation. The
 [report](import-parity.json) records the corpus digest, counts by source
 group and the input origin of each check difference.
 
-The [0.146 comparison](0.146.md#comparison-with-the-independent-bootstrap)
-found no checker differences in 1,090 individual inputs and 1,208 graphs.
+The [0.147 comparison](0.147.md#comparison-with-the-independent-bootstrap)
+found no checker differences in 1,096 individual inputs and 1,212 graphs.
 These are finite regression corpora. The reports enumerate foreign
 adapter requirements and unbounded loops separately from matching runs.
 
