@@ -317,6 +317,20 @@ i32 main(){return another(changed(40));}
                         row = ask(f"reload {rev}")
                         rows.append((row["semantic_checked"],row["semantic_reused"],
                                      ask("call main")["value"]))
+                        if rev == 2:
+                            # The array established a mixed profile. An
+                            # unsupported token still takes precedence
+                            # over name lookup. A capture list forces
+                            # the complete VM profile check.
+                            for invalid, code, span in (
+                                    ("return missing; #unknown", "E0200", "#unknown"),
+                                    ("auto f=fn[n,]()->i32{return n;};return f();", "E0700", "]")):
+                                save(invalid)
+                                bad = ask("reload 3", False)
+                                start = src.read_text().index(span)
+                                assert bad["revision"] == 3 and bad["diagnostics"] == [
+                                    {"code": code, "start": start, "end": start+len(span)}], bad
+                                assert ask("call main")["value"] == rows[-1][2]
                 return rows
             full = run("")
             assert full == run(" " * 16384), full

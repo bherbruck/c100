@@ -10115,8 +10115,8 @@ bool vmProject() { return (io_mode() >= 52 && io_mode() <= 55) || liveProject();
 bool liveMode() { return io_mode() == 56 || liveProject(); }
 bool interpreting() { return io_mode() == 50 || io_mode() == 51 || vmProject() || liveMode(); }
 
-void vmProfile(i32 t) {
-    while (kind(t) != 0) {
+void vmProfile(i32 t,i32 stop) {
+    while (t<stop && kind(t) != 0) {
         i32 k = kind(t);
         // Unknown directives are language errors in every engine.
         if (k == UNSUPPORTED) { reject(200,t); }
@@ -14539,17 +14539,27 @@ i32 liveReload(i32 rev,bool grow) {
         if (rev!=0 && !liveProject() && !guarded && liveInteractive() &&
             liveOld(0,TEMPLATES)!=0) { liveTriviaProbe(); }
         if (guarded) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
+        LiveWindow profile=LiveWindow{first:1,stop:reg(LEX_NEXT)};
         if (!liveProject() && !guarded) {
-            LiveWindow simple=LiveWindow{first:1,stop:reg(LEX_NEXT)};
+            // The VM profile checks one token at a time except for
+            // explicit capture lists. Both classifiers exclude these.
+            // A prior successful scan of the same class covers only
+            // the unchanged tokens outside the lexical window.
+            LiveWindow simple=profile;
             LiveWindow mixed=simple;
             if (rev!=0 && liveOld(VM_FRAME,LIVE_SIMPLE)==1) { simple=scanRange; }
             if (rev!=0 && liveOld(VM_FRAME,LIVE_MIXED)==1) { mixed=scanRange; }
-            if (liveSimple(simple.first,simple.stop)) { set(VM_FRAME,LIVE_SIMPLE,1); }
-            else {
-                if (liveMixed(mixed.first,mixed.stop)) { set(VM_FRAME,LIVE_MIXED,1); }
+            if (liveSimple(simple.first,simple.stop)) {
+                set(VM_FRAME,LIVE_SIMPLE,1);
+                profile=simple;
+            } else {
+                if (liveMixed(mixed.first,mixed.stop)) {
+                    set(VM_FRAME,LIVE_MIXED,1);
+                    profile=mixed;
+                }
             }
         }
-        compile();
+        compile(profile.first,profile.stop);
         // Certificate replay is mandatory before interface comparison
         // and any reuse or emission of native code, even on an exact hit.
         if (guarded) {
@@ -29997,7 +30007,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             child = lex(offset);
             if (bindingIndex() || (io_mode()==NAV_PROJECT && editorOverlay())) { navStart(child); }
             if (irMode()) { irProfile(child); }
-            if (interpreting()) { vmProfile(child); }
+            if (interpreting()) { vmProfile(child,TOKEN_CELLS); }
             resolveModule(child, offset, path, depth + 1);
             save(CURSOR, resume);
         }
@@ -59812,9 +59822,9 @@ void irPrelude() {
     /* declare void @llvm.stackrestore(ptr)\n */ irText5(8521258640959140580,7921184561761432815,8343986340231985582,3019051682882172916,10);
 }
 
-void compile() {
+void compile(i32 profileFirst,i32 profileStop) {
     if (irMode()) { irProfile(1); }
-    if (interpreting()) { vmProfile(1); }
+    if (interpreting()) { vmProfile(profileFirst,profileStop); }
     save(SELECT_TASK, io_async(0, 0));
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
@@ -59951,7 +59961,7 @@ i32 main() {
     i32 first = lex(0);
     if (navigating()) { navStart(first); }
     if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
-    if (io_mode() == 2) { dump(); } else { compile(); }
+    if (io_mode() == 2) { dump(); } else { compile(1,TOKEN_CELLS); }
     if (editorChanged()) { return 2; }
     if (guardDiagnostic()) { return guardFailure(); }
     if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0,noAccuracy()); }
