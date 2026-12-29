@@ -581,10 +581,11 @@ i32 main(){return scalar()+array();}
             put(src, text.replace("40", str(value)))
             event(revision, semantic_checked=2, semantic_reused=1)
             event(revision, value=value+2)
-        # Changing the number of tokens forces a full check. A failed
-        # edit cannot update the reuse plan or the current revision.
+        # The extra tokens shift both later bodies. Only main may
+        # relocate. The array still needs fresh local metadata, and
+        # the failed edit below must preserve the committed revision.
         put(src, text.replace("40", "1+39"))
-        event(5, semantic_checked=3, semantic_reused=0)
+        event(5, semantic_checked=2, semantic_reused=1)
         event(5, value=42)
         put(src, text.replace("40", "1+missing"))
         assert event(5, False)["diagnostics"][0]["code"] == "E0301"
