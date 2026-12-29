@@ -68,6 +68,8 @@ with tempfile.TemporaryDirectory(prefix="parallel map ") as work:
     exe=Path(work)/"run"
     for workers in [1,3,16]:
         check_paths(SAMPLE.replace("add_five, 3","add_five, "+str(workers)))
+    check_paths(SAMPLE.replace("add_five, 3", "add_five"))
+    check_paths(SAMPLE.replace("view(input, 0, 5), view_mut(output, 0, 5)", "input, output"))
     # Each job fails a different clause. The reported span must be that
     # of the failing condition at the lowest index on every invocation.
     ordered = SAMPLE.replace("#requires(x <= 4294967290)",
@@ -95,7 +97,7 @@ i32 main(){
         SAMPLE.replace("view_mut(output","view(output"),
         SAMPLE.replace("view(input","view_mut(input"),
         SAMPLE.replace("add_five, 3","add_five, true"),
-        SAMPLE.replace("add_five, 3","add_five"),
+        SAMPLE.replace(", add_five, 3",""),
         SAMPLE.replace("return x + 5;", "u32 k=0; if(x==0){while(true){k=1;break;}}"
                        "else{while(true){k=1;break;}}while(k!=0){}return x;"),
         SAMPLE.replace("#pure ",""), SAMPLE.replace("#terminates",""),

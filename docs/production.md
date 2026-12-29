@@ -151,9 +151,10 @@ both optimization settings. Keep timing separate from CI correctness.
 - [ ] [#13](https://github.com/bherbruck/c100/issues/13) Add structured
   CPU work with linear handles, bounded admission and replay. Keep the
   cooperative executor responsive while joining.
-- [ ] [#14](https://github.com/bherbruck/c100/issues/14) Infer full array
-  and slice views and worker counts for both map variants. Require
-  explicit storage for dynamic results.
+- [ ] [#14](https://github.com/bherbruck/c100/issues/14) Support [whole-array and slice calls](parallel-map.md#whole-arrays-and-slices)
+  to both map variants with an optional count. The current default is one
+  worker. Host-aware selection under #10 and returning a fixed-size
+  output remain open. Require explicit storage for dynamic results.
 - [ ] [#15](https://github.com/bherbruck/c100/issues/15) Combine monotonic
   deadlines, nonblocking I/O and CPU completions with bounded queues and
   cancellation. Preserve virtual time and deterministic offline replay.

@@ -13,11 +13,15 @@ python3 tools/test_seed_parallel_map.py
 
 The example calls
 `parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3)`.
+For [whole arrays](parallel-map.md#whole-arrays-and-slices) the equivalent
+call is `parallel_map(input, output, add_five, 3)`. Both map operations
+also accept three arguments, which request one worker. This changes
+neither the selected execution backend nor the host capability policy.
 The argument and return types of the worker must match the shared input
 and exclusive output elements respectively. They may differ from each other.
 Both must be integer, Boolean or floating scalars. Each argument is evaluated
 once in order. The compiler keeps both loans active during evaluation of the
-final `usize` argument and through the join. Both forms reject a named
+optional fourth `usize` argument and through the join. Both forms reject a named
 output view declared `const`.
 
 The same checks apply when the width is one. Both compilers check the
