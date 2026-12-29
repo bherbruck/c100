@@ -58,7 +58,14 @@ when equivalent contracts refer to the same parameter positions.
 
 A thin field stores one pointer. Its complete signature still participates
 in cycle detection, the 32-level record and callback layout limit, and
-the 8,192-cell bound on each by-value array. Calling through the field
+the 8,192-cell bound on each by-value array. On a recursive layout,
+the diagnostic follows local aliases in declaration order, checking a
+callback's result before its parameters. It highlights the declaration
+revisited on the active path, including its `pub` modifier. The diagnostic
+walk is bounded at 128 declarations. If it cannot reconstruct the path,
+the compiler reports the canonical declaration it was checking.
+
+Calling through the field
 checks access modes, owner transfers and outstanding loans. A capturing
 closure or a borrowed `fn_ref` cannot initialize a thin field. Synchronous
 and asynchronous signatures have distinct calling conventions.

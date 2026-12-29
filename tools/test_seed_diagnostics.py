@@ -810,6 +810,41 @@ def callback_syntax(cli, zero):
                         child.kill()
 
 
+def layout_cycles(cli, zero):
+    """Retain the declaration that closes the first source-level cycle."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "main.c100"
+        dep = root / "dep.c100"
+        p = "type P=own F*;"
+        f = "type F=fn()->P;"
+        for body, site in (
+                (p + f, p), (f + p, f),
+                ("pub " + p + "pub " + f, "pub " + p),
+                ("type H=fn(P)->i32;" + p + f, p),
+                ("type H=fn(F)->i32;" + p + f, f),
+                (p + "type F=fn(F)->P;", p),
+                (p + "type F=fn(P)->F;", "type F=fn(P)->F;"),
+                ("type P=F[2];type F=fn(P)->void;", "type P=F[2];"),
+                ("type P=Option<F>;type F=fn(P)->void;", "type P=Option<F>;"),
+                ("type P=own R*;" + f + "struct R{F f;};", "type P=own R*;"),
+                ("type P=R;struct R{P self;};", "type P=R;")):
+            for imported in (True, False):
+                src.write_text("module demo; /* λ */\r\n" + ("import dep;" if imported else body))
+                dep.write_text("module dep; /* λ */\r\n" + body)
+                a, b = (json.loads(run(tool, "check", src, "--root", root, "--json", status=1))
+                        for tool in (zero, cli))
+                assert a == b, (body, a, b)
+                error = b["diagnostics"][0]
+                assert error["code"] == "E0400", (body, error)
+                raw = (dep if imported else src).read_bytes()
+                assert raw[error["start"]:error["end"]] == site.encode(), (body, error)
+        dep.write_text("module dep;pub type P=own i32*;")
+        src.write_text("module demo;import dep;type P=dep.P;type F=fn()->P;")
+        for tool in (zero, cli):
+            assert json.loads(run(tool, "check", src, "--root", root, "--json"))["ok"]
+
+
 def inline_results(cli, zero):
     """Bind concrete callback results in their declaration's scope."""
     with tempfile.TemporaryDirectory() as directory:
@@ -3677,6 +3712,7 @@ if __name__ == "__main__":
     numeric_contexts(args.cli.resolve(), args.zero.resolve())
     async_templates(args.cli.resolve(), args.zero.resolve())
     callback_syntax(args.cli.resolve(), args.zero.resolve())
+    layout_cycles(args.cli.resolve(), args.zero.resolve())
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
