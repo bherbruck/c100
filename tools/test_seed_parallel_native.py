@@ -484,6 +484,59 @@ bad:
         assert len(closed_fds(owner)) == 1, owner
 
 
+def pair_startup(folder, stream, tools):
+    """Observe real startup without running a benchmark or spawning native tools."""
+    source = b"""module pair;
+i32 io_mode(){return 0;}
+i32 io_lock(i32 action,i32 a,i32 b){return 0;}
+i32 main(){
+    i32 role=io_lock(23,0,0);
+    i32 rooted=0;
+    if(role==4){rooted=io_lock(40,5,0);}
+    return io_mode()+rooted+role*2+io_lock(30,0,0)*4+io_lock(20,0,0)*16;
+}
+"""
+    module = command([stream, "--compiler"], source)
+    compiler, linker = tools["C100_LLC"], tools["C100_LD"]
+    proof = ["--require-cert", "fn", "artifact"]
+    derive = ["--derive-cert", "fn"]
+    for level in (0, 2):
+        _, exe = compile_module(folder, "startup-pair", module, level, tools)
+
+        def check(status, *args):
+            assert not command([exe, *args], b"", status)
+
+        for suffix, profile in (("", 90), ("-locked", 91)):
+            check(profile + 16, "--live-project" + suffix, *proof)
+            for proof_args in ([], proof):
+                bonus = 16 if proof_args else 0
+                check(profile + 4 + bonus, "--live-project-native" + suffix,
+                      compiler, linker, *proof_args)
+                check(56 + 4 + bonus, "--live-native", "file", compiler, linker, *proof_args)
+        for backend, paths in (("", []), ("-native", [compiler, linker])):
+            side = ["before", "after", *paths]
+            cost = 8 + (4 if paths else 0)
+            check(56 + cost, "--bench" + backend, *side)
+            project = "--bench-project" + backend
+            check(91 + cost, project, *side)
+            check(91 + cost + 16, project, *side, *proof)
+            check(91 + cost + 32, project, *side, *derive)
+            root = "--bench-rooted" + backend
+            check(91 + cost + 1, root, *side, "main.c100")
+            for name in ([], [""], [".."], ["a/b"], ["main", "extra"]):
+                check(2, root, *side, *name)
+            for option in (proof, derive):
+                check(2, "--bench" + backend, *side, *option)
+            for bad in (["--require-cert", "fn"], ["--derive-cert", "fn", "extra"],
+                        ["wrong", "fn"], ["wrong", "fn", "path"]):
+                check(2, project, *side, *bad)
+        check(2, "--live-project", "--require-cert", "fn")
+        check(2, "--live-project-native", compiler)
+        check(2, "--live-native", "file", compiler, linker, *derive)
+        check(2, "--bench-native", "before", "after", "relative", linker)
+        check(2, "--bench-native", "before", "after", compiler, folder)
+
+
 def startup_prefix(folder, stream, tools):
     """Exercise the real raw argv table and observe the committed prefix effects."""
     source = b"module prefix;i32 main(){return 99;}"
@@ -2990,7 +3043,35 @@ void prefixPolicy(){
     #check(startupPrefix(3236,3,startupKey)==3);
     #check(startupPrefix(3237,3,startupKey)==-1);
 }
+bool derivedKey(usize stack,usize index,usize flag){
+    #check(stack==9 && (index==2 || index==7));
+    return (index==2 && flag==62) || (index==7 && flag==64);
+}
+bool rootedKey(usize stack,usize index,usize flag){
+    #check(stack==9 && index==2);return flag==63;
+}
+usize pairName(usize stack,usize index){
+    #check(stack==9 && (index==4 || index==7));
+    if(index==7){return 3;}return index;
+}
+void noPair(usize mode,usize role,usize edit,usize stack,usize derive){#check(false);}
+void pairRoot(usize mode,usize role,usize edit,usize stack,usize derive){
+    #check(mode==15 && role==4 && edit==4 && stack==9 && derive==0);
+}
+void pairProof(usize mode,usize role,usize edit,usize stack,usize derive){
+    #check(mode==15 && role==4 && edit==4 && stack==9 && derive==5);
+}
+void pairPolicy(){
+    #check(startPair(0,3,noBackend,noArgument,noArgument,noWatchLeaf,noServerSlot,noServerSlot,noServerSlot,noWatch,noPair)==-1);
+    #check(startPair(9,77,noBackend,noArgument,noArgument,noWatchLeaf,noServerSlot,noServerSlot,noServerSlot,noWatch,noPair)==-1);
+    #check(startPair(9,6,rootedKey,noArgument,noArgument,noWatchLeaf,noServerSlot,noServerSlot,noServerSlot,noWatch,noPair)==-1);
+    #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,denySlot,sixthSlot,noWatch,noPair)==-1);
+    #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,denySlot,noWatch,noPair)==-1);
+    #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
+    #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
+}
 void sessionPolicy(){
+    pairPolicy();
     prefixPolicy();
     routingPolicy();
     proofPolicy();
@@ -4158,6 +4239,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("pair-proof", POLICY_CASE.replace("edit==4 && stack==9 && derive==5", "edit==4 && stack==9 && derive==3")),
         ("prefix-deny", POLICY_CASE.replace("startupPrefix(3158,3,startupKey)", "startupPrefix(3157,3,startupKey)")),
         ("editor-scope", POLICY_CASE.replace("editorRoute(70,46,0,0)", "editorRoute(80,46,0,0)")),
         ("proof-scope", POLICY_CASE.replace("proofOptions(29,3,0", "proofOptions(27,3,0")),
@@ -4330,7 +4412,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 117
+    assert len(definitions) >= 118
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -4345,7 +4427,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "pairs", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix"}))
+    modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -4368,7 +4450,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps"):
@@ -4398,7 +4480,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -4455,11 +4537,11 @@ def checked_policy(folder, stream, tools):
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
                        (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n"),
-                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n")):
+                       (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n"), (117, b" 76\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -4554,7 +4636,7 @@ def checked_policy(folder, stream, tools):
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
-                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref")):
+                     (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet")):
         original = definitions[i]
         # The editor route is pure and has no callback pointer to corrupt.
         wrong_type = (original.replace(b"i64 %p", b"i32 %p", 1) if i == 115
@@ -4586,6 +4668,7 @@ def main():
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)
         image_swap(folder, compiler, tools)
+        pair_startup(folder, stream, tools)
         startup_prefix(folder, stream, tools)
         editor_routing(folder, stream, tools)
         editor_startup(folder, stream, tools)
