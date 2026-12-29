@@ -224,6 +224,21 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
 }
 
 void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
+    // A diagnostic-only continuation cannot replace the original
+    // rejection with a later syntax, type, ownership or proof error.
+    if (code>0 && batchJson() && io_get(VM_FRAME,JSON_BATCH_STOP)!=0) {
+        i32 s=io_get(VM_FRAME,JSON_BATCH_STOP);
+        code=700;
+        begin=start(io_get(ARITY,s+1));
+        end=finish(io_get(VALUE,s+1));
+        id=0;
+        limit=0;
+        requested=0;
+        note=noAccuracy();
+        set(VM_FRAME,JSON_REFUTATION,0);
+        set(VM_FRAME,JSON_OBLIGATION,TERMINATES);
+        set(VM_FRAME,JSON_PENDING_SITE,0);
+    }
     if ((code==400 || code==500) && id==0 && reg(RETRY_SYNTAX)==1 &&
         reg(DEPTH)<=8 && reg(LAMBDA_TAIL)!=0) {
         auto earlier=lambdaReturnFailure(begin,end,code==500);
@@ -7615,6 +7630,10 @@ void obligation(i32 key, i32 root) {
     i32 s = reg(CURRENT);
     if (terminating(s)) {
         if (kind(key)==CHECK && jsonDiscovery()) { set(END,key,finish(at())); }
+        if (root!=0 && kind(root)==BATCH && reg(FACTS)==0 && batchJson()) {
+            set(VM_FRAME,JSON_BATCH_FUNCTION,s);
+            set(VM_FRAME,JSON_BATCH_SITE,root);
+        }
         deferredObligation(s, key, root);
     }
 }
@@ -9609,6 +9628,13 @@ i32 matchStatement() {
             if (positive) { payload = successType(ty); }
             declare(binding, ID, binding, binding);
             set(VALUE, binding, payload);
+            // The JSON application table stores positive descriptors
+            // at application tokens. Mark only disjoint binding tokens
+            // to distinguish opaque batch counts from known variants.
+            if (payload==USIZE && terminating(reg(CURRENT)) && batchJson() &&
+                (kind(root)==BATCH || (kind(root)==ID && io_get(VM_HIGH,io_get(LEFT,root))== -1))) {
+                set(VM_HIGH,binding,-2);
+            }
             typeName(payload); variable(binding); put(61); payloadField(v, positive); line();
             if (irMode()) { irTagBinding(root,source,binding,payload); }
             if (interpreting()) {
@@ -12053,6 +12079,7 @@ i32 valueStatement(i32 t, i32 k) {
             // with a write chain. Only immutable bounds survive.
             if (terminating(reg(CURRENT))) {
                 if (integerWidth(k) > 0) { set(OPERAND, s, -root); }
+                if (kind(root)==BATCH && batchJson()) { set(VM_HIGH,s,-1); }
                 // Negative arity is local metadata, never a parameter.
                 if (sliceType(k)) { set(ARITY, s, -root); }
             }
@@ -12161,8 +12188,10 @@ i32 valueStatement(i32 t, i32 k) {
                         requireProof((width != 0 || enumType(valueType(target))) &&
                                      (local || (width >= 0 && reg(POST) == 0)));
                     } else {
-                        requireProof(kind(target) == INDEX && valueType(target) == U8 &&
-                                     mutableSlice(valueType(io_get(LEFT, target))));
+                        if (kind(target)!=INDEX || valueType(target)!=U8 ||
+                            !mutableSlice(valueType(io_get(LEFT,target)))) {
+                            batchStoreFailure(target);
+                        }
                         // Check the address separately from the value.
                         obligation(at(), target);
                     }
@@ -26697,6 +26726,9 @@ const i32 JSON_OBLIGATION=5141;
 const i32 JSON_PENDING_SITE=5142;
 const i32 JSON_PENDING_KIND=5143;
 const i32 JSON_PENDING_END=5144;
+const i32 JSON_BATCH_FUNCTION=5151;
+const i32 JSON_BATCH_SITE=5152;
+const i32 JSON_BATCH_STOP=5153;
 const i32 TERM_OVERFLOW= -3;
 const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
@@ -27468,6 +27500,129 @@ void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Ac
     irByte(125);
 }
 
+// Collect only plain, file-based check --json diagnostics. No live,
+// executable, proof, inventory or certificate path uses these slots.
+bool batchJson() {
+    return io_mode()==CHECK_JSON && io_async(-2,0)>=48 && io_async(-2,0)<=51;
+}
+
+// Use only a checked fixed array and a literal index. Read the digits
+// without running any diagnostic-producing conversion in the reporter.
+bool batchCell(i32 t) {
+    if (kind(t)!=INDEX || integerWidth(valueType(t))==0) { return false; }
+    i32 owner=io_get(LEFT,t);
+    i32 index=io_get(RIGHT,t);
+    if (kind(owner)!=ID || !arrayType(valueType(owner)) || kind(index)!=INT) { return false; }
+    i64 size=cast<i64>(arrayLength(valueType(owner)));
+    i64 n=0;
+    i32 i=start(index);
+    if (finish(index)-i>10) { return false; }
+    while (i<finish(index)) {
+        i32 cellDigit=io_read(i)-48;
+        if (cellDigit<0 || cellDigit>9) { return false; }
+        n=n*10+cast<i64>(cellDigit);
+        if (n>=size) { return false; }
+        i=i+1;
+    }
+    return true;
+}
+
+// An array write outside the proof profile is always a rejection.
+// In a plain JSON check after an unconditional batch, retain that
+// refusal while checking later statements for additional batch sites.
+// Limit recovery to fixed cells assigned a single integer literal.
+void batchStoreFailure(i32 t) {
+    i32 s=reg(CURRENT);
+    if (batchJson() && io_get(VM_FRAME,JSON_BATCH_FUNCTION)==s &&
+        reg(FACTS)==0 && batchCell(t) && kind(at()+1)==INT && kind(at()+2)==59) {
+        set(VM_FRAME,JSON_BATCH_STOP,s);
+        return;
+    }
+    unproved(s);
+}
+
+// Opaque scalar reads can be compared with literals in a conjunction.
+// Do not infer an unknown from arbitrary checks, proven tautologies,
+// refutations or unreachable branches.
+bool batchEquality(i32 t) {
+    if (kind(t)!=EQ) { return false; }
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    if (kind(a)==INT) { a=b; b=io_get(LEFT,t); }
+    if (kind(b)!=INT) { return false; }
+    if (batchCell(a)) { return true; }
+    return kind(a)==ID && valueType(a)==USIZE && io_get(VM_HIGH,io_get(LEFT,a))== -2;
+}
+
+bool batchCheck(i32 t) {
+    i32 left=48;
+    while (kind(t)==AND) {
+        if (left==0 || !batchEquality(io_get(RIGHT,t))) { return false; }
+        t=io_get(LEFT,t);
+        left=left-1;
+    }
+    return batchEquality(t);
+}
+
+// Typed obligations form a reverse list. Stage zero admits the first
+// 100 sites before adding and sorting the termination summary. Keep
+// exactly that prefix in a ring. On an unsupported list retain the
+// ordinary single-site report, without emitting a partial replacement.
+bool batchNotes(i32 begin,i32 end,AccuracyNotice note) {
+    if (!batchJson() || provingLoop() || io_get(VM_FRAME,JSON_REFUTATION)!=0 ||
+        io_get(VM_FRAME,JSON_OBLIGATION)!=TERMINATES) { return false; }
+    i32 site=io_get(VM_FRAME,JSON_PENDING_SITE);
+    if (site==0) { return false; }
+    i32 label=io_get(VM_FRAME,JSON_PENDING_KIND);
+    if (label!=BATCH && label!=CHECK) { return false; }
+    i32 s=reg(CURRENT);
+    if (!terminating(s)) { return false; }
+    i32 event=io_get(SYMBOL,s+1);
+    i32[100] rows=[
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize count=0;
+    bool found=false;
+    bool batch=false;
+    i32 left=50000;
+    while (event!=0) {
+        if (left==0) { return false; }
+        left=left-1;
+        i32 root=io_get(TYPE_BINDING,event);
+        i32 row=0;
+        if (root!=0 && kind(root)==BATCH) { row=root; }
+        if (kind(event)==CHECK) { row=event; }
+        i32 facts=io_get(OPERAND,event);
+        if (row!=0 && !impossibleLiteralArm(facts)) {
+            if (facts!=0) { return false; }
+            if (kind(row)==CHECK && kind(root)==FALSE) { return false; }
+            if (kind(row)==BATCH || batchCheck(root)) {
+                if (kind(row)==BATCH) { batch=true; }
+                if (row==site) { found=true; }
+                rows[count%100]=row;
+                count=count+1;
+            }
+        }
+        event=io_get(PUBLIC,event);
+    }
+    if (!batch || !found || count<2) { return false; }
+    usize remaining=count;
+    if (remaining>=100) { remaining=100; }
+    else { jsonDiagnostic(700,begin,end,0,0,0,note,0); }
+    while (remaining>0) {
+        if (remaining<100) { irByte(44); }
+        count=count-1;
+        remaining=remaining-1;
+        i32 t=rows[count%100];
+        set(VM_FRAME,JSON_OBLIGATION,kind(t));
+        jsonDiagnostic(700,start(t),finish(t),0,0,0,note,0);
+    }
+    return true;
+}
+
 // A lifted lambda is checked after the instantiated bodies. On an
 // earlier error, recover the original use from the still-unlowered
 // call tokens. Never run semantic checks or scan past the module EOF.
@@ -27656,10 +27811,12 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
     if (context!=0) {
         jsonInstanceError(code,begin,end,context);
     } else {
-        if ((code==100 || (code==200 && id==0 && io_read(begin)==35)) &&
+        if (code==700 && id==0 && note.clause==0 && batchNotes(begin,end,note)) {
+            set(VM_FRAME,JSON_PENDING_SITE,0);
+        } else { if ((code==100 || (code==200 && id==0 && io_read(begin)==35)) &&
             reg(RETRY_SYNTAX)>0 && reg(DEPTH)<=8 && jsonDiscovery()) {
             jsonSyntaxErrors(code,begin,end);
-        } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); }
+        } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); } }
     }
     if (code==700 && id==0 && note.clause==0 && jsonDiscovery()) {
         i32 refuted=io_get(VM_FRAME,JSON_REFUTATION);
@@ -31663,6 +31820,13 @@ void functionBody(i32 s, i32 k, i32 count) {
         remaining = remaining - 1;
     }
     i32 returns = block();
+    if (terminating(s) && batchJson() && io_get(VM_FRAME,JSON_BATCH_STOP)!=0) {
+        // No successful exit from a diagnostic continuation. Only a
+        // complete body may contribute additional checked sites.
+        set(VM_FRAME,JSON_BATCH_STOP,0);
+        i32 site=io_get(VM_FRAME,JSON_BATCH_SITE);
+        pendingProof(BATCH,site,finish(site));
+    }
     if (returns == 0 && reg(OWNED) != 0) {
         ownershipExit(start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }

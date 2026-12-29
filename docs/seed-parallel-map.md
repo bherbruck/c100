@@ -42,6 +42,26 @@ in these cases. A direct floating-to-integer cast also has its own
 conversion obligation. These checks leave general expressions and
 multi-statement proofs subject to the existing limits.
 
+### Failed termination proofs
+
+A worker needs `#terminates`. Putting the same promise on the caller of
+a batch can fail with E0700. For example, add `#terminates` to `main` in
+either [batch](../examples/parallel/batch.c100) or
+[try_map](../examples/parallel/try_map.c100) and run `c100 check FILE --json`.
+The file checker reports the failed termination obligation and the
+individual batch and check sites in source order. The 100-diagnostic
+limit applies before sorting, so 100 failed sites leave no room for the
+function summary.
+
+Additional reporting covers straight-line batches and simple integer
+equalities against literals, including conjunctions, fixed array cells
+and matched batch counts or cancellation indices. The checker can retain
+a rejected literal write to a fixed array while it checks the remainder
+of the body for more sites. A later error preserves the original refusal.
+This recovery only runs for file JSON checks and cannot make a proof
+succeed. More complex branches, refuted checks and out-of-bounds reads
+can still yield fewer secondary sites than the bootstrap compiler.
+
 ## Cooperative cancellation
 
 Stages 1–3 also support [`parallel_try_map`](parallel-map.md#cooperative-cancellation)
