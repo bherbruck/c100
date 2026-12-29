@@ -1583,6 +1583,24 @@ cache_preflight() {
     done
     printf +
 }
+# Some GNU mv versions report a skipped -n as failure, others as
+# success. Check the source as well as the exit status. Accept a
+# competing record only through the planner's ordinary slot checks.
+cache_create_lemma() {
+    moved=0
+    mv -Tn -- "$staging/$index" "$slot" 2> "$work/move-error" || moved=$?
+    if [ ! -e "$staging/$index" ] && [ ! -L "$staging/$index" ]; then
+        [ "$moved" = 0 ] || fail 'cannot create checked lemma'
+        return 0
+    fi
+    [ -f "$staging/$index" ] && [ ! -L "$staging/$index" ] ||
+        fail 'invalid staged lemma'
+    cache_read "$number" "$work/latest"
+    { printf P && cache_slot_facts && cat "$work/latest" && printf +; } |
+        "$bin/c100-plan" --compiler > "$work/winner" || fail 'unsafe competing lemma'
+    IFS= read -r winner < "$work/winner" || fail 'missing competing slot snapshot'
+    [ "$winner" = "1$number" ] || fail 'cannot create checked lemma'
+}
 cache_save() {
     cache_transaction > "$work/transaction"
     "$bin/c100-plan" --compiler < "$work/transaction" > "$work/decision" ||
@@ -1606,7 +1624,7 @@ cache_save() {
         index=$((index+1))
         slot=$cache/c100-proof-$number
         case $updates in
-            N*) mv -Tn -- "$staging/$index" "$slot" || fail 'cannot create checked lemma' ;;
+            N*) cache_create_lemma ;;
             R*) mv -T -- "$staging/$index" "$slot" || fail 'cannot replace checked lemma' ;;
         esac
         updates=${updates#?}
