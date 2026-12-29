@@ -24025,6 +24025,11 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if (code==1) { /* Invalid source bytes or token */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(111117114); irChars(99101032); irChars(98121116); irChars(101115032); irChars(111114032); irChars(116111107); irChars(101110000); return; }
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
     if (code==200) { /* Unsupported construct or compiler limit */ irChars(85110115); irChars(117112112); irChars(111114116); irChars(101100032); irChars(99111110); irChars(115116114); irChars(117099116); irChars(32111114); irChars(32099111); irChars(109112105); irChars(108101114); irChars(32108105); irChars(109105116); return; }
+    if (code==301 && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)==ENTRY) {
+        /* Missing freestanding entry main, bytes_main or transform_main */
+        irText6(7368345797168788685,7622829518716760818,2374465346349839342,8427229972876914925,8016894755876633061,8056323414658191474); irText(487419157149426);
+        return;
+    }
     if (code==301 && unresolvedIdentifier(first,end)) {
         /* Unknown name */ irText2(7944837646635431765,1668833);
         irByte(32); irByte(39);
@@ -60597,7 +60602,10 @@ void compile(i32 profileFirst,i32 profileStop) {
         // The hosted-only profile check precedes missing entry selection.
         if (reg(ENTRY)==0 && irTransform() && irCoreFloat()) { coreRefusal(F64,0,0); }
         bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && io_async(-2,0)>=50 && io_async(-2,0)<=51);
-        if (reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode() && !inspectLibrary()) { fail(301, 0, 0); }
+        if (reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode() && !inspectLibrary()) {
+            if (coreJson()) { set(VM_FRAME,JSON_CORE_OPERATION,ENTRY); }
+            fail(301, 0, 0);
+        }
     }
     if (irMode()) {
         irPrelude();

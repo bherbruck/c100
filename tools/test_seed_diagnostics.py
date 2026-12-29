@@ -1628,10 +1628,27 @@ def freestanding(cli, zero):
         assert reports[0] == reports[1], (args, reports)
         return reports[0]
 
-    for example in ("packet", "modules", "ledger", "seed_slices", "seed_mutable", "seed_tags", "ws",
-                    "callback", "seed_dispatch", "seed_enums", "seed_lambdas", "seed_structs", "partial",
-                    "seed_nested", "borrowed", "callables"):
-        compare(ROOT / "examples" / (example + ".c100"), "--json", "--freestanding")
+    targets = ("x86_64-pc-linux-gnu", "aarch64-linux-gnu")
+    sources = sorted((ROOT / "examples").rglob("*.c100"))
+    for target in targets:
+        accepted = 0
+        for source in sources:
+            root = ("--root", source.parent.parent) if source.parent.name in ("support", "tests") else ()
+            args = ("check", source, *root, "--target", target, "--json", "--freestanding")
+            # Derive the expected exit status independently. Compare the
+            # entire report including the graph revision and imported paths.
+            ref = subprocess.run((zero, *args), cwd=ROOT, capture_output=True,
+                                 timeout=30, env={"PATH": "", "LC_ALL": "C"})
+            assert ref.returncode in (0, 1) and not ref.stderr, (source, ref.stderr[:240])
+            expected = json.loads(ref.stdout)
+            actual = json.loads(run(cli, *args, status=ref.returncode))
+            assert expected["ok"] == (ref.returncode == 0), (source, expected)
+            accepted += expected["ok"]
+            assert expected == actual, (source, target, expected, actual)
+        rejected = len(sources) - accepted
+        assert accepted >= 46 and rejected >= 29, (target, accepted, rejected)
+        print(f"Freestanding {target} examples matched {accepted} accepted and {rejected} rejected")
+
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
         source = tmp / "unit.c100"
@@ -1642,7 +1659,6 @@ def freestanding(cli, zero):
         dep.write_text(valid)
         source.write_text("module sample; import helper; "
                           "i32 transform_main(slice<u8> a,slice_mut<u8> b){return helper.n();}")
-        targets = ("x86_64-pc-linux-gnu", "aarch64-linux-gnu")
         for target, other in (targets, targets[::-1]):
             pin = tmp / target
             flags = ("--root", root, "--freestanding")
@@ -1686,6 +1702,18 @@ def freestanding(cli, zero):
                            ("async i32 job(){return 1;}" + main, "E0600")):
             source.write_text("module sample; " + body)
             compare(source, *flags, code=code)
+
+        for target in targets:
+            # The first hosted async import can occur in a dependency.
+            dep.write_text("module helper; import std.async; pub i32 n(){return 1;}")
+            source.write_text("module sample; import helper; async i32 job(){return helper.n();}" + main)
+            report = compare(source, *flags, "--root", root, "--target", target, code="E0600")
+            assert report["diagnostics"][0]["file"] == str(dep)
+            dep.write_text(valid)
+            for body in ("auto p=alloc((1+2));free(p);",
+                         "arena local { if (true) { auto p=alloc(local,1); } }"):
+                source.write_text("module sample; i32 main(){" + body + "return 42;}")
+                compare(source, *flags, "--target", target, code="E0600")
 
         data = ("module sample; struct Pair { i32 n; }; struct Outer { Pair p; };"
                 "i32 helper(slice<Outer> words){return 0;}"
