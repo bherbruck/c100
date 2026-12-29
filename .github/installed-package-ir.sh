@@ -627,8 +627,8 @@ exercise_cli() {
     }
     /^execveat/ {
         if ($0 ~ /^execveat\([0-9]+, "", \["c100-ir", "--editor-symbols"\], NULL, AT_EMPTY_PATH\) = 0$/) { symbols++; next }
-        if ($0 !~ /^execveat\([0-9]+, "", \["c100-ir", "--check"\], NULL, AT_EMPTY_PATH\) = 0$/) reject()
-        editorChecks++
+        if ($0 !~ /^execveat\([0-9]+, "", \["c100-ir", "--editor-buffer"\], NULL, AT_EMPTY_PATH\) = 0$/) reject()
+        editorBuffers++
         next
     }
     /^renameat2/ && $2=="/proc/self/fd/9/api" {
@@ -836,7 +836,7 @@ exercise_cli() {
         # The compiler edit benchmark makes one separate --compiler call.
         # Include the cache hit and the two rejected true/false optimizer
         # selections. Each consults llc before resolving an optimizer.
-        if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
+        if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
