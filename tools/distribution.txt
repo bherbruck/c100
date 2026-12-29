@@ -63,6 +63,8 @@
 - bench/direct-results.md
 - bench/direct.py
 - bench/editor-comparison.md
+- bench/editor-ranges.json
+- bench/editor-ranges.py
 - bench/editor-results.md
 - bench/editor.py
 - bench/editor_compare.py

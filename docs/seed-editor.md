@@ -443,3 +443,48 @@ The table reports wall times and nearest-rank P95 from a shared
 four-CPU Linux x86-64 host with concurrent builds and lowered scheduling
 priority. The timings include buffer movement and scanning both
 documents. Edits to code still need a fresh semantic check.
+
+### Range edits with an unchanged suffix
+
+Each applied range records the byte count from the replaced end to EOF.
+Taking the minimum over the batch gives a suffix that came unchanged from
+the initial snapshot. A whole-document replacement resets this count to
+zero. Empty insertions still undergo range and work checks.
+
+The editor can omit that suffix from exact equality checks. If the final
+size is unchanged, it can also omit it when copying the staged text back.
+A clean, disk-free trivia comparison stops only when both scans reach the
+same offset from EOF within that suffix and both are outside comments.
+An edit can turn a division into the start of a comment, or consume a
+newline from the suffix, so reaching the edited range's end alone is
+insufficient. Imported documents retain the full graph checks.
+
+The [paired run](../bench/editor-ranges.json) used the 3,068,787-byte
+compiler at `1ff897c` with LLVM 19.1.7 on a shared Linux x86-64 host.
+It opened the file with an annotated `digit` comparison and changed the
+two comment digits on each request. Each request replaced the complete
+comparison and comment by UTF-16 range. Both servers had to return clean,
+reused diagnostics for every version. After two warmups, 21 pairs ran
+in shuffled order. P95 is the twentieth sorted sample. CPU time comes
+from the editor process's Linux scheduling statistics.
+
+| Measurement in ms | Previous median | New median | Previous P95 | New P95 |
+| --- | ---: | ---: | ---: | ---: |
+| Send through diagnostics | 752.88 | 283.80 | 1,002.05 | 385.03 |
+| Editor CPU | 265.24 | 102.28 | 281.34 | 108.49 |
+
+This measures a short edit near the beginning of a large buffer.
+Changes near EOF have less text to skip. Staging still copies the file.
+
+Use the same 0.141 installation for both editors and run from the checkout
+containing the new `tools/editor.c100`. Set `prior` to the extracted
+0.141 installation directory.
+
+```sh
+mkdir -p build
+"$prior/bin/c100-ir" --compiler < tools/editor.c100 > build/editor.ll
+llc -filetype=obj -O=2 -o build/editor.o - < build/editor.ll
+ld -static -e _start --build-id=none --fatal-warnings -o build/editor build/editor.o
+python3 bench/editor-ranges.py "$prior/bin/c100-lsp" build/editor \
+    "$prior/bin/c100-ir" "$prior/compiler/seed.c100"
+```

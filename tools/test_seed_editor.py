@@ -138,10 +138,14 @@ def trivia_edits(args, folder):
             c.open(uri, source)
             version = 1
 
-            def compare(candidate, reuse=None):
+            def compare(candidate, reuse=None, changes=None):
                 nonlocal version
                 version += 1
-                c.change(uri, version, candidate)
+                if changes is None:
+                    c.change(uri, version, candidate)
+                else:
+                    c.notify("textDocument/didChange", contentChanges=changes,
+                             textDocument=dict(uri=uri, version=version))
                 actual = c.diagnostics(uri, version)
                 hit = c.stats["diagnostic_reused"]
                 if reuse is not None:
@@ -164,6 +168,29 @@ def trivia_edits(args, folder):
                     c.change(uri, version, source)
                     assert not c.diagnostics(uri, version)
             assert hits > 30, hits
+
+            def edit(first, end, value):
+                # All ranges here are in the original ASCII line.
+                return dict(range=dict(start=dict(line=0, character=first),
+                                       end=dict(line=0, character=end)),
+                            rangeLength=end-first, text=value)
+
+            # Scan to the actual rejoin point. A slash or newline in
+            # the unchanged suffix can be consumed by a new comment.
+            for index in range(len(source) + 1):
+                for insert in ("/*α*/", "/", "//", "/*", "\r", "\0"):
+                    compare(source[:index]+insert+source[index:], changes=[edit(index, index, insert)])
+                    version += 1
+                    c.change(uri, version, source)
+                    assert not c.diagnostics(uri, version)
+            # The second edit leaves a longer suffix than the first.
+            # Keep the intersection, even for a net zero byte change.
+            last = source.index("4")
+            for text in (" ", "/* comment */"):
+                first = source.index(" ")
+                result = source[:first]+text+source[first+1:last]+"x"+source[last+1:]
+                compare(result, False, [edit(last, last+1, "x"), edit(first, first+1, text)])
+                compare(source, True)
             compare(source.replace("return ", "return/*🚀*/"), True)
             compare(source.replace(" / ", " /* * / */ /\n"), True)
             for bad in ["//\0", "/*\r*/", "/*", "//\r", "/*/"]:
