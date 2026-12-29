@@ -502,6 +502,132 @@ def generic_contexts(cli, zero):
     print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
 
 
+def inline_fields(cli, zero):
+    """Inline record signatures have the same layout and scope checks as aliases."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "main.c100"
+
+        def compare(body, code=None):
+            src.write_text("module demo; /* λ */\r\n" + body)
+            a, b = (json.loads(run(tool, "check", src, "--root", root, "--json", status=int(bool(code))))
+                    for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            if code:
+                d, = b["diagnostics"]
+                assert d["code"] == code, (body, d)
+                return d
+
+        def reject(body, code, site):
+            d = compare(body, code)
+            assert src.read_bytes()[d["start"]:d["end"]] == site.encode(), (body, d)
+
+        plain = "struct R{fn(i32)->i32 f;};"
+        pure = "struct R{fn(i32)->i32 #pure f;};"
+        inc = "i32 inc(i32 n){return n+1;}"
+        effect = "i32 effect(i32 n){auto p=alloc(n);i32 v=*p;free(p);return v;}"
+        call = "i32 main(){R r=R{f:inc};return r.f(41);}"
+        compare(pure + inc + call)
+        compare(plain + inc + "i32 main(){R r=R{f:inc};auto p=&r.f;return (*p)(41);}")
+        compare("struct R{fn(fn(i32)->i32)->i32 apply;};" + inc +
+                "i32 route(fn(i32)->i32 f){return f(41);}i32 main(){R r=R{apply:route};return r.apply(inc);}")
+        compare("struct R{async fn(i32)->i32 f;};async " + inc +
+                "async i32 go(){R r=R{f:inc};return await r.f(41);}")
+        for body, code, site in (
+                (pure + effect + call.replace(":inc", ":effect"), "E0600", "effect"),
+                (pure + inc + effect + call.replace("return r.f", "r.f=effect;return r.f"), "E0600", "effect"),
+                (plain + inc + "struct Trusted{fn(i32)->i32 #pure f;};"
+                 "void test(){auto r=R{f:inc};auto t=Trusted{f:r.f};}", "E0400", "r.f"),
+                (plain + "async " + inc + call, "E0400", "inc"),
+                ("struct R{async fn(i32)->i32 f;};" + inc + call, "E0400", "inc"),
+                ("struct R{async fn(i32*)->i32 f;};", "E0500", "i32*"),
+                (plain + inc + "void test(){auto r=R{f:inc};i32 z=1;r.f=fn[z](i32 n)->i32{return n+z;};}",
+                 "E0400", "fn[z](i32 n)->i32{return n+z;}"),
+                (plain + "void test(fn_ref(i32)->i32 f){auto r=R{f:f};}", "E0400", "f"),
+                ("struct R{fn_ref(i32 n)->i32 f;};", "E0500", "fn_ref(i32 n)->i32 f;"),
+                (plain + inc + "void test(){auto r=R{f:inc};auto a=&r.f;r.f=inc;auto n=(*a)(41);}", "E0500", "r.f"),
+                ("struct R{fn(mut i32*,i32*)->i32 f;};i32 test(R r){i32 a=0;return r.f(&mut a,&a);}", "E0500", "a"),
+                ("struct R{fn(own i32*)->void release;};void drop(own i32* x){free(x);}"
+                 "i32 main(){R r=R{release:drop};auto p=alloc(1);r.release(move p);return *p;}", "E0500", "p"),
+                ("struct R{fn(i32 x)->i32 #requires(x>0) f;};i32 guard(i32 m) #requires(m>1){return m;}"
+                 "void bad(){auto r=R{f:guard};}", "E0400", "guard"),
+                ("struct R{fn(i32 x,i32 x)->i32 f;};", "E0302", "i32 x")):
+            reject(body, code, site)
+        for arg in ("R", "R*", "R[1]", "Option<R>", "fn(R)->i32"):
+            cycle = f"struct R{{fn({arg})->i32 f;}};"
+            reject(cycle, "E0400", cycle)
+
+        # Each record and callback contributes one level to the layout
+        # walk. One more pair must be refused in either declaration order.
+        chain = ["struct R0{fn(i32)->i32 f;};"] + [
+            f"struct R{i}{{fn(R{i-1})->i32 f;}};" for i in range(1, 17)]
+        for count in (16, 17):
+            for order in (chain[:count], reversed(chain[:count])):
+                src.write_text("module levels;" + "".join(order))
+                assert json.loads(run(zero, "check", src, "--json"))["ok"]
+                report = json.loads(run(cli, "check", src, "--json", status=int(count > 16)))
+                if count > 16:
+                    assert report["diagnostics"][0]["code"] == "E0200", report
+                else:
+                    assert report["ok"]
+        # A one-word thin field still charges the full callback input.
+        for size in (1365, 1366):
+            signature = f"struct R{{fn(S[{size}])->i32 f;}};"
+            row = "struct S{u8 a;u8 b;bool c;};"
+            for order in (signature + row, row + signature):
+                src.write_text("module slots;" + order)
+                assert json.loads(run(zero, "check", src, "--json"))["ok"]
+                report = json.loads(run(cli, "check", src, "--json", status=int(size > 1365)))
+                if size > 1365:
+                    d, = report["diagnostics"]
+                    assert d["code"] == "E0200" and d["resource"] == "cells-per-array", d
+                    assert (d["requested"], d["limit"]) == (4098, 4096), d
+                else:
+                    assert report["ok"]
+
+        # Do not evaluate predicates during layout. Bind every signature
+        # in the declaring module after its globals, including later names.
+        guarded = "struct R{fn(i32 x)->i32 #requires(x>bound) f;};"
+        for declaration in ("const i32 bound=42;", "i32 bound(){return 42;}"):
+            for template in ("", "T id<T>(T x){return x;}"):
+                for text in (declaration + guarded, guarded + declaration):
+                    if declaration.startswith("const"):
+                        compare(template + text)
+                    reject(template + text.replace("i32 x)", "i32 bound)"), "E0302", "i32 bound")
+        for field in ("fn(fn(i32 n)->i32 #requires(n>limit))->i32",
+                      "Option<fn(i32 n)->i32 #requires(n>limit)>"):
+            declaration = f"struct R{{{field} f;}};const i32 limit=0;"
+            compare(declaration)
+            reject(declaration.replace("n>limit", "n>missing"), "E0301", "missing")
+
+        leaf = root / "leaf.c100"
+        (root / "mid.c100").write_text("module mid;import leaf;pub i32 run(){return leaf.make().f(41);}")
+        entry = "import mid;const i32 bound=100;i32 main(){return mid.run();}"
+        library = ("module leaf; /* λ */\r\npub " + guarded + "const i32 bound=0;"
+                   "i32 inc(i32 n) #requires(n>bound){return n+1;}pub R make(){return R{f:inc};}")
+        leaf.write_text(library)
+        compare(entry)
+        leaf.write_text(library.replace("x>bound", "x>missing"))
+        error = compare(entry, "E0301")
+        assert Path(error["file"]) == leaf
+        assert leaf.read_bytes()[error["start"]:error["end"]] == b"missing", error
+
+        # The consumer's record can force the first resolution of a tagged
+        # alias from another module. Never bind private names in the consumer.
+        (root / "mid.c100").write_text("module mid;import leaf;pub type Item=leaf.Handler;")
+        outer = "import mid;struct R{mid.Item f;};const i32 outer=1;i32 main(){return 0;}"
+        for wrapper in ("Option", "Result"):
+            payload = "fn(i32 a)->i32 #requires(a>local)"
+            if wrapper == "Result":
+                payload = "i32," + payload
+            library = f"module leaf; /* λ */ pub type Handler={wrapper}<{payload}>;const i32 local=0;"
+            leaf.write_text(library)
+            compare(outer)
+            leaf.write_text(library.replace("a>local", "a>outer"))
+            error = compare(outer, "E0301")
+            assert Path(error["file"]) == leaf and leaf.read_bytes()[error["start"]:error["end"]] == b"outer"
+
+
 def grouped_intrinsics(cli, zero):
     """Grouping only the callee must not change loans, owner consumption or effects."""
     with tempfile.TemporaryDirectory() as directory:
@@ -3108,6 +3234,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
+    inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
     grouped_constructors(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())

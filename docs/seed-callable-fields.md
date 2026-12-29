@@ -1,9 +1,9 @@
 # Thin callbacks in seed records and arrays
 
 Stages 1–3 can store a named function in a record or fixed array, copy
-the aggregate, replace a slot and call through a projection. A function
-type alias specifies the slot's parameter types, result, contracts and
-effect bound.
+the aggregate, replace a slot and call through a projection. A record
+field can use a named type alias or an inline signature. Both specify
+the parameter types, result, contracts and effect bound.
 
 ```c100
 module demo;
@@ -36,6 +36,32 @@ index charges the declared bound and does not establish termination.
 Whole arrays and slices require equivalent element signatures, including
 flags and positional contracts. Distinct wrapper types are rebuilt field
 by field from one evaluation, preserving pointer type and slice length.
+
+## Inline fields
+
+```c100
+module guarded;
+struct Box { fn(i32 n)->i32 #requires(n>floor) step; };
+const i32 floor=0;
+i32 inc(i32 x) #requires(x>floor) { return x+1; }
+i32 main() {
+    Box box=Box{step:inc};
+    return box.step(41);
+}
+```
+
+The compiler resolves an inline signature's parameter and result types
+during layout. Its predicates see the declaring module's constants,
+including later declarations. A field that forces a tagged alias from
+another module uses that alias's own scope. Parameter labels can differ
+when equivalent contracts refer to the same parameter positions.
+
+A thin field stores one pointer. Its complete signature still participates
+in cycle detection, the 32-level record and callback layout limit, and
+the 4,096-cell bound on each by-value array. Calling through the field
+checks access modes, owner transfers and outstanding loans. A capturing
+closure or a borrowed `fn_ref` cannot initialize a thin field. Synchronous
+and asynchronous signatures have distinct calling conventions.
 
 ## Tagged payloads
 
