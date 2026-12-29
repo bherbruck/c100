@@ -265,6 +265,13 @@ def specialized_types(exe, stream, folder, level, tools):
                b"NAV\2"+local+b"i32\0", typed+name, header + b'i32"\0' + name + use, header + b"i32",
                header + b"\0" + name + use, b"NAV\3"+offset(1025),
                valid[:-3]+offset(2), valid[:-6]+offset(1)+offset(1), valid]
+    scalar = b"\x1d"+local[1:]
+    nav5 = b"NAV\5"+offset(0)
+    bad_scalars = [nav5, nav5+name, nav5+local+b"i32\0", nav5+scalar+b"i32",
+                   nav5+scalar+b"i128\0", nav5+scalar+b"i32 x\0", nav5+scalar+b"bool\0!",
+                   nav5+scalar+b"Task<i32>\0", typed+scalar+b"i32\0",
+                   b"NAV\2"+scalar+b"i32\0", b"NAV\6"+offset(0)+scalar+b"i32\0"]
+
     # Return a sound navigable edit, a changed dependency byte, a
     # changed module path, or a redirected use. Only the first case
     # may publish a completion item. The dependency shifts by two.
@@ -297,6 +304,15 @@ def specialized_types(exe, stream, folder, level, tools):
               "i32 pos=1;while(io_read(pos)>=0){put(io_read(pos));pos=pos+1;}"
               "i32 flushed=io_finish();return 1;}"
               "if(io_mode()==85){")
+    # Old checkers can still supply written prefixes under NAV2 and
+    # NAV4. The existing generic case above exercises NAV3.
+    explicit = b"\x0d"+local[1:]
+    old_auto = b"\x1b"+b"".join(map(offset, (9, 10, 4, 10)))+b"i32\0"
+    versions = [b"NAV\2"+explicit, typed+explicit+old_auto, nav5+scalar+b"i32\0"+old_auto]
+    legacy = "void navReplies(){"
+    for k, table in enumerate(versions, 65):
+        legacy += f"if(io_read(0)=={k}){{" + puts(table) + "}"
+    source += "navReplies();"
     # A well-formed successful response can still redirect a use. For
     # the same-width q -> r proposal only, point the final use at p.
     program = "module test; i32 f(i32 p){i32 q=p;return q;}"
@@ -306,13 +322,16 @@ def specialized_types(exe, stream, folder, level, tools):
     source += "if(io_read(0)==109){" + "".join(f"put({b});" for b in records[:-6])
     source += f"if(io_read({q})==114){{put({program.index('p')});}}else{{put({q});}}"
     source += "".join(f"put({b});" for b in records[-5:]) + "}"
-    samples.insert(0, typed+local)
+    samples[:0] = [typed+local, *bad_scalars]
     for n, data in enumerate(samples):
-        source += f"if(io_read(1)=={48+n}){{" + "".join(f"put({b});" for b in data)
+        if 1 <= n <= len(bad_scalars):
+            legacy += f"if(io_read(1)=={48+n}){{" + puts(data) + "}"
+            continue
+        source += f"if(io_read(1)=={48+n}){{" + puts(data)
         if n == 0:
             source += "i32 i=0; while(i<65537){put(65);i=i+1;}put(0);"
         source += "}"
-    module = command([stream, "--compiler"], (source + "}return io_finish();}").encode())
+    module = command([stream, "--compiler"], (source + "}return io_finish();}" + legacy + "}").encode())
     _, fake = compile_module(folder, "fake", module, level, tools)
     with subprocess.Popen([exe, "--stdio", fake], env={"PATH": ""}, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -336,6 +355,13 @@ def specialized_types(exe, stream, folder, level, tools):
                         textDocument=dict(uri=uri), range=span("f0f", "f0f"))))
                     response = c.receive()
                     assert response["error"]["code"] == -32603 and "result" not in response, response
+            for k, alias in enumerate("ABC", 65):
+                text = f"{alias} x auto n"
+                c.change(uri, k, text)
+                assert not c.diagnostics(uri, k)
+                reply = c.request("textDocument/hover", textDocument=dict(uri=uri),
+                                  position=span(text, "x")["start"])
+                assert reply["contents"]["value"] == ("i32 x" if alias == "C" else f"{alias} x"), reply
             c.change(uri, 100, program)
             assert not c.diagnostics(uri, 100)
             selection = dict(textDocument=dict(uri=uri), position=span(program, "q", 1)["start"])
@@ -938,6 +964,97 @@ def repair_session(exe, stream, folder, mode):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def scalar_hovers(args, folder, direct):
+    """Match stage-zero scalar display without turning explicit types into inlay hints."""
+    uri = (folder / "scalar aliases.c100").as_uri()
+    kinds = ["bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "f32", "f64"]
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize", capabilities=RENAME_CAPS)
+            c.open(uri, "module demo; i32 seed(){return 0;}")
+            for version, kind in enumerate(kinds, 2):
+                text = (f"module demo; type Count={kind}; type Amount=Count; T id<T>(T z){{return z;}}\r\n"
+                        "Amount bump(Count input){/* 🌙 */ const Amount typed=input;"
+                        "auto inferred=id::<Count>(typed);return inferred;}")
+                c.change(uri, version, text)
+                assert not c.diagnostics(uri, version)
+                doc = dict(uri=uri, version=version)
+                for word in ("input", "typed", "inferred"):
+                    for n in range(2):
+                        where = span(text, word, n)
+                        hover = c.request("textDocument/hover", textDocument=doc, position=where["start"])
+                        assert hover["contents"]["value"] == f"{kind} {word}", hover
+                        if n or direct:  # Hosted declarations select the written type prefix too.
+                            assert hover["range"] == where, hover
+                if direct:
+                    hints = c.request("textDocument/inlayHint", textDocument=doc, range=span(text, text))
+                    assert hints == [dict(kind=1, position=span(text, "inferred")["end"], label=f": {kind}")], hints
+                    if kind == "i32":
+                        target = span(text, "typed", 1)["start"]
+                        assert c.request("textDocument/definition", textDocument=doc, position=target) == [
+                            dict(uri=uri, range=span(text, "const Amount typed=input;"))]
+                        changes = c.request("textDocument/rename", textDocument=doc,
+                                            position=target, newName="itemCount")
+                        assert changes == dict(documentChanges=[dict(textDocument=doc, edits=[
+                            dict(range=span(text, "typed", i), newText="itemCount") for i in range(2)])]), changes
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def scalar_dependency(args, folder):
+    uri = (folder / "scalar user.c100").as_uri()
+    dep = folder / "scalar_alias.c100"
+    text = ("module client; import scalar_alias; scalar_alias.Count pass(scalar_alias.Count count){"
+            "const scalar_alias.Count value=count; return value;}")
+    template = "module scalar_alias; pub type Count="
+    dep.write_text(template+"i32;")
+    stamp = dep.stat()
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            c.open(uri, text)
+            # No root edit. Keep the dependency size and timestamp too.
+            for ty in ("i32", "u32", "bad", "i32"):
+                dep.write_text(template+ty+";")
+                os.utime(dep, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                for word in ("count", "value"):
+                    where = span(text, word, 1)
+                    result = c.request("textDocument/hover", textDocument=dict(uri=uri), position=where["start"])
+                    if ty == "bad":
+                        assert result is None, result
+                    else:
+                        assert result["contents"]["value"] == f"{ty} {word}" and result["range"] == where, result
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def nav_versions(stream):
+    # Always emit the oldest sufficient table, including a NAV5 local
+    # without an inferred binding or a specialization argument table.
+    cases = [(2, "i32 f(i32 n){return n;}"),
+             (3, "T id<T>(T n){return n;} i32 f(){return id::<i32>(1);}"),
+             (4, "i32 f(i32 n){auto x=n;return x;}"),
+             (5, "type A=i32; A f(A n){return n;}"),
+             (5, "i32 f(){const i32 x=42;return x;}")]
+    for version, body in cases:
+        table = command([stream, "--navigation"], ("module test; "+body).encode())
+        assert table.startswith(b"NAV"+bytes([version])), table
+        if version == 5:
+            assert table[4:7] == bytes(3) and b"i32\0" in table
 
 
 def inferred_locals(args, folder, direct):
@@ -2307,6 +2424,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="C100 editor $ ") as name:
         folder = Path(name)
         reference = None
+        nav_versions(stream)
         imports = folder / "import reports 🌙"
         imports.mkdir()
         qualified = None
@@ -2315,6 +2433,8 @@ def main():
             reference = session([args.zero.resolve(), "lsp"], folder, False)
             outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
             inferred_locals([args.zero.resolve(), "lsp"], folder, False)
+            scalar_hovers([args.zero.resolve(), "lsp"], folder, False)
+            scalar_dependency([args.zero.resolve(), "lsp"], imports)
             diagnostic_details([args.zero.resolve(), "lsp"], folder, reference=True)
             syntax_reports([args.zero.resolve(), "lsp"], folder, reference=True)
             dependency_details([args.zero.resolve(), "lsp", "--project", imports], imports, reference=True)
@@ -2338,6 +2458,8 @@ def main():
                 if qualified is not None:
                     assert observed == qualified
             inferred_locals(launch, folder, True)
+            scalar_hovers(launch, folder, True)
+            scalar_dependency([*launch, imports, ROOT, "--graph"], imports)
             if reference is not None:
                 assert actual == reference and symbols == outline
             trivia_edits(launch, folder)

@@ -1885,9 +1885,17 @@ void positionIndex(i32 base,i32 size) {
 // NAV4 appends the checked type to each inferred local declaration.
 // References still link to the declaration by its original name offset.
 const i32 NAV_INFERRED=27;
+// NAV5 distinguishes explicit scalar declarations from auto bindings.
+// Both share the type suffix, but only auto bindings produce hints.
+const i32 NAV_SCALAR=29;
 i32 navNext(i32 record) {
     if (io_read(record)==12) { return record+16; }
     if (io_read(record)==NAV_INFERRED) { return typeEnd(record+13); }
+    if (io_read(record)==NAV_SCALAR) {
+        i32 last=scalarEnd(record+13,false);
+        if (last<0 || io_read(last)!=0) { return -1; }
+        return last+1;
+    }
     return record+13;
 }
 
@@ -1982,10 +1990,11 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     i32 types=0;
     i32 version=io_read(header+3);
     bool inferred=false;
-    if (version==3 || version==4) {
+    bool resolved=false;
+    if (version>=3 && version<=5) {
         if (io_read(end+2)<0) { return -1; }
         types=coord(end);
-        if (types==0 && version==4) { end=end+3; }
+        if (types==0 && version>=4) { end=end+3; }
         else { end=typeTable(end+3,types,limit,header+8388608); }
         if (end<0) { return -1; }
     } else { if (version!=2) { return -1; } }
@@ -2011,8 +2020,12 @@ i32 navigation(i32 slot,i32 base,i32 size) {
             if (low<first || low>start || last>high || high>size) { return -1; }
         }
         if (io_read(end)==NAV_INFERRED) {
-            if (version!=4 || low==start) { return -1; }
+            if (version<4 || low==start) { return -1; }
             inferred=true;
+        }
+        if (io_read(end)==NAV_SCALAR) {
+            if (version!=5 || low==start) { return -1; }
+            resolved=true;
         }
         if (io_read(end)==12) {
             i32 signature=coord(end+13);
@@ -2021,7 +2034,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         previous=last;
         end=next;
     }
-    if (version==4 && !inferred) { return -1; }
+    if ((version==4 && !inferred) || (version==5 && !resolved)) { return -1; }
     positionIndex(base,limit);
     if (slot>=0) {
         set(NAV_SLOT,slot+1);
@@ -2161,9 +2174,9 @@ bool outline(i32 base,i32 size,i32 end) {
     return true;
 }
 
-// NAV4 type strings have already passed typeEnd's display alphabet
-// and length checks. Hover and inlay hints use the same checked bytes.
-void inferredType(i32 decl) {
+// The reader has validated the type spelling under the declaration's
+// own wire grammar. Reuse it for hover, inlay hints and completion.
+void checkedDisplayType(i32 decl) {
     i32 posType=decl+13;
     while (io_read(posType)!=0) { emit(io_read(posType)); posType=posType+1; }
 }
@@ -2183,7 +2196,7 @@ bool inlayHints(i32 base,i32 size,i32 end,i32 first,i32 stop) {
                 any=true;
                 /* {"position": */ lit(8058016495591756155); lit(954734); writePoint(base,size,anchor);
                 /* ,"kind":1,"label":":  */ lit(3563626204461977900); lit(4198959238484791596); lit(531746);
-                inferredType(i); emit(34); emit(125);
+                checkedDisplayType(i); emit(34); emit(125);
             }
         }
         i=navNext(i);
@@ -2204,15 +2217,15 @@ i32 symbolAt(i32 pos,i32 end) {
 void completionItem(i32 base,i32 size,i32 i,i32 start,i32 stop,i32 rangeBase) {
     i32 tag=io_read(i);
     i32 category=completionKind(tag);
-    if (tag==NAV_INFERRED || tag==13) { category=6; }
+    if (tag==NAV_INFERRED || tag==13 || tag==NAV_SCALAR) { category=6; }
     i32 name=coord(i+1);
     i32 last=coord(i+4);
     /* {"label": */ lit(4198959238484791675); sourceText(base+name,base+last);
     /* ,"kind": */ lit(32804096603509036); number(category);
     if (tag==NAV_INFERRED && navNext(i)-i-14<=512) {
-        /* ,"detail": */ lit(2511221951389307180); lit(58); emit(34); inferredType(i); emit(34);
+        /* ,"detail": */ lit(2511221951389307180); lit(58); emit(34); checkedDisplayType(i); emit(34);
     }
-    if (tag==12 || tag==13) {
+    if (tag==12 || tag==13 || tag==NAV_SCALAR) {
         i32 first=coord(i+7);
         i32 limit=name;
         if (tag==12) { limit=coord(i+13); }
@@ -2430,9 +2443,9 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         if (io_read(decl)==12) {
             if (!functionHover(base,base+first,base+coord(decl+13),args)) { return false; }
         } else {
-            if (io_read(decl)==NAV_INFERRED) {
+            if (io_read(decl)==NAV_INFERRED || io_read(decl)==NAV_SCALAR) {
                 emit(34);
-                inferredType(decl);
+                checkedDisplayType(decl);
                 emit(32);
                 hoverBytes(base+coord(decl+1),base+nameEnd);
                 emit(34);
@@ -2538,7 +2551,7 @@ i32 localDeclaration(i32 item,i32 end,i32 base,i32 size) {
         decl=symbolAt(coord(item+7),end);
         if (decl==0 || coord(decl+1)!=coord(item+7)) { return 0; }
     }
-    if (io_read(decl)!=13 && io_read(decl)!=NAV_INFERRED) { return 0; }
+    if (io_read(decl)!=13 && io_read(decl)!=NAV_INFERRED && io_read(decl)!=NAV_SCALAR) { return 0; }
     i32 name=coord(decl+1);
     if (name>=size || coord(decl+7)==name ||
         !identifier(base+name,coord(decl+4)-name,4096)) { return 0; }
