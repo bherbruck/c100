@@ -245,6 +245,8 @@
 - bench/project-reuse.json
 - bench/project-reuse.md
 - bench/project-reuse.py
+- bench/project-scans.json
+- bench/project-scans.md
 - bench/project-scopes.json
 - bench/proof_dependencies.py
 - bench/proof_jobs.py
