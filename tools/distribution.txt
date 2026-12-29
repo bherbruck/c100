@@ -187,6 +187,8 @@
 - bench/map_scaling.rs
 - bench/map_serial.py
 - bench/mesh-edit.json
+- bench/mesh-phases.json
+- bench/mesh-phases.md
 - bench/mesh-results.json
 - bench/mesh-views.json
 - bench/mesh-views.md
@@ -196,6 +198,7 @@
 - bench/mesh.py
 - bench/mesh.rs
 - bench/mesh_edit.py
+- bench/mesh_phases.py
 - bench/mesh_run.c100
 - bench/mesh_views.py
 - bench/mixed-results.md
