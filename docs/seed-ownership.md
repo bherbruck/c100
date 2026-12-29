@@ -185,9 +185,8 @@ i32 main() {
 ```
 
 Requiring `x > 1` on both `Step` and `sub` would make the assignment
-to `change` invalid. For a callback signature containing an array or
-slice of functions, the seed still requires the same element
-declaration on both sides. See [callback storage](seed-callable-fields.md#seed-limits).
+to `change` invalid. The same checks apply to arrays and slices of
+functions in a callback signature. See [callback storage](seed-callable-fields.md#seed-limits).
 
 ## Owned options and results
 
@@ -598,8 +597,9 @@ is not a writable place.
   before taking a narrower subview.
   The borrowed value must be a supported scalar, enum, thin function,
   struct, fixed array, `Option` or `Result`. Pointers to entire arrays
-  support scalar, enum or struct elements and nested rows of those
-  types. Individual thin callback elements can be borrowed separately.
+  support scalar, enum, struct or thin function elements and nested
+  rows of those types. A loan of one element also restricts access to
+  the entire array while that loan is live.
 - Pointer arithmetic, nested pointers and storing pointers in aggregates
   are outside this profile. A synchronous callback may take pointer
   parameters. Use a named function to return an owner.

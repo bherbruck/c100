@@ -1204,10 +1204,9 @@ const i32 WIDE_RANK = 512 + 8192;
 #pure bool objectTypeID(i32 k) { return recordType(k) || arrayType(k) || tagged(k); }
 
 bool addressable(i32 k) {
-    if (k < 0) { return irThin(k); }
     if (tagged(k)) { return true; }
     while (arrayType(k)) { k = arrayElement(k); }
-    return scalar(k) || recordType(k);
+    return scalar(k) || recordType(k) || irThin(k);
 }
 
 i32 addressType(i32 access, i32 item) {
@@ -1219,6 +1218,10 @@ i32 addressType(i32 access, i32 item) {
             // Shift the complete interned rank, preserving the low length byte.
             item = item + 2*TOKEN_CELLS*256;
         } else {
+            // The full callback token band does not fit in a pointer
+            // payload. Intern its signed ID only for a borrowed or owned
+            // row, sharing the compact rank range with nested arrays.
+            if (rank<0) { rank=2*TOKEN_CELLS+rowRank(rank,0); }
             if (enumType(rank)) { rank = 512 + rank - ENUM_BASE; }
             if (recordType(rank)) { rank = 512 + TOKEN_CELLS + rank - STRUCT_BASE; }
             item = ARRAY_BASE + rank * 256 + arrayLength(item) - 1;
@@ -1227,7 +1230,7 @@ i32 addressType(i32 access, i32 item) {
     return PTR_BASE + (access - OWN) * PTR_STRIDE + item;
 }
 
-#pure i32 pointee(i32 ty) {
+i32 pointee(i32 ty) {
     i32 item = (ty - PTR_BASE) % PTR_STRIDE;
     if (item > PTR_CALLBACK) { return PTR_CALLBACK - item; }
     if (item >= POINTER_TAG && item < ARRAY_BASE) { return TAG_BASE + (item - POINTER_TAG); }
@@ -1235,7 +1238,14 @@ i32 addressType(i32 access, i32 item) {
     i32 packed = item - ARRAY_BASE;
     i32 elem = packed / 256;
     if (elem >= 512 + 2*TOKEN_CELLS) {
-        return ARRAY_BASE + (elem-2*TOKEN_CELLS)*256 + packed%256;
+        elem=elem-2*TOKEN_CELLS;
+        // A compact narrow callback row decodes to its ordinary
+        // unborrowed array ID. Leave nested and wide ranks intact.
+        if (elem<WIDE_RANK) {
+            i32 row=unpackElement(elem);
+            if (row<0) { elem=CALLBACK_BASE-row; }
+        }
+        return ARRAY_BASE + elem*256 + packed%256;
     }
     if (elem >= 512 + TOKEN_CELLS) { elem = STRUCT_BASE + elem - 512 - TOKEN_CELLS; }
     else { if (elem >= 512) { elem = ENUM_BASE + elem - 512; } }
@@ -1244,7 +1254,7 @@ i32 addressType(i32 access, i32 item) {
 
 // A thin slot holds a typed C function pointer object. Its address is
 // an object pointer, never a code pointer converted to void *.
-#pure bool objectPointer(i32 k) { return pointer(k) && (objectTypeID(pointee(k)) || pointee(k) < 0); }
+bool objectPointer(i32 k) { return pointer(k) && (objectTypeID(pointee(k)) || pointee(k) < 0); }
 #pure bool ownedPtr(i32 k) { return k >= PTR_BASE && k < PTR_BASE + PTR_STRIDE; }
 #pure bool mutPtr(i32 k) { return k >= PTR_BASE + PTR_STRIDE && k < PTR_BASE + 2 * PTR_STRIDE; }
 #pure bool sharedPtr(i32 k) { return k >= PTR_BASE + 2 * PTR_STRIDE && k < PTR_BASE + 3 * PTR_STRIDE; }
@@ -1406,6 +1416,8 @@ i32 layoutElement(i32 k) {
     return k;
 }
 
+bool callbackSequence(i32 k) { return sequence(k) && element(k)<0; }
+
 // Keep ordinary (non-callable) tags on the exact type-ID path.
 bool callbackTag(i32 k) {
     return tagged(k) && io_get(PATH_BYTES,TAG_LAYOUTS + k - TAG_BASE) != 0;
@@ -1457,7 +1469,8 @@ i32 internTag(i32 a, i32 b, i32 t) {
     set(PATH_BYTES, index + 2, depth + 1);
     set(PATH_BYTES, index + 3, io_get(PATH_BYTES, bucket));
     set(PATH_BYTES, TAG_ORIGINS + n, t);
-    if (a < 0 || b < 0 || callbackTag(a) || callbackTag(b)) {
+    if (a < 0 || b < 0 || callbackSequence(a) || callbackSequence(b) ||
+        callbackTag(a) || callbackTag(b)) {
         set(PATH_BYTES,TAG_LAYOUTS + n,-1);
         set(PATH_BYTES,TAG_SIGNATURES + n,-1);
     }
@@ -1999,7 +2012,8 @@ void recordCall(i32 edge, i32 target, i32 callNode) {
 // Distinct C tag wrappers can exchange values only if their data
 // slots agree and any callback slots have identical checked signatures.
 bool tagSlotShape(i32 a, i32 b) {
-    return a == b || (a < 0 && b < 0) || sameTag(a,b,true);
+    return a == b || (a < 0 && b < 0) || sameTag(a,b,true) ||
+        (sequence(a) && sequence(b) && sequenceConversion(a,b));
 }
 
 // Pointers to tags and callbacks retain their original address and access mode.
@@ -2243,6 +2257,9 @@ bool slotMatch(i32 a, i32 b, bool layout) {
         if ((a-PTR_BASE)/PTR_STRIDE != (b-PTR_BASE)/PTR_STRIDE) { return false; }
         return slotMatch(pointee(a),pointee(b),layout);
     }
+    if (sequence(a) && sequence(b)) {
+        return sequenceConversion(a,b) && slotMatch(element(a),element(b),layout);
+    }
     if (a >= 0 || b >= 0) { return sameTag(a,b,layout); }
     if (callbackRef(a) != callbackRef(b)) { return false; }
     if (!layout && (io_get(LINK,-a-1) != io_get(LINK,-b-1) ||
@@ -2458,27 +2475,30 @@ void ensureSequence(i32 k) {
     set(PATH_BYTES, n, k);
     save(TYPE_COUNT, n + 1);
     if (tagged(k)) { u64 size = layoutCells(k,at()); }
+    // A later hoisted matrix may depend on this row. Emit even a
+    // reused typedef at file scope before its first dependent array.
+    bool hoist=arrayType(k) && cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
+    if (hoist) {
+        if (!newArrayWrapper(k)) { return; }
+        put(261);
+    }
     // Anonymous C structs with equal fields still denote distinct
     // types. Reuse a visible typedef so nested copies and calls through
     // function pointers keep compatible C types, without casts.
-    if (cTranslation() && callbackTag(k)) {
+    if (cTranslation() && (callbackTag(k) || callbackSequence(k))) {
         i = 0;
         while (i < n) {
             i32 prior = io_get(PATH_BYTES,i);
-            if (sameTag(k,prior,true)) {
+            if (slotMatch(k,prior,true)) {
                 /* typedef  */ chars(116121112); chars(101100101); chars(102032000);
                 typeName(prior); typeName(k); line();
+                if (hoist) { put(260); }
                 return;
             }
             i = i + 1;
         }
     }
     if (tagged(k) && declarationOnly(k)) { opaqueType(k); return; }
-    bool hoist=arrayType(k) && cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
-    if (hoist) {
-        if (!newArrayWrapper(k)) { return; }
-        put(261);
-    }
     /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
     chars(116114117); chars(99116123);
     if (tagged(k)) {
@@ -32073,6 +32093,10 @@ void discoverCalls(i32 depth,i32 parentItem) {
             // compare the complete checked signatures in sameInstance.
             i32 key=ty;
             if (ty<0) { key=io_get(ARITY,-ty); }
+            // Equal callback arrays share a bucket even when their
+            // element declaration IDs differ. sameInstance checks the
+            // complete contract and access mode before reusing a body.
+            if (arrayType(ty) && callbackSequence(ty)) { key=arrayLength(ty); }
             if (callbackTag(ty)) { key=payloadDepth(ty); }
             hash = (hash * 257 + key % 1024) % 1024;
             count = count + 1;

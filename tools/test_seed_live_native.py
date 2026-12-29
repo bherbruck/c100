@@ -2594,6 +2594,43 @@ i32 main(){return tick(41);}
                     assert ask("call @6 41")["value"] == result and ask("call @6 0") == trap
 
 
+def callback_rows_reload(exe, source, tools):
+    """Check a change in one nested contract, then in the full interface."""
+    from test_seed_native import ZERO
+
+    original = """module updates;
+type A=fn(i32 n)->i32 #requires(n>0);
+type B=fn(i32 x)->i32 #requires(x>0);
+type Table=A[2];
+type Pair=B[2];
+type Edit=fn(mut Table*)->i32;
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+i32 edit(mut Pair* p){(*p)[1]=inc;return (*p)[1](41);}
+i32 main(){Edit f=edit;Table data=[dec,dec];return f(&mut data);}
+"""
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(original)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            changed = original.replace("n+1", "n+2")
+            source.write_text(changed)
+            assert ask("reload 1")["revision"] == 2
+            prior = ask("call main")
+            assert prior["value"] == 43
+            source.write_text(changed.replace("x>0", "x>1"))
+            row = ask("reload 2")
+            assert not row["ok"] and row["revision"] == 2 and row["diagnostics"][0]["code"] == "E0400", row
+            assert ask("call main") == prior
+            source.write_text(changed.replace(">0", ">1"))
+            row = ask("reload 2")
+            assert not row["ok"] and row["revision"] == 2 and row["error"].startswith("incompatible interface"), row
+            assert ask("call main") == prior
+            source.write_text(changed.replace("n+2", "n+3"))
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main")["value"] == 44
+
+
 def tagged_reload(exe, source, tools):
     from test_seed_native import ZERO
 
@@ -3759,6 +3796,7 @@ def exercise(exe, folder, tools):
     stack_loans(exe, source, tools)
     loan_reload(exe, source, tools)
     tagged_callbacks(exe, source, tools)
+    callback_rows_reload(exe, source, tools)
     tagged_reload(exe, source, tools)
     inline_tag_reload(exe, source, tools)
     borrowed_values(exe, source, tools)
