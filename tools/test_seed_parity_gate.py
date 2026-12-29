@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import unittest
 
+from test_seed_parity import ARRAY_PARAMETERS, accessor_library, sources
 from test_seed_parity import check, enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -15,6 +16,16 @@ IMPORTS = json.loads((DOCS / "import-parity.json").read_bytes())
 
 
 class ParityGate(unittest.TestCase):
+    def test_generated_libraries(self):
+        cases = Counter(data for _, data in sources())
+        for size in (2049, 4096, 4097, 8192):
+            data = f"module app; void f(u8[{size}] a){{}}".encode()
+            self.assertIn(data, ARRAY_PARAMETERS)
+            self.assertEqual(cases[data], 1)
+        accessors = accessor_library()
+        self.assertEqual(cases[accessors], 1)
+        self.assertEqual(accessors.count(b"return access("), 2049)
+
     def test_callable_slot_types(self):
         def row(position, text, **extra):
             return dict(definition=position, type=text, file=None, **extra)
