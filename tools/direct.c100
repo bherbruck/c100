@@ -1461,7 +1461,18 @@ i32 streamPlan(i32 command, i32 cursor) {
             count=3;
         }
     }
-    if (command == TOKENS) { action = TOKEN_SPANS; }
+    if (command == TOKENS) {
+        action=TOKEN_SPANS;
+        // The scanner only sees this file. Accept a shared --root
+        // argument without asking the adapter to open that directory.
+        if (io_read(end+1)>0) {
+            i32 next=limit(end+1);
+            if (next<0 || keyword(end+1,next)!=ROOT) { return 2; }
+            end=limit(next+1);
+            if (end<0) { return 2; }
+            count=4;
+        }
+    }
     if (command==INDEX) {
         if (count==2) { action=CHECKED_INDEX; }
         else { action=BINDINGS; }

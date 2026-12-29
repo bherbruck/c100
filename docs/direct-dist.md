@@ -942,6 +942,10 @@ does not start a C compiler, optimizer, linker or application.
     bin/c100 tokens examples/midpoint.c100
     bin/c100 emit-llvm examples/midpoint.c100 --print-result
 
+The `tokens` command accepts `--root DIR` so callers can share arguments
+with the checker. It reports spans in the given file only. It does not open
+the root, resolve imports or accept a lock.
+
 For an application with imports, supply its root or a lock. With
 `--project` the entry is `main.c100` and the lock argument is a directory.
 

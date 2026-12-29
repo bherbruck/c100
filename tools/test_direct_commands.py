@@ -2050,6 +2050,15 @@ def stream_commands(folder):
         assert actual == result([raw, *expected], status, data)
         if command == "interpret" and status == 0:
             assert actual == (b"-123\n", b"")
+    # A shared root option never opens a graph for a token-only query.
+    source.write_bytes(b"module scan;import unknown;i32 answer(){return 42;}")
+    missing = folder / "no such root"
+    expected = result([BUILD/"c100", "tokens", source, "--root", missing], 0)
+    assert result([cli, "tokens", source], 0) == expected
+    assert result([cli, "tokens", source, "--root", missing], 0) == expected
+    for options in (["--root"], ["--root", ""], ["--root", missing]*2,
+                    ["--root", folder, "--locked", missing]):
+        result([cli, "tokens", source, *options], 2)
     # Inspect checked library IR without inventing a process entry.
     for body in (b"pub i32 inc(i32 n) #requires(n>0){return n+1;}",
                  b"f64 f(f64 a){return a;}", b"i32 f(i32[2] a){return a[0];}",

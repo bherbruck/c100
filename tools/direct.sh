@@ -64,7 +64,7 @@ help_text() {
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 ir --project DIR [--locked PINS]' \
         'c100 ir FILE [--root DIR] [--locked PIN]' \
-        'c100 tokens FILE' \
+        'c100 tokens FILE [--root DIR]' \
         'c100 c-header FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE --c-imports [--root DIR] -o PIN' \
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
