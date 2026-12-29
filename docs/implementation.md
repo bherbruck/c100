@@ -179,7 +179,9 @@ hosted packaging.
   use a bounded Linux process pool, shared mappings and socket pairs.
   The raw isolated modes retain fresh workers per batch. Both preserve
   ordered traps and typed cancellation.
-  [Direct owners](seed-native.md#owned-values-and-loans) use Linux mmap and munmap.
+  [Direct owners](seed-native.md#owned-values-and-loans) use checked C100
+  slot and fallback policy. LLVM implements atomic slot transitions,
+  clearing and Linux mapping calls.
   Hosted strict floats use libm. The [direct scalar float backend](seed-float.md#direct-llvm)
   emits its own integer helper for fused multiply-add.
   Hosted links rely on the platform driver for startup files and libc.
