@@ -42,8 +42,10 @@ example](../examples/seed_library.c100) for synchronous library calls.
 [std.net](net.c100) handles TCP completion and acceptance, partial
 stream transfers and datagram boundaries under an absolute deadline.
 Its `with_connection` helper owns a listener and both ends of a
-local exchange until the handler returns. Applications supply clock,
-readiness and I/O callbacks. [std.dns](dns.c100)
+local exchange until the handler returns. `with_datagrams` owns a pair
+of bound UDP endpoints and releases them even on a failed exchange.
+Applications supply clock, readiness and I/O callbacks.
+[std.dns](dns.c100)
 encodes and checks bounded DNS A queries and authoritative replies.
 See [driver contracts and examples](../docs/seed-platform.md#library-operations)
 for scripted tests and explicit Linux loopback capabilities.

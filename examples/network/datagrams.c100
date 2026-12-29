@@ -31,22 +31,18 @@ bool exchange(i64 server, i64 client, i64 timer) {
            frames.expected(view(input,0,5)) && input[5]==99;
 }
 
-bool serve(i64 server, i64 client) {
+i64 serve_pair(i64 client, i64 server) {
     i64 timer=linux_timer(5);
-    if (timer<0) { return false; }
+    if (timer<0) { return timer; }
     bool ok=exchange(server,client,timer);
-    return linux_close(timer)==0 && ok;
+    i64 closed=linux_close(timer);
+    if (!ok) { return -5; }
+    return closed;
 }
 
 i32 main() {
-    i64 server=linux_datagram();
-    if (server<0) { return 1; }
-    i64 client=linux_datagram();
-    if (client<0) { #check(linux_close(server)==0); return 1; }
-    bool ok=serve(server,client);
-    bool closedClient=linux_close(client)==0;
-    bool closedServer=linux_close(server)==0;
-    #check(closedClient && closedServer);
-    if (ok) { return 0; }
+    auto pair=net.DatagramPair{bind_server:linux_datagram,bind_client:linux_datagram,
+                               close:linux_close,exchange:serve_pair};
+    if (net.with_datagrams(pair)==0) { return 0; }
     return 1;
 }

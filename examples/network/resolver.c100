@@ -36,29 +36,26 @@ bool resolve(net.Datagrams io, i64 client, i64 authority, slice<u8> host, u16 id
     return answer.error==-2 && answer.address==0 && answer.ttl==0;
 }
 
-bool exchange(i64 client, i64 authority) {
+i64 serve_pair(i64 client, i64 authority) {
     auto io=net.Datagrams{clock:linux_clock,wait:linux_wait,send:linux_send,receive:linux_recv};
     u8[9] host=[110,111,100,101,46,116,101,115,116];
     i64 timer=linux_timer(5);
-    if (timer<0) { return false; }
+    if (timer<0) { return timer; }
     auto budget=net.deadline_with(io.clock,2000,timer);
     u8[1] empty=[99];
     i64 got=net.receive_packet(io,client,authority,view_mut(empty,0,1),budget);
-    if (linux_close(timer)!=0 || got!=-125 || empty[0]!=99) { return false; }
-    if (!resolve(io,client,authority,view(host,0,9),4660,true)) { return false; }
+    i64 closed=linux_close(timer);
+    if (got!=-125 || empty[0]!=99) { return -5; }
+    if (closed!=0) { return closed; }
+    if (!resolve(io,client,authority,view(host,0,9),4660,true)) { return -5; }
     host[0]=109;
-    return resolve(io,client,authority,view(host,0,9),4661,false);
+    if (resolve(io,client,authority,view(host,0,9),4661,false)) { return 0; }
+    return -5;
 }
 
 i32 main() {
-    i64 authority=linux_datagram();
-    if (authority<0) { return 1; }
-    i64 client=linux_datagram();
-    if (client<0) { #check(linux_close(authority)==0); return 1; }
-    bool ok=exchange(client,authority);
-    bool a=linux_close(client)==0;
-    bool b=linux_close(authority)==0;
-    #check(a && b);
-    if (ok) { return 0; }
+    auto pair=net.DatagramPair{bind_server:linux_datagram,bind_client:linux_datagram,
+                               close:linux_close,exchange:serve_pair};
+    if (net.with_datagrams(pair)==0) { return 0; }
     return 1;
 }

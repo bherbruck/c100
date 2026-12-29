@@ -275,6 +275,85 @@ i32 main() {
 """
 
 
+# No socket operations. Exercise the same callback contract in the VM
+# and both native levels, including attempts to borrow a duplicate key.
+PAIR_SCRIPT = b"""
+module pairs;
+import std.net;
+i64 server(){return 3;}
+i64 client(){return 8;}
+i64 empty(){return 0;}
+i64 denied(){return -13;}
+i64 unused(){#check(false);return 0;}
+i64 no_close(i64 key){#check(false);return 0;}
+i64 no_exchange(i64 a,i64 b){#check(false);return 0;}
+i64 verify(i64 a,i64 b){#check(a==8 && b==3);return 0;}
+i64 cancel(i64 a,i64 b){return -125;}
+i64 invalid(i64 a,i64 b){return 1;}
+i64 invalid_close(i64 key){return 1;}
+i64 release(i64 key){#check(key==8 || key==3);return 0;}
+i64 first(i64 key){if(key==8){return -4;}#check(key==3);return -9;}
+i64 last(i64 key){if(key==8){return 0;}#check(key==3);return -9;}
+i32 main(){
+    auto pair=net.DatagramPair{bind_server:denied,bind_client:unused,close:no_close,exchange:no_exchange};
+    #check(net.with_datagrams(pair)==-13);
+    pair.bind_server=empty;
+    #check(net.with_datagrams(pair)==-5);
+    pair.bind_server=server;
+    pair.close=first;
+    pair.bind_client=denied;
+    #check(net.with_datagrams(pair)==-13);
+    pair.bind_client=empty;
+    #check(net.with_datagrams(pair)==-5);
+    pair.bind_client=server;
+    #check(net.with_datagrams(pair)==-5);
+    pair.bind_client=client;
+    pair.exchange=cancel;
+    #check(net.with_datagrams(pair)==-125);
+    pair.exchange=invalid;
+    #check(net.with_datagrams(pair)==-5);
+    pair.exchange=verify;
+    #check(net.with_datagrams(pair)==-4);
+    pair.close=last;
+    #check(net.with_datagrams(pair)==-9);
+    pair.close=invalid_close;
+    #check(net.with_datagrams(pair)==-5);
+    pair.close=release;
+    #check(net.with_datagrams(pair)==0);
+    return 0;
+}
+"""
+
+# With only one free slot, the second endpoint must fail. The adapter
+# discards its unpublished descriptor and std.net closes the first.
+PAIR_LIMIT = b"module pressure;\nimport std.net;\n" + declarations(UDP) + b"""
+i64 forbidden(i64 a,i64 b){#check(false);return 0;}
+i32 main(){
+    auto pair=net.DatagramPair{bind_server:linux_datagram,bind_client:linux_datagram,
+                               close:linux_close,exchange:forbidden};
+    i64[15] timers=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize n=0;
+    while(n<15){
+        timers[n]=linux_timer(60000);
+        #check(timers[n]>0);
+        n=n+1;
+    }
+    i32 round=0;
+    while(round<48){
+        #check(net.with_datagrams(pair)==-24);
+        i64 spare=linux_datagram();
+        #check(spare>0 && linux_close(spare)==0);
+        round=round+1;
+    }
+    while(n>0){
+        n=n-1;
+        #check(linux_close(timers[n])==0);
+    }
+    return 0;
+}
+"""
+
+
 # Use three different endpoints. A wrong peer consumes exactly one packet
 # without exposing its bytes. An invalid key never reaches the receive.
 DATAGRAMS = b"module messages;\n" + declarations(UDP) + b"""
@@ -347,8 +426,8 @@ i32 main() {
 
 
 def ipv6(source):
-    return source.replace(b"linux_datagram(", b"linux_datagram6(").replace(
-        b"linux_listen(", b"linux_listen6(")
+    # Replace both direct calls and thin callbacks supplied to std.net.
+    return re.sub(rb"\b(linux_datagram|linux_listen)\b", rb"\g<1>6", source)
 
 
 # Reject incompatible families before any I/O. The queued packet must
@@ -630,7 +709,21 @@ def trace_packets(folder, app, count, v6=False):
     assert calls.count("execve(") == 1 and "open(" not in calls and "openat(" not in calls
     opened = re.findall(r"\b(?:socket|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
     closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
-    assert len(opened) == 3 and sorted(opened) == sorted(closed), (opened, closed)
+    assert len(opened) == 3 and opened[::-1] == closed, (opened, closed)
+
+    # The second bind can fail after the server was acquired. A failed
+    # client close must not cause a retry or skip closing the server.
+    for fault, count in (("socket:error=EMFILE:when=2", 1), ("bind:error=EADDRINUSE:when=2", 2),
+                         ("timerfd_create:error=EMFILE:when=1", 2), ("sendto:error=EIO:when=1", 3),
+                         ("close:error=EIO:when=2", 3)):
+        run(shutil.which("strace"), "-qq", "-o", log, "-e", "inject="+fault, app, status=1)
+        calls = log.read_text()
+        assert calls.count("INJECTED") == 1, calls
+        if count < 3:
+            assert "sendto(" not in calls and "recvfrom(" not in calls
+        opened = re.findall(r"^(?:socket|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
+        attempts = re.findall(r"^close\((\d+)\)", calls, re.M)
+        assert len(opened) == count and opened[::-1] == attempts, (fault, opened, attempts)
 
 
 def main():
@@ -667,6 +760,10 @@ def main():
     exhausted = exhausted.replace(initial, b"@sequence = internal global i64 9223372036854775806\n")
     bounds = command([args.stream, MODE], READ + b"i64 n=linux_read(1,view_mut(a,0,2)); return 0;}")
     scripted = project(args.stream, "--project", SCRIPTED)
+    assert project(args.stream, "--interpret-project", PAIR_SCRIPT) == b"0\n"
+    pair_script = project(args.stream, "--project", PAIR_SCRIPT)
+    pair_limits = [project(args.stream, MODE+"-project", source)
+                   for source in (PAIR_LIMIT, ipv6(PAIR_LIMIT))]
     v6 = [project(args.stream, MODE+"-project", ipv6(source)) for source in (APP, UDP, RESOLVER)]
     v6 += [command([args.stream, MODE], ipv6(source)) for source in (DATAGRAMS, RESOURCES)]
     pressure = [project(args.stream, MODE+"-project", source)
@@ -684,6 +781,9 @@ def main():
 
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             run(build("scripted", scripted))
+            run(build("pair-script", pair_script))
+            for index, ir in enumerate(pair_limits):
+                run(build(f"pair-limit-{index}", ir))
             run(build("resources", resources))
             capped = build("exhausted", exhausted)
             run(capped)
