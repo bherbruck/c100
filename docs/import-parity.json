@@ -1,23 +1,23 @@
 {
   "async": {
-    "debugResult": 41,
+    "debugResult": 42,
     "debugTrap": 7,
-    "matchedResult": 41,
+    "matchedResult": 42,
     "matchedTrap": 7,
-    "nativeResult": 41,
+    "nativeResult": 42,
     "nativeTrap": 7,
-    "verified": 48
+    "verified": 49
   },
   "bindings": {
     "accuracyNames": 3,
-    "api": 786,
+    "api": 794,
     "arenaNames": 2,
-    "calls": 1206,
-    "modules": 477,
-    "projectReferences": 563,
-    "standardReferences": 1234,
-    "symbols": 10023,
-    "taskEvents": 112,
+    "calls": 1218,
+    "modules": 480,
+    "projectReferences": 564,
+    "standardReferences": 1277,
+    "symbols": 10141,
+    "taskEvents": 113,
     "templateNames": 17,
     "templates": 17
   },
@@ -25,10 +25,10 @@
     "callers": 5,
     "inputs": 4
   },
-  "corpusSHA256": "5cadd18f8d4879469786a6820a5e2efc8e90bb3d3e2b12897cf447290b59458e",
+  "corpusSHA256": "5510c75888fa4130b8729d82d80ceaf9a43c43719f8b769d6fe2828ddb9f2f23",
   "counts": {
-    "accepted": 477,
-    "rejected": 992
+    "accepted": 480,
+    "rejected": 1001
   },
   "gaps": [],
   "groups": {
@@ -40,8 +40,8 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 402,
-      "rejected": 992
+      "accepted": 405,
+      "rejected": 1001
     },
     "std": {
       "accepted": 25
@@ -51,10 +51,10 @@
       "accepted": 5
     }
   },
-  "inputs": 1469,
+  "inputs": 1481,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 302
+    "verified": 305
   },
   "llvm": {
     "explicitAdapter": 9,
@@ -72,19 +72,19 @@
   },
   "outcomes": {
     "reference": {
-      "accepted": 477,
-      "rejected": 992
+      "accepted": 480,
+      "rejected": 1001
     },
     "standalone": {
-      "accepted": 477,
-      "rejected": 992
+      "accepted": 480,
+      "rejected": 1001
     }
   },
   "primaryMessages": {
     "E0001": 24,
     "E0100": 377,
     "E0200": 12,
-    "E0301": 510,
+    "E0301": 519,
     "E0302": 19,
     "E0303": 15,
     "E0400": 34,
@@ -93,9 +93,9 @@
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1465,
+    "accepted": 1477,
     "rejected": 4,
-    "spans": 90781
+    "spans": 91611
   },
   "vm": {
     "matchedResult": 150,
