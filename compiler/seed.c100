@@ -1492,6 +1492,13 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
     if (count>ARRAY_CELLS/stride) {
         diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,cast<u64>(count)*cast<u64>(stride));
     }
+    return packedArray(elem,count);
+}
+
+// The caller has checked dimensions, representation and total size.
+// A declaration with a forward record must retain the same packed
+// type after its dependency resolves to a declaration-only layout.
+i32 packedArray(i32 elem,i32 count) {
     if (count>256) {
         i32 rank=8192+rowRank(elem,(count-1)/256);
         return ARRAY_BASE + rank*256 + (count-1)%256;
@@ -1694,7 +1701,17 @@ i32 internTag(i32 a, i32 b, i32 t) {
 // declaration-only cache entry. There are 19 bits above the depth fields.
 const i32 LAYOUT_OK = 2 * ARRAY_CELLS;
 const i32 LAYOUT_ERR = LAYOUT_OK + 1;
+// Never promote a provisional record width to a stored value. A
+// record can fit the logical array budget while exceeding the physical
+// word budget. Its rows are then opaque too, including through tags.
+bool opaqueElement(i32 k) {
+    if (arrayType(k)) { k=sequenceLeaf(k); }
+    if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE)<0; }
+    return nominalTag(k) && rowReady(k) && io_get(PATH_BYTES,tagIndex(k)+2)/4096>=LAYOUT_OK;
+}
+
 bool declarationOnly(i32 k) {
+    if (arrayType(k)) { return opaqueElement(k); }
     if (largeArray(k)) { return true; }
     if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE) < 0; }
     return tagged(k) && io_get(PATH_BYTES,tagIndex(k)+2)/4096 >= LAYOUT_OK;
@@ -1706,6 +1723,18 @@ bool declarationOnly(i32 k) {
 u64 layoutCells(i32 k, i32 site) {
     if (largeArray(k)) { return arrayExtent(k-LARGE_ARRAY_BASE); }
     if (arrayType(k)) {
+        if (opaqueElement(k)) {
+            // The provisional row already fit with unit stride. Verify
+            // the completed logical width without asking for storage.
+            u64 count=1;
+            while (arrayType(k)) {
+                count=count*cast<u64>(arrayLength(k));
+                k=arrayElement(k);
+            }
+            u64 width=layoutCells(k,site);
+            if (width>cast<u64>(ARRAY_CELLS)/count) { reject(200,site); }
+            return width*count;
+        }
         i32 stride = cells(arrayElement(k));
         if (arrayLength(k) > ARRAY_CELLS/stride) { exhausted(site,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayLength(k)*stride); }
         return cast<u64>(arrayLength(k)*stride);
@@ -1939,6 +1968,7 @@ void saveExtent(i32 arrayKey,u64 n) {
 i32 declarationArray(i32 t,i32 elem,u64 n) {
     i32 dimensions=1;
     u64 stride=1;
+    bool opaque=false;
     if (largeArray(elem)) {
         i32 prior=elem-LARGE_ARRAY_BASE;
         stride=arrayExtent(prior);
@@ -1950,8 +1980,9 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             stride=stride*cast<u64>(arrayLength(inner));
             inner=arrayElement(inner);
         }
-        if (tagged(inner) && !nominalTag(inner) &&
-            (rowPayload(inner) || elementClass(inner)==TAG_WIDE)) {
+        opaque=opaqueElement(inner);
+        if (opaque || (tagged(inner) && !nominalTag(inner) &&
+            (rowPayload(inner) || elementClass(inner)==TAG_WIDE))) {
             // Declaration-only tags can exceed the runtime cell type.
             // Check every product before narrowing or publishing a row.
             u64 width=layoutCells(inner,t);
@@ -1963,6 +1994,11 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
     i32 arrayKey=payloadEnd(t)+1;
     if (dimensions>TYPE_EDGES) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(arrayKey+2)); }
     if (n==0 || n>MAX_LAYOUT/stride) { fail(400,start(t),finish(arrayKey+2)); }
+    if (opaque) {
+        checkElement(elem,t);
+        if (stride*n>cast<u64>(ARRAY_CELLS)) { reject(200,t); }
+        return packedArray(elem,cast<i32>(n));
+    }
     if (stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
     saveExtent(arrayKey,stride*n);
     saveExtent(arrayKey+1,n);
@@ -2859,6 +2895,7 @@ void publishSequence(i32 k) {
     set(PATH_BYTES, n, k);
     save(TYPE_COUNT, n + 1);
     if (tagged(k)) { u64 size = layoutCells(k,at()); }
+    if (arrayType(k) && declarationOnly(k)) { opaqueType(k); return; }
     // A later hoisted matrix may depend on this row. Emit even a
     // reused typedef at file scope before its first dependent array.
     bool hoist=(arrayType(k) || (tagged(k) && rowPayload(k) && !declarationOnly(k))) &&
@@ -33764,6 +33801,9 @@ i32 defineCallback(i32 s, i32 depth) {
         i32 item=ty;
         if (pointer(item)) { item=pointee(item); }
         i32 child = defineField(item, depth + 1, s);
+        i32 callbackItem=item;
+        if (sliceType(callbackItem)) { callbackItem=element(callbackItem); }
+        if (arrayType(callbackItem) && declarationOnly(callbackItem)) { reject(200,s); }
         if (height <= child) { height = child + 1; }
         i32 path=typeEdges(ty)+1;
         if (path>TYPE_EDGES) {
@@ -33799,6 +33839,10 @@ i32 defineField(i32 ty, i32 depth, i32 field) {
         // no size yet. Recheck its full width on every array edge, even
         // under a tag or callback. Arrays do not add a layout level.
         i32 child = defineField(sequenceLeaf(ty), depth, field);
+        if (declarationOnly(ty)) {
+            u64 measured=layoutCells(ty,field);
+            return child;
+        }
         // All dimensions have positive lengths. A fitting outer width
         // therefore proves every inner bound. On failure report the
         // innermost overflowing row, as in the recursive layout walk.

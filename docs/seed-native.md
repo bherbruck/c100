@@ -81,8 +81,15 @@ address limit. For example, `type Pair=Option<u8[16385]>[2];` has
 a record, fixed array or tag. The compiler checks each extent and
 discriminant without allocating LLVM storage. Using this row as a
 value, pointer target or view element exceeds the storage budget.
-Arrays of records still have the stored array limit. Tagged elements
-with declaration-only record leaves remain unsupported.
+Arrays of records retain the 16,384-cell limit, including nested and
+tagged record elements. If a record fits that logical bound but
+exceeds 1,023 storage words, its enclosing rows also remain
+declaration-only. For example, given `struct Entry {u64[1024] data;};`,
+an unused `Option<Entry>[2]` row has 2,050 logical cells. Neither
+the inactive `None` branch nor a pointer or slice can be used to
+materialize the row. An element that combines an oversized array
+branch with a pending record layout remains unsupported.
+
 Each byte counts as one logical cell. Against the function's 1,024
 temporary slots the checker charges an identifier and one slot per
 copied cell. Record and array temporaries use their packed

@@ -201,6 +201,16 @@ def resources(cli, zero):
             ref, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
             assert d["code"] == ref["code"] == "E0400", (body, d)
             assert (d["start"], d["end"]) == (ref["start"], ref["end"]), (body, d, ref)
+        # A record may fit in logical cells but exceed 1023 words.
+        # Its enclosing row never becomes a stored or callable slot.
+        entry_record = "struct Entry{u64[1024] data;};"
+        arrays_ok("type Table=Entry[16];" + entry_record)
+        arrays_ok("type Rows=Option<Entry>[1];" + entry_record)
+        arrays_ok("type Table=Option<Entry>[8];struct Entry{u64[1023] head;u64[1024] tail;};")
+        arrays_ok("struct Box{Option<Entry[2]>[3] rows;};" + entry_record)
+        for decl in ("type Table=Entry[17];", "type Table=Option<Entry>[16];",
+                     "type Table=Option<Entry>[2];type Use=fn(Table)->i32;"):
+            assert check(entry_record + decl)["code"] == "E0200"
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
