@@ -281,9 +281,9 @@ pipeline() {
     if [ "${C100_OPT:-}" != off ]; then
         case ${C100_OPT:-} in
             '')
-                name=${codegen##*/}
-                case $name in
-                    llc|llc-[0-9]*) candidate=${codegen%/*}/opt${name#llc} ;;
+                pipeline_base=${codegen##*/}
+                case $pipeline_base in
+                    llc|llc-[0-9]*) candidate=${codegen%/*}/opt${pipeline_base#llc} ;;
                     *) fail 'set C100_OPT to a matching opt executable or off for codegen only' ;;
                 esac
                 [ -x "$candidate" ] || fail 'missing matching opt beside llc. Set C100_OPT to its path or off for codegen only' ;;
