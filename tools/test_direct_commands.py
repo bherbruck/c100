@@ -6021,7 +6021,14 @@ def rooted_bench_commands(folder):
         rooted, locked = ("--root", root), ("--locked", pin)
         edit = ("--replace", "inc(n)+2", "inc(n)+4")
         call = ("--samples", "1", "--warmup", "0", "--call", "go", "39")
-        subprocess.run([cli, "lock", src, *rooted, "-o", pin], cwd=work, check=True, env=env)
+        # Publishing a lock requires identity checks. Keep stat off
+        # the benchmark PATH and require failure before publication.
+        lock = [cli, "lock", src, *rooted, "-o", pin]
+        refused = subprocess.run(lock, cwd=work, capture_output=True, env=env)
+        assert refused.returncode == 2 and not pin.exists() and not refused.stdout, refused
+        (tools / "stat").symlink_to(shutil.which("stat"))
+        subprocess.run(lock, cwd=work, check=True, env=env)
+        (tools / "stat").unlink()
 
         def run(*args, failure=False, change=None):
             watched = (src, dep, leaf, pin)
