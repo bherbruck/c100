@@ -17,6 +17,65 @@ def inventory(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def standard_inventory(folder, install, source, env):
+    """Neither installed nor explicit upgrade inputs may lose a hidden module."""
+    cli = install / "bin/c100"
+    dest = folder / "unexpected installation"
+    archive = folder / "unexpected archive.tar.gz"
+    decoy = source / "build" / (NAME + ".tar")
+
+    def reject(command, cwd, reason=b"unexpected hidden standard source", **overrides):
+        p = subprocess.run(command, cwd=cwd, env={**env, **overrides}, capture_output=True, timeout=15)
+        assert p.returncode == 2 and reason in p.stderr and not p.stdout, (command, p)
+        assert not dest.exists() and not archive.exists() and not (source / "called").exists()
+        assert decoy.read_bytes() == b"previous archive"
+        assert not list(folder.rglob(".ir-dist.*")) and not list(folder.rglob(".c100.*"))
+
+    # In the source checkout the direct CLI is tools/direct.sh, whereas
+    # self-rebuild and default dist must use the installation itself.
+    for tree in (install, source):
+        for name in (".hidden.c100", ".c100", ".dangling.c100"):
+            extra = tree / "std" / name
+            if name == ".dangling.c100":
+                extra.symlink_to("absent")
+            else:
+                extra.write_bytes((tree / "std/math.c100").read_bytes())
+            try:
+                if tree == install:
+                    reject([cli, "self-rebuild", "--verify"], folder)
+                    reject([cli, "self-rebuild", "-o", dest], folder)
+                    reject([cli, "dist", "-o", archive], folder)
+                else:
+                    reject([cli, "dist", "--from", source, "-o", archive], folder)
+                    reject(["/bin/sh", "tools/package-ir.sh", "--from-installed", install], source)
+            finally:
+                extra.unlink()
+
+    # Introduce a file or change an already copied module during staging.
+    # Reject before invoking a backend, even when the original copy passed.
+    shim = folder / "staging"
+    shim.mkdir()
+    cp = shim / "cp"
+    cp.write_text("""#!/bin/sh
+set -eu
+"$REAL_CP" "$@"
+if [ "$2" = std/math.c100 ]; then printf ' ' >> "$CHANGE"; fi
+""")
+    cp.chmod(0o700)
+    for name, reason in ((".late.c100", b"unexpected hidden standard source"),
+                         ("math.c100", b"changed standard source std/math.c100")):
+        file = install / "std" / name
+        saved = file.read_bytes() if file.exists() else None
+        try:
+            reject([cli, "self-rebuild", "-o", dest], folder, reason, REAL_CP=shutil.which("cp"),
+                   PATH=str(shim)+os.pathsep+env["PATH"], CHANGE=str(file), C100_LLC="/missing")
+        finally:
+            if saved is None:
+                file.unlink(missing_ok=True)
+            else:
+                file.write_bytes(saved)
+
+
 def upgrade_failures(folder, install, env):
     # A trusted source tree and a separately selected installation.
     # Leave unusable local stages to catch any implicit fallback.
@@ -32,6 +91,7 @@ def upgrade_failures(folder, install, env):
         exe.write_text("#!/bin/sh\n: >called\nexit 1\n")
         exe.chmod(0o700)
 
+    standard_inventory(folder, install, source, env)
     picked = folder/"earlier $ installation"
     (picked/"bin").mkdir(parents=True)
     planner = picked/"bin/c100-plan"

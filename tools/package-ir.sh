@@ -93,13 +93,28 @@ std/text.c100
 std/url.c100
 std/utf8.c100
 std/ws.c100'
-[ ! -L std ] && [ -d std ] || fail "invalid standard library"
-set -- std/*.c100
-for file in $stdlib; do
-    if [ "$#" -eq 0 ] || [ "$1" != "$file" ]; then fail "expected $file"; fi
-    shift
-done
-[ "$#" -eq 0 ] || fail "unexpected standard source"
+standard_inventory() {
+    [ ! -L std ] && [ -d std ] || fail "invalid standard library"
+    # A leading dot never matches '*'. The literal suffix alone needs
+    # its own check. Include dangling links in the observed inventory.
+    for file in std/.*.c100 std/.c100; do
+        if [ -e "$file" ] || [ -L "$file" ]; then fail "unexpected hidden standard source"; fi
+    done
+    set -- std/*.c100
+    for file in $stdlib; do
+        if [ "$#" -eq 0 ] || [ "$1" != "$file" ]; then fail "expected $file"; fi
+        shift
+    done
+    [ "$#" -eq 0 ] || fail "unexpected standard source"
+}
+standard_snapshot() {
+    standard_inventory
+    for file in $stdlib; do
+        [ ! -L "$file" ] && [ -f "$file" ] &&
+            cmp -s "$file" "$work/$file" || fail "changed standard source $file"
+    done
+}
+standard_inventory
 # Pin the shipped case inventory independently of the JSON being tested.
 # Never let an omitted test and its removed manifest entry agree silently.
 corpus='tests/cases/add_overflow.c100
@@ -184,6 +199,8 @@ for file in $sources $samples $network $more_samples $stdlib $corpus tests/manif
     cp -P "$file" "$work/$file"
     [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid copy $file"
 done
+# Detect a change during staging before running a compiler.
+standard_snapshot
 
 # Use stdin and a fixed target to avoid including a random temporary
 # source name in the ELF. Keep the complete IR for comparison.
@@ -441,6 +458,7 @@ if [ -n "$self" ]; then
     { printf D; cat "$work/output.gz"; } > "$work/decode"
     "$work/gzip" --archive < "$work/decode" > "$work/decoded" || fail 'gzip verification failed'
     cmp "$work/output" "$work/decoded" >&2 || fail 'gzip content mismatch'
+    standard_snapshot
     if [ -n "$dist" ]; then
         [ "$finish" = 85 ] || fail 'incomplete archive plan'
     elif [ -n "$installed" ]; then
@@ -466,6 +484,7 @@ if [ -n "$self" ]; then
     fi
     exit 0
 fi
+standard_snapshot
 if [ "$check" = 1 ]; then
     cmp "$out" "$work/output" >&2
 else
