@@ -112,8 +112,8 @@ execution and verification flags for check-only operation. The
 [report](import-parity.json) records the corpus digest, counts by source
 group and the input origin of each check difference.
 
-The [0.160 comparison](0.160.md#comparison-with-the-independent-bootstrap)
-found no checker differences in 1,184 individual inputs and 1,469 graphs.
+The [0.161 comparison](0.161.md#comparison-with-the-independent-bootstrap)
+found no checker differences in 1,191 individual inputs and 1,481 graphs.
 The separate `arrayCapacity` probes cover the [0.153 array parameter gap](0.153.md#array-parameter-capacity-gap).
 At that release the installed compiler rejected 2,049 and 4,096 cells,
 while the independent bootstrap accepted both.
