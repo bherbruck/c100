@@ -3125,8 +3125,13 @@ EOF
         printf '\000%s%s%s\000' "$kind" "$status" "$target" |
             "$bin/c100-plan" --lock-project 3< "$work/report" 4< "$work/diagnostics" 5< "$canonical" \
                 > "$work/checked" || verdict=$?
-        if [ -s "$work/diagnostics" ]; then cat "$work/diagnostics" >&2; fi
-        if [ "$verdict" = 3 ]; then exit 1; fi
+        case $verdict in
+            3|4)
+                [ -s "$work/checked" ] || fail 'missing schedule diagnostic'
+                cat "$work/checked" >&2
+                if [ "$verdict" = 3 ]; then exit 1; fi
+                exit 2 ;;
+        esac
         [ "$verdict" -le 1 ] && [ -s "$work/checked" ] || fail 'invalid schedule report'
         if [ "$project" = 61 ]; then
             project_current

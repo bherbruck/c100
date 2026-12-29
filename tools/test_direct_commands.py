@@ -438,16 +438,16 @@ def schedule_parser(planner):
             attached(b"\0n",bad)
         attached(b"\0T0race\0",report(trace),b"",expected=trace)
         attached(b"\0T1race\0",report(long_trace),b"",expected=long_trace)
-        attached(b"\0T1race\0",b"",b"E0400 at [0,1)\n",status=3)
-        attached(b"\0T0race\0",report(trace),b"unexpected")
-        attached(b"\0T1race\0",report(prop),b"unexpected")
+        attached(b"\0T1race\0",b"",b"E0400 at [0,1)\n",status=3,expected=b"E0400 at [0,1)\n")
+        attached(b"\0T0race\0",report(trace),b"unexpected",status=4,expected=b"unexpected")
+        attached(b"\0T1race\0",report(prop),b"unexpected",status=4,expected=b"unexpected")
         attached(prefix,trace,b"",packet,expected=b'{"reproduced":true,"trace":'+trace+b'}\n')
         attached(prefix,prop,b"",packet,status=1,expected=b'{"reproduced":false,"trace":'+prop+b'}\n')
         for bad in (None,".",packet[:-1],packet+b"\0",packet.replace(b"--seed",b"--blah"),
                     packet.replace(b"10000",b"1000",1),packet.replace(b"2a",b"2b",1),
                     packet.replace(str(maximum).encode(),b"0",1),words+b"\n"+trace):
             attached(prefix,trace,b"",bad)
-        attached(prefix,trace,b"x",packet)
+        attached(prefix,trace,b"x",packet,status=4,expected=b"x")
         attached(prefix,trace+b"\0",b"",packet)
 
     def trial(payload,tail,expected=2):
@@ -4510,6 +4510,23 @@ printf '\000' >&2
             rejected = subprocess.run([cli,"schedule",source,"run"],
                 env=dict(env,PATH="",CAT=shutil.which("cat")),capture_output=True,timeout=10)
             assert rejected.returncode==2 and not rejected.stdout,rejected
+        # A producer may claim source rejection without a trace.
+        # Require the same complete diagnostic for both private routes.
+        noise = root / "noise"
+        engine.write_text('#!/bin/sh\ncat "$NOISE" >&2\nexit 1\n')
+        for args in (("--save", refused), ("--replay", saved)):
+            for err in (b"tool failure\n", b"E0400 at [5,1)\n", b"E0400 at [1,5)",
+                        b"E0400 at [1,5)\nextra\n", b"E0400 at [1,4194305)\n",
+                        b"E0400 at [1,5)\n\x00", b"\x1b[2J", b"x"*4096, b"x"*4097):
+                noise.write_bytes(err)
+                result = subprocess.run([cli,"schedule",source,"run",*args],
+                                        env=dict(env,NOISE=str(noise)),capture_output=True,timeout=10)
+                assert result.returncode == 2 and not result.stdout, result
+                if len(err) > 4096 or b"\0" in err or b"\x1b" in err:
+                    assert err not in result.stderr
+                else:
+                    assert result.stderr == err
+                assert saved.read_bytes() == original and not refused.exists()
         engine.write_text('#!/bin/sh\ncat "$PRODUCER"\nexit "$STATUS"\n')
         # A bad regeneration is a tool failure. It must not become a JSON
         # mismatch or change the original witness.

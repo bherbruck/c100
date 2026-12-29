@@ -3244,7 +3244,12 @@ the trace and budget. A malformed, incomplete or extra report exits 2
 without printing a trial result or publishing a witness. The launcher
 uses GNU `ln` for exclusive publication in the destination directory.
 A failed trial or limit still produces a witness and exits 1. A rejected
-source exits 1 with a diagnostic and no witness.
+source exits 1 with a diagnostic and no witness. For both saved
+trials and replay, the planner accepts this outcome only with an empty
+report and a complete diagnostic with an ordered byte span. Other
+diagnostics indicate tool failure (exit 2). The launcher displays only
+the planner's checked copy of up to 4,096 printable ASCII bytes and line
+feeds. Binary and oversized diagnostic streams are discarded.
 
 Replay uses GNU `dd` to snapshot at most 2,000,001 bytes. The planner
 rejects files larger than 2,000,000 bytes, duplicate or unknown fields

@@ -6066,8 +6066,16 @@ i32 scheduleFiles(bool replay) {
     i32 error=plannerFile(4);
     if (error<0) { return 2; }
     if (error!=io_read(-2)) {
-        if (status==1 && first==error-1) { return 3; }
-        return 2;
+        // Only a complete rejection can stand in for a report.
+        // Keep bounded printable tool errors on a separate failure path.
+        i32 end=io_read(-2);
+        if (!trialText(error,end)) { return 2; }
+        bool rejected=status==1 && first==error-1 && io_read(end-1)==10 &&
+            trialRejection(error,end);
+        copyRange(error,end);
+        if (io_finish()!=0) { return 2; }
+        if (rejected) { return 3; }
+        return 4;
     }
     if (!replay) { return scheduleBody(first,error-1,status,selected,false); }
     if (status!=0) { return 2; }
@@ -9778,6 +9786,16 @@ bool bindingCapacity(i32 first,i32 end) {
     return p>0 && io_read(p)==41 && p+1==end;
 }
 
+bool trialText(i32 p,i32 end) {
+    if (p<0 || end<p || end-p>4096) { return false; }
+    while (p<end) {
+        i32 c=io_read(p);
+        if (c!=10 && (c<32 || c>126)) { return false; }
+        p=p+1;
+    }
+    return true;
+}
+
 // The VM and proof reader can reject source before producing a
 // report. Require one complete diagnostic with an ordered byte span.
 // Resource limits may supply their measured counts on another line.
@@ -9814,7 +9832,7 @@ i32 privateTrial() {
     i32 error=plannerFile(3);
     if (error!=5) { return 2; }
     i32 report=plannerFile(4);
-    if (report<=error || report>error+4097) { return 2; }
+    if (report<=error || !trialText(error,report-1)) { return 2; }
     if (report==error+1) {
         if (io_read(-2)<=report) { return 2; }
         return 100;
@@ -9834,11 +9852,8 @@ i32 privateTrial() {
 i32 trialDiagnostic(i32 role) {
     if (io_read(0)!=0 || io_read(1)!=role) { return 2; }
     i32 stop=2;
-    while (io_read(stop)>0) {
-        i32 c=io_read(stop);
-        if (stop>=4098 || (c!=10 && (c<32 || c>126))) { return 2; }
-        stop=stop+1;
-    }
+    while (stop<4099 && io_read(stop)>0) { stop=stop+1; }
+    if (!trialText(2,stop)) { return 2; }
     i32 end=endDigits(stop+1);
     i32 status=natural(stop+1,end);
     if (io_read(stop)!=0 || status<0 || status>255 ||
