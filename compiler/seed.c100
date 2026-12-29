@@ -9380,6 +9380,9 @@ void unitStep(i32 t, i32 x, bool up) {
         }
         p = reg(p);
     }
+    if (!safe && !up && x==0 && jsonDiscovery() && resetTrial(t)) {
+        set(VM_FRAME,JSON_REFUTATION,t);
+    }
     if (!safe && up) {
         if (jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
         pendingProof(TERM_OVERFLOW,t,finish(t));
@@ -9667,21 +9670,51 @@ bool stalledTrial(i32 loop) {
     if (body!=clause+4 || kind(body)!=123 || kind(body-2)!=ID) { return false; }
     i32 p=body+1;
     if (p<at() && kind(p)==ID) {
-        if (at()-p<4 || equal(p,body-2)!=1 || kind(p+1)!=61 ||
-            kind(p+2)!=ID || equal(p+2,body-2)!=1) { return false; }
+        if (at()-p<4 || equal(p,body-2)!=1 || kind(p+1)!=61) { return false; }
+        i32 operand=p+2;
         p=p+3;
         if (p<at() && kind(p)!=59) {
-            if (at()-p<3 || kind(p+1)!=INT) { return false; }
-            u64 n=magnitude(p+1,0);
+            if (at()-p<3) { return false; }
+            i32 literalAt=p+1;
+            if (kind(operand)==INT && kind(p)!=45) {
+                literalAt=operand;
+                operand=p+1;
+            }
+            if (kind(literalAt)!=INT) { return false; }
+            u64 n=magnitude(literalAt,0);
             if (!(((kind(p)==43 || kind(p)==45) && n==0) ||
                 (kind(p)==42 && n==1))) { return false; }
             p=p+2;
         }
+        if (kind(operand)!=ID || equal(operand,body-2)!=1) { return false; }
         if (p>=at() || kind(p)!=59) { return false; }
         p=p+1;
     }
     if (!((p+1==at() && kind(p)==125 && reg(LOOPS)==0) ||
         (p==at() && kind(p)==CONTINUE && reg(LOOPS)==1))) { return false; }
+    i32 test=io_get(VM_FRAME,jsonTable()+JSON_TRIAL_TEST);
+    return trialGuard(test,loop,0,false)==1 || trialGuard(test,loop,0,true)==1;
+}
+
+// A product by zero followed immediately by a decrement traps on
+// the first iteration, provided an actual input reaches the body.
+// Match both assignments and refuse intervening control flow.
+bool resetTrial(i32 t) {
+    i32 loop=reg(LOOP_TOKEN);
+    i32 s=reg(CURRENT);
+    if (loop==0 || reg(LOOPS)!=1 || !terminating(s) || reg(INVARIANTS)!=0 ||
+        io_get(ARITY,s-1)!=0 || !trialPrefix(s,loop) || at()!=t+2 ||
+        kind(t+2)!=59 || reg(LAST_EXPR)!=t) { return false; }
+    i32 p=io_get(PUBLIC,loop)+1;
+    if (p!=reg(VARIANT)+5 || p+9!=t || kind(p-1)!=123 || kind(p-3)!=ID ||
+        kind(p+1)!=61 || kind(p+3)!=42 || kind(p+5)!=59 || kind(p+7)!=61 ||
+        kind(p)!=ID || kind(p+6)!=ID || kind(p+8)!=ID ||
+        equal(p,p-3)!=1 || equal(p,p+6)!=1 || equal(p,p+8)!=1) { return false; }
+    i32 factor=p+2;
+    i32 zero=p+4;
+    if (kind(factor)==INT) { zero=p+2; factor=p+4; }
+    if (kind(factor)!=ID || equal(p,factor)!=1 || kind(zero)!=INT ||
+        magnitude(zero,0)!=0) { return false; }
     i32 test=io_get(VM_FRAME,jsonTable()+JSON_TRIAL_TEST);
     return trialGuard(test,loop,0,false)==1 || trialGuard(test,loop,0,true)==1;
 }
@@ -9871,6 +9904,23 @@ i32 rangeExpr(i32 t, i32 depth) {
         }
     }
     rangeRequire(integerWidth(valueType(t)) > 0);
+    // Both operands have been checked, including any nested traps.
+    // Preserve snapshots through neutral operations. Multiplication
+    // by zero yields the exact zero key, never the other operand.
+    if (reg(VARIANT)!=0 && (k==43 || k==45 || k==42)) {
+        if (literalKey(y) && keyNumber(y)==0) {
+            if (k==42) { return 0; }
+            return x;
+        }
+        if (k!=45 && literalKey(x) && keyNumber(x)==0) {
+            if (k==42) { return 0; }
+            return y;
+        }
+        if (k==42) {
+            if (literalKey(y) && keyNumber(y)==1) { return x; }
+            if (literalKey(x) && keyNumber(x)==1) { return y; }
+        }
+    }
     if (k == 45) {
         if (kind(b) == INT && magnitude(b, 0) == 1) { unitStep(t, x, false); }
         else {
@@ -26445,7 +26495,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         if (code==700) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); }
         else { i32 op=kind(io_get(VM_FRAME,JSON_REFUTATION));
         if (op==DECREASES) { /* decreases refuted */ irText2(8343990395253355236,56743215391930656); return; }
-        if (op==43 || op==42) { /* overflow refuted */ irText2(2373325975306468207,443306370249458); return; }
+        if (op==43 || op==42 || op==45) { /* overflow refuted */ irText2(2373325975306468207,443306370249458); return; }
         if (op==ENSURES) {
             /* ensures refuted */ irText2(8233089395364525925,3463331017573);
         } else { /* nonzero divisor refuted */ irText3(7224265929844832238,7342137977058524009,27057273574); } }

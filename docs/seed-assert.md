@@ -149,6 +149,12 @@ justifies a smaller increment such as `(x - 4) + 1`. A tag on the
 equality prevents using a wider addition as evidence for a narrower
 operation. Facts refer to the operand values at that program point.
 
+Adding or subtracting zero and multiplying by one preserve the current
+unsigned value. They can precede a genuine decrement. Multiplication by
+zero resets the value, so a subsequent decrement needs a new lower
+bound. The checker still verifies both operands of the multiplication.
+For example, `(n - 2) * 0` can trap when `n == 1`.
+
 Unsigned division by a constant greater than one gives strict progress
 only when the dividend is positive. Modulo by a positive divisor
 produces a result below the divisor, which proves progress if the
@@ -186,6 +192,12 @@ subtracting zero, and multiplying by one preserve the measure. A
 `continue` immediately after the assignment also reaches the backedge.
 Entry contracts, invariants, earlier control flow and additional writes
 exclude this replay. An unsuccessful trial cannot establish termination.
+
+The same first-guard trials also cover a counter multiplied by zero
+and immediately decremented by one. If a trial reaches both assignments,
+the subtraction gets an `overflow refuted` diagnostic. The order of the
+two factors does not affect this witness. Intervening statements, entry
+contracts or an unverified guard prevent this refutation.
 
 Inside loops the forward checker can exclude a return after a Boolean
 literal or an exact unsigned comparison rules out its branch. The loop

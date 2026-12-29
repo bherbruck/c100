@@ -1984,6 +1984,7 @@ def stalled_backedge(cli, zero):
         for condition, assignment in (("n>0", ""), ("n>=4", "n=n;"), ("n>0", "n=n-0;"),
                                       ("n==0", "n=n-0;"), ("n<2", "n=n-0;"),
                                       ("n>0", "n=n+0;"), ("n>0", "n=n*1;"),
+                                      ("n>0", "n=0+n;"), ("n>0", "n=1*n;"),
                                       ("n>1", "n=n-0;continue;")):
             code = ("module stalled;/* λ */#terminates void f(u8 n){while(" +
                     condition + ")" + clause + "{" + assignment + "}}")
@@ -2002,6 +2003,10 @@ def stalled_backedge(cli, zero):
                      "{while(n==42)#decreases(n){n=n-0;}}",
                      "{while(n>0)#decreases(n){if(n>1){n=n-1;continue;}n=n-0;}}",
                      "{while(n>0)#decreases(n){n=n/1;}}",
+                     "{while(n==42)#decreases(n){n=0*n;n=n-1;}}",
+                     "{n=0;while(n>0)#decreases(n){n=n*0;n=n-1;}}",
+                     "{while(n>0)#decreases(n){if(n>0){break;}n=n*0;n=n-1;}}",
+                     "#requires(n==0){while(n>0)#decreases(n){n=0*n;n=n-1;}}",
                      "{while(n>0)#decreases(n){n=n-0;n=n-1;}}"):
             src.write_text("module stalled;#terminates void f(u8 n)" + body)
             p = subprocess.run([cli, "check", src, "--json"], capture_output=True, timeout=10)
@@ -2023,6 +2028,12 @@ def byte_progress(stream):
     for c in (0, 1, 2, 4, 255):
         updates.append((f"n/{c}", lambda n, c=c: n//c if c else -1))
         updates.append((f"n%{c}", lambda n, c=c: n%c if c else -1))
+    # An identity can precede a real decrement. The two zero products
+    # instead reach zero immediately and cannot justify subtraction.
+    for neutral in ("n-0", "n+0", "0+n", "1*n", "n*1"):
+        updates.append((f"({neutral})-1", lambda n: n-1))
+    updates.extend([("n*0", lambda n: 0), ("0*n", lambda n: 0),
+                    ("(n*0)-1", lambda n: -1), ("(0*n)-1", lambda n: -1)])
     passed = failed = 0
     for op in (">", ">="):
         for c in (0, 1, 2, 3, 4, 253, 254, 255):
@@ -2041,7 +2052,7 @@ def byte_progress(stream):
                 else:
                     assert p.stderr.startswith(b"E0700 at ["), (program, p)
                     failed += 1
-    assert (passed, failed) == (160, 245), (passed, failed)
+    assert (passed, failed) == (258, 282), (passed, failed)
 
 
 def decreasing_strides(cli, zero):
@@ -2079,6 +2090,20 @@ i32 main(){
                     ("n>0", "n%2", False)):
                 compare(f"module strides;#terminates {ty} f({ty} n){{while({condition})"
                         f"#decreases(n){{n={update};}}return n;}}", valid)
+            for rhs in ("n-0", "0+n", "n+0", "1*n", "n*1", "0*n", "n*0"):
+                reset = rhs in ("0*n", "n*0")
+                for tail in ("", "n=n-1;"):
+                    compare(f"module strides;#terminates void f({ty} n){{while(n>0)"
+                            f"#decreases(n){{n={rhs};{tail}}}}}", reset != bool(tail))
+        # Even a zero product evaluates both operands. Rebinding a factor
+        # or offset must lose the previous identity.
+        for body in ("n=(n+1)*0;", "n=0*(n/0);", "n=(n-2)*0;", "n=0*(n-2);",
+                     "u8 z=0;z=1;n=n+z;n=n-1;", "u8 d=1;d=0;n=n*d;n=n-1;"):
+            src.write_text("module strides;#terminates void f(u8 n){while(n>0)"
+                           "#decreases(n){" + body + "}}")
+            for exe in (zero, cli):
+                report = json.loads(run(exe, "check", src, "--json", status=1))
+                assert report["diagnostics"][0]["code"] == "E0700", (body, report)
         # Reassigning the divisor or decrement invalidates the old snapshot.
         for update in ("n=n-0;", "n=n/0;", "u32 d=2;d=0;n=n-d;", "u32 d=2;d=1;n=n/d;",
                        "u32 d=2;d=3;n=n-d;", "n=n-2;n=n+2;"):
