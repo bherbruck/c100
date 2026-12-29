@@ -10,13 +10,13 @@
   },
   "bindings": {
     "accuracyNames": 3,
-    "api": 817,
+    "api": 819,
     "arenaNames": 2,
-    "calls": 1233,
-    "modules": 519,
-    "projectReferences": 579,
+    "calls": 1235,
+    "modules": 525,
+    "projectReferences": 580,
     "standardReferences": 1277,
-    "symbols": 10206,
+    "symbols": 10212,
     "taskEvents": 117,
     "templateNames": 17,
     "templates": 17
@@ -25,10 +25,10 @@
     "callers": 5,
     "inputs": 4
   },
-  "corpusSHA256": "21f670eed7a8803a24578254b5d2a6a1f6ef73e27156c9a1e2222b78ed5bf81f",
+  "corpusSHA256": "f53cba0c49ca7a73e308a63798594c3a9b2440d83ea49e4495af709024efd2f5",
   "counts": {
-    "accepted": 519,
-    "rejected": 1183
+    "accepted": 525,
+    "rejected": 1218
   },
   "gaps": [],
   "groups": {
@@ -40,8 +40,8 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 444,
-      "rejected": 1183
+      "accepted": 450,
+      "rejected": 1218
     },
     "std": {
       "accepted": 25
@@ -51,40 +51,40 @@
       "accepted": 5
     }
   },
-  "inputs": 1702,
+  "inputs": 1743,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 338
+    "verified": 343
   },
   "llvm": {
     "explicitAdapter": 9,
-    "verified": 172
+    "verified": 173
   },
   "messageDifferences": [],
   "mode": "imports",
   "nativeO0": {
-    "matchedResult": 156,
+    "matchedResult": 157,
     "matchedTrap": 16
   },
   "nativeO2": {
-    "matchedResult": 156,
+    "matchedResult": 157,
     "matchedTrap": 16
   },
   "outcomes": {
     "reference": {
-      "accepted": 519,
-      "rejected": 1183
+      "accepted": 525,
+      "rejected": 1218
     },
     "standalone": {
-      "accepted": 519,
-      "rejected": 1183
+      "accepted": 525,
+      "rejected": 1218
     }
   },
   "primaryMessages": {
     "E0001": 24,
-    "E0100": 438,
+    "E0100": 454,
     "E0200": 12,
-    "E0301": 640,
+    "E0301": 659,
     "E0302": 19,
     "E0303": 15,
     "E0400": 34,
@@ -98,12 +98,12 @@
   },
   "secondaryDifferences": [],
   "tokens": {
-    "accepted": 1698,
+    "accepted": 1739,
     "rejected": 4,
-    "spans": 97898
+    "spans": 98295
   },
   "vm": {
-    "matchedResult": 156,
+    "matchedResult": 157,
     "matchedTrap": 16
   }
 }
