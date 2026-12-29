@@ -3977,7 +3977,38 @@ Subsequent failed edits keep the old native image. Use `--extend` to
 allow private additions. The file server accepts its options in any
 order after the session name. The raw forms are `--serve NAME FILE`
 and `--serve-watch NAME FILE`, optionally followed by the two absolute
-tool paths, then the optional certificate triple.
+tool paths, then the optional proof arguments.
+
+**Fresh evidence in a named session**
+
+Use `--derive-cert FUNCTION[@RULE]` on a file or project server to
+derive and replay a certificate from each candidate's own checked
+source. For example, use a scratch copy of the midpoint program.
+
+```sh
+mkdir -p build
+cp examples/midpoint.c100 build/guarded.c100
+bin/c100 serve build/guarded.c100 --session math --derive-cert midpoint@ordered-quotient-v1
+```
+
+In another terminal, `bin/c100 client math call midpoint 40 48` returns
+44. Replace the function's return statement with `return a;` and run
+`bin/c100 client math reload 1`. The implementation no longer matches
+the selected rule. The rejection leaves revision 1 active. Replace
+the statement with `return a + (b - a) / 4;` and repeat the reload.
+The new revision returns 42. Use `bin/c100 client math stop` to finish.
+This requirement covers the selected function. Calling it directly
+does not check the example's separate assertion in `main`.
+
+Each candidate serializes at most 8192 bytes in private memory and
+replays the result before any native emission or publication. No task
+can run in the candidate until replay succeeds. A pending task keeps
+its original script and generation. With `--watch` only supplied
+evidence adds a path to the watch set. A missing or invalid supplied
+proof never triggers derivation. Each server accepts at most one
+requirement, either `--derive-cert FUNCTION[@RULE]` or
+`--require-cert FUNCTION[@RULE] CERT`. These same two forms go last
+in the raw server argv, after any tools or project task selection.
 
 The checked C100 `startServer` policy validates the raw argument count
 before reading any optional slots. It checks a trailing proof request
@@ -4252,7 +4283,8 @@ Use `--serve-project-watch` for automatic reloads. Append `-locked` to
 either flag and pass the pin directory on descriptor 5 for a locked
 session. After the name, supply either `--async NAME` to select an
 interpreted task entry or the two absolute tool paths to run native code.
-Append `--require-cert NAME[@RULE] CERT` last to guard publication. The ordinary
+Append `--require-cert NAME[@RULE] CERT` or `--derive-cert NAME[@RULE]`
+last to guard publication. The ordinary
 `client` command works with all four variants.
 
 ## Validate the installed toolchain

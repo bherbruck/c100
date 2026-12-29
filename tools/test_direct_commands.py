@@ -905,6 +905,117 @@ def exercise_programs(folder):
     print("Standalone tests passed case ordering, imports, full results, traps and cleanup")
 
 
+def session_derivation(folder,zero):
+    """Compare proof-guarded edits without supplying a certificate file."""
+    import json
+    import time
+    import uuid
+    from test_seed_native import tool_env
+    cli=folder/"bin/c100"
+    name="derive-"+uuid.uuid4().hex
+    tools=tool_env()
+    native=("--native",tools["C100_LLC"],tools["C100_LD"])
+    offline=dict(PATH="",C100_LLC="/missing",C100_LD="/missing")
+    text=(BUILD.parent/"examples/midpoint.c100").read_text()
+    guard=("--derive-cert","midpoint@ordered-quotient-v1")
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root=Path(tmp)
+        app=root/"main.c100"
+        project=("--project",root)
+        def trial(tool,source,options):
+            def client(*args):
+                p=subprocess.run([tool,"client",name,*args],capture_output=True,
+                                 env=offline,check=True,timeout=10)
+                assert not p.stderr,p
+                return json.loads(p.stdout)
+            def edit(value,ok):
+                update=app.with_suffix(".new")
+                update.write_text(text.replace("return a + (b - a) / 2;",value))
+                update.replace(app)
+                if "--watch" in options:
+                    end=time.monotonic()+15
+                    while True:
+                        result=client("update")
+                        if result["ok"]==ok and result["revision"]==1+int(ok):
+                            break
+                        assert time.monotonic()<end,result
+                        time.sleep(.025)
+                else:
+                    result=client("reload","1")
+                assert result["ok"]==ok and result["revision"]==1+int(ok),result
+                if not ok:
+                    if tool==zero:
+                        assert result["failedCertificate"]=="midpoint",result
+                    else:
+                        assert result["diagnostics"][0]["code"]=="E0700",result
+                return client("call","midpoint","40","48")["value"]
+
+            app.write_text(text)
+            args=[tool,"serve",*source,"--session",name,*guard,*options]
+            with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=offline) as p:
+                try:
+                    first=json.loads(p.stdout.readline())
+                    assert first["ok"] and first["revision"]==1,first
+                    assert client("call","midpoint","40","48")["value"]==44
+                    assert edit("return a;",False)==44
+                    assert edit("return a + (b - a) / 4;",True)==42
+                    assert client("stop")["ok"]
+                    assert p.wait(timeout=5)==0 and not p.stdout.read() and not p.stderr.read()
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+
+        trial(zero,(app,),())
+        trial(cli,(app,),())
+        trial(cli,(app,),("--root",root,*native))
+        trial(cli,project,("--watch",))
+        trial(cli,project,("--watch",*native))
+
+        # Candidate derivation uses private scratch, never the running
+        # task's input bytes. An async entry and the guard have independent
+        # selectors, both of which survive the first publication.
+        async_text=text.split("i32 main",1)[0]+"""
+async i32 task() {
+    match (await read_byte()) {
+        Some(x) => { return cast<i32>(midpoint(40,48))+cast<i32>(x); }
+        None => { return -1; }
+    }
+}"""
+        app.write_text(async_text)
+        args=[cli,"serve",*project,"--session",name,*guard,"--async","task"]
+        with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=offline) as p:
+            def ask(*words):
+                return json.loads(subprocess.check_output([cli,"client",name,*words],env=offline,timeout=8))
+            try:
+                assert json.loads(p.stdout.readline())["ok"]
+                assert ask("start","task","--input-hex","01")["pending"]
+                app.write_text(async_text.replace(" / 2;", " / 4;"))
+                assert ask("reload","1")["error"]=="busy"
+                assert ask("drain")["value"]==45
+                assert ask("reload","1")["revision"]==2
+                assert ask("start","task","--input-hex","02")["generation"]==2
+                assert ask("drain")["value"]==44
+                assert ask("stop")["ok"]
+                assert p.wait(timeout=5)==0 and not p.stdout.read() and not p.stderr.read()
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
+        app.write_text(text)
+        # A stale or absent supplied proof is never a request to derive.
+        for source in ((app,),project):
+            args=[cli,"serve",*source,"--session",name]
+            supplied=("--require-cert","midpoint",root/"missing")
+            for bad in (("--derive-cert",),("--derive-cert",""),("--derive-cert","bad name"),
+                        (*guard,*guard),(*supplied,*guard),(*guard,*supplied),(*guard,"artifact")):
+                p=subprocess.run([*args,*bad],env=offline,capture_output=True,timeout=5)
+                assert p.returncode==2 and not p.stdout,p
+            for rejected in (supplied,("--derive-cert","absent")):
+                p=subprocess.run([*args,*rejected],env=offline,capture_output=True,timeout=5)
+                assert p.returncode==1 and not json.loads(p.stdout)["ok"],p
+    print("Named sessions derived and replayed fresh evidence on each checked edit")
+
+
 def run_trace_commands(folder, zero):
     """Run the same task under both interpreters with no host utilities."""
     import shutil
@@ -7655,6 +7766,7 @@ if __name__ == "__main__":
         shared_sessions(folder)
         helper_growth(folder)
         live_file_graph(folder)
+        session_derivation(folder,BUILD / "c100")
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
         project_loopback(folder)

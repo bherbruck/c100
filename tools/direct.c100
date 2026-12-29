@@ -285,6 +285,9 @@ i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     if (size == 3 && a == 114117110) { return RUN; }
     // test
     if (size == 4 && a == 116101115 && b == 116000000) { return TEST; }
+    // --derive-cert
+    if (size==13 && a==45045100 && b==101114105 && c==118101045 &&
+        triple(start+9,end)==99101114 && io_read(start+12)==116) { return DERIVE_CERT; }
     // --require-cert
     if (size == 14 && a == 45045114 && b == 101113117 && c == 105114101 && triple(start+9,end) == 45099101 && triple(start+12,end) == 114116000) { return REQUIRE_CERT; }
     // --root
@@ -447,6 +450,7 @@ const i32 RUN_TRACE = 285;
 const i32 TRACE_STEPS = 286;
 const i32 SERVE_FILE_GRAPH = 287;
 const i32 SERVE_FILE_WATCH = 288;
+const i32 DERIVE_CERT = 289;
 const i32 INSTALLED_CASES = 132;
 const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
@@ -1705,7 +1709,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (command==LIVE) {
         send(count); send(0); send(0); send(0);
-        return servicePlan(action,grow,backend,0,guards,0,0,count);
+        return servicePlan(action,grow,backend,0,guards,false,0,0,count);
     }
     if ((exports!=0 || guards!=0) && action!=LLVM_EXPORTS) { return 2; }
     if (target!=0 && !core) { return 2; }
@@ -2605,7 +2609,7 @@ void emitRequirements(i32 guards) {
 // and validated option groups are still known. Neither paths nor names
 // become shell text. Reserve a disjoint range for the three watch verbs
 // and finish with zero so a truncated plan cannot drop a proof request.
-i32 servicePlan(i32 service,bool grow,i32 backend,i32 task,i32 guards,
+i32 servicePlan(i32 service,bool grow,i32 backend,i32 task,i32 guards,bool derive,
                 i32 action,i32 tail,i32 count) {
     if (count>=WATCH_STATUS || guards>1 || (task!=0 && backend!=0)) { return 2; }
     send(SERVICE_ARGS); send(service);
@@ -2622,7 +2626,8 @@ i32 servicePlan(i32 service,bool grow,i32 backend,i32 task,i32 guards,
     if (task!=0) { send(task-1); send(task); }
     if (guards!=0) {
         i32 name=io_get(0,0);
-        send(name-1); send(name); send(name+1);
+        send(name-1); send(name);
+        if (!derive) { send(name+1); }
     }
     if (action!=0) {
         send(action);
@@ -2634,6 +2639,7 @@ i32 servicePlan(i32 service,bool grow,i32 backend,i32 task,i32 guards,
 
 i32 sessionPlan(i32 command,i32 end) {
     bool server=command==SERVE;
+    bool derive=false;
     bool grow=false;
     i32 count=2;
     i32 action=CLIENT_REQUEST;
@@ -2665,6 +2671,13 @@ i32 sessionPlan(i32 command,i32 end) {
             i32 first=end+1;
             end=limit(first);
             if (end<0) { return 2; }
+            if (key==DERIVE_CERT && guards==0) {
+                count=count+1;
+                if (!addSelector(0,count,first,end)) { return 2; }
+                derive=true;
+                guards=1;
+                continue;
+            }
             if (key==ROOT && root==0) { count=count+1; root=count; continue; }
             if (key==PIN && pin==0) { count=count+1; pin=count; continue; }
             if (key==NATIVE_FLAG && backend==0) {
@@ -2692,7 +2705,7 @@ i32 sessionPlan(i32 command,i32 end) {
         else { action=SERVE_FILE_WATCH; }
     }
     send(count); send(root); send(pin); send(0);
-    if (server) { return servicePlan(action,grow,backend,0,guards,0,0,count); }
+    if (server) { return servicePlan(action,grow,backend,0,guards,derive,0,0,count); }
     send(action);
     return io_finish();
 }
@@ -3360,6 +3373,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool bindings=false;
     bool watching=false;
     bool grow=false;
+    bool derive=false;
     if (command==SERVE) {
         start=end+1;
         end=limit(start);
@@ -3491,6 +3505,12 @@ i32 projectPlan(i32 command,i32 start) {
             if (opt!=0 && opt!=2) { return 2; }
             continue;
         }
+        if (key==DERIVE_CERT && command==SERVE && guards==0) {
+            if (!addSelector(0,index,start,end)) { return 2; }
+            derive=true;
+            guards=1;
+            continue;
+        }
         if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK || command==C_HEADER || command==EMIT_LLVM ||
             ((command==LIVE || command==SERVE) && guards==0))) {
             if (!addRequirement(guards,index,start,end)) { return 2; }
@@ -3536,7 +3556,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==SERVE) {
         i32 service=PROJECT_SERVE;
         if (watching) { service=PROJECT_SERVE_WATCH; }
-        return servicePlan(service,grow,backend,task,guards,0,0,index);
+        return servicePlan(service,grow,backend,task,guards,derive,0,0,index);
     }
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
@@ -3588,7 +3608,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==LIVE) {
         i32 service=PROJECT_LIVE;
         if (backend!=0) { service=PROJECT_NATIVE; }
-        return servicePlan(service,grow,backend,0,guards,0,0,index);
+        return servicePlan(service,grow,backend,0,guards,false,0,0,index);
     }
     if (matrix) {
         // Each child gets its own bounded test process. Pin the same
@@ -4766,7 +4786,7 @@ i32 watchPlan(i32 cursor,bool manual) {
         action=0;
     }
     send(count); send(root); send(pin); send(0);
-    return servicePlan(service,grow,backend,task,guards,action,tail,count);
+    return servicePlan(service,grow,backend,task,guards,false,action,tail,count);
 }
 
 // --navigation emits only the compact witness. The installed replay
@@ -7110,9 +7130,7 @@ i32 benchPlan(i32 cursor) {
             if (key==PIN) { pin=count; } else { root=count; }
             continue;
         }
-        if (project && guards==0 && end-start==13 &&
-            triple(start,end)==45045100 && triple(start+3,end)==101114105 &&
-            triple(start+6,end)==118101045 && triple(start+9,end)==99101114 && io_read(start+12)==116) {
+        if (project && guards==0 && key==DERIVE_CERT) {
             i32 selector=end+1;
             end=limit(selector);
             if (end<0 || !addSelector(0,count+2,selector,end)) { return 2; }
