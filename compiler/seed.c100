@@ -33414,7 +33414,10 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     ModulePath self = moduleName();
     expect(59);
     i32 eof=reg(LEX_NEXT)-1;
-    if (io_get(ARITY,eof)==1 || peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) {
+    // A leaf dependency can also end inside a signature. Report that
+    // module's EOF before resolving any aliases in its importers.
+    i32 last=kind(eof-1);
+    if (io_get(ARITY,eof)==1 || peek()==IMPORT || (last!=59 && last!=125)) {
         checkModuleEnd(m,base);
     }
     if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
