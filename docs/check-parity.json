@@ -10,22 +10,22 @@
   },
   "bindings": {
     "accuracyNames": 2,
-    "api": 1952,
+    "api": 1955,
     "arenaNames": 39,
     "calls": 1363,
-    "modules": 783,
-    "symbols": 14795,
+    "modules": 786,
+    "symbols": 14812,
     "taskEvents": 265,
     "templateNames": 98,
     "templates": 98
   },
-  "corpusSHA256": "c44392a236bacbfaf0fb9afa9b8e18dd5c3f480db7855520c544297ca384b3f6",
+  "corpusSHA256": "31d77c8b6e6ee22b9a604af3efc7488dc04af5f8fc2952ad7d016a7485d9742d",
   "counts": {
-    "accepted": 783,
+    "accepted": 786,
     "rejected": 151
   },
   "gaps": [],
-  "inputs": 934,
+  "inputs": 937,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 12,
