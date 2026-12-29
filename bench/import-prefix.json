@@ -1,0 +1,802 @@
+[
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 1696,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      93898,
+      80176
+    ],
+    "p50_us": 83926,
+    "p95_us": 161200,
+    "totals": {
+      "semantic_checked": 735,
+      "semantic_reused": 0,
+      "ir_reused": 0,
+      "proof_reused": 0
+    },
+    "times_us": [
+      79705,
+      60309,
+      93589,
+      69098,
+      89501,
+      83926,
+      100455,
+      63606,
+      95930,
+      85515,
+      62093,
+      37422,
+      161200,
+      32872,
+      87714
+    ],
+    "ready_us": [
+      75484,
+      59651,
+      92767,
+      67651,
+      86734,
+      80537,
+      71630,
+      57348,
+      94183,
+      85164,
+      61265,
+      36111,
+      158643,
+      31734,
+      83359
+    ],
+    "reused": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "body_totals_us": {
+      "resolve": 19060,
+      "relocate": 0,
+      "check": 602917
+    },
+    "phase_totals_us": {
+      "snapshot": 57844,
+      "lex": 1327,
+      "declarations": 351053,
+      "plan": 11,
+      "bodies": 621977,
+      "finish": 73758,
+      "publish": 36291,
+      "execute": 60674
+    },
+    "cpu_ms": 537.66,
+    "variant": "before"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 3920,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      70591,
+      91503
+    ],
+    "p50_us": 27959,
+    "p95_us": 67673,
+    "totals": {
+      "semantic_checked": 75,
+      "semantic_reused": 660,
+      "ir_reused": 660,
+      "proof_reused": 0
+    },
+    "times_us": [
+      20554,
+      20066,
+      19915,
+      42234,
+      21723,
+      27959,
+      44039,
+      33695,
+      61332,
+      24560,
+      26742,
+      57466,
+      22990,
+      41299,
+      67673
+    ],
+    "ready_us": [
+      17925,
+      16791,
+      18394,
+      40798,
+      20065,
+      23296,
+      38845,
+      31083,
+      61069,
+      24267,
+      26459,
+      49615,
+      22749,
+      37623,
+      59218
+    ],
+    "reused": [
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44
+    ],
+    "body_totals_us": {
+      "resolve": 35603,
+      "relocate": 0,
+      "check": 57035
+    },
+    "phase_totals_us": {
+      "snapshot": 25727,
+      "lex": 1454,
+      "declarations": 268483,
+      "plan": 12,
+      "bodies": 92638,
+      "finish": 9898,
+      "publish": 89985,
+      "execute": 44050
+    },
+    "cpu_ms": 267.322,
+    "variant": "after"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 3948,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      70320,
+      56009
+    ],
+    "p50_us": 25392,
+    "p95_us": 71978,
+    "totals": {
+      "semantic_checked": 75,
+      "semantic_reused": 660,
+      "ir_reused": 660,
+      "proof_reused": 0
+    },
+    "times_us": [
+      30098,
+      22672,
+      45331,
+      35742,
+      54663,
+      24474,
+      25392,
+      23218,
+      71978,
+      24308,
+      47353,
+      20747,
+      18437,
+      49148,
+      21049
+    ],
+    "ready_us": [
+      27506,
+      22406,
+      45054,
+      32491,
+      54141,
+      24140,
+      25129,
+      17905,
+      65524,
+      23080,
+      47053,
+      20447,
+      18182,
+      40130,
+      20819
+    ],
+    "reused": [
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44
+    ],
+    "body_totals_us": {
+      "resolve": 36066,
+      "relocate": 0,
+      "check": 66968
+    },
+    "phase_totals_us": {
+      "snapshot": 60009,
+      "lex": 14731,
+      "declarations": 216811,
+      "plan": 7,
+      "bodies": 103034,
+      "finish": 13176,
+      "publish": 76239,
+      "execute": 30603
+    },
+    "cpu_ms": 252.793,
+    "variant": "after"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 1696,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      89558,
+      67039
+    ],
+    "p50_us": 86620,
+    "p95_us": 146003,
+    "totals": {
+      "semantic_checked": 735,
+      "semantic_reused": 0,
+      "ir_reused": 0,
+      "proof_reused": 0
+    },
+    "times_us": [
+      146003,
+      102379,
+      49797,
+      99292,
+      64256,
+      87670,
+      54450,
+      143840,
+      56081,
+      87959,
+      97805,
+      86620,
+      82597,
+      84928,
+      70882
+    ],
+    "ready_us": [
+      143810,
+      71372,
+      49433,
+      97663,
+      64072,
+      87441,
+      54087,
+      139742,
+      51877,
+      78052,
+      96630,
+      86430,
+      80352,
+      81752,
+      70272
+    ],
+    "reused": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "body_totals_us": {
+      "resolve": 52438,
+      "relocate": 0,
+      "check": 777801
+    },
+    "phase_totals_us": {
+      "snapshot": 33712,
+      "lex": 1154,
+      "declarations": 320988,
+      "plan": 8,
+      "bodies": 830239,
+      "finish": 7163,
+      "publish": 59721,
+      "execute": 61574
+    },
+    "cpu_ms": 425.868,
+    "variant": "before"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 3952,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      108018,
+      63935
+    ],
+    "p50_us": 35902,
+    "p95_us": 65691,
+    "totals": {
+      "semantic_checked": 75,
+      "semantic_reused": 660,
+      "ir_reused": 660,
+      "proof_reused": 0
+    },
+    "times_us": [
+      57987,
+      29582,
+      65691,
+      25386,
+      19973,
+      50633,
+      31167,
+      32973,
+      35902,
+      23938,
+      21777,
+      50206,
+      35997,
+      63998,
+      36230
+    ],
+    "ready_us": [
+      56650,
+      29334,
+      53840,
+      25152,
+      19721,
+      18223,
+      30813,
+      32675,
+      35622,
+      21013,
+      21487,
+      41207,
+      28210,
+      55001,
+      33787
+    ],
+    "reused": [
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44
+    ],
+    "body_totals_us": {
+      "resolve": 17375,
+      "relocate": 0,
+      "check": 115142
+    },
+    "phase_totals_us": {
+      "snapshot": 18520,
+      "lex": 1448,
+      "declarations": 262330,
+      "plan": 9,
+      "bodies": 132517,
+      "finish": 6118,
+      "publish": 81793,
+      "execute": 78705
+    },
+    "cpu_ms": 275.075,
+    "variant": "after"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 1812,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      130024,
+      85278
+    ],
+    "p50_us": 88529,
+    "p95_us": 139611,
+    "totals": {
+      "semantic_checked": 735,
+      "semantic_reused": 0,
+      "ir_reused": 0,
+      "proof_reused": 0
+    },
+    "times_us": [
+      60162,
+      83304,
+      100164,
+      73956,
+      88529,
+      112180,
+      101311,
+      80855,
+      95137,
+      103233,
+      105222,
+      43000,
+      65457,
+      51459,
+      139611
+    ],
+    "ready_us": [
+      56898,
+      81210,
+      93500,
+      73734,
+      88175,
+      111889,
+      93202,
+      80659,
+      92368,
+      68702,
+      105009,
+      42815,
+      65273,
+      50709,
+      127690
+    ],
+    "reused": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "body_totals_us": {
+      "resolve": 9452,
+      "relocate": 0,
+      "check": 778974
+    },
+    "phase_totals_us": {
+      "snapshot": 46183,
+      "lex": 1252,
+      "declarations": 325373,
+      "plan": 9,
+      "bodies": 788426,
+      "finish": 21249,
+      "publish": 49341,
+      "execute": 71747
+    },
+    "cpu_ms": 435.149,
+    "variant": "before"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 1812,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      64230,
+      111842
+    ],
+    "p50_us": 85235,
+    "p95_us": 110041,
+    "totals": {
+      "semantic_checked": 735,
+      "semantic_reused": 0,
+      "ir_reused": 0,
+      "proof_reused": 0
+    },
+    "times_us": [
+      64808,
+      63380,
+      90260,
+      85235,
+      100669,
+      85217,
+      86403,
+      60251,
+      84846,
+      66098,
+      96777,
+      106281,
+      95215,
+      84724,
+      110041
+    ],
+    "ready_us": [
+      62343,
+      63088,
+      88840,
+      84912,
+      100381,
+      84920,
+      78509,
+      59738,
+      83790,
+      64153,
+      92045,
+      106014,
+      94950,
+      84339,
+      105879
+    ],
+    "reused": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "body_totals_us": {
+      "resolve": 28669,
+      "relocate": 0,
+      "check": 747011
+    },
+    "phase_totals_us": {
+      "snapshot": 44538,
+      "lex": 1305,
+      "declarations": 346897,
+      "plan": 9,
+      "bodies": 775680,
+      "finish": 5192,
+      "publish": 80280,
+      "execute": 26304
+    },
+    "cpu_ms": 440.217,
+    "variant": "before"
+  },
+  {
+    "schema": 1,
+    "engine": "standalone-vm",
+    "samples": 15,
+    "project": {
+      "entry": "main.c100",
+      "locked": false,
+      "requirements": [],
+      "result_bits": [
+        "0000000000000003",
+        "0000000000000008"
+      ]
+    },
+    "warmup": 2,
+    "peak_rss_kib": 3948,
+    "results": [
+      3,
+      8
+    ],
+    "cold_us": [
+      91160,
+      60718
+    ],
+    "p50_us": 46326,
+    "p95_us": 104156,
+    "totals": {
+      "semantic_checked": 75,
+      "semantic_reused": 660,
+      "ir_reused": 660,
+      "proof_reused": 0
+    },
+    "times_us": [
+      39336,
+      55922,
+      20608,
+      50386,
+      46326,
+      66757,
+      27553,
+      26099,
+      45468,
+      26254,
+      64247,
+      48939,
+      49492,
+      104156,
+      19975
+    ],
+    "ready_us": [
+      38981,
+      54461,
+      20355,
+      22245,
+      45878,
+      64021,
+      22375,
+      25210,
+      45147,
+      26016,
+      33447,
+      41181,
+      23353,
+      103499,
+      19474
+    ],
+    "reused": [
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44,
+      44
+    ],
+    "body_totals_us": {
+      "resolve": 11871,
+      "relocate": 0,
+      "check": 111276
+    },
+    "phase_totals_us": {
+      "snapshot": 51104,
+      "lex": 1747,
+      "declarations": 356424,
+      "plan": 8,
+      "bodies": 123147,
+      "finish": 5427,
+      "publish": 47786,
+      "execute": 105875
+    },
+    "cpu_ms": 284.381,
+    "variant": "after"
+  }
+]

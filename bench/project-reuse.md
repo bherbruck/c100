@@ -77,3 +77,65 @@ for build in before after; do
 done
 nice -n 6 python3 bench/project-reuse.py before/bin/c100 after/bin/c100 > pairs.json
 ```
+
+## A classifier that imports UTF-8 and JSON
+
+We ran the [classifier](text.c100) from the text benchmark with the
+0.133 standard library. The entry has five bodies, including the
+benchmark harness. Its imports add 44. Toggling a single return digit
+changes the first interpreted answer from 3 to 8 and back.
+
+| Build | Bodies checked per edit | Reused | Median ms | P95 ms | CPU ms per command | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.133 | 49 | 0 | 85.38 | 139.61 | 459.72 | 1,812 |
+| With import reuse | 5 | 44 | 34.72 | 66.76 | 269.89 | 3,952 |
+
+The [raw runs](import-prefix.json) include 60 measured edits per build,
+in four commands of 15 edits each with two warmups. The command order
+was ABBA BAAB. P95 uses nearest rank on pooled edits. CPU is mean
+child user plus system time for the whole command, including cold
+compilation, warmups and validation. Peak is the largest reported
+process high-water mark. The host ran concurrent builds throughout.
+The extra snapshots more than doubled peak memory on this small project.
+
+The [compiler control](import-prefix-compiler.json) ran 31 randomized
+paired edits of the 2,017-function compiler. Both versions reused 1,971
+bodies. Median wall time rose from 649.52 to 661.65 ms and P95 fell
+from 944.04 to 939.29 ms. Total session CPU time was 7.81 seconds for
+both. The single-file path does not save project pages.
+
+### What qualifies for reuse
+
+The standalone interpreter resolves imports, checks locks, computes
+signatures and discovers calls before considering a hit. In a complex
+project without templates or a certificate, the compiler compares the
+entire source graph and allows only equal-width changes to decimal
+digits in simple return statements in the entry. The complete state
+before checking the imported bodies must match byte for byte, including
+the exact set of written pages across all 23 banks. A new worker starts
+with zero-filled banks. It restores the saved state after import checking,
+checks every entry body and runs the remaining whole-program checks.
+An invalid edit cannot publish the worker's snapshot. Native, guarded
+and generic compilations use their existing paths. The scalar project
+path above is unchanged.
+
+The two snapshots share the existing 6 MiB lexical storage with the
+single-file path. Two pages of metadata leave room for 1,534 pages of
+4 KiB in total. An over-budget image or any mismatch falls back to
+checking the bodies. The [project tests](../tools/test_seed_live.py)
+cover repeated hits, an overflowing return value, a same-size invalid
+dependency, recovery, changed dependency behavior and a shorter literal.
+
+### Reproduce
+
+Build the [standalone compiler](../docs/self-rebuild.md) at `63a7a19`
+and `1bab6af` using LLVM 19.1.7 with `llc -O=2` and GNU ld. Keep the
+same 0.133 tools and library in both installations. From this checkout
+run the following with BEFORE and AFTER set to the extracted directories.
+
+```sh
+git show 63a7a19:compiler/seed.c100 >build/subject.c100
+python3 bench/import-prefix.py "$BEFORE/bin/c100" "$AFTER/bin/c100"
+python3 bench/live-compiler.py "$BEFORE/bin/c100-ir" "$AFTER/bin/c100-ir" \
+    build/subject.c100 --reuse-both --rounds 31
+```

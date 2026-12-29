@@ -80,6 +80,9 @@
 - bench/geometry_oracle.py
 - bench/guarded-reuse.json
 - bench/guarded-reuse.md
+- bench/import-prefix-compiler.json
+- bench/import-prefix.json
+- bench/import-prefix.py
 - bench/inline.md
 - bench/installed-edit-0.98.json
 - bench/installed-edit-0.99.json
