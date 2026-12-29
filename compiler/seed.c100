@@ -32437,6 +32437,13 @@ i32 defineRecord(i32 s, i32 depth) {
 // Stop before every opening brace, even in a malformed signature, so
 // the existing block checks retain their diagnostics and EOF spans.
 void nextTypeAction() {
+    // collectTypes has already walked this candidate. A run can
+    // include complete balanced bodies, never a type declaration.
+    // Its marker is disjoint from the negative balanced-block ends.
+    if (liveMode() && !liveProject() && !liveRequired() && at()>=vmHere()) {
+        i32 run=io_get(VM_SITE,at());
+        if (run< -TOKEN_CELLS) { save(CURSOR,-run-TOKEN_CELLS); return; }
+    }
     i32 pos=at()+1;
     i32 k=kind(pos);
     while (k!=0 && k!=123 && k!=STRUCT && k!=TYPE && k!=ENUM) {
@@ -32517,8 +32524,18 @@ void aliasName() {
 }
 
 void collectTypes() {
+    // Recompute spans on every reload. The first pass is responsible
+    // for brace and EOF diagnostics. Later layout and alias passes can
+    // go straight to the next action. Only a non-brace token may hold
+    // the run marker, so skipDeclarationBlock keeps its own cursor.
+    bool runs=liveMode() && !liveProject() && !liveRequired();
+    i32 first=0;
     while (peek() != 0) {
         if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
+            if (first!=0) {
+                set(VM_SITE,first,-TOKEN_CELLS-at());
+                first=0;
+            }
             bool exported = kind(at() - 1) == PUB;
             if (peek() == STRUCT) { recordName(); }
             else {
@@ -32533,9 +32550,13 @@ void collectTypes() {
                 if (kind(at()-1)==40 || kind(at()-1)==91) { reject(100,at()); }
                 skipDeclarationBlock();
             }
-            else { nextTypeAction(); }
+            else {
+                if (runs && first==0 && at()>=vmHere()) { first=at(); }
+                nextTypeAction();
+            }
         }
     }
+    if (first!=0) { set(VM_SITE,first,-TOKEN_CELLS-at()); }
 }
 
 void skipType() {

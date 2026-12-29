@@ -511,6 +511,35 @@ i32 main(){return choose(0)+2;}
                 assert ask("reload 1")["revision"] == 2
                 assert ask("call main")["value"] == 43
 
+            # A type following many ordinary declarations must end the
+            # cached run. Invalid fields, array aliases and callback
+            # signatures still fail in their original resolution passes.
+            prefix = "".join(f"i32 prior{i}(){{return {i};}}" for i in range(20))
+            record = "struct Point {i32 x;};"
+            callback = "type Step=fn(i32)->i32;"
+            good = ("module outline;" + pad + prefix + alias + signature +
+                    "{return n+1;}" + record + "i32 other(){return 3;}" +
+                    callback + pad + entry)
+            src.write_text(good)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                for text in (good.replace(alias, "type Row=Missing[2];"),
+                             good.replace(record, "struct Point {Missing x;};"),
+                             good.replace(callback, "type Step=fn(Missing)->i32;"),
+                             good.replace("return 10;", "return 10;{"),
+                             good.replace("prior9()", "prior9(")):
+                    src.write_text(text)
+                    cold = subprocess.run([folder/"bin/c100", "interpret", src],
+                                          capture_output=True, env={"PATH": ""}, timeout=10)
+                    rejected = ask("reload 1", False)
+                    issue, = rejected["diagnostics"]
+                    expected = f'{issue["code"]} at [{issue["start"]},{issue["end"]})\n'
+                    assert cold.returncode == 1 and cold.stderr == expected.encode(), (rejected, cold)
+                    assert rejected["revision"] == 1 and ask("call main")["value"] == 42
+                src.write_text(good.replace("n+1", "n+2"))
+                assert ask("reload 1")["revision"] == 2
+                assert ask("call main")["value"] == 43
+
     print("Recomputed balanced blocks and rolled back failed edits in both engines")
 
 
