@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "runner": "902799e0b51d6d064f6b34209ea3dfaa77e6fea83607a7f47b6ed0863f6f5875",
+  "stream": "1cb787f29427695090bb814d5d77a4a9b9dacbe8e3fb83400cfc892df4e237c2",
+  "source": "b48a6343d485ea8618c9ae6ce7c9608627cef4f37da5fc6ff80948bf933bb52f",
+  "source_bytes": 3151530,
+  "stage1_ir": "dd0407e47e63b88febe5d302dd575144462faf0b700d2b5fadb9cfd92658c645",
+  "stage1_emit": {
+    "cpu_ns": 1233655000,
+    "wall_ns": 11803571198
+  },
+  "affinity": [
+    3
+  ],
+  "trials": [
+    {
+      "round": 1,
+      "level": 2,
+      "codegen": {
+        "cpu_ns": 13586971000,
+        "wall_ns": 110634859623
+      },
+      "link": {
+        "cpu_ns": 16807000,
+        "wall_ns": 80700760
+      },
+      "translate": {
+        "cpu_ns": 1173627000,
+        "wall_ns": 5578880423
+      },
+      "object": "395f70a62690b1efbe3805477f18a1045136004aca26b7d34302483cc3a54e63",
+      "executable": "8a0544958c36364d4534d9b9485468680c3d7faa763c8bbcf6ef79c121a3286c",
+      "executable_bytes": 1932968,
+      "cpu_ns": 14777405000,
+      "wall_ns": 116294440806
+    },
+    {
+      "round": 1,
+      "level": 0,
+      "codegen": {
+        "cpu_ns": 3498003000,
+        "wall_ns": 15494603361
+      },
+      "link": {
+        "cpu_ns": 21117000,
+        "wall_ns": 131925716
+      },
+      "translate": {
+        "cpu_ns": 2279152000,
+        "wall_ns": 12363154834
+      },
+      "object": "ed854e243533716e76c3fb518a1902147707dc257e8608ad58a33457553c0cab",
+      "executable": "a0911e491cb7e62ff955bb06c6e430b6df097dc88abe8885c8378c4b4f384af0",
+      "executable_bytes": 3018408,
+      "cpu_ns": 5798272000,
+      "wall_ns": 27989683911
+    },
+    {
+      "round": 2,
+      "level": 0,
+      "codegen": {
+        "cpu_ns": 3507638000,
+        "wall_ns": 19370565832
+      },
+      "link": {
+        "cpu_ns": 11798000,
+        "wall_ns": 78237332
+      },
+      "translate": {
+        "cpu_ns": 2182202000,
+        "wall_ns": 12802673677
+      },
+      "object": "ed854e243533716e76c3fb518a1902147707dc257e8608ad58a33457553c0cab",
+      "executable": "a0911e491cb7e62ff955bb06c6e430b6df097dc88abe8885c8378c4b4f384af0",
+      "executable_bytes": 3018408,
+      "cpu_ns": 5701638000,
+      "wall_ns": 32251476841
+    },
+    {
+      "round": 2,
+      "level": 2,
+      "codegen": {
+        "cpu_ns": 13062194000,
+        "wall_ns": 57471060082
+      },
+      "link": {
+        "cpu_ns": 12946000,
+        "wall_ns": 43856701
+      },
+      "translate": {
+        "cpu_ns": 1061237000,
+        "wall_ns": 3971197081
+      },
+      "object": "395f70a62690b1efbe3805477f18a1045136004aca26b7d34302483cc3a54e63",
+      "executable": "8a0544958c36364d4534d9b9485468680c3d7faa763c8bbcf6ef79c121a3286c",
+      "executable_bytes": 1932968,
+      "cpu_ns": 14136377000,
+      "wall_ns": 61486113864
+    }
+  ],
+  "tools": {
+    "/workspace/scratch/llc49/usr/lib/llvm-19/bin/llc": "Debian LLVM version 19.1.7",
+    "/usr/bin/ld": "GNU ld (GNU Binutils for Debian) 2.44"
+  },
+  "stage2_ir": "dd0407e47e63b88febe5d302dd575144462faf0b700d2b5fadb9cfd92658c645"
+}

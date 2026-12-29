@@ -238,6 +238,9 @@
 - bench/shifts.json
 - bench/shifts.md
 - bench/short.md
+- bench/stage1.json
+- bench/stage1.md
+- bench/stage1.py
 - bench/staging-combined.json
 - bench/staging-combined.md
 - bench/staging-frame.json

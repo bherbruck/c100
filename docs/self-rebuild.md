@@ -15,6 +15,10 @@ to llc. The two extra object files are compared and discarded. They
 add no linker inputs. Use
 `bin/c100 self-rebuild -o NEW_DIR` to create a fresh installation.
 
+The installed three-stage commands use [quick code generation for the
+temporary first stage](../bench/stage1.md). The manual reproduction
+below compares all three compilers and keeps their flags identical.
+
 Start in a clean, writable directory. Set `release` to the absolute path
 of the extracted distribution. Only the first compilation needs the
 installed `build/stage3`. The rest use the new executable, the C100
