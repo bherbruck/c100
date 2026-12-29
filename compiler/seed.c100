@@ -2384,7 +2384,7 @@ void signatureType(i32 s) {
         i32 ty = namedType(t);
         // The caller's scope may no longer be visible when printing a
         // callback type argument. Retain only checked IDs.
-        if (navigating() && (alias(s) || callbackToken(s))) { set(VM_SIZE,t,ty); }
+        if ((navigating() || catalogueMode()) && (alias(s) || callbackToken(s))) { set(VM_SIZE,t,ty); }
         typeName(ty);
         if (callbackRef(ty)) { put(44); contextType(); }
         t = nextType(t);
@@ -33403,7 +33403,7 @@ void docType(i32 k) {
     i32 budget=io_get(VM_SIZE,0);
     if (budget==0) { /* ... */ irText(759598); return; }
     set(VM_SIZE,0,budget-1);
-    if (navigating()) {
+    if (navigating() || catalogueMode()) {
         if (k<0) { navCallback(-k); return; }
         if (handle(k)) {
             i32 s=k-TASK_BASE;
@@ -33558,19 +33558,27 @@ void catalogueSpan(i32 begin,i32 end) {
     if (!docCopy(begin,end)) { fail(700,0,0); }
     irByte(0);
 }
-void catalogueContracts(i32 t,i32 end,i32 tag) {
-    while (t<end) {
-        if (kind(t)==tag) {
-            i32 first=finish(t+1);
-            t=t+2;
-            i32 depth=1;
-            while (depth>0 && t<end) {
-                if (kind(t)==40) { depth=depth+1; }
-                if (kind(t)==41) { depth=depth-1; }
-                t=t+1;
+// Use the checked clause chain. A token scan of the parameter list
+// would attach the contracts of an inline callback to its caller.
+void catalogueContracts(i32 s,i32 tag) {
+    i32 q=io_get(ARITY,s-1);
+    while (q!=0) {
+        if (kind(q)==tag || (tag==ENSURES && kind(q)==ACCURACY)) {
+            i32 last=finish(q)-1;
+            if (kind(q)==ACCURACY) {
+                i32 t=q+2;
+                i32 depth=1;
+                while (depth>0 && t<reg(LEX_NEXT)) {
+                    if (kind(t)==40) { depth=depth+1; }
+                    if (kind(t)==41) { depth=depth-1; }
+                    t=t+1;
+                }
+                if (depth!=0) { reject(700,q); }
+                last=start(t-1);
             }
-            catalogueSpan(first,start(t-1));
-        } else { t=t+1; }
+            catalogueSpan(finish(q+1),last);
+        }
+        q=io_get(RIGHT,q);
     }
     irByte(0);
 }
@@ -33583,12 +33591,20 @@ i32 catalogueCaps(i32 s) {
     if (mask==0 && !asyncDecl(s)) { return 1; }
     if (mask==1 && !asyncDecl(s)) { return 2; }
     if (asyncDecl(s)) {
-        if ((mask!=10 && mask!=42 && mask!=74) || mask!=inferredBound(s)) { return 0; }
+        // Polling may allocate, suspend, spawn, use the executor clock
+        // or perform I/O. Only the external bit needs the stricter
+        // cancellation-only body check below.
+        if (mask>=128 || mask/4%2!=0) { return 0; }
+        if (mask/2%2==0) {
+            if (mask/32%2!=0) { return 4; }
+            return 3;
+        }
+        if (mask!=inferredBound(s)) { return 0; }
     } else {
         if (mask!=2 || inferredBound(s)!=2) { return 0; }
         i32 p=firstType(s);
         i32 n=io_get(ARITY,s);
-        while (n>0 && kind(p)!=MUT_SLICE) { p=nextType(p); n=n-1; }
+        while (n>0 && !mutableSlice(bindingType(typeEnd(p)+1))) { p=nextType(p); n=n-1; }
         if (n==0) { return 0; }
         i32 edge=io_get(OPERAND,s+1);
         while (edge!=0) {
@@ -33605,18 +33621,44 @@ i32 catalogueCaps(i32 s) {
             pointer(valueType(t))) { return 0; }
         if (asyncDecl(s)) {
             if (mutableSlice(valueType(t))) { return 0; }
-            if (directName(t) && inferredBound(-valueType(t))!=0) { return 0; }
+            if (kind(t)==40 && io_get(LEFT,t)!=0) {
+                i32 callee=io_get(LEFT,t);
+                i32 ty=valueType(callee);
+                if (ty>=0) { return 0; }
+                // Check the published bound for direct and indirect
+                // calls. A callback can perform an external write even
+                // if this body also observes cancellation.
+                i32 promise=declaredBound(-ty);
+                if (promise==UNKNOWN && directName(callee)) { promise=inferredBound(-ty); }
+                if (promise/2%2!=0) { return 0; }
+            }
         }
         t=t+1;
     }
     if (!asyncDecl(s)) { return 1; }
     if (!observed) { return 0; }
-    if (mask==42) { return 4; }
+    if (mask/32%2!=0) { return 4; }
     return 3;
 }
-void catalogueModeByte(i32 p) {
-    if (kind(p)==SLICE) { irByte(49); }
-    else { if (kind(p)==MUT_SLICE) { irByte(50); } else { irByte(48); } }
+// Modes describe the checked type, including aliases. A callback
+// extends the mode field with its kind, result and parameter modes,
+// then contributes a declared bound, four result fields and clauses.
+// The planner quotes the original spelling and hashes the same bytes
+// it publishes. No compiler-supplied text is treated as JSON.
+void catalogueModeByte(i32 ty) {
+    if (ownedPtr(ty)) { irByte(51); return; }
+    if (mutPtr(ty) || mutableSlice(ty)) { irByte(50); return; }
+    if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { irByte(49); return; }
+    irByte(48);
+}
+void catalogueTags(i32 k) {
+    if (tagged(k)) {
+        set(VM_SIZE,0,4096);
+        docType(successType(k)); irByte(0);
+        if (errorType(k)!=0) { docType(errorType(k)); }
+        irByte(0);
+        docErrors(errorType(k)); irByte(0);
+    } else { irByte(0); irByte(0); irByte(0); }
 }
 void catalogueParams(i32 s) {
     i32 p=firstType(s);
@@ -33625,20 +33667,29 @@ void catalogueParams(i32 s) {
         i32 e=typeEnd(p);
         indexName(e+1); irByte(0);
         catalogueSpan(start(p),finish(e));
-        catalogueModeByte(p);
-        i32 fnType=bindingType(e+1);
-        if (fnType<0) {
-            i32 f= -fnType;
-            if (!alias(f) || asyncDecl(f) || declaredBound(f)!=UNKNOWN ||
-                !scalar(io_get(SYMBOL,f))) { reject(700,p); }
-            irByte(58);
+        i32 ty=bindingType(e+1);
+        catalogueModeByte(ty);
+        if (ty<0) {
+            i32 f= -ty;
+            if (!alias(f) && !callbackToken(f)) { reject(700,p); }
+            if (asyncDecl(f)) { irByte(49); } else { irByte(48); }
+            i32 resultType=io_get(SYMBOL,f);
+            catalogueModeByte(resultType);
             i32 a=firstType(f);
             i32 count=io_get(ARITY,f);
-            while (count>0) { catalogueModeByte(a); a=nextType(a); count=count-1; }
-            irByte(58);
-            set(VM_SIZE,0,4096); docType(io_get(SYMBOL,f));
-        }
-        irByte(0);
+            while (count>0) {
+                catalogueModeByte(io_get(VM_SIZE,a));
+                a=nextType(a); count=count-1;
+            }
+            irByte(0);
+            docEffects(declaredBound(f)); irByte(0);
+            if (kind(a)==41) { a=a+1; }
+            if (kind(a)!=45062) { reject(700,p); }
+            catalogueSpan(start(a+1),finish(typeEnd(a+1)));
+            catalogueTags(resultType);
+            catalogueContracts(f,REQUIRES);
+            catalogueContracts(f,ENSURES);
+        } else { irByte(0); }
         n=n-1; p=nextType(p);
     }
     irByte(0);
@@ -33655,19 +33706,13 @@ void catalogueFunction(i32 s,i32 first,i32 base) {
     catalogueSpan(start(io_get(VM_LOW,s)),finish(s-1));
     if (asyncDecl(s)) { irByte(49); } else { irByte(48); }
     if (terminating(s)) { irByte(49); } else { irByte(48); }
-    irNum(catalogueCaps(s)); irByte(0);
+    irNum(catalogueCaps(s)); catalogueModeByte(io_get(SYMBOL,s)); irByte(0);
     docEffects(declaredBound(s)); irByte(0);
     docEffects(inferredBound(s)); irByte(0);
     i32 k=io_get(SYMBOL,s);
-    if (tagged(k)) {
-        set(VM_SIZE,0,4096);
-        docType(successType(k)); irByte(0);
-        if (errorType(k)!=0) { docType(errorType(k)); }
-        irByte(0);
-        docErrors(errorType(k)); irByte(0);
-    } else { irByte(0); irByte(0); irByte(0); }
-    catalogueContracts(s+2,opening,REQUIRES);
-    catalogueContracts(s+2,opening,ENSURES);
+    catalogueTags(k);
+    catalogueContracts(s,REQUIRES);
+    catalogueContracts(s,ENSURES);
     catalogueParams(s);
 }
 void catalogueRows() {
