@@ -108,3 +108,59 @@ taskset -c 3 python3 bench/live-compiler.py \
   "$BEFORE/bin/c100-ir" "$AFTER/bin/c100-ir" build/edit-source.c100 \
   --reuse-both --rounds 21
 ```
+
+## Checking the live image publication policy
+
+This comparison isolates the move from the original `live_spawn` adapter
+to [checked C100](../tools/pack-ir.c100) in `66f8b2fc`. Both emitters
+compiled the same 3,553,618 bytes of compiler source from `aa3aef92`.
+The generated LLVM modules differed only in the code for isolated
+calls and image replacement. The checked module grew by 8,918 bytes.
+Both builds used LLVM 19.1.7 with `llc -O=2` and GNU ld 2.44. This measures the standalone interpreter with no separate
+`opt` pass.
+
+| Policy | Rechecked | Reused | Median (ms) | p95 (ms) | Mean CPU (ms) | Executable (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 48 | 2,125 | 934.23 | 1,200.73 | 134.29 | 2,124,176 |
+| Checked C100 | 48 | 2,125 | 935.48 | 1,221.09 | 135.24 | 2,124,432 |
+
+The [paired runner](live-compiler.py) alternated the lower bound in
+`digit` between 48 and 49 and checked each revision and result.
+It ran two warmups and 21 measured pairs in a seeded random order,
+then rejected an invalid identifier and called the previous revision.
+The [raw data](live-compiler-image.json) include executable and source
+hashes, individual times and CPU ticks. Each timed interval starts
+after the file write and ends on the first interpreted call. CPU
+time includes the server and its reaped children. It comes from Linux
+`/proc` with a resolution of 10 ms across the measured batch.
+
+Both processes shared CPU 2 with other builds. Wall times include
+scheduling delays. The checked build was faster in 9 of the 21 pairs.
+Its median increased by 0.13% and its mean CPU cost increased by 0.71%,
+a difference of two clock ticks across all 21 edits. The observed
+changes are small compared with the variation between pairs. This run
+does not establish a speedup or a reliable regression.
+
+To repeat, set `C100_IR` to the absolute path of a compatible standalone
+compiler and run from the repository root. Build the private emitters
+at O0 and the timed executables at O2. Keep both the frontend and the
+edit target fixed when switching emitters.
+
+```sh
+mkdir -p build/image-check
+cd build/image-check
+git show aa3aef92:compiler/seed.c100 > before.c100
+git show 66f8b2fc:compiler/seed.c100 > after.c100
+for stage in before after; do
+    "$C100_IR" --compiler < "$stage.c100" > "$stage-emit.ll"
+    llc -filetype=obj -O=0 -o "$stage-emit.o" - < "$stage-emit.ll"
+    ld -static -e _start --build-id=none --fatal-warnings \
+        -o "$stage-emit" "$stage-emit.o"
+    "./$stage-emit" --compiler < before.c100 > "$stage.ll"
+    llc -filetype=obj -O=2 -o "$stage.o" - < "$stage.ll"
+    ld -static -e _start --build-id=none --fatal-warnings \
+        -o "$stage" "$stage.o"
+done
+taskset -c 2 nice -n 3 python3 ../../bench/live-compiler.py \
+    ./before ./after before.c100 --rounds 21 --reuse-both --edit-cpu
+```

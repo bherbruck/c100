@@ -135,6 +135,7 @@
 - bench/live-columns.json
 - bench/live-compiler-0.124.json
 - bench/live-compiler-0.136.json
+- bench/live-compiler-image.json
 - bench/live-compiler.json
 - bench/live-compiler.md
 - bench/live-compiler.py
