@@ -64,34 +64,34 @@
     }
   ],
   "async": {
-    "debugResult": 103,
+    "debugResult": 104,
     "debugTrap": 14,
     "explicitAdapter": 1,
-    "matchedResult": 103,
+    "matchedResult": 104,
     "matchedTrap": 14,
-    "nativeResult": 103,
+    "nativeResult": 104,
     "nativeTrap": 14,
     "unboundedLoopExcluded": 2,
-    "verified": 119
+    "verified": 120
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 7822,
+    "api": 7855,
     "arenaNames": 46,
-    "calls": 51942,
-    "modules": 1016,
-    "symbols": 181214,
+    "calls": 52280,
+    "modules": 1021,
+    "symbols": 182361,
     "taskEvents": 320,
-    "templateNames": 120,
-    "templates": 120
+    "templateNames": 121,
+    "templates": 121
   },
   "callerFrames": {
     "callers": 12,
     "inputs": 3
   },
-  "corpusSHA256": "7b5f12399e41f235cde006e3df4ff8c5fe6caa7d5ee1fbef962390d45fdb2965",
+  "corpusSHA256": "4501ac5ea65fee54e12df5e858fe3b8e8c6008364fd7a5cbda82dd0997b8c4b8",
   "counts": {
-    "accepted": 1016,
+    "accepted": 1021,
     "rejected": 175
   },
   "gaps": [],
@@ -106,7 +106,7 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 936,
+      "accepted": 941,
       "rejected": 168
     },
     "test": {
@@ -117,24 +117,24 @@
       "accepted": 19
     }
   },
-  "inputs": 1191,
+  "inputs": 1196,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 7,
-    "verified": 544
+    "verified": 545
   },
   "llvm": {
     "explicitAdapter": 15,
-    "verified": 450
+    "verified": 454
   },
   "messageDifferences": [],
   "nativeO0": {
-    "matchedResult": 377,
+    "matchedResult": 381,
     "matchedTrap": 72,
     "unboundedLoopExcluded": 1
   },
   "nativeO2": {
-    "matchedResult": 377,
+    "matchedResult": 381,
     "matchedTrap": 72,
     "unboundedLoopExcluded": 1
   },
@@ -152,13 +152,13 @@
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1189,
+    "accepted": 1194,
     "rejected": 2,
-    "spans": 832358
+    "spans": 839165
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 376,
+    "matchedResult": 380,
     "matchedResultWithExplicitFuel": 1,
     "matchedTrap": 72
   }
