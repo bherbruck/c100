@@ -2964,6 +2964,100 @@ isize startPair(usize stack,usize argc,TaskOption matches,ArgumentWord word,
     return service;
 }
 
+// Each accepted option publishes exactly one reader, service, compiler
+// and output tuple. Service zero exposes the reader as io_mode(). Only
+// --test-interpret arms a VM fixture and only --version skips input.
+type SelectCompiler = fn(usize reader,usize service,usize compiler,usize printing)->void;
+isize singleOption(usize arg,ServerSlot matches,SelectCompiler publish) {
+    if (arg==0) { return -1; }
+    usize key=0;
+    while (key<69 && !matches(arg,key)) { key=key+1; }
+    if (key==69) { return -1; }
+    // Reader and service pairs, in the order of the adapter vocabulary.
+    u8[138] modes=[
+         8, 66, //  0 --archive
+        15, 95, //  1 --inventory-locked
+        15, 96, //  2 --inventory-strict-locked
+        15, 97, //  3 --inventory-expired-locked
+         8, 72, //  4 --certificate-coverage
+        15, 73, //  5 --certificate-coverage-project
+        15, 74, //  6 --certificate-coverage-project-locked
+         8,142, //  7 --isolated
+         8,143, //  8 --isolated-result
+         8,  0, //  9 --compiler
+         8,  0, // 10 --emit-llvm
+         8,  0, // 11 --print-result
+         8,  0, // 12 --test-print-result
+        10,  0, // 13 --modules
+        10,  0, // 14 --modules-print-result
+         1,  0, // 15 --check
+         1,149, // 16 --editor-buffer
+         2,  0, // 17 --tokens
+        11,  0, // 18 --check-modules
+        12,  0, // 19 --lock
+        13,  0, // 20 --check-locked
+        14,  0, // 21 --locked
+        14,  0, // 22 --locked-print-result
+        15,  0, // 23 --project
+        15,  0, // 24 --project-print-result
+        16,  0, // 25 --check-project
+        17,  0, // 26 --lock-project
+        15,  0, // 27 --project-emit-llvm
+        18,  0, // 28 --project-locked
+        18,  0, // 29 --project-locked-print-result
+        19,  0, // 30 --check-project-locked
+        18,  0, // 31 --project-locked-emit-llvm
+         8, 31, // 32 --c-api
+         8, 32, // 33 --c-api-header
+        10, 33, // 34 --c-imports
+        10, 34, // 35 --c-header
+        10, 39, // 36 --linux-loopback-tls
+        10, 35, // 37 --linux-loopback
+        15, 36, // 38 --linux-loopback-project
+        15, 37, // 39 --linux-loopback-project-locked
+        15, 38, // 40 --linux-loopback-lock
+        15, 40, // 41 --linux-loopback-tls-project
+        15, 41, // 42 --linux-loopback-tls-project-locked
+        15, 42, // 43 --linux-loopback-tls-lock
+        15,108, // 44 --c-imports-project
+        15,109, // 45 --c-imports-project-locked
+        15,110, // 46 --c-header-project
+        15,111, // 47 --c-header-project-locked
+        15,112, // 48 --c-imports-lock
+        15,117, // 49 --c-api-project-locked
+        15,118, // 50 --c-api-header-project-locked
+        10, 45, // 51 --transform
+        10, 46, // 52 --transform-aarch64
+        15,132, // 53 --transform-project
+        15,133, // 54 --transform-project-locked
+        15,134, // 55 --transform-aarch64-project
+        15,135, // 56 --transform-aarch64-project-locked
+        15,136, // 57 --transform-aarch64-lock-project
+         8, 50, // 58 --interpret
+         8, 50, // 59 --test-interpret
+        15, 52, // 60 --interpret-project
+        15, 54, // 61 --interpret-project-locked
+        15, 81, // 62 --editor-check
+        15, 82, // 63 --editor-symbols
+        15, 86, // 64 --project-navigation
+         8, 85, // 65 --navigation
+         8,148, // 66 --version
+         8, 71, // 67 --symbols
+         8, 87  // 68 --format-map
+    ];
+    usize host=0;
+    if (key==9) { host=1; } // --compiler
+    usize printing=0;
+    if (key==8 || key==11 || key==14 || key==22 || key==24 || key==29) { printing=1; }
+    if (key==12) { printing=2; } // --test-print-result
+    if (key==10 || key==27 || key==31) { printing=3; } // inspect LLVM
+    usize row=key*2;
+    publish(cast<usize>(modes[row]),cast<usize>(modes[row+1]),host,printing);
+    if (key==59) { return 1; } // --test-interpret
+    if (key==66) { return 2; } // --version
+    return 0;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -3229,6 +3323,7 @@ void emit(i32 size) {
 // @route115 authorizes editor and MCP operations, including byte access.
 // @prfix116 validates the --test-case and --extend startup prefixes.
 // @edits117 selects live and benchmark readers, tools and proofs.
+// @flags118 selects single-option compiler, reader and output modes.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -3360,6 +3455,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+edir\n */ 752779967639269167)) { return 91; }
     if (bytesAt(p+4,/* //+pref\n */ 749397930186321711)) { return 92; }
     if (bytesAt(p+4,/* //+duet\n */ 753338592543846191)) { return 93; }
+    if (bytesAt(p+4,/* //+sopt\n */ 753350661653606191)) { return 94; }
     return 0;
 }
 
@@ -3493,6 +3589,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==115) { ints=4; limit=4; }
     if (index==116) { ints=2; limit=3; }
     if (index==117) { ints=2; limit=11; }
+    if (index==118) { ints=1; limit=3; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -3702,6 +3799,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==91) { first=115; limit=116; prefix=435745550194; }
     if (policy==92) { first=116; limit=117; prefix=517164397168; }
     if (policy==93) { first=117; limit=118; prefix=495874303077; }
+    if (policy==94) { first=118; limit=119; prefix=495655677030; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -3742,14 +3840,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=117))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=118))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=117) {
+        if (index>=36 && index<=118) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -3880,9 +3978,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[93] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[94] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[119] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[120] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -3922,7 +4020,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,119));
+            n=policyBytes(p,policy,view_mut(starts,0,120));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -3957,7 +4055,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=93)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=94)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
