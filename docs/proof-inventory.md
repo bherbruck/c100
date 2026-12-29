@@ -746,6 +746,25 @@ signed `i32` and `i64` boundaries, strict failures and trap spans.
 These ordinary decisions preserve runtime checks and supply no replay
 certificate.
 
+### Reusing a larger checked signed offset
+
+A separate expression can share a checked endpoint. For example, if
+`7+x` has passed its guard, `x+3` lies between the captured `x` and
+`7+x`. The standalone checker searches its existing 32-fact window for
+a guard with the same destination type, exact base term and a constant
+shift in the same direction at least as large. A skipped branch, fresh
+read, different argument, reassignment or wider guard cannot supply
+that evidence. Reversing the sign is unsafe at the opposite endpoint.
+
+On the same `8ba14685` input this rule adds another 73 standalone
+overflow proofs, all matching stage zero. That gives 4,985 proved,
+5 refuted and 5,027 unknown with the same 10,017 visits. Of the 198
+remaining stage-zero-only proofs, 150 concern overflow. The 115
+standalone-only proofs are unchanged. The inventory suite enumerates
+all 256 inputs for 64 pairs of signed `i8` shifts, including the
+asymmetric minimum. It also checks strict diagnostics and the trap span
+of the earlier guard when that guard fails.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
