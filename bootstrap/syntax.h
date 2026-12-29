@@ -15,7 +15,8 @@ typedef struct Source {
 } Source;
 typedef struct {
     Source *source;
-    size_t start, end;
+    /* Source offsets are file-local. source_text rejects files over 16 MiB. */
+    uint32_t start, end;
 } Span;
 
 typedef enum {

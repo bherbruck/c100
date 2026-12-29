@@ -230,7 +230,7 @@ unsigned char *brace_tokens(Context *ctx, Source *src) {
 
 void dump_tokens(Context *ctx, Source *src, FILE *out) {
     for (Token *t = lex(ctx, ctx, src, NULL, NULL, &(Spellings){0}); t && t->kind != END; t = t->next)
-        fprintf(out, "%zu %zu\n", t->span.start, t->span.end);
+        fprintf(out, "%zu %zu\n", (size_t)t->span.start, (size_t)t->span.end);
 }
 
 typedef struct {
@@ -241,6 +241,8 @@ typedef struct {
     unsigned depth;
     bool async_body;
     Spellings names;
+    Node *available;
+    unsigned left;
     jmp_buf recovery;
 } Parser;
 
@@ -306,8 +308,19 @@ static void enter(Parser *p) {
     if (++p->depth > 128) error(p, "Parser nesting limit exceeded");
 }
 
+/* A typed run keeps array alignment without rounding each individual
+ * node up to the arena's long-double alignment. */
+static Node *new_node(Parser *p) {
+    if (!p->left) {
+        p->left = 16;
+        p->available = arena_alloc(p->ctx, p->left * sizeof(Node));
+    }
+    --p->left;
+    return p->available++;
+}
+
 static Node *node(Parser *p, NodeKind kind) {
-    Node *n = arena_alloc(p->ctx, sizeof *n);
+    Node *n = new_node(p);
     n->span = p->token->span;
     n->kind = kind;
     n->module = p->module;
@@ -907,7 +920,7 @@ static Node *decl(Parser *p) {
 static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool list) {
     Node *head = NULL, **tail = &head;
     for (; n; n=n->next) {
-        Node *copy = arena_alloc(p->ctx,sizeof(*copy));
+        Node *copy = new_node(p);
         copy->kind = n->kind;
         copy->height = n->height;
         copy->flags = n->flags;

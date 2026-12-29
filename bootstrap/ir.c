@@ -805,7 +805,7 @@ void dump_ir(Program *p, FILE *out) {
         for (unsigned i = 0; i < f->count; ++i) {
             Ins x = f->code[i];
             fprintf(out, "%5u %-8s %u %u %u %" PRIu64 " [%zu,%zu)\n",
-                    i, ops[x.op], x.dst, x.a, x.b, x.imm, x.span.start, x.span.end);
+                    i, ops[x.op], x.dst, x.a, x.b, x.imm, (size_t)x.span.start, (size_t)x.span.end);
         }
     }
 }

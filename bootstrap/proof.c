@@ -720,8 +720,8 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
             append(p,"%s\"%s\"",i ? "," : "",r->origin->module->name);
         append(p,"]}");
     } else if (p->out)
-        fprintf(p->out, "%s:%zu-%zu: %s %s (%s)\n", at->span.source->path, at->span.start,
-                at->span.end, kind, result, mode);
+        fprintf(p->out, "%s:%zu-%zu: %s %s (%s)\n", at->span.source->path, (size_t)at->span.start,
+                (size_t)at->span.end, kind, result, mode);
     ++p->count;
 }
 

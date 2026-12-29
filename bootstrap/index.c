@@ -313,13 +313,13 @@ void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
     fprintf(out,"\"id\":\"%s.%s\",\"revision\":\"r%016" PRIx64 "\","
            "\"public\":%s,\"start\":%zu,\"end\":%zu,\"signature\":",
            fn->module->name,index_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
-           fn->span.start,fn->span.end);
+           (size_t)fn->span.start,(size_t)fn->span.end);
     signature(out,fn);
     if (node_extra(fn)->generic_use) {
         Span use = node_extra(fn)->generic_use->span;
         fputs(",\"firstUse\":{\"file\":",out);
         json_string(out,use.source->path);
-        fprintf(out,",\"start\":%zu,\"end\":%zu}",use.start,use.end);
+        fprintf(out,",\"start\":%zu,\"end\":%zu}",(size_t)use.start,(size_t)use.end);
     }
     fputc(',',out);
     callable(out,fn->type,INTERFACE);
@@ -360,7 +360,7 @@ static void call_site(Node *n, Node *caller) {
     bool direct = is_direct_callee(callee);
     Node *decl = callee->type->decl;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"target\":",
-           caller->module->name,index_name(caller),n->span.start,n->span.end);
+           caller->module->name,index_name(caller),(size_t)n->span.start,(size_t)n->span.end);
     if (direct && decl->kind == N_FUNC) printf("\"%s.%s\"",decl->module->name,index_name(decl));
     else fputs("null",stdout);
     printf(",\"dispatch\":\"%s\",\"consumed\":\"%s\",\"callee\":",
@@ -396,13 +396,13 @@ static void task_event(Node *n, Node *caller, bool *first) {
     *first = false;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
            "\"callerTypeArguments\":",caller->module->name,index_name(caller),
-           n->span.start,n->span.end,operation);
+           (size_t)n->span.start,(size_t)n->span.end,operation);
     arguments(stdout,caller);
     fputs(",\"operationEffects\":",stdout);
     effects(stdout,n->effects);
     if (handle) {
         Node *creation = handle->type->decl;
-        printf(",\"creation\":{\"start\":%zu,\"end\":%zu}",creation->span.start,creation->span.end);
+        printf(",\"creation\":{\"start\":%zu,\"end\":%zu}",(size_t)creation->span.start,(size_t)creation->span.end);
         if (handle->type->kind == TY_TASK) {
             Node *callee = creation->left;
             EffectSummary summary = callee->type->effects;
@@ -436,7 +436,7 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
             json_string(stdout,index_name(d));
             printf(",\"kind\":\"%s\",\"start\":%zu,\"end\":%zu,\"declaration\":%s,"
                    "\"definition\":%zu,\"definitionEnd\":%zu,\"file\":",
-                   kind(d),n->span.start,n->span.end,n==d?"true":"false",d->span.start,d->span.end);
+                   kind(d),(size_t)n->span.start,(size_t)n->span.end,n==d?"true":"false",(size_t)d->span.start,(size_t)d->span.end);
             json_string(stdout,d->span.source->path);
             printf(",\"effects\":%u,\"type\":",d->effects);
             if (d->type && (d->type->kind == TY_TASK || d->type->kind == TY_JOIN)) {
@@ -517,7 +517,7 @@ void index_module(Context *ctx) {
         printf("{\"id\":\"%s.%s\",\"public\":%s,\"start\":%zu,\"end\":%zu,"
                "\"verification\":\"unknown\",\"revision\":\"r%016" PRIx64 "\",\"signature\":",
                fn->module->name,fn->name,fn->flags & F_PUB ? "true" : "false",
-               fn->span.start,fn->span.end,ctx->revision);
+               (size_t)fn->span.start,(size_t)fn->span.end,ctx->revision);
         signature(stdout,fn);
         printf(",\"kind\":\"%s\",\"typeParameters\":[",fn->flags & F_ASYNC ? "async" : "sync");
         for (Node *a=node_extra(fn)->type_params; a; a=a->next) {

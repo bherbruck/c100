@@ -338,7 +338,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
     Outcome result = evaluate(c, fn, args, UINT64_MAX);
     if (result.trap < 0) return 2;
     if (result.trap) {
-        fprintf(stderr, "T%04d at [%zu,%zu)\n", result.trap, result.span.start, result.span.end);
+        fprintf(stderr, "T%04d at [%zu,%zu)\n", result.trap, (size_t)result.span.start, (size_t)result.span.end);
         return 101;
     }
     uint64_t x = result.value;

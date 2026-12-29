@@ -197,7 +197,7 @@ static void write_witness(FILE *f, const Witness *w) {
     while (where && where->source != w->out.span.source) where = where->next;
     fprintf(f, "],\"trap\":\"T%04d\",\"origin\":\"%s\",\"start\":%zu,\"end\":%zu,"
             "\"coverage\":%" PRIu64 ",\"path\":%" PRIu64 "}", w->out.trap, where ? where->name : "",
-            w->out.span.start, w->out.span.end, w->out.coverage, w->out.path);
+            (size_t)w->out.span.start, (size_t)w->out.span.end, w->out.coverage, w->out.path);
 }
 
 static bool save(const char *file, const Witness *w) {
