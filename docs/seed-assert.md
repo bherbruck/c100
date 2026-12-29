@@ -191,6 +191,12 @@ skipped branch before the return. It rejects intervening writes, entry
 contracts and unsupported conditions. Failure to find a witness leaves
 the summary unchanged.
 
+A direct unsigned division or remainder by zero in a return or
+assignment can produce `nonzero divisor refuted`. The trial uses
+the same parameter values throughout the guard, any skipped branch
+and both operands. A path that needs different inputs to pass the
+guard and reach the operation cannot supply this diagnostic.
+
 For a simple unsigned loop measure, the checker can also report
 `decreases refuted` at the variant clause. It tries the first guard with
 unsigned parameters set to zero or to their type maxima. It must reach
