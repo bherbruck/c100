@@ -1129,6 +1129,15 @@ bool labelByte(i32 ch) { return libraryWord(ch) || ch==95; }
 Label readLabel(NoteSource src,i32 note,i32 index,i32 pos) {
     auto bad=Label{next: -1,file:0,scalar:false};
     if (io_read(pos)!=64) {
+        // Inferred task types can appear only as actual values.
+        if (index==1 && noteWord(pos,/* cold task */ 7775332411744401379)) {
+            saveLabel(note,index,pos,9,true);
+            return Label{next:pos+9,file:0,scalar:false};
+        }
+        if (index==1 && noteWord(pos,/* join handle */ 7268114091415861226) && noteWord(pos+9,13036)) {
+            saveLabel(note,index,pos,11,true);
+            return Label{next:pos+11,file:0,scalar:false};
+        }
         bool function=noteWord(pos,62416317159553766);
         i32 end=pos+8;
         bool empty=noteWord(pos,/* void */ 211449846);

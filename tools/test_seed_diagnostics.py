@@ -556,6 +556,23 @@ def async_contexts(cli, zero):
         compare("T run<T>(T x){return await unknown::<T>(x);}i32 main(){return run::<i32>(42);}",
                 "await unknown::<T>(x)")
         compare("i32 f(){return await missing::<i32>(5+);}", ")", "E0100")
+        # Discovery sees neither local targets nor parameters. The body
+        # checks the outer call first and retains copied-template frames.
+        compare("async i32 run(i32 f){return await f::<i32>(5);}", "f::<i32>(5)")
+        for op in ("await", "spawn"):
+            compare("async i32 run(i32 f){scope{return " + op + " f::<i32>(5);}}", "f::<i32>(5)")
+        compare("i32 run(){i32 f=1;return ((f))::<i32>(5);}", "f))::<i32>(5)")
+        compare("i32 run(){i32 f=1;return (fn[f]()->i32{return f::<i32>(42);})();}", "f::<i32>(42)")
+        compare("T run<T>(T x){return x::<T>(x);}i32 main(){return run::<i32>(42);}", "x::<T>(x)")
+        compare("i32 run(){{i32 f=1;}return f::<i32>(5);}", "f", "E0301")
+        compare("async i32 run(){return (fn()->i32{return await(missing::<i32>(5));})();}",
+                "await", "E0301")
+        compare("i32 await(i32 n){return n;}i32 run(){return await(missing::<i32>(5));}",
+                "missing", "E0301")
+        compare(task + "async i32 run(){scope{return spawn work::<i32>(5);}}", "spawn work::<i32>(5)")
+        compare(task + "async i32 run(){return work::<i32>(5);}", "work::<i32>(5)")
+        compare(task + "async i32 run(){scope{auto h=spawn work::<i32>(5);return h;}}", "h")
+        compare(task + "async i32 run(){i32 h=work::<i32>(5);return h;}", "work::<i32>(5)")
         compare("async i32 f(){return await missing::<i32>(5);}", "missing", "E0301")
 
         library = src.with_name("lib.c100")

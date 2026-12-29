@@ -293,12 +293,20 @@ range. The checker recovers the original expression during the existing
 bounded syntax retry on a failed check. A deeply nested failure can
 retain the original diagnostic when this retry has no stack budget.
 
-Some invalid expressions still produce different diagnostics in the
-installed compiler. A generic application on a parameter can report
-an unknown name. Inside a synchronous call named `await`, an unknown
-generic argument can be reported before the unresolved callee. A join
-handle returned from an `i32` function can yield a generic type mismatch.
-All three forms are rejected by both compilers.
+Generic discovery cannot see a function's locals or parameters. For
+unresolved, unqualified targets, the body checker distinguishes a
+non-template binding such as `f` in `await f::<i32>(5)` from an unknown
+name. In a synchronous lambda, `await(missing::<i32>(5))` first resolves
+the ordinary callee named `await`. If any unresolved target survives
+body checking, the compiler rejects it before completing the program.
+
+A task used where a scalar is required identifies the actual value as
+a cold task or a join handle, including returns from a scope. There are
+still differences in rejection diagnostics. A task used in arithmetic
+can highlight the whole expression, and an `Option` return can produce
+a generic type mismatch. Explicit type arguments on builtins and on
+forbidden calls in specifications or constants can change which error
+the installed compiler reports first.
 
 In specifications and constants, the compiler also reports forbidden
 calls, indexing, member access, propagation, unary operations and
@@ -331,8 +339,9 @@ an invalid member of `palette.Shade`, an alias of `palette.Color`, can
 produce `Unknown member 'Blue' of Color`. The private `M@offset length`
 and `Vlength` notes identify the final member or non-value identifier
 within the diagnostic span. A `Texpected actual` note names a fixed
-scalar, `void`, `function` or an enum by `@offset`. Two `void` labels
-cannot describe a conversion failure. Each enum offset points to
+scalar, `void`, `function` or an enum by `@offset`. The actual label alone
+can also be exactly `cold task` or `join handle`. Two `void` labels cannot
+describe a conversion failure. Each enum offset points to
 the `enum` keyword in the same checked source snapshot. The editor
 validates the keyword, scanner trivia, name and opening brace within one
 file. It quotes only ASCII identifiers up to 4,096 bytes. Notes carry
