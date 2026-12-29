@@ -712,7 +712,8 @@ def secure_batch(folder, stream, tools, level, trace, cli=None):
     text = (ROOT/"docs/seed-tls.md").read_bytes().split(b"## Inbound TLS listener", 1)[1]
     single = text.split(b"```c100\n", 1)[1].split(b"i32 main()", 1)[0]
     body = text.split(b"## Bounded TLS listener", 1)[1].split(b"```c100\n", 1)[1].split(b"```", 1)[0]
-    example = single.replace(b"#extern_c i64 linux_admit(i64 until,i64 timer);\n", b"")+body
+    shared = single.replace(b"#extern_c i64 linux_admit(i64 until,i64 timer);\n", b"")
+    example = shared.split(b"i64 handle(", 1)[0]+body
     empty = b"module inbound; "+body.split(b"i32 main()", 1)[0]+b"i32 main(){return 0;}"
     for bad in (empty.replace(b"i64 timer", b"u64 timer"), empty.replace(b",i64 timer", b""),
                 empty.replace(b"tls_stop()", b"tls_stop(i64 key)"), empty.replace(b"i64 linux", b"u64 linux")):
@@ -737,7 +738,19 @@ def secure_batch(folder, stream, tools, level, trace, cli=None):
         return build(folder, "batch-"+label, ir if sessions is None else lifecycle(ir, sessions), level, tools)
 
     acquire = b"    if (outcome==0) { outcome=net.with_peer(server,budget); }"
-    source = example.replace(b"    i64 stopped=linux_tls_stop();", b"""
+    # Keep the low-level API under direct test for retries and misuse.
+    manual = shared+body.split(b"i32 main()", 1)[0]+b"""i32 main() {
+    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_tls_next,
+                           close:linux_close,handle:handle};
+    auto budget=net.deadline_with(linux_clock,5000,0);
+    i64 outcome=net.with_peer(server,budget);
+    if (outcome==0) { outcome=net.with_peer(server,budget); }
+    i64 stopped=linux_tls_stop();
+    if (outcome==0 && stopped==0) { return 0; }
+    return 1;
+}
+"""
+    source = manual.replace(b"    i64 stopped=linux_tls_stop();", b"""
     i64 stopped=linux_tls_stop();
     #check(linux_tls_stop()==0 && linux_tls_next(budget.until,0)==-13);
     if (outcome==-13) { return 3; }
@@ -767,6 +780,31 @@ def secure_batch(folder, stream, tools, level, trace, cli=None):
         inbound_session(folder, [exe, flag, cert, key, "PIN", str(count)], clients=clients, trace=trace,
                         family=family, status=status)
 
+    # Exercise the documented service, with the per-connection controls
+    # delegated to std.net. The handler only sees established sessions.
+    managed = example.replace(b"    if (served.error==0", b"""
+    #check(linux_tls_next(budget.until,0)==-13);
+    if (served.error!=0) { #check(served.count==1); }
+    if (served.error==-125) { return 5; }
+    if (served.error==-110) { return 6; }
+    if (served.error==0""")
+    service = compile_server("service", managed, 2)
+    for family in (socket.AF_INET, socket.AF_INET6):
+        exchange(service, family=family, count=3)
+    exchange(service, ("ok", "plaintext"), count=3, status=1)
+    exchange(compile_server("spent", managed, 1), ("ok",), count=1, status=1)
+    limited = managed.replace(b"linux_clock,5000,0", b"linux_clock,650,0")
+    exchange(compile_server("expiry", limited, 1), ("ok",), status=6)
+    armed = managed.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 ms); i32 main()")
+    armed = armed.replace(b"    auto budget=net.deadline_with(linux_clock,5000,0);", b"""
+    i64 t=linux_timer(850);
+    #check(t>0);
+    auto budget=net.deadline_with(linux_clock,5000,t);""")
+    armed = armed.replace(b"#check(linux_tls_next(budget.until,0)==-13);",
+                          b"#check(linux_tls_next(budget.until,0)==-13 && linux_close(t)==0);")
+    active = compile_server("armed", armed, 2)
+    for phase in ("stall", "partial", "shutdown"):
+        exchange(active, ("ok", phase), status=5)
     checked = compile_server("live", source, 2)
     for family in (socket.AF_INET, socket.AF_INET6):
         exchange(checked, family=family)

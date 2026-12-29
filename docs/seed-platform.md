@@ -304,9 +304,10 @@ Other clients may complete TCP connection setup in the kernel queue.
 They receive no application service after the limit. There is no
 client authentication or transport encryption.
 
-A server uses `linux_next(until,timer)` for each admission and `linux_stop()`
-when done. This example handles at most two clients in order. Save it
-as `main.c100`.
+Use `net.serve_peers` to process a sequence of clients. Pass the admission
+and cleanup functions through `net.Service`. The handler borrows one key
+and the original deadline and timer. This example handles at most two
+clients in order. Save it as `main.c100`.
 
 ```c100
 module service;
@@ -335,14 +336,12 @@ i64 respond(i64 stream,i64 until,i64 timer) {
 }
 
 i32 main() {
-    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_next,
-                           close:linux_close,handle:respond};
+    auto server=net.Service{clock:linux_clock,wait:linux_wait,next:linux_next,
+                            close:linux_close,stop:linux_stop,handle:respond};
     auto budget=net.deadline_with(linux_clock,5000,0);
-    i64 outcome=net.with_peer(server,budget);
-    if (outcome==0) { outcome=net.with_peer(server,budget); }
-    i64 stopped=linux_stop();
-    if (outcome==0 && stopped==0) { return 0; }
-    if (outcome==-13) { return 3; }
+    auto served=net.serve_peers(server,2,budget);
+    if (served.error==0 && served.count==2) { return 0; }
+    if (served.error==-13) { return 3; }
     return 1;
 }
 ```
@@ -369,11 +368,10 @@ Expiry returns `-110` and cancellation `-125`. A stale timer returns `-9`.
 Calling again with the previous stream still open returns `-16`.
 An acquisition error retires the listener and revokes all remaining
 attempts. A full stream table returns `-24` and closes the rejected socket.
-`net.with_peer` closes each stream on ordinary return, including when
-the handler reports a transfer error. Call `linux_stop` on early return
-to stop accepting, even if the grant still has capacity. It is idempotent
-and leaves already published streams caller-owned. Process exit and
-traps also retire the listener.
+When calling the primitives directly, close the stream after the handler
+returns. Call `linux_stop` on early return to stop accepting, even if the
+grant still has capacity. It is idempotent and leaves already published
+streams caller-owned. Process exit and traps also retire the listener.
 
 This is synchronous admission. Deadline and timer checks run during each
 admission and the handler's explicit budgeted operations. They do not
@@ -381,6 +379,34 @@ interrupt unrelated computation or close an idle listener in the
 background. For encrypted sessions, choose the separate TLS grant
 for [one connection](seed-tls.md#inbound-tls-listener) or
 [a bounded batch](seed-tls.md#bounded-tls-listener).
+
+### Service lifetime
+
+`net.serve_peers(service, limit, budget)` and
+[`net.serve_tls(service, stages, limit, budget)`](seed-tls.md#bounded-tls-listener)
+own the service until ordinary return. Both return `net.Served`. The
+application limit and launcher quota are independent. A limit above 64
+returns `-22`. A zero limit performs no admissions. Reaching the
+application limit retires any unused grant. Asking for another client
+after the launcher quota is spent returns `-13`.
+
+The library checks the clock before each admission. The `next` callback
+must check cancellation and the absolute deadline while acquiring a
+fresh peer. It returns a positive key or a negative error. A zero key or
+the borrowed timer key returns `-5` without closing the timer. The
+library checks time and cancellation before calling the handler and
+after a successful exchange. A handler must respect the supplied budget
+and leave closure to the library. The loop calls `close` once for each
+acquired key and then `stop` once on all ordinary exits, including a
+zero limit, invalid arguments or a failed close.
+
+`count` includes only exchanges that completed before the deadline and
+whose close succeeded. A final stop failure keeps that completed count.
+`error` is zero on success or the first failure from admission, budget
+checks, protocol operations, handler, close or stop. Unexpected positive
+completion statuses return `-5`. The helpers run synchronously and grant
+no network access on their own. For an application-owned loopback key
+use [`net.serve`](#serving-a-bounded-batch), which borrows its listener.
 
 ### Ownership and waiting
 

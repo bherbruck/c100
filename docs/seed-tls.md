@@ -264,11 +264,8 @@ import std.net;
 #extern_c i64 linux_push(i64 key,slice<u8> data);
 #extern_c i64 linux_finish(i64 key);
 
-i64 handle(i64 key,i64 until,i64 timer) {
+i64 respond(i64 key,i64 until,i64 timer) {
     auto budget=net.Budget{until:until,timer:timer};
-    auto start=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_handshake};
-    i64 status=net.tls_complete(start,key,budget);
-    if (status!=0) { return status; }
     auto io=net.Tls{clock:linux_clock,wait:linux_wait,pull:linux_pull,push:linux_push};
     u8[4] request=[0,0,0,0];
     auto got=net.tls_read_exact(io,key,view_mut(request,0,4),budget);
@@ -278,6 +275,16 @@ i64 handle(i64 key,i64 until,i64 timer) {
     u8[4] reply=[80,73,78,71];
     auto sent=net.tls_write_all(io,key,view(reply,0,4),2,budget);
     if (sent.error!=0) { return sent.error; }
+    return 0;
+}
+
+i64 handle(i64 key,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto start=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_handshake};
+    i64 status=net.tls_complete(start,key,budget);
+    if (status!=0) { return status; }
+    status=respond(key,until,timer);
+    if (status!=0) { return status; }
     auto finish=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_finish};
     return net.tls_complete(finish,key,budget);
 }
@@ -324,21 +331,21 @@ switch credentials or extend the deadline. The single-use grant remains
 separate. Neither server accepts a plaintext grant.
 
 To serve two clients, remove the `linux_admit` declaration from the
-single-listener example, keep its imports and `handle` function and
-replace `main` with the following declarations and entry point.
+single-listener example. Keep its other imports and `respond` function.
+Replace `handle` and `main` with the following declarations and entry point.
+The library drives handshake and shutdown under the same budget.
 
 ```c100
 #extern_c i64 linux_tls_next(i64 until,i64 timer);
 #extern_c i64 linux_tls_stop();
 
 i32 main() {
-    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_tls_next,
-                           close:linux_close,handle:handle};
+    auto server=net.Service{clock:linux_clock,wait:linux_wait,next:linux_tls_next,
+                            close:linux_close,stop:linux_tls_stop,handle:respond};
     auto budget=net.deadline_with(linux_clock,5000,0);
-    i64 outcome=net.with_peer(server,budget);
-    if (outcome==0) { outcome=net.with_peer(server,budget); }
-    i64 stopped=linux_tls_stop();
-    if (outcome==0 && stopped==0) { return 0; }
+    auto tls=net.TlsStages{handshake:linux_handshake,finish:linux_finish};
+    auto served=net.serve_tls(server,tls,2,budget);
+    if (served.error==0 && served.count==2) { return 0; }
     return 1;
 }
 ```
@@ -360,11 +367,18 @@ application I/O. Closing the key releases the session and clears its
 staged bytes. Later sessions share the server context and credentials
 with tickets and session caching disabled.
 
-The example stops at the first failed handshake, transfer or shutdown.
-A handler failure consumes its admission. After closing that session an
-application can still serve another client under the remaining grant.
-Call `linux_tls_stop` to retire the listener early. It is idempotent and
-leaves any current session with its owner. The last admission closes the
+`net.serve_tls` follows the shared [service lifetime](seed-platform.md#service-lifetime)
+and calls `net.tls_complete` for both stages. It checks the budget again
+after the handshake before giving the key to `respond`. The handler
+performs application I/O only. On success the library drives TLS shutdown
+and counts the exchange after closing the key. On a failed transfer it
+abandons the session without switching a pending operation to shutdown.
+The first failure stops the loop and retires the listener.
+
+With the lower-level primitives an application may choose to continue
+after a handler error. Close that session before requesting another one
+under the remaining grant. Call `linux_tls_stop` to retire the listener
+early. It is idempotent and leaves any current session with its owner. The last admission closes the
 listener before returning the session key. The listener, live sessions
 and provider are also retired on exit or trap. Cancellation and time
 limits are cooperative. They do not interrupt unrelated computation.
