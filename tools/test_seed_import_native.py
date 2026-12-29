@@ -404,6 +404,61 @@ pub f64 test(i32 n) {
 }
 pub u64 bits64(f64 x, f64 y) { return f64_bits(x / y); }
 pub u32 bits32(f32 x, f32 y) { return f32_bits(x / y); }
+pub u64 chain64(u64 bits,i32 n) {
+    f64 x = f64_from_bits(bits);
+    f64 v = 1.0;
+    i32 i = 0;
+    while (i < n) {
+        f64 next = v * x;
+        v = next / 1.0;
+        i = i + 1;
+    }
+    return f64_bits(v);
+}
+pub u32 chain32(u32 bits,i32 n) {
+    f32 x = f32_from_bits(bits);
+    f32 v = 1.0;
+    i32 i = 0;
+    while (i < n) {
+        f32 next = v * x;
+        v = next / 1.0;
+        i = i + 1;
+    }
+    return f32_bits(v);
+}
+pub u64 signs(u64 bits,i32 mode) {
+    f64 x=f64_from_bits(bits);
+    f64 t=x / 1.0;
+    if(mode==1){return f64_bits(-t);}
+    if(mode==2){return f64_bits(abs(t));}
+    return f64_bits(t);
+}
+pub u64 taken(u64 bits) {
+    f64 t=f64_from_bits(bits) / 1.0;
+    auto ptr=&t;
+    return f64_bits(*ptr);
+}
+pub u64 captured(u64 bits) {
+    f64 t=f64_from_bits(bits) / 1.0;
+    auto f=fn[t]()->u64{return f64_bits(t);};
+    return f();
+}
+pub u64 rebind(u64 bits,i32 n) {
+    f64 x=f64_from_bits(bits);
+    f64 t=x / 1.0;
+    i32 i=0;
+    u64 last=0;
+    while (i<n) {
+        last=f64_bits(t);
+        t=x;
+        i=i+1;
+    }
+    return last;
+}
+pub u64 sign(u64 bits) {
+    f64 t=f64_from_bits(bits) / 1.0;
+    return f64_bits(-t);
+}
 """
     ir = clean(stream, "--c-api", data=source, isolated=True)
     # Weight successful guards and ordered arithmetic, while retaining
@@ -455,6 +510,42 @@ pub u32 bits32(f32 x, f32 y) { return f32_bits(x / y); }
                 bits = word(17)
                 assert div(x, y, ct.byref(bits)) == 0 and bits.value == expected
                 assert probes.value == 1
+
+        def call(name, word, payload, expected, count, *args):
+            fn = getattr(lib, "c100abi1_checks_" + name)
+            fn.argtypes = (word, *(ct.c_int32 for _ in args), ct.POINTER(word))
+            fn.restype = ct.c_int32
+            probes.value = 0
+            answer = word(17)
+            assert fn(payload, *args, ct.byref(answer)) == 0
+            assert (answer.value, probes.value) == (expected, count), (name, payload, args)
+
+        # Raw inputs travel as integers so even a signaling NaN reaches
+        # the actual C100 operation unchanged. A skipped loop has no FP
+        # probe. A loop-carried arithmetic value packs on observation.
+        for name, word, nan, one in [
+                ("chain32_IIi", ct.c_uint32, 0x7fc00000, 0x3f800000),
+                ("chain64_LLi", ct.c_uint64, 0x7ff8000000000000, 0x3ff0000000000000)]:
+            sign = 1 << (ct.sizeof(word)*8-1)
+            inf = nan - (1 << (22 if word == ct.c_uint32 else 51))
+            for bits in (0, sign, 1, one, inf, inf | sign, inf + 17, nan + 17, nan | sign):
+                call(name, word, bits, one, 0, 0)
+                expected = nan if (bits & (sign-1)) > inf else bits
+                call(name, word, bits, expected, 1, 1)
+                if expected == nan:
+                    call(name, word, bits, nan, 1, 7)
+        # Signs observe canonical arithmetic bits. Captures, addresses
+        # and opaque writes must cancel deferral even across a backedge.
+        word = ct.c_uint64
+        nan, sign, inf = 0x7ff8000000000000, 1 << 63, 0x7ff0000000000000
+        for payload in (nan + 17, (inf + 17) | sign):
+            for name in ("taken_LL", "captured_LL"):
+                call(name, word, payload, nan, 1)
+            call("sign_LL", word, payload, nan | sign, 1)
+            call("signs_LLi", word, payload, nan | sign, 1, 1)
+            call("signs_LLi", word, payload, nan, 1, 2)
+            call("rebind_LLi", word, payload, nan, 1, 1)
+            call("rebind_LLi", word, payload, payload, 1, 2)
 
 
 def floating_environment(folder, stream, zero):
@@ -1045,6 +1136,8 @@ pub i32 words(slice<f64> left, slice<f64> right, slice_mut<f64> dst,
     unit = clean(stream, "--c-api", data=source, isolated=True)
     # Two shared and seven mutable 64-bit views. No bulk copy for u8.
     assert unit.count(b'asm sideeffect "rep movsq"') == 16
+    assert b"!27 = !{i64 0, i64 1048577}" in unit
+    assert unit.count(b", !range !27") == 17
     observed, maps = re.subn(
         rb'%handle = call i64 asm sideeffect "syscall"[^\n]+i64 %flags, i64 -1, i64 0\)',
         b'%handle = call i64 @reserve_pages(i64 %size, i64 %flags)', unit)
