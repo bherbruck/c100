@@ -121,7 +121,14 @@ containing `module bad; i32 main(){return missing;}`.
 The editor names an unresolved identifier only when the checked root
 snapshot contains a single ASCII identifier of up to 4,096 bytes at
 that span. Project-entry workers read their own snapshots. Entry and
-dependency errors use a general message instead of reopening files.
+dependency errors use a general message for unresolved identifiers.
+For `E0400` on a root scalar conversion, all six analysis requests report
+the expected and actual types, for example `Expected i32, got bool`.
+The worker also distinguishes a void parameter (`E0400`) and names the
+target integer type for an out-of-range literal (`E0401`). These notes
+use a fixed grammar and scalar type list. Neither client paths nor raw
+source text can enter the note. Unclassified failures keep the general
+message and original span.
 A root `E0200` with a compiler capacity note also includes `resource`,
 `limit` and `requested`, matching `check --json`. A malformed note or
 inconsistent worker response produces JSON-RPC error `-32603`.

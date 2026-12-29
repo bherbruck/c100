@@ -638,6 +638,12 @@ def project_session(exe, stream, folder, trace):
                 c.change(uri, version, f"module app; import {module};")
                 denied, = c.diagnostics(uri, version)
                 assert denied["code"] == "E0301", denied
+            mismatch = source.replace("util.value()", "true")
+            c.change(uri, 9, mismatch)
+            issue, = c.diagnostics(uri, 9)
+            assert issue["code"] == "E0400" and issue["range"] == span(mismatch, "true")
+            assert issue["message"] == "Expected i32, got bool"
+            assert symbols() == [] and pull() == [issue]
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -649,8 +655,8 @@ def project_session(exe, stream, folder, trace):
         assert "unsaved.c100" not in actions and actions.count("execve(") == 1
         assert 'openat2(3, "pkg/util.c100"' in actions
         assert 'openat2(4, "std/math.c100"' in actions
-        assert actions.count('["c100-ir", "--editor-check"]') == 10
-        assert actions.count('["c100-ir", "--project-navigation"]') == 4
+        assert actions.count('["c100-ir", "--editor-check"]') == 12
+        assert actions.count('["c100-ir", "--project-navigation"]') == 5
 
 
 def graph_session(driver, folder, zero, trace):
