@@ -57919,9 +57919,9 @@ void irStream1() {
 }
 
 void irProofOptions() {
-    //|  %proof_request = call i64 @proof_setup(ptr %stack, i64 %argc, i64 0)
+    //|  %proof_request = call i64 @proof_setup(i32 0, i64 %multi_base, i64 %argc, i64 0)
     //|  switch i64 %proof_request, label %bad [i64 0, label %task i64 1, label %input]
-    irBlob(9970800728824383233,905371686799766897,10807636856774266113,12162924515927878598,75628630511154067,16904932569785633817,7770244941973848937,8391737272825880710,2653,0,0,0);
+    irBlob(9970800728824383233,905371686799766897,10139415262063168769,6875154779061170208,14655671694331860322,914185337145889704,11124624655741886977,15381089258383305194,8462429293117474411,679284,0,0);
 }
 
 void irStream2Part0() {
@@ -57975,20 +57975,8 @@ void irGrowAndStart() {
     //|  %watch_pinned = icmp eq i64 %multi, 3
     //|  br label %project_session
     //|next_service:
-    //|  %argp = getelementptr i64, ptr %stack, i64 2
-    //|  %flag = load ptr, ptr %argp
-    //|  %plain_mcp = call i1 @equals(ptr %flag, ptr @mcp_flag)
-    //|  %library_mcp = call i1 @equals(ptr %flag, ptr @library_flag)
-    //|  %mcp = or i1 %plain_mcp, %library_mcp
-    //|  %plain_editor_rpc = call i1 @equals(ptr %flag, ptr @editor_flag)
-    //|  %library_lsp = call i1 @equals(ptr %flag, ptr @lsp_library_flag)
-    //|  %editor = or i1 %plain_editor_rpc, %library_lsp
-    //|  %editor_service = or i1 %mcp, %editor
-    //|  br i1 %editor_service, label %editor_select, label %editor_proofs
-    //|editor_select:
-    //|  %with_library = or i1 %library_mcp, %library_lsp
-    //|  %editor_ready = call i1 @editor_start(ptr %stack, i64 %argc, i1 %editor, i1 %with_library)
-    //|  br i1 %editor_ready, label %ready_editor, label %bad
+    //|  %front_select = call i64 @front120(i32 0, i64 %multi_base, i64 %argc, ptr @task_matches, ptr @editor_start, ptr @mcp_child, ptr @proof_setup, ptr @editor_query)
+    //|  switch i64 %front_select, label %bad [i64 0, label %native_check i64 1, label %input i64 2, label %ready_editor]
     //|ready_editor:
     //|  ret void
     //|native_check:
@@ -57998,90 +57986,32 @@ void irGrowAndStart() {
     //|  switch i64 %pair_selection, label %bad [i64 0, label %regular i64 56, label %pair_ready i64 90, label %pair_ready i64 91, label %pair_ready]
     //|pair_ready:
     //|  br label %live_setup
-    //|editor_proofs:
-    //|  %mcp_file = call i1 @equals(ptr %flag, ptr @mcp_file_mode)
-    //|  %mcp_main = call i1 @equals(ptr %flag, ptr @mcp_main_mode)
-    //|  %mcp_pin = call i1 @equals(ptr %flag, ptr @mcp_lock_mode)
-    //|  %mcp_entry = or i1 %mcp_main, %mcp_pin
-    //|  %mcp_query = or i1 %mcp_file, %mcp_entry
-    //|  br i1 %mcp_query, label %mcp_run, label %editor_proof_options
-    //|mcp_run:
-    //|  %access = call i1 @mcp_child(ptr %stack, i64 %argc, i1 %mcp_file, i1 %mcp_pin)
-    //|  br i1 %access, label %input, label %bad
-    //|editor_proof_options:
-    //|  %proof_editor = call i64 @proof_setup(ptr %stack, i64 %argc, i64 1)
-    //|  switch i64 %proof_editor, label %bad [i64 0, label %entry_options i64 1, label %input]
-    //|entry_options:
-    //|  %selection = call i64 @editor_query(ptr %stack, i64 %argc)
-    //|  switch i64 %selection, label %bad [i64 0, label %native_check i64 1, label %input]
     //|regular:
-    //|  %serve_graph = call i1 @equals(ptr %flag, ptr @serve_graph)
-    //|  %serve_pin = call i1 @equals(ptr %flag, ptr @serve_pin)
-    //|  %follow_graph = call i1 @equals(ptr %flag, ptr @follow_graph)
-    //|  %follow_pin = call i1 @equals(ptr %flag, ptr @follow_pin)
-    //|  %manual_graph = or i1 %serve_graph, %serve_pin
-    //|  %auto_graph = or i1 %follow_graph, %follow_pin
-    //|  %named_graph = or i1 %manual_graph, %auto_graph
-    //|  br i1 %named_graph, label %graph_server, label %other_live
+    //|  %session_select = call i64 @front121(i32 0, i64 %multi_base, i64 %argc, ptr @task_matches, ptr @start_server, ptr @server_stage, ptr @server_proof, ptr @server_publish)
+    //|  switch i64 %session_select, label %bad [i64 0, label %ordinary_eval i64 1, label %session i64 2, label %session i64 3, label %graph_server i64 4, label %graph_server]
     //|graph_server:
-    //|  %serve_locked = or i1 %serve_pin, %follow_pin
-    //|  %serve_ok = call i1 @start_server(ptr %stack, i64 %argc, i1 %auto_graph, i1 false)
-    //|  br i1 %serve_ok, label %project_session, label %bad
+    //|  %serve_locked = icmp eq i64 %session_select, 4
+    //|  br label %project_session
     irBlob(17411325617594987265,6873740551036744130,2357927641344008608,75165455818070681,17343931716515373317,17834970808325202549,9726478442253323143,12678186690299392678,798827142038094092,13949066917430245889,8109131104713679220,8602282270432782696);
     irBlob(2691888540266373294,6716275568971088141,11999527173745641226,15472247855811118741,7473568118357868975,10852321742792813157,17481621493844833648,75165215271119220,6875154779057135897,8401141335350170978,9716833318293831881,833314090641329162);
     irBlob(2345449862707873537,3026712570754745648,7770245093158011333,8628460817319947615,8340230449399846587,7306916214615340720,13721295384595205310,7094700344527525491,75597645274638700,836089099159931794,6878349505346965761,1334865817207484531);
-    irBlob(8319540841383960321,746765212391252102,648812498468274446,5332557631643883120,7669568738823975810,771207846950035404,8099655243120378129,9730645603586804987,7476440242428809062,7881183415734045296,10049160865866870883,7164591934213127283);
-    irBlob(7820404440693104496,945194172132996457,8098436539166233857,985797940748396425,12850178273080842497,77514953201788856,952793947535641403,8311675778931370753,2594368161873485680,75256077903968434,7809524390146634295,76030134029283443);
-    irBlob(12861437260258052570,11175120701231900600,576756299959304460,75165309537841096,13292241954198614794,909348383372676456,6701663782383060993,75312787340499594,7766059518970139914,12085605992476770827,75620290902662700,8762468425367456370);
-    irBlob(1011790814606983435,13505744327797705473,7021260946436380379,8319145101374747241,10192517873962451734,13308858757266237900,891434602243109235,8575147470589007873,12067124726164685586,13751386758140988516,219890477448913516,7136517718743780208);
-    irBlob(864987654816114031,1051593866025342572,864990884469308419,7333661646541360552,1009101738942104969,939720535465459980,12322710683519132931,3828207509856151434,8762467882179009334,3534482464480764038,720873952541212944,13651496154962114977);
-    irBlob(75214300696440949,7376690594038510510,1369391197861429097,6873903759604280671,7020302583203258733,2234093760004821398,9628730092765799325,7020278393751667211,762920366565469846,76473737143779596,11536816024702248475,795167959303223685);
-    irBlob(16100941517897276417,734092289957626640,7305901306350534925,1153215695182394227,804177381696498134,648814937076273665,876795706854643312,5764912246720026372,12085605364675676065,147223511953344192,364283180125064998,965462524923284528);
-    irBlob(4684039903026120706,1369393398396683535,6341926667535812513,1031325482026601639,5404618753168920065,147572057224971021,6874030906475520483,7062228504953320039,1522780782170865937,7388058513300160770,1380635918118775919,2594371451818745857);
-    irBlob(9775084985991102741,9883713489903925101,937043769584033447,7045320913520233646,11432256893818362229,985740766103404813,7881701915200523265,1218788895777426866,14342339739564003329,794323537931469073,12711537970955437829,1014155513795210335);
-    irBlob(76475892991070466,75552946109444239,919180247163794194,11397612309169863686,10044751839669125392,11181594608526714227,28600383440401,0,0,0,0,0);
+    irBlob(8319540841383960321,746765212391252102,648812498468274446,5332557631643883120,7669568738823975810,771207846950035404,12930510212847239441,10414223173119860596,80836310445261067,6892680832696257479,6877105953992655253,8029857380679051734);
+    irBlob(75558944750395238,14051528228186976539,76939430149816587,77523995793800135,12085605723180534467,16779744846696811101,7021260945267690762,8319145101374747241,10192517873964155414,13308858757266237900,914513351310127475,12898615207492589569);
+    irBlob(75545964177916171,15375971644698617352,75305560197904741,7612613216299978174,7752502607377969260,13733166375852182704,75901538246107234,16106430712573749633,10304530676687089507,1295630473322486048,8459883244287955969,908379351652135567);
+    irBlob(4116437916258540801,937048000327390000,2358092944244673117,867610340615744665,846960457760719105,75489925777087489,147705736443600638,898752954335563498,15492681750975416833,76665651845529869,7304690992977061817,801078937873681406);
+    irBlob(7465616921062193666,9683303301603418482,1227896163140776992,7311225055325785089,77099621157150047,164940001608289,0,0,0,0,0,0);
     irStreamSession();
 }
 
 void irStreamSession() {
-    //|other_live:
-    //|%service_live = call i1 @equals(ptr %flag, ptr @live_flag)
-    //|%serve = call i1 @equals(ptr %flag, ptr @serve_option)
-    //|  %client = call i1 @equals(ptr %flag, ptr @client_option)
-    //|%watching = call i1 @equals(ptr %flag, ptr @watch_option)
-    //|  %serving = or i1 %serve, %watching
-    //|  %named = or i1 %serving, %client
-    //|%named_live = or i1 %named, %service_live
-    //|br i1 %named_live, label %session, label %ordinary_eval
     //|session:
+    //|  %named = icmp eq i64 %session_select, 2
     //|  %skip = zext i1 %named to i64
     //|  %live_stack = getelementptr i64, ptr %stack, i64 %skip
-    //|  %live_argc = sub i64 %argc, %skip
-    //|  br i1 %named, label %named_session, label %listen
-    //|named_session:
-    //|  br i1 %client, label %save_client, label %start_file
-    //|save_client:
-    //|  store i32 2, ptr @session_role
-    //|  %saved_args = call i1 @save_eval(ptr %stack, i64 %argc)
-    //|  %enough = icmp uge i64 %argc, 4
-    //|  %valid_client = and i1 %saved_args, %enough
-    //|  br i1 %valid_client, label %live_setup, label %bad
-    //|start_file:
-    //|  %file_ok = call i1 @start_server(ptr %stack, i64 %argc, i1 %watching, i1 true)
-    //|  br i1 %file_ok, label %live_setup, label %bad
-    //|listen:
-    //|%exact_live = icmp eq i64 %live_argc, 3
-    //|br i1 %exact_live, label %live_setup, label %requirement
-    //|requirement:
-    //|%full_live = icmp eq i64 %live_argc, 6
-    //|  br i1 %full_live, label %live_proof, label %bad
-    //|live_proof:
-    //|  %req_base = getelementptr i64, ptr %live_stack, i64 2
-    //|  %req_ok = call i1 @live_requirement(ptr %req_base)
-    //|  br i1 %req_ok, label %live_setup, label %bad
+    //|  br label %live_setup
     //|live_setup:
-    //|  %live_iface = phi i32 [%pair_iface, %pair_ready], [%graph_iface, %project_session], [56, %listen], [56, %live_proof], [56, %save_client], [56, %start_file]
-    //|  %source_stack = phi ptr [%stack, %pair_ready], [%stack, %project_session], [%live_stack, %listen], [%live_stack, %live_proof], [%live_stack, %save_client], [%live_stack, %start_file]
+    //|  %live_iface = phi i32 [%pair_iface, %pair_ready], [%graph_iface, %project_session], [56, %session]
+    //|  %source_stack = phi ptr [%stack, %pair_ready], [%stack, %project_session], [%live_stack, %session]
     //|  %live_slot = getelementptr i64, ptr %source_stack, i64 3
     //|  %path_live = load ptr, ptr %live_slot
     //|  %space_live = call i64 @live_sys(i64 9, i64 0, i64 8192, i64 3, i64 33, i64 -1, i64 0)
@@ -58094,15 +58024,10 @@ void irStreamSession() {
     //|  store i32 %live_iface, ptr @interface
     //|  ret void
     //|ordinary_eval:
-    irBlob(14153792940189970177,7305798979012470177,8487755416296778847,7835814267277046667,2017906925958555355,6849976180372738917,7810235337424860402,1153215190193656425,10869080871103299853,997190487754478439,7464283932637731585,913748043241531273);
-    irBlob(12857039638552520705,75345578704437517,7808981174086601287,12540837261784615364,1225274545328554256,16245439828064496735,6879742757463104435,9773109163542117989,8416799484317100915,9730738211992830220,11999554697487047532,801078933786969749);
-    irBlob(7094841097725219329,1369389704828928431,360582206286007239,10766255798389640287,848824144892070560,6874030567174412033,7376743089434132748,17411217430164455273,8241354226131677890,12859572934817791855,905387079392280927,9295724287097119745);
-    irBlob(8462158729358567361,75265313812539495,913103205417910913,76453874101732353,1064830990944087608,8484064659293018881,8863380980344462192,13903561750334572449,8552462209245745300,147666801239592880,12134233985657351257,810649110402108615);
-    irBlob(6878341119598516993,9371148653142066284,1085931618158578227,7893237250057185537,7360466221756451538,14342335547414047960,8054929193056665869,720870991765202543,7337879329936410529,3647769471925782267,7829790574218644234,2522312643595800283);
-    irBlob(8214863795366643624,9773103665970807052,8109124506853432172,7593473752478935400,75626677518688114,2691888540267743754,1657620880062247527,6748646299902046152,16213252976372177794,75877301929771278,958143069256027148,13792667715947400961);
-    irBlob(7165919078639929949,8142802158783651685,77805594222127817,2694279662753876843,76394072458723596,1373599047801179918,8358981156696125441,11999554735451659116,8108460870939181329,12018386413874538683,14299055840728908044,15811171300228334347);
-    irBlob(11514359685636651379,3719748576066744632,17548180063729327923,12638621675936836703,75373547197563150,8098989210631707411,11604370017344425332,12300177255314845063,2319354974327895150,76139848532675033,795449434621918747,15811221900313301505);
-    irBlob(147954618430176112,15993626321655086739,177541131209448,0,0,0,0,0,0,0,0,0);
+    irBlob(9773290447255728897,75628712014209390,734793504272899853,14878355434869846919,9716832975677267572,18116792272961701642,75370885465613958,8348385739196140062,11603244120464717245,9900537499008855175,7021152895104542832,913685371074605673);
+    irBlob(6593935581288991233,75831600615679781,75540625322133527,985784971237154165,8247620834576435969,75272319435498851,1471488047155169610,4395816770259862529,7800517200430828581,1271852359330132955,13506443760369617153,911637950384332648);
+    irBlob(7333672684708568833,15811171300225084511,11514359685636651379,3719748576066744632,17548180063729327923,12638621675936836703,75373547197563150,8098989210631707411,792930448096533364,7809079478745663393,76430186231278276,9280213535812034608);
+    irBlob(75395078874136846,13730350519594060554,11813234742507133804,14296347811035808269,13949447564432039412,695757791097,0,0,0,0,0,0);
     irProofOptions();
     //|task:
     //|  %short = icmp ule i64 %argc, 7
@@ -59218,7 +59143,7 @@ void irTaskOptionPolicy() {
 void irTaskOptionAdapters() {
     // Flag IDs are private indices into this closed vocabulary. The
     // option and argument policies bound each access before calling.
-    //|@task_keys = private constant [79 x ptr] [ptr @flag3, ptr @flag10, ptr @flag12, ptr @flag16, ptr @async_flag, ptr @flag2, ptr @stdin_flag, ptr @file_flag, ptr @tcp_flag, ptr @script_flag, ptr @watch_native, ptr @require_flag, ptr @entry_option, ptr @graph_option, ptr @editor_project_flag, ptr @editor_index_flag, ptr @editor_issue_flag, ptr @editor_replay_flag, ptr @mcp_inventory, ptr @mcp_coverage, ptr @mcp_bindings, ptr @entry_locked, ptr @nav_project_flag, ptr @snapshot_flag, ptr @proof_issue, ptr @proof_replay, ptr @issue_graph, ptr @replay_graph, ptr @issue_lock, ptr @replay_lock, ptr @lemma_lock, ptr @extend_request, ptr @test_case, ptr @vm_project, ptr @vm_locked, ptr @flag13, ptr @flag17, ptr @ev_project, ptr @ev_locked, ptr @example_flag, ptr @live_flag, ptr @native_flag, ptr @live_dir, ptr @live_pin, ptr @native_dir_flag, ptr @native_lock_flag, ptr @serve_option, ptr @watch_option, ptr @serve_graph, ptr @serve_pin, ptr @follow_graph, ptr @follow_pin, ptr @watch_file, ptr @watch_file_pin, ptr @watch_graph, ptr @watch_pin, ptr @live_file, ptr @live_file_pin, ptr @bench_flag, ptr @bench_project, ptr @bench_rooted, ptr @bench_native_flag, ptr @bench_native_project, ptr @bench_native_rooted, ptr @derive_flag, ptr @eval_flag, ptr @flag19, ptr @flag20, ptr @api_pin_0, ptr @api_pin_1, ptr @document_flag, ptr @format_graph_flag, ptr @check_json, ptr @scan_graph_flag, ptr @prove_entry_flag, ptr @binding_flag, ptr @inv0, ptr @inv1, ptr @inv2]
+    //|@task_keys = private constant [87 x ptr] [ptr @flag3, ptr @flag10, ptr @flag12, ptr @flag16, ptr @async_flag, ptr @flag2, ptr @stdin_flag, ptr @file_flag, ptr @tcp_flag, ptr @script_flag, ptr @watch_native, ptr @require_flag, ptr @entry_option, ptr @graph_option, ptr @editor_project_flag, ptr @editor_index_flag, ptr @editor_issue_flag, ptr @editor_replay_flag, ptr @mcp_inventory, ptr @mcp_coverage, ptr @mcp_bindings, ptr @entry_locked, ptr @nav_project_flag, ptr @snapshot_flag, ptr @proof_issue, ptr @proof_replay, ptr @issue_graph, ptr @replay_graph, ptr @issue_lock, ptr @replay_lock, ptr @lemma_lock, ptr @extend_request, ptr @test_case, ptr @vm_project, ptr @vm_locked, ptr @flag13, ptr @flag17, ptr @ev_project, ptr @ev_locked, ptr @example_flag, ptr @live_flag, ptr @native_flag, ptr @live_dir, ptr @live_pin, ptr @native_dir_flag, ptr @native_lock_flag, ptr @serve_option, ptr @watch_option, ptr @serve_graph, ptr @serve_pin, ptr @follow_graph, ptr @follow_pin, ptr @watch_file, ptr @watch_file_pin, ptr @watch_graph, ptr @watch_pin, ptr @live_file, ptr @live_file_pin, ptr @bench_flag, ptr @bench_project, ptr @bench_rooted, ptr @bench_native_flag, ptr @bench_native_project, ptr @bench_native_rooted, ptr @derive_flag, ptr @eval_flag, ptr @flag19, ptr @flag20, ptr @api_pin_0, ptr @api_pin_1, ptr @document_flag, ptr @format_graph_flag, ptr @check_json, ptr @scan_graph_flag, ptr @prove_entry_flag, ptr @binding_flag, ptr @inv0, ptr @inv1, ptr @inv2, ptr @mcp_flag, ptr @library_flag, ptr @editor_flag, ptr @lsp_library_flag, ptr @mcp_file_mode, ptr @mcp_main_mode, ptr @mcp_lock_mode, ptr @client_option]
     //|define internal i64 @task_word(i32 %depth, i64 %argv, i64 %index) {
     //|  %base = inttoptr i64 %argv to ptr
     //|  %slot = getelementptr ptr, ptr %base, i64 %index
@@ -59276,19 +59201,19 @@ void irTaskOptionAdapters() {
     //|  %ok = call i1 @picks81(i32 0, i64 %argc, i64 %argv, ptr @task_matches, ptr @task_decode, ptr @task_publish)
     //|  ret i1 %ok
     //|}
-    irBlob(7308039737086066689,12968655750796243833,8655981396125595541,7462295878534585801,878256248194514483,13706149117518022145,7462295667452312021,10836951247476424971,576756243520880909,7166080232673272692,8577951068262001010,9997644532098782907);
+    irBlob(7308039737086066689,12968655750796243833,8655979201397307285,7462295878534585801,878256248194514483,13706149117518022145,7462295667452312021,10836951247476424971,576756243520880909,7166080232673272692,8577951068262001010,9997644532098782907);
     irBlob(11534282749022664049,13741442839040981381,792929751607112295,14729708437657598130,14093466382035386636,8463235019769450616,8759343538501652581,10835502800810344716,7136517712614249078,75546788453447279,897174646407193100,7980011764049602817);
     irBlob(7020675716699223649,14455993011121189744,75822326371217263,1153216991327226635,1225273486944046175,7177918674379669774,13765534883143290219,11298978415226482029,10765139614812300398,13719606462636203198,576754815846870390,147844740300407052);
     irBlob(832885613139998546,11917032708671014913,432640076246221325,7267521201030609774,834978868648374889,2522310951838159361,75553369352813422,4612263697814942475,75445193866084875,8073547910979063059,1042474927810592406,907035571821286401);
     irBlob(576759542061609217,75195604737917199,13792710369427746826,11556816090940440845,866944077004868822,8029762043622702593,13042721431971718300,13505768620978536718,75629237905722843,147287283634955552,13704508667457124617,1179827036775608417);
-    irBlob(8458727003610220801,13505634652107166317,12237985534606508301,7166281110021365611,7311153950235890359,868351453918530399,3492143530783866370,3636259492766062270,9725665670305352285,13142813746210737040,13962681069049446540,2317516264702309991);
-    irBlob(7974298057368341115,2339171138036881780,18119280320330779097,2522309798303803081,12018386002549114634,8392630009414851955,8611103990116616329,12672296500775117991,7350170897542838428,7338258721383976084,7462296105615693427,2287956672073433356);
-    irBlob(75833321458273537,13513614784883891338,291376083410799099,7308083298499103663,8324634237291061881,8487755416290553185,7756998078627607435,7881707949035911525,7378867672198483700,8392629871818299069,76710731749720331,1284646778964086772);
-    irBlob(752284566737383937,8416799485056344711,8746811816059044051,6629593320253362076,818811872888709525,6701651350414877953,7113436766027186699,75746460036209785,7311029599354193228,7097906044958136608,1146409466637098105,8046072924958708993);
-    irBlob(872293213422030787,2378194430589883905,2234079944426882984,76332737700941416,7387874866729884702,12754487748695217853,76328101691252136,7809933831082937460,76058721404875625,8030980003710485845,10865108014548087413,12119469242710040436);
-    irBlob(7879331318409031303,15645719988838727948,940690525156477582,147334631154013185,17369821961131199330,12322143528792326345,13721803899251024238,897241006439886701,11813491818942436353,1326194042774011504,7598936436369537794,11138247469162656863);
-    irBlob(7378707933329328740,75544591042198899,908883856953087420,7337879602926984449,75835269393581819,14412378354886314539,1442009484583634187,1293552192835512257,4035518968890485505,17843061617095147791,7073470624901349767,6269305616755025365);
-    irBlob(13128336457135778160,147270790930243724,879332280437378103,648814097823631873,131945934750222,0,0,0,0,0,0,0);
+    irBlob(8458727003610220801,13505634652107166317,12237985534606508301,7166281110021365611,7311153950235890359,868351453918530399,3492143530783866370,3636259492766062270,7596468666180895500,5621349026332787125,1251842862468301067,6899348774692066817);
+    irBlob(7020280592789106541,826694253068488854,147724238028213249,17906705721090268528,7252896888977592454,14224747450714852534,2988353405085706177,12278454578244647712,8532000978736084078,8402999503581993248,75265785939282427,14547300416787778083);
+    irBlob(8690969859894113190,9280076698417138036,15927691299258673015,75854252592372911,15473081229633164390,10333163445533700965,13867841765802839143,966586219608473887,9944243146590030337,805301058326363067,7748172971105781253,9730796269913405797);
+    irBlob(14596329946364076403,11989892241745480565,7022130918852224363,7422228564437562477,8690934635176574310,1191203254218853236,15274926161743836161,8117408347674771729,14878355624116258570,7127791992259531636,75435203581942905,6701654648704570716);
+    irBlob(75546851220455691,13258892879423736669,944349695560153442,8502425990008753153,9283028285746913381,16779662353453840738,12206076607669272847,1946133751525262191,75219798595076364,75399488285943841,1094436777731450911,9728070364476218881);
+    irBlob(75162619385134438,1093249959250995377,7094700796600415233,1024288605938608492,8342288768124146945,14456040667877635439,3531121750565680278,6413713478370887592,2360853147741654125,1009101481834090201,824177428008272141,1009100285585089026);
+    irBlob(75506766502218225,7900424203447398059,8332768764096376254,17434621634606792972,7464281623375016099,8419599971098755602,10592764754369208169,7381335413933892762,892671233093366630,11313338495475760129,15376026904643305740,967084891047394149);
+    irBlob(220044108986198785,219546578783046600,17554712112828760340,75187908229398801,11477987770098585400,3027560751209482231,75503476555502946,3546711611620814935,807834330723290294,3748134907454174978,75712379463794956,33778159296056841);
 }
 
 void irTaskOptions4() {
@@ -59394,6 +59319,563 @@ void irMcpEntry() {
     //|@binding_index = internal global i1 false
     irBlob(7594862757916000257,12810640612536442815,3596815584248199659,3252436062290059313,13792667679143980333,7866382325353997660,3098770297937958497,7177940664671691117,3098779129093363307,10821025175888946077,4119105988045820534,877541914112033039);
     irBlob(8534148855242956033,4047892818598257072,76595283058557203,2266268933127823919,3242886529689660929,12283783034260095244,2347654561430708472,4101213030,0,0,0,0);
+}
+
+void irServiceFrontPolicy() {
+    //+srvc
+    //|define internal i64 @front120(i32 %depth, i64 %p24677, i64 %p24680, ptr %p24683, ptr %p24686, ptr %p24689, ptr %p24692, ptr %p24695) "no-builtins" {
+    //|entry:
+    //|  br label %frame
+    //|body:
+    //|%next = add i32 %depth, 1
+    //|%x15940 = icmp ult i32 %depth, 512
+    //|br i1 %x15940, label %b15941, label %b15942
+    //|b15942:
+    //|call void @guard(i1 false, i32 11, i32 123852, i32 124661)
+    //|unreachable
+    //|b15941:
+    //|%out = alloca i64
+    //|store i64 %p24677, ptr %v24677
+    //|store i64 %p24680, ptr %v24680
+    //|store ptr %p24683, ptr %v24683
+    //|store ptr %p24686, ptr %v24686
+    //|store ptr %p24689, ptr %v24689
+    //|store ptr %p24692, ptr %v24692
+    //|store ptr %p24695, ptr %v24695
+    //|%x15946 = load i64, ptr %v24677
+    //|%x15947 = or i64 0, 0
+    //|%x15948 = icmp eq i64 %x15946, %x15947
+    //|br i1 %x15948, label %b15950, label %b15949
+    //|b15950:
+    //|br label %b15952
+    //|b15949:
+    //|%x15953 = load i64, ptr %v24680
+    //|%x15954 = or i64 0, 3
+    //|%x15955 = icmp ult i64 %x15953, %x15954
+    //|br label %b15951
+    //|b15951:
+    //|br label %b15952
+    //|b15952:
+    //|%x15956 = phi i1 [ %x15948, %b15950 ], [ %x15955, %b15951 ]
+    //|br i1 %x15956, label %b15958, label %b15957
+    //|b15958:
+    //|br label %b15960
+    //|b15957:
+    //|%x15961 = load i64, ptr %v24680
+    //|%x15962 = or i64 0, 67
+    //|%x15963 = icmp ugt i64 %x15961, %x15962
+    //|br label %b15959
+    //|b15959:
+    //|br label %b15960
+    //|b15960:
+    //|%x15964 = phi i1 [ %x15956, %b15958 ], [ %x15963, %b15959 ]
+    //|br i1 %x15964, label %b15943, label %b15944
+    //|b15943:
+    //|%x15965 = or i64 0, -1
+    //|store i64 %x15965, ptr %out
+    //|br label %post
+    //|b15944:
+    //|br label %b15945
+    //|b15945:
+    //|%x15966 = or i64 0, 79
+    //|store i64 %x15966, ptr %v24719
+    //|%mark15967 = call ptr @llvm.stacksave()
+    //|br label %b15970
+    //|b15967:
+    //|%x15971 = load i64, ptr %v24719
+    //|%x15972 = or i64 0, 85
+    //|%x15973 = icmp ule i64 %x15971, %x15972
+    //|br i1 %x15973, label %b15974, label %b15975
+    //|b15975:
+    //|br label %b15977
+    //|b15974:
+    //|%x15979 = load ptr, ptr %v24683
+    //|%x15980 = load i64, ptr %v24677
+    //|%x15981 = or i64 0, 2
+    //|%x15982 = load i64, ptr %v24719
+    //|%x15983 = call i1 %x15979(i32 %next, i64 %x15980, i64 %x15981, i64 %x15982)
+    //|%x15978 = xor i1 %x15983, true
+    //|br label %b15976
+    //|b15976:
+    //|br label %b15977
+    //|b15977:
+    //|%x15984 = phi i1 [ %x15973, %b15975 ], [ %x15978, %b15976 ]
+    //|br i1 %x15984, label %b15968, label %b15969
+    //|b15968:
+    //|%x15985 = load i64, ptr %v24719
+    //|%x15986 = or i64 0, 1
+    //|%x15988 = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %x15985,i64 %x15986)
+    //|%x15989 = extractvalue { i64, i1 } %x15988, 1
+    //|%x15990 = xor i1 %x15989, true
+    //|br i1 %x15990, label %b15991, label %b15992
+    //|b15992:
+    //|call void @guard(i1 false, i32 1, i32 124138, i32 124143)
+    //|unreachable
+    //|b15991:
+    //|%x15987 = extractvalue { i64, i1 } %x15988, 0
+    //|store i64 %x15987, ptr %v24719
+    //|br label %b15967
+    //|b15970:
+    //|br label %b15967
+    //|b15969:
+    //|%x15996 = load i64, ptr %v24719
+    //|%x15997 = or i64 0, 82
+    //|%x15998 = icmp ule i64 %x15996, %x15997
+    //|br i1 %x15998, label %b15993, label %b15994
+    //|b15993:
+    //|%x16003 = load ptr, ptr %v24686
+    //|%x16004 = load i64, ptr %v24677
+    //|%x16005 = load i64, ptr %v24680
+    //|%x16006 = load i64, ptr %v24719
+    //|%x16007 = or i64 0, 81
+    //|%x16008 = icmp uge i64 %x16006, %x16007
+    //|%x16009 = load i64, ptr %v24719
+    //|%x16010 = or i64 0, 80
+    //|%x16011 = icmp eq i64 %x16009, %x16010
+    //|br i1 %x16011, label %b16013, label %b16012
+    //|b16013:
+    //|br label %b16015
+    //|b16012:
+    //|%x16016 = load i64, ptr %v24719
+    //|%x16017 = or i64 0, 82
+    //|%x16018 = icmp eq i64 %x16016, %x16017
+    //|br label %b16014
+    //|b16014:
+    //|br label %b16015
+    //|b16015:
+    //|%x16019 = phi i1 [ %x16011, %b16013 ], [ %x16018, %b16014 ]
+    //|%x16020 = call i1 %x16003(i32 %next, i64 %x16004, i64 %x16005, i1 %x16008, i1 %x16019)
+    //|%x16002 = xor i1 %x16020, true
+    //|br i1 %x16002, label %b15999, label %b16000
+    //|b15999:
+    //|%x16021 = or i64 0, -1
+    //|store i64 %x16021, ptr %out
+    //|br label %post
+    //|b16000:
+    //|br label %b16001
+    //|b16001:
+    //|%x16022 = or i64 0, 2
+    //|store i64 %x16022, ptr %out
+    //|br label %post
+    //|b15994:
+    //|br label %b15995
+    //|b15995:
+    //|%x16026 = load i64, ptr %v24719
+    //|%x16027 = or i64 0, 85
+    //|%x16028 = icmp ule i64 %x16026, %x16027
+    //|br i1 %x16028, label %b16023, label %b16024
+    //|b16023:
+    //|%x16033 = load ptr, ptr %v24689
+    //|%x16034 = load i64, ptr %v24677
+    //|%x16035 = load i64, ptr %v24680
+    //|%x16036 = load i64, ptr %v24719
+    //|%x16037 = or i64 0, 83
+    //|%x16038 = icmp eq i64 %x16036, %x16037
+    //|%x16039 = load i64, ptr %v24719
+    //|%x16040 = or i64 0, 85
+    //|%x16041 = icmp eq i64 %x16039, %x16040
+    //|%x16042 = call i1 %x16033(i32 %next, i64 %x16034, i64 %x16035, i1 %x16038, i1 %x16041)
+    //|%x16032 = xor i1 %x16042, true
+    //|br i1 %x16032, label %b16029, label %b16030
+    //|b16029:
+    //|%x16043 = or i64 0, -1
+    //|store i64 %x16043, ptr %out
+    //|br label %post
+    //|b16030:
+    //|br label %b16031
+    //|b16031:
+    //|%x16044 = or i64 0, 1
+    //|store i64 %x16044, ptr %out
+    //|br label %post
+    //|b16024:
+    //|br label %b16025
+    //|b16025:
+    //|%x16045 = load ptr, ptr %v24692
+    //|%x16046 = load i64, ptr %v24677
+    //|%x16047 = load i64, ptr %v24680
+    //|%x16048 = or i64 0, 1
+    //|%x16049 = call i64 %x16045(i32 %next, i64 %x16046, i64 %x16047, i64 %x16048)
+    //|store i64 %x16049, ptr %v24822
+    //|%x16053 = load i64, ptr %v24822
+    //|%x16054 = or i64 0, 0
+    //|%x16055 = icmp eq i64 %x16053, %x16054
+    //|br i1 %x16055, label %b16050, label %b16051
+    //|b16050:
+    //|%x16056 = load ptr, ptr %v24695
+    //|%x16057 = load i64, ptr %v24677
+    //|%x16058 = load i64, ptr %v24680
+    //|%x16059 = call i64 %x16056(i32 %next, i64 %x16057, i64 %x16058)
+    //|store i64 %x16059, ptr %v24822
+    //|br label %b16052
+    //|b16051:
+    //|br label %b16052
+    //|b16052:
+    //|%x16063 = load i64, ptr %v24822
+    //|%x16064 = or i64 0, 0
+    //|%x16065 = icmp ne i64 %x16063, %x16064
+    //|br i1 %x16065, label %b16066, label %b16067
+    //|b16067:
+    //|br label %b16069
+    //|b16066:
+    //|%x16070 = load i64, ptr %v24822
+    //|%x16071 = or i64 0, 1
+    //|%x16072 = icmp ne i64 %x16070, %x16071
+    //|br label %b16068
+    //|b16068:
+    //|br label %b16069
+    //|b16069:
+    //|%x16073 = phi i1 [ %x16065, %b16067 ], [ %x16072, %b16068 ]
+    //|br i1 %x16073, label %b16060, label %b16061
+    //|b16060:
+    //|%x16074 = or i64 0, -1
+    //|store i64 %x16074, ptr %out
+    //|br label %post
+    //|b16061:
+    //|br label %b16062
+    //|b16062:
+    //|%x16075 = load i64, ptr %v24822
+    //|store i64 %x16075, ptr %out
+    //|br label %post
+    //|post:
+    //|%answer = load i64, ptr %out
+    //|ret i64 %answer
+    //|frame:
+    //|%v24822 = alloca i64
+    //|%v24719 = alloca i64
+    //|%v24695 = alloca ptr
+    //|%v24692 = alloca ptr
+    //|%v24689 = alloca ptr
+    //|%v24686 = alloca ptr
+    //|%v24683 = alloca ptr
+    //|%v24680 = alloca i64
+    //|%v24677 = alloca i64
+    //|br label %body
+    //|}
+    //|define internal i64 @front121(i32 %depth, i64 %p24874, i64 %p24877, ptr %p24880, ptr %p24883, ptr %p24886, ptr %p24889, ptr %p24892) "no-builtins" {
+    //|entry:
+    //|  br label %frame
+    //|body:
+    //|%next = add i32 %depth, 1
+    //|%x16076 = icmp ult i32 %depth, 512
+    //|br i1 %x16076, label %b16077, label %b16078
+    //|b16078:
+    //|call void @guard(i1 false, i32 11, i32 124844, i32 125630)
+    //|unreachable
+    //|b16077:
+    //|%out = alloca i64
+    //|store i64 %p24874, ptr %v24874
+    //|store i64 %p24877, ptr %v24877
+    //|store ptr %p24880, ptr %v24880
+    //|store ptr %p24883, ptr %v24883
+    //|store ptr %p24886, ptr %v24886
+    //|store ptr %p24889, ptr %v24889
+    //|store ptr %p24892, ptr %v24892
+    //|%x16082 = load i64, ptr %v24874
+    //|%x16083 = or i64 0, 0
+    //|%x16084 = icmp eq i64 %x16082, %x16083
+    //|br i1 %x16084, label %b16086, label %b16085
+    //|b16086:
+    //|br label %b16088
+    //|b16085:
+    //|%x16089 = load i64, ptr %v24877
+    //|%x16090 = or i64 0, 3
+    //|%x16091 = icmp ult i64 %x16089, %x16090
+    //|br label %b16087
+    //|b16087:
+    //|br label %b16088
+    //|b16088:
+    //|%x16092 = phi i1 [ %x16084, %b16086 ], [ %x16091, %b16087 ]
+    //|br i1 %x16092, label %b16094, label %b16093
+    //|b16094:
+    //|br label %b16096
+    //|b16093:
+    //|%x16097 = load i64, ptr %v24877
+    //|%x16098 = or i64 0, 67
+    //|%x16099 = icmp ugt i64 %x16097, %x16098
+    //|br label %b16095
+    //|b16095:
+    //|br label %b16096
+    //|b16096:
+    //|%x16100 = phi i1 [ %x16092, %b16094 ], [ %x16099, %b16095 ]
+    //|br i1 %x16100, label %b16079, label %b16080
+    //|b16079:
+    //|%x16101 = or i64 0, -1
+    //|store i64 %x16101, ptr %out
+    //|br label %post
+    //|b16080:
+    //|br label %b16081
+    //|b16081:
+    //|%x16105 = load ptr, ptr %v24880
+    //|%x16106 = load i64, ptr %v24874
+    //|%x16107 = or i64 0, 2
+    //|%x16108 = or i64 0, 40
+    //|%x16109 = call i1 %x16105(i32 %next, i64 %x16106, i64 %x16107, i64 %x16108)
+    //|br i1 %x16109, label %b16102, label %b16103
+    //|b16102:
+    //|%x16113 = load i64, ptr %v24877
+    //|%x16114 = or i64 0, 3
+    //|%x16115 = icmp eq i64 %x16113, %x16114
+    //|br i1 %x16115, label %b16117, label %b16116
+    //|b16117:
+    //|br label %b16119
+    //|b16116:
+    //|%x16120 = load i64, ptr %v24877
+    //|%x16121 = or i64 0, 6
+    //|%x16122 = icmp eq i64 %x16120, %x16121
+    //|br i1 %x16122, label %b16123, label %b16124
+    //|b16124:
+    //|br label %b16126
+    //|b16123:
+    //|%x16127 = load ptr, ptr %v24889
+    //|%x16128 = load i64, ptr %v24874
+    //|%x16129 = or i64 0, 2
+    //|%x16130 = call i1 %x16127(i32 %next, i64 %x16128, i64 %x16129)
+    //|br label %b16125
+    //|b16125:
+    //|br label %b16126
+    //|b16126:
+    //|%x16131 = phi i1 [ %x16122, %b16124 ], [ %x16130, %b16125 ]
+    //|br label %b16118
+    //|b16118:
+    //|br label %b16119
+    //|b16119:
+    //|%x16132 = phi i1 [ %x16115, %b16117 ], [ %x16131, %b16118 ]
+    //|br i1 %x16132, label %b16110, label %b16111
+    //|b16110:
+    //|%x16133 = or i64 0, 1
+    //|store i64 %x16133, ptr %out
+    //|br label %post
+    //|b16111:
+    //|br label %b16112
+    //|b16112:
+    //|%x16134 = or i64 0, -1
+    //|store i64 %x16134, ptr %out
+    //|br label %post
+    //|b16103:
+    //|br label %b16104
+    //|b16104:
+    //|%x16138 = load ptr, ptr %v24880
+    //|%x16139 = load i64, ptr %v24874
+    //|%x16140 = or i64 0, 2
+    //|%x16141 = or i64 0, 86
+    //|%x16142 = call i1 %x16138(i32 %next, i64 %x16139, i64 %x16140, i64 %x16141)
+    //|br i1 %x16142, label %b16135, label %b16136
+    //|b16135:
+    //|%x16146 = load i64, ptr %v24877
+    //|%x16147 = or i64 0, 4
+    //|%x16148 = icmp ult i64 %x16146, %x16147
+    //|br i1 %x16148, label %b16150, label %b16149
+    //|b16150:
+    //|br label %b16152
+    //|b16149:
+    //|%x16154 = load ptr, ptr %v24886
+    //|%x16155 = load i64, ptr %v24874
+    //|%x16156 = load i64, ptr %v24877
+    //|%x16157 = call i1 %x16154(i32 %next, i64 %x16155, i64 %x16156)
+    //|%x16153 = xor i1 %x16157, true
+    //|br label %b16151
+    //|b16151:
+    //|br label %b16152
+    //|b16152:
+    //|%x16158 = phi i1 [ %x16148, %b16150 ], [ %x16153, %b16151 ]
+    //|br i1 %x16158, label %b16143, label %b16144
+    //|b16143:
+    //|%x16159 = or i64 0, -1
+    //|store i64 %x16159, ptr %out
+    //|br label %post
+    //|b16144:
+    //|br label %b16145
+    //|b16145:
+    //|%x16160 = load ptr, ptr %v24892
+    //|%x16161 = or i64 0, 2
+    //|%x16162 = or i64 0, 0
+    //|call void %x16160(i32 %next, i64 %x16161, i64 %x16162)
+    //|%x16164 = or i64 0, 2
+    //|store i64 %x16164, ptr %out
+    //|br label %post
+    //|b16136:
+    //|br label %b16137
+    //|b16137:
+    //|%x16165 = or i64 0, 46
+    //|store i64 %x16165, ptr %v25000
+    //|%mark16166 = call ptr @llvm.stacksave()
+    //|br label %b16169
+    //|b16166:
+    //|%x16170 = load i64, ptr %v25000
+    //|%x16171 = or i64 0, 51
+    //|%x16172 = icmp ule i64 %x16170, %x16171
+    //|br i1 %x16172, label %b16173, label %b16174
+    //|b16174:
+    //|br label %b16176
+    //|b16173:
+    //|%x16178 = load ptr, ptr %v24880
+    //|%x16179 = load i64, ptr %v24874
+    //|%x16180 = or i64 0, 2
+    //|%x16181 = load i64, ptr %v25000
+    //|%x16182 = call i1 %x16178(i32 %next, i64 %x16179, i64 %x16180, i64 %x16181)
+    //|%x16177 = xor i1 %x16182, true
+    //|br label %b16175
+    //|b16175:
+    //|br label %b16176
+    //|b16176:
+    //|%x16183 = phi i1 [ %x16172, %b16174 ], [ %x16177, %b16175 ]
+    //|br i1 %x16183, label %b16167, label %b16168
+    //|b16167:
+    //|%x16184 = load i64, ptr %v25000
+    //|%x16185 = or i64 0, 1
+    //|%x16187 = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %x16184,i64 %x16185)
+    //|%x16188 = extractvalue { i64, i1 } %x16187, 1
+    //|%x16189 = xor i1 %x16188, true
+    //|br i1 %x16189, label %b16190, label %b16191
+    //|b16191:
+    //|call void @guard(i1 false, i32 1, i32 125403, i32 125408)
+    //|unreachable
+    //|b16190:
+    //|%x16186 = extractvalue { i64, i1 } %x16187, 0
+    //|store i64 %x16186, ptr %v25000
+    //|br label %b16166
+    //|b16169:
+    //|br label %b16166
+    //|b16168:
+    //|%x16195 = load i64, ptr %v25000
+    //|%x16196 = or i64 0, 51
+    //|%x16197 = icmp ugt i64 %x16195, %x16196
+    //|br i1 %x16197, label %b16192, label %b16193
+    //|b16192:
+    //|%x16198 = or i64 0, 0
+    //|store i64 %x16198, ptr %out
+    //|br label %post
+    //|b16193:
+    //|br label %b16194
+    //|b16194:
+    //|%x16199 = load i64, ptr %v25000
+    //|%x16200 = or i64 0, 47
+    //|%x16201 = icmp eq i64 %x16199, %x16200
+    //|br i1 %x16201, label %b16203, label %b16202
+    //|b16203:
+    //|br label %b16205
+    //|b16202:
+    //|%x16206 = load i64, ptr %v25000
+    //|%x16207 = or i64 0, 50
+    //|%x16208 = icmp uge i64 %x16206, %x16207
+    //|br label %b16204
+    //|b16204:
+    //|br label %b16205
+    //|b16205:
+    //|%x16209 = phi i1 [ %x16201, %b16203 ], [ %x16208, %b16204 ]
+    //|store i1 %x16209, ptr %v25040
+    //|%x16214 = load ptr, ptr %v24883
+    //|%x16215 = load i64, ptr %v24874
+    //|%x16216 = load i64, ptr %v24877
+    //|%x16217 = load i1, ptr %v25040
+    //|%x16218 = load i64, ptr %v25000
+    //|%x16219 = or i64 0, 47
+    //|%x16220 = icmp ule i64 %x16218, %x16219
+    //|%x16221 = call i1 %x16214(i32 %next, i64 %x16215, i64 %x16216, i1 %x16217, i1 %x16220)
+    //|%x16213 = xor i1 %x16221, true
+    //|br i1 %x16213, label %b16210, label %b16211
+    //|b16210:
+    //|%x16222 = or i64 0, -1
+    //|store i64 %x16222, ptr %out
+    //|br label %post
+    //|b16211:
+    //|br label %b16212
+    //|b16212:
+    //|%x16226 = load i64, ptr %v25000
+    //|%x16227 = or i64 0, 47
+    //|%x16228 = icmp ule i64 %x16226, %x16227
+    //|br i1 %x16228, label %b16223, label %b16224
+    //|b16223:
+    //|%x16229 = or i64 0, 2
+    //|store i64 %x16229, ptr %out
+    //|br label %post
+    //|b16224:
+    //|br label %b16225
+    //|b16225:
+    //|%x16233 = load i64, ptr %v25000
+    //|%x16234 = or i64 0, 49
+    //|%x16235 = icmp eq i64 %x16233, %x16234
+    //|br i1 %x16235, label %b16237, label %b16236
+    //|b16237:
+    //|br label %b16239
+    //|b16236:
+    //|%x16240 = load i64, ptr %v25000
+    //|%x16241 = or i64 0, 51
+    //|%x16242 = icmp eq i64 %x16240, %x16241
+    //|br label %b16238
+    //|b16238:
+    //|br label %b16239
+    //|b16239:
+    //|%x16243 = phi i1 [ %x16235, %b16237 ], [ %x16242, %b16238 ]
+    //|br i1 %x16243, label %b16230, label %b16231
+    //|b16230:
+    //|%x16244 = or i64 0, 4
+    //|store i64 %x16244, ptr %out
+    //|br label %post
+    //|b16231:
+    //|br label %b16232
+    //|b16232:
+    //|%x16245 = or i64 0, 3
+    //|store i64 %x16245, ptr %out
+    //|br label %post
+    //|post:
+    //|%answer = load i64, ptr %out
+    //|ret i64 %answer
+    //|frame:
+    //|%v25040 = alloca i1
+    //|%v25000 = alloca i64
+    //|%v24892 = alloca ptr
+    //|%v24889 = alloca ptr
+    //|%v24886 = alloca ptr
+    //|%v24883 = alloca ptr
+    //|%v24880 = alloca ptr
+    //|%v24877 = alloca i64
+    //|%v24874 = alloca i64
+    //|br label %body
+    //|}
+    irBlob(10414284422986253057,13128048101777699430,8126015951977283724,504698064531239986,951111647393886264,880742903225648897,3821023965035955969,8458373006767562793,8872129145760672873,11034023190237388810,7237111928154321510,11135559983610306937);
+    irBlob(2735798643201909604,15615158808856572280,734703793203121524,820388596649139893,734657390312490753,8460011507580076301,8325860624583517377,3585476843140164709,576754537549280050,14306493079768938036,3544615540274389352,11352318418996897185);
+    irBlob(75347195565859171,504698336976517030,1153216380822094094,1153216726865860408,76290933116702003,76620640325285393,76342463883458833,3618942471766161681,3823838714850771216,902657500682194186,3967953907257643265,997408985701590921);
+    irBlob(576756176951709185,148397815948422710,148115198510381061,11614842619360459020,148066837372412085,3689932440020793622,3843260488299643150,8286919303710706996,7422227356874716469,735271355683713845,3532512112918724879,6413422953158476054);
+    irBlob(9289400361849751862,75626850173124875,75535909224722460,2319655078798374162,75494898106699357,75778062231156145,853210436077566030,3917569882131334657,75771979315090737,12984781713280218807,878543570528462709,1060880356296014081);
+    irBlob(3474064222772073474,3870845058749759757,13258896613444750646,76623943155135286,951161876841792440,3689675154292737793,10880992696899207437,11976632720217405229,8030068773181748591,9656015792776482197,76056590860236084,736680740612027963);
+    irBlob(3546394504132821262,75272297285749305,8533314763076155153,8530226075946790509,952312314125101157,148116504197386497,1013592543176231981,3690536080521047554,952339801883768244,952321123112398082,938720203552314881,4013552857746219521);
+    irBlob(7566344466393858573,291442054109192761,75769786096749577,75770888611631226,75771808758772346,990848236216455200,14874967961092323329,950321149878453620,12119757248305104641,12067546076075983116,8468317830837502220,10592762326597832692);
+    irBlob(4039168177702246198,14844441855399170612,219893392057840951,952757620655404971,952116609621097473,3841008692777860611,364148364352225559,3208387165142137000,11129987880397381780,8534090846196674148,16033774746665313968,9469148298615259404);
+    irBlob(4097432392229847309,8502361542519327033,4043670671845297765,18158812971841093902,4110661715161582649,4107852463992013837,865260783818376205,576756762308376581,1022661266949550900,997408783799409153,75176934500765699,7566625950788620024);
+    irBlob(1024024661508031760,75384737937059077,4094340569206164787,9800693948238201614,15421749240078339385,10305094912915410233,7351013932439702841,807962938671621430,7422228181718288129,11745967155759612686,9656023150259668237,6485759079243310390);
+    irBlob(12638621684517627190,16516532723931283723,3473683878252904718,6053132800248131633,16516545939548221744,853204737510673209,820388600943982081,3544393062070028033,147789760424837643,815155978670454304,1599112973967431681,908039439629981953);
+    irBlob(17583755200516464642,952342000913940747,1225554354488375810,363764630637969675,17582915208008971853,3682819749262459147,75813530253918990,3632435731359609874,1167528750775274288,432640460527666692,75496973801368629,3940090070734811143);
+    irBlob(4107577039703061221,147830322817270543,363918540422199724,3616449917407213970,75180233049179406,220365452281779472,866099654253950532,13260020286582329859,1517714221499288626,4035521146472052481,75156026583234869,3628777698551205383);
+    irBlob(3473969686098215439,876795701290536498,75290171329895938,147829547750984474,219887391988331205,76135695822041212,1527618016384529240,3713782041875087107,3474023562170990863,9800128780688297523,3783871510448508723,951598731076240143);
+    irBlob(3784434417103045635,14628267949420380429,879100005033587504,3516750614739602690,147546990677462579,3617744008443080911,18374982850413789712,75390433643921932,951162014297633286,1527622766601144833,15060616816406993154,1023215218878788400);
+    irBlob(76405101907202818,148111058162627641,851745526636361426,148114360991876865,3677776368169269626,1013592551702409270,967149180561947138,3851423264903073281,504699159695655442,76183202301021495,76053463016541335,1013592564601327466);
+    irBlob(951725617069278721,2089964028801353986,4324032014895940366,4830685852010875404,3906254755723018507,1096008592568221967,1024628074124131585,76057402609111297,951878007091770816,1168043092573796609,12180561636998691073,1225280064351842358);
+    irBlob(9501189038078821646,895851516539830547,9501470470100229894,3952754254214267150,18016100760559225355,579949507245441291,3991597800600177464,1024398495489591566,1094998798298321669,3991879271570695681,5188442781084880887,220211292904491790);
+    irBlob(808090490660665226,16862902547487876875,580463051955581495,986570949539204063,796455445630194690,1141101815663703565,1168294889477625603,1024084039410534146,75424316060550914,8141674783394828001,12715759303351440751,842120452561995490);
+    irBlob(11629973248146017537,830084061056797989,1009107828355829249,1065398184512403766,1009103365076749825,3895051892362906936,3462706349762019604,3978741159312621836,7237232928618316046,3595013881786600057,75774180517482002,1012527923108460295);
+    irBlob(1012528073432447211,3618986357773121771,1017510055070928415,16433098711454725860,3978831323527971083,4050720696597676301,3763007116695177496,3473179339028237108,1015630989698992402,4012146569472588004,4098004133343203124,75330900500680203);
+    irBlob(861610361583897571,17658067750377810945,1013047137391739147,1085650136241146869,1096895949964899598,8431033167444422917,291968741691949325,3618720387614128236,360866533288969228,147836142498220812,796635855628089356,4041419971412113137);
+    irBlob(808403890766087694,508406553134287361,1012519613973859896,4136557409495747557,4090680291641855959,796110194743772176,7783366062920185597,1168183112615343160,3979045758379322372,3896749521394992144,879109849081526576,4120853805901237761);
+    irBlob(76024636482784267,1060880359782485599,4120854025045131270,949134772101058105,75361639569341185,12469638581620706570,16515124266754965777,4113480864010797330,1297332709261119796,75687295512022837,507843521677178803,1022371489783822334);
+    irBlob(1670889505412791301,4106727676452065033,3602324505304827148,15205855729321184816,1297898447924244529,3603738545183666225,15854936790433411121,3472798714802286641,14053214563365750546,4048789984143749169,13403007369550564776,878256366082076721);
+    irBlob(3579804308007386114,3560942193630121777,3541240040560856625,435777353994931505,3544845309462000117,10377432846799603212,1094710485733617969,3575020328636723459,17727873692559609393,868361345771634959,3631591305709236666,75988563693733388);
+    irBlob(9370317037165687397,1803990930559733041,10595296973329084977,724327482898461233,148681494463918377,148185584638702165,3977296319378961237,504699168254984722,652231630480477497,76650267246997887,221011955522014839,3616762148798214482);
+    irBlob(75769765164090128,3549119138066795538,14701736212529349644,1336539959568302608,3544837612847059201,6846610747528251152,724008388166431025,3544836513335423394,14557618825431941899,11674190438869119793,508679372141106995,940743970010247625);
+    irBlob(220405915003859351,1094428607131366365,3502395390877094413,1096682795718283532,14054344306484677122,148270290022498832,14559590102973953161,1312855580079754801,3748966366820145410,220169511361777931,219888190869026015,436061484067140497);
+    irBlob(8719831016150085893,1024718453359973391,75244064839107846,3914213069319966240,5914365618257792305,724500101926355211,3832904484020629822,3873659793176596276,1672508922999081231,3883229934972668417,75775274309980724,3689909577967537159);
+    irBlob(868129529780112398,1216818576980250258,14630522338237467402,1444601061925467441,3837351727871363974,220745655469871371,1372526096571173953,75380399985997518,1096068018796039694,1083400583638223107,850638322705813011,1022376742461703937);
+    irBlob(1024060915203315458,15712511607547357442,808002512461800663,1300192342628585751,1012186271713397753,1694252134722080779,3688740599524197633,18091536067118237452,1024063754394874166,16516234846477368065,3906363836165524695,7280927727590446109);
+    irBlob(13694054698754706993,76014740886389003,3618415496405988812,3584033029746265870,11674189192287817271,6773991320222567181,845290298195185719,4396663759285657345,4396662467506476855,4077166205483617592,3980060651266245646,75245164351456269);
+    irBlob(220455617503038770,10376591440629020766,77106637596525069,7785617887661788833,365133729897385265,363685465636157425,3961198504172391921,950764248973051661,4183858588822186005,147964587122032912,1446299880622864468,813484729901845322);
+    irBlob(1817264962910633729,6341366582308751123,18014693423310770233,1444577993569337613,4135997758332024401,3773184210685859889,798043166003311408,3907006843170926949,75234169239699742,3919259838982458656,1270040444727984653,952847174915133697);
+    irBlob(1517212964171501829,724858785063177841,4142470583218155795,8503373586990501430,3566017531728890381,1034431599674199609,4131494205933065217,75293542874088976,1051312393356905991,3767262247486918657,10741381086918280461,950314892278905137);
+    irBlob(3610501568848337684,363718661502078000,878257212274782903,1023053827096607235,1516041142457538314,3653567256908074549,1445426999887006768,1094430307920982555,11026233942902596868,878257019219488818,3610501586028220936,1444301097698462768);
+    irBlob(15279600524975792155,436903256251305525,147828454279745007,15425971333842079902,10728197946797393423,76453480402977044,4684323493281411548,4049072850656440370,3617233903755723020,509523802422774833,3544957459614478904,952283940537895990);
+    irBlob(3606824801965049857,1166768970003844913,950999583116422659,1022942776388630793,436414942916262153,1167055129918518005,1022943875917036041,76408447686556169,1141945150676930521,1095064189362402068,950949001286546196,1023143991328305162);
+    irBlob(76206094647746314,1948669072967669649,3752358525461466418,10448650091178570546,3698020504064100623,16504298673466051341,652233480352969522,950893956968952404,3667349631474490121,436061029269965875,1094970675157021207,951441088421155849);
+    irBlob(3610768750241047307,435779557431250484,76575534816113166,437469504671911254,3689026485381968493,9153016710994725648,580174962897204018,1444763785267196613,1445608210214105719,1661829421823101815,904331830033073154,436348890603327489);
+    irBlob(15353086934374101910,3473916956964749580,8291421121179356468,9228171460962280757,14272210928187544632,14272210928187544632,1156863317244972600,76055478463743505,59691446017526542,0,0,0);
 }
 
 void irMultiOptionPolicy() {
@@ -62745,14 +63227,13 @@ void irProofSetup() {
     //|  store i32 %length, ptr @evidence_len
     //|  ret void
     //|}
-    //|define internal i64 @proof_setup(ptr %stack, i64 %argc, i64 %editor) {
-    //|  %base = ptrtoint ptr %stack to i64
-    //|  %status = call i64 @proof114(i32 0, i64 %base, i64 %argc, i64 %editor, ptr @task_matches, ptr @mcp_evidence, ptr @watch_stage, ptr @proof_publish)
+    //|define internal i64 @proof_setup(i32 %depth, i64 %base, i64 %argc, i64 %editor) {
+    //|  %status = call i64 @proof114(i32 %depth, i64 %base, i64 %argc, i64 %editor, ptr @task_matches, ptr @mcp_evidence, ptr @watch_stage, ptr @proof_publish)
     //|  ret i64 %status
     //|}
     irBlob(14483568161292206849,7809933829311197039,8125479494550582121,13792667964094638196,11275151743309744837,7379577943508396403,914059061048731078,10846649836189522945,11135733923851826544,8387849217003031728,808115805194620008,13706706615408857857);
-    irBlob(838779989223986326,17368909796257706241,12355174495177215139,15927719419466572704,9696532623932590824,8103591408591506576,7162906786016957948,7099081541484589765,14516393359964726741,758532320528864640,75928370864166279,3467926427262857523);
-    irBlob(13705862206616593093,7338258721273533812,75821705044278899,7031631769081724527,76339096808482151,741969188316096763,2685,0,0,0,0,0);
+    irBlob(838779989223986326,17368909796257706241,12355174495177215139,15927719419466572704,9696532623932590824,8103591408591506576,13962678186888069391,75619705473557351,75928370864166284,13701640128377729320,7338258721273533812,75821705044278899);
+    irBlob(7031631769081724519,76342395343365479,742813613246228723,2685,0,0,0,0,0,0,0,0);
 }
 
 void irEditorSelectPolicy() {
@@ -63015,14 +63496,13 @@ void irEditorSelect() {
     //|  store i1 %probe, ptr @snapshot_only
     //|  ret void
     //|}
-    //|define internal i64 @editor_query(ptr %stack, i64 %argc) {
-    //|  %address = ptrtoint ptr %stack to i64
-    //|  %result = call i64 @edsel113(i32 0, i64 %address, i64 %argc, ptr @task_matches, ptr @mcp_prepare, ptr @server_observe, ptr @editor_select)
+    //|define internal i64 @editor_query(i32 %depth, i64 %address, i64 %argc) {
+    //|  %result = call i64 @edsel113(i32 %depth, i64 %address, i64 %argc, ptr @task_matches, ptr @mcp_prepare, ptr @server_observe, ptr @editor_select)
     //|  ret i64 %result
     //|}
     irBlob(12898301092457792257,10139516518969354168,12714723225417859968,14082595254387829110,8054861847055461317,7604058019775210850,12638190743960536678,9730747008085524749,14082594488200295934,75568908581470476,17370384911211850512,7409713030608522147);
-    irBlob(13719501576386770118,9628876258981146477,10838861903734816377,8340211316588350052,6878245025305616750,9010270040569244851,75312726632631306,14309620990621348255,10088358261368669547,15674929632015705242,2336179177134847126,8419606542177437401);
-    irBlob(3544769909773862592,75652104253650483,7770245092362750758,7907884876940668255,9971374789868089443,7092993149641978814,7278111385181401203,75347185336356211,175966790,0,0,0);
+    irBlob(13719501576386770118,9628876258981146477,10838861903734816377,8340211316588350052,6878245025305616750,9010270040569244851,75312726632631306,11529513536371126687,7476473956062094490,8419606542411697251,3544769909773862592,7770245092077541427);
+    irBlob(7907884876940668255,9971374789868089443,7092993149641978814,6701650632877977715,75347185336356211,175966793,0,0,0,0,0,0);
 }
 
 void irMcpQueryPolicy() {
@@ -63608,25 +64088,25 @@ void irMcpQuery() {
     //|  store i64 0, ptr @overlay_file
     //|  ret void
     //|}
-    //|define internal i1 @mcp_child(ptr %stack, i64 %argc, i1 %file, i1 %locked) {
-    //|  %base = ptrtoint ptr %stack to i64
+    //|define internal i1 @mcp_child(i32 %depth, i64 %base, i64 %argc, i1 %file, i1 %locked) {
     //|  %single = zext i1 %file to i64
     //|  %pin = zext i1 %locked to i64
-    //|  %ok = call i1 @query108(i32 0, i64 %base, i64 %argc, i64 %single, i64 %pin, ptr @task_matches, ptr @task_word, ptr @task_fetch, ptr @mcp_prepare, ptr @editor_duplicate, ptr @watch_stage, ptr @mcp_evidence, ptr @mcp_publish)
+    //|  %ok = call i1 @query108(i32 %depth, i64 %base, i64 %argc, i64 %single, i64 %pin, ptr @task_matches, ptr @task_word, ptr @task_fetch, ptr @mcp_prepare, ptr @editor_duplicate, ptr @watch_stage, ptr @mcp_evidence, ptr @mcp_publish)
     //|  ret i1 %ok
     //|}
     irBlob(10414284422986253057,7021264034312774509,7526764862220580490,9730725322954272965,7196617556011738013,9730753605162922159,9628854971876874890,3582160970414710649,7234619007595252608,8759413822986290914,8030911040762504799,11442676816874271349);
     irBlob(3287456645566274186,9075902243310394871,11577477445179216394,14223606171562894691,75569128268652899,9984637330867806587,6877717315359235994,990339359479587942,7820404167722021377,11778266457420621728,15927691299258727137,7350171503259880623);
     irBlob(7809933829405215743,8054800088291636073,3225544275387181414,14227829543423861406,8330666875854509428,893338244261282060,10293293779520385537,893010878162765578,1297332201186989057,15669270681653961070,14544692119084511112,802767786928573706);
-    irBlob(838779096854645249,17637898053891279617,8029282909956121585,918302220459510467,17368827694344505089,15381127886791213257,11813492048192757611,7809220867674538252,149234653917678240,906597919198076258,14309621077889468674,7394396443643069803);
-    irBlob(908040523790204777,15674929573527736577,822969702338360470,9925765999628854530,75480378222366330,75170315962314769,10418163988192889907,13130297702651819377,821297127256760460,8125963779315161601,7338258722491272342,893022755836988531);
-    irBlob(75363648291604481,12085606130403970189,16961516536071545951,7449399497504552894,924646454360869989,11447491211553540865,175966963,0,0,0,0,0);
+    irBlob(838779096854645249,17637898053891279617,8029282909956121585,918302220459510467,17368827694344505089,15381127886791213257,11813492048192757611,7809220867674538252,149234653917678240,906597919198076258,16141198542555072770,3198514242301318498);
+    irBlob(147385327846778526,13792157808134786209,799108607597509257,1081159225818163970,13903474071307354379,3472690586470944916,4323750059247212088,13505626783920582853,12067124726182667734,13751386758140988516,12879804565188575499,7596570320964659128);
+    irBlob(10763557735095004003,75750858098567009,12147054879285775565,11532170927837,0,0,0,0,0,0,0,0);
 }
 
 void irEditorEntry() {
     irMcpEntry();
     irMcpQueryPolicy();
     irMcpQuery();
+    irServiceFrontPolicy();
     irMultiOptionPolicy();
     irSingleOptionPolicy();
     irSingleOptionAdapter();
@@ -65713,18 +66193,17 @@ void irEditorStartup() {
     //|  store i64 %install, ptr @editor_std
     //|  ret void
     //|}
-    //|define internal i1 @editor_start(ptr %stack, i64 %argc, i1 %editor, i1 %library) {
-    //|  %address = ptrtoint ptr %stack to i64
+    //|define internal i1 @editor_start(i32 %depth, i64 %address, i64 %argc, i1 %editor, i1 %library) {
     //|  %lsp = zext i1 %editor to i64
     //|  %frame = zext i1 %library to i64
-    //|  %ok = call i1 @estab112(i32 0, i64 %address, i64 %argc, i64 %lsp, i64 %frame, ptr @editor_frame, ptr @task_word, ptr @editor_open, ptr @entry_reopen, ptr @entry_grant, ptr @session_close, ptr @editor_ready)
+    //|  %ok = call i1 @estab112(i32 %depth, i64 %address, i64 %argc, i64 %lsp, i64 %frame, ptr @editor_frame, ptr @task_word, ptr @editor_open, ptr @entry_reopen, ptr @entry_grant, ptr @session_close, ptr @editor_ready)
     //|  ret i1 %ok
     //|}
     irBlob(10414284422986253057,6874950922496620722,8390421062675243250,8872136795717944680,7822900713618835210,806743423044907995,3833184744034473473,7399376430678487601,2180869296551168612,3544668949048541185,949416246390751506,10763445206784045313);
     irBlob(6896103340173934267,7374645602702040419,7367890156015935858,8770978460276606308,10286333127355859212,7018162324898482832,7234611544072806253,1037344632426427326,8387849218993694721,7312405037145059432,75628657657698592,7206054070308638482);
     irBlob(12714613929691159178,2594368902291220854,8390047169543261893,7597855200129685189,12638190743960536678,75592356956864781,806708434622811269,13701921540804776449,75419852384687254,17368897692967419510,7234746932850445999,75530955761119498);
-    irBlob(10858162252016585727,748887389854540437,147656285550012637,7766059518970139906,13308873762316730821,991272857396718759,9904387043748348674,14309484993772444040,8102939485404203883,876795701169650313,1297331645301133313,13903478469355372812);
-    irBlob(3544722552975102100,75652104253650482,8102939749578246984,977000796052851909,12067218643309824513,11582872253188082788,7424185147682945413,75647508402190194,17554712113201187363,687370,0,0);
+    irBlob(10858162252016585727,748887389854540437,147656285550012637,11141062219079456002,7162906786145733220,7826742301286374956,8317035814806730089,1657618734157302128,880174505017016587,1441446704511193601,7089111551907774707,7837759791650976049);
+    irBlob(75493572383961203,6875823950471957895,11597351786144638839,76150386377203902,13331238139473323784,15972149783118938380,45047542686,0,0,0,0,0);
 }
 
 void irEditorCheckPolicy() {
@@ -74095,11 +74574,10 @@ void irServerOptions() {
     //|  store ptr %task, ptr @task_name
     //|  ret void
     //|}
-    //|define internal i1 @start_server(ptr %stack, i64 %argc, i1 %watch, i1 %file) {
-    //|  %address = ptrtoint ptr %stack to i64
+    //|define internal i1 @start_server(i32 %depth, i64 %address, i64 %argc, i1 %watch, i1 %file) {
     //|  %track = zext i1 %watch to i64
     //|  %extra = zext i1 %file to i64
-    //|  %ok = call i1 @serve93(i32 0, i64 %address, i64 %argc, i64 %track, i64 %extra, ptr @server_proof, ptr @task_matches, ptr @task_word, ptr @task_fetch, ptr @server_compiler, ptr @server_linker, ptr @server_stage, ptr @server_observe, ptr @server_publish)
+    //|  %ok = call i1 @serve93(i32 %depth, i64 %address, i64 %argc, i64 %track, i64 %extra, ptr @server_proof, ptr @task_matches, ptr @task_word, ptr @task_fetch, ptr @server_compiler, ptr @server_linker, ptr @server_stage, ptr @server_observe, ptr @server_publish)
     //|  ret i1 %ok
     //|}
     //|@serve_option = private constant [8 x i8] c"--serve\00"
@@ -74114,11 +74592,10 @@ void irServerOptions() {
     irBlob(10418225072660202241,8029856973932900467,7526764862220580454,8053970448702282437,755232726158894694,15669270681760470407,14544691763333607304,11999554671965538058,9730632830360995477,8181592932400546035,15376130058507413877,755772353926768741);
     irBlob(7811956926478287123,2267777463104902576,15833370217729975297,14093566437607904880,7164220798237851256,80901612123062554,7230530401515675480,1541752116259258650,80911821311268609,7311138193108175704,75252779341210975,12714614403304069676);
     irBlob(814026785158139766,13300923925358131457,3387002684920894248,1038206610736051568,7981996399971872769,8029136387337186657,8030673929041709507,15381067106793103551,75191206666371342,8340318443284984212,13794369939024474981,13721295386067988746);
-    irBlob(17612840844391077236,10777277099892795613,75559543058166977,13508439520804585915,75645753172569302,10869869301502905451,15645623606141045108,8829707044824484486,1153216349834278094,7594775418295649742,853433276411481279,3467926427246652417);
-    irBlob(9639219874731590158,846221007319821254,10520703931280814081,720871105125333869,13647604521388779383,953640576069209558,720872726948678657,147785362412929547,1022882324720717141,17464705372240497410,18008683009832872308,8655981063437784499);
-    irBlob(75203490665291219,147281825098980380,77463004257523071,2954656946939440421,12316048040143066511,10154081565524041976,12716512012936164919,12716592545329092207,8854462937743179786,7151953437108801125,808783165883836780,2017906610706003713);
-    irBlob(77026295948181772,7738151124783402296,17810927861570277053,7623589985972060430,1041005076866472371,3185788115518231809,7578551024696176987,9010015153468157068,1873795623629095180,3379161400530969337,10117666563180031350,15420626566413955104);
-    irBlob(2685,0,0,0,0,0,0,0,0,0,0,0);
+    irBlob(17612840844391077236,10777277099892795613,76403967988298945,7162906787832728681,7394396938968735276,7766041340727312233,2311755132440574601,892141323271440089,1153216995830140929,3691228764216033547,14225682125822755096,893965675983373774);
+    irBlob(15473081384251978755,7252896609754444645,75952877684130060,796012390356552996,10953329381313733890,75801439939199245,4630547101724577292,12927992789670101259,13228677366453225609,17968750601168284276,16527115523350932770,78099419211237922);
+    irBlob(8587560751012786468,6887568611407091387,7431212798138675317,879951855567463069,13300941353239203073,810659686010948457,76109822153400577,15161768794064929317,808115805855154454,6557535846844292865,75778345976922640,76206512639275795);
+    irBlob(1657622592625870357,79291735438439267,2311755145284983320,3472657033125259643,6569780339771441419,1729677463065267075,6639142690779771168,3561632824105722853,1022352902845112878,2953107861547265,0,0);
 }
 
 void irSessionCredentials() {

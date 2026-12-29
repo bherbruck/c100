@@ -652,6 +652,18 @@ stages its exact five-word suffix, then restores the project reader.
 Other reports and calls keep the checked argument copier’s 32 KiB
 limit including terminating NULs.
 
+The compiler-only `//+srvc` block selects LSP, MCP and checker sessions
+before ordinary compiler requests. A denied checker or proof request
+cannot fall through to another command. Its second function distinguishes
+manual file reload, named file sessions and project servers, including
+watch and lock selection. Client arguments must be staged before the
+client role becomes visible.
+
+The startup adapter still supplies the flag spellings, applies a validated
+prefix to the raw stack and dispatches policy results. It handles the
+no-option stream, direct project session shortcuts, the ordinary task
+fallback, live mailbox allocation and the bounded stdin read loop.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
