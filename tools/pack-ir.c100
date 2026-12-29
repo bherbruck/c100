@@ -913,6 +913,42 @@ isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
     return room-m;
 }
 
+// Isolated batches own one mapping per call. A complete launch joins
+// every child before inspecting outcomes. Copy only successful words
+// to private scratch while the mapping is still alive. Either launch
+// or cleanup failure overrides the worker outcome before publication.
+type StartBatch = fn(usize frame,isize handle)->bool;
+type InspectBatch = fn(usize frame,isize handle)->usize;
+type StageBatch = fn(usize frame,isize handle)->void;
+bool isolatedBatch(usize frame,usize count,usize width,MapRegion reserve,
+                   PageOp release,StartBatch start,InspectBatch inspect,StageBatch stage) {
+    if (frame==0 || count>65536 || width<2 || width>16 || width>count) { return false; }
+    usize bytes=264+count*8;
+    isize handle=reserve(bytes);
+    if (handle<0) { return false; }
+    bool joined=handle!=0 && start(frame,handle);
+    if (joined && inspect(frame,handle)==0) { stage(frame,handle); }
+    isize status=release(handle,bytes);
+    return joined && status==0;
+}
+
+// All three execution modes resolve the same zero-extended u32 status.
+// Return a relative cancellation index, the committed count, 65537 for
+// a worker trap, or 65538 for an inconsistent private descriptor.
+type CommitBatch = fn(usize output,usize scratch,usize count,usize packed)->void;
+usize resolveBatch(usize output,usize scratch,usize count,usize packed,
+                   usize index,usize code,CommitBatch commit) {
+    if (output==0 || scratch==0 || count==0 || count>65536 || packed>1) { return 65538; }
+    if (code==0) {
+        commit(output,scratch,count,packed);
+        return count;
+    }
+    if (index>=count) { return 65538; }
+    if (code==4294967295) { return index; }
+    if (code>2147483647) { return 65538; }
+    return 65537;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1024,14 +1060,15 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the forty-five leading scalar policy functions
+// checked --compiler output. Only the forty-seven leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
 // @slots23..25, @waits26..27, @buddy28..30, @steps31..32, @joins33..35,
 // @range36 and @stage37 for library exports, @turns38..40, @bytes41,
-// @parks42, @ports43 and @admit44 for freestanding entry validation.
+// @parks42, @ports43, @admit44 for freestanding entry validation,
+// @teams45 for isolated runs and @apply46 for result publication.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1099,6 +1136,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+park\n */ 750819525706592047)) { return 27; }
     if (bytesAt(p+4,/* //+port\n */ 753352860626530095)) { return 28; }
     if (bytesAt(p+4,/* //+core\n */ 749130735757766447)) { return 29; }
+    if (bytesAt(p+4,/* //+isol\n */ 751097779340390191)) { return 30; }
+    if (bytesAt(p+4,/* //+send\n */ 748844820053307183)) { return 31; }
     return 0;
 }
 
@@ -1161,6 +1200,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==42) { ints=3; limit=9; }
     if (index==43) { ints=3; limit=8; }
     if (index==44) { ints=7; limit=7; }
+    if (index==45) { ints=3; limit=8; }
+    if (index==46) { ints=6; limit=7; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1290,6 +1331,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==27) { first=42; limit=43; prefix=495723897200; }
     if (policy==28) { first=43; limit=44; prefix=495874895728; }
     if (policy==29) { first=44; limit=45; prefix=499984983137; }
+    if (policy==30) { first=45; limit=46; prefix=495756338548; }
+    if (policy==31) { first=46; limit=47; prefix=521510350945; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1313,14 +1356,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || index==46)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool library=index==36 || index==37 || index==44;
         i32 calls=0;
-        if (library || (index>=38 && index<=43)) {
+        if (index>=36 && index<=46) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1442,7 +1485,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[29] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[31] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1509,7 +1552,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=29)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=31)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

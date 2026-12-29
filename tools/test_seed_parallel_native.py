@@ -211,6 +211,11 @@ def inject(folder, exe, fault, workers, text):
     launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
     reaped = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
     assert len(launched) == workers and launched == reaped, trace
+    if fault=="mmap:retval=0":
+        # A successful mapping at zero cannot be represented as a handle.
+        # Release exactly its requested length before reporting failure.
+        size = re.search(r"^mmap\(NULL, (\d+),", trace, re.M)[1]
+        assert re.findall(r"^munmap\(NULL, (\d+)\)", trace, re.M) == [size], trace
     if fault.startswith("wait4:"):
         waited = re.findall(r"^wait4\((\d+),", trace, re.M)
         if fault.endswith("1+2"):
@@ -411,7 +416,8 @@ def exercise(folder, stream, tools):
                 first = text.index("parallel_")
                 last = text.index(";", first)
                 assert command([failed], status=101) == f"T0007 at [{first},{last})\n".encode()
-                for fault, workers in (("mmap:error=ENOMEM", 0), ("pipe:error=EMFILE", 0),
+                for fault, workers in (("mmap:error=ENOMEM", 0), ("mmap:retval=0", 0),
+                                       ("pipe:error=EMFILE", 0),
                                        ("fork:error=EAGAIN:when=1", 0),
                                        ("fork:error=EAGAIN:when=2", 1),
                                        ("fork:error=EAGAIN:when=3", 2),
@@ -925,6 +931,40 @@ void tlsPolicy(){
     #check(tlsOutcome(4,0,3,0,0,0,nextTls)==-11);
     #check(tlsOutcome(5,0,3,0,1,0,nextTls)==0);
 }
+bool startBatch(usize frame,isize handle){#check(frame==8 && handle==304);return true;}
+bool partialBatch(usize frame,isize handle){#check(frame==8 && handle==524552);return false;}
+bool forbidStart(usize frame,isize handle){#check(false);return false;}
+usize successfulBatch(usize frame,isize handle){#check(frame==8 && handle==304);return 0;}
+usize failedBatch(usize frame,isize handle){#check(frame==8 && handle==304);return 4294967295;}
+usize noOutcome(usize frame,isize handle){#check(false);return 0;}
+void stageFive(usize frame,isize handle){#check(frame==8 && handle==304);}
+isize dropZero(isize handle,usize bytes){#check(handle==0 && bytes==304);return 0;}
+isize unmapError(isize handle,usize bytes){#check(handle==304 && bytes==304);return -1;}
+void commitBytes(usize output,usize scratch,usize count,usize packed){
+    #check(output==8 && scratch==16 && count==65536 && packed==1);
+}
+void noCommit(usize output,usize scratch,usize count,usize packed){#check(false);}
+void batchPolicy(){
+    #check(!isolatedBatch(0,5,3,badRead,unexpected,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,5,1,badRead,unexpected,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,5,6,badRead,unexpected,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,65537,16,badRead,unexpected,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,65536,17,badRead,unexpected,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,5,3,refused,unexpected,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,5,3,nullMap,dropZero,forbidStart,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,65536,16,echoMap,sameSize,partialBatch,noOutcome,discardCopy));
+    #check(!isolatedBatch(8,5,3,echoMap,unmapError,startBatch,successfulBatch,stageFive));
+    #check(isolatedBatch(8,5,3,echoMap,sameSize,startBatch,failedBatch,discardCopy));
+    #check(isolatedBatch(8,5,3,echoMap,sameSize,startBatch,successfulBatch,stageFive));
+    #check(resolveBatch(8,16,65536,1,0,0,commitBytes)==65536);
+    #check(resolveBatch(8,16,65536,1,65535,4294967295,noCommit)==65535);
+    #check(resolveBatch(8,16,5,0,3,4,noCommit)==65537);
+    #check(resolveBatch(8,16,5,0,5,4294967295,noCommit)==65538);
+    #check(resolveBatch(8,16,5,0,4,4294967294,noCommit)==65538);
+    #check(resolveBatch(8,16,5,2,0,0,noCommit)==65538);
+    #check(resolveBatch(8,16,0,0,0,0,noCommit)==65538);
+    #check(resolveBatch(8,16,65537,0,0,0,noCommit)==65538);
+}
 void coreBudget(){
     usize maximum=18446744073709551615;
     // The two adjacent slices are outside both aligned reservations.
@@ -949,6 +989,7 @@ void coreBudget(){
 }
 i32 main(){
     coreBudget();
+    batchPolicy();
     tlsPolicy();
     taskJoins();
     turns();
@@ -991,6 +1032,11 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("isolated-zero", POLICY_CASE.replace("nullMap,dropZero", "nullMap,unexpected")),
+        ("isolated-partial", POLICY_CASE.replace("sameSize,partialBatch", "unexpected,partialBatch")),
+        ("isolated-cancel", POLICY_CASE.replace("sameSize,startBatch,failedBatch", "unexpected,startBatch,failedBatch")),
+        ("isolated-stage", POLICY_CASE.replace("successfulBatch,stageFive", "successfulBatch,discardCopy")),
+        ("batch-commit", POLICY_CASE.replace("65536,1,0,0,commitBytes", "65536,1,0,0,noCommit")),
         ("bind-close", POLICY_CASE.replace("neverGive,fakeRelease)==-115", "neverGive,forbiddenInput)==-115")),
         ("listen-close", POLICY_CASE.replace("neverGive,fakeRelease)==-4", "neverGive,forbiddenInput)==-4")),
         ("listen-start", POLICY_CASE.replace("beginSocket,readySocket", "beginSocket,forbiddenInput")),
@@ -1060,11 +1106,11 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 45
+    assert len(definitions) >= 47
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works"}),
-               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply"}),
+               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files"}), ("--input-tcp", {"socks"})):
         unit = command([stream, "--async", "test", flag], job)
@@ -1086,7 +1132,7 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit"):
@@ -1107,7 +1153,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1133,11 +1179,11 @@ def checked_policy(folder, stream, tools):
                        (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
                        (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
                        (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295"),
-                       (43, b"115"), (44, b"1152921504606846975")):
+                       (43, b"115"), (44, b"1152921504606846975"), (45, b"264"), (46, b"65537")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44):
+        if i in (41, 42, 43, 44, 45, 46):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1145,7 +1191,11 @@ def checked_policy(folder, stream, tools):
     # Reject mismatched signatures, swapped targets, malformed spans
     # or a guard that could return into the old unreachable instruction.
     # Visit this policy first so each rejected variant stops early.
-    reordered = b"".join(markers[-7:]+markers[:-7])
+    def starting_at(group):
+        i = groups.index(group)
+        return b"".join(markers[i:] + markers[:i])
+
+    reordered = starting_at(b"args")
     assert command([pack, "--modules"], reordered + b"\0" + pack_ir).startswith(b"    //+args")
     original = definitions[36]
     for pattern, replacement in (
@@ -1185,7 +1235,7 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     # Task and endpoint policies must keep their scalar and callback slots.
     # A nonlocal function reference or missing policy is also invalid.
-    task_first = b"".join(markers[-5:]+markers[:-5])
+    task_first = starting_at(b"turn")
     assert command([pack, "--modules"], task_first + b"\0" + pack_ir).startswith(b"    //+turn")
     for original in definitions[38:44]:
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
@@ -1195,7 +1245,7 @@ def checked_policy(folder, stream, tools):
             assert command([pack, "--modules"], invalid, 2) == b""
             assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     original = definitions[44]
-    core_first = markers[-1] + b"".join(markers[:-1])
+    core_first = starting_at(b"core")
     for modified in (original.replace(b"i64 %p", b"ptr %p", 1),
                      original.replace(b"i1 false, i32 2,", b"i1 false, i32 1,", 1),
                      original.replace(b"unreachable", b"ret i64 1", 1),
@@ -1204,6 +1254,15 @@ def checked_policy(folder, stream, tools):
         invalid = core_first + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
+    for i, group in ((45, b"isol"), (46, b"send")):
+        original = definitions[i]
+        for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
+                         original.replace(b"i64 %p", b"ptr %p", 1),
+                         original.replace(b"@guard", b"@f1", 1), b""):
+            assert modified != original
+            invalid = starting_at(group) + b"\0" + pack_ir.replace(original, modified)
+            assert command([pack, "--modules"], invalid, 2) == b""
+            assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     assert command([pack, "--archive"], b"PKC1"+compact+b"\0"+foreign+b"\0END1", 2) == b""
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,

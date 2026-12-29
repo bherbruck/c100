@@ -246,6 +246,8 @@ job adapter passes the original caller depth unchanged.
 | `runClaims` | `@works20` | Claim an index, invoke its job and stop on exhaustion or cancellation. |
 | `validBatchRanges` | `@works21` | Check nonempty addresses, alignment, exclusive end overflow and overlap. |
 | `awaitStart` | `@doors22` | In an isolated child, close the writer, await EOF and check the start decision. |
+| `isolatedBatch` | `@teams45` | Reserve shared storage, launch and join workers, stage successful words and release the mapping. |
+| `resolveBatch` | `@apply46` | Publish successful batches, return the cancelled index or propagate a worker trap. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -274,6 +276,18 @@ whole team started and the parent closed its reader. The owner publishes
 that decision before closing the pipe writer. If that close fails, the
 single-threaded owner retries once with no intervening descriptor
 allocation. The batch still fails before output publication.
+
+For an isolated batch the parent reserves 264 bytes plus eight bytes per
+input. A negative mapping result means failure. A mapping at address zero
+must be released before reporting failure. The parent copies successful
+words into private scratch before releasing the mapping. A failed launch,
+join or release raises T0007 at the map call and prevents publication.
+
+The serial, isolated and pooled paths all pass their selected outcome
+to `resolveBatch`. It calls the private copy adapter only for success.
+A cancellation returns an index strictly below the count. A worker trap
+keeps its code and span. The internal statuses 65537 and 65538 distinguish
+a trap from an invalid descriptor and cannot collide with a valid count.
 
 Each isolated child drops its copy of the writer before reading. It
 retries interrupted reads and closes its reader after any other result.
@@ -351,6 +365,8 @@ branches using the same rules as for exports. Each failure returns zero
 budget so the entry rejects with status 7 before accessing caller memory.
 The native wrapper still copies the validated bytes and publishes the
 output and result only after a successful call.
+The `//+isol` and `//+send` blocks supply isolated batch setup and shared
+[publication policy](#checked-scheduling-policy).
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -367,7 +383,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all forty-five runtime
+The two-input verification additionally checks all forty-seven runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
