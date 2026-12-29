@@ -2848,6 +2848,10 @@ def reusable_threads(folder, stream, tools):
     missing = module.replace(ack,ack.replace(b"1",b"0"))
     died = module.replace(dispatch,b"  call void @exit(i32 2)\n  unreachable\nunreached:\n"+dispatch)
 
+    # Drop every private wake in both directions, including the request
+    # to stop. Timeouts recheck the phase even when no hint gets through.
+    wake, = [line for line in module.splitlines() if b"%wake = call" in line]
+
     # Poison the individual worker's controls just before dispatch,
     # independently of the parent. The entry restore must repair them.
     # Poison after restore to check the ordinary FP guard still traps.
@@ -2962,6 +2966,11 @@ i32 main(){
         _, lost = compile_module(folder,"team-lost",missing,level,tools)
         assert command([lost],status=101)==trap
         _, ordinary = compile_module(folder,"team-errors",module,level,tools)
+        for code in (b"-4",b"0"):
+            dropped = module.replace(wake,b"  %wake = add i64 "+code+b", 0")
+            _, silent = compile_module(folder,"team-silent",dropped,level,tools)
+            result = subprocess.run([silent],capture_output=True,timeout=10)
+            assert (result.returncode,result.stdout,result.stderr)==(0,b"0\n",b""),result
         observed(ordinary,3,fault="futex:error=EINTR:when=1")
         observed(ordinary,None,fault="futex:error=EIO:when=1")
         observed(ordinary,3,fault="munmap:error=ENOMEM:when=1")
