@@ -155,6 +155,8 @@
 - bench/live-records-before.json
 - bench/live-records.json
 - bench/live-records.md
+- bench/live-relocation.json
+- bench/live-relocation.md
 - bench/live-scan.json
 - bench/live-service.json
 - bench/live-service.md
