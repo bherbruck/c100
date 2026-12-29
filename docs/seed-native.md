@@ -43,17 +43,22 @@ verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums, records or tagged
-values with scalar or fixed scalar-array leaves, and borrowed views.
+values with scalar, record or fixed-array leaves, and borrowed views.
 For example, `Option<i32>[2]` and
 `slice_mut<Result<Option<u8>,u8>>` use the same element layout as a
 standalone tagged value. Each array element reserves one discriminant
 plus its largest payload, even for `None`. A typed row can start with
 `None` or a constructor. An inferred row needs a typed element first.
-A tagged element may include a fixed array of scalars or a matrix
-of such rows. For example, `Option<u8[9]>[2]` uses 20 logical cells
-including the two discriminants. The usual 32-level aggregate depth
-limit applies. Tagged elements containing records, callbacks or arrays
-whose own leaves are tagged remain outside this subset.
+A tagged element may include fixed arrays of scalars or records,
+including matrices. For example, `Option<u8[9]>[2]` uses 20 logical
+cells including the two discriminants. Given
+`struct Reading {u8[9] sample; bool valid;};`, the type
+`Result<Option<Reading>,Reading>[2]` uses 24 logical cells. Each slot
+reserves ten record cells plus two discriminants. Forward declarations
+get their full width once the record layouts resolve. The 32-level
+aggregate depth limit applies. A callback can be a record field, but
+a direct callback payload or an array of callbacks or tagged values
+inside a tagged element remains outside this subset.
 
 A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
