@@ -3656,6 +3656,11 @@ i32 dereference(i32 a) {
     return pointee(ty);
 }
 
+void invalidBorrowPlace(i32 t) {
+    if (jsonDiscovery()) { set(VM_FRAME,JSON_BORROW_PLACE,t); }
+    reject(500,t);
+}
+
 i32 pointerExpr(i32 t) {
     if (reg(CLAUSE) != 0) { reject(400, t); }
     pointerMode(t);
@@ -3694,6 +3699,11 @@ i32 pointerExpr(i32 t) {
         return t;
     }
     if (handle(ty) || pointer(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
+    // Unsized numeric literals have no slot. Reject them as invalid
+    // places before asking whether their type has a pointer encoding.
+    if (untypedNumber(ty) || kind(a)==TRUE || kind(a)==FALSE || kind(a)==CAST || kind(a)==MEMBER) {
+        invalidBorrowPlace(a);
+    }
     if (!addressable(ty)) { reject(200, a); }
     i32 place = a;
     i32 projected = 0;
@@ -23782,6 +23792,7 @@ const i32 JSON_REFUTATION=5124;
 const i32 JSON_LOWERING=5125;
 const i32 JSON_CORE_OPERATION=5126;
 const i32 JSON_CORE_SIGNATURE=5127;
+const i32 JSON_BORROW_PLACE=5128;
 bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson() || taskJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
@@ -24105,6 +24116,10 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     }
     if (code==400) { /* Type or signature mismatch */ irChars(84121112); irChars(101032111); irChars(114032115); irChars(105103110); irChars(97116117); irChars(114101032); irChars(109105115); irChars(109097116); irChars(99104000); return; }
     if (code==401) { /* Value outside the target type */ irChars(86097108); irChars(117101032); irChars(111117116); irChars(115105100); irChars(101032116); irChars(104101032); irChars(116097114); irChars(103101116); irChars(32116121); irChars(112101000); return; }
+    if (code==500 && jsonDiscovery() && io_get(VM_FRAME,JSON_BORROW_PLACE)!=0) {
+        /* Borrow requires a compatible place */ irText4(7342138148855265218,2360593870906620657,7837855058419742691,447630578290789);
+        return;
+    }
     if (code==500) { /* Ownership or borrowing violation */ irChars(79119110); irChars(101114115); irChars(104105112); irChars(32111114); irChars(32098111); irChars(114114111); irChars(119105110); irChars(103032118); irChars(105111108); irChars(97116105); irChars(111110000); return; }
     if (code==600 && (proofDiagnostic() || namedEntry()) && io_get(VM_FRAME,jsonTable()+1)!=0) {
         /* C imports require build --c-imports ADAPTER.c */ irText5(8352430730486894659,2363205971229636896,7159233596335225570,2371096374295622829,7159960540965528129);
@@ -32459,13 +32474,22 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
     if (op == BATCH) { coreRefusal(BATCH,0,0); }
     if (floatBuiltin(op)) { coreRefusal(F64,0,0); }
     if (op == ADDRESS) {
-        // Only borrow a named scalar slot. No projected places or
-        // pointer reborrows. The checked IR reserves both the unary
-        // result above and the address of the source binding.
+        // The unary result above is distinct from its place. Only a
+        // bare binding needs an extra address here. irAddress routes
+        // projections through the same charged, bounds-checked place
+        // path as an assignment, with no intermediate aggregate copy.
         i32 name = io_get(LEFT,t);
-        if (!irCoreLoan(ty) || io_get(RIGHT,t) != 0 ||
-            bindingType(name) != pointee(ty)) { reject(700,t); }
-        irCorePlace(name);
+        i32 path = io_get(RIGHT,t);
+        i32 root = bindingType(name);
+        if (!irCoreLoan(ty)) { reject(700,t); }
+        if (path == 0) {
+            if (root != pointee(ty)) { reject(700,t); }
+            irCorePlace(name);
+        } else {
+            if ((!sequence(root) && !recordType(root)) ||
+                (kind(path) != INDEX && kind(path) != 46) ||
+                valueType(path) != pointee(ty)) { reject(700,t); }
+        }
     }
     if (op == DEREF && !irCoreLoan(valueType(io_get(LEFT,t)))) { reject(700,t); }
     if (op == MOVE) { reject(700,t); }
@@ -33219,12 +33243,19 @@ void irProfile(i32 first) {
         if (core && k == MOVE) { reject(700,i); }
         if (core && k == 38) {
             // Explicit captures are skipped as a group below. Other
-            // addresses must start with a name after optional grouping.
-            // The typed guard rejects projected and non-scalar places.
+            // places start with a name or a checked view. Let the
+            // parser attribute invalid scalar operands to their spans.
             i32 name = i+1;
             if (kind(name) == MUT) { name = name+1; }
             while (kind(name) == 40) { name = name+1; }
-            if (kind(name) != ID) { reject(700,i); }
+            i32 root = kind(name);
+            // Reject a bare decimal here, before the floating-point
+            // profile guard. No decimal ever enters core lowering.
+            if (root == DECIMAL && (kind(name+1)==41 || kind(name+1)==59 || kind(name+1)==44)) {
+                invalidBorrowPlace(name);
+            }
+            if (root != ID && !viewKeyword(root) && root != INT && root != TRUE &&
+                root != FALSE && root != 45 && root != CAST) { reject(700,i); }
         }
         if (core && k == MUT && kind(i-1) != 38) {
             // A typed exclusive binding must have the form mut T*.

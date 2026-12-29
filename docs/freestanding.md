@@ -252,6 +252,18 @@ i32 main() {
 }
 ```
 
+The same scalar loans work for fields and indexed elements. For
+example, `&mut rows[i].bytes[j]` checks both indices once and points
+into the original byte array. A [temporary view](seed-ownership.md#borrowing-through-a-slice)
+such as `&view(data, 2, 3)[0]` borrows the backing storage. Bounds on
+the view are checked before the subscript. A shared slice cannot grant
+an exclusive loan, and a loan of one field or element also restricts
+conflicting uses of its siblings. A write through `&mut dst[i]` changes
+the staged output and is discarded if a later operation traps.
+
+An immediate read such as `*(&x)` or `*(&mut x)` copies the value before
+the next operand. To write through a loan, bind it to a name first.
+
 A synchronous thin `fn` can name a function or a capture-free lambda.
 Programs can pass and return these values, store them in record fields,
 arrays and slices, and embed fixed [dispatch tables](../examples/seed_dispatch.c100)
@@ -270,15 +282,14 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, borrows of aggregates, fields or indexed
-elements, reborrows such as `&*p`, floating point, workers and tasks.
-An immediate read such as `*(&x)` or `*(&mut x)` copies the value before
-the next operand. To write through a loan, bind it to a name first.
+arrays of arrays, allocation, borrows of whole aggregates, reborrows
+such as `&*p`, floating point, workers and tasks.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
-A scalar loan occupies one cell. Taking an address charges both the
-address of the source binding and the result of the unary expression.
+A scalar loan occupies one cell. Taking an address charges one cell for
+the unary expression plus the cost of locating the borrowed place. For
+a field or indexed element, this is the same path as for an assignment.
 An immediate read still pays both costs and one cell for the loaded value.
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.

@@ -807,6 +807,75 @@ int test_runner(void) {
         "ADVANCE", str(frames["advance"]))
 
 
+PROJECTED_LOANS = """module places;
+struct Head { bool ok; i16 value; };
+struct Row { i32 id; u8[9] bytes; Head head; };
+usize index(mut i32* calls) { *calls = *calls + 1; return 1; }
+void store(mut u8* p, u8 x) { *p = x; }
+i32 update(slice_mut<Row> rows, slice<u8> src, slice_mut<u8> dst) {
+    i32 calls = 0;
+    auto field = &mut rows[index(&mut calls)].head.value;
+    *field = *field + 1;
+    #check(calls == 1 && *field == 41);
+    auto ok = &mut rows[1].head.ok;
+    *ok = true;
+    auto last = &mut rows[1].bytes[8];
+    *last = 42;
+    store(&mut dst[0], *(&rows[1].bytes[8]));
+    auto mode = &src[0];
+    if (*mode == 1) { auto p = &mut rows[1].bytes[9]; *p = 0; }
+    if (*mode == 2) { auto p = &mut view_mut(rows[1].bytes,9,9)[0]; *p = 0; }
+    if (*mode == 3) { return cast<i32>(*(&view(rows[1].bytes,0,10)[1/0])); }
+    if (*mode == 4) { auto p = &mut rows[1].bytes[1]; *p = *p + 1; }
+    if (*mode == 5) { #check(*(&dst[0]) == 0); }
+    if (*mode == 6) { auto p = &rows[18446744073709551615].head.value; return cast<i32>(*p); }
+    auto write = &mut view_mut(rows[1].bytes,6,9)[1];
+    *write = 31;
+    auto read = &view(rows[1].bytes,7,9)[1];
+    return cast<i32>(*read);
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 23;
+    auto row = Row{id:9,bytes:[0,255,2,3,4,5,6,7,8],head:Head{ok:false,value:40}};
+    auto pair = [1,2];
+    auto first = &pair[0];
+    auto id = &row.id;
+    #check(*first == 1 && *id == 9);
+    auto rows = [row,row];
+    auto answer = update(view_mut(rows,0,2),src,dst);
+    #check(!rows[0].head.ok && rows[0].bytes[8] == 8 && rows[0].head.value == 40);
+    #check(rows[1].head.ok && rows[1].head.value == 41 && rows[1].id == 9);
+    #check(rows[1].bytes[6] == 6 && rows[1].bytes[7] == 31 && rows[1].bytes[8] == 42);
+    return answer;
+}
+"""
+
+
+def projected_budget(frames):
+    # index and store run before all mode-specific traps. The check
+    # includes the input and staged output, each one byte long.
+    needed = 2 + frames["transform_main"] + frames["update"] + max(frames["index"], frames["store"])
+    return """
+int test_runner(void) {
+    const int traps[] = {0,6,6,6,1,3,6};
+    for (uint8_t mode = 0; mode < sizeof traps / sizeof *traps; ++mode) {
+        for (size_t n = NEEDED - 1; n <= NEEDED; ++n) {
+            uint8_t input = mode;
+            uint8_t output[3] = {9,10,11};
+            int32_t result[3] = {-1,-2,-3};
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,&input,1,output+1,1,result+1);
+            CHECK(trap == (n == NEEDED ? traps[mode] : 7));
+            CHECK(input == mode && scratch[n] == 123456);
+            CHECK(output[0] == 9 && output[1] == (trap ? 10 : 42) && output[2] == 11);
+            CHECK(result[0] == -1 && result[1] == (trap ? -2 : 42) && result[2] == -3);
+        }
+    }
+    return 0;
+}
+""".replace("NEEDED", str(needed))
+
+
 SCALAR_LOANS = """module mixed;
 enum State { Idle, Ready };
 i32 reset(i32 old, mut i32* target) { *target = 0; return old; }
@@ -1629,7 +1698,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         caller(tmp, tests, arm, symbol)
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
-                                            "shift", "fill", "local"):
+                                            "shift", "fill", "local", "places"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1848,8 +1917,15 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0400", "i32 f(){i32 x=1;*(&mut x)=9;return x;}"),
         ("E0400", "i32 f(){i32 x=1;auto p=&x;*p=9;return x;}"),
         ("E0400", "i32 f(){i32 x=1;auto p=&x;return cast<i32>(p);}"),
-        ("E0700", "i32 f(){auto x=[1,2];auto p=&x[0];return *p;}"),
-        ("E0700", "struct S{ i32 v; };i32 f(){auto x=S{v:1};auto p=&x.v;return *p;}"),
+        ("E0500", "i32 f(){auto a=[1,2];auto p=&mut a[0];a[1]=0;return *p;}"),
+        ("E0500", "i32 f(){auto a=[1,2];auto p=&view(a,0,1)[0];a[1]=0;return *p;}"),
+        ("E0500", "i32 f(){auto a=[1,2];auto p=&mut view(a,0,1)[0];return *p;}"),
+        ("E0500", "i32 get(mut i32* p,i32* q){return *p+*q;}"
+                  "i32 f(){auto a=[1,2];return get(&mut a[0],&a[1]);}"),
+        ("E0500", "struct S{i32 x;i32 y;};i32 f(){auto r=S{x:1,y:2};"
+                  "auto p=&r.x;auto g=fn[p]()->i32{return *p;};r.y=0;return g();}"),
+        ("E0400", "i32 f(){auto a=[1,2];auto p=&a[0];*p=0;return *p;}"),
+        ("E0700", "struct S{i32 x;};i32 f(){auto a=[S{x:1}];auto p=&a[0];return p.x;}"),
         ("E0700", "i32 f(){auto x=[1,2];auto p=&x;return (*p)[0];}"),
         ("E0700", "i32 f(){i32 x=1;auto p=&x;auto q=&*p;return *q;}"),
         ("E0400", "i32 f(){return parallel_map(1);}"),
@@ -1961,6 +2037,7 @@ def main():
         local_graph(tmp, args.stream)
         entry_helpers(tmp, args)
         probe(tmp, args, "local", LOCAL_LOANS, local_budget)
+        probe(tmp, args, "places", PROJECTED_LOANS, projected_budget)
         probe(tmp, args, "mixed", SCALAR_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "capture", CAPTURE, capture_budget)
         probe(tmp, args, "borrow", BORROW, borrow_budget)
