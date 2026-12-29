@@ -2144,6 +2144,42 @@ isize liveFetch(isize ready,isize iface,isize role,isize required,isize derive,
     return 0;
 }
 
+// The Linux stack includes the argc slot before argv. The file form has
+// one source path after the session name. Project sources come from the
+// launcher descriptors. Only a project may select an async entry here.
+type ServerSlot = fn(usize stack,usize index)->bool;
+type PublishServer = fn(usize role,usize name)->void;
+bool startServer(usize stack,usize argc,usize watch,usize file,
+                 ServerSlot proof,TaskOption matches,ArgumentWord word,
+                 ArgumentByte fetch,ServerSlot compiler,ServerSlot linker,
+                 ServerSlot stage,StageProof observe,PublishServer publish) {
+    if (stack==0 || watch>1 || file>1 || argc<3+file || argc>8+file) { return false; }
+    usize count=argc-file;
+    if (count!=3 && count!=5 && count!=6 && count!=8) { return false; }
+    if (count==6 || count==8) {
+        if (!proof(stack,argc-4)) { return false; }
+    }
+    usize name=0;
+    if (count==5 || count==8) {
+        usize first=file+4;
+        if (matches(stack,first,4)) { // --async
+            if (file!=0) { return false; }
+            name=word(stack,first+1);
+            if (name==0 || fetch(name,0)==0) { return false; }
+        } else {
+            if (!compiler(stack,first) || !linker(stack,first+1)) { return false; }
+        }
+    }
+    if (!stage(stack,3)) { return false; }
+    usize role=1;
+    if (watch==1) {
+        if (file==0 && !observe()) { return false; }
+        role=3;
+    }
+    publish(role,name);
+    return true;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -2296,6 +2332,7 @@ void emit(i32 size) {
 // @local89 and @local90 check peer credentials and open named endpoints.
 // @image91 controls isolated execution and live candidate publication.
 // @fetch92 selects entry, lock and proof snapshots for a checked reload.
+// @serve93 validates server startup and selects its role and task.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -2404,6 +2441,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+cred\n */ 748834980014796591)) { return 68; }
     if (bytesAt(p+4,/* //+swap\n */ 752208303432085295)) { return 69; }
     if (bytesAt(p+4,/* //+load\n */ 748830569234378543)) { return 70; }
+    if (bytesAt(p+4,/* //+serv\n */ 753915767680610095)) { return 71; }
     return 0;
 }
 
@@ -2512,6 +2550,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==89) { ints=2; limit=3; }
     if (index==90 || index==91) { ints=2; limit=12; }
     if (index==92) { ints=5; limit=14; }
+    if (index==93) { ints=4; limit=13; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -2698,6 +2737,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==68) { first=89; limit=91; prefix=465490374508; }
     if (policy==69) { first=91; limit=92; prefix=435526135145; }
     if (policy==70) { first=92; limit=93; prefix=448345171302; }
+    if (policy==71) { first=93; limit=94; prefix=435778905459; }
     // All markers in one invocation refer to the same immutable module.
     // A recorded offset is the end of a completely validated prefix.
     // Restart at the requested group if already seen. Render its members
@@ -2739,7 +2779,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=92) {
+        if (index>=36 && index<=93) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -2871,9 +2911,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[70] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[71] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[94] starts=[0,0,0,0,0,0,0,
+    i32[95] starts=[0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -2911,7 +2951,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,94));
+            n=policyBytes(p,policy,view_mut(starts,0,95));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -2946,7 +2986,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=70)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=71)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
