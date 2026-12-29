@@ -18,6 +18,13 @@
 - bench/async-patches.json
 - bench/async-patches.md
 - bench/auto_session.py
+- bench/block-after.json
+- bench/block-before.json
+- bench/block-literal.json
+- bench/block-parentheses.json
+- bench/block-pilot.json
+- bench/block-reuse.md
+- bench/block-unpinned.json
 - bench/bootstrap.md
 - bench/buffer-validation.md
 - bench/cache-results.md
