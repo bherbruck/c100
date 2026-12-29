@@ -203,6 +203,9 @@ static void diagnostic_rows(Context *ctx, FILE *out, bool details) {
         json_string(out, filename(d->span));
         fprintf(out, ",\"start\":%zu,\"end\":%zu,\"message\":", (size_t)d->span.start, (size_t)d->span.end);
         json_string(out, d->message);
+        if (details && d->array_cells) {
+            fprintf(out,",\"resource\":\"cells-per-array\",\"limit\":65536,\"requested\":%" PRIu64,d->array_cells);
+        }
         if (details && d->map_input.source) {
             fprintf(out,",\"conflict\":{\"kind\":\"parallel-map\",\"input\":{\"start\":%zu,\"end\":%zu},"
                         "\"output\":{\"start\":%zu,\"end\":%zu},\"elements\":{\"start\":%" PRIu64 ",\"end\":%" PRIu64 "},"

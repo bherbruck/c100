@@ -71,6 +71,22 @@ def live(flags):
             rejected = request("reload 4")
             assert not rejected["ok"] and rejected["revision"] == 4, rejected
             assert request("call main")["value"] == 10
+            inplace = fresh.replace("auto output = parallel_map(input, add_five);",
+                "parallel for (i in input,3) { input[i]=add_five(input[i]); }").replace(
+                "output[0]", "input[0]")
+            src.write_text(inplace)
+            assert request("reload 4")["revision"] == 5
+            assert request("call main")["value"] == 10
+            src.write_text(inplace.replace("x + 5", "x + 4"))
+            changed = request("reload 5")
+            assert changed["ok"] and changed["revision"] == 6, changed
+            if flags:
+                assert changed["native_emitted"] == 1, changed
+            assert request("call main")["value"] == 9
+            src.write_text(inplace.replace("input[i]", "input[i+1]", 1))
+            rejected = request("reload 6")
+            assert not rejected["ok"] and rejected["revision"] == 6, rejected
+            assert request("call main")["value"] == 9
         finally:
             if proc.poll() is None:
                 print("quit", file=proc.stdin, flush=True)
@@ -134,6 +150,7 @@ i32 main(){
     large = json.loads(run(CC,"check",src,"--json",status=1).stdout)["diagnostics"][0]
     assert (large["code"], large["start"], large["end"]) == ("E0200", 64, 66), large
     assert large["message"] == "Exceeded cells per array (limit 65536, requested 65537)", large
+    assert (large["resource"], large["limit"], large["requested"]) == ("cells-per-array", 65536, 65537)
     src.write_text(SAMPLE)
     inventory=json.loads(run(CC,"prove",src,"--json").stdout)
     batch,=[item for item in inventory["obligations"] if item["kind"]=="parallel batch"]

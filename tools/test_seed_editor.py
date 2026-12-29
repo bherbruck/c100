@@ -1334,6 +1334,15 @@ def batch_hovers(args, folder):
             ):
                 client.change(uri, version, expr)
                 assert msg in client.diagnostics(uri, version)[0]["message"]
+            from test_seed_parallel_map import IN_PLACE
+            client.change(uri, 17, IN_PLACE)
+            assert not client.diagnostics(uri, 17)
+            hint = ask("hover", span(IN_PLACE, "parallel"))
+            assert "in-place array" in hint["contents"]["value"]
+            refs = ask("references", span(IN_PLACE, "input"), context={"includeDeclaration": True})
+            assert {r["range"]["start"]["character"] for r in refs
+                    if r["range"]["start"]["line"] == span(IN_PLACE, "parallel")["start"]["line"]} == {
+                    span(IN_PLACE, "input", i)["start"]["character"] for i in range(1, 4)}
             client.request("shutdown")
             client.notify("exit")
             assert proc.wait(timeout=10) == 0

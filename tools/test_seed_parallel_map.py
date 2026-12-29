@@ -332,7 +332,37 @@ INDEXED_CALL = "parallel for (position in input, 3) { " + INDEXED_BODY + " }"
 INDEXED = BATCH.replace("parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);", INDEXED_CALL)
 
 
+IN_PLACE = INDEXED.replace("    u32[5] output = [0, 0, 0, 0, 0];\n", "").replace("output", "input")
+IN_PLACE_CALL = INDEXED_CALL.replace("output", "input")
+IN_PLACE_PACKED = """module packed;
+#pure #terminates u8 flip(u8 x){return 255-x;}
+#pure #terminates f64 keep(f64 x){return x;}
+i32 main(){
+    u8[9] a=[0,1,2,3,4,5,6,7,255];
+    usize lanes=3;
+    usize turn=0;
+    while(turn<2){
+        parallel for (i in a, lanes) { a[i]=flip(a[i]); }
+        if(turn==0){#check(a[0]==255 && a[1]==254 && a[7]==248 && a[8]==0);}
+        turn=turn+1;
+    }
+    #check(a[0]==0 && a[1]==1 && a[7]==7 && a[8]==255);
+    f64[2] b=[-0.0,f64_from_bits(18446744073709551615)];
+    parallel for (i in b) { b[i]=keep(b[i]); }
+    #check(f64_bits(b[0])==9223372036854775808 && f64_bits(b[1])==18446744073709551615);
+    return 0;
+}
+"""
+
+
 def whole_cases():
+    yield "inplace", IN_PLACE, 0
+    yield "inplace-packed", IN_PLACE_PACKED, 0
+    # Item zero would change from zero to five. Later jobs fail with
+    # distinct spans. Keep the complete pre-call destination on failure.
+    yield "inplace-trap", IN_PLACE.replace("[5, 4, 1", "[0, 4, 1").replace(
+        "#requires(x <= 4294967290)", "#requires(x != 1) #requires(x != 4) #requires(x <= 4294967290)"), "T0004"
+    yield "inplace-width", IN_PLACE.replace("input, 3", "input, 0"), "T0006"
     yield "indexed", INDEXED, 0
     yield "indexed-trap", INDEXED.replace("#requires(x <= 4294967290)",
         "#requires(x != 1) #requires(x != 4) #requires(x <= 4294967290)"), "T0004"
@@ -431,6 +461,21 @@ def sibling_rejections(reject):
 
 
 def indexed_rejections(reject):
+    reject("module storage;#pure #terminates i32 keep(i32 x){return x;}"
+           "void run(i32[65537] a){parallel for(i in a){a[i]=keep(a[i]);}}", "E0200")
+    for old, new, code in (
+        ("u32[5] input", "const u32[5] input", "E0500"),
+        ("input[position] =", "input[position+1] =", "E0100"),
+        ("add_five(input[position])", "add_five(input[position-1])", "E0100"),
+        ("input[position] =", "input[other] =", "E0400"),
+        ("i32 main()", "#noalloc i32 main()", "E0600"),
+        (IN_PLACE_CALL, "parallel_map(input,input,add_five,3);", "E0500"),
+        (IN_PLACE_CALL, "auto s=view_mut(input,0,5);" + IN_PLACE_CALL.replace("input", "s"), "E0400"),
+    ):
+        reject(IN_PLACE.replace(old, new), code)
+    for borrow in ("view", "view_mut"):
+        reject(IN_PLACE.replace(IN_PLACE_CALL, f"auto alias={borrow}(input,1,2);" +
+                               IN_PLACE_CALL + "#check(alias[0]==4);"), "E0500")
     for old, new, code in (
         ("position in", "position of", "E0100"),
         ("input, 3", "input, 2+1", "E0100"),
@@ -439,7 +484,6 @@ def indexed_rejections(reject):
         ("input, 3", "input, None", "E0400"),
         ("add_five(input", "result(input", "E0400"),
         ("input, 3", "input, output", "E0400"),
-        ("output[position]", "input[position]", "E0500"),
         ("output[position]", "output[position+1]", "E0100"),
         ("input[position]", "input[position-1]", "E0100"),
         ("input[position]", "input[other]", "E0400"),

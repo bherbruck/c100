@@ -92,6 +92,14 @@ static inline const NodeExtra *node_extra(const Node *n) {
     return n->extra ? n->extra : &empty;
 }
 
+/* Only checked indexed assignments can lend one array exclusively.
+ * Ordinary maps and every view still require disjoint ranges. */
+static inline bool indexed_update(const Node *n) {
+    if (n->kind!=N_PARALLEL || !(n->flags & F_PARALLEL_FOR)) return false;
+    Node *in=n->args, *out=in->next;
+    return in->kind==N_ID && out->kind==N_ID && in->binding && in->binding==out->binding;
+}
+
 struct Module {
     Source *source;
     char *name;
@@ -108,6 +116,7 @@ typedef struct Diagnostic {
     struct Diagnostic *next;
     Span map_input;
     uint64_t map_start, map_end;
+    uint64_t array_cells; /* requested cells for an oversized map buffer */
 } Diagnostic;
 
 /* A long-running client may retain a bounded number of retired, cleared

@@ -324,10 +324,10 @@ checked:
 """ + entry)
 
 
-def watch_output(ir, packed=False):
+def watch_output(ir, packed=False, original=None):
     # The program exits on a failure. For a separate instrumented run,
-    # examine its first destination cell just before the parent reports
-    # the trap. For each observed case, job zero writes a nonzero word.
+    # examine the destination just before the parent reports the trap.
+    # Ordinary maps check the first cell. In-place tests check every word.
     enter = b"i64 %request, i32 %a, i32 %b) {\nentry:\n"
     # Both the ordinary report and the resource-error override converge
     # here. Inspect the caller's output even after an abnormal child exit.
@@ -344,6 +344,16 @@ lost:
   unreachable
 continue:
   %buf = alloca [36 x i8]"""
+    if original:
+        # In-place failure must preserve all five original words.
+        rows = [f"%same0 = icmp eq i64 %first, {original[0]}"]
+        for i, value in enumerate(original[1:], 1):
+            rows.extend([f"%slot{i} = getelementptr i64, ptr %watched, i64 {i}",
+                         f"%seen{i} = load i64, ptr %slot{i}",
+                         f"%ok{i} = icmp eq i64 %seen{i}, {value}",
+                         f"%same{i} = and i1 %same{i-1}, %ok{i}"])
+        check = check.replace(b"%unchanged = icmp eq i64 %first, 0", "\n  ".join(rows).encode())
+        check = check.replace(b"%unchanged", f"%same{len(original)-1}".encode())
     if packed:
         check = check.replace(b"i64", b"i8")
     return ir.replace(report, check) + b"\n@watched = internal global ptr null\n"
@@ -3334,11 +3344,16 @@ i32 main(){return 0;}
 """
     for ty, limit in (("i32", 1018), ("u8", 8144)):
         program = form.replace("i32 keep(i32 x)", f"{ty} keep({ty} x)").replace("i32[5]", f"{ty}[5]")
-        assert command([stream,"--check"], program.replace("[5]",f"[{limit}]").encode()) == b""
-        large = program.replace("[5]",f"[{limit+1}]").encode()
-        rejected = command([stream,"--print-result"],large,1)
-        assert rejected.startswith(b"E0200 at ["), rejected
-        assert b"temporary slots per function (limit 1024, requested 1025)" in rejected, rejected
+        # One fixed snapshot costs the same number of slots as a
+        # returning map result. Packed bytes charge complete words.
+        inplace = program.replace("auto output=parallel_map(input,keep);",
+                                  "parallel for(i in input){input[i]=keep(input[i]);}")
+        for sample in (program, inplace):
+            assert command([stream,"--check"], sample.replace("[5]",f"[{limit}]").encode()) == b""
+            large = sample.replace("[5]",f"[{limit+1}]").encode()
+            rejected = command([stream,"--print-result"],large,1)
+            assert rejected.startswith(b"E0200 at ["), rejected
+            assert b"temporary slots per function (limit 1024, requested 1025)" in rejected, rejected
 
 
 def exercise(folder, stream, tools):
@@ -3379,9 +3394,11 @@ def exercise(folder, stream, tools):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
-            if name in ("siblings-trap", "indexed-trap"):
+            if name in ("siblings-trap", "indexed-trap", "inplace-trap", "inplace-width"):
+                original = {"inplace-trap": (0,4,1,2,3), "inplace-width": (5,4,1,2,3)}.get(name)
                 for variant in (ir, isolated, threaded, forced_serial):
-                    _, observed = compile_module(folder, "rollback", watch_output(variant, packed=True), level, tools)
+                    watched = watch_output(variant, packed=not original, original=original)
+                    _, observed = compile_module(folder, "rollback", watched, level, tools)
                     assert run(observed, status=status) == reference, (name, level)
             if name == "mixed-claims":
                 for variant in (ir, isolated, threaded):
