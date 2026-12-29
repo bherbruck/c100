@@ -78,7 +78,7 @@ execution and verification flags for check-only operation. The
 group and the input origin of each check difference.
 
 The [0.127 comparison](0.127.md#comparison-with-the-independent-bootstrap)
-found no checker differences in 909 individual inputs and 840 graphs.
+found no checker differences in 910 individual inputs and 840 graphs.
 These are finite regression corpora. The reports enumerate foreign
 adapter requirements and unbounded loops separately from matching runs.
 
