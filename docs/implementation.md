@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.131 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.132 is the C99 driver `build/c100`.
 The separate [standalone installation](direct-dist.md) uses
 `bin/c100` and rebuilds without the C99 driver. The
 [cutover checklist](production.md#cutover-checks) tracks
@@ -45,8 +45,12 @@ The Linux adapter uses a parent-death signal and reaps the child with
 and build an isolated executable. Both named servers and foreground
 watches can use this backend for a single file or a project. The C100
 planner selects the tools and optional proof inputs. The Linux adapter
-pins executables and tracks file metadata. C100 checks each candidate
-and assigns stable handles to private additions with `--extend`.
+pins executables and tracks file metadata. C100 checks each candidate,
+assigns stable handles to private additions with `--extend`, and
+controls the order of native compilation, patch linking, sealing and
+verification. Linux supplies the descriptor operations and the fixed
+tool invocations. Only the parent can commit the result after the worker
+exits and the checked snapshot is mapped.
 The direct interpreter also supports explicit project live sessions
 and a lock directory. It rechecks all reachable dependencies before publication.
 
