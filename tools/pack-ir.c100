@@ -5397,6 +5397,8 @@ bool threadTaskOptions(usize argc,usize argv,TaskOption matches,ArgumentWord wor
     if (matches(argv,1,101) && argc==4) { profile=17; } // --threads-lock-project
     if (matches(argv,1,102) && argc==4) { profile=158; } // --threads-record
     if (matches(argv,1,103) && argc==4) { profile=159; } // --threads-replay
+    if (matches(argv,1,104) && argc==4) { profile=160; } // --threads-project-locked-record
+    if (matches(argv,1,105) && argc==4) { profile=161; } // --threads-project-locked-replay
     if (profile==0) { return false; }
     usize name=word(argv,3);
     if (name==0 || read(name,0)==0 || read(name,0)==45) { return false; }
