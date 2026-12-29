@@ -25496,6 +25496,8 @@ const i32 IV_EVENTS=2;
 const i32 IV_SITES=3;
 const i32 IV_GOALS=4;
 const i32 IV_TERMS=5;
+const i32 IV_TERM_LIMIT=256000;
+const i32 IV_FACT_LIMIT=32000;
 const i32 IV_FACTS=6;
 const i32 IV_CONTEXT=7;
 const i32 IV_OWNER=8;
@@ -25533,7 +25535,20 @@ i32 ivFn(i32 f,i32 col) { return iv(1024+f*12+col); }
 void ivPut(i32 f,i32 col,i32 n) { ivSet(1024+f*12+col,n); }
 i32 ivSite(i32 i,i32 col) { return io_get(VM_SITE,8*i+col); }
 i32 ivGoal(i32 i,i32 col) { return io_get(VM_END,12*i+col); }
-i32 ivTerm(i32 i,i32 col) { return io_get(VM_SIZE,6*i+col); }
+// Inventory never runs VM instructions. The event, goal, site and
+// fact rows end at 260003, 252011, 256007 and 256007 respectively.
+// Use their unused upper halves for four columns. The two most
+// frequently read fields stay together in VM_SIZE. A maximum term
+// row addresses cell 512001 there and 518144 in the shared banks.
+const i32 IV_TERM_BASE=262144;
+i32 ivTerm(i32 i,i32 col) {
+    if (i==0) { return 0; }
+    if (col<2) { return io_get(VM_SIZE,2*i+col); }
+    if (col==2) { return io_get(VM_ARG,IV_TERM_BASE+i); }
+    if (col==3) { return io_get(VM_END,IV_TERM_BASE+i); }
+    if (col==4) { return io_get(VM_SITE,IV_TERM_BASE+i); }
+    return io_get(VM_HIGH,IV_TERM_BASE+i);
+}
 i32 ivFact(i32 i,i32 col) { return io_get(VM_HIGH,8*i+col); }
 i32 ivEvent(i32 i,i32 col) { return io_get(VM_ARG,4*i+col); }
 
@@ -25646,13 +25661,13 @@ const i32 IV_LOW=4;
 const i32 IV_WIDE=5;
 const i32 IV_BIG=6;
 i32 ivNew(i32 op,i32 a,i32 b,i32 ty,i32 token) {
-    i32 n=ivInc(IV_TERMS,42000);
-    set(VM_SIZE,6*n,op);
-    set(VM_SIZE,6*n+1,a);
-    set(VM_SIZE,6*n+2,b);
-    set(VM_SIZE,6*n+3,iv(IV_CONTEXT));
-    set(VM_SIZE,6*n+4,ty);
-    set(VM_SIZE,6*n+5,token);
+    i32 n=ivInc(IV_TERMS,IV_TERM_LIMIT);
+    set(VM_SIZE,2*n,op);
+    set(VM_SIZE,2*n+1,a);
+    set(VM_ARG,IV_TERM_BASE+n,b);
+    set(VM_END,IV_TERM_BASE+n,iv(IV_CONTEXT));
+    set(VM_SITE,IV_TERM_BASE+n,ty);
+    set(VM_HIGH,IV_TERM_BASE+n,token);
     return n;
 }
 i32 ivNumber(i32 n) { return ivNew(IV_NUM,n,0,0,0); }
@@ -25757,7 +25772,7 @@ const i32 IV_REQUIRES=4;
 const i32 IV_ENSURES=5;
 void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
     if (predicate==0 || iv(IV_PRUNE)!=0) { return; }
-    i32 n=ivInc(IV_FACTS,32000);
+    i32 n=ivInc(IV_FACTS,IV_FACT_LIMIT);
     set(VM_HIGH,n*8,role);
     set(VM_HIGH,n*8+1,predicate);
     set(VM_HIGH,n*8+2,t);
@@ -28910,7 +28925,10 @@ void ivReport() {
         if (ivSite(i,4)==0) { missing=missing+1; }
         i=i+1;
     }
-    /* ],"formulas":{"version":1,"nodeLimit":74000,"snapshotByteLimit":5242880,"labelByteLimit":2097152,"roots":[ */ irText6(7848568634737202781,8271943836478519777,2474945501743281395,8418273668965677038,2474940763734924578,4821595188782200691); irText6(2515725960328346233,3197803963714673338,8427091862004200994,3635684346921903717,8233901265104264368,402224467228655);
+    /* ],"formulas":{"version":1,"nodeLimit": */ irText5(7848568634737202781,8271943836478519777,2474945501743281395,8418273668965677038,7458);
+    irNum(IV_TERM_LIMIT+IV_FACT_LIMIT);
+    /* ,"snapshotByteLimit":5242880,"labe */ irText4(8057449383276106028,7627873352486379892,4066972166081384820,447596217275952);
+    /* lByteLimit":2097152,"roots":[ */ irText4(7627873352486379884,3846880895781736820,2515211459295221298,11706);
     i=1;
     while (i<=iv(IV_GOALS)) { ivSep(i); ivReportRoot(i); i=i+1; }
     /* ],"terms":[ */ irText2(2515180773368698461,11706);

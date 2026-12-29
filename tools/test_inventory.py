@@ -195,9 +195,9 @@ def limits(path):
             assert d["diagnostics"][-1]["code"] == "E0701"
 
 
-def report(path, *args, status=0, floating=False):
+def report(path, *args, status=0, floating=False, timeout=30):
     run = subprocess.run([CC, "prove", path, "--json", *args], cwd=ROOT,
-                         capture_output=True, timeout=30)
+                         capture_output=True, timeout=timeout)
     assert run.returncode == status, (path, args, run.stderr[:500], run.stdout[:500])
     data = json.loads(run.stdout)
     assert data["schema"] == 1 and data["ok"] == (status == 0)

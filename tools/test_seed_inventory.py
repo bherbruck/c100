@@ -2127,6 +2127,33 @@ def exercise(folder, cli, zero):
     print("Standalone obligation inventory, strict and zero budgets, typed sites, formulas and locked imports passed")
 
 
+def compiler_report(cli):
+    """Check source-level joins at scale, including the upper VM bank columns."""
+    checks.CC = cli
+    inv = checks.report(ROOT/"compiler/seed.c100", timeout=120)["inventory"]
+    graph = inv["formulas"]
+    assert graph["nodeLimit"] == 288000 and graph["omitted"] == 0
+    assert len(graph["terms"]) > 131072 and len(graph["facts"]) > 0
+    assert inv["siteCounts"]["generated"] and inv["symbolic"]["total"]
+    print(json.dumps({"tree": "compiler as ordinary source", "sites": inv["siteCounts"],
+                      "terms": len(graph["terms"]), "facts": len(graph["facts"]),
+                      "symbolic": inv["symbolic"]}))
+    # Each check adds 32 NOT nodes. Reach the term limit before any
+    # other table fills and ensure no partial graph escapes.
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)/"overflow.c100"
+        body = ("#check(" + "!"*32 + "x);")*128
+        path.write_text("module overflow;"+"".join(
+            f"void f{i}(bool x){{{body}}}" for i in range(65)))
+        run = subprocess.run([cli, "prove", path, "--json"], capture_output=True, timeout=120)
+        assert run.returncode == 1, (run.stderr[:500], run.stdout[:500])
+        rejected = json.loads(run.stdout)
+        assert not rejected["ok"] and "inventory" not in rejected and "obligations" not in rejected
+        error, = rejected["diagnostics"]
+        assert error["code"] == "E0200" and error["resource"] == "inventory-terms"
+        assert error["limit"] == 256000 and error["requested"] == 256001
+
+
 def tooling_report(cli, zero, baseline):
     """Compare tool inventories, retaining differences in path multiplicity."""
     paths = sorted((ROOT/"tools").rglob("*.c100")) + [ROOT/"compiler/build.c100"]
@@ -2292,4 +2319,5 @@ if __name__ == "__main__":
     if args.benchmarks:
         coverage(args.cli.resolve(), args.zero.resolve(), None, "bench")
     if args.tools:
+        compiler_report(args.cli.resolve())
         tooling_report(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve() if args.baseline else None)

@@ -370,7 +370,11 @@ templates without emitting symbolic facts for them. A rejected mandatory proof
 prevents publication of the inventory.
 
 The direct tables support 20,000 definitions, 65,000 body events,
-32,000 sites, 21,000 obligations, 42,000 terms and 32,000 facts.
+32,000 sites, 21,000 obligations, 256,000 terms and 32,000 facts.
+The four extra term columns share the unused upper halves of the
+event, obligation, site and fact banks. Their indices start at 262,145
+and end at 518,144. Formula nodes count terms and facts together
+with a combined limit of 288,000.
 The expression traversal limit is 128 levels with a two-million-step
 analysis budget. The ordinary stream size limits apply. Exhausting an
 accounting table rejects the request before emitting the inventory.
@@ -387,6 +391,21 @@ python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 ```
 
 ### Compiler tools
+
+The `--tools` test also runs `c100 prove compiler/seed.c100 --json` on
+the compiler as ordinary source. It checks every formula and site
+reference, reconciles counts and requires zero omitted roots. A
+separate generated program must fail at term 256,001 with E0200
+and no partial graph.
+
+This is a capacity and consistency test. The source uses placeholder
+host functions, including an `io_get` that always returns zero.
+For example, with this model the analyzer can report a zero divisor
+in `transferLocals` after `reject` and in `sampleWorker` inside a
+compound branch requiring a positive count. The real host exits on
+`io_error` and the sampler checks the count before dividing. The
+inventory alone cannot establish path feasibility, host behavior
+or safety of the installed compiler.
 
 Pass `--tools` to the inventory test to compare every C100 tool and
 `compiler/build.c100` with the independent bootstrap. The check requires
