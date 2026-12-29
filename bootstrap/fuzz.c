@@ -184,7 +184,7 @@ static void write_witness(FILE *f, const Witness *w) {
     fprintf(f, "{\"schema\":1,\"revision\":\"r%016" PRIx64 "\"," WITNESS_PROFILE
             "\"module\":\"%s\",\"function\":\"%s\",\"seed\":%" PRIu64 ",\"fuel\":%" PRIu64
             ",\"memory\":134217728,\"args\":[",
-            w->c->revision, C100_RUNTIME_ABI, w->fn->module->name, w->fn->name, w->seed, w->fuel);
+            w->c->revision, C100_RUNTIME_ABI, node_module(w->fn)->name, w->fn->name, w->seed, w->fuel);
     for (unsigned i = 0; i < w->count; i++) {
         Type *t = w->types[i];
         uint64_t x = w->input.v[i];

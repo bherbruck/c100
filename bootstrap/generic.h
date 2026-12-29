@@ -52,7 +52,8 @@ static void specialize_tree(Checker *c, Node *list, Node *fn) {
             }
         }
 #define DESCEND(field) specialize_tree(c,n->field,fn)
-        DESCEND(type_ref); specialize_tree(c,node_extra(n)->params,fn); specialize_tree(c,node_extra(n)->clauses,fn); DESCEND(body);
+        if (n->extra) DESCEND(extra->type_ref);
+        specialize_tree(c,node_extra(n)->params,fn); specialize_tree(c,node_extra(n)->clauses,fn); DESCEND(body);
         if (n->extra) DESCEND(extra->other);
         DESCEND(left); DESCEND(right); DESCEND(args);
         if (n != fn && n->extra) DESCEND(extra->type_args);
@@ -84,7 +85,7 @@ static Type *instantiate(Checker *c, Node *use) {
     /* Keep discovery order for lowering, but compare arguments only
      * with instances in this template's bucket. Each generation owns
      * its index, used read-only during subsequent edits. */
-    Symbols *table=source->module->symbols;
+    Symbols *table=node_module(source)->symbols;
     if (!table->by_template) table->by_template=arena_alloc(c->ctx,sizeof(Symbols));
     Symbol **index=slot(table->by_template,source->name);
     for (Symbol *s=*index; s; s=s->next) {
@@ -117,7 +118,7 @@ static Type *instantiate(Checker *c, Node *use) {
     c->instance = node_extra(fn)->generic_parent;
     push(c->ctx,index,fn);
     if (table->last_instance) table->last_instance->next=fn;
-    else source->module->instances=fn;
+    else node_module(source)->instances=fn;
     table->last_instance=fn;
     Symbol *item = arena_alloc(&c->temporary,sizeof *item);
     item->decl = fn;
@@ -137,7 +138,7 @@ static const Node *prior_instance(const Module *prior, const Node *fn) {
     for (const Node *a=node_extra(fn)->type_args; a; a=a->next)
         if (a->type->kind!=TY_INT && a->type->kind!=TY_BOOL) return NULL;
     for (; prior; prior=prior->next) {
-        if (!IS(prior->name,fn->module->name)) continue;
+        if (!IS(prior->name,node_module(fn)->name)) continue;
         const Symbols *table=prior->symbols;
         if (!table->by_template) return NULL;
         for (const Symbol *s=*slot(table->by_template,node_extra(fn)->generic_origin->name); s; s=s->next) {

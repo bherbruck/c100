@@ -48,7 +48,7 @@ static void type_name(FILE *out, Type *t, unsigned *budget) {
     --*budget;
     switch (t->kind) {
     case TY_ENUM: case TY_STRUCT:
-        fprintf(out,"%s.%s",t->decl->module->name,t->decl->name);
+        fprintf(out,"%s.%s",node_module(t->decl)->name,t->decl->name);
         break;
     case TY_PTR:
         if (t->flags & F_OWN) fputs("own ",out);
@@ -145,7 +145,7 @@ void error_names(FILE *out, Type *t, bool json) {
         for (Node *m=node_extra(d)->params; m; m=m->next) {
             if (m!=node_extra(d)->params) fputs(json ? "," : ", ",out);
             if (json) fputc('"',out);
-            fprintf(out,"%s.%s.%s",d->module->name,d->name,m->name);
+            fprintf(out,"%s.%s.%s",node_module(d)->name,d->name,m->name);
             if (json) fputc('"',out);
         }
     } else {
@@ -232,7 +232,7 @@ static void callable(FILE *out, Type *type, Use use) {
         fprintf(out,"%s\"%s\"",a == node_extra(fn)->params ? "" : ",",mode(a->type));
     fputs("],\"result\":",out);
     if (node_extra(fn)->generic_origin) resolved(out,type->elem);
-    else spelling(out,fn->type_ref->span);
+    else spelling(out,node_extra(fn)->type_ref->span);
     fputs(",\"typeArguments\":",out);
     arguments(out,fn);
     errors(out,type->elem);
@@ -312,7 +312,7 @@ unsigned index_capabilities(Node *fn) {
 void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
     fprintf(out,"\"id\":\"%s.%s\",\"revision\":\"r%016" PRIx64 "\","
            "\"public\":%s,\"start\":%zu,\"end\":%zu,\"signature\":",
-           fn->module->name,index_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
+           node_module(fn)->name,index_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
            (size_t)fn->span.start,(size_t)fn->span.end);
     signature(out,fn);
     if (node_extra(fn)->generic_use) {
@@ -327,7 +327,7 @@ void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
     for (Node *a = node_extra(fn)->params; a; a=a->next) {
         fprintf(out,"%s{\"name\":\"%s\",\"type\":",a == node_extra(fn)->params ? "" : ",",a->name);
         if (node_extra(fn)->generic_origin) resolved(out,a->type);
-        else spelling(out,a->type_ref->span);
+        else spelling(out,node_extra(a)->type_ref->span);
         fprintf(out,",\"mode\":\"%s\"",mode(a->type));
         if (a->type->kind == TY_FN) {
             fputs(",\"callable\":{",out);
@@ -360,8 +360,8 @@ static void call_site(Node *n, Node *caller) {
     bool direct = is_direct_callee(callee);
     Node *decl = callee->type->decl;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"target\":",
-           caller->module->name,index_name(caller),(size_t)n->span.start,(size_t)n->span.end);
-    if (direct && decl->kind == N_FUNC) printf("\"%s.%s\"",decl->module->name,index_name(decl));
+           node_module(caller)->name,index_name(caller),(size_t)n->span.start,(size_t)n->span.end);
+    if (direct && decl->kind == N_FUNC) printf("\"%s.%s\"",node_module(decl)->name,index_name(decl));
     else fputs("null",stdout);
     printf(",\"dispatch\":\"%s\",\"consumed\":\"%s\",\"callee\":",
            direct ? "direct" : "indirect",direct ? "inferred" : "declared");
@@ -395,7 +395,7 @@ static void task_event(Node *n, Node *caller, bool *first) {
     if (!*first) putchar(',');
     *first = false;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
-           "\"callerTypeArguments\":",caller->module->name,index_name(caller),
+           "\"callerTypeArguments\":",node_module(caller)->name,index_name(caller),
            (size_t)n->span.start,(size_t)n->span.end,operation);
     arguments(stdout,caller);
     fputs(",\"operationEffects\":",stdout);
@@ -420,16 +420,16 @@ static void parallel_site(Node *n, Node *caller) {
     Node *worker = out==n ? in->next : out->next;
     Node *fn = worker->binding;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
-           "\"callerTypeArguments\":",caller->module->name,index_name(caller),
+           "\"callerTypeArguments\":",node_module(caller)->name,index_name(caller),
            (size_t)n->span.start,(size_t)n->span.end,n->left->name);
     arguments(stdout,caller);
-    printf(",\"worker\":\"%s.%s\",\"workerTypeArguments\":",fn->module->name,index_name(fn));
+    printf(",\"worker\":\"%s.%s\",\"workerTypeArguments\":",node_module(fn)->name,index_name(fn));
     arguments(stdout,fn);
     if (n->flags & F_PARALLEL_BLOCK) {
         Node *alt=node_extra(n)->detail.loop_names->binding;
         if (alt!=fn) {
             printf(",\"secondWorker\":\"%s.%s\",\"secondWorkerTypeArguments\":",
-                   alt->module->name,index_name(alt));
+                   node_module(alt)->name,index_name(alt));
             arguments(stdout,alt);
         }
     }
@@ -481,7 +481,7 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
             } else json_string(stdout,d->type && d->type->name ? d->type->name : "");
             if (d->kind == N_FUNC || d->kind == N_ALIAS || d->kind == N_CONST ||
                 d->kind == N_ENUM || d->kind == N_STRUCT)
-                printf(",\"id\":\"%s.%s\"",d->module->name,index_name(d));
+                printf(",\"id\":\"%s.%s\"",node_module(d)->name,index_name(d));
             if (d->kind == N_FUNC) {
                 fputs(",\"signature\":",stdout);
                 signature(stdout,d);
@@ -496,7 +496,7 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
         }
         if (n->flags & (F_PARALLEL_FOR|F_PARALLEL_BLOCK))
             visit(node_extra(n)->detail.loop_names,caller,stream,first,refs);
-        visit(n->type_ref,caller,stream,first,refs);
+        visit(node_extra(n)->type_ref,caller,stream,first,refs);
         if (!node_extra(n)->generic_origin) visit(node_extra(n)->type_args,caller,stream,first,refs);
         visit(node_extra(n)->params,caller,stream,first,refs);
         visit(node_extra(n)->captures,caller,stream,first,refs);
@@ -557,7 +557,7 @@ void index_module(Context *ctx) {
         if (fn != ctx->modules->templates) putchar(',');
         printf("{\"id\":\"%s.%s\",\"public\":%s,\"start\":%zu,\"end\":%zu,"
                "\"verification\":\"unknown\",\"revision\":\"r%016" PRIx64 "\",\"signature\":",
-               fn->module->name,fn->name,fn->flags & F_PUB ? "true" : "false",
+               node_module(fn)->name,fn->name,fn->flags & F_PUB ? "true" : "false",
                (size_t)fn->span.start,(size_t)fn->span.end,ctx->revision);
         signature(stdout,fn);
         printf(",\"kind\":\"%s\",\"typeParameters\":[",fn->flags & F_ASYNC ? "async" : "sync");

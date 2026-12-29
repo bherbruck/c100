@@ -150,7 +150,10 @@ a pool of cleared compiler allocation blocks. Together they use at most
 64 MiB of arena storage. The pool holds at most 24 MiB, accepts only
 standard blocks, and is emptied on document close and server exit. One
 server owns the pool. Recycled blocks contain no saved syntax or bindings.
-The parser releases token links after each parse. The syntax tree keeps
+The parser releases token links after each parse. The source snapshot
+records its owning module once. Nodes obtain their lookup scope through
+their spans, including spans rebased when cloning cached declarations.
+Only nodes with extra information need room for a declared type link. The syntax tree keeps
 its own spellings, and IR bodies keep only their completed instructions.
 Each instruction keeps both 32-bit byte offsets. Lowering checks the
 source against the owning function before discarding the redundant

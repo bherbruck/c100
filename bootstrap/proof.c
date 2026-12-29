@@ -244,7 +244,7 @@ static void tally(Coverage *c, Verdict v, bool supported, bool timeout) {
 
 static void source(Proof *p, Node *n) {
     append(p,"{\"module\":\"%s\",\"start\":%zu,\"end\":%zu}",
-           n->module->name,n->span.start,n->span.end);
+           node_module(n)->name,n->span.start,n->span.end);
 }
 
 static void classify(Proof *p, Node *at, const char *kind, Verdict v, bool blocked, bool supported) {
@@ -400,7 +400,7 @@ static void label(Graph *g, const char *name) {
 }
 
 static void location_label(Graph *g, const Node *n) {
-    if (n && n->module) label(g,n->module->name);
+    if (n && node_module(n)) label(g,node_module(n)->name);
 }
 
 static Ref *reference(Graph *g, const void *key, bool fact) {
@@ -474,9 +474,9 @@ static unsigned intern(Graph *g, const void *key, bool fact) {
 
 static void formula_source(Proof *p, const Origin *o) {
     append(p,",\"role\":\"%s\",\"source\":",o ? o->role : "opaque");
-    if (o && o->source && o->source->module) source(p,o->source);
+    if (o && o->source && node_module(o->source)) source(p,o->source);
     else append(p,"null");
-    if (o && o->basis && o->basis->module) {
+    if (o && o->basis && node_module(o->basis)) {
         append(p,",\"basis\":");
         source(p,o->basis);
     }
@@ -498,7 +498,7 @@ static void atom_type(Proof *p, const Type *t) {
                t->flags&F_MUT ? "true" : "false");
     if (t->elem && t->elem->name) append(p,",\"element\":\"%s\"",t->elem->name);
     if (t->error && t->error->name) append(p,",\"error\":\"%s\"",t->error->name);
-    if ((t->kind==TY_STRUCT || t->kind==TY_ENUM) && t->decl && t->decl->module) {
+    if ((t->kind==TY_STRUCT || t->kind==TY_ENUM) && t->decl && node_module(t->decl)) {
         append(p,",\"declaration\":");
         source(p,t->decl);
     }
@@ -695,8 +695,8 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
         append(p, "%s{\"module\":\"%s\",\"function\":\"%s\",\"start\":%zu,\"end\":%zu,"
                "\"kind\":\"%s\",\"status\":\"%s\",\"enforcement\":\"%s\","
                "\"origin\":\"%s\",\"ordinal\":%u,\"expression\":",
-               p->count ? "," : "", fn->module->name, name ? name : "<lambda>",
-               at->span.start, at->span.end, kind, result, mode, at->module->name, ++p->ordinal);
+               p->count ? "," : "", node_module(fn)->name, name ? name : "<lambda>",
+               at->span.start, at->span.end, kind, result, mode, node_module(at)->name, ++p->ordinal);
         snippet(p, at);
         append(p,",\"mandatory\":%s",mandatory ? "true" : "false");
         classify(p,at,kind,verdict,blocked,form!=FORM_UNSUPPORTED);
@@ -707,7 +707,7 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
         else d->first=root;
         d->last=root;
         if (use) append(p,",\"firstUse\":{\"module\":\"%s\",\"start\":%zu,\"end\":%zu}",
-                        use->module->name,use->span.start,use->span.end);
+                        node_module(use)->name,use->span.start,use->span.end);
         append(p, ",\"path\":[");
         unsigned depth = 0;
         Reason *r=s.path;
@@ -717,7 +717,7 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
         append(p,"],\"pathTruncated\":%s,\"pathOrigins\":[",r ? "true" : "false");
         r=s.path;
         for (unsigned i=0; i<depth; ++i,r=r->next)
-            append(p,"%s\"%s\"",i ? "," : "",r->origin->module->name);
+            append(p,"%s\"%s\"",i ? "," : "",node_module(r->origin)->name);
         append(p,"]}");
     } else if (p->out)
         fprintf(p->out, "%s:%zu-%zu: %s %s (%s)\n", at->span.source->path, (size_t)at->span.start,
@@ -1589,7 +1589,7 @@ static bool stable_function(Proof *p,const Node *fn,unsigned depth) {
     *slot=r;
     const Module *prior=p->previous->modules;
     for (const Module *m=p->ctx->modules;m && prior;m=m->next,prior=prior->next) {
-        if (m!=fn->module) continue;
+        if (m!=node_module(fn)) continue;
         const Node *old=semantic_global(prior,fn->name);
         if (old && old->kind==N_FUNC && !node_extra(old)->generic_origin && old->effects==fn->effects &&
             same_declaration(fn,old))

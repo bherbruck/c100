@@ -70,7 +70,7 @@ static bool host_signatures(Context *c, Program *p, const char *host) {
     for (Function *f=p->first; f; f=f->next) {
         Node *n = f->decl;
         if (!n->name || strncmp(n->name, "io_", 3)) continue;
-        bool valid = n->module == c->modules && !n->flags && !node_extra(n)->clauses &&
+        bool valid = node_module(n) == c->modules && !n->flags && !node_extra(n)->clauses &&
                      host_integer(n->type->elem);
         unsigned count = 0;
         for (Node *arg=node_extra(n)->params; arg; arg=arg->next) {

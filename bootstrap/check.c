@@ -189,9 +189,9 @@ static void bind(Checker *c, Node *n, bool global) {
      * remain valid. Never let a type declaration silently hide one. */
     bool type_name = n->kind==N_ALIAS || n->kind==N_STRUCT || n->kind==N_ENUM;
     if ((type_name && (IS(s,"f32") || IS(s,"f64"))) ||
-        intrinsic(s) || IS(s,"result") || lookup(c,n->module,s))
+        intrinsic(s) || IS(s,"result") || lookup(c,node_module(n),s))
         FAIL(n,"E0302","Name '%s' is reserved or already visible",s);
-    if (global) push(c->ctx,bucket(n->module,s),n);
+    if (global) push(c->ctx,bucket(node_module(n),s),n);
     else push(&c->temporary,&c->locals,n);
 }
 
@@ -209,8 +209,8 @@ static Node *named(Checker *c, Node *n) {
     if (dot) {
         char *part = arena_str(&c->temporary, s);
         part[dot-s] = '\0';
-        d = qualified(c, n, lookup(c,n->module,part), dot+1);
-    } else d = lookup(c,n->module,s);
+        d = qualified(c, n, lookup(c,node_module(n),part), dot+1);
+    } else d = lookup(c,node_module(n),s);
     if (!d) FAIL(n,"E0301","Unknown name '%s'",s);
     return d;
 }
@@ -406,7 +406,7 @@ static Type *resolve(Checker *c, Node *n) {
         break;
     }
     case N_ALIAS: case N_CONST:
-        t = resolve(c,n->type_ref);
+        t = resolve(c,node_extra(n)->type_ref);
         if (n->kind == N_CONST && !numeric(t) && t != BOOL && t->kind != TY_ENUM)
             BAD(n,"Expected a scalar constant");
         break;
@@ -419,7 +419,7 @@ static Type *resolve(Checker *c, Node *n) {
             EACH(p,node_extra(n)->params) { p->type=t; p->value=p->index; }
         } else {
             EACH(p,node_extra(n)->params) {
-                p->type = resolve(c,p->type_ref);
+                p->type = resolve(c,node_extra(p)->type_ref);
                 storable(c,p,p->type);
                 include_type(c,p,t,p->type);
             }
@@ -430,7 +430,7 @@ static Type *resolve(Checker *c, Node *n) {
         if (n->kind == N_PTR) t = type(c,TY_PTR,"pointer");
         else if (n->kind == N_SLICE) t = type(c,TY_SLICE,"slice");
         else t = type(c,TY_ARRAY,"array");
-        t->elem = resolve(c,n->type_ref);
+        t->elem = resolve(c,node_extra(n)->type_ref);
         include_type(c,n,t,t->elem);
         t->flags = n->flags & (F_MUT | F_OWN);
         storable(c,n,t->elem);
@@ -455,14 +455,14 @@ static Type *resolve(Checker *c, Node *n) {
         t->effects.declared = declared_effects(c,n);
         if (n->kind == N_FN_TYPE) t->effects.inferred = EFFECT_UNKNOWN;
         t->effects.published = t->effects.declared;
-        t->elem = resolve(c,n->type_ref);
+        t->elem = resolve(c,node_extra(n)->type_ref);
         include_type(c,n,t,t->elem);
         if (borrowed(t->elem)) RESOURCE(n,"Cannot return a borrow");
         if ((t->flags & F_ASYNC) && owner(t->elem))
             RESOURCE(n,"Async results must be copyable");
         unique_fields(c,n);
         EACH(p,node_extra(n)->params) {
-            p->type = resolve(c,p->type_ref);
+            p->type = resolve(c,node_extra(p)->type_ref);
             include_type(c,p,t,p->type);
             if (p->type == VOID) BAD(p,"Parameter cannot be void");
             if (t->flags & F_ASYNC) storable(c,p,p->type);
@@ -632,7 +632,7 @@ static Type *builtin(Checker *c, Node *n, Type *expected) {
 
 static bool erasure(Checker *c, Node *n) {
     return n->kind == N_CALL && !node_extra(n)->type_args && n->left->kind == N_ID &&
-           IS(n->left->name,"borrow_fn") && !lookup(c,n->module,n->left->name);
+           IS(n->left->name,"borrow_fn") && !lookup(c,node_module(n),n->left->name);
 }
 
 /* Only an immediate argument can construct the pair. A plain slot may be
@@ -690,7 +690,7 @@ static Type *consume(Checker *c, Node *n) {
         BAD(a,"Expected a named handle or a cold call");
     n->effects = spawn ? EFFECT_SPAWN : EFFECT_SUSPEND;
     if (!spawn && a->kind == N_CALL && !node_extra(a)->type_args && a->left->kind == N_ID &&
-        !lookup(c,a->module,a->left->name)) {
+        !lookup(c,node_module(a),a->left->name)) {
         const char *name = a->left->name;
         bool timer = IS(name,"sleep_ticks");
         bool input = IS(name,"read_byte");
@@ -727,7 +727,7 @@ static Type *float_builtin(Checker *c, Node *n, Type *expected) {
     bool fused = IS(name,"fma"), finite = IS(name,"finite"), absolute = IS(name,"abs");
     bool bits = IS(name,"f32_bits") || IS(name,"f64_bits");
     if (!(fused || finite || absolute || bits || IS(name,"f32_from_bits") || IS(name,"f64_from_bits"))
-        || lookup(c,n->module,name)) return NULL;
+        || lookup(c,node_module(n),name)) return NULL;
     Node *a = n->args;
     if (!a || (fused ? !a->next || !a->next->next || a->next->next->next : a->next != NULL))
         BAD(n,"Wrong number of arguments to %s",name);
@@ -828,8 +828,8 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
                                      input->binding==output->binding))) {
         /* Both a returned array and an in-place read snapshot require
          * full storage. Preserve the declared element type's span. */
-        Node *ref=input->binding ? input->binding->type_ref : NULL;
-        Node *site=ref && ref->kind==N_ARRAY_TYPE && ref->type_ref ? ref->type_ref : n;
+        Node *ref=input->binding ? node_extra(input->binding)->type_ref : NULL;
+        Node *site=ref && ref->kind==N_ARRAY_TYPE && node_extra(ref)->type_ref ? node_extra(ref)->type_ref : n;
         Diagnostic *d=diagnose(c->ctx,site->span,"E0200",
             "Exceeded cells per array (limit 65536, requested %llu)",(unsigned long long)a->length);
         if (d) d->array_cells=a->length;
@@ -867,10 +867,10 @@ static Type *call(Checker *c, Node *n, Type *expected) {
     if (!node_extra(n)->type_args && n->left->kind == N_ID) {
         const char *name = n->left->name;
         if (intrinsic(name)) return builtin(c,n,expected);
-        if ((IS(name,"parallel_map") || IS(name,"parallel_try_map")) && !lookup(c,n->module,name))
+        if ((IS(name,"parallel_map") || IS(name,"parallel_try_map")) && !lookup(c,node_module(n),name))
             return parallel_map(c,n,IS(name,"parallel_try_map"));
         if ((IS(name,"cancelled") || IS(name,"request_cancel") || IS(name,"now_ticks")) &&
-            !lookup(c,n->module,name)) {
+            !lookup(c,node_module(n),name)) {
             require_async(c,n);
             if (IS(name,"now_ticks")) {
                 if (n->args) BAD(n,"now_ticks takes no arguments");
@@ -993,7 +993,7 @@ static Type *binary(Checker *c, Node *n, Type *expected) {
 static Node *qualified_expr(Checker *c, Node *n) {
     Node *a=n->left;
     if (a->kind != N_ID) return NULL;
-    Node *d=lookup(c,a->module,a->name);
+    Node *d=lookup(c,node_module(a),a->name);
     if (!d || d->kind != N_IMPORT) return NULL;
     a->binding=d;
     return qualified(c,n,d,n->name);
@@ -1077,7 +1077,7 @@ static Node *constructor(Checker *c, Node *n) {
         if (!IS(id->name,"Ok") && !IS(id->name,"Err") && !IS(id->name,"Some"))
             return NULL;
     } else return NULL;
-    return lookup(c,id->module,id->name) ? NULL : id;
+    return lookup(c,node_module(id),id->name) ? NULL : id;
 }
 
 /* True is always the branch yielding the payload of a successful '?'. */
@@ -1152,7 +1152,7 @@ static Type *expr(Checker *c, Node *n, Type *expected) {
     case N_UNARY: t = unary(c,n,expected); break;
     case N_CALL: t = call(c,n,expected); break;
     case N_CAST:
-        t = resolve(c,n->type_ref);
+        t = resolve(c,node_extra(n)->type_ref);
         if (!numeric(t) || !numeric(expr(c,n->left,t->kind == TY_FLOAT &&
                                                (n->left->kind == N_FLOAT || n->left->kind == N_INT ||
                                                 (n->left->kind == N_UNARY && IS(n->left->name,"-") &&
@@ -1313,7 +1313,7 @@ static bool statement(Checker *c, Node *n) {
     case N_CHECK: expr(c,n->left,BOOL); break;
     case N_PROVE: clause(c,n); break;
     case N_LOCAL: {
-        Type *expected = n->type_ref ? resolve(c,n->type_ref) : NULL;
+        Type *expected = node_extra(n)->type_ref ? resolve(c,node_extra(n)->type_ref) : NULL;
         Type *actual = initializer(c,n->left,expected,true);
         n->type = expected ? expected : slot_type(c,actual);
         bind(c,n,false);
@@ -1408,7 +1408,7 @@ static void function(Checker *c, Node *n) {
         bind(c,p,false);
     }
     if (n->flags & F_C_IMPORT) {
-        if (n->module != c->ctx->modules || IS(n->name,"main"))
+        if (node_module(n) != c->ctx->modules || IS(n->name,"main"))
             BAD(n,"C imports must be private root declarations other than main");
         effect(c,n->type->effects.declared);
     } else if (!block(c,n->body) && n->type->elem != VOID) BAD(n,"Missing return on a reachable path");
@@ -1482,7 +1482,7 @@ static void replay_bind(Checker *c, Node *n) {
 static Type *replay_payload(Checker *c,Node *at,Type *old) {
     if (!old || numeric(old) || old->kind==TY_BOOL || old->kind==TY_VOID) return old;
     if (old->kind==TY_STRUCT || old->kind==TY_ENUM) {
-        for (Module *m=c->ctx->modules;m;m=m->next) if (IS(m->name,old->decl->module->name)) {
+        for (Module *m=c->ctx->modules;m;m=m->next) if (IS(m->name,node_module(old->decl)->name)) {
             const Node *d=semantic_global(m,old->decl->name);
             if (d && d->kind==old->decl->kind) return d->type;
         }
@@ -1590,7 +1590,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
                       prior->type->kind == TY_SLICE || task_handle(prior->type) || is_tagged(prior->type));
         n->type = rebind ? NULL : prior->type;
         n->value = prior->value;
-        if (n->type_ref) resolve(c,n->type_ref);
+        if (node_extra(n)->type_ref) resolve(c,node_extra(n)->type_ref);
         if (n->kind == N_ARRAY) {
             replay_body(c,n->args,prior->args);
             Type *array = type(c,TY_ARRAY,"array");

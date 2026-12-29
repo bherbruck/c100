@@ -73,7 +73,7 @@ bool numerical_clause(Context *c,Node *fn,Node *q,Type *boolean,Type *u64) {
     if (!raw_call(abs,"abs",false) || !raw_call(ratio,"rational",true)) return false;
     const char *reserved[]={"abs","real","rational"};
     for (unsigned i=0; i<3; ++i)
-        if (semantic_global(fn->module,reserved[i]) || !strcmp(x->name,reserved[i]) ||
+        if (semantic_global(node_module(fn),reserved[i]) || !strcmp(x->name,reserved[i]) ||
             !strcmp(y->name,reserved[i]) || (z && !strcmp(z->name,reserved[i]))) return false;
     Node *diff=abs->args;
     if (!binary(diff,"-") || !exact(diff->left,"result")) return false;
@@ -155,7 +155,7 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
                 !reference(a,x) || !reference(a->next,y) || a->next->next) return false;
             Node *target=callee->binding;
             ProductGoal child;
-            if (!signature(target,2) || !target->module || target->effects ||
+            if (!signature(target,2) || !node_module(target) || target->effects ||
                 !same_type(target->type->elem,fn->type->elem) ||
                 !numerical_product(target,&child) || child.operation!=NUM_PRODUCT) return false;
             g.operation=NUM_PRODUCT_ADD;

@@ -10,6 +10,7 @@ typedef struct Node Node;
 typedef struct Type Type; /* Defined by sema. */
 typedef struct Source {
     char *path, *data;
+    Module *owner; /* This snapshot owns one module per parsed source. */
     size_t length;
     struct ParsedDecl *syntax; /* source order, unaffected by specialization */
 } Source;
@@ -44,6 +45,7 @@ enum {
  * Keep the common case (literals, names and operators) allocation-free
  * beyond the node itself. */
 typedef struct {
+    Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
     Node *params; /* parameters, record fields, enum members or match binding */
     void *codegen; /* lowered function or local, never copied by clone_tree */
     Node *type_params; /* N_FUNC template names (N_PARAM) */
@@ -73,12 +75,10 @@ struct Node {
     Span span;
     char *name; /* identifier, dotted path, operator, literal spelling or array length */
     Node *next; /* sibling list, NULL-terminated, always in source order */
-    Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
     Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */
     Node *left; /* first operand, callee, base, initializer, condition or statement expression */
     Node *right; /* second operand, index, assignment RHS */
     Node *args; /* call arguments, array elements, record fields (N_INIT with value in left) */
-    Module *module; /* containing module. Imports have the full path in name. */
     Type *type;
     Node *binding;
     uint64_t value;
@@ -86,6 +86,12 @@ struct Node {
     uint16_t effects, state; /* EFFECT_UNKNOWN and BODY_* fit independently */
     NodeExtra *extra;
 };
+
+/* Cloning rebases the span to the new module's source. The same
+ * reference supplies both the spelling and its lookup scope. */
+static inline Module *node_module(const Node *n) {
+    return n->span.source ? n->span.source->owner : NULL;
+}
 
 static inline const NodeExtra *node_extra(const Node *n) {
     static const NodeExtra empty = {0};

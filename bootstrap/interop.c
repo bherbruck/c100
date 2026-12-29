@@ -82,7 +82,7 @@ static unsigned aligned(unsigned offset, unsigned align) {
 static const Shape *shape(Context *c, Interface *api, Type *t) {
     if (t->kind!=TY_STRUCT) return scalar_type(t);
     Node *n=t->decl;
-    if (!n || n->module!=c->modules || !(n->flags & F_PUB) ||
+    if (!n || node_module(n)!=c->modules || !(n->flags & F_PUB) ||
         !node_extra(n)->params || !name_ok(n->name,false)) return NULL;
     for (unsigned i=0; i<api->records; ++i)
         if (api->layouts[i].record==n) return &api->layouts[i];

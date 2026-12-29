@@ -110,7 +110,7 @@ static bool add_row(Catalogue *c, Context *ctx, Node *fn) {
     r->fields = render(c,ctx,fn,false);
     r->errors = render(c,ctx,fn,true);
     if (!r->fields || !r->errors) return false;
-    r->module = arena_str(c->ctx,fn->module->name);
+    r->module = arena_str(c->ctx,node_module(fn)->name);
     r->id = join(c->ctx,r->module,'.',index_name(fn));
     r->prose = comments(c->ctx,fn);
     r->signature = slice(c->ctx,fn->span.source->data,fn->span.start,
@@ -139,14 +139,14 @@ static void record_ref(void *data, Node *fn) {
     const char *name = index_name(fn);
     for (unsigned i=0; i<c->count; ++i) {
         Row *r = c->rows+i;
-        if (!strcmp(fn->module->name,r->module) && !strcmp(name,r->id+r->sizes[1]+1)) {
+        if (!strcmp(node_module(fn)->name,r->module) && !strcmp(name,r->id+r->sizes[1]+1)) {
             c->examples[c->samples].used[i] = true;
             return;
         }
     }
     /* A sample using an omitted library export would suggest support for
      * that export, even if the same sample also uses a portable function. */
-    if (c->core && !strncmp(fn->module->name,"std.",4))
+    if (c->core && !strncmp(node_module(fn)->name,"std.",4))
         c->examples[c->samples].unavailable = true;
 }
 

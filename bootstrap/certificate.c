@@ -978,7 +978,7 @@ static bool byte_codec(Node *fn,ProofData *d) {
         pos->kind!=TY_INT || strcmp(pos->name,"usize") || pos->bits!=64 || pos->is_signed)
         return false;
     Node *error=result->error->decl;
-    if (!error || error->kind!=N_ENUM || !error->module || !node_extra(error)->params) return false;
+    if (!error || error->kind!=N_ENUM || !node_module(error) || !node_extra(error)->params) return false;
     Node *invalid=node_extra(error)->params,*short_read=invalid->next;
     if (!short_read || short_read->next || invalid->value || short_read->value!=1 ||
         strcmp(invalid->name,"InvalidOffset") || strcmp(short_read->name,"Truncated")) return false;
@@ -1095,7 +1095,7 @@ static bool ordered_term(ProofGraph *g,ProofData *d,Node *term,unsigned depth,
         !term->left || (term->left->kind!=N_ID && term->left->kind!=N_DOT) ||
         !term->args || !term->args->next || term->args->next->next) return false;
     Node *fn=term->left->binding;
-    if (!fn || fn->kind!=N_FUNC || !fn->module || !same_type(d->subject->type->elem,term->type) ||
+    if (!fn || fn->kind!=N_FUNC || !node_module(fn) || !same_type(d->subject->type->elem,term->type) ||
         !same_type(fn->type->elem,term->type)) return false;
     unsigned lo,hi;
     if (!ordered_term(g,d,term->args,depth,nesting+1,&lo) ||
@@ -1160,7 +1160,7 @@ static ProofData *slice_equality(ProofGraph *g,Node *fn) {
         (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
         !call->args || !call->args->next || call->args->next->next) return NULL;
     Node *target=call->left->binding;
-    if (!target || target->kind!=N_FUNC || !target->module || target==fn ||
+    if (!target || target->kind!=N_FUNC || !node_module(target) || target==fn ||
         !compare_loop(target,child) || !same_type(call->type,target->type->elem) ||
         !same_type(a->type,node_extra(target)->params->type) || !same_type(b->type,a->type)) return NULL;
     Type *cursor=target->body->body->type;
@@ -1333,7 +1333,7 @@ static bool predicate_expr(ProofData *d,Node *x,Node *n,Node **targets,unsigned 
  * vertices can be premises. A cycle or an unsupported child excludes
  * the whole candidate, even if Boolean simplification could hide it. */
 static ProofData *predicate(ProofGraph *g,Node *fn,unsigned depth) {
-    if (!fn || !fn->module || !fn->name || !fn->body || node_extra(fn)->type_params ||
+    if (!fn || !node_module(fn) || !fn->name || !fn->body || node_extra(fn)->type_params ||
         node_extra(fn)->generic_origin || node_extra(fn)->clauses || (fn->flags&F_ASYNC) ||
         fn->type->elem->kind!=TY_BOOL || fn->type->effects.inferred ||
         !node_extra(fn)->params || node_extra(fn)->params->next) return NULL;
@@ -1403,7 +1403,7 @@ static bool byte_map(Node *fn,ProofData *d) {
     if (result->kind==TY_RESULT) {
         if (!same_type(result->elem,byte) || result->error->kind!=TY_ENUM) return false;
         Node *error=result->error->decl;
-        if (!error || !error->module || error->kind!=N_ENUM || !node_extra(error)->params) return false;
+        if (!error || !node_module(error) || error->kind!=N_ENUM || !node_extra(error)->params) return false;
         for (Node *m=node_extra(error)->params;m;m=m->next) {
             if (r[2]>=256 || m->value!=r[2]) return false;
             r[2]++;
@@ -2112,10 +2112,10 @@ static int codec_goal(char *body,size_t space,ProofData *d) {
     if (d->rule==BYTE_WRITE)
         at=snprintf(body,space,
             "forall bytes slice_mut<u8> offset usize%u value u%u returns Result<usize,%s.%s>\n",
-            r[7],d->width,error->module->name,error->name);
+            r[7],d->width,node_module(error)->name,error->name);
     else
         at=snprintf(body,space,"forall bytes slice<u8> offset usize%u returns Result<u%u,%s.%s>\n",
-                    r[7],d->width,error->module->name,error->name);
+                    r[7],d->width,node_module(error)->name,error->name);
     if (at<0 || (size_t)at>=space) return -1;
     int guards=snprintf(body+at,space-at,
         "signature %u %u %u\nenum %u InvalidOffset=0 Truncated=1\nrequires true\n"
@@ -2214,7 +2214,7 @@ static int predicate_goal(char *body,size_t space,ProofData *d) {
     for (unsigned i=0;i<d->uses;i++) {
         if (n<0 || (size_t)n>=space) return -1;
         Node *f=d->callee[i]->subject;
-        int m=snprintf(body+n,space-n,"bind %u %s %s x\n",i,f->module->name,f->name);
+        int m=snprintf(body+n,space-n,"bind %u %s %s x\n",i,node_module(f)->name,f->name);
         if (m<0 || (size_t)m>=space-n) return -1;
         n+=m;
     }
@@ -2258,7 +2258,7 @@ static int map_goal(char *body,size_t space,ProofData *d) {
     if (d->rule==RESULT_MAP) {
         Node *e=fn->type->elem->error->decl;
         if (!map_text(body,space,&n,"result Result<u8,%s.%s>\nenum %u",
-                      e->module->name,e->name,e->flags))
+                      node_module(e)->name,e->name,e->flags))
             return -1;
         for (Node *m=node_extra(e)->params;m;m=m->next)
             if (!map_text(body,space,&n," %s",m->name)) return -1;
@@ -2299,8 +2299,8 @@ static int fold_goal(char *body,size_t space,ProofData *d) {
         Node *map=d->callee[0]->subject,*fold=d->callee[1]->subject;
         if (!map_text(body,space,&n,"forall a slice<u8> i usize%u returns u32\n"
                       "requires i<=a.len && a.len-i>=%u\nbind M %s %s\nbind F %s %s\n"
-                      "first-local %u\narg0=M(a[i])\n",r[3],r[2],map->module->name,map->name,
-                      fold->module->name,fold->name,r[1])) return -1;
+                      "first-local %u\narg0=M(a[i])\n",r[3],r[2],node_module(map)->name,map->name,
+                      node_module(fold)->name,fold->name,r[1])) return -1;
         for (unsigned i=1;i<r[0];i++)
             if (!map_text(body,space,&n,"arg%u=M(a[i+%u])\n",i,r[9+i])) return -1;
         if (!map_text(body,space,&n,"return F(%u arguments)\n",r[0])) return -1;
@@ -2354,7 +2354,7 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "exact-product-range rounded-product-range sum-range two-roundings finite-result absolute-error\n",
             d->width,d->width,fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
             d->product.limit[0],d->product.limit[1],d->product.limit[2],
-            target->module->name,target->name,d->product.numerator,d->product.denominator);
+            node_module(target)->name,target->name,d->product.numerator,d->product.denominator);
         break;
     }
     case IEEE_FMA: case IEEE_MUL_ADD:
@@ -2408,7 +2408,7 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             if (n<0 || (size_t)n>=space) return -1;
             Node *fn=d->callee[i]->subject;
             int part=snprintf(body+n,space-n,"call %u %s %s %u %u\n",
-                i+2,fn->module->name,fn->name,r[2+3*i],r[3+3*i]);
+                i+2,node_module(fn)->name,fn->name,r[2+3*i],r[3+3*i]);
             if (part<0 || (size_t)part>=space-n) return -1;
             n+=part;
         }
@@ -2508,7 +2508,7 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "invariant %si<=a.len\ndecreases a.len-i\ni=i+%u\nreturn i\n%s"
             "ensures result=first j in [min(s,a.len),a.len) failing %sP(a[j]) or a.len\n"
             "goals %s\n",r[5],fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
-            entry,target->module->name,target->name,comparisons[r[1]],r[6] ? "!" : "",
+            entry,node_module(target)->name,target->name,comparisons[r[1]],r[6] ? "!" : "",
             r[0] ? "" : "s<=i && ",r[3],r[0] ? "" : "ensures s<=result && result<=a.len\n",
             r[6] ? "!" : "",info->goals);
         break;
@@ -2547,7 +2547,7 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "termination true-implies-equal-lengths slice-equality\n",
             sign,d->width,fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
             "ab"[r[0]],comparisons[r[1]],"ab"[r[2]],r[3] ? "true" : "false",
-            target->module->name,target->name,"ab"[r[4]],"ab"[r[5]],
+            node_module(target)->name,target->name,"ab"[r[4]],"ab"[r[5]],
             r[8] ? literal : "order",comparisons[r[6]],r[8] ? "order" : literal);
         break;
     }
@@ -2662,7 +2662,7 @@ static int goal(char *header,const char *format,const char *module,const char *n
     for (unsigned i=0;i+1<count;i++) {
         ProofData *child=list[i];
         Node *fn=child->subject;
-        int len=unit_goal(part,"C100-DEPENDENCY",fn->module->name,fn->name,child);
+        int len=unit_goal(part,"C100-DEPENDENCY",node_module(fn)->name,fn->name,child);
         if (len<0 || len>=CAP-n) return -1;
         memcpy(header+n,part,len);
         n+=len;
@@ -2853,7 +2853,7 @@ static void predicate_report(FILE *out,ProofData *d) {
     if (d->rule==PREFIX) {
         Node *fn=d->callee[0]->subject;
         fprintf(out,",\"startPolicy\":\"%s\",\"predicate\":\"%s.%s\",\"predicateNegated\":%s",
-                d->branch[0] ? "clamped" : "bounded",fn->module->name,fn->name,
+                d->branch[0] ? "clamped" : "bounded",node_module(fn)->name,fn->name,
                 d->branch[6] ? "true" : "false");
     }
     predicate_mask(d,mask);
@@ -2882,7 +2882,7 @@ static void map_report(FILE *out,ProofData *d) {
     fprintf(out,",\"outputMap\":\"%s\"",values);
     if (d->rule==RESULT_MAP) {
         Node *e=d->subject->type->elem->error->decl;
-        fprintf(out,",\"errorType\":\"%s.%s\",\"errorMembers\":[",e->module->name,e->name);
+        fprintf(out,",\"errorType\":\"%s.%s\",\"errorMembers\":[",node_module(e)->name,e->name);
         for (Node *m=node_extra(e)->params;m;m=m->next) {
             if (m!=node_extra(e)->params) fputc(',',out);
             json_string(out,m->name);
@@ -2969,7 +2969,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
             for (unsigned i=0;i+1<graph.count;i++) {
                 ProofData *child=&graph.entries[i];
                 fprintf(out,"%s{\"module\":",i?",":"");
-                json_string(out,child->subject->module->name);
+                json_string(out,node_module(child->subject)->name);
                 fprintf(out,",\"function\":");
                 json_string(out,child->subject->name);
                 fprintf(out,",\"rule\":\"%s\"",rules[child->rule].name);
@@ -3030,7 +3030,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         if ((d.rule==BYTE_READ || d.rule==BYTE_WRITE) && !status) {
             Node *error=d.subject->type->elem->error->decl;
             fprintf(out,",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
-                   byte_order(&d),error->module->name,error->name);
+                   byte_order(&d),node_module(error)->name,error->name);
         }
         fprintf(out,",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
@@ -3159,8 +3159,8 @@ static bool pinned_map(const char *name,Rule rule,ProofData *d) {
         Node *member=NULL;
         if (d) {
             Node *e=d->subject->type->elem->error->decl;
-            size_t m=strlen(e->module->name);
-            if ((size_t)(p-type)!=m+1+strlen(e->name) || strncmp(type,e->module->name,m) ||
+            size_t m=strlen(node_module(e)->name);
+            if ((size_t)(p-type)!=m+1+strlen(e->name) || strncmp(type,node_module(e)->name,m) ||
                 type[m]!='.' || strncmp(type+m+1,e->name,strlen(e->name))) return false;
             member=node_extra(e)->params;
         }

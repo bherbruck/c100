@@ -30,7 +30,7 @@ static bool abi(Type *t, Module *root, bool result) {
     if (t->kind==TY_SLICE)
         return !result && t->elem->kind!=TY_SLICE && t->elem->kind!=TY_VOID &&
                abi(t->elem,root,true);
-    if (t->kind!=TY_STRUCT || !(t->decl->flags&F_PUB) || t->decl->module!=root || !identifier(t->decl->name) ||
+    if (t->kind!=TY_STRUCT || !(t->decl->flags&F_PUB) || node_module(t->decl)!=root || !identifier(t->decl->name) ||
         !node_extra(t->decl)->params) return false;
     unsigned count=0;
     for (Node *p=node_extra(t->decl)->params;p;p=p->next)

@@ -310,7 +310,6 @@ static Node *node(Parser *p, NodeKind kind) {
     Node *n = arena_alloc(p->ctx, sizeof(Node));
     n->span = p->token->span;
     n->kind = kind;
-    n->module = p->module;
     return n;
 }
 
@@ -318,7 +317,7 @@ static Node *node(Parser *p, NodeKind kind) {
  * much deeper than the recursive descent stack that built it. */
 static Node *finish(Parser *p, Node *n) {
     const NodeExtra *extra = node_extra(n);
-    Node *children[] = {n->type_ref, extra->params, extra->clauses, n->body, extra->other,
+    Node *children[] = {extra->type_ref, extra->params, extra->clauses, n->body, extra->other,
                         extra->captures, n->left, n->right, n->args, extra->type_args,
                         extra->type_params, extra->effect_names};
     unsigned height = 1;
@@ -424,7 +423,7 @@ static Node *params(Parser *p, bool optional_names) {
     if (eat(p, ")")) return NULL;
     do {
         Node *n = node(p, N_PARAM);
-        n->type_ref = type(p);
+        extend_node(p->ctx,n)->type_ref = type(p);
         if (!optional_names || kind(p->token) == ID) n->name = id(p);
         *tail = finish(p, n);
         tail = &n->next;
@@ -468,7 +467,7 @@ static Node *type(Parser *p) {
         if (ref) n->flags |= F_FN_REF;
         extend_node(p->ctx,n)->params = params(p, true);
         expect(p, "->");
-        n->type_ref = base(p);
+        extend_node(p->ctx,n)->type_ref = base(p);
         n->flags |= flags(p,n);
         clauses(p, n, false);
     } else if (is(p->token, "slice_mut") || is(p->token, "slice")) {
@@ -476,19 +475,19 @@ static Node *type(Parser *p) {
         if (is(p->token, "slice_mut")) n->flags |= F_MUT;
         advance(p);
         expect(p, "<");
-        n->type_ref = base(p);
+        extend_node(p->ctx,n)->type_ref = base(p);
         expect(p, ">");
     } else {
         if (eat(p, "mut")) n->flags |= F_MUT;
         else if (eat(p, "own")) n->flags |= F_OWN;
-        n->type_ref = base(p);
+        extend_node(p->ctx,n)->type_ref = base(p);
         if (n->flags) expect(p, "*");
         else if (eat(p, "[")) {
             n->kind = N_ARRAY_TYPE;
             if (kind(p->token) != INT) error(p, "Expected positive array length");
             n->name = advance(p);
             expect(p, "]");
-        } else if (!eat(p, "*")) n = n->type_ref;
+        } else if (!eat(p, "*")) n = node_extra(n)->type_ref;
     }
     --p->depth;
     return finish(p, n);
@@ -531,7 +530,7 @@ static Node *lambda(Parser *p) {
     }
     extend_node(p->ctx,n)->params = params(p, false);
     expect(p, "->");
-    n->type_ref = type(p);
+    extend_node(p->ctx,n)->type_ref = type(p);
     bool outer = p->async_body;
     p->async_body = false;
     n->body = block(p);
@@ -556,7 +555,7 @@ static Node *atom(Parser *p) {
     } else if (eat(p, "cast")) {
         n->kind = N_CAST;
         expect(p, "<");
-        n->type_ref = base(p);
+        extend_node(p->ctx,n)->type_ref = base(p);
         expect(p, ">");
         n->left = parenthesized(p);
     } else if (is(t,"slice") && is(ahead(t, 1),".")) {
@@ -878,7 +877,7 @@ static Node *statement(Parser *p) {
         } else if (local(t)) {
             n->kind = N_LOCAL;
             if (eat(p, "const")) n->flags |= F_CONST;
-            if (!eat(p, "auto")) n->type_ref = type(p);
+            if (!eat(p, "auto")) extend_node(p->ctx,n)->type_ref = type(p);
             n->name = id(p);
             expect(p, "=");
             n->left = expr(p, 1);
@@ -925,7 +924,7 @@ static Node *decl(Parser *p) {
         n->kind = N_ALIAS;
         n->name = id(p);
         expect(p, "=");
-        n->type_ref = type(p);
+        extend_node(p->ctx,n)->type_ref = type(p);
     } else if (eat(p, "struct")) {
         n->kind = N_STRUCT;
         n->name = id(p);
@@ -933,7 +932,7 @@ static Node *decl(Parser *p) {
         Node **tail = &extend_node(p->ctx,n)->params;
         while (!eat(p, "}")) {
             Node *field = node(p, N_FIELD);
-            field->type_ref = type(p);
+            extend_node(p->ctx,field)->type_ref = type(p);
             field->name = id(p);
             expect(p, ";");
             *tail = finish(p, field);
@@ -954,7 +953,7 @@ static Node *decl(Parser *p) {
     } else if (eat(p, "const")) {
         n->kind = N_CONST;
         n->flags |= F_CONST;
-        n->type_ref = type(p);
+        extend_node(p->ctx,n)->type_ref = type(p);
         n->name = id(p);
         expect(p, "=");
         n->left = expr(p, 1);
@@ -965,7 +964,7 @@ static Node *decl(Parser *p) {
             advance(p);
             n->flags |= F_ASYNC;
         }
-        n->type_ref = type(p);
+        extend_node(p->ctx,n)->type_ref = type(p);
         n->name = id(p);
         if (eat(p, "<")) {
             extend_node(p->ctx,n)->type_params = names(p, N_PARAM);
@@ -999,15 +998,14 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         copy->kind = n->kind;
         copy->height = n->height;
         copy->flags = n->flags;
-        copy->module = p->module;
         copy->span = (Span){p->module->source, offset+(n->span.start-base), offset+(n->span.end-base)};
         if (n->name) copy->name = spelling(p->ctx,&p->names,n->name,strlen(n->name));
         /* Most of these links are empty. The new node is zero-filled. */
 #define CHILD(field) do { if (n->field) copy->field = clone_tree(p,n->field,base,offset,true); } while (0)
-        CHILD(type_ref); CHILD(body);
+        CHILD(body);
         if (n->extra) {
             extend_node(p->ctx,copy)->clause_offset = n->extra->clause_offset;
-            CHILD(extra->params); CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
+            CHILD(extra->type_ref); CHILD(extra->params); CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
             CHILD(extra->clauses); CHILD(extra->other); CHILD(extra->captures);
             if (n->flags & (F_PARALLEL_FOR|F_PARALLEL_BLOCK)) CHILD(extra->detail.loop_names);
         }
@@ -1043,7 +1041,7 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
 
 Node *clone_syntax(Context *ctx, Node *n) {
     if (!n) return NULL;
-    Parser p = {.ctx=ctx, .module=n->module};
+    Parser p = {.ctx=ctx, .module=node_module(n)};
     return clone_tree(&p,n,0,0,false);
 }
 
@@ -1085,6 +1083,7 @@ static Module *parse_tokens(Context *ctx, Source *source, Parser *p) {
     unsigned initial = ctx->errors;
     Module *m = arena_alloc(ctx, sizeof *m);
     m->source = source;
+    source->owner = m;
     p->ctx = ctx;
     p->module = m;
     if (setjmp(p->recovery)) return NULL;

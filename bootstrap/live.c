@@ -116,7 +116,7 @@ static bool shape(Node *a, Node *b, bool top) {
         } else if (!child_shape(node_extra(a)->type_args,node_extra(b)->type_args)) return false;
         if (!child_shape(node_extra(a)->type_params,node_extra(b)->type_params) ||
             !child_shape(node_extra(a)->effect_names,node_extra(b)->effect_names) ||
-            !child_shape(node_extra(a)->params,node_extra(b)->params) || !child_shape(a->type_ref,b->type_ref) ||
+            !child_shape(node_extra(a)->params,node_extra(b)->params) || !child_shape(node_extra(a)->type_ref,node_extra(b)->type_ref) ||
             !child_shape(node_extra(a)->clauses,node_extra(b)->clauses) || !child_shape(a->left,b->left) ||
             !child_shape(a->right,b->right) || !child_shape(a->args,b->args) ||
             !child_shape(node_extra(a)->captures,node_extra(b)->captures)) return false;
@@ -198,11 +198,11 @@ static bool compare_field(Compared *seen, Type *a, Type *b) {
     case TY_OPTION: case TY_ARRAY: case TY_PTR: case TY_SLICE:
         return compare_field(seen,a->elem,b->elem);
     case TY_STRUCT: case TY_ENUM:
-        return !strcmp(a->decl->module->name,b->decl->module->name);
+        return !strcmp(node_module(a->decl)->name,node_module(b->decl)->name);
     case TY_FN:
-        return interface(a,b) && !strcmp(a->decl->module->name,b->decl->module->name) &&
+        return interface(a,b) && !strcmp(node_module(a->decl)->name,node_module(b->decl)->name) &&
                shape(node_extra(a->decl)->params,node_extra(b->decl)->params,false) &&
-               shape(a->decl->type_ref,b->decl->type_ref,false) &&
+               shape(node_extra(a->decl)->type_ref,node_extra(b->decl)->type_ref,false) &&
                shape(node_extra(a->decl)->clauses,node_extra(b->decl)->clauses,false);
     default: return true;
     }
@@ -257,7 +257,7 @@ static void init_slots(Snapshot *s) {
     for (Function *f=s->p->first; f; f=f->next) {
         if (f->decl->kind == N_LAMBDA) lambdas = true;
         else s->visible[f->id] = f->decl->kind == N_FUNC &&
-            !node_extra(f->decl)->generic_origin && f->decl->module == s->ctx.modules;
+            !node_extra(f->decl)->generic_origin && node_module(f->decl) == s->ctx.modules;
     }
     if (!lambdas) return;
     s->sites = arena_alloc(&s->ctx,count*sizeof(*s->sites));
@@ -285,7 +285,7 @@ static bool environments(Snapshot *a, Snapshot *b, bool growing) {
         if (p->kind != N_LAMBDA) continue;
         if (!same_site(&a->sites[x->id],&b->sites[y->id]) ||
             !interface(p->type,q->type) || !shape(node_extra(p)->captures,node_extra(q)->captures,false) ||
-            !shape(node_extra(p)->params,node_extra(q)->params,false) || !shape(p->type_ref,q->type_ref,false) ||
+            !shape(node_extra(p)->params,node_extra(q)->params,false) || !shape(node_extra(p)->type_ref,node_extra(q)->type_ref,false) ||
             !shape(node_extra(p)->clauses,node_extra(q)->clauses,false)) return false;
         if (!node_extra(p)->captures) continue;
         if (closure_size(p->type) != closure_size(q->type) ||
