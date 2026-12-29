@@ -29,6 +29,11 @@
 - bench/combined_scale.py
 - bench/compaction.md
 - bench/compiler-0.124.md
+- bench/compiler-o2-cost.json
+- bench/compiler-o2-full.json
+- bench/compiler-o2-llc.json
+- bench/compiler-o2.json
+- bench/compiler-o2.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
 - bench/direct-frames.json
@@ -305,6 +310,7 @@
 - docs/0.125.md
 - docs/0.126.md
 - docs/0.127.md
+- docs/0.128.md
 - docs/0.13.md
 - docs/0.14.md
 - docs/0.15.md
