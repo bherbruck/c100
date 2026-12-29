@@ -502,6 +502,7 @@
 - docs/0.177.md
 - docs/0.178.md
 - docs/0.179.md
+- docs/0.180.md
 - docs/0.18.md
 - docs/0.19.md
 - docs/0.20.md
