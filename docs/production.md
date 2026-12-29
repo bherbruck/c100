@@ -280,6 +280,10 @@ both optimization settings. Keep timing separate from CI correctness.
   failures, failed handshakes, fresh session setup, the shared deadline
   and cancellation, and ordered cleanup. Concurrent admission and
   peer authentication remain open.
+- [x] Provide [bounded service loops](seed-platform.md#service-lifetime)
+  in `std.net` for both listener grants. Check handshake and shutdown
+  ordering, shared budgets, partial completion and first-error cleanup
+  through scripted drivers and real loopback clients.
 - [x] Grant [one connected UDP socket](seed-platform.md#one-connected-udp-peer)
   to an exact numeric peer. Check cancellation, mixed keys, sender
   identity, empty and truncated packets, and cleanup on local fixtures.

@@ -1351,7 +1351,7 @@ compilers with different analysis reasons.
 
 ### Standard library coverage
 
-Stage zero and the standalone compiler both prove all 2,035 obligations
+Stage zero and the standalone compiler both prove all 2,042 obligations
 for an entry importing all 26 standard modules. The test compares each
 source occurrence. The worker module contributes 114 obligations, 57 for
 CPU planning and 57 for checked job dispatch and publication.
@@ -1364,9 +1364,15 @@ helpers add 21 obligations. The shared `std.net.poll` function has five
 obligations for two clock calls, a subtraction, a conversion and a wait.
 The TLS preflight now uses this same function. This replaces the former
 four polling sites and three separate sites in `tls_budget`.
+The transport module contributes 82 obligations in total. The bounded
+service adds seven. The shared loop checks clock, admission, close and
+stop callbacks, remaining time and the completion count. The session
+helper checks the handler callback. These checks establish call and
+arithmetic safety. They do not prove application protocol behavior,
+termination or provider correctness.
 
 Checking each module in its own importer also passes all 26 strict
-runs. That counts 2,273 obligations because imported dependencies recur
+runs. That counts 2,280 obligations because imported dependencies recur
 in different reports. To check a single module, import it in a fresh
 local entry file.
 

@@ -66,13 +66,16 @@ or [one connected UDP socket](../docs/seed-platform.md#one-connected-udp-peer)
 under the original deadline and timer. The launcher chooses the exact
 endpoint. The dial callback acquires the socket. To serve a
 [bounded sequence of clients](../docs/seed-platform.md#bounded-plaintext-tcp-listener)
-on one pinned endpoint, use `linux_next` as the dial callback, pass
-the same budget to each `with_peer` call and finish with `linux_stop`.
+on one pinned endpoint, use `serve_peers` with a `Service` containing
+`linux_next` and `linux_stop`. The library owns peer cleanup and
+listener retirement for the duration of the loop.
 For [one inbound TLS session](../docs/seed-tls.md#inbound-tls-listener),
 use `linux_admit` as the dial callback and complete the handshake before I/O.
 For [sequential TLS sessions](../docs/seed-tls.md#bounded-tls-listener),
-use `linux_tls_next` with a shared budget, complete each handshake
-independently and call `linux_tls_stop` to retire the listener.
+use `serve_tls` with `linux_tls_next`, `linux_tls_stop` and a `TlsStages`
+record containing the handshake and shutdown callbacks. The handler
+borrows the established session. Both loops use one absolute budget
+and [report completed peers and the first failure](../docs/seed-platform.md#service-lifetime).
 Applications supply clock, readiness and I/O callbacks.
 [Handshake and shutdown](../docs/seed-tls.md#drive-a-handshake-or-shutdown)
 use `net.TlsControl` for a single connection or a pair on one thread.

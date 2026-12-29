@@ -487,6 +487,91 @@ i32 main() {
 """
 
 
+# Deterministic service policy. Forbidden callbacks trap even if a
+# source bug accidentally masks an early result with a cleanup failure.
+SERVICE_SCRIPT = b"""module service_test;
+import std.net;
+
+i64 tick(){return 7;}
+i64 bad_clock(){return -4;}
+i64 wait(i64 key,i64 timer,i32 direction,i32 ms){
+    #check(key==12 && timer==9 && ms==0);
+    return -125;
+}
+i64 admit(i64 until,i64 timer){#check(until==20); return 12;}
+i64 missing(i64 until,i64 timer){return -13;}
+i64 no_admit(i64 until,i64 timer){#check(false); return -5;}
+i64 zero(i64 until,i64 timer){return 0;}
+i64 close(i64 key){#check(key==12); return 0;}
+i64 failed_close(i64 key){#check(key==12); return -32;}
+i64 refused(i64 key){return -71;}
+i64 invalid(i64 key){return 1;}
+i64 no_key(i64 key){#check(false); return -5;}
+i64 stop(){return 0;}
+i64 failed_stop(){return -28;}
+i64 bad_stop(){return 1;}
+i64 handle(i64 key,i64 until,i64 timer){
+    #check(key==12 && until==20 && timer==0);
+    return 0;
+}
+i64 rejected(i64 key,i64 until,i64 timer){return -104;}
+i64 positive(i64 key,i64 until,i64 timer){return 1;}
+i64 no_handler(i64 key,i64 until,i64 timer){#check(false); return -5;}
+void expect(net.Served actual,usize count,i64 error){
+    #check(actual.count==count && actual.error==error);
+}
+
+i32 main(){
+    auto budget=net.deadline_with(tick,13,0);
+    auto io=net.Service{clock:tick,wait:wait,next:admit,close:close,stop:stop,handle:handle};
+    auto tls=net.TlsStages{handshake:close,finish:close};
+    expect(net.serve_peers(io,64,budget),64,0);
+    expect(net.serve_tls(io,tls,2,budget),2,0);
+    io.stop=failed_stop;
+    expect(net.serve_peers(io,2,budget),2,-28);
+    expect(net.serve_tls(io,tls,1,budget),1,-28);
+    io.stop=bad_stop;
+    expect(net.serve_peers(io,1,budget),1,-5);
+    io.stop=failed_stop;
+    io.close=failed_close;
+    expect(net.serve_peers(io,2,budget),0,-32);
+    expect(net.serve_tls(io,tls,2,budget),0,-32);
+    tls.finish=refused;
+    expect(net.serve_tls(io,tls,2,budget),0,-71);
+    tls.finish=no_key;
+    io.handle=rejected;
+    expect(net.serve_tls(io,tls,1,budget),0,-104);
+    io.handle=positive;
+    expect(net.serve_peers(io,1,budget),0,-5);
+    io.handle=no_handler;
+    tls.handshake=refused;
+    expect(net.serve_tls(io,tls,2,budget),0,-71);
+    tls.handshake=invalid;
+    expect(net.serve_tls(io,tls,1,budget),0,-5);
+    tls.handshake=no_key;
+    auto cancelled=net.Budget{until:20,timer:9};
+    expect(net.serve_tls(io,tls,2,cancelled),0,-125);
+    expect(net.serve_peers(io,1,cancelled),0,-125);
+    io.close=no_key;
+    expect(net.serve_peers(io,1,net.Budget{until:20,timer:12}),0,-5);
+    io.next=missing;
+    expect(net.serve_tls(io,tls,2,budget),0,-13);
+    io.next=zero;
+    expect(net.serve_peers(io,2,budget),0,-5);
+    io.next=no_admit;
+    expect(net.serve_tls(io,tls,0,budget),0,-28);
+    expect(net.serve_peers(io,65,budget),0,-22);
+    expect(net.serve_peers(io,1,net.Budget{until:7,timer:0}),0,-110);
+    expect(net.serve_peers(io,1,net.Budget{until:60008,timer:0}),0,-22);
+    expect(net.serve_tls(io,tls,1,net.Budget{until:-75,timer:0}),0,-75);
+    expect(net.serve_tls(io,tls,1,net.Budget{until:20,timer:-1}),0,-9);
+    io.clock=bad_clock;
+    expect(net.serve_peers(io,1,budget),0,-4);
+    return 0;
+}
+"""
+
+
 # No socket operations. Exercise the same callback contract in the VM
 # and both native levels, including attempts to borrow a duplicate key.
 PAIR_SCRIPT = b"""
@@ -1224,7 +1309,20 @@ def batch_grants(stream, build, audit=False):
         return build("batch-"+label, ir)
 
     acquire = b"    if (outcome==0) { outcome=net.with_peer(server,budget); }"
-    text = batch_example().replace(b"    i64 stopped=linux_stop();", b"""
+    # Keep the low-level API under direct test for retries and misuse.
+    manual = batch_example().split(b"i32 main()", 1)[0]+b"""i32 main() {
+    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_next,
+                           close:linux_close,handle:respond};
+    auto budget=net.deadline_with(linux_clock,5000,0);
+    i64 outcome=net.with_peer(server,budget);
+    if (outcome==0) { outcome=net.with_peer(server,budget); }
+    i64 stopped=linux_stop();
+    if (outcome==0 && stopped==0) { return 0; }
+    if (outcome==-13) { return 3; }
+    return 1;
+}
+"""
+    text = manual.replace(b"    i64 stopped=linux_stop();", b"""
     if (outcome!=0) { #check(linux_next(budget.until,0)==-13); }
     i64 stopped=linux_stop();
     #check(linux_stop()==0 && linux_next(budget.until,0)==-13);
@@ -1264,6 +1362,26 @@ def batch_grants(stream, build, audit=False):
                 assert calls.rindex("accept4(")<calls.index("close("+fd+")")<calls.rindex("getsockname(")
             return calls
 
+    managed = batch_example().replace(b"    if (served.error==0", b"""
+    #check(linux_next(budget.until,0)==-13);
+    if (served.error!=0) { #check(served.count==1); }
+    if (served.error==-125) { return 5; }
+    if (served.error==-110) { return 6; }
+    if (served.error==0""")
+    service = program("service", managed)
+    for family in (socket.AF_INET, socket.AF_INET6):
+        exchange(service, family=family, count=3)
+    exchange(service, count=1, accepted=1, status=3)
+    expired = managed.replace(b"linux_clock,5000,0", b"linux_clock,650,0")
+    exchange(program("service-expiry", expired), accepted=1, status=6)
+    armed = managed.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 ms); i32 main()")
+    armed = armed.replace(b"    auto budget=net.deadline_with(linux_clock,5000,0);", b"""
+    i64 t=linux_timer(850);
+    #check(t>0);
+    auto budget=net.deadline_with(linux_clock,5000,t);""")
+    armed = armed.replace(b"#check(linux_next(budget.until,0)==-13);",
+                          b"#check(linux_next(budget.until,0)==-13 && linux_close(t)==0);")
+    exchange(program("service-timer", armed), accepted=1, status=5)
     # Revocation before first use must not create an endpoint.
     revoke = text.replace(b"    i64 outcome=net.with_peer(server,budget);", b"""
     #check(linux_stop()==0);
@@ -1979,6 +2097,10 @@ def main():
     tools = tool_env()
     if args.zero:
         command([args.zero, "prove", ROOT / "std/dns.c100", "--strict", "--json"])
+        with tempfile.TemporaryDirectory(dir=ROOT/"build") as tmp:
+            probe=Path(tmp)/"service.c100"
+            probe.write_bytes(SERVICE_SCRIPT)
+            assert command([args.zero, "run", probe, "--print-result"])==b"0\n"
         for name in ("loopback.c100", "datagrams.c100", "resolver.c100", "peer.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
         for name in ("wire.c100", "partial.c100"):
@@ -2008,6 +2130,8 @@ def main():
     scripted = project(args.stream, "--project", SCRIPTED)
     assert project(args.stream, "--interpret-project", PAIR_SCRIPT) == b"0\n"
     pair_script = project(args.stream, "--project", PAIR_SCRIPT)
+    assert project(args.stream, "--interpret-project", SERVICE_SCRIPT) == b"0\n"
+    service_script = project(args.stream, "--project", SERVICE_SCRIPT)
     pair_limits = [project(args.stream, MODE+"-project", source)
                    for source in (PAIR_LIMIT, ipv6(PAIR_LIMIT))]
     v6 = [project(args.stream, MODE+"-project", ipv6(source)) for source in (APP, UDP, RESOLVER)]
@@ -2038,6 +2162,7 @@ def main():
             run(build("bad-clock", bad_clock))
             file_grants(folder, build("grant", read_only), args.trace)
             run(build("pair-script", pair_script))
+            run(build("service-script", service_script))
             for index, ir in enumerate(late):
                 grant = folder / "tick"
                 grant.write_bytes(b"")

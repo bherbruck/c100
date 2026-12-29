@@ -452,3 +452,72 @@ pub i64 with_datagrams(DatagramPair pair) {
     status=after_close(status,pair.close(client));
     return after_close(status,pair.close(server));
 }
+
+// A launch-granted listener stays private. Each admission borrows one
+// absolute deadline and timer. Only the returned peer needs a public
+// key. The driver checks cancellation while acquiring that peer.
+pub type Stop = fn() -> i64;
+pub struct Service { Clock clock; Wait wait; Dial next; KeyOperation close; Stop stop; Handler handle; };
+pub struct TlsStages { KeyOperation handshake; KeyOperation finish; };
+
+// A plaintext service has no provider capabilities.
+i64 no_stage(i64 key) { return -5; }
+
+pub Served serve_peers(Service io, usize limit, Budget budget) {
+    auto plain=TlsStages{handshake:no_stage,finish:no_stage};
+    return serve_batch(io,plain,false,limit,budget);
+}
+
+pub Served serve_tls(Service io, TlsStages stages, usize limit, Budget budget) {
+    return serve_batch(io,stages,true,limit,budget);
+}
+
+// The application borrows a ready key only after the handshake and a
+// fresh budget check. A failed transfer can leave a pending provider
+// operation. Abandon that session without initiating shutdown.
+i64 serve_session(Service io, TlsStages stages, bool secure, i64 peer, Budget budget) {
+    auto checks=Poller{clock:io.clock,wait:io.wait};
+    if (secure) {
+        auto start=TlsControl{clock:io.clock,wait:io.wait,step:stages.handshake};
+        i64 opened=tls_complete(start,peer,budget);
+        if (opened!=0) { return opened; }
+    }
+    i64 status=poll(checks,peer,budget,0,true);
+    if (status!=0) { return status; }
+    status=io.handle(peer,budget.until,budget.timer);
+    if (status!=0) { return status; }
+    if (secure) {
+        auto end=TlsControl{clock:io.clock,wait:io.wait,step:stages.finish};
+        status=tls_complete(end,peer,budget);
+        if (status!=0) { return status; }
+    }
+    return poll(checks,peer,budget,0,true);
+}
+
+// Count a session only after all stages and close succeeded. Always
+// revoke the private listener, including on a zero limit or early error.
+Served serve_batch(Service io, TlsStages stages, bool secure, usize limit, Budget budget) {
+    usize done=0;
+    i64 status=0;
+    if (budget.until<0) { status=budget.until; }
+    else {
+        if (limit>64) { status=-22; }
+        else { if (budget.timer<0) { status=-9; } }
+    }
+    while (status==0 && done<limit) {
+        i64 now=io.clock();
+        if (now<0) { status=now; break; }
+        i64 until=budget.until;
+        if (now>=until) { status=-110; break; }
+        if (until-now>60000) { status=-22; break; }
+        i64 peer=io.next(until,budget.timer);
+        if (peer<0) { status=peer; break; }
+        if (peer==0 || peer==budget.timer) { status=-5; break; }
+        status=serve_session(io,stages,secure,peer,budget);
+        status=after_close(status,io.close(peer));
+        if (status!=0) { break; }
+        if (done>=64) { status=-75; break; }
+        done=done+1;
+    }
+    return Served{count:done,error:after_close(status,io.stop())};
+}
