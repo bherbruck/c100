@@ -98,10 +98,13 @@
 - bench/fp-chains.json
 - bench/fp-controls.json
 - bench/fp-controls.md
+- bench/fp-inputs.json
+- bench/fp-inputs.md
 - bench/fp-live.json
 - bench/fp-weights.json
 - bench/fp-weights.md
 - bench/fp_controls.py
+- bench/fp_inputs.py
 - bench/frame-comparison.md
 - bench/frame-results.json
 - bench/frame.md
@@ -909,6 +912,8 @@
 - tests/parallel/async_jobs.ll
 - tests/parallel/async_process.ll
 - tests/parallel/async_threads.ll
+- tests/parallel/cpu_barrier.ll
+- tests/parallel/cpu_pair.c100
 - tests/replay/scalars.c100
 - tests/replay/scan-v1.json
 - tests/replay/scan.c100
