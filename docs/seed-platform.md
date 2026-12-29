@@ -223,6 +223,16 @@ duplicate keys and competing errors. The [platform tests](../tools/test_seed_pla
 inject connection refusal, failed accept and a broken pipe, then check
 every acquired descriptor against the close trace on both address families.
 
+A second loopback test keeps the receiver open without reading. It fills
+the real TCP send queue through a nonblocking write that returns
+`-11`, observes a write timeout and cancels a waiting one-byte send.
+A delayed acknowledgment can permit a successful send before the timer
+expires. Retries use the original deadline. Closing the peer with
+unread data then resets the connection. The checked client distinguishes
+the reset (`-104`) from EOF, verifies that the destination byte is
+unchanged and checks the broken pipe (`-32`) on the next write.
+The test runs on IPv4 and IPv6 at O0 and O2.
+
 The stream driver takes four thin functions. It uses one
 absolute deadline across interrupted waits, would-block retries and
 partial transfers. Reads report EOF separately. Both transfer helpers
