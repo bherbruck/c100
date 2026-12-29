@@ -90,3 +90,5 @@ point and reproduced the hashes of all six variants.
 python3 bench/admission.py "$ENGINE-ir" --rounds 31 --cpu 3 --json build/call.json
 python3 bench/pipeline.py --cli "$ENGINE" --zero "$ZERO" --compiler-revision 22c2a5a --cpu 4 --rounds 31 --build-rounds 11 --edit-rounds 3 --json build/pipeline.json
 ```
+
+See [loop placement](placement.md) for a controlled measurement of the same machine code at different link addresses.
