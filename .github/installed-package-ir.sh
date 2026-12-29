@@ -388,10 +388,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             }
             generated++
             if ($2 ~ /\/bin\/c100-plan$/) {
+                # Fixture joins read existing descriptors only.
+                verifier=1
                 if ($4!=$2) reject()
                 if (NF==5) planChecks++
                 else if (NF==7 && $6=="--interpret") publicationPlans++
-                else if (NF==7 && $6=="--symbols") verdicts++
+                else if (NF==7 && $6=="--project-locked") caseLists++
+                else if (NF==7 && $6=="--project") verdicts++
+                else if (NF==7 && $6=="--check-project-locked") summaries++
                 else if (NF==7 && $6=="--format-map") fixtures++
                 else reject()
             }
@@ -478,7 +482,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
-        if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 || fixtures!=26 || verdicts!=28 || suite!=26) bad=1
+        if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 ||
+            fixtures!=26 || caseLists!=1 || verdicts!=26 || summaries!=1 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
         if (self) for (stage=2;stage<=3;stage++) {
@@ -650,12 +655,12 @@ exercise_cli() {
         if (!issueFile($2,"product") || $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
         issueCommitted++
     }
-    FNR==1 { linker=0; map=""; editor=formatter=scan=0 }
+    FNR==1 { linker=0; map=""; editor=formatter=planner=scan=0 }
     scan && /^(open|creat)/ && / = [0-9]+$/ {
         if (scan==2 || $1!="openat2(4, " || !($2 in shipped) || !/O_RDONLY/ ||
             !/RESOLVE_NO_SYMLINKS/ || !/RESOLVE_BENEATH/) reject()
     }
-    formatter && /^(open|creat)/ { reject() }
+    (formatter || planner) && /^(open|creat)/ { reject() }
     editor && /^(open|creat)/ && / = [0-9]+$/ {
         if (editor==2 && $2=="/install/bin/.." && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { catalogs++; next }
         if (editor==2 && $2=="/install" && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { roots++; next }
@@ -815,6 +820,7 @@ exercise_cli() {
             next
         }
         if ($2=="/install/bin/c100-plan") {
+            planner=1
             if ($6=="--compiler" && NF==7 && $4==$2) cachePlans++
             else if ($6=="--tokens") inspections++
             else if ($6=="--check" && NF==7 && $4==$2) taskResults++
@@ -822,7 +828,10 @@ exercise_cli() {
             else if ($6=="--document" && NF==9 && $4==$2 && $8=="0") { queries++; scan=2 }
             else if ($6=="--editor-check" && NF==7 && $4==$2) banners++
             else if ($6=="--editor-symbols" && NF==7 && $4==$2) cases++
-            else if ($6=="--symbols" && NF==7 && $4==$2) verdicts++
+            else if ($6=="--project-locked" && NF==7 && $4==$2) caseLists++
+            else if ($6=="--project" && NF==7 && $4==$2) verdicts++
+            else if ($6=="--check-project" && NF==7 && $4==$2) translations++
+            else if ($6=="--check-project-locked" && NF==7 && $4==$2) summaries++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
             next
@@ -1037,7 +1046,9 @@ exercise_cli() {
             cacheIdentities!=4 || cachePaths!=5 || cacheDirs!=5 || cacheSlots!=2 || cacheOwners!=3 ||
             cacheReads!=1 || staged!=2 || observed!=1 || products!=2 || committed!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
-            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136+boundedNative || opt!=24 || passes!=requested*opt || links!=49 || reads!=links ||
+            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || caseLists!=3 || summaries!=3 ||
+            verdicts!=boundedVM+boundedNative || translations!=boundedNative ||
+            opt!=24 || passes!=requested*opt || links!=49 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*

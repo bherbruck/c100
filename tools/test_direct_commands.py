@@ -5507,7 +5507,7 @@ exec "${0%/*}/c100-plan.saved" "$@"
                 for options in ((), ("--lint",)):
                     assert not run(2, *options, RECEIPT=receipt).stdout
             planner.write_text("""#!/bin/sh
-if [ "${1-}" = --symbols ]; then printf '%s' "$PLAN"; exit 0; fi
+if [ "${1-}" = --project-locked ]; then printf '%s' "$PLAN"; exit 0; fi
 exec "${0%/*}/c100-plan.saved" "$@"
 """)
             first = "101\t1\tone case.c100\n"
@@ -5519,7 +5519,7 @@ exec "${0%/*}/c100-plan.saved" "$@"
         # A corrupted expectation in the case list could otherwise turn
         # a required rejection into an executable before final comparison.
         planner.write_text("""#!/bin/sh
-if [ "${1-}" = --symbols ] && [ ! -e manifest-injected ]; then
+if [ "${1-}" = --project-locked ] && [ ! -e manifest-injected ]; then
     : > manifest-injected
     printf '101\\t1\\tone case.c100\\n=279:89:1+'
     exit 0
@@ -5533,18 +5533,11 @@ exec "${0%/*}/c100-plan.saved" "$@"
         planner.write_text("""#!/bin/sh
 set -eu
 tool=${0%/*}/c100-plan.saved
-if [ "${1-}" = --symbols ]; then
-    if [ -e worker-started ]; then
-        rm worker-started
-        exit 0
-    fi
-    : > worker-started
-fi
+if [ "${1-}" = --project ]; then exit 0; fi
 exec "$tool" "$@"
 """)
         planner.chmod(0o700)
         assert not run(2).stdout
-        (folder/"worker-started").unlink(missing_ok=True)
         assert not run(2, "--opt", "0", **blocked).stdout
         assert not (folder/"backend-started").exists()
 
@@ -5552,7 +5545,7 @@ exec "$tool" "$@"
         planner.write_text("""#!/bin/sh
 set -eu
 tool=${0%/*}/c100-plan.saved
-if [ "${1-}" = --symbols ]; then
+if [ "${1-}" = --check-project ]; then
     "$tool" "$@" > actual.plan
     if echo 89 | cmp -s - actual.plan; then echo "$PLAN"; else cat actual.plan; fi
     exit 0
@@ -5564,7 +5557,13 @@ exec "$tool" "$@"
             assert not (folder/"backend-started").exists()
     finally:
         actual.replace(planner)
-        (folder/"worker-started").unlink(missing_ok=True)
+
+    manifest_protocol(folder, entry)
+
+
+def manifest_protocol(folder, entry):
+    planner = folder/"bin/c100-plan"
+    valid = '[' + entry + ']'
 
     def check(raw, status=0):
         p = subprocess.run([planner, "--symbols"], input=raw, env={"PATH":""},
@@ -5592,6 +5591,52 @@ exec "$tool" "$@"
     check(frame()+receipt+b"\2", 2)
     good = row()
     optimized = row(b"N")
+    # Exercise the actual descriptor reader independently of the adapter.
+    # Compare to the packed protocol. File boundaries must not be forgeable
+    # by moving any byte, even a NUL, into an adjacent descriptor.
+    def joined(mode, header, *parts, status=0):
+        launch = 'exec "$@"'
+        for fd, payload in enumerate(parts, 3):
+            if payload is None:
+                launch += f" {fd}<&-"
+            elif isinstance(payload, bytes):
+                (folder/f"stream{fd}").write_bytes(payload)
+                launch += f" {fd}<stream{fd}"
+            else:
+                launch += f" {fd}<{payload}"
+        p = subprocess.run(["/bin/sh", "-c", launch, "sh", planner, mode], input=header,
+                           cwd=folder, env={"PATH":""}, capture_output=True, timeout=10)
+        assert p.returncode == status and not p.stderr and (status!=2 or not p.stdout), (header, p)
+        return p.stdout
+
+    files = b"one case.c100\0\0"
+    hdr = f"111 {len(valid)}\n".encode()
+    published = good+b"\2"
+    listing = joined("--project-locked", hdr, valid.encode(), files)
+    assert listing == check(frame("M"))
+    assert joined("--check-project-locked", hdr, valid.encode(), files, published) == check(frame()+published)
+    for part in (None, "/dev/null", ".", published[:-1], published+b"x"):
+        joined("--check-project-locked", hdr, valid.encode(), files, part, status=2)
+    joined("--check-project-locked", hdr, valid.encode(), files+published[:1], published[1:], status=2)
+    joined("--project-locked", hdr, valid.encode()[:-1], valid[-1:].encode()+files, status=2)
+    joined("--project-locked", hdr+b"x", valid.encode(), files, status=2)
+
+    observe = b"\0OI0 one case.c100\0!101 0 40\n"
+    assert joined("--project", observe, b"101\n", b"") == good[1:]
+    for out, err in ((b"101", b"\n"), (b"101\n\0", b""), (b"", b"101\n"), (b"101\n", b"\0")):
+        assert joined("--project", observe, out, err).startswith(b"I1")
+    for out, err in ((b"",b""), (None,b""), (b"101\n","."), (b"101\n",None),
+                     ("/dev/null",b""), (b"x"*4194304,b"")):
+        joined("--project", observe, out, err, status=2)
+    joined("--project", observe+b"101\n", b"101\n", b"", status=2)
+    joined("--check-project", observe, b"101\n", b"", status=2)
+
+    authorize = b"\0A279 0 10 101 40 one case.c100\0" + f"1 {len(valid)}\n".encode()
+    assert joined("--check-project", authorize, good[1:], valid.encode()) == b"89\n"
+    for record, text in ((None, valid.encode()), (good[1:], None), (optimized[1:], valid.encode()),
+                         (good[1:-1], b"\0"+valid.encode()), (good[1:]+b"x", valid.encode()),
+                         (good[1:], valid.replace("101", "102").encode())):
+        joined("--check-project", authorize, record, text, status=2)
     # Only an exact interpreter receipt and a clean translation can
     # request a backend. The application optimization level is fixed by
     # the manifest action selected up front.

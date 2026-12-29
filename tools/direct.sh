@@ -1781,22 +1781,13 @@ manifest_current() {
             cmp -s -- "$cases/$name" "$work/cases/$name" || fail "fixture changed: $name"
     done < "$work/list"
 }
-manifest_input() {
-    printf '\000%s%s %s\n' "$1" "$actions" "$manifest_bytes"
-    cat "$work/manifest"
-    printf '\000'
-    cat "$work/names"
-}
 # Send one observation, retaining its mode and any unexpected stream
 # bytes. The boundary precedes the worker even if it omits its result.
 case_result() {
     printf '\000O%s%s %s\000!%s %s %s\n' "$1" "$2" "$name" "$want" "$status" "$bytes" > "$work/frame"
-    cat "$work/stdout" >> "$work/frame"
-    printf '\000' >> "$work/frame"
-    cat "$work/stderr" >> "$work/frame"
-    printf '\000' >> "$work/frame"
     printf '\001' >> "$work/results"
-    "$bin/c100-plan" --symbols < "$work/frame" || fail "tool failure testing $name"
+    "$bin/c100-plan" --project < "$work/frame" 3< "$work/stdout" 4< "$work/stderr" ||
+        fail "tool failure testing $name"
 }
 case_native() {
     lower "$1"
@@ -1813,10 +1804,10 @@ case_translation() {
     diagnostics=0
     if [ -s "$work/module.ll" ]; then module=1; fi
     if [ -s "$work/stderr" ]; then diagnostics=1; fi
-    printf '\000A%s %s %s%s %s %s %s\000%s %s\n\001' "$actions" "$status" "$module" "$diagnostics" \
+    printf '\000A%s %s %s%s %s %s %s\000%s %s\n' "$actions" "$status" "$module" "$diagnostics" \
         "$want" "$bytes" "$name" "$offset" "$manifest_bytes" > "$work/frame"
-    cat "$work/observation" "$work/manifest" >> "$work/frame"
-    "$bin/c100-plan" --symbols < "$work/frame" > "$work/dispatch" || fail "invalid translation for $name"
+    "$bin/c100-plan" --check-project < "$work/frame" 3< "$work/observation" 4< "$work/manifest" \
+        > "$work/dispatch" || fail "invalid translation for $name"
     IFS= read -r next < "$work/dispatch" || fail 'incomplete native test plan'
     # Accept only a complete plan matching the original suite action.
     dispatch_bytes=$(wc -c < "$work/dispatch")
@@ -1844,8 +1835,9 @@ manifest_suite() {
     cp -P -- "$source" "$work/manifest" || fail 'cannot snapshot manifest'
     [ -f "$work/manifest" ] && [ ! -L "$work/manifest" ] || fail 'invalid manifest snapshot'
     (directory_names "$cases") > "$work/names"
-    manifest_input M > "$work/frame"
-    plan=$("$bin/c100-plan" --symbols < "$work/frame") || fail 'invalid manifest or case inventory'
+    printf '%s %s\n' "$actions" "$manifest_bytes" > "$work/request"
+    plan=$("$bin/c100-plan" --project-locked < "$work/request" 3< "$work/manifest" 4< "$work/names") ||
+        fail 'invalid manifest or case inventory'
     lf='
 '
     rows=${plan##*:}
@@ -1886,11 +1878,11 @@ manifest_suite() {
         case_translation
     done < "$work/list"
     manifest_current
-    manifest_input Q > "$work/frame"
-    cat "$work/results" >> "$work/frame"
-    printf '\002' >> "$work/frame"
+    printf '\002' >> "$work/results"
+    printf '%s %s\n' "$actions" "$manifest_bytes" > "$work/request"
     status=0
-    "$bin/c100-plan" --symbols < "$work/frame" > "$work/report" || status=$?
+    "$bin/c100-plan" --check-project-locked < "$work/request" 3< "$work/manifest" \
+        4< "$work/names" 5< "$work/results" > "$work/report" || status=$?
     case $status in 0|1) ;; *) fail 'invalid or incomplete test run' ;; esac
     [ -s "$work/report" ] || fail 'missing test report'
     manifest_current

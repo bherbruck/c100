@@ -8,6 +8,7 @@ i32 io_mode() { return 0; }
 i32 io_async(i32 offset, i32 index) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
 i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
+i32 io_load(i32 offset, i32 count) { return -1; }
 i32 io_read(i32 index) { return -1; }
 i32 io_write(i32 byte) { return -1; }
 i32 io_number(i32 value) { return -1; }
@@ -3575,15 +3576,18 @@ i32 caseList(i32 rows,i32 action) {
 
 // !want status bytes LF stdout NUL stderr NUL. Compare full result
 // lines and both endpoints. A successful result of 101 is not a trap.
-i32 caseVerdict(i32 want,i32 status,i32 size,i32 p,i32 end) {
+// The stdout and stderr intervals are [p,split) and [split+1,end).
+// In particular a zero byte inside a descriptor is ordinary data and
+// cannot be mistaken for a boundary between the two streams.
+i32 caseValues(i32 want,i32 status,i32 size,i32 p,i32 split,i32 end) {
     if (want<TRAP_CODE) {
         i32 last=endDigits(p);
         if (status!=0 || natural(p,last)!=want || io_read(last)!=10 ||
-            io_read(last+1)!=0 || io_read(last+2)!=0 || last+3!=end) { return 1; }
+            last+1!=split || split+1!=end) { return 1; }
         return 0;
     }
     if ((want>=REJECT_CODE && status!=1) || (want<REJECT_CODE && status!=101)) { return 1; }
-    if (io_read(p)!=0 || caseCode(p+1)!=want || triple(p+6,p+9)!=32097116 ||
+    if (split!=p || caseCode(p+1)!=want || triple(p+6,p+9)!=32097116 ||
         io_read(p+9)!=32 || io_read(p+10)!=91) { return 1; }
     i32 start=p+11;
     p=endDigits(start);
@@ -3593,8 +3597,16 @@ i32 caseVerdict(i32 want,i32 status,i32 size,i32 p,i32 end) {
     p=endDigits(start);
     i32 hi=natural(start,p);
     if (hi<lo || hi>size || io_read(p)!=41 || io_read(p+1)!=10 ||
-        io_read(p+2)!=0 || p+3!=end) { return 1; }
+        p+2!=end) { return 1; }
     return 0;
+}
+
+// In the original in-memory protocol the two boundaries are NUL bytes.
+i32 caseVerdict(i32 want,i32 status,i32 size,i32 p,i32 end) {
+    i32 split=p;
+    if (want<TRAP_CODE) { split=end-2; }
+    if (io_read(split)!=0 || io_read(end-1)!=0) { return 1; }
+    return caseValues(want,status,size,p,split,end-1);
 }
 
 // The staged planner recognizes the complete ordered library independently
@@ -3903,6 +3915,15 @@ bool caseExecutable(i32 kind) {
     return kind==78 || kind==48+LOWER_DEBUG || kind==48+LOWER_OPT;
 }
 
+// Reuse the trusted compiler's 4 MiB project reader on already
+// opened files. The request never supplies a descriptor or a pathname.
+// Require regular inputs and use the reader's exact append boundaries.
+i32 caseFile(i32 fd) {
+    if (fd!=3 && fd!=4 && !(fd==5 && io_mode()==19)) { return -1; }
+    if (io_load(1,fd)!=32768) { return -1; }
+    return io_load(6,fd);
+}
+
 i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
     i32 base=stop+2;
     i32 p=endDigits(base);
@@ -3917,24 +3938,41 @@ i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
     i32 size=natural(start,p);
     if (size<=0 || size>4194304 || io_read(p)!=10) { return 2; }
     p=p+1;
-    i32 end=caseEnd(p);
+    i32 split=p;
+    i32 end=0;
+    if (io_mode()==15) {
+        if (io_read(p)!= -1) { return 2; }
+        p=caseFile(3);
+        if (p<0) { return 2; }
+        split=caseFile(4)-1;
+        if (split<p) { return 2; }
+        end=io_read(-2);
+    } else {
+        end=caseEnd(p)-1;
+        if (io_read(end)!=0) { return 2; }
+        while (io_read(split)>0) { split=split+1; }
+    }
     // If translation unexpectedly succeeds on a rejection fixture,
     // the module is the only output. Keep this as a failed C record.
-    bool unexpected=kind==67 && want>=REJECT_CODE && status==0 && extra>0 && io_read(p)==0;
-    if (io_read(end-1)!=0 || (end-p<3 && !(unexpected && end-p==2))) { return 2; }
-    i32 verdict=caseVerdict(want,status,size,p,end);
+    bool unexpected=kind==67 && want>=REJECT_CODE && status==0 && extra>0 && split==p;
+    if (end-p<2 && !(unexpected && end-p==1)) { return 2; }
+    i32 verdict=caseValues(want,status,size,p,split,end);
     if (kind==0) { return verdict; }
     if (extra!=0 || (kind==67 && status!=1) || (caseExecutable(kind) && status==1)) { verdict=1; }
     put(kind); put(48+verdict);
     copyRange(name,stop+1);
     i32 written=io_number(want); put(32); written=io_number(size); put(0);
-    if (verdict==0) { copyRange(p,end); }
-    else { put(0); put(0); }
+    if (verdict==0) {
+        copyRange(p,split); put(0);
+        copyRange(split+1,end); put(0);
+    } else { put(0); put(0); }
     return io_finish();
 }
 
 // NUL O kind extra SPACE filename NUL !want status bytes LF stdout
 // NUL stderr NUL. Extra counts unexpected compiler output bytes.
+// In --project mode the header ends at LF and fds 3 and 4 supply the
+// two streams. All successful receipts use the same canonical layout.
 i32 caseOutcome() {
     i32 kind=io_read(2);
     if (kind!=73 && !caseExecutable(kind) && kind!=67) { return 2; }
@@ -3949,10 +3987,14 @@ i32 caseOutcome() {
 // Byte 1 marks every expected result before the worker runs. An
 // interrupted, missing, repeated, or reordered report fails closed.
 i32 caseRecord(i32 p,i32 row,i32 kind) {
-    if (io_read(p)!=1 || io_read(p+1)!=kind) { return -1; }
+    if (io_read(p)!=1) { return -1; }
+    return caseReceipt(p+1,row,kind);
+}
+i32 caseReceipt(i32 p,i32 row,i32 kind) {
+    if (io_read(p)!=kind) { return -1; }
     bool native=kind!=73;
-    i32 mark=io_read(p+2);
-    i32 start=p+3;
+    i32 mark=io_read(p+1);
+    i32 start=p+2;
     i32 end=limit(start);
     i32 begin=io_get(1,row);
     if (end-start!=io_get(2,row)-begin || !sameRange(start,end,begin)) { return -1; }
@@ -4024,7 +4066,15 @@ i32 caseTranslation() {
     p=endDigits(start);
     i32 size=natural(start,p);
     if (size<=offset || size>1048576 || io_read(p)!=10) { return 2; }
-    p=caseRecord(p+1,1,73);
+    if (io_mode()==16) {
+        // --check-project takes the interpreter receipt and the private
+        // manifest separately. Neither can borrow bytes from the other.
+        if (io_read(p+1)!= -1) { return 2; }
+        i32 record=caseFile(3);
+        if (record<0) { return 2; }
+        p=caseFile(4);
+        if (p<0 || caseReceipt(record,1,73)!=p-1) { return 2; }
+    } else { p=caseRecord(p+1,1,73); }
     if (p<0 || io_get(6,1)!=bytes || io_read(p+size-1)<0 || io_read(p+size)!= -1) { return 2; }
     // Re-read the selected JSON object, not just the adapter's copy of
     // the expectation. A damaged plan cannot turn a rejection into a run.
@@ -4115,9 +4165,15 @@ i32 lintSummary(i32 p,i32 rows) {
 // NUL M (plan) or Q (finish), action SPACE manifest length LF,
 // exact JSON bytes, NUL, the actual directory inventory and an empty
 // name. Only Q can consume a sequence of checked results.
+// The installed descriptor forms have the same numeric header, without
+// the two-byte tag. Fds 3 and 4 carry the JSON and directory inventory.
+// Only --check-project-locked also consumes the results on fd 5.
 i32 manifestFrame(bool finish) {
-    i32 p=endDigits(2);
-    i32 action=natural(2,p);
+    bool attached=io_mode()==18 || io_mode()==19;
+    i32 start=2;
+    if (attached) { start=0; }
+    i32 p=endDigits(start);
+    i32 action=natural(start,p);
     i32 route=suiteRoute(action);
     if (route<0 || io_read(p)!=32) { return 2; }
     i32 begin=p+1;
@@ -4125,10 +4181,19 @@ i32 manifestFrame(bool finish) {
     i32 size=natural(begin,p);
     if (size<1 || size>1048576 || io_read(p)!=10) { return 2; }
     p=p+1;
+    if (attached) {
+        if (io_read(p)!= -1) { return 2; }
+        p=caseFile(3);
+        if (p<0 || caseFile(4)!=p+size+1) { return 2; }
+    } else { if (io_read(p+size)!=0) { return 2; } }
     i32 rows=caseRows(p,p+size);
-    if (rows<1 || io_read(p+size)!=0) { return 2; }
+    if (rows<1) { return 2; }
     p=manifestFiles(p+size+1,rows,installedSuite(action));
     if (p<0) { return 2; }
+    if (attached && finish) {
+        if (caseFile(5)!=p+1) { return 2; }
+        p=p+1;
+    }
     if (finish && route==0) { return lintSummary(p,rows); }
     if (finish) { return caseSummary(p,rows,route>1,route==89); }
     if (io_read(p)!= -1) { return 2; }
@@ -8254,6 +8319,13 @@ i32 entryFailure() {
 }
 
 i32 main() {
+    if (io_mode()==18 || io_mode()==19) { return manifestFrame(io_mode()==19); }
+    if (io_mode()==15 || io_mode()==16) {
+        if (io_read(0)!=0) { return 2; }
+        if (io_mode()==15 && io_read(1)==79) { return caseOutcome(); }
+        if (io_mode()==16 && io_read(1)==65) { return caseTranslation(); }
+        return 2;
+    }
     if (io_mode()==100) { return formatResults(); }
     if (io_mode()==89) { return discover(true); }
     if (io_mode()==81) { return llvmPipeline(); }

@@ -4152,6 +4152,15 @@ byte count from the UTF-8 check of every private copy before starting
 the interpreter. A validator that exits successfully without a receipt
 cannot authorize lint or execution.
 
+The installed planner reads each pair of private files on descriptors 3
+and 4. These pairs are the manifest and directory listing, a worker's
+stdout and stderr, or an interpreter receipt and the original manifest.
+The final pass also reads the ordered results on descriptor 5. The
+launcher supplies a short header on stdin. Each planner invocation
+requires regular files within the shared 4 MiB input budget. A missing
+descriptor, a partial receipt or an extra byte invalidates that result.
+Embedded NULs cannot move a diagnostic from one stream to another.
+
 Both commands compare the manifest, directory inventory and source
 bytes before reporting. The planner requires a complete ordered set of
 interpreter results and every selected native result. Missing, duplicate
