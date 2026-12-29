@@ -948,6 +948,7 @@ void declare(i32 t, i32 k, i32 first, i32 last) {
     if (resultName(t) || lookup(t) != 0 ||
         ((k == STRUCT || k == ENUM || k == TYPE) && floatName(t) != 0)) {
         if (kind(first - 1) == PUB) { first = first - 1; }
+        diagnosticName(t);
         fail(302, start(first), finish(last));
     }
     // A library may omit main, but cannot bind that name to a non-function.
@@ -1718,7 +1719,7 @@ i32 resolveBase(i32 t, i32 scope, i32 depth, bool payload) {
     if (last != t) {
         if (s == 0 || io_get(SYMBOL, s) != IMPORT) { fail(301, start(t), finish(last)); }
         s = lookupIn(last, io_get(SYMBOL, io_get(VALUE, s)));
-        if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(t), finish(last)); }
+        if (s == 0 || io_get(PUBLIC, s) == 0) { diagnosticName(last); fail(301, start(t), finish(last)); }
     }
     if (s == 0) { reject(301, t); }
     if (!alias(s) && kind(s - 1) != ENUM && kind(s - 1) != STRUCT) { fail(400, start(t), finish(last)); }
@@ -2891,7 +2892,14 @@ void skipGroup() {
             skipBlock();
             fail(400, start(first), finish(at() - 1));
         }
-        if (k == 0 || k == 123 || k == 125 || k == 59) { reject(100, at()); }
+        if (k == 0 || k == 123 || k == 125 || k == 59) {
+            // A malformed header can fail before module discovery,
+            // when a complete declaration recovery is not yet possible.
+            if (k==123 && at()==opening+1 && (kind(opening-1)==ID || kind(opening-1)==62)) {
+                expectedSyntax(ID);
+            }
+            reject(100, at());
+        }
         if (k == 40) { depth = depth + 1; }
         if (k == 41) { depth = depth - 1; }
         advance();
@@ -4307,7 +4315,7 @@ i32 groupedInstance(i32 first,i32 name) {
         set(END,name,finish(member));
         set(RIGHT,name,s);
         s=lookupIn(member,io_get(SYMBOL,io_get(VALUE,s)));
-        if (s==0 || io_get(PUBLIC,s)==0) { reject(301,name); }
+        if (s==0 || io_get(PUBLIC,s)==0) { diagnosticName(member); reject(301,name); }
     }
     if (kind(name)==SLICE) { set(KIND,name,ID); }
     return applyInstance(name,s,last+1);
@@ -4459,6 +4467,7 @@ i32 primary() {
         i32 target = io_get(VALUE, s);
         s = lookupMember(member,target);
         if (s != 0 && io_get(PUBLIC, s) == 0) { s = 0; }
+        if (s == 0) { diagnosticName(member); }
         if (peek() == 123) { return construct(t, s); }
         if (s == 0) { reject(301, t); }
     }
@@ -24210,6 +24219,21 @@ const i32 JSON_ACTUAL=5130;
 const i32 JSON_TOKEN=5131;
 const i32 JSON_TOKEN_START=5132;
 const i32 JSON_LEXICAL=5133;
+const i32 JSON_NAME=5135;
+const i32 JSON_PATH_LAST=5136;
+
+// Save checked name tokens separately from the span of a qualified
+// expression or a declaration. Only a failure can set these slots.
+void diagnosticName(i32 token) {
+    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_NAME,token); }
+}
+
+void diagnosticPath(ModulePath path) {
+    if (sourceDetail()) {
+        diagnosticName(path.first);
+        set(VM_FRAME,jsonTable()+JSON_PATH_LAST,path.last);
+    }
+}
 bool jsonDiscovery() { return io_mode()==CHECK_JSON && (io_async(-2,0)<=51 || coreJson() || taskJson()); }
 
 // VM_LOW retains the parent descriptor from discovery. The
@@ -24693,6 +24717,81 @@ void typeFailureMessage(i32 reason) {
     }
 }
 
+void missingFacility(i32 first,i32 last) {
+    /*  unavailable on  */ irText2(7050850376307423904,144546924688994);
+    if (coreArm()) { /* aarch64-linux-gnu */ irText2(7807783485971411169,66352481052751721); }
+    else { /* x86_64-pc-linux-gnu */ irText3(7196951918033083512,7984521256275441197,117); }
+    if (coreJson()) { /*  (freestanding).  */ irText2(7055398089310966816,18218145279537774); }
+    else { /*  (hosted).  */ irText2(3011104570429019168,4142); }
+    if (last==first+2) {
+        if (word(last, /* fs */ 102115000,0)==1) {
+            if (coreJson()) { /* Filesystem access requires a host. Pass bytes to bytes_main and parse with std.io */ irText6(7343629156388385990,2371091526323818605,2371030401997894386,5782828248517447777,8343995616956578273,8343995616956512800); irText3(7268111638442047199,7633182657372256288,8057708460812809332); }
+            else { /* Filesystem API unavailable. Use --input-file with an async reader for file input */ irText6(7343629156388385990,7052026807273410669,3371985653584261366,7985644556366178976,2363179578781678320,7008088147009287415); irText3(7260813677781826803,7623612953740720485,65820644078007020); }
+            return;
+        }
+        if (word(last, /* net */ 110101116,0)==1) {
+            if (coreJson()) { /* Network transport unavailable. Supply bytes from the host to std.http or std.ws */ irText6(8377169844943794894,2371650425351549170,7116728984281839477,7845767174526055148,7368398267454361721,7512451985771821042); irText3(8423564735669942767,8277197782316095332,509876717304224); }
+            else { /* Socket API unavailable. Use --input-tcp with a connected descriptor for async input */ irText6(5801344020562638803,7841760592437006409,7342931188500869473,3308412375784969888,2364903617550103028,8414860965819502689); irText4(7630663053969207909,2370511000590613104,8132837948327360993,14965); }
+            return;
+        }
+        if (word(last, /* time */ 116105109,101000000)==1) {
+            if (coreJson()) { /* Clock unavailable. Pass elapsed ticks from the host */ irText6(7052026816440825411,3371985653584261366,7050830549970610208,7766360396861635056,7559436487278301299,4016834220133); }
+            else { /* Wall clock unavailable. Use sleep_ticks for virtual delays */ irText6(7196667654040137943,7841760592437006443,7342931188500869473,7631771258614135200,8521315713667626467,7334256467798473065); irText(243167468); }
+            return;
+        }
+        if (longWord(last, /* process */ 112114111,99101115,115000000)==1) {
+            /* Process creation unavailable. Launch child processes in the embedding host */ irText6(7152225962304469328,8449240528424825586,7837819601285918958,7550209656736978789,8277760317782110624,7584571049287184879); irText3(7123451090181099630,8057084039656976997,14963);
+            return;
+        }
+        if (word(last, /* sync */ 115121110,99000000)==1) {
+            /* Thread synchronization unavailable. Use std.channels for a single coordinator */ irText6(8783852322946856020,7058732120488423918,8557890055985427700,2332186647132320993,7160041328931862997,7368398503923134696); irText3(7484322435830397295,7622847590562280172,30836338926);
+            return;
+        }
+    }
+    /* Use c100 capabilities --target with this target to list installed modules */ irText6(2333077423481518549,8418269276816552163,8269683597537768169,2364903617550168807,7486539085670675572,8346209178045921893); irText3(7843449378409435252,7339133630241321573,115);
+}
+
+// Print only bounded identifier bytes and parsed separators. Skip
+// comments, whitespace and all bytes outside the original tokens.
+bool nameMessage(i32 code) {
+    i32 token=io_get(VM_FRAME,jsonTable()+JSON_NAME);
+    if (token==0) { return false; }
+    i32 last=io_get(VM_FRAME,jsonTable()+JSON_PATH_LAST);
+    if (last==0) {
+        if (!unresolvedIdentifier(start(token),finish(token))) { return false; }
+        if (code==301) {
+            /* Unknown public name ' */ irText3(8088952834711287637,7909368807040954741,643173);
+            certReportName(token); irByte(39);
+            return true;
+        }
+        if (code==302) {
+            /* Name ' */ irText(1348833341646);
+            certReportName(token);
+            /* ' is reserved or already visible */ irText4(7343004371014799399,7008106220223036274,7632620390551484780,27340092659);
+            return true;
+        }
+        return false;
+    }
+    if (code==200 && (last==token || word(token,115116100,0)!=1)) { return false; }
+    if (last<token || finish(last)-start(token)>4096) { return false; }
+    i32 i=token;
+    while (i<=last) {
+        if (!unresolvedIdentifier(start(i),finish(i))) { return false; }
+        i=i+2;
+    }
+    if (code==301) { /* Cannot find module  */ irText3(7623613022478250179,7339133630241321582,32); }
+    if (code==302) { /* Project file shadows toolchain module  */ irText5(7368402592723630416,8055118148415354473,7550200658327517687,7848528948556969185,4197); }
+    if (code==303) { /* Import cycle through  */ irText3(8774845678032271049,8493730929189680739,537703); }
+    i=token;
+    while (i<=last) {
+        if (i>token) { irByte(46); }
+        certReportName(i);
+        i=i+2;
+    }
+    if (code==200) { missingFacility(token,last); }
+    return true;
+}
+
 void jsonMessage(i32 code,i32 first,i32 end) {
     if ((code==600 || code==200) && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)!=0) {
         coreOperationMessage(io_get(VM_FRAME,JSON_CORE_OPERATION));
@@ -24735,6 +24834,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     }
     if (code==1) { /* Invalid source bytes or token */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(111117114); irChars(99101032); irChars(98121116); irChars(101115032); irChars(111114032); irChars(116111107); irChars(101110000); return; }
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
+    if ((code==200 || (code>=301 && code<=303)) && sourceDetail() && nameMessage(code)) { return; }
     if (code==200) { /* Unsupported construct or compiler limit */ irChars(85110115); irChars(117112112); irChars(111114116); irChars(101100032); irChars(99111110); irChars(115116114); irChars(117099116); irChars(32111114); irChars(32099111); irChars(109112105); irChars(108101114); irChars(32108105); irChars(109105116); return; }
     if (code==301 && coreJson() && io_get(VM_FRAME,JSON_CORE_OPERATION)==ENTRY) {
         /* Missing freestanding entry main, bytes_main or transform_main */
@@ -31170,10 +31270,10 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             child = io_get(LINK, child);
         }
         if (child != 0) {
-            if (io_get(OPERAND, child) == 0) { fail(303, start(clause), finish(resume - 1)); }
+            if (io_get(OPERAND, child) == 0) { diagnosticPath(path); fail(303, start(clause), finish(resume - 1)); }
         } else {
             i32 offset = loadPath(path, false);
-            if (offset < 0) { fail(-offset, start(clause), finish(resume - 1)); }
+            if (offset < 0) { diagnosticPath(path); fail(-offset, start(clause), finish(resume - 1)); }
             if (m==1 && editorProject()) { editorEdge(offset,start(clause),finish(resume-1)); }
             if (io_mode()==CHECK_JSON || namedEntry()) { jsonDependency(offset,path); }
             if (editorOverlay()) { editorDependency(offset,path); }
@@ -31563,7 +31663,7 @@ void collectTemplates() {
         bool exported = peek() == PUB;
         if (exported) { advance(); }
         // Modules without an import list skip the structural scan.
-        if (peek()==IMPORT) { reject(100,at()); }
+        if (peek()==IMPORT) { expectedSyntax(ID); reject(100,at()); }
         if (peek() == C_IMPORT) { skipImport(exported); continue; }
         if (peek() == ENUM || peek() == TYPE || peek() == STRUCT) {
             skipType();
@@ -32034,7 +32134,7 @@ void discoverCalls(i32 depth,i32 parentItem) {
             i32 qualifier = lookup(base);
             if (qualifier == 0 || io_get(SYMBOL, qualifier) != IMPORT) { reject(400, site); }
             s = lookupIn(name, io_get(SYMBOL, io_get(VALUE, qualifier)));
-            if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(base), finish(name)); }
+            if (s == 0 || io_get(PUBLIC, s) == 0) { diagnosticName(name); fail(301, start(base), finish(name)); }
         }
         if (s == 0) { reject(301, name); }
         if (io_get(SYMBOL, s) != TEMPLATE) { badApplication(site); }
@@ -32501,6 +32601,25 @@ void recoverDeclaration() {
     else { syntaxBlock(); }
 }
 
+// Declaration collection skips bodies. Recover a missing expectation
+// only when the syntax walk independently identifies the original site.
+// A malformed declaration cannot consume the following declaration.
+void refineSyntax(i32 first,i32 limit,i32 begin) {
+    i32 old=io_get(VM_FRAME,jsonTable()+JSON_TOKEN);
+    i32 site=io_get(VM_FRAME,jsonTable()+JSON_TOKEN_START);
+    set(VM_FRAME,jsonTable()+JSON_TOKEN,0);
+    save(CURSOR,first); save(DEPTH,0); save(POLLING,0);
+    save(RETRY_SYNTAX,-limit); save(DIAGNOSTIC_SITE,0);
+    i32 saved=kind(limit);
+    set(KIND,limit,0);
+    recoverDeclaration();
+    set(KIND,limit,saved);
+    if (reg(DIAGNOSTIC_SITE)==0 || start(reg(DIAGNOSTIC_SITE))!=begin || io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==0) {
+        set(VM_FRAME,jsonTable()+JSON_TOKEN,old);
+        set(VM_FRAME,jsonTable()+JSON_TOKEN_START,site);
+    }
+}
+
 // Synchronize like the independent bootstrap: consume through either
 // a top-level semicolon or the closing brace and optional semicolon.
 // Limit the report to 100 declarations with errors in this file.
@@ -32536,16 +32655,7 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
         // diagnostic for a file that previously had one EOF report.
         if (begin==start(eof)) {
             if (next==eof) {
-                i32 old=io_get(VM_FRAME,jsonTable()+JSON_TOKEN);
-                i32 site=io_get(VM_FRAME,jsonTable()+JSON_TOKEN_START);
-                set(VM_FRAME,jsonTable()+JSON_TOKEN,0);
-                save(CURSOR,first); save(DEPTH,0); save(POLLING,0);
-                save(RETRY_SYNTAX,-eof); save(DIAGNOSTIC_SITE,0);
-                recoverDeclaration();
-                if (reg(DIAGNOSTIC_SITE)!=eof || io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==0) {
-                    set(VM_FRAME,jsonTable()+JSON_TOKEN,old);
-                    set(VM_FRAME,jsonTable()+JSON_TOKEN_START,site);
-                }
+                refineSyntax(first,eof,begin);
                 jsonDiagnostic(original,begin,end,0,0,0,noAccuracy(),0);
                 return;
             }
@@ -32555,6 +32665,9 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
         // Signature collection may have failed after an earlier
         // broken body. Keep the actual fault in its source position.
         if (start(first)<=begin && begin<start(next)) {
+            if (original==100 && io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==0 && io_read(begin)==123) {
+                refineSyntax(first,next,begin);
+            }
             if (count>0) { irByte(44); }
             jsonDiagnostic(original,begin,end,0,0,0,noAccuracy(),0);
             count=count+1;
@@ -32589,7 +32702,7 @@ void syntaxDeclarations(bool bound) {
             advance();
             if (peek()==0) { expectedSyntax(ID); reject(100,at()); }
         }
-        if (peek()==IMPORT) { reject(100,at()); }
+        if (peek()==IMPORT) { expectedSyntax(ID); reject(100,at()); }
         if (peek()==TYPE || peek()==ENUM || peek()==STRUCT) {
             if (bound) { skipType(); continue; }
             // Before resolution no declaration has an end pointer.

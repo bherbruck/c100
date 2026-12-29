@@ -1727,6 +1727,56 @@ def manifest_diagnostics(cli, zero):
     print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
 
 
+def imported_names(cli, zero):
+    """Use original spans, but print only checked tokens, never intervening source."""
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        dep = root / "memberlib.c100"
+
+        def compare(body, messages, entry="@entry.c100"):
+            path = root / entry
+            path.write_text(body)
+            a, b = (json.loads(run(tool, "check", path, "--json", "--root", root, status=1))
+                    for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            assert [d["message"] for d in a["diagnostics"]] == messages, a
+
+        dep.write_text("module memberlib; i32 value(){return 1;}")
+        compare('module app; import memberlib; i32 main(){return memberlib /* "λ" */ .value();}',
+                ["Unknown public name 'value'"])
+        compare("module app; import memberlib; memberlib.Absent main(){return 0;}",
+                ["Unknown public name 'Absent'"])
+        compare("module app; import memberlib; i32 main(){return memberlib.id::<i32>(4);}",
+                ["Unknown public name 'id'"])
+        compare('module app; import unavailable /* "λ" */ . api;', ["Cannot find module unavailable.api"])
+        compare("module app; import app;", ["Import cycle through app"])
+        compare("module app; i32 dup(){return 1;} i32 dup(){return 2;}",
+                ["Name 'dup' is reserved or already visible"])
+
+        compare("module app; pub import late;", ["Expected identifier"])
+        compare("module app; import absent; i32 f(){return 0;} import late;", ["Expected identifier"])
+        dep.write_text("module memberlib; pub i32 partial( {")
+        compare("module app; import memberlib;", ["Expected identifier"])
+
+        # Target-specific advice must follow the actual compilation mode.
+        entry = root / "probe.c100"
+        for module in ("fs", "time", "process", "sync", "absent", "nested.fs"):
+            entry.write_text(f'module probe; import std /* "λ" */ . {module};')
+            for flags in ((), ("--freestanding",), ("--freestanding", "--target", "aarch64-linux-gnu")):
+                args = ("check", entry, "--root", root, "--json", *flags)
+                a, b = (json.loads(run(tool, *args, status=1)) for tool in (zero, cli))
+                assert a == b and a["diagnostics"][0]["code"] == "E0200", (module, flags, a, b)
+
+        (root / "frameleaf.c100").write_text("module frameleaf; pub T fail<T>(T x){return missing;}")
+        (root / "framecaller.c100").write_text(
+            "module framecaller; import frameleaf; pub T wrap<T>(T x){return frameleaf.fail::<T>(x);}")
+        body = "module app; import framecaller; i32 main(){return framecaller.wrap::<i32>(1);}"
+        frames = ["While specializing 'wrap'", "While specializing 'fail'", "Unknown name 'missing'"]
+        compare(body, frames)
+        compare(body, frames[1:] + frames[:1], "main.c100")
+    print("Installed import names and specialization frames matched the bootstrap")
+
+
 def incomplete_files(cli, zero):
     """The parser must retain the original error and its file while editing."""
     def compare(src, *args):
@@ -1762,6 +1812,13 @@ def incomplete_files(cli, zero):
         dep.write_text("module dep; pub i32 f(){return 1;}")
         assert before == compare(src, "--root", root)
         src.write_text("module entry; import dep;")
+        for header, expected in (("pub i32 f( {", "Expected identifier"),
+                                 ("i32 f<T>( {", "Expected identifier"),
+                                 ("i32 f(i32[ {", "Expected positive array length")):
+            dep.write_text("module dep; /* λ */ " + header + "} i32 g(){return 2;}")
+            row = compare(src, "--root", root)
+            assert row["file"] == str(dep) and row["message"] == expected, row
+            assert dep.read_bytes()[row["start"]:row["end"]] == b"{", row
         dep.write_text("module dep; /* λ */ pub struct R{")
         row = compare(src, "--root", root)
         assert row["file"] == str(dep) and row["start"] == len(dep.read_bytes()), row
@@ -2265,6 +2322,7 @@ if __name__ == "__main__":
     guarded_checks(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
+    imported_names(args.cli.resolve(), args.zero.resolve())
     incomplete_files(args.cli.resolve(), args.zero.resolve())
     ownership_messages(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())

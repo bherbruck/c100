@@ -1,11 +1,13 @@
 """Exercise both parity gates without building a compiler."""
 from collections import Counter
 from copy import deepcopy
+from unittest.mock import patch
+from subprocess import CompletedProcess
 import json
 from pathlib import Path
 import unittest
 
-from test_seed_parity import enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
+from test_seed_parity import check, enforce_baseline, import_cases, isolated_files, TREES, symbol_rows
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 LITERALS = json.loads((DOCS / "check-parity.json").read_bytes())
@@ -162,32 +164,72 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "imported " + group):
                     enforce_baseline(IMPORTS, report)
 
+    def test_imported_specializations(self):
+        source = Path("/example/main.c100")
+        files = {"main.c100": b"call()", "lib.c100": b"other()"}
+        frame = dict(code="E0400", file=str(source), severity="error", start=0, end=4,
+                     message="While specializing 'call'")
+        cause = dict(frame, file="/example/lib.c100", message="invalid type", end=7)
+
+        def inspect():
+            args = ["compiler", "check", source]
+            data = dict(ok=False, schema=1, revision="abc", diagnostics=[frame, cause])
+            result = CompletedProcess(args, 1, json.dumps(data).encode(), b"")
+            contexts, messages = [], []
+            with patch("subprocess.run", return_value=result):
+                revision, primary = check(args, files=files, specializations=contexts, primary=messages)
+            self.assertEqual((revision, primary), ("abc", ("E0400", "lib.c100", 0, 7)))
+            self.assertEqual(messages, ["invalid type"])
+            return contexts
+
+        self.assertEqual(inspect(), [(0, "main.c100", 0, 4, frame["message"])])
+        frame["file"] = cause["file"]
+        self.assertEqual(inspect(), [(0, "lib.c100", 0, 4, frame["message"])])
+        frame["end"] = 8
+        with self.assertRaises(AssertionError):
+            inspect()
+        frame.update(end=4, file="/example/missing.c100")
+        with self.assertRaises(AssertionError):
+            inspect()
+
+    def test_caller_frame_coverage(self):
+        for original in (LITERALS, IMPORTS):
+            previous = deepcopy(original)
+            previous["callerFrames"] = {"inputs": 1, "callers": 2}
+            for key in previous["callerFrames"]:
+                report = deepcopy(previous)
+                report["callerFrames"][key] -= 1
+                with self.assertRaisesRegex(SystemExit, "callerFrames coverage for " + key):
+                    enforce_baseline(previous, report)
+
     def test_primary_messages(self):
-        previous = deepcopy(LITERALS)
-        previous["primaryMessages"] = {"E0001": 2, "E0100": 5, "E0400": 7}
-        for code in previous["primaryMessages"]:
-            report = deepcopy(previous)
-            report["primaryMessages"][code] -= 1
-            with self.assertRaisesRegex(SystemExit, "primaryMessages coverage for " + code):
-                enforce_baseline(previous, report)
+        for original in (LITERALS, IMPORTS):
+            previous = deepcopy(original)
+            previous["primaryMessages"] = {"E0001": 2, "E0100": 5, "E0400": 7}
+            for code in previous["primaryMessages"]:
+                report = deepcopy(previous)
+                report["primaryMessages"][code] -= 1
+                with self.assertRaisesRegex(SystemExit, "primaryMessages coverage for " + code):
+                    enforce_baseline(previous, report)
 
     def test_message_inventory(self):
-        previous = deepcopy(LITERALS)
-        entry = dict(origin="test.py:12", sha256="1" * 64, code="E0400",
-                     reference="depth 48", standalone="tagged depth 32")
-        previous["messageDifferences"] = [entry]
-        report = deepcopy(previous)
-        del report["messageDifferences"]
-        with self.assertRaisesRegex(SystemExit, "Missing primary"):
-            enforce_baseline(previous, report)
-        for field in ("sha256", "code", "reference", "standalone"):
-            report["messageDifferences"] = [{**entry, field: "different"}]
-            with self.assertRaisesRegex(SystemExit, "New primary"):
+        for original in (LITERALS, IMPORTS):
+            previous = deepcopy(original)
+            entry = dict(origin="test.py:12", sha256="1" * 64, code="E0400",
+                         reference="depth 48", standalone="tagged depth 32")
+            previous["messageDifferences"] = [entry]
+            report = deepcopy(previous)
+            del report["messageDifferences"]
+            with self.assertRaisesRegex(SystemExit, "Missing primary"):
                 enforce_baseline(previous, report)
-        report["messageDifferences"] = [{**entry, "origin": "test.py:38"}]
-        enforce_baseline(previous, report)
-        report["messageDifferences"] = []
-        enforce_baseline(previous, report)
+            for field in ("sha256", "code", "reference", "standalone"):
+                report["messageDifferences"] = [{**entry, field: "different"}]
+                with self.assertRaisesRegex(SystemExit, "New primary"):
+                    enforce_baseline(previous, report)
+            report["messageDifferences"] = [{**entry, "origin": "test.py:38"}]
+            enforce_baseline(previous, report)
+            report["messageDifferences"] = []
+            enforce_baseline(previous, report)
 
     def test_outcomes(self):
         for baseline, section, key in (

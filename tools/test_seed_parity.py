@@ -178,6 +178,16 @@ def import_cases():
                 yield "literal", label, files
 
 
+def compare_wording(code, messages, actual_messages, origin, digest, wording, wording_gaps):
+    assert len(messages) == len(actual_messages) == 1
+    if messages == actual_messages:
+        wording[code] += 1
+    else:
+        assert code not in ("E0001", "E0100"), (origin, actual_messages, messages)
+        wording_gaps.append(dict(origin=origin, sha256=digest.hex(), code=code,
+                                 reference=messages[0], standalone=actual_messages[0]))
+
+
 def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     emission, execution = Counter(), Counter()
     debug, optimized = Counter(), Counter()
@@ -186,6 +196,9 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     outcomes = {"reference": Counter(), "standalone": Counter()}
     tasks = Counter()
     binding_totals = Counter()
+    frames = Counter()
+    wording = Counter()
+    wording_gaps = []
     changed_revisions = 0
     token_totals = Counter()
     libraries = Counter()
@@ -217,8 +230,19 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                 target.write_bytes(data)
             args = ["check", root / ENTRY, "--root", root, "--json"]
             try:
-                revision, expected = check([zero, *args], files=files)
-                actual, got = check([cli, *args], files=files)
+                contexts, messages = [], []
+                actual_contexts, actual_messages = [], []
+                revision, expected = check([zero, *args], files=files,
+                                           specializations=contexts, primary=messages)
+                actual, got = check([cli, *args], files=files,
+                                    specializations=actual_contexts, primary=actual_messages)
+                assert actual_contexts == contexts, (origin, actual_contexts, contexts)
+                if contexts:
+                    frames["inputs"] += 1
+                    frames["callers"] += len(contexts)
+                if expected and expected == got:
+                    compare_wording(expected[0], messages, actual_messages, origin, digest,
+                                    wording, wording_gaps)
                 data = files[ENTRY]
                 compare_tokens(zero, cli, root / ENTRY, data, origin, token_totals)
                 if opt and expected is None and got is None:
@@ -274,7 +298,11 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
     print("Check outcomes", json.dumps(outcomes, sort_keys=True), "revision mismatches", changed_revisions)
     report = dict(schema=1, mode="imports", installedCLI=True, corpusSHA256=corpus.hexdigest(),
                 inputs=len(seen), counts=counts, groups=groups, outcomes=outcomes,
-                revisionMismatches=changed_revisions, gaps=gaps)
+                revisionMismatches=changed_revisions, gaps=gaps,
+                primaryMessages=wording, messageDifferences=wording_gaps, callerFrames=frames)
+    assert sum(wording.values()) + len(wording_gaps) == counts["rejected"]
+    print("Matching imported primary messages", json.dumps(wording, sort_keys=True))
+    print("Different imported primary messages", len(wording_gaps))
     assert sum(token_totals[k] for k in ("accepted", "rejected")) == report["inputs"]
     report["tokens"] = token_totals
     if opt:
@@ -348,8 +376,13 @@ def check(argv, data=None, *, files=None, specializations=None, primary=None):
             # compare the single-error stream against the actual failure.
             for i, d in enumerate(diagnostics):
                 if d["code"] == "E0400" and d["message"].startswith("While specializing '"):
-                    assert d["severity"] == "error" and d["file"] == str(argv[2]), d
-                    specializations.append((i, d["start"], d["end"], d["message"]))
+                    assert d["severity"] == "error", d
+                    name = str(Path(d["file"]).relative_to(argv[2].parent))
+                    if files is None:
+                        assert d["file"] == str(argv[2]), d
+                    else:
+                        assert name in files and 0 <= d["start"] <= d["end"] <= len(files[name]), d
+                    specializations.append((i, name, d["start"], d["end"], d["message"]))
             if specializations:
                 frames = {f[0] for f in specializations}
                 first = next(d for i, d in enumerate(diagnostics) if i not in frames)
@@ -680,6 +713,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     gaps = []
     corpus = hashlib.sha256()
     groups = {name: Counter() for name in (*TREES.values(), "literal")}
+    frames = Counter()
     wording = Counter()
     wording_gaps = []
     for origin, data in sources():
@@ -697,15 +731,11 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
             actual_revision, diagnostic = check([cli, "check", source, "--json"],
                                                 specializations=actual_contexts, primary=actual_messages)
             if expected and expected == diagnostic:
-                assert len(messages) == len(actual_messages) == 1
-                code = expected[0]
-                if messages == actual_messages:
-                    wording[code] += 1
-                else:
-                    assert code not in ("E0001", "E0100"), (origin, actual_messages, messages)
-                    wording_gaps.append(dict(origin=origin, sha256=digest.hex(), code=code,
-                                             reference=messages[0], standalone=actual_messages[0]))
+                compare_wording(expected[0], messages, actual_messages, origin, digest, wording, wording_gaps)
             assert actual_contexts == contexts, (origin, actual_contexts, contexts)
+            if contexts:
+                frames["inputs"] += 1
+                frames["callers"] += len(contexts)
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
         main, names = False, []
@@ -750,6 +780,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     if cli:
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
+        report["callerFrames"] = frames
         report["primaryMessages"] = wording
         report["messageDifferences"] = wording_gaps
         assert sum(wording.values()) + len(wording_gaps) == counts["rejected"]
@@ -821,6 +852,7 @@ def enforce_baseline(previous, report):
         if after - before:
             raise SystemExit(f"New primary diagnostic differences {list((after - before).keys())}")
     metrics = {
+        "callerFrames": ("inputs", "callers"),
         "primaryMessages": previous.get("primaryMessages", {}).keys(),
         "tokens": ("accepted", "rejected", "spans"),
         "libraryLLVM": ("verified", "explicitAdapter"),
