@@ -248,6 +248,8 @@ destination. Private futex waits sleep at most 20 ms per attempt so a
 lost wake or unexpected worker exit cannot strand an owner asleep
 on the command word. Wakeups convey no data. Only the atomic phase
 and TID authorize progress. An interrupted wait rechecks both.
+An interrupted wake drops that hint, so a sequence of interruptions
+cannot trap either side in a wake retry loop during shutdown.
 
 A shared atomic counter assigns each index once. Cancellation or a
 checked trap stops new claims. Already claimed jobs finish. The
