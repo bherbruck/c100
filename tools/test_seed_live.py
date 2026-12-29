@@ -412,6 +412,7 @@ def live_token_edits(folder):
             run = subprocess.run([cli, "live", src], input=b"call main\nquit\n",
                                  env={"PATH": ""}, capture_output=True, timeout=15)
             rows = list(map(json.loads,run.stdout.splitlines()))
+            assert rows and run.returncode == (0 if rows[0]["ok"] else 1), run.stderr
             if rows[0]["ok"]:
                 return rows[1]["value"]
             return rows[0]["diagnostics"][0]
@@ -470,6 +471,46 @@ def live_token_edits(folder):
                     assert ask(f"reload {rev}")["revision"] == rev+1
                     assert ask("call main")["value"] == 17
                     assert ask("call target")["value"] == 32
+
+            # Rejoin just before EOF. Moving a short suffix to the right
+            # overwrites part of the new expression before it is rescanned.
+            # Exercise the 128-token limit, undo, then the 129-token fallback.
+            prefix = b"module shift;" + b" "*16384 + b"i32 main(){return "
+            suffix = b"/*" + b"x"*180 + b"*/;}"
+            src.write_bytes(prefix + b"1" + suffix)
+            extended = b"1+"*64 + b"2"
+            cases = ((extended, 66), (b"3", 3), (b"-" + extended, 64))
+            with live_session(cli, src, *backend) as ask:
+                for rev, (expr, value) in enumerate(cases, 1):
+                    text = prefix + expr + suffix
+                    assert cold(text) == value
+                    assert ask(f"reload {rev}")["revision"] == rev+1
+                    assert ask("call main")["value"] == value
+                expected = cold(text + b"/*")
+                assert expected == {"code": "E0001", "start": len(text), "end": len(text)+2}, expected
+                rejected = ask("reload 4", False)
+                assert rejected["revision"] == 4 and rejected["diagnostics"] == [expected], rejected
+                assert ask("call main")["value"] == 64
+
+        # One VM session at the token cap. Empty blocks give an overlapping
+        # tail without exhausting the instruction budget. The program starts
+        # with 23 + 2*262067 tokens and the first edit adds exactly 128.
+        head = b"module cap;i32 edit(){return "
+        tail = b";}i32 main(){" + b"{}"*262067 + b"return edit();}"
+        src.write_bytes(head + b"1" + tail)
+        with live_session(cli, src) as ask:
+            expr = b"1+"*64 + b"2"
+            assert cold(head + expr + tail) == 66
+            assert ask("reload 1")["revision"] == 2
+            over = head + b"-" + expr + tail
+            expected = cold(over)
+            assert expected == {"code": "E0100", "start": len(over)-1, "end": len(over)}, expected
+            rejected = ask("reload 2", False)
+            assert rejected["revision"] == 2 and rejected["diagnostics"] == [expected], rejected
+            assert ask("call main")["value"] == 66
+            assert cold(head + b"3" + tail) == 3
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main")["value"] == 3
     print("Lexical reuse matched fresh scans, boundaries, spans and failed reloads")
 
 
