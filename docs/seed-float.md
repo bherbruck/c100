@@ -417,9 +417,9 @@ also checks separate and fused rounding in a statically linked program.
 ## Intermediate arithmetic NaNs
 
 For direct scalar arithmetic, the emitter can omit the canonical NaN
-selection on an internal edge of a same-format expression. It admits
-only a binary sum, difference, product or quotient that feeds another
-such operation or a comparison directly. Each instruction keeps its
+selection on an internal edge of a same-format expression. The basic
+rule admits a binary sum, difference, product or quotient that feeds
+another such operation or a comparison directly. Each instruction keeps its
 declared precision and original evaluation order. There is no
 reassociation or implicit fusion.
 
@@ -447,7 +447,23 @@ borrow, closure capture, other assignment or second ordinary read
 forces eager packing for the entire binding, including earlier writes
 and loop backedges. A copied or reconstructed input NaN therefore
 keeps its own payload. No runtime tag travels with a value or crosses
-the ABI. See the [mesh and geometry measurements](../bench/mesh-locals.md).
+the ABI. See the [initial measurements](../bench/mesh-locals.md).
+
+Direct C exports can also look through `abs` on an internal edge.
+Clearing the sign preserves the NaN class. If the result goes straight
+to arithmetic or comparison, only that class matters for a NaN.
+The absolute value still executes with its original environment guard.
+
+For a private magnitude such as `f64 y = abs(x)` with an eligible
+arithmetic source, the emitter counts this use as an observation of
+`x`. A separate frame constant allows the store to skip the selection
+only if **every** read of `y` is an internal edge. Any ordinary read,
+borrow, capture or opaque write to `y` restores observation of `x`
+before `abs` on all paths. If a later assignment disqualifies `x`,
+its arithmetic stores pack eagerly and observation passes through the
+stored bits. This matters on a loop backedge where `x` could now hold a
+signaling input NaN. A read of `y` never packs that input as an
+arithmetic result.
 
 For example, a branch that assigns `x=x*1.0` and an alternative
 that assigns `x=x/1.0` can merge before `read(x)`. The argument
