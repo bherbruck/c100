@@ -1622,13 +1622,17 @@ lock_inventory() {
     # The planner compares both root catalogues and every lock name.
     current=$({
         printf '\000K%s\000%s\n\000' "$actions" "$names" || exit 2
-        if [ "$actions" = 69 ]; then
+        if [ "$actions" = 69 ] || [ "$actions" = 277 ]; then
             directory_names "$base" || exit 2
         else
             printf '\000' || exit 2
         fi
-        directory_names "$pins"
-    } | "$bin/c100-plan" --scan-graph K) || fail 'project or lock inventory changed'
+        directory_names "$pins" || exit 2
+        if [ "$actions" = 277 ]; then matrix_tools "$matrix_before"; fi
+    } | "$bin/c100-plan" --scan-graph K) || {
+        if [ "$?" = 3 ]; then fail 'project test tools changed'; fi
+        fail 'project or lock inventory changed'
+    }
     [ "$current" = 1 ] || fail 'missing lock inventory check'
     while IFS= read -r name; do
         [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] &&
@@ -3150,12 +3154,11 @@ test_one() {
 # Use the project inventory verifier on the original directories.
 # A dependency lock excludes the test root, so compare those bytes too.
 matrix_tools() {
-    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"
+    if [ "$#" = 1 ]; then printf '%s\000' "$1" || return 2; fi
+    entry_batch --dereference "$bin/c100" "$bin/c100-ir" "$bin/c100-plan" && printf +
 }
 matrix_current() (
-    current_tools=$(matrix_tools) && [ "$current_tools" = "$matrix_before" ] ||
-        fail 'project test tools changed'
-    actions=69
+    actions=277
     lock_inventory
     while IFS= read -r name; do
         cmp -s -- "$base/$name" "$work/inputs/$name" || fail 'project test changed'
@@ -3165,7 +3168,6 @@ $names
 EOF
 )
 matrix_inputs() {
-    matrix_before=$(matrix_tools) || fail 'cannot inspect project test tools'
     scratch
     mkdir "$work/inputs" "$work/pins"
     if [ -z "$pins" ]; then pins=$work/pins; fi
@@ -3191,8 +3193,11 @@ EOF
 case $project/$actions in
     '62/277'|'62/277 '*)
         plan=${actions#277 }
-        engines=$(printf '\000n%s\000' "$plan" | "$bin/c100-plan" --interpret) ||
-            fail 'incomplete project test plan'
+        schedule=$({ printf '\000m%s\000' "$plan" && matrix_tools; } |
+            "$bin/c100-plan" --interpret) || fail 'incomplete project test plan or tool observation'
+        engines=${schedule%%|*}
+        matrix_before=${schedule#*|}
+        case $matrix_before in *+) ;; *) fail 'missing project test tools' ;; esac
         [ "$engines" = 'VM O0 O2' ] || fail 'invalid project test schedule'
         matrix_inputs
         for engine in $engines; do
@@ -3214,7 +3219,14 @@ EOF
         (actions=69; base=$work/inputs; pins=$work/pins; lock_receipts V) > /dev/null ||
             fail 'project test graph changed'
         matrix_current
-        printf '\000N%s\000%s\000' "$total" "$outcomes" | "$bin/c100-plan" --interpret
+        # Check tool identity once more after the final source and lock
+        # comparisons. Never put raw stat output in a shell variable.
+        { printf '\000M' && matrix_tools "$matrix_before" && printf '%s\000%s\000' "$total" "$outcomes"; } |
+            "$bin/c100-plan" --interpret || {
+                result=$?
+                if [ "$result" = 3 ]; then fail 'project test tools changed'; fi
+                exit "$result"
+            }
         exit 0 ;;
 esac
 if [ "$project" = 62 ]; then

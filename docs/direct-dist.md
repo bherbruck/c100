@@ -800,9 +800,20 @@ rejected source at this point exits 1 without starting a test. Missing
 or unsafe inputs exit 2. Once testing starts, individual failures and
 tool errors do not skip later passes. Tool errors take priority in the
 exit status. The planner requires exactly three outcomes per test.
-The adapter rechecks the installed driver, planner, compiler, directory
-identities, input bytes and complete locked graphs before printing the
-totals. A detected change at this point exits 2 without a summary.
+
+The C100 planner checks the installed driver, compiler and planner
+alongside the schedule and each inventory. It requires three named
+GNU `stat` records in order, all nonempty regular files under the same
+installation prefix. It compares device, inode, mode, link count, size
+and nanosecond modification and change times. Missing, partial or
+failed observations cannot authorize execution. Tool names may include
+newlines because the adapter passes NUL-terminated paths directly to
+the planner.
+
+Before reporting totals, the adapter rechecks directory identities,
+input bytes and complete locked graphs. The planner checks the tools
+once more after the final source and lock comparisons. A detected change
+exits 2 without a summary. The checks cannot freeze the filesystem.
 Keep the project and toolchain stable through completion.
 
 ### Verify a project lock set
