@@ -1852,6 +1852,20 @@ esac
 exec "$REAL" "$@" < frame.$$
 ''')
     shim.chmod(0o700)
+    # Model both coreutils conventions and genuine publication errors.
+    mover = proxy / "mv"
+    mover.write_text("""#!/bin/sh
+if [ "$1" = -Tn ]; then
+    case "$EDIT" in
+        skip0|skip1) cp rival "$SLOT"; exit "${EDIT#skip}" ;;
+        invalid) printf unrelated > "$SLOT"; exit 1 ;;
+        failed) exit 1 ;;
+    esac
+fi
+exec "$MV" "$@"
+""")
+    mover.chmod(0o700)
+    env = dict(os.environ, MV=shutil.which("mv"), PATH=f"{proxy}:{os.environ['PATH']}")
     src, out, cache = root / "main.c100", root / "artifact", root / "cache"
     slot = cache / "c100-proof-34"
     text = (folder / "examples/midpoint.c100").read_text()
@@ -1861,7 +1875,7 @@ exec "$REAL" "$@" < frame.$$
         out.write_bytes(b"previous")
         result = subprocess.run([cli, "prove", src, "--json", "--proof-cache", cache,
                                  "--certify", "midpoint", "-o", out], cwd=root, timeout=15,
-                                env=dict(os.environ, EDIT=change, REAL=str(real), SLOT=str(slot)),
+                                env=dict(env, EDIT=change, REAL=str(real), SLOT=str(slot)),
                                 capture_output=True)
         assert result.returncode == status, (change, result)
         if status:
@@ -1878,10 +1892,15 @@ exec "$REAL" "$@" < frame.$$
     issue("", 130)
     rival = slot.read_bytes()
     slot.rename(root / "rival")
-    for change in ("early", "late"):
+    for change in ("early", "late", "skip0", "skip1"):
         issue(change)
         assert slot.read_bytes() == rival
         slot.unlink()
+    issue("failed", status=2)
+    assert not slot.exists()
+    issue("invalid", status=2)
+    assert slot.read_bytes() == b"unrelated"
+    slot.unlink()
     issue("", 66)
     prior = slot.read_bytes()
     issue("replace")
