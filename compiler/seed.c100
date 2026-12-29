@@ -31802,7 +31802,10 @@ void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
     save(ENTRY,s);
 }
 
-bool irCoreScalar(i32 k) { return k == BOOL || enumType(k) || integerWidth(k) != 0; }
+bool irCoreThin(i32 k) { return irThin(k) && !asyncDecl(-k); }
+bool irCoreScalar(i32 k) {
+    return k == BOOL || enumType(k) || integerWidth(k) != 0 || irCoreThin(k);
+}
 
 // A checked tag stores the full width of its largest branch. Both
 // branches must meet the transform profile even when only one is used.
@@ -31824,7 +31827,8 @@ bool irCorePayload(i32 k) {
     i32 field = io_get(ARITY,k-STRUCT_BASE);
     while (field != 0) {
         i32 ty=valueType(field);
-        if (!irCoreScalar(ty) && !(tagged(ty) && irCorePayload(ty))) { return false; }
+        bool table = arrayType(ty) && irCoreThin(arrayElement(ty));
+        if (!table && !irCoreScalar(ty) && !(tagged(ty) && irCorePayload(ty))) { return false; }
         field = io_get(LINK,field);
     }
     return true;
@@ -31880,13 +31884,17 @@ void irCoreBegin(i32 s, i32 ty, i32 count) {
 // addresses are charged in irIndex for both reads and assignments.
 void irCoreExpr(i32 t, i32 op, i32 ty) {
     irCoreCharge(irCoreWidth(ty,t));
-    if (op == ID && io_get(NATIVE_NAMES,io_get(LEFT,t)) != -1) { irCoreCharge(1); }
+    if (op == ID && !directName(t) && io_get(NATIVE_NAMES,io_get(LEFT,t)) != -1) { irCoreCharge(1); }
     if (op == 45 && io_get(LEFT,t) == 0 && io_get(RIGHT,t) != 0) { irCoreCharge(1); }
     if (viewKeyword(op)) { irCoreCharge(2); }
     if (op == 40) {
-        if (!directName(io_get(LEFT,t))) { reject(700,t); }
-        // Callee constant, empty environment and copied arguments.
-        irCoreCharge(2);
+        // A direct target is a single constant. irCall evaluates other
+        // targets as expressions once, before any arguments. Both reserve
+        // an empty environment followed by copied arguments.
+        i32 target = io_get(LEFT,t);
+        if (!irCoreThin(valueType(target))) { reject(700,t); }
+        if (directName(target)) { irCoreCharge(1); }
+        irCoreCharge(1);
         i32 p = io_get(RIGHT,t);
         while (p != 0) {
             irCoreCharge(irCoreWidth(valueType(p),p));
@@ -31901,7 +31909,7 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
         irCoreCharge(irCoreWidth(io_get(SYMBOL,reg(CURRENT)),t));
         set(NATIVE_NAMES,2,io_get(NATIVE_NAMES,2)+1);
     }
-    if (op == BATCH || op == ERASE || op == FN || op == ADDRESS ||
+    if (op == BATCH || op == ERASE || op == ADDRESS ||
         op == MOVE || op == DEREF || floatBuiltin(op)) { reject(700,t); }
 }
 
@@ -32621,7 +32629,7 @@ void irProfile(i32 first) {
         i32 k = kind(i);
         // Unknown directives are language errors in every engine.
         if (k == UNSUPPORTED) { reject(200,i); }
-        if (irTransform() && (k == FN || k == 38 || k == MUT || k == MOVE ||
+        if (irTransform() && ((k == FN && kind(i+1) != 40) || k == 38 || k == MUT || k == MOVE ||
             k == F32 || k == F64 || k == DECIMAL)) { reject(700,i); }
         // '&' is only admitted inside an explicit capture list.
         if (k == FN && kind(i+1) == 91) {
@@ -36131,6 +36139,12 @@ i32 irSequenceBase(i32 base, i32 depth) {
     if (irTransform() && arrayType(valueType(base))) {
         if (depth > 128) { reject(700,base); }
         i32 width = irCoreWidth(valueType(base),base);
+        if (kind(base) == 46) {
+            // The field address is already a place. Only the descriptor
+            // needs storage, even for an indirect call via a table.
+            irCoreCharge(2);
+            return irFieldAddress(base,depth);
+        }
         irCoreCharge(3);
         if (kind(base) == ID) { return irBufferAddress(io_get(LEFT,base)); }
     }

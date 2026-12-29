@@ -416,6 +416,57 @@ int test_runner(void) {
 """.replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["descend"]))
 
 
+DISPATCH = """module dispatch;
+type Op = fn(slice_mut<u8>, i32) -> i32;
+struct Driver { Op call; };
+i32 set_byte(slice_mut<u8> out, i32 n) {
+    out[0] = 17; #check(n != 1);
+    return 42;
+}
+i32 descend(slice_mut<u8> out, i32 n) {
+    if (n == 0) { out[0] = 19; return 43; }
+    Op again = descend;
+    return again(out, n - 1);
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 5;
+    auto table = [set_byte, descend];
+    usize index = cast<usize>(src[0]);
+    auto driver = Driver{call: table[index]};
+    table[0] = descend;
+    i32 n = 256 + cast<i32>(src[1]);
+    if (src[0] == 0) { n = cast<i32>(src[1]); }
+    return driver.call(dst, n);
+}
+"""
+
+
+def dispatch_budget(frames):
+    # At depth 511 the last callee fits. One deeper must trap before
+    # consuming another frame. A failed call cannot publish earlier writes.
+    return """
+int test_runner(void) {
+    const uint8_t input[][2] = {{0,0}, {0,1}, {1,254}, {1,255}, {2,0}};
+    const int traps[] = {0,3,0,11,6};
+    for (size_t i = 0; i < 5; ++i) {
+        size_t needed = ROOT + (i < 2 ? LEAF : i < 4 ? 511*RECURSE : 0);
+        for (size_t n = needed-1; n <= needed; ++n) {
+            int32_t result = 81;
+            uint8_t dst = 99;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,input[i],2,&dst,1,&result);
+            CHECK(trap == (n < needed ? 7 : traps[i]));
+            CHECK(result == (trap ? 81 : i ? 43 : 42));
+            CHECK(dst == (trap ? 99 : i ? 19 : 17));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("ROOT", str(frames["transform_main"]+3)).replace(
+        "LEAF", str(frames["set_byte"])).replace("RECURSE", str(frames["descend"]))
+
+
 NESTED_TAGS = """module tagged;
 struct Item { i32 n; Option<i32> extra; };
 type Read = Result<i32,Option<i32>>;
@@ -491,8 +542,15 @@ int test_runner(void) {
 
 def example_budget(frames):
     # The deepest path in each example is selected by its own checks.
-    calls = (("main", "find", "insertion_index", "lower_bound") if "find" in frames
-             else ("main", "text_header", "parse_header", "finish"))
+    if "find" in frames:
+        calls = ("main", "find", "insertion_index", "lower_bound")
+    elif "with_connection" in frames:
+        calls = ("main", "lifetime", "with_connection", "accept_connected",
+                 "ready_with", "poll", "wait")
+    elif "text_header" in frames:
+        calls = ("main", "text_header", "parse_header", "finish")
+    else:
+        calls = ("main", "increase")
     return """
 int test_runner(void) {
     CHECK(check(NULL,0,NEED-1,7,0));
@@ -1111,13 +1169,14 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     # Only a test oracle. The stream compiler runs isolated from the
     # driver, C compiler and linker, and gets the unmodified source.
     checked = run(args.zero, "ir", src)
-    frames = {k: int(n)+1 for k, n in re.findall(
-        r"^fn \d+ (\S+) slots=(\d+)", checked.decode(), re.M)}
+    # Lifted lambdas can share display names. Compare every frame in order.
+    slots = re.findall(r"^fn \d+ (\S+) slots=(\d+)", checked.decode(), re.M)
+    frames = {k: int(n)+1 for k, n in slots}
     if callable(tests):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed", "nested"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed", "nested", "dispatch"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1127,7 +1186,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         mode = "--transform-aarch64" if arm else "--transform"
         if name in ("packet", "gunzip"):
             ir = imported_ir(args, mode, src, arm)
-        elif name in ("seed_tags", "ws"):
+        elif name in ("seed_tags", "ws", "partial"):
             ir = project_ir(args.stream, mode+"-project", src)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
@@ -1151,13 +1210,15 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             assert ir.count(b"icmp ult i32 %next, 512") == 1
         actual = re.findall(rb"^%needed = add i64 0, (\d+)", ir, re.M)
         # The direct backend emits dependencies before the root.
-        expected = list(frames.values())
+        expected = [int(n)+1 for _, n in slots]
         if name in ("packet", "gunzip"):
             expected = expected[1:] + expected[:1]
         if name == "seed_tags":
             expected = expected[4:] + expected[:4]  # std.search, root
         if name == "ws":
             expected = expected[6:] + expected[2:6] + expected[:2]  # std.io, std.ws, root
+        if name == "partial":
+            expected = expected[20:] + expected[:20]  # std.net, root
         assert list(map(int, actual)) == expected, (name, actual, frames)
         assert b"@guard(" not in ir and b"asm " not in ir
         for level in ("0", "2", "opt"):
@@ -1278,6 +1339,13 @@ def reject(stream):
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
     for code, function in (
+        ("E0700", "i32 f(){i32 a=3;auto op=fn[a](i32 b)->i32{return a+b;};return op(2);}"),
+        ("E0700", "type F=fn_ref(i32)->i32;i32 bad(F f){return f(1);}"),
+        ("E0700", "type F=async fn(i32)->i32;i32 bad(F f){return 0;}"),
+        ("E0400", "type F=fn(i32)->bool;i32 add(i32 x){return x;}i32 f(){F a=add;return 1;}"),
+        ("E0500", "type F=fn(slice_mut<u8>,slice_mut<u8>)->i32;i32 bad(F f){"
+                  "u8[2] a=[1,2];return f(view_mut(a,0,1),view_mut(a,0,1));}"),
+        ("E0500", "type F=fn(i32)->i32; i32 bad(F[2] a){auto v=view(a,0,1);a[0]=a[1];return v[0](1);}"),
         ("E0700", "struct T { i32[2] n; }; i32 f(T[2] a){return a[0].n[0];}"),
         ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
         ("E0700", "struct T { u8[3] b; }; i32 f(T x){return cast<i32>(x.b[0]);}"),
@@ -1365,8 +1433,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "dispatch", DISPATCH, dispatch_budget)
+        for name in ("seed_dispatch", "seed_lambdas"):
+            probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
+                  cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "nested", NESTED_TAGS, nested_budget)
-        for name in ("seed_tags", "ws"):
+        for name in ("seed_tags", "ws", "partial", "seed_structs"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   example_budget, "c100_run")
         probe(tmp, args, "typed", TYPED_VIEWS, typed_view_budget)

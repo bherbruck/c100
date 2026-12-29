@@ -221,14 +221,27 @@ distinguishes a missing value from a failed search with a nested
 returns a record with an optional mask offset. Both branches of each
 tag must fit the profile, including branches absent from the input.
 
-The direct profile excludes array payloads, fields that store a record
-or array directly, nested arrays, allocation, pointer operations, floating
-point, indirect calls, workers and tasks. Unsupported operations in unused
-concrete functions also cause rejection. The wider language profile
-remains available through the stage-zero driver.
+A synchronous thin `fn` can name a function or a capture-free lambda.
+Programs can pass and return these values, store them in record fields,
+arrays and slices, and embed fixed [dispatch tables](../examples/seed_dispatch.c100)
+in records. The [offline I/O example](../examples/partial.c100) calls
+mock clock, wait and transfer functions through `std.net` driver records.
+All targets come from checked code in the object. No callback pointer
+crosses the embedding boundary.
+
+The direct profile excludes captures, `fn_ref`, callable or array
+payloads of tagged types, fields that store a record directly, array
+fields other than thin function tables, nested arrays, allocation,
+pointer operations, floating point, workers and tasks. Unsupported
+operations in unused concrete functions also cause rejection. The wider
+language profile remains available through the stage-zero driver.
 
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
+A thin function occupies one cell. An indirect call evaluates its target
+once before its arguments. It reserves an empty environment cell and
+argument copies and passes the same remaining depth and scratch budget
+as a direct call.
 Reading or writing a field charges the base address and field offset.
 In `rows[i].count` the checked index provides that address. There is no
 intermediate copy of the row. A temporary base also pays for evaluating
