@@ -18,7 +18,7 @@ help_text() {
         'c100 lock --project DIR [--entry [--c-api | --async NAME]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
         'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
-        'c100 run|build --project DIR [--locked DIR] [--async NAME [--input-hex HEX]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
+        'c100 run|build --project DIR [--locked DIR] [--async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked LOCKDIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \

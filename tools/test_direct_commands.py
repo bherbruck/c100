@@ -314,8 +314,9 @@ def task_plans(planner):
     # Require exact positions even when paths and data resemble shell
     # syntax. A file or descriptor is a launch argument only for run.
     total = 0
-    for cmd, root, pin, level in product(("build", "run"), (True, False),
+    for cmd, mode, pin, level in product(("build", "run"), ("file", "root", "project"),
                                          (False, True), ("0", "2")):
+        project = mode == "project"
         for source, key, value in (
             (0, "", ""), (13, "--input-hex", "Ff00"), (13, "--input-hex", ""),
             (14, "--stdin", ""), (15, "--input-file", "a $file\n'"),
@@ -325,7 +326,7 @@ def task_plans(planner):
             flags = [["--async", "_entry2"], ["--opt", level]]
             if cmd == "build":
                 flags.append(["-o", "out"])
-            if root:
+            if mode == "root":
                 flags.append(["--root", "root"])
             if pin:
                 flags.append(["--locked", "pin"])
@@ -335,12 +336,15 @@ def task_plans(planner):
             if key:
                 flags.append([key, value] if has_arg else [key])
             for order in (flags, reversed(flags)):
-                args = [cmd, "src"] + [v for pair in order for v in pair]
+                args = [cmd, "--project", "root"] if project else [cmd, "src"]
+                args += [v for pair in order for v in pair]
+                # A project build creates a private lock even without --locked.
+                pinned = pin or (project and cmd == "build")
                 plan = [len(args), *(args.index(w)+1 if w in args else 0
                                      for w in ("root", "pin", "out")),
-                        23, args.index("_entry2")+1, source,
+                        *([61] if project else []), 23, args.index("_entry2")+1, source,
                         args.index(value)+1 if has_arg else 0,
-                        4+int(pin)+2*int(printing), 8 if level == "0" else 9,
+                        4+int(pinned)+2*int(printing), 8 if level == "0" else 9,
                         10, 11 if cmd == "build" else 12]
                 data = ("\0".join(args)+"\0\0").encode()
                 assert list(map(int, invoke(planner, data, 0).split())) == plan, args
@@ -355,10 +359,17 @@ def task_plans(planner):
             ["--input-hex", "f"], ["--input-hex", "00"*32769],
         )),
         ["build", "x", "-o", "out", "--input-file", "path", "--async", "go"],
+        ["build", "--project", "p", "--async", "go", "--input-file", "path", "-o", "out"],
+        ["build", "--project", "p", "--async", "go", "--input-tcp", "3", "-o", "out"],
+        ["build", "--project", "p", "--async", "go", "--input-tcp", "--print-result", "-o", "out"],
+        ["run", "--project", "p", "--stdin"],
+        *([cmd, "--project", "p", "--async", "go", "--stdin"]
+          for cmd in ("interpret", "test", "emit-llvm")),
         ["build", "x", "--async", "go", "--c-api", "-o", "out"],
         ["build", "x", "--c-api", "-o", "out", "--async", "go"],
         *(["run", "x", "--async", name] for name in ("", "2", "x;y", "--stdin", "x y")),
-        *(["run", "x", "--async", "go", *flags] for flags in (
+        *(["run", *origin, "--async", "go", *flags]
+          for origin in (["x"], ["--project", "root"]) for flags in (
             ["--async", "go"], ["--input-file"], ["--input-file", "--stdin"],
             ["--input-tcp"], ["--input-hex"], ["--input-hex", "A"],
             ["--input-hex", "00"*32769], ["--input-hex", "Q1"],
@@ -367,7 +378,8 @@ def task_plans(planner):
             ["--stdin", "--print-result"], ["--input-tcp", "3", "--print-result"],
             ["--input-file", "x", "--print-result"], ["--input-hex", "", "--stdin"],
         )),
-        *(["run", "x", "--input-tcp", fd, "--async", "go"]
+        *(["run", *origin, "--input-tcp", fd, "--async", "go"]
+          for origin in (["x"], ["--project", "root"])
           for fd in ("0", "1", "2", "03", "+3", "-4", " 3", "3x", "2147483648", "9"*100)),
     ):
         data = ("\0".join(args)+"\0\0").encode()
@@ -492,12 +504,20 @@ async i32 trap(){await yield_now();return 1/0;}
     evidence.write_bytes(evidence.read_bytes() + b"forged")
     assert guarded_json(1)["diagnostics"][0]["code"] == "E0700"
     assert b"E0700" in run("build", *selected, *require, "-o", product, status=1)
+    assert b"E0700" in run("build", *selected, *require, "--input-tcp", "-o", product, status=1)
+    with test_tcp.connection() as (reader, writer):
+        fd = reader.fileno()
+        writer.sendall(b"*")
+        assert b"E0700" in run("run", *selected, *require, "--input-tcp", str(fd),
+                                pass_fds=(fd,), status=1)
+        reader.settimeout(1)
+        assert reader.recv(1) == b"*"
     assert product.read_bytes() == prior
     for args in (["build", *selected, "--cache", root, "-o", product],
                  ["lock", *project, *chosen, "-o", badpins],
                  ["lock", *project, "--entry", "--c-api", *chosen, "-o", badpins],
                  ["check", *selected], ["check", *selected, "--entry", "--input-hex", ""],
-                 ["run", *selected, "--stdin"], ["interpret", *selected, "--input-hex", "x"],
+                 ["run", *selected, "--stdin", "--print-result"], ["interpret", *selected, "--input-hex", "x"],
                  ["build", *selected, "--c-api", "-o", badpins],
                  ["run", *project, "--input-hex", "2a"]):
         run(*args, status=2)
@@ -540,25 +560,33 @@ async i32 trap(){await yield_now();return 1/0;}
                   expected=b"2 passed, 0 failed, 0 errors\n")
         assert log.count(b" --async answer\n") == log.count(b"PASS ") == 2
         run("run", *task, "--opt", opt, "--input-hex", "2A", "--print-result", expected=b"42\n")
-        run("run", *task, "--opt", opt, "--stdin", stdin=b"*", status=42)
-        run("run", *task, "--opt", opt, "--input-file", data, status=42)
-        run("build", *task, "--opt", opt, "--input-file", "-o", app)
-        assert subprocess.run([app, data], timeout=10).returncode == 42
-        with test_tcp.connection() as (reader, writer):
-            fd = reader.fileno()
-            writer.sendall(b"*")
-            run("run", *task, "--opt", opt, "--input-tcp", str(fd),
-                pass_fds=(fd,), status=42)
-        run("build", *task, "--opt", opt, "--input-tcp", "-o", app)
-        test_tcp.transfer([app], b"*", 42, close=False)
+        for location in (task, selected):
+            run("run", *location, "--opt", opt, "--stdin", stdin=b"*", status=42)
+            run("run", *location, "--opt", opt, "--input-file", data, status=42)
+            run("build", *location, "--opt", opt, "--input-file", "-o", app)
+            assert subprocess.run([app, data], timeout=10).returncode == 42
+            with test_tcp.connection() as (reader, writer):
+                fd = reader.fileno()
+                writer.sendall(b"*")
+                run("run", *location, "--opt", opt, "--input-tcp", str(fd),
+                    pass_fds=(fd,), status=42)
+            run("build", *location, "--opt", opt, "--input-tcp", "-o", app)
+            test_tcp.transfer([app], b"*", 42, close=False)
+            if location is task:
+                from_file = app.read_bytes()
+            else:
+                assert app.read_bytes() == from_file
+        run("build", *project, *chosen, "--opt", opt, "--stdin", "-o", app)
+        assert subprocess.run([app], input=b"*", timeout=10).returncode == 42
     for selector, diagnostic in (("answer", b"Returned -1"), ("high", b"Returned 4294967295"),
                                  ("trap", b"T0002"), ("absent", b"E0400")):
         assert diagnostic in run("test", "--async", selector, src, "--root", root,
                                  status=1, expected=b"0 passed, 1 failed, 0 errors\n")
     assert b"Returned -1" in run("test", src, "--root", root, "--async", "answer",
                                  "--input-hex", "", status=1, expected=b"0 passed, 1 failed, 0 errors\n")
-    assert b"TCP" in run("run", *task, "--input-tcp", "2147483647", status=2)
-    assert b"regular input file" in run("run", *task, "--input-file", root, status=2)
+    for location in (task, selected):
+        assert b"TCP" in run("run", *location, "--input-tcp", "2147483647", status=2)
+        assert b"regular input file" in run("run", *location, "--input-file", root, status=2)
     run("run", *task, "--input-hex", "", "--print-result", expected=b"-1\n")
     run("run", *task, "--input-hex", "2a"+"00"*32767, status=42)
     assert b"T0002" in run("run", *graph, "--async", "trap", status=101)
@@ -571,6 +599,8 @@ async i32 trap(){await yield_now();return 1/0;}
     helper.write_text(helper.read_text()+"\n")
     assert b"E0304" in run("build", *task, "-o", app, status=1)
     for args in (["build", *selected, "-o", product], ["run", *selected],
+                 ["build", *selected, "--input-file", "-o", product],
+                 ["run", *selected, "--input-tcp", "3"],
                  ["check", *selected, "--entry"], ["interpret", *selected],
                  ["lock", *project, "--entry", *chosen, "--verify", pins]):
         assert b"E0304" in run(*args, status=1), args

@@ -455,9 +455,23 @@ task is checked anew on every command and does not change the graph
 revision. A missing or incompatible entry gives `E0400`. Stale imports
 give `E0304` before launch or publication. The optional input is an
 even number of hexadecimal digits encoding at most 32,768 bytes.
-An omitted or empty script means immediate EOF. For live input
-providers use the [file commands](#build-or-run-an-async-entry).
-Async project builds reject `--cache` and `--c-api`.
+An omitted or empty script means immediate EOF.
+
+Project `run` and `build` also support the [live byte providers](#build-or-run-an-async-entry).
+For example, build a reader that takes the number of an inherited,
+already connected TCP descriptor at launch.
+
+```sh
+bin/c100 build --project app --async read_one --locked pins --input-tcp -o tcp-reader
+```
+
+With an open connected stream on descriptor 5, either `./tcp-reader 5`
+or `bin/c100 run --project app --async read_one --locked pins --input-tcp 5`
+returns the first byte as an exit status. The compiler opens no connection.
+The lock covers the source graph. The caller supplies the descriptor
+separately at execution. Only scripts allow `--print-result`. Async project
+builds reject `--cache` and `--c-api`. Project interpretation, tests and
+LLVM inspection remain script-only.
 
 For project executables, choose an output outside the selected lock
 directory. Its parent can contain that directory. An existing output
@@ -635,8 +649,10 @@ bin/c100 run build/reader.c100 --locked build/reader.lock --async read --input-h
 bin/c100 build build/reader.c100 --async read --stdin -o build/reader
 ```
 
-Both `run` and `build` accept `--async NAME` with the usual `--root`,
-`--locked` and `--opt` flags. Choose at most one byte source.
+Both `run` and `build` accept `--async NAME`, `--locked` and `--opt`.
+File commands also accept `--root`. With `--project DIR`, the project
+supplies the import root and `--locked` takes the directory containing
+`main.c100.lock`. Choose at most one byte source.
 
 | Input | `run` | `build` | Launching a built program |
 | --- | --- | --- | --- |
@@ -663,8 +679,9 @@ The single-threaded executor uses a FIFO ready queue, virtual timers
 and cooperative cancellation. Each live task reserves an 8 MiB stack
 with a guard page, plus 33 pages for metadata and value storage.
 [Project tests](#use-a-project-directory) and [explicit file lists](#test-selected-programs)
-support scripted async entries. The `--async` selector is unavailable
-for `--c-api`, checking or pin generation.
+support scripted async entries. To select a task when checking or
+generating locks, use `--project DIR --entry --async NAME`. The
+`--c-api` profile excludes async entries.
 
 For raw IR, put `--async NAME` first for a single module or immediately
 after `--modules`, `--locked`, `--project` or `--project-locked`. Follow
