@@ -20,7 +20,7 @@ help_text() {
         'c100 check --project DIR [--entry [--json] [--async NAME] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api | --async NAME | --linux-loopback | --linux-loopback-tls]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR] [--async NAME [--input-hex HEX]]' \
-        'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
+        'c100 test --project DIR [--locked DIR] [--opt 0|2 | --all-backends] [--async NAME [--input-hex HEX]]' \
         'c100 run|build --project DIR [--locked DIR] [--async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked LOCKDIR]' \
@@ -2925,19 +2925,90 @@ fi
 # Each child owns its cleanup trap. Collect its status before continuing
 # so a rejection can never run a previous test's executable.
 outcomes=
+test_label=
 test_one() {
-    if [ -n "$task" ]; then printf 'TEST %s --async %s\n' "$source" "$task" >&2
-    else printf 'TEST %s\n' "$source" >&2; fi
+    label_path=${test_label:-$source}
+    if [ -n "$task" ]; then printf 'TEST %s --async %s\n' "$label_path" "$task" >&2
+    else printf 'TEST %s\n' "$label_path" >&2; fi
     set +e
-    (set -e; bounded_case=1; resolve_source "$@"; perform)
+    # A matrix holds private roots in the parent. Never share scratch
+    # objects, executables or results between test processes.
+    (set -e; work=; bounded_case=1; resolve_source "$@"; perform)
     status=$?
     set -e
     label=$(printf '\000B%s\000' "$status" | "$bin/c100-plan" --interpret) ||
         fail 'invalid test status'
     [ -n "$label" ] || fail 'missing test status'
     outcomes="$outcomes$status "
-    printf '%s %s\n' "$label" "$source" >&2
+    printf '%s %s\n' "$label" "$label_path" >&2
 }
+# Use the project inventory verifier on the original directories.
+# A dependency lock excludes the test root, so compare those bytes too.
+matrix_tools() {
+    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"
+}
+matrix_current() (
+    current_tools=$(matrix_tools) && [ "$current_tools" = "$matrix_before" ] ||
+        fail 'project test tools changed'
+    actions=69
+    lock_inventory
+    while IFS= read -r name; do
+        cmp -s -- "$base/$name" "$work/inputs/$name" || fail 'project test changed'
+        cmp -s -- "$pins/$name.lock" "$work/pins/$name.lock" || fail 'project test lock changed'
+    done <<EOF
+$names
+EOF
+)
+matrix_inputs() {
+    matrix_before=$(matrix_tools) || fail 'cannot inspect project test tools'
+    scratch
+    mkdir "$work/inputs" "$work/pins"
+    if [ -z "$pins" ]; then pins=$work/pins; fi
+    exec 3< "$root" 8< "$base" 6< "$pins"
+    while IFS= read -r name; do
+        source=$work/inputs/$name
+        dd if="$base/$name" of="$source" iflag=nofollow,nonblock,fullblock conv=excl bs=4194305 count=1 status=none ||
+            fail 'cannot snapshot project test'
+        pin=
+        if [ "$pins" = "$work/pins" ]; then
+            compile --lock-project > "$work/pins/$name.lock"
+        else
+            dd if="$pins/$name.lock" of="$work/pins/$name.lock" iflag=nofollow,nonblock,fullblock conv=excl bs=4194305 count=1 status=none ||
+                fail 'cannot snapshot project test lock'
+        fi
+        pin=$work/pins/$name.lock
+        compile --check-project-locked
+    done <<EOF
+$names
+EOF
+    matrix_current
+}
+case $project/$actions in
+    '62/277'|'62/277 '*)
+        plan=${actions#277 }
+        [ "$plan" = '65 0 7 8 10 14 0 7 9 10 14' ] || fail 'incomplete project test plan'
+        matrix_inputs
+        for engine in VM O0 O2; do
+            actions=${plan%% 0 *}
+            plan=${plan#* 0 }
+            while IFS= read -r name; do
+                source=$work/inputs/$name
+                pin=$work/pins/$name.lock
+                test_label="[$engine] $base/$name"
+                test_one "$@" < /dev/null 3<&- 6<&- 8<&-
+            done <<EOF
+$names
+EOF
+        done
+        matrix_current
+        # Require complete successful locked checks of all imports, even
+        # ones used only by the first test, before reporting the totals.
+        (actions=69; base=$work/inputs; pins=$work/pins; lock_receipts V) > /dev/null ||
+            fail 'project test graph changed'
+        matrix_current
+        printf '\000N%s\000%s\000' "$total" "$outcomes" | "$bin/c100-plan" --interpret
+        exit 0 ;;
+esac
 if [ "$project" = 62 ]; then
     while IFS= read -r name; do
         source=$base/$name

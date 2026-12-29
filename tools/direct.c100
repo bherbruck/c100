@@ -142,6 +142,9 @@ i32 keyword(i32 start, i32 end) {
     if (size == 3 && a == 102109116) { return FORMAT; }
     // --check
     if (size == 7 && a == 45045099 && b == 104101099 && c == 107000000) { return CLEAN; }
+    // --all-backends
+    if (size==14 && a==45045097 && b==108108045 && c==98097099 &&
+        triple(start+9,end)==107101110 && triple(start+12,end)==100115000) { return ALL_BACKENDS; }
     // --manifest
     if (size == 10 && a == 45045109 && b == 97110105 && c == 102101115 && triple(start+9,end) == 116000000) { return MANIFEST; }
     // --project
@@ -747,10 +750,12 @@ i32 batchLabel() {
 }
 
 // NUL J count NUL, one decimal status and space per entry, NUL.
-i32 batchSummary() {
+// NUL N uses the same entry count but requires all three backends.
+i32 batchSummary(bool matrix) {
     i32 p=endDigits(2);
     i32 count=natural(2,p);
     if (count<1 || count>4096 || io_read(p)!=0) { return 2; }
+    if (matrix) { count=count*3; }
     i32 errors=0;
     i32 failed=0;
     i32 i=0;
@@ -2399,6 +2404,7 @@ const i32 SUITE = 62;
 const i32 CHECK_MAIN = 63;
 const i32 CHECK_PIN_MAIN = 64;
 const i32 TEST_VM = 65;
+const i32 ALL_BACKENDS = 277;
 const i32 APP_LOCK = 66;
 const i32 SUITE_LOCK = 67;
 const i32 APP_VERIFY = 68;
@@ -2569,6 +2575,7 @@ i32 projectPlan(i32 command,i32 start) {
     }
     bool print=false;
     bool checkFormat=false;
+    bool matrix=false;
     bool reportCheck=false;
     bool api=false;
     i32 exports=0;
@@ -2579,6 +2586,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==ALL_BACKENDS && command==TEST && !matrix) { matrix=true; continue; }
         if (key==BINDINGS && command==INDEX && !bindings) { bindings=true; continue; }
         if (key==EXTEND && (command==LIVE || command==SERVE) && !grow) { grow=true; continue; }
         if (key==WATCH && command==SERVE && !watching) { watching=true; continue; }
@@ -2702,6 +2710,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
+    if (matrix && opt>=0) { return 2; }
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
@@ -2796,6 +2805,15 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     taskArguments(task,input,dataArg);
+    if (matrix) {
+        // Each child gets its own bounded test process. Pin the same
+        // graph for both translations even without a caller lock set.
+        send(ALL_BACKENDS);
+        send(TEST_VM); send(0);
+        send(TRANSLATE_PIN_PRINT); send(LOWER_DEBUG); send(LINK); send(TEST_RESULT); send(0);
+        send(TRANSLATE_PIN_PRINT); send(LOWER_OPT); send(LINK); send(TEST_RESULT);
+        return io_finish();
+    }
     emitRequirements(guards);
     bool pinned=pin!=0 || guards!=0 || command==BUILD;
     if (command==CHECK) {
@@ -6060,7 +6078,8 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==89) { return exampleSummary(); }
         if (io_read(0)==0 && io_read(1)==82) { return batchValue(); }
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
-        if (io_read(0)==0 && io_read(1)==74) { return batchSummary(); }
+        if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
+        if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }
         if (io_read(0)==0 && io_read(1)==87) { return lockReceipts(true); }

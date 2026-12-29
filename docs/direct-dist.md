@@ -588,13 +588,48 @@ From a checkout, run the shared project suite against the installed CLI.
 python3 tools/test_async_project.py --standalone "$cli"
 ```
 
-The installed suite runs the interpreter with an empty `PATH`, then
-selects `--opt 0` and `--opt 2` separately. The hosted `--stage`
-matrix requires the source-bootstrap installation. The suite checks
-that a missing lock prevents any test from starting, while a stale
-import rejects just the affected test. A returned 101 is a nonzero
+The suite exercises the interpreter with an empty `PATH`, both native
+levels separately and the combined run below. The suite checks
+that a missing lock prevents any test from starting. In single-backend
+mode a stale import rejects just the affected test. A returned 101 is a nonzero
 result, distinct from a runtime trap. Missing tools or malformed native
 result lines count as errors and make the command exit 2.
+
+### Run the project suite on all installed backends
+
+From a checkout with a standalone installation under `build/`, run
+these examples with LLVM and the linker on `PATH`. Start with a fresh
+lock directory for the async fixture.
+
+```sh
+cli="$PWD/build/c100-ir-linux-x86_64/bin/c100"
+"$cli" test --project examples/project --all-backends
+"$cli" lock --project examples/async_project -o build/async-test-pins
+"$cli" test --project examples/async_project --locked build/async-test-pins --all-backends --async verify --input-hex 0200ff
+```
+
+Each command that runs tests prints `3 passed, 0 failed, 0 errors`.
+The three passes are the installed interpreter (`VM`), native `--opt 0`
+(`O0`) and native `--opt 2` (`O2`). Each test gets a fresh process and
+the same input script in each pass. Stderr identifies the backend for
+each result. Totals count executions, so two tests give six results.
+This option excludes a separate `--opt`. The hosted `--stage all`
+command requires the source-bootstrap installation and exercises four
+compiler generations.
+
+Before any execution, the adapter snapshots every test root and copies
+the supplied lock set or generates private pins. It checks all locked
+graphs and requires an exact test and lock inventory. A stale pin or
+rejected source at this point exits 1 without starting a test. Missing
+or unsafe inputs exit 2. Once testing starts, individual failures and
+tool errors do not skip later passes. Tool errors take priority in the
+exit status. The planner requires exactly three outcomes per test.
+The adapter rechecks the installed driver, planner, compiler, directory
+identities, input bytes and complete locked graphs before printing the
+totals. A detected change at this point exits 2 without a summary.
+Keep the project and toolchain stable through completion.
+
+### Verify a project lock set
 
 Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. The planner
