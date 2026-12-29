@@ -147,8 +147,8 @@ cleanup. The Linux adapter exposes fixed socket address fields and issues
 the queries.
 [The C100 TLS policy](seed-tls.md) controls the launch grant, provider
 configuration, version and identity requirements, session ownership, revocation
-on failed setup, client verification flags, retry, read publication and
-shutdown. The OS adapter invokes OpenSSL and owns its context bindings.
+on failed setup, client verification flags, operation selection, provider
+error classification, retry, read publication and shutdown. The OS adapter invokes OpenSSL and owns its context bindings.
 The templates still implement task field access, stack switching, descriptor
 polling, atomic claims, worker entry, data transfer and Linux system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes

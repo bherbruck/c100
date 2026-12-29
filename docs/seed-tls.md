@@ -147,9 +147,9 @@ so a failed socket write can be handled as a provider error.
 
 ## Checked operation state
 
-Five functions in [the C100 runtime source](../tools/pack-ir.c100)
+Six functions in [the C100 runtime source](../tools/pack-ir.c100)
 control startup, session setup and each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
-compares the five embedded functions with a fresh compilation. Plaintext
+compares the six embedded functions with a fresh compilation. Plaintext
 programs omit them.
 
 | Function | Generated symbol | Responsibility |
@@ -158,6 +158,7 @@ programs omit them.
 | `configureTls` | `@grant73` | Require TLS 1.3 for both roles, peer verification for the client, a matching PEM identity for the server and disabled session tickets. |
 | `installSession` | `@setup71` | Reserve a stream slot, attach the session, check the role and revoke on failure. |
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
+| `dispatchTls` | `@pumps74` | Select a single provider operation and distinguish verification results, errors and the first shutdown alert. |
 | `tlsOutcome` | `@steps32` | Check the provider result, choose the next state and authorize any read prefix. |
 
 The startup policy checks the argument count before the adapter reads
@@ -185,9 +186,12 @@ empty view. An invalid size on the same operation leaves the pending
 state intact. A cancelled wait also leaves it intact. The caller can retry with the original
 arguments or close the key.
 
-The private adapter resolves the slot, stages bytes and calls OpenSSL.
-It obtains the error immediately on the same thread after a failed
-operation. Successful handshakes require a zero verification result.
+The private adapter resolves the slot, stages bytes and clears the
+thread's provider error queue. C100 selects the OpenSSL operation via
+a typed callback and requests the error immediately on the same thread
+after a failed operation. A zero from shutdown means the first alert
+has been sent, so C100 waits for the peer without querying the error
+queue. Successful handshakes require a zero verification result.
 The numeric verification code cannot request a retry. Only a successful
 read within the original view permits copying any bytes back. An
 authenticated EOF permits shutdown. After a fatal error the caller
