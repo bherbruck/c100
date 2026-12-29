@@ -265,11 +265,27 @@ def specialized_types(exe, stream, folder, level, tools):
                b"NAV\2"+local+b"i32\0", typed+name, header + b'i32"\0' + name + use, header + b"i32",
                header + b"\0" + name + use, b"NAV\3"+offset(1025),
                valid[:-3]+offset(2), valid[:-6]+offset(1)+offset(1), valid]
+    # Return a sound navigable edit, a changed dependency byte, a
+    # changed module path, or a redirected use. Only the first case
+    # may publish a completion item. The dependency shifts by two.
+    def puts(data):
+        return "".join(f"put({b});" for b in data)
+
+    def graph(start):
+        return b"GRF\1"+offset(1)+offset(start)+offset(start+1)+b"\3"
+
+    repaired = b"NAV\2\x0c"+b"".join(map(offset, (0, 4, 0, 4, 4)))+b"\0"+offset(5)+offset(9)
+    probes = ("if(io_read(0)>=112 && io_read(0)<=115){"
+              "if(io_mode()==81 && io_lock(28,5,0)==1){" + puts(graph(8)+b"leaf\0A") +
+              "return io_finish();}if(io_read(7)<0){return io_error(301,5,7);}" +
+              puts(graph(10)) + "if(io_read(0)==114){"+puts(b"leef\0")+"}else{"+puts(b"leaf\0")+"}"
+              "if(io_read(0)==113){put(66);}else{put(65);}" + puts(repaired) +
+              "if(io_read(0)==115){put(1);}else{put(0);}"+puts(bytes(5))+"return io_finish();}")
     source = ("module fake; i32 io_mode(){return 0;}i32 io_read(i32 i){return -1;}"
               "i32 io_write(i32 c){return 0;}i32 io_finish(){return 0;}void put(i32 c){i32 n=io_write(c);}"
               "i32 io_set(i32 b,i32 i,i32 v){return 0;}i32 io_error(i32 c,i32 a,i32 b){return 1;}"
               "void note(i32 i,i32 v){i32 n=io_set(0,4096+i,v);}"
-              "i32 main(){"
+              "i32 io_lock(i32 op,i32 a,i32 b){return 0;}i32 main(){" + probes +
               # Forge a private E0400 note in the same bounded SPILLS buffer
               # as the real checker. The second source byte selects R13 or reserved R27.
               "if(io_mode()==149 && io_read(0)==95){"
@@ -443,6 +459,21 @@ def specialized_types(exe, stream, folder, level, tools):
                     assert related["location"] == dict(uri=(folder/"leaf.c100").as_uri(), range=span("name", "name"))
                 else:
                     assert row["message"] == "Project inputs unavailable or changed" and "code" not in row, (data, row)
+            for name in ["pair", "qair", "rair", "sair"]:
+                version += 1
+                text = f"{name} {name[:2]}"
+                c.change(uri, version, text)
+                row, = c.diagnostics(uri, version)
+                assert row["code"] == "E0301", row
+                c.send(dict(id=95, method="textDocument/completion", params=dict(
+                    textDocument=dict(uri=uri, version=version), position=position(text))))
+                reply = c.receive()
+                if name == "pair":
+                    assert [m["label"] for m in reply["result"]["items"]] == ["pair"], reply
+                elif name == "sair":
+                    assert reply["result"] == [], reply
+                else:
+                    assert reply["error"]["code"] == -32801 and "result" not in reply, reply
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
@@ -771,6 +802,106 @@ def completion_session(args, folder, graph=False):
             page = ask(position(many[:many.rindex("fn0")+2]))
             assert page["isIncomplete"] and [x["label"] for x in page["items"]] == [
                 f"fn{i}" for i in range(128)]
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def repair_session(exe, stream, folder, mode):
+    """Only a successful speculative binding of the current unsaved name qualifies."""
+    folder.mkdir()
+    entry = folder / "main.c100"
+    dep = folder / "helper.c100"
+    doc = dict(uri=entry.as_uri())
+    launch = [exe, "--stdio", stream]
+    if mode == "legacy":
+        launch += [folder, ROOT]
+    elif mode:
+        launch += [folder, ROOT, "--graph" if mode == "graph" else "--entry"]
+    lib = "module helper; pub i32 value(){return 1;}"
+    dep.write_text(lib)
+    source = ("module demo;" + ("import helper;" if mode else "") +
+              "\r\ni32 plus(i32 x){return x+1;} i32 plane(i32 x){return x+2;} "
+              "i32 plenty(){return 9;} i32 elsewhere(i32 play){return play;}\r\n"
+              "i32 main(){/* 🌙 */return plus(40)" + ("+helper.value()" if mode else "") + ";}")
+    old = source.replace("plus", "planted")
+    entry.write_text(old)
+    if mode=="locked":
+        pins = folder / "pins"
+        pins.mkdir()
+        lock = pins / "main.c100.lock"
+        pin = command(["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                       "lock", stream, folder, ROOT])
+        lock.write_bytes(pin)
+        launch += [pins]
+    with subprocess.Popen(launch, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env={"PATH": ""}) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            c.open(doc["uri"], old)
+            typed = source.replace("plus(40)", "pl(40)")
+            method = "textDocument/completion"
+
+            def partial(version, text, prefix):
+                c.change(doc["uri"], version, text)
+                issue, = c.diagnostics(doc["uri"], version)
+                at = text.rindex(prefix+"(")
+                target = dict(start=position(text[:at]), end=position(text[:at+len(prefix)]))
+                assert issue["code"] == "E0301" and issue["range"] == target, issue
+                return target
+
+            selected = partial(2, typed, "pl")
+            def ask(version, point):
+                return c.request(method, textDocument=dict(doc,version=version), position=point)
+
+            point = selected["end"]
+            result = ask(2, point)
+            if mode == "legacy":
+                assert result == []
+                c.request("shutdown")
+                c.notify("exit")
+                assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+                return
+            assert not result["isIncomplete"] and [x["label"] for x in result["items"]] == [
+                "plus","plane"], result
+            for item in result["items"]:
+                assert item["textEdit"] == dict(range=selected, newText=item["label"])
+            # The old disk buffer, wrong argument count and a local in
+            # another function cannot contribute a candidate.
+            assert ask(2, selected["start"]) == []
+            assert c.request("textDocument/hover", textDocument=doc, position=selected["start"]) is None
+            assert not c.request("textDocument/documentSymbol", textDocument=doc)
+            assert c.request("textDocument/diagnostic", textDocument=doc)["items"][0]["code"] == "E0301"
+            c.send(dict(id=999, method=method, params=dict(textDocument=dict(doc, version=1), position=point)))
+            assert c.receive()["error"]["code"] == (-32801 if mode else -32602)
+            if mode:
+                stamp = dep.stat()
+                dep.write_text(lib.replace("value", "other"))
+                os.utime(dep, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                assert not ask(2, point)
+                dep.write_text(lib)
+                if mode=="locked":
+                    lock.write_bytes(pin[:-1])
+                    assert not ask(2, point)
+                    lock.write_bytes(pin)
+            assert ask(2, point) == result
+            c.notify("textDocument/didChange", textDocument=dict(doc,version=3),
+                     contentChanges=[dict(range=selected, text=result["items"][1]["label"])])
+            assert not c.diagnostics(doc["uri"],3)
+            assert c.request("textDocument/hover", textDocument=doc,
+                             position=point)["contents"]["value"] == "i32 plane(i32 x)"
+            invalid = typed.replace("pl(40)", "pl(40)+unresolved")
+            assert not ask(4, partial(4, invalid, "pl")["end"])
+            many = "".join(f"i32 zz{i}(){{return {i};}}" for i in range(10))
+            crowded = typed.replace("i32 main()", many+"i32 main()").replace("pl(40)", "zz()")
+            page = ask(5, partial(5, crowded, "zz")["end"])
+            assert page["isIncomplete"] and [x["label"] for x in page["items"]] == [
+                f"zz{i}" for i in range(8)], page
+            assert entry.read_bytes() == old.encode()
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
@@ -2165,6 +2296,8 @@ def main():
             symbols = navigation_session(launch, folder, True)
             completion_session(launch, folder)
             completion_session([*launch, imports, ROOT, "--graph"], imports, graph=True)
+            for mode in ("", "legacy", "graph", "locked"):
+                repair_session(exe, stream, folder / f"repair-{mode}-{level}", mode)
             rename_session(launch, folder)
             diagnostic_details(launch, folder)
             syntax_reports(launch, folder)

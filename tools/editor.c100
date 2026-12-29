@@ -1954,7 +1954,10 @@ i32 navProbe(i32 slot,i32 base,i32 size) {
 i32 navigation(i32 slot,i32 base,i32 size) {
     // io_read holds the most recent child response. All other compiler
     // operations invalidate this slot before replacing that response.
-    i32 hit=navProbe(slot,base,size);
+    // A negative slot is a speculative completion. Always run a fresh
+    // check and never cache the resulting table under the open version.
+    i32 hit=0;
+    if (slot>=0) { hit=navProbe(slot,base,size); }
     if (hit<0) { return -1; }
     if (hit==1) { return get(NAV_LIMIT); }
     set(NAV_SLOT,0);
@@ -2020,8 +2023,10 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     }
     if (version==4 && !inferred) { return -1; }
     positionIndex(base,limit);
-    set(NAV_SLOT,slot+1);
-    set(NAV_REV,meta(slot,REV));
+    if (slot>=0) {
+        set(NAV_SLOT,slot+1);
+        set(NAV_REV,meta(slot,REV));
+    }
     set(NAV_LIMIT,end);
     set(GRAPH_LENGTH,header);
     return end;
@@ -2196,6 +2201,138 @@ i32 symbolAt(i32 pos,i32 end) {
     return 0;
 }
 
+void completionItem(i32 base,i32 size,i32 i,i32 start,i32 stop) {
+    i32 tag=io_read(i);
+    i32 category=completionKind(tag);
+    i32 name=coord(i+1);
+    i32 last=coord(i+4);
+    /* {"label": */ lit(4198959238484791675); sourceText(base+name,base+last);
+    /* ,"kind": */ lit(32804096603509036); number(category);
+    if (tag==12) {
+        i32 first=coord(i+7);
+        i32 limit=coord(i+13);
+        if (limit-first<=512) {
+            while (limit>last && padding(byte(base+limit-1))) { limit=limit-1; }
+            /* ,"detail": */ lit(2511221951389307180); lit(58); sourceText(base+first,base+limit);
+        }
+    }
+    /* ,"textEdit":{"range": */ lit(7622649852689453356); lit(7484287217690382708); lit(954725); sourceRange(base,size,start,stop);
+    /* ,"newText": */ lit(8426682023883280684); lit(7458); sourceText(base+name,base+last);
+    emit(125); emit(125);
+}
+
+void completionEnd(bool more) {
+    /* ],"isIncomplete": */ lit(8054611308066674269); lit(32804132565497965);
+    if (more) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
+    emit(125);
+}
+
+// A repair only moves dependency offsets by the growth of the edited
+// name. Require the same directory selectors, paths and imported bytes
+// as the graph-only probe of the unmodified open buffer.
+bool repairGraph(i32 n,i32 delta) {
+    if (n!=get(GRAPH_LENGTH)) { return false; }
+    i32 i=0;
+    i32 item=1;
+    while (i<n) {
+        if (item<=get(GRAPH_COUNT) && i==io_get(GRAPH_FILES,item)) {
+            i32 low=byte(PROBE+i)+256*byte(PROBE+i+1)+65536*byte(PROBE+i+2);
+            i32 high=byte(PROBE+i+3)+256*byte(PROBE+i+4)+65536*byte(PROBE+i+5);
+            if (low+delta!=graphFirst(item) || high+delta!=graphLast(item)) { return false; }
+            item=item+1;
+            i=i+6;
+        } else {
+            if (io_read(i)!=byte(PROBE+i)) { return false; }
+            i=i+1;
+        }
+    }
+    return item==get(GRAPH_COUNT)+1;
+}
+
+// The final probe replaces PROBE. All candidate items have already
+// been serialized so the graph and change buffers are now scratch.
+bool repairStable(i32 base,i32 size,i32 n) {
+    i32 first=n;
+    if (first>LIMIT) { first=LIMIT; }
+    copy(GRAPH_BYTES,PROBE,first);
+    copy(RIGHT,PROBE+first,n-first);
+    return checker(46,base,size)==n && equal(GRAPH_BYTES,PROBE,first) && equal(RIGHT,PROBE+first,n-first);
+}
+
+// Reserve 16 graph-index cells after the file directory, disjoint
+// from active graph rows. Rename uses these cells only during its request.
+bool seenRepair(i32 base,i32 at,i32 width,i32 count) {
+    i32 i=0;
+    while (i<count) {
+        i32 row=1024+i*2;
+        if (io_get(GRAPH_FILES,row+1)==width && equal(base+at,base+io_get(GRAPH_FILES,row),width)) { return true; }
+        i=i+1;
+    }
+    return false;
+}
+
+// Try up to eight distinct spellings from this document. Spelling is
+// only a probe. The compiler must accept the entire speculative edit
+// and bind that exact occurrence to a root declaration of the same name.
+i32 repairCompletion(i32 base,i32 size,i32 pos) {
+    // Legacy project mode has no stable graph to compare across trials.
+    if (io_mode()==80 && !graphMode()) { return 0; }
+    auto issue=diagnostic(1,base,size,0);
+    if (issue.code!=301 || issue.high!=pos || !unknownName(base,issue.low,pos)) { return 0; }
+    i32 start=issue.low;
+    i32 prefixSize=pos-start;
+    i32 graph=0;
+    if (graphMode()) {
+        graph=checker(46,base,size);
+        if (graph==1) { return 0; }
+        if (graph<7 || graph>8*MIB) { return -1; }
+    }
+    i32 attempts=0;
+    i32 count=0;
+    bool more=false;
+    i32 cursor=0;
+    while (cursor<size) {
+        cursor=triviaEnd(base+cursor,base+size)-base;
+        if (cursor<0 || cursor==size) { break; }
+        if (!labelByte(byte(base+cursor))) { cursor=cursor+1; continue; }
+        i32 at=cursor;
+        while (cursor<size && labelByte(byte(base+cursor))) { cursor=cursor+1; }
+        i32 width=cursor-at;
+        if (width<=prefixSize || width>4096 || !equal(base+at,base+start,prefixSize) ||
+            seenRepair(base,at,width,attempts)) { continue; }
+        if (attempts==8) { more=true; break; }
+        i32 delta=width-prefixSize;
+        i32 next=size+delta;
+        if (next>LIMIT || get(USED)+delta>MAX_TEXT) { continue; }
+        save(GRAPH_FILES,1024+attempts*2,at);
+        save(GRAPH_FILES,1025+attempts*2,width);
+        attempts=attempts+1;
+        copy(LEFT,base,start);
+        copy(LEFT+start,base+at,width);
+        copy(LEFT+start+width,base+pos,size-pos);
+        i32 end=navigation(-1,LEFT,next);
+        if (end<0) { return -1; }
+        if (end==0) { continue; }
+        if (graph!=0 && !repairGraph(graph,delta)) { return -1; }
+        i32 use=symbolAt(start,end);
+        if (use==0 || io_read(use)!=0 || coord(use+1)!=start || coord(use+4)!=start+width) { continue; }
+        i32 name=coord(use+7);
+        if (name>=next) { continue; }
+        i32 decl=symbolAt(name,end);
+        if (decl==0 || coord(decl+1)!=name || coord(decl+4)!=name+width ||
+            completionKind(io_read(decl))==0 || !equal(LEFT+name,LEFT+start,width)) { continue; }
+        if (count==0) { /* {"items":[ */ lit(4198990300533379451); lit(91); }
+        else { emit(44); }
+        completionItem(LEFT,next,decl,start,pos);
+        count=count+1;
+    }
+    if (count==0 && !more) { return 0; }
+    if (count==0) { /* {"items":[ */ lit(4198990300533379451); lit(91); }
+    if (graph!=0 && !repairStable(base,size,graph)) { return -1; }
+    completionEnd(more);
+    return 1;
+}
+
 // Complete an existing checked reference in the open module. The
 // selected declaration sets the category. A local, field or imported
 // name must never fall back to root declarations with similar names.
@@ -2226,27 +2363,13 @@ bool completion(i32 base,i32 size,i32 end,i32 pos) {
                 if (count>=128 || get(OUT)>900000) { more=true; break; }
                 if (!identifier(base+name,last-name,4096)) { return false; }
                 if (count>0) { emit(44); }
-                /* {"label": */ lit(4198959238484791675); sourceText(base+name,base+last);
-                /* ,"kind": */ lit(32804096603509036); number(category);
-                if (tag==12) {
-                    i32 first=coord(i+7);
-                    i32 limit=coord(i+13);
-                    if (limit-first<=512) {
-                        while (limit>last && padding(byte(base+limit-1))) { limit=limit-1; }
-                        /* ,"detail": */ lit(2511221951389307180); lit(58); sourceText(base+first,base+limit);
-                    }
-                }
-                /* ,"textEdit":{"range": */ lit(7622649852689453356); lit(7484287217690382708); lit(954725); sourceRange(base,size,start,stop);
-                /* ,"newText": */ lit(8426682023883280684); lit(7458); sourceText(base+name,base+last);
-                emit(125); emit(125);
+                completionItem(base,size,i,start,stop);
                 count=count+1;
             }
         }
         i=navNext(i);
     }
-    /* ],"isIncomplete": */ lit(8054611308066674269); lit(32804132565497965);
-    if (more) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
-    emit(125);
+    completionEnd(more);
     return true;
 }
 
@@ -2537,6 +2660,18 @@ void navigate(i32 id,i32 kind,i32 params) {
     }
     begin(id);
     /* ,"result": */ lit(2515739432082772268); lit(58);
+    if (kind==COMPLETION && end==0) {
+        i32 repaired=repairCompletion(base,size,pos);
+        set(NAV_POINTS,0);
+        if (repaired<0) {
+            set(OUT,0);
+            if (graphMode()) { stale(id); } else { failure(id,32603); }
+            return;
+        }
+        if (repaired==0) { /* [] */ lit(11995); }
+        emit(125);
+        return;
+    }
     if (graphMode()) { base=GRAPH_BYTES; }
     bool ok=false;
     if (kind==HINTS) { ok=inlayHints(base,size,end,pos,stop); }
