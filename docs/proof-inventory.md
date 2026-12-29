@@ -857,6 +857,13 @@ CPU sampler. For every other benchmark they must agree on sites and
 generated occurrences. Every stage-zero proof must have a corresponding
 standalone proof.
 
+In 0.187 the CPU planning policy moved into the locked standard
+library as `std.workers`. Its 56 obligations are now checked under
+strict mode. The six remaining ordinary benchmarks select 707 sites
+and generate 771 obligations. The standalone compiler proves all
+584 stage-zero proofs plus 23 overflow checks and four index bounds.
+Of the remaining 160 obligations, 22 are unsupported and 138 inconclusive.
+
 In 0.186 the seven ordinary reports included the CPU planning policy.
 Both compilers selected 751 sites and generated 817 obligations. The
 standalone compiler proved all 627 obligations proved by stage zero
