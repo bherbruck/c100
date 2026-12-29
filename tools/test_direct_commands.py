@@ -5530,7 +5530,7 @@ def project_bindings(folder):
     ok = b"\0000\0"
     rejected = b"\0001\0"
     raw(ok,0)
-    for code,limit in ((100,21),(301,1),(400,83),(401,1),(500,31),(600,7),(700,4),(701,4)):
+    for code,limit in ((100,22),(301,1),(400,83),(401,1),(500,31),(600,7),(700,4),(701,4)):
         line = b"E%04d at [0,0)\n"%code
         for rule in range(1,limit+1):
             frame = line+b"R%d\n"%rule+rejected
@@ -5561,6 +5561,14 @@ def project_bindings(folder):
         pins = Path(tmp) / "lock set"
         dep = root / "answer.c100"
         leaf = root / "base.c100"
+        # A valid parser error record must propagate as a source rejection.
+        # R23 and malformed rule fields remain protocol errors above.
+        nested = "module entry; Option<i32> f(){return " + "("*127 + "Some" + ")"*127 + "(42);} i32 main(){return 0;}"
+        source.write_text(nested)
+        at = nested.index("Some")
+        for command in ("index", "status"):
+            error = run(command, "--project", root, "--bindings", status=1)
+            assert error.stderr == f"E0100 at [{at},{at+4})\n".encode(), error
         source.write_text("module entry; import answer; import std.math; i32 main(){return math.clamp(answer.get(),0,42);}")
         dep.write_text("module answer; /* π */ import base; pub i32 get(){return base.read();}")
         leaf.write_text("module base; pub i32 read(){return 42;}")
