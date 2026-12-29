@@ -168,7 +168,7 @@ def table(n):
 
 def tables():
     # The compiler source itself uses 171-limb words and a three-entry
-    # operation table. Also exercise the seed's maximum array length.
+    # operation table. Keep a complete table of byte values too.
     return f"""module tables;
 type Limbs = u64[171];
 Limbs bump(Limbs x){{x[170]=x[170]+1;return x;}}
@@ -241,7 +241,83 @@ def nested_arrays():
         yield f"matrix_guard{i}", text, ("T0006", span)
 
 
+def wide_arrays():
+    # New lengths preserve the low byte of the old representation. Check
+    # distinct lengths with that same byte, and all three pointer modes.
+    yield "wide_owner", f"""module owner;
+type Row=u16[257];
+type Alias=Row;
+type Small=u16[1];
+i32 read(Row* p,Small* small){{
+    #check((*p).len==257 && (*small).len==1 && (*p)[0]==0);
+    return cast<i32>((*p)[256]+(*small)[0]);
+}}
+void edit(mut Alias* p){{(*p)[256]=40;}}
+i32 main(){{
+    own Alias* p=alloc({table(257)});
+    Small small=[2];
+    #check((*p)[256]==256);
+    edit(&mut *p);
+    i32 answer=read(&*p,&small);
+    free(p);
+    return answer;
+}}
+""", 42
+    # An element can be an interned row in either length band.
+    rows = ",".join(f"[{i}]" for i in range(257))
+    yield "wide_rows", f"""module rows;
+type Row=i32[1];
+type Grid=Row[257];
+void change(mut Grid* p){{
+    auto tail=view_mut(*p,255,257);
+    #check(tail[1][0]==256);
+    tail[1][0]=42;
+}}
+i32 main(){{Grid a=[{rows}];change(&mut a);return a[256][0];}}
+""", 42
+    # Negative callback type IDs must hash into the row buckets without
+    # touching adjacent scratch. Nominal record and enum IDs stay distinct.
+    def repeat(item):
+        return "[" + ",".join([item] * 257) + "]"
+
+    yield "wide_elements", f"""module elements;
+type Op=fn(i32)->i32;
+struct Cell{{i32 value;}};
+enum Flag{{Off,On}};
+i32 plus(i32 x){{return x+1;}}
+i32 call(){{Op[257] fs={repeat("plus")};return fs[256](41);}}
+i32 data(){{
+    auto c=Cell{{value:42}};
+    Cell[257] a={repeat("c")};
+    auto p=&mut a;
+    (*p)[0].value=0;
+    return a[256].value;
+}}
+i32 main(){{
+    Flag[257] f={repeat("Flag.On")};
+    auto p=&f;
+    #check((*p)[256]==Flag.On && call()==42);
+    return data();
+}}
+""", 42
+    numbers = table(512)
+    text = f"""module limit;
+type Wide=u16[512];
+i32 main(){{
+    Wide a={numbers};
+    auto p=&mut a;
+    auto tail=view_mut(*p,510,512);
+    #check(tail[0]==510 && tail[1]==511);
+    tail[1]=42;
+    return cast<i32>(a[511]);
+}}
+"""
+    yield "wide_limit", text, 42
+    yield "wide_guard", text.replace("tail[1]=42;", "a[512]=1/0;"), ("T0006", "a[512]")
+
+
 def cases():
+    yield from wide_arrays()
     yield "dispatch", "module example;i32 f(){return 42;} i32 main(){auto a=[f];return a[0]();}", 42
     # Pointer loans are available in the interpreter and static backends.
     yield "matrix_pointer", MATRIX.replace("auto v=view_mut(a[1]", "auto p=&mut a;auto v=view_mut((*p)[1]"), 42
@@ -333,7 +409,9 @@ def rejection(folder, env):
         ("E0500", "i32 main(){auto v=view([1],0,1);return v[0];}"),
         ("E0500", "i32 two(slice_mut<i32> a,slice_mut<i32> b){return 0;}"
                   "i32 main(){auto a=[1];auto v=view_mut(a,0,1);return two(v,v);}"),
-        ("E0200", f"i32 main(){{u16[257] a={table(257)};return 42;}}"),
+        ("E0200", f"i32 main(){{u16[513] a={table(513)};return 42;}}"),
+        ("E0400", f"i32 main(){{u16[257] a={table(257)};u16[1] b=a;return 42;}}"),
+        ("E0500", f"i32 main(){{u16[512] a={table(512)};auto p=&a;a[511]=1;return cast<i32>((*p)[0]);}}"),
         ("E0200", f"i32 main(){{u8[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
     )):
         src.write_text("module unsupported; " + decl)
