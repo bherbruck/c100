@@ -178,7 +178,10 @@ def resources(cli, zero):
                  "parameters-per-function", 64, 65)
         capacity(check("struct Wide{" + "".join(f"u8 v{i};" for i in range(65)) + "};"),
                  "fields-per-record", 64, 65)
-        capacity(check("void f(" + "Option<"*33 + "u8" + ">"*33 + " x){}"), "tagged-type-depth", 32, 33)
+        for depth in (32, 33, 48):
+            arrays_ok("void f(" + "Option<"*depth + "u8" + ">"*depth + " x){}")
+        capacity(check("void f(" + "Option<"*49 + "u8" + ">"*49 + " x){}"), "tagged-type-depth", 48, 49)
+        capacity(check("void f(" + "Option<"*33 + "u8[1]" + ">"*33 + " x){}"), "tagged-type-depth", 32, 33)
         grid = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(32))
         check(grid, status=0)
         grid += "type A33=A32[1];"

@@ -1391,6 +1391,15 @@ const i32 TAG_TABLE = 212992;
 // Bucket links range from 0 to 8192. Transform validation stores its
 // own state above these links, independent of signature equivalence.
 const i32 TAG_LINK_RADIX = 16384;
+// Bits 14 and 15 are the transform visit state. Bit 16 certifies that
+// every leaf is scalar. Such a tag needs at most 49 logical cells,
+// independent of the number of shared branches in its type graph.
+const i32 TAG_SCALAR = 65536;
+const i32 SCALAR_TAG_DEPTH = 48;
+bool scalarPayload(i32 k) {
+    if (tagged(k)) { return io_get(PATH_BYTES,tagIndex(k)+3)>=TAG_SCALAR; }
+    return scalar(k);
+}
 // The last cell before the tag table records how many sequence
 // typedefs are visible at file scope, independent of the block stack.
 const i32 FILE_TYPES = TAG_TABLE - 1;
@@ -1466,15 +1475,21 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
     i32 n = reg(TAG_COUNT);
-    if (depth>=32 && reg(DIAGNOSTIC_SITE)<0) { expansionLimit(-reg(DIAGNOSTIC_SITE),32); }
-    if (depth >= 32) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1); }
+    i32 limit=32;
+    i32 flag=0;
+    if (scalarPayload(a) && (b==0 || scalarPayload(b))) {
+        limit=SCALAR_TAG_DEPTH;
+        flag=TAG_SCALAR;
+    }
+    if (depth>=limit && reg(DIAGNOSTIC_SITE)<0) { expansionLimit(-reg(DIAGNOSTIC_SITE),-limit); }
+    if (depth>=limit) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,limit,depth+1); }
     if (n >= 8192) { exhausted(t,CAP_DISTINCT_TAGGED_TYPES,8192,n+1); }
     i32 k = TAG_BASE + n;
     i32 index = tagIndex(k);
     set(PATH_BYTES, index, a);
     set(PATH_BYTES, index + 1, b);
     set(PATH_BYTES, index + 2, depth + 1);
-    set(PATH_BYTES, index + 3, io_get(PATH_BYTES, bucket));
+    set(PATH_BYTES, index + 3, flag + io_get(PATH_BYTES, bucket));
     set(PATH_BYTES, TAG_ORIGINS + n, t);
     if (a < 0 || b < 0 || callbackSequence(a) || callbackSequence(b) ||
         callbackTag(a) || callbackTag(b)) {
@@ -1616,14 +1631,14 @@ i32 endAtDepth(i32 t, i32 depth) {
     if (kind(t) == INLINE_REF) { return io_get(OPERAND,t); }
     if (depth > 0 && inlineTagSlot(t)) { return inlineSlotEnd(t); }
     if (tagSpelling(t)) {
-        if (depth >= 32) {
+        if (depth >= SCALAR_TAG_DEPTH) {
             // Representation capacity is lower than the parser's bound.
             // Check the refused tail for malformed or too-deep syntax
             // before reporting capacity. Never allocate the extra type.
             save(CURSOR,t);
             save(DEPTH,reg(DEPTH)+depth);
             syntaxType();
-            exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1);
+            exhausted(t,CAP_TAGGED_TYPE_DEPTH,SCALAR_TAG_DEPTH,depth+1);
         }
         i32 last = t + 1;
         i32 count = 0;
@@ -24964,8 +24979,9 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if (code==400 && jsonDiscovery() && io_get(VM_FRAME,JSON_EXPANSION)!=0) {
         /* Expanding generic recursion at ' */ irText4(7484321941373598789,2362040793840579488,7989288566104060658,10538004640);
         certReportName(io_get(VM_FRAME,JSON_TEMPLATE));
-        if (io_get(VM_FRAME,JSON_EXPANSION)==32) {
-            /* ' exceeds tagged type depth 32 */ irText4(8343366009563467815,8377138609760270880,7559788052996520057,825760);
+        if (io_get(VM_FRAME,JSON_EXPANSION)<0) {
+            /* ' exceeds tagged type depth  */ irText4(8343366009563467815,8377138609760270880,7559788052996520057,32);
+            irNum(-io_get(VM_FRAME,JSON_EXPANSION));
         } else {
             /* ' exceeds depth 48 */ irText2(8343366009563467815,4064643005978079776);
         }
@@ -33327,7 +33343,7 @@ bool irCorePayload(i32 k) {
     if (tagged(k)) {
         i32 tagStateIndex=tagIndex(k)+3;
         i32 link=io_get(PATH_BYTES,tagStateIndex);
-        i32 tagState=link/TAG_LINK_RADIX;
+        i32 tagState=link/TAG_LINK_RADIX%4;
         if (tagState!=0) { return tagState==2; }
         set(PATH_BYTES,tagStateIndex,link+TAG_LINK_RADIX);
         if (!irCoreAlternative(successType(k)) ||

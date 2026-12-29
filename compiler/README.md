@@ -802,10 +802,12 @@ which reports the instantiation chain for more kinds of errors.
 The installed compiler's `check --json` reports expanding recursion
 as `E0400` at the triggering call. It follows the actual parent chain
 to distinguish a cycle from a long acyclic sequence and includes up to
-eight specialization locations in source order. Repeated nesting
-of `Option` or `Result` can reach the tagged type depth limit of 32
-before the specialization depth limit of 48. A repeated call with
-the same resolved arguments reuses its instance.
+eight specialization locations in source order. A chain that wraps
+a scalar in one `Option` per call reaches the same specialization
+limit of 48 as the independent compiler. Adding multiple layers per
+call can exhaust tagged storage sooner. The diagnostic identifies the
+limit reached. A repeated call with the same resolved arguments reuses
+its instance.
 
 The limits are 32 type parameters per function, 48 instances along one
 expansion path and 1,024 instances per compilation. Each new instance
@@ -831,8 +833,13 @@ both alternatives and copies each payload into an arm-local binding.
 Postfix `?` propagates `None` or an error of the same type. Early returns
 still check the enclosing function's postconditions.
 
-The profile allows up to 32 levels of nesting and 8,192 distinct tagged
-types per compilation, subject to temporary limits. It excludes borrowed
+The profile allows up to 8,192 distinct tagged types per compilation.
+A chain of `Option` or `Result` with only scalar leaves can nest 48
+levels deep. The compiler records this property when it interns each
+type, checking both alternatives once. Even a shared graph of this
+depth needs at most 49 cells for one value. Tags with other payloads
+and the separate record and callback layout walks retain their limit
+of 32. Temporary and owner budgets still apply. The profile excludes borrowed
 payloads, capturing closures and arrays of tags. A [record field](../docs/seed-ws.md)
 can hold a tagged value. Use
 [an owner or loan of a tagged value](../docs/seed-ownership.md#owned-options-and-results)

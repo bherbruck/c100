@@ -104,7 +104,12 @@ i32 main(){
     first = data["diagnostics"][0]
     assert first["code"] == "E0400" and path.read_text()[first["start"]:first["end"]] == "grow::<Option<T>>()"
     if options.standalone:
-        assert "tagged type depth 32" in first["message"]
+        assert first["message"] == "Expanding generic recursion at 'grow' exceeds depth 48", first
+        # Two extra tag layers per use really do hit storage first.
+        path.write_text(path.read_text().replace("Option<T>", "Option<Option<T>>"))
+        report = json.loads(run(CC, "check", path, "--json", status=1).stdout)
+        assert report["diagnostics"][0]["message"] == (
+            "Expanding generic recursion at 'grow' exceeds tagged type depth 48"), report
         # A mutual expansion also repeats a template on the current path.
         path.write_text("module test; void a<T>(){b::<Option<T>>();} void b<T>(){a::<T>();} "
                         "i32 main(){a::<u8>();return 0;}")
