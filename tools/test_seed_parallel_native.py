@@ -3426,6 +3426,16 @@ void routingPolicy(){
     #check(editorRoute(61,21,-2,0)==0);
     #check(editorRoute(84,21,0,-1)==0);
     #check(editorRoute(56,10,0,0)==0);
+    #check(editorRoute(56,43,1,2)==43);
+    #check(editorRoute(56,47,1,2)==43);
+    #check(editorRoute(90,46,1,2)==43);
+    #check(editorRoute(91,47,1,2)==43);
+    #check(editorRoute(91,42,1,2)==0);
+    #check(editorRoute(90,48,1,2)==0);
+    #check(editorRoute(89,47,1,2)==0);
+    #check(editorRoute(92,46,1,2)==0);
+    #check(editorRoute(70,47,1,2)==22);
+    #check(editorRoute(80,47,1,2)==-1);
     #check(editorRoute(91,22,0,0)==0);
 }
 bool startupKey(usize stack,usize index,usize flag){
@@ -4877,6 +4887,8 @@ def checked_policy(folder, stream, tools):
         ("flag-host", POLICY_CASE.replace("singleOption(10,rawKey,hostMode)", "singleOption(11,rawKey,hostMode)")),
         ("pair-proof", POLICY_CASE.replace("edit==4 && stack==9 && derive==5", "edit==4 && stack==9 && derive==3")),
         ("prefix-deny", POLICY_CASE.replace("startupPrefix(3158,3,startupKey)", "startupPrefix(3157,3,startupKey)")),
+        ("column-scope", POLICY_CASE.replace("editorRoute(91,47,1,2)", "editorRoute(92,47,1,2)")),
+        ("column-limit", POLICY_CASE.replace("editorRoute(90,48,1,2)", "editorRoute(90,47,1,2)")),
         ("editor-scope", POLICY_CASE.replace("editorRoute(70,46,0,0)", "editorRoute(80,46,0,0)")),
         ("proof-scope", POLICY_CASE.replace("proofOptions(29,3,0", "proofOptions(27,3,0")),
         ("editor-query", POLICY_CASE.replace("editorQuery(2221,3", "editorQuery(2212,3")),

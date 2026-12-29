@@ -2840,6 +2840,9 @@ isize proofOptions(usize stack,usize argc,usize editor,TaskOption matches,
 // exits on a negative result rather than falling through to that path.
 #pure isize editorRoute(isize service,isize action,isize offset,isize value) {
     if (service!=57 && service!=70 && service!=80) {
+        // Both live workers operate on a private candidate image.
+        // Lexical and checked ranges use the same bounded copier.
+        if (action>=43 && action<=47 && (service==56 || service==90 || service==91)) { return 43; }
         if (action==28 || action==39) {
             if ((service>=81 && service<=84) || service==86 ||
                 service==145 || service==146) { return action; }
