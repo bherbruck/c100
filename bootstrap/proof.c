@@ -1321,7 +1321,36 @@ static void backedge(Proof *p, State s, Loop *loop) {
     p->required = false;
 }
 
+/* Before discarding loop writes, recognize an exact false entry
+ * on two by-value signed snapshots. Read the newest binding or give
+ * up. Never search past a freshened or unsupported binding. */
+static bool entry_number(const State *s, const Node *id, uint64_t *value) {
+    if (id->kind != N_ID || id->type->kind != TY_INT || !id->type->is_signed)
+        return false;
+    unsigned left = 128;
+    for (Binding *b = s->vars; b && left; b = b->next, --left) {
+        if (b->decl != id->binding) continue;
+        if (!b->value) return false;
+        TermView v = inspect_term(b->value);
+        if (v.op != S_NUM || v.negative || v.magnitude > UINT32_MAX) return false;
+        *value = v.magnitude;
+        return true;
+    }
+    return false;
+}
+
+static bool empty_entry(Proof *p, const State *s, Node *n) {
+    Node *test = n->left;
+    if (node_extra(n)->clauses || test->kind != N_BINARY ||
+        (strcmp(test->name,"<") && strcmp(test->name,"<="))) return false;
+    uint64_t a, b;
+    if (!entry_number(s,test->left,&a) || !entry_number(s,test->right,&b) ||
+        test->left->type->bits != test->right->type->bits || expired(p)) return false;
+    return test->name[1] ? a > b : a >= b;
+}
+
 static void iteration(Proof *p, State *s, Node *n) {
+    if (empty_entry(p,s,n)) return;
     Loop loop = {.node = n};
     State initial = *s, header = *s;
     forget_writes(p, &header, n->left);

@@ -1501,6 +1501,181 @@ def byte_offsets(path, report, cli):
     assert not checks_by_start and proved >= 56
 
 
+def guard_and_entry_cases(path, compare, cli, zero):
+    def differential(calls):
+        normal = compare(path)
+        strict = compare(path, "--strict", status=1)
+        expired = compare(path, "--timeout", "0")
+        for data in expired:
+            assert data["timeout"] and not data["proved"] and not data["refuted"]
+            assert all(g["enforcement"] == "guarded" for g in data["obligations"])
+        for call in calls:
+            runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                                   timeout=15) for cc in (cli, zero)]
+            assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr
+            trap = re.fullmatch(rb"(T0001|T0009) at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+            assert trap, call
+            expected = "overflow" if trap[1] == b"T0001" else "cast"
+            for docs, mode in ((normal, "guarded"), (strict, "blocked"), (expired, "guarded")):
+                for data in docs:
+                    assert any(g["function"] == call.split()[0] and g["enforcement"] == mode
+                               and g["kind"] == expected and g["start"] == int(trap[2])
+                               and g["end"] == int(trap[3]) for g in data["obligations"]), call
+        return normal, expired
+
+    # Guards retained after a successful pure helper call must identify
+    # the same operand snapshots. The preceding call can still trap.
+    helper = path.with_name("layout.c100")
+    helper.write_text("""module layout;
+pub i32 field(i32 row,i32 lane){return 80+4*row+lane;}
+pub i32 twice(i32 x){return x+x;}
+pub bool optional(bool run,i32 x){return !run || x+x>1;}
+""")
+    path.write_text("""module calls;
+import layout;
+void reset(mut i32* x){*x=1073741824;}
+i32 same(i32 r){i32 a=layout.field(r,2);return layout.field(r,2);}
+i32 lane(i32 r){i32 a=layout.field(r,3);return layout.field(r,4);}
+i32 loan(i32 x){i32 a=layout.twice(x);reset(&mut x);return layout.twice(x);}
+i32 write(i32 x){i32 a=layout.twice(x);x=1073741824;return layout.twice(x);}
+i32 other(i32 x,i32 y){i32 a=layout.twice(x);return layout.twice(y);}
+i32 conditional(i32 x,bool run){if(run){i32 a=layout.twice(x);}return layout.twice(x);}
+i32 short(i32 x,bool run){bool a=run && layout.twice(x)>1;return layout.twice(x);}
+i32 skip(i32 x){bool a=layout.optional(false,x);return layout.twice(x);}
+i32 loop(i32 x,bool run){while(run){i32 a=layout.twice(x);run=false;}return layout.twice(x);}
+i32 cell(){
+ i32[1] a=[1];
+ i32 first=layout.twice(a[0]);
+ a[0]=1073741824;
+ return layout.twice(a[0]);
+}
+i32 adjusted(i32 r){i32 a=layout.field(r+1,2);return layout.field(r+1,2);}
+i32 identity(i32 r){return layout.field(r,0);}
+""")
+    normal, _ = differential(("same 536870912", "lane 536870891", "write 1", "loan 1",
+                              "other 1 1073741824", "conditional 1073741824 false",
+                              "short 1073741824 false", "skip 1073741824",
+                              "loop 1073741824 false", "cell", "adjusted 2147483647"))
+    for data in normal:
+        def verdicts(name):
+            return [g["status"] for g in data["obligations"] if g["function"] == name]
+
+        assert verdicts("same") == ["unknown"] * 3 + ["proved"] * 3
+        assert verdicts("adjusted") == ["unknown"] * 4 + ["proved"] * 4
+        assert verdicts("lane") == ["unknown"] * 3 + ["proved"] * 2 + ["unknown"]
+        assert verdicts("identity") == ["unknown", "unknown", "proved"]
+        graph = data["inventory"]["formulas"]
+        roots = [graph["roots"][g["id"] - 1] for g in data["obligations"] if g["function"] == "same"]
+        guards = list(checks.chain(graph, roots[3]))
+        assert [f["test"] for f in guards] == [r["predicate"] for r in reversed(roots[:3])]
+        assert all(f["role"] == "guard" and f["basis"]["module"] == "layout" for f in guards)
+    helper.unlink()
+
+    # A zero-trip loop can have an impossible arbitrary header. The
+    # signed cast is still visited on reachable and uncertain iterations.
+    path.write_text("""module entry;
+i32 zero(){return 0;}
+void reset(mut i32* i){*i= -1;}
+i32 empty(){
+ i32 n=zero();
+ i32 i=0;
+ while(i<n){u32 v=cast<u32>(i);i=i+1;}
+ return i;
+}
+i32 less(){
+ i32 n=zero();
+ i32 i=1;
+ while(i<=n){u32 v=cast<u32>(i);i=i+1;}
+ return i;
+}
+i32 inclusive(i32 x){
+ i32 n=zero();
+ i32 i=0;
+ while(i<=n){return x+1;}
+ return 0;
+}
+i32 write(){
+ i32 n=zero();
+ i32 i=0;
+ i= -1;
+ while(i<n){u32 v=cast<u32>(i);i=i+1;}
+ return i;
+}
+i32 loan(){
+ i32 n=zero();
+ i32 i=0;
+ reset(&mut i);
+ while(i<n){u32 v=cast<u32>(i);i=i+1;}
+ return i;
+}
+i32 branch(bool choose){
+ i32 n=zero();
+ i32 i=0;
+ if(choose){i= -1;}
+ while(i<n){u32 v=cast<u32>(i);i=i+1;}
+ return i;
+}
+i32 outer(){
+ i32 n=zero();
+ i32 i=0;
+ i32 j=0;
+ while(j<2){
+  while(i<n){u32 v=cast<u32>(i);i=i+1;}
+  i= -1;
+  j=j+1;
+ }
+ return i;
+}
+i32 side(i32 x){
+ i32 n=1;
+ i32 i=1;
+ while(i<n+x){i=i+1;}
+ return i;
+}
+""")
+    normal, expired = differential(("inclusive 2147483647", "write", "loan", "branch true",
+                                    "outer", "side 2147483647"))
+    for docs, expected in ((normal, 0), (expired, 4)):
+        for data in docs:
+            assert sum(g["function"] in ("empty", "less") for g in data["obligations"]) == expected
+
+    # A previous false comparison must not bypass a mandatory claim
+    # after an assignment or a possible write through an exclusive loan.
+    for change in ("i=0;", "reset(&mut i);", "if(b){i=0;}"):
+        path.write_text("module stale;void reset(mut i32* p){*p=0;}"
+                        "void f(bool b){i32 n=1;i32 i=1;" + change +
+                        "while(i<n){#prove(false);i=i+1;}}")
+        for cc in (cli, zero):
+            run = subprocess.run([cc, "prove", path, "--json"], capture_output=True, timeout=15)
+            assert run.returncode == 1
+            data = json.loads(run.stdout)
+            diag, = data["diagnostics"]
+            assert not data["ok"] and diag["code"] in ("E0700", "E0701")
+            assert diag["start"] == path.read_bytes().index(b"#prove")
+
+    # Selecting either side of an equality constrains one exact snapshot.
+    # Neither another invocation nor a changed input has that identity.
+    path.write_text("""module equal;
+i32 read(i32 x){i32 y=x;return y;}
+void reset(mut i32* p){*p=1;}
+i32 same(i32 t,i32 x){if(0!=t || t==0){return 0;}return x+1;}
+i32 other(i32 t,i32 u,i32 x){if(0!=t || u==0){return 0;}return x+1;}
+i32 chain(i32 a,i32 b,i32 x){if(a<0 || a>=b || b> -1){return 0;}return x+1;}
+i32 boundary(i32 a,i32 b,i32 x){if(a<0 || a>=b || b>1){return 0;}return x+1;}
+i32 captured(i32 t,i32 x){i32 v=read(t);if(v==0 || v!=0){return 0;}return x+1;}
+i32 separate(i32 t,i32 x){if(read(t)==0 || read(0)!=0){return 0;}return x+1;}
+i32 mutable(i32 t,i32 x){if(t!=0){return 0;}t=1;if(t==0){return 0;}return x+1;}
+i32 borrowed(i32 t,i32 x){if(t!=0){return 0;}reset(&mut t);if(t==0){return 0;}return x+1;}
+""")
+    normal, expired = differential(("other 0 1 2147483647", "boundary 0 1 2147483647",
+                                    "separate 1 2147483647", "mutable 0 2147483647",
+                                    "borrowed 0 2147483647"))
+    for docs, expected in ((normal, 0), (expired, 3)):
+        for data in docs:
+            assert sum(g["function"] in ("same", "chain", "captured")
+                       for g in data["obligations"]) == expected
+
+
 def reachable_arms(path, compare, cli, zero):
     # A by-value enum cannot alias a local. A loop can fall through
     # after a break, a changed condition or a write through a loan.
@@ -2166,6 +2341,7 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    guard_and_entry_cases(folder/"guardcalls.c100", compare, cli, zero)
     reachable_arms(folder/"arms.c100", compare, cli, zero)
     private_snapshots(folder/"snapshots.c100", compare, cli, zero)
     specialized_fields(folder/"fields.c100", compare, cli, zero)
@@ -3357,6 +3533,14 @@ def fact_capacity(cli):
     last = "#check(" + " || ".join(["x"]*10) + ");"
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"capacity.c100"
+        # Each call has a fresh result. Searching all earlier unrelated
+        # comparisons on every visit used to exhaust the analysis budget.
+        clause = "if(opaque(x)==0){return 1;}"
+        path.write_text("module capacity;i32 opaque(i32 x){i32 y=x;return y;}" +
+                        "".join(f"i32 f{i}(i32 x){{{clause*180}return 0;}}" for i in range(46)))
+        checks.CC = cli
+        data = checks.report(path, timeout=120)
+        assert not data["obligations"] and len(data["inventory"]["functions"]) == 47
         source = "module capacity;" + "".join(
             f"void f{i}(bool x){{{check*50}}}" for i in range(103))
         source += f"void tail(bool x){{{check*49}{last}}}"
