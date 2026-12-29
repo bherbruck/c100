@@ -119,8 +119,17 @@ slot collision causes a miss. These checks cannot authenticate a writer
 who controls the directory. Never share it with untrusted users.
 Each record holds the complete LLVM, tool paths, local file identities
 and build configuration. Keep credentials out of these inputs.
-The adapter bypasses storage for keys or executables larger than 512,000
-bytes each. Remove the directory while idle to reclaim space.
+The planner reads the raw owner, permission and size reports from the
+adapter. It requires a single link to each existing cache file before
+the adapter reads it. A failed metadata request, missing output line
+or embedded NUL stops the build before publication. The same permission
+checks apply to the proof cache, where the planner also verifies that
+the user owns each proof slot.
+
+Keys or executables larger than 512,000 bytes each bypass storage.
+An existing slot larger than 1,536,010 bytes counts as a miss without
+copying it into the workspace. A successful rebuild can replace that
+slot. Remove the directory while idle to reclaim space.
 
 The key includes the actual LLVM translation with runtime code and trap
 spans, compiler and planner identities, ABI, effects version, target,

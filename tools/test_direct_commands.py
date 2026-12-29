@@ -3085,6 +3085,35 @@ def discovery_commands(folder):
     print("Standalone discovery matched checked host and freestanding catalogues and rejected partial scans")
 
 
+def cache_admission(planner):
+    def check(frame, result=None):
+        p = subprocess.run([planner, "--compiler"], input=frame, capture_output=True,
+                           env={"PATH": ""}, timeout=5)
+        assert p.returncode == (2 if result is None else 0), (frame, p)
+        assert not p.stderr and p.stdout == (result or b""), (frame, p)
+
+    for uid in (b"0", b"1001", b"4294967294"):
+        for op, attr, result in ((b"D", b"700", b"D"+uid), (b"P", b"1", b"P")):
+            prefix = b"N"+op+uid+b"\n\0"
+            record = uid+b":"+attr+b"\n\0+"
+            check(prefix+record, result)
+            for bad in (record[:-1], record[:-1]+b"-", record+b"\0+", b"99"+record,
+                        uid+b":0"+attr+b"\n\0+", uid+b":"+attr+b"\0\n\0+"):
+                check(prefix+bad)
+    for uid in (b"", b"00", b"+1", b"4294967295", b"4294967296"):
+        check(b"ND"+uid+b"\n\0"+uid+b":700\n\0+")
+    for op, expected in ((b"K", b"K512000"), (b"W", b"W")):
+        check(b"N"+op+b"512000\n\0+", expected)
+        check(b"N"+op+b"512001\n\0+", b"B")
+        check(b"N"+op+b"9223372036854775807\n\0+", b"B")
+        for value in (b"", b"-1", b"0", b"01", b"52\x000", b"512000\n"):
+            check(b"N"+op+value+b"\n\0+")
+    check(b"NR1:1536010\n\0+", b"R")
+    check(b"NR1:1536011\n\0+", b"M")
+    for detail in (b"2:4096", b"1:", b"1:4096\0", b"-1:1", b"1:01"):
+        check(b"NR"+detail+b"\n\0+")
+
+
 def native_cache(folder):
     from concurrent.futures import ThreadPoolExecutor
     import json
@@ -3144,6 +3173,49 @@ exec "$REAL_LLC" "$@"
     assert build("hit", entry=("--project", root), MODE="fail") == original
     assert subprocess.run([out], timeout=10).returncode == 42
     assert log.read_text().splitlines() == ["compile"]
+    # A malformed or failed metadata probe cannot be accepted as mode
+    # 0700. Shell command substitution formerly stripped the embedded NUL.
+    stat = root/"stat"
+    stat.write_text(r"""#!/bin/sh
+if [ "$2" = '%u:%a' ]; then
+    case "$MODE" in
+        nul) printf '%s:7\00000\n' "$(id -u)" ;;
+        failed) printf '%s:700\n' "$(id -u)"; exit 1 ;;
+    esac
+    exit 0
+fi
+exec "$REAL_STAT" "$@"
+""")
+    stat.chmod(0o700)
+    for mode in ("nul", "failed"):
+        p = invoke("build", "--project", root, "--cache", cache, "-o", out,
+                   PATH=str(root)+os.pathsep+os.environ["PATH"], REAL_STAT=shutil.which("stat"),
+                   MODE=mode, status=2)
+        assert b"expected a private cache" in p.stderr and not p.stdout
+        assert out.read_bytes() == original and record.read_bytes() == saved
+    link = root/"second link"
+    os.link(record, link)
+    invoke("build", src, "--cache", cache, "-o", out, status=2)
+    assert out.read_bytes() == original and link.read_bytes() == saved
+    link.unlink()
+    assert log.read_text().splitlines() == ["compile"]
+    # Either half can exceed the cache budget independently. Both builds
+    # still produce a working executable without replacing any cache slot.
+    padded = root/"large linker"
+    padded.write_text("""#!/bin/sh
+set -eu
+"$REAL_LD" "$@"
+while [ "$1" != -o ]; do shift; done
+dd if=/dev/zero bs=512001 count=1 status=none >> "$2"
+""")
+    padded.chmod(0o700)
+    image = build("bypass", C100_LD=str(padded), REAL_LD=shutil.which(os.environ.get("C100_LD","ld")))
+    assert len(image)>512000 and subprocess.run([out], timeout=10).returncode == 42
+    dep.write_text(value+"".join(f"i32 fn{i}(i32 x){{return x+{i};}}" for i in range(1100)))
+    image = build("bypass", entry=("--project", root))
+    assert len(image)<512000 and subprocess.run([out], timeout=10).returncode == 42
+    dep.write_text(value)
+    assert list(cache.iterdir()) == [record] and record.read_bytes() == saved
     assert build("miss", "--opt", "2") != b""
     build("hit", "--opt", "2", MODE="fail")
     build("miss", "--print-result")
@@ -4321,6 +4393,7 @@ if __name__ == "__main__":
         discovery_commands(folder)
         source_limits(folder)
         installed_commands(folder)
+        cache_admission(folder/"bin/c100-plan")
         native_cache(folder)
         manifest_commands(folder)
         manifest_lint(folder)

@@ -1517,12 +1517,82 @@ i32 cacheNumber(i32 at) {
     return -1;
 }
 
+// Cache metadata travels as the raw output line of each successful
+// utility followed by NUL and a final + on success.
+// D checks the directory owner and mode. P checks a proof slot against
+// the same owner and requires a single link.
+const i32 CACHE_BYTES = 512000;
+const i32 RECORD_BYTES = 3*CACHE_BYTES+10;
+
+bool cacheEnd(i32 p) {
+    return io_read(p)==10 && io_read(p+1)==0 && io_read(p+2)==43 && io_read(p+3)== -1;
+}
+
+i32 cacheOwner(i32 op) {
+    i32 end=endDigits(2);
+    if (end==2 || end>12 || (end>3 && io_read(2)==48) ||
+        io_read(end)!=10 || io_read(end+1)!=0) { return 2; }
+    i64 uid=0;
+    i32 i=2;
+    while (i<end) {
+        uid=uid*10+cast<i64>(io_read(i)-48);
+        i=i+1;
+    }
+    if (uid>=4294967295 || !sameRange(2,end,end+2)) { return 2; }
+    // The second UID starts at end+2 and occupies end-2 bytes.
+    i32 p=end+end;
+    if (io_read(p)!=58) { return 2; }
+    p=p+1;
+    if (op==68) {
+        if (io_read(p)!=55 || io_read(p+1)!=48 || io_read(p+2)!=48) { return 2; }
+        p=p+3;
+    } else {
+        if (io_read(p)!=49) { return 2; }
+        p=p+1;
+    }
+    if (!cacheEnd(p)) { return 2; }
+    put(op);
+    if (op==68) { copyRange(2,end); }
+    return io_finish();
+}
+
+// K admits a key, R a candidate record and W a new image. An oversized
+// key or image bypasses storage. An oversized record is a miss, so the
+// rebuild can replace it without copying the old bytes into staging.
+i32 cacheAdmission() {
+    i32 op=io_read(1);
+    if (op==68 || op==80) { return cacheOwner(op); }
+    i32 p=2;
+    if (op==82) {
+        if (io_read(2)!=49 || io_read(3)!=58) { return 2; }
+        p=4;
+    }
+    if (op!=82 && op!=75 && op!=87) { return 2; }
+    i32 end=endDigits(p);
+    if (end==p || end-p>19 || (end>p+1 && io_read(p)==48) || !cacheEnd(end)) { return 2; }
+    i32 bytes=0;
+    while (p<end) {
+        // Bound the accumulator even for a multi-gigabyte file.
+        if (bytes<=RECORD_BYTES) { bytes=10*bytes+io_read(p)-48; }
+        p=p+1;
+    }
+    if (op==82) {
+        if (bytes>RECORD_BYTES) { put(77); } else { put(82); }
+        return io_finish();
+    }
+    if (bytes==0) { return 2; }
+    if (bytes>CACHE_BYTES) { put(66); return io_finish(); }
+    put(op);
+    if (op==75) { i32 done=io_number(bytes); }
+    return io_finish();
+}
+
 // Private build cache protocol. K selects a candidate slot. W stores
 // the exact length-prefixed key and two copies of a static executable.
 // R checks the complete key and both images before returning any bytes.
 // A slot collision only causes a miss. Treat the directory as trusted.
 bool staticImage(i32 base,i32 bytes) {
-    if (bytes<64 || bytes>512000 || !elfHeader(base,2) || field(base+20,4)!=1 ||
+    if (bytes<64 || bytes>CACHE_BYTES || !elfHeader(base,2) || field(base+20,4)!=1 ||
         field(base+54,2)!=56) { return false; }
     i32 entry=field(base+24,8);
     i32 table=field(base+32,8);
@@ -1559,7 +1629,7 @@ i32 nativeRecord(i32 op) {
         size=size*10+digit;
         start=start+1;
     }
-    if (size<1 || size>512000) { return 2; }
+    if (size<1 || size>CACHE_BYTES) { return 2; }
     i32 end=start+1+size;
     if (io_read(end-1)<0) { return 2; }
     if (op==75) {
@@ -1595,6 +1665,7 @@ i32 nativeRecord(i32 op) {
 
 i32 cachePlan() {
     i32 op=io_read(0);
+    if (op==78) { return cacheAdmission(); }
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     if (op!=76 && op!=66 && op!=83) { return 2; }
     i32 bound=limit(1);

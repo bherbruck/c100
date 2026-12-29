@@ -98,10 +98,12 @@ formatter comes from `tools/format.c100` and consumes a brace map from
 the compiler. Each executable links only its own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
 the file utilities listed in the package guide. For
-[cached builds](build-cache.md#standalone-builds) the planner selects
-slots, validates exact keys, checks both copies of a static executable
-and emits records. The shell adapter obtains tool identities, locks
-the private directory and handles file publication. With `--opt 2`, the
+[cached builds](build-cache.md#standalone-builds) the planner checks
+directory ownership and permissions, link counts and size limits. It
+selects slots, validates exact keys, checks both copies of a static
+executable and emits records. The shell adapter supplies raw filesystem
+metadata, obtains tool identities, locks the private directory and
+handles file publication. With `--opt 2`, the
 adapter runs a matching LLVM `opt` on checked IR before llc unless
 `C100_OPT=off` selects code generation alone. The planner selects the
 [optimization profile](direct-dist.md#llvm-optimization), checks whether
