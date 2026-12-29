@@ -1676,6 +1676,147 @@ i32 borrowed(i32 t,i32 x){if(t!=0){return 0;}reset(&mut t);if(t==0){return 0;}re
                        for g in data["obligations"]) == expected
 
 
+def guarded_paths(path, compare, cli, zero, traps):
+    # A false conversion guard must not justify an unrelated claim.
+    # Keep the suffix visible even though ordinary execution traps first.
+    source = """module guards;
+i32 negative(i32 t){u8 v=cast<u8>(-1);return t+1;}
+i32 high(i32 t){u8 v=cast<u8>(256);return t+1;}
+i32 narrow(i32 t){i8 v=cast<i8>(128);return t+1;}
+i32 conditional(i32 x){u8 v=cast<u8>(x);return x+1;}
+u64 suffix(u64 x){
+ u64 d=cast<u64>(-1);
+ if(x>(18446744073709551615-d)/10){return 0;}
+ return x*10+d;
+}
+i32 zero(){return 0;}
+i32 part(i32 t,i32 n){
+ i32 v=0;
+ while(t<n){v=t;t=t+1;}
+ if(v==0 || zero()!=v){return 0;}
+ return t+2;
+}
+i32 branch(bool ready,i32 t){
+ if(ready){return 0;}
+ if(ready){return t+1;}
+ return 0;
+}
+i32 change(bool ready,i32 t){
+ if(ready){return 0;}
+ ready=true;
+ if(ready){return t+1;}
+ return 0;
+}
+i32 gate(i32 t){
+ bool stop=false;
+ if(t>0){stop=true;}else{return 0;}
+ if(!stop){return t+1;}
+ return 0;
+}
+void reset(mut bool* p){*p=false;}
+i32 loan(i32 t){
+ bool stop=false;
+ if(t>0){stop=true;}else{return 0;}
+ reset(&mut stop);
+ if(!stop){return t+1;}
+ return 0;
+}
+i32 back(i32 t){
+ bool flag=false;
+ while(true){
+  if(flag){return t+1;}
+  flag=true;
+ }
+ return 0;
+}
+i32 diff(i32 p,i32 q,i32 a,i32 b,i32 t){
+ if(p<=q || a-p!=b-q){return 0;}
+ if(a==b){return t+1;}
+ return 0;
+}
+i32 weak(i32 p,i32 q,i32 a,i32 b,i32 t){
+ if(p<q || a-p!=b-q){return 0;}
+ if(a==b){return t+1;}
+ return 0;
+}
+i32 rewritten(i32 p,i32 q,i32 a,i32 b,i32 t){
+ if(p<=q || a-p!=b-q){return 0;}
+ a=b;
+ if(a==b){return t+1;}
+ return 0;
+}
+"""
+    path.write_text(source)
+
+    def rows(data, name):
+        return [g for g in data["obligations"] if g["function"] == name]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            graph = data["inventory"]["formulas"]
+            for fn in ("negative", "high", "narrow"):
+                cast, add = rows(data, fn)
+                assert (cast["kind"], cast["status"], cast["enforcement"]) == ("cast", "refuted", mode)
+                assert (add["expression"], add["status"], add["enforcement"]) == ("t+1", "unknown", mode)
+                assert not list(checks.chain(graph, graph["roots"][add["id"]-1]))
+            # A nonconstant cast still guards normal continuation.
+            cast, add = rows(data, "conditional")
+            assert cast["status"] == "unknown"
+            assert any(f["role"] == "guard" and f["basis"]["start"] == cast["start"]
+                       for f in checks.chain(graph, graph["roots"][add["id"]-1]))
+            assert [g["expression"] for g in rows(data, "suffix")][-2:] == ["x*10", "x*10+d"]
+            assert not rows(data, "branch") and not rows(data, "gate")
+            assert [g["expression"] for g in rows(data, "part")] == ["t+1"]
+            assert [g["expression"] for g in rows(data, "diff")] == ["a-p", "b-q"]
+            for name in ("change", "loan", "back", "weak", "rewritten"):
+                last = rows(data, name)[-1]
+                assert (last["expression"], last["enforcement"]) == ("t+1", mode)
+
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+        for fn in ("branch", "gate", "part", "diff"):
+            assert rows(data, fn)[-1]["expression"] == ("t+2" if fn == "part" else "t+1")
+
+    # A strict rejection must identify the same site as both VMs.
+    for call in ("negative 0", "high 0", "narrow 0", "conditional -1", "suffix 0",
+                 "change false 2147483647", "loan 2147483647", "back 2147483647",
+                 "weak 1 1 5 5 2147483647", "rewritten 2 1 4 3 2147483647",
+                 "diff 1 0 -2147483648 1 0", "diff 1 -1 0 2147483647 0"):
+        fn = call.split()[0]
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        expected = "cast" if fn in ("negative", "high", "narrow", "conditional", "suffix") else "overflow"
+        code = b"T0009" if expected == "cast" else b"T0001"
+        trap = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            assert any(g["kind"] == expected and g["enforcement"] == "blocked" and
+                       (g["start"], g["end"]) == tuple(map(int, trap.groups())) for g in rows(data, fn)), call
+
+    # The refuted literal conversion used to let stage zero discharge
+    # an arbitrary mandatory theorem on the next line.
+    path.write_text("module uncertain;void f(i32 t){u8 d=cast<u8>(-1);#prove(t==0);}")
+    for cc in (cli, zero):
+        run = subprocess.run([cc, "prove", path, "--json"], capture_output=True, timeout=15)
+        assert run.returncode == 1
+        data = json.loads(run.stdout)
+        diag, = data["diagnostics"]
+        assert not data["ok"] and diag["code"] == "E0700"
+        assert diag["start"] == path.read_bytes().index(b"#prove")
+        if "obligations" in data:
+            cast, proof = data["obligations"]
+            assert cast["status"] == "refuted" and cast["enforcement"] == "guarded"
+            assert proof["status"] == "unknown" and proof["enforcement"] == "blocked"
+
+    for expr, code, site in (("negative(0)", b"T0009", "cast<u8>(-1)"),
+                             ("back(2147483647)", b"T0001", "t+1")):
+        start = source.index(site, source.index("i32 " + expr.split("(")[0] + "("))
+        result = traps(source + "i32 main(){return " + expr + ";}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+
 def reachable_arms(path, compare, cli, zero):
     # A by-value enum cannot alias a local. A loop can fall through
     # after a break, a changed condition or a write through a loan.
@@ -2406,6 +2547,8 @@ def exercise(folder, cli, zero):
             result = subprocess.run([cli,*args], capture_output=True, timeout=30)
             assert (result.returncode,result.stderr) == (101,oracle.stderr), result
         return oracle.stderr
+
+    guarded_paths(path, compare, cli, zero, traps)
 
     # An exact array extent, the lengths of its projected views and
     # fresh payloads from each read are distinct pieces of evidence.

@@ -29620,6 +29620,61 @@ IvRange ivInputBounds(i32 ref,i32 ty,bool link) {
     return r;
 }
 
+bool ivSamePair(i32 test,i32 a,i32 b) {
+    i32 x=ivTerm(test,1);
+    i32 y=ivTerm(test,2);
+    return (ivSameValue(a,x) && ivSameValue(b,y)) || (ivSameValue(a,y) && ivSameValue(b,x));
+}
+
+// On the false path of p<=q || a-p!=b-q both subtractions were
+// evaluated and their guards passed. Hence a-b=p-q>0 mathematically.
+// Use only disequality. Do not compute either difference in the checker.
+bool ivDistinctMinuends(i32 test,i32 prior) {
+    i32 order=ivTerm(prior,1);
+    i32 ne=ivTerm(prior,2);
+    if (ivTerm(order,0)!=LE || ivTerm(ne,0)!=33) { return false; }
+    i32 eq=ivTerm(ne,1);
+    if (ivTerm(eq,0)!=EQ) { return false; }
+    i32 x=ivTerm(eq,1);
+    i32 y=ivTerm(eq,2);
+    if (ivTerm(x,0)!=45 || ivTerm(y,0)!=45 || ivTerm(x,5)!=ivTerm(y,5) ||
+        integerWidth(ivTerm(x,5))>=0) { return false; }
+    return ivSamePair(order,ivTerm(x,2),ivTerm(y,2)) &&
+        ivSamePair(test,ivTerm(x,1),ivTerm(y,1));
+}
+
+// A repeated Boolean snapshot or equality on the same snapshots can
+// select a branch. In particular, x==0 || 0!=x holds for a tracked
+// local read after a loop, even when its value is unknown. Match terms
+// by identity or small literal value, never by mutable binding name.
+i32 ivPriorBranch(i32 test,i32 eq,bool negate) {
+    bool flag=ivTerm(eq,0)==IV_VAR && ivTerm(eq,4)==BOOL && ivTerm(eq,1)>=0;
+    if (!flag && ivTerm(eq,0)!=EQ) { return test; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    i32 left=8;
+    while (f!=0 && left>0) {
+        ivTick();
+        if (ivFact(f,0)==IV_SOURCE && ivFact(f,5)==iv(IV_CONTEXT) && ivFact(f,6)==iv(IV_OWNER)) {
+            i32 prior=ivFact(f,1);
+            bool yes=ivFact(f,7)!=0;
+            if (ivTerm(prior,0)==33) { prior=ivTerm(prior,1); yes=!yes; }
+            if (flag) {
+                if (eq==prior) { return ivTruth(yes!=negate); }
+            } else {
+                if (ivTerm(prior,0)==EQ && ivSamePair(eq,ivTerm(prior,1),ivTerm(prior,2))) {
+                    return ivTruth(yes!=negate);
+                }
+                if (!yes && ivTerm(prior,0)==OR && ivDistinctMinuends(eq,prior)) {
+                    return ivTruth(negate);
+                }
+            }
+        }
+        left=left-1;
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return test;
+}
+
 // A singleton or an excluded value for the same input can select
 // the path. Evaluate the tested operation first and retain every
 // source site, even in the skipped suffix of a short-circuit test.
@@ -29629,6 +29684,10 @@ i32 ivSignedBranch(i32 test) {
     i32 eq=test;
     if (negate) { eq=ivTerm(test,1); }
     i32 op=ivTerm(eq,0);
+    if (op==EQ || op==IV_VAR) {
+        i32 repeated=ivPriorBranch(test,eq,negate);
+        if (repeated!=test && !ivExpired()) { return repeated; }
+    }
     if (op==60 || op==LE) {
         // A selected signed input comparison can rule out a later
         // inequality on that same snapshot. Intersect both polarities
@@ -30394,6 +30453,9 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
 
 void ivGuard(i32 t,i32 op,i32 predicate) {
     ivRecord(t,t,op,predicate,0,0);
+    // Keep the failed cast and continue conservatively. A literal
+    // falsehood cannot supply a premise for an unrelated proof.
+    if (op==IV_CAST && ivLiteral(predicate)==0) { return; }
     ivLearn(IV_SAFE,predicate,0,t,true);
 }
 
@@ -30867,7 +30929,7 @@ i32 ivExpr(i32 t,i32 depth) {
             return foldedTerm;
         }
         i32 ref=ivReadValue(a,ty);
-        if (ref==0 && iv(IV_OWNER)==iv(IV_CONTEXT) && ivTracks(a)) {
+        if (ref==0 && ty!=BOOL && iv(IV_OWNER)==iv(IV_CONTEXT) && ivTracks(a)) {
             ref=ivNew(IV_VAR,-7,t,ty,t);
             set(VM_MID,a,ref);
         }
@@ -31394,6 +31456,22 @@ void ivLocals(i32 f) {
                 remaining=remaining-1;
             }
             pass=pass+1;
+        }
+    }
+    // Give unborrowed Boolean locals any remaining slots. A known
+    // assignment can decide a later branch. An unknown value stays
+    // opaque at a join, on a backedge or after a break.
+    if (kind(s)==ID && !asyncDecl(s)) {
+        i=ivFn(f,2);
+        while (i<=ivFn(f,3) && activeCount<64 && deepest*(activeCount+1)<=384) {
+            ivTick();
+            i32 name=ivEvent(i,1);
+            if (ivEvent(i,0)== -4 && io_get(VM_LOW,name)==1 && io_get(ARITY,name)==0 &&
+                bindingType(name)==BOOL) {
+                ivSet(IV_LOCAL_A+activeCount,name);
+                activeCount=activeCount+1;
+            }
+            i=i+1;
         }
     }
     ivSet(IV_NLOCALS,activeCount);

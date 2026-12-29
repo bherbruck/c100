@@ -885,6 +885,14 @@ static Term *propagate(Proof *p, State *s, Node *n) {
 static Term *checked(Proof *p, State *s, Node *n, Term *value) {
     Term *test = fits(&p->store, n->type, value);
     obligation(p, s, n, n->kind == N_CAST ? "cast" : "overflow", test);
+    /* The runtime traps on an impossible literal conversion. Keep
+     * the failed obligation, but never feed a false guard into later
+     * arithmetic as a premise. Continue the inventory conservatively
+     * with a fresh result of the destination type. */
+    if (n->kind == N_CAST) {
+        TermView v = inspect_term(test);
+        if (v.op == S_NUM && !v.magnitude) return atom(p,n->type,"expression",n,NULL);
+    }
     /* Normal continuation is guarded even when this was not proved. */
     learn_from(p,s,NULL,test,true,"guard",n);
     return value;
