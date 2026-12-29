@@ -19260,7 +19260,13 @@ void skipBlock() {
     save(CURSOR,pos);
 }
 
-void parameter(i32 definition, i32 index) {
+void voidParameter(i32 first) {
+    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_EXPECTED,VOID); }
+    if (editorDetails()) { diagnose(400,start(first),finish(at()-1),0,VOID,0); }
+    else { fail(400,start(first),finish(at()-1)); }
+}
+
+void parameter(i32 definition, i32 index,i32 parameters) {
     i32 first = at();
     if ((peek()==MUT || peek()==OWN) && kind(first+1)==PUB) { advance(); grammarError(ID); }
     if (peek()==PUB || peek()==0 || peek()==41 || peek()==44 || peek()==INT || peek()==DECIMAL || peek()==38) {
@@ -19270,9 +19276,8 @@ void parameter(i32 definition, i32 index) {
     i32 k = readType();
     if (k==VOID) {
         expect(ID);
-        if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_EXPECTED,VOID); }
-        if (editorDetails()) { diagnose(400,start(first),finish(at()-1),0,VOID,0); }
-        else { fail(400,start(first),finish(at()-1)); }
+        checkParameterLabels(parameters,first);
+        voidParameter(first);
     }
     requireStorage(k,first);
     if (!scalar(k)) {
@@ -19746,8 +19751,7 @@ void importFunction(i32 pass) {
     if (peek() == 41) { typeName(VOID); }
     else {
         while (true) {
-            if (peek() == VOID && kind(at()+1) == ID) { fail(400,start(at()),finish(at()+1)); }
-            parameter(pass,count+1);
+            parameter(pass,count+1,s+2);
             count = count+1;
             if (peek() != 44) { break; }
             advance();
@@ -33167,13 +33171,14 @@ void function(i32 pass) {
     expect(40);
     put(40);
     i32 count = 0;
+    i32 parameters=at();
     if (peek() != 41) {
-        parameter(pass, 1);
+        parameter(pass,1,parameters);
         count = 1;
         while (peek() == 44) {
             advance();
             put(44);
-            parameter(pass, count + 1);
+            parameter(pass,count+1,parameters);
             count = count + 1;
         }
     } else { /* void */ chars(118111105); put(100); }
@@ -33269,6 +33274,40 @@ void callbackType(bool check) {
     expect(59);
 }
 
+// The declaration pass checks duplicate labels before parameter
+// storage. Only rescan a failing signature. Keep its existing scope
+// and token links intact, even if a live edit reuses part of it.
+i32 labelAfter(i32 t,i32 current) {
+    if (t>current) { return inlineSlotEnd(t)+1; }
+    return typeEnd(t)+1;
+}
+
+void checkParameterLabels(i32 parameters,i32 current) {
+    i32 t=parameters;
+    i32 count=0;
+    while (count<64) {
+        i32 label=labelAfter(t,current);
+        if (syntaxName(kind(label))) {
+            i32 prior=parameters;
+            while (prior<t) {
+                i32 other=labelAfter(prior,current);
+                if (syntaxName(kind(other))) {
+                    if (equal(label,other)==1) { duplicateDeclaration(t,label,label); }
+                    other=other+1;
+                }
+                prior=other+1;
+            }
+            label=label+1;
+        }
+        if (kind(label)!=44) {
+            if (kind(label)!=41) { expectedAt(41,label); reject(100,label); }
+            return;
+        }
+        t=label+1;
+        count=count+1;
+    }
+}
+
 void callbackSignature(i32 s, bool check) {
     i32 outer = reg(SCOPE);
     if (!callbackToken(at())) { reject(100, at()); }
@@ -33277,6 +33316,7 @@ void callbackSignature(i32 s, bool check) {
     if (asyncDecl(s)) { expect(FN); }
     expect(40);
     i32 count = 0;
+    i32 parameters=at();
     if (peek() != 41) {
         while (true) {
             i32 first = at();
@@ -33284,6 +33324,11 @@ void callbackSignature(i32 s, bool check) {
                 i32 nested = resolveTagSlot(first,reg(SCOPE),0);
             }
             i32 input = readType();
+            if (input==VOID) {
+                checkParameterLabels(parameters,first);
+                if (syntaxName(peek())) { advance(); }
+                voidParameter(first);
+            }
             if (interpreting()) { vmType(input,first); }
             if (asyncDecl(s) && (pointer(input) || sliceType(input) || callbackRef(input))) {
                 if (syntaxName(peek())) { advance(); }
@@ -34776,9 +34821,10 @@ void lambdaHeader(i32 s, i32 pass) {
         if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
     }
     i32 i = 0;
+    i32 parameters=at();
     while (i < io_get(ARITY, s)) {
         if (i != 0) { expect(44); put(44); }
-        parameter(pass, i + 1);
+        parameter(pass,i+1,parameters);
         i = i + 1;
     }
     if (i == 0 && firstCapture(s) == 0) { typeName(VOID); }
@@ -34837,7 +34883,7 @@ i32 declareLambda(i32 parent) {
             resolveCallableSlot();
             i32 ty = readType();
             identifierSpelling();
-            if (ty == VOID) { fail(400, start(first), finish(at() - 1)); }
+            if (ty==VOID) { checkParameterLabels(paramsStart,first); voidParameter(first); }
             if (!slotType(ty)) { reject(200, first); }
             ensureSlot(ty);
             checkEdges(ty,first,at()-1,1);
@@ -35051,7 +35097,7 @@ void discoverCalls(i32 depth,i32 parentItem) {
             i32 ty = readType();
             save(DIAGNOSTIC_SITE,0);
             if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { ownershipFailure(RES_STORAGE, start(t), finish(at() - 1)); }
-            if (ty == VOID) { reject(400, t); }
+            if (ty==VOID) { typeFailure(NEED_VALUE_RESULT,start(t),finish(at()-1)); }
             if (ty>=0 && !dataType(ty)) { reject(200, t); }
             // Even an unused type argument must fit the VM profile.
             // Checked concrete bodies use their own declaration tokens
