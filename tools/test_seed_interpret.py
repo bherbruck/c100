@@ -7,7 +7,7 @@ import tempfile
 from test_seed_array_native import cases as array_fixtures
 from test_seed_borrowed import CONTEXTUAL, FORWARD, REJECT, SIDE_EFFECTS, STORED
 from test_seed_float_native import BAD, fixtures as float_fixtures, proof_example
-from test_seed_generics import AGGREGATES, RECURSION, INLINE_RESULTS, INLINE_GUARDS, chain, count, params
+from test_seed_generics import AGGREGATES, RECURSION, INLINE_RESULTS, INLINE_GUARDS, UNUSED_ASYNC, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
 from test_seed_record_native import (DISPATCH, FIELDS, PACKED_LOAN, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep,
                                      initialized_layout, large_record, layout_errors, packet_layout,
@@ -147,6 +147,7 @@ i32 main(){
 """, 42
     yield "generic_aggregates", AGGREGATES, 42
     yield "generic_results", INLINE_RESULTS, 42
+    yield "generic_unused_async", UNUSED_ASYNC, 42
     yield "generic_guards", INLINE_GUARDS, 42
     yield "generic_guard_trap", INLINE_GUARDS.replace("(step)(41)", "(step)(0)"), ("T0004", "#requires(n>limit)")
     yield "generic_recursion", RECURSION, 42

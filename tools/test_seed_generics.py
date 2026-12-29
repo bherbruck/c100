@@ -136,6 +136,19 @@ i32 main(){return pass::<i32>(step)(41);}
 const i32 limit=0;
 """
 
+# Syntax is checked without resolving names, creating tasks, or claiming
+# any proof for the unused body. A concrete call must check all of these.
+UNUSED_ASYNC = """module pending;
+pub async T dormant<T>(T x){
+    #prove(false);
+    scope {
+        auto child=spawn unresolved(x);
+        return await child;
+    }
+}
+i32 main(){return 42;}
+"""
+
 CALLABLES = """module ops;
 type Op=fn(i32)->i32;
 type Pure=fn(i32)->i32 #pure;
@@ -218,7 +231,7 @@ def exercise(tmp):
     check(path, "E0301")
     path.write_text("module demo;import library;bool f(){return library.increase::<bool>(true);}")
     check(path, "E0400")
-    for text in (AGGREGATES, RECURSION, INLINE_RESULTS, INLINE_GUARDS):
+    for text in (AGGREGATES, RECURSION, INLINE_RESULTS, INLINE_GUARDS, UNUSED_ASYNC):
         path.write_text(text)
         compare(path, out)
 

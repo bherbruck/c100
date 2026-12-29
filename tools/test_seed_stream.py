@@ -718,11 +718,12 @@ def tagged_callbacks(folder, compiler, level, tools):
 
 def specializations(folder, compiler, level, tools):
     from test_seed_generics import AGGREGATES, RECURSION, APP, LIB, CALLABLES, GUARDS, QUALIFIED, chain
-    from test_seed_generics import INLINE_RESULTS, INLINE_GUARDS
+    from test_seed_generics import INLINE_RESULTS, INLINE_GUARDS, UNUSED_ASYNC
 
     cases = [
         (AGGREGATES, 42),
         (INLINE_RESULTS, 42),
+        (UNUSED_ASYNC, 42),
         (INLINE_GUARDS, 42),
         (INLINE_GUARDS.replace("(step)(41)", "(step)(0)"), "T0004"),
         (CALLABLES, 42),

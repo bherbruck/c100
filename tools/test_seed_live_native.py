@@ -2995,7 +2995,14 @@ i32 main(){return tick(41);}
 def generic_reload(exe, source, tools):
     """Reorder, remove and restore private slots under unchanged public callers."""
     from test_seed_native import ZERO
+    from test_seed_generics import UNUSED_ASYNC
 
+    # Accepting an uninstantiated async body at check time cannot
+    # introduce task declarations into the native live profile.
+    source.write_text(UNUSED_ASYNC)
+    refused, = batch(native(exe, source, tools), "", 1)
+    assert not refused["ok"] and refused["revision"] == 0, refused
+    assert refused["diagnostics"][0]["code"] == "E0700", refused
     generic_callback_reload(exe, source, tools)
 
     base = """module tuples;

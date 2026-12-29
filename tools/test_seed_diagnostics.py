@@ -506,6 +506,62 @@ def generic_contexts(cli, zero):
     print("Installed generic caller diagnostics matched grouped, lifted, nested and bounded cases")
 
 
+def async_templates(cli, zero):
+    """Parse unused async bodies without enabling tasks or certifying them."""
+    from test_seed_generics import UNUSED_ASYNC
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "demo.c100"
+
+        def compare(body, codes=(), flags=()):
+            src.write_text("module demo; /* λ */\r\n" + body + "i32 main(){return 42;}")
+            a, b = (json.loads(run(tool, "check", src, "--root", root, *flags, "--json",
+                                   status=int(bool(codes)))) for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            assert tuple(d["code"] for d in b["diagnostics"]) == codes, (body, b)
+
+        prefix = "pub async T work<T>(T x)"
+        dormant = prefix + "{scope {auto job=spawn missing(x);return await job;}}"
+        broken = prefix + "{return await();}"
+        entry = "async i32 answer(){return await work::<i32>(42);}"
+        for flags in ((), ("--freestanding", "--target", "x86_64-pc-linux-gnu"),
+                      ("--freestanding", "--target", "aarch64-linux-gnu")):
+            compare(dormant, flags=flags)
+            compare(broken, ("E0100",), flags)
+            if flags:
+                compare(prefix + "{return x;}" + entry, ("E0600",), flags)
+        compare(prefix + "{return missing;}" + entry, ("E0301", "E0400"))
+        compare(prefix.replace("T x", "T* x") + "{return *x;}" + entry, ("E0500", "E0400"))
+        compare(prefix + "{await yield_now();return x;}" + entry)
+        assert run(zero, "run", src, "--async", "answer", "--print-result") == run(
+            cli, "eval", src, "answer") == b"42\n"
+
+        # Brackets and parentheses are ambiguous only within async
+        # bodies. Synchronous lambdas, contracts and siblings retain
+        # their own grammar, even during a diagnostic retry.
+        compare(prefix + " #requires(await()){return (fn(T n)->T{return spawn(n,n);})(x);}")
+        compare(prefix + "{return await [x,x];}T next<T>(T x){return await();}")
+        compare("type async=i32;async spawn<T>(T x){return await(x,x);}")
+        compare(prefix + "{auto f=fn()->T{return await();};return await();}", ("E0100",))
+        compare("pub #effects(alloc) async T walk<T>(T x){return await [x,x];}"
+                "i32 bad(){return missing;}", ("E0301",))
+        compare(broken + "i32 bad(){return unknown;}", ("E0100",))
+        malformed = broken + "async T other<T>(T x){return spawn(x,x);}"
+        compare(malformed, ("E0100", "E0100"))
+        dependency = root / "library.c100"
+        dependency.write_text("module library;" + malformed)
+        compare("import library;", ("E0100", "E0100"))
+
+        src.write_text(UNUSED_ASYNC)
+        checked = json.loads(run(cli, "index", src, "--bindings"))
+        reference = json.loads(run(zero, "index", src))
+        assert checked["templates"] == reference["templates"]
+        template, = checked["templates"]
+        assert template["kind"] == "async" and template["verification"] == "unknown"
+        assert [row["id"] for row in checked["api"]] == ["pending.main"]
+
+
 def inline_results(cli, zero):
     """Bind concrete callback results in their declaration's scope."""
     with tempfile.TemporaryDirectory() as directory:
@@ -3299,6 +3355,7 @@ if __name__ == "__main__":
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
+    async_templates(args.cli.resolve(), args.zero.resolve())
     inline_results(args.cli.resolve(), args.zero.resolve())
     inline_fields(args.cli.resolve(), args.zero.resolve())
     grouped_intrinsics(args.cli.resolve(), args.zero.resolve())
