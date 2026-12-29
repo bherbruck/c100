@@ -108,7 +108,7 @@ python3 tools/test_seed_parallel_native.py
 
 The generated static executable includes a typed thunk for each map.
 Each job gets one scalar by value and inherits the caller's logical
-call depth. This applies to both serial and forked workers. With
+call depth. This applies to serial, forked and threaded workers. With
 511 active caller frames, the worker may enter as frame 512. With
 512 active caller frames, a nonempty map traps with `T0011` at the
 worker's declaration before running the body. An empty batch does
@@ -189,6 +189,62 @@ launch, on checked traps and before returning the program result.
 A final shutdown failure reports `T0007` at the last pooled map.
 A batch that was already acknowledged and committed stays committed.
 
+### Joined shared-memory threads
+
+For a single standalone Linux x86-64 module, use `c100-ir --threads`
+for an ordinary program exit status or `--threads-result` to print the
+return value. Both select the same backend for every `parallel_map` and
+`parallel_try_map` in the program. For example,
+
+```sh
+bin/c100-ir --threads-result <examples/parallel/try_map.c100 >build/threaded.ll
+llc -O=2 -filetype=obj build/threaded.ll -o build/threaded.o
+ld -static --build-id=none -e _start build/threaded.o -o build/threaded
+build/threaded
+```
+
+At active widths 2 through 16 the caller creates a new team for one
+synchronous map. The threads share the caller's address space and read
+the checked input directly. Each invocation receives one scalar by value.
+The same loan, type, termination and purity checks apply at every width.
+A worker cannot spawn, start a nested map, allocate an owner or pass a
+captured reference to another worker. Width one stays on the caller.
+An empty map creates no team.
+
+The existing checked C100 startup policy tracks one ticket per successful
+`clone` and releases the gate only after the entire team starts. A partial
+launch releases waiting threads without invoking any jobs. The owner
+reserves 16 MiB of virtual memory per slot. The lower 8 MiB are inaccessible.
+The top 32 bytes of the writable half hold the TID, completion flag, caller
+frame pointer and slot index. The child enters a fresh stack below its
+ticket, inheriting the caller's floating-point controls. The trap adapter
+uses the current stack address to find the right ticket, so simultaneous
+traps cannot overwrite one another's records.
+
+The claim counter, stop bit and one outcome per worker follow the same
+ordering rules as the process pool. A cancellation or checked trap stops
+further work after outstanding claims finish. Each worker acknowledges its
+outcome with a release store, including on a trap. The owner requires both
+the kernel clearing the TID on exit and an acquired acknowledgment. It
+uses `FUTEX_WAIT` while a TID remains live. Interruptions and a changed TID
+retry the check. Any other wait error still drains that thread and the rest
+of the team, then fails the batch. No worker may outlive its map.
+
+After all joins, the owner releases the stacks, checks the outcome records
+and copies successful results through private scratch. Publication follows
+successful cleanup. A startup, join, missing acknowledgment or teardown
+failure raises `T0007` at the map before publication. An ordered job trap
+keeps its original code and range. Cancellation returns `Err(index)`.
+The previous destination survives every checked failure.
+
+This path needs Linux `mmap`, `mprotect`, `munmap`, `clone`,
+`sched_yield`, `futex` and `exit`. It has no dependency on libc, pthreads
+or a C compiler. Each batch pays thread startup and join costs. Unhandled
+fatal signals, including a native stack fault, can terminate the whole
+thread group. Use process isolation where a separate address space is
+required. Neither backend supplies a timeout for a stopped worker.
+Native live reload continues to use serial maps.
+
 ### Fresh processes and runtime limits
 
 The stream compiler also supports the original per-batch isolation
@@ -208,9 +264,9 @@ A pipe gate opens only on complete startup. Every child is reaped and
 the mapping released before the destination can change. An isolation
 request never falls back to the persistent pool.
 
-Both backends need a single-threaded standalone program and ordinary
-child reaping. They link without a C frontend, pthreads or a C worker
-object. They reject maps in compiler hosts, external adapters, network
+Both process backends need a single-threaded standalone program and
+ordinary child reaping. All direct backends link without a C frontend,
+pthreads or a C worker object. They reject maps in compiler hosts, external adapters, network
 profiles and exported libraries. This avoids forking a process with
 unknown threads or outstanding platform resources. The worker pool
 inherits process and descriptor limits. It requires Linux support for
@@ -385,7 +441,7 @@ without staging any words. The worker queue assigns each index and
 only runtime adapters record cancellation or a trap. Checked source
 has no interface to supply a report.
 
-The serial, isolated and pooled paths all pass their selected outcome
+The serial, threaded, isolated and pooled paths all pass their selected outcome
 to `resolveBatch`. It calls the private copy adapter only for success.
 A cancellation returns an index strictly below the count. A worker trap
 keeps its code and span. The internal statuses 65537 and 65538 distinguish
@@ -676,8 +732,8 @@ sessions accept proof derivation on both backends. Benchmark pairs
 accept it only for non-rooted projects. Both native tool pins
 must succeed before publishing a leaf grant or benchmark state.
 
-The compiler-only `//+sopt` block recognizes 72 single options. It
-maps 70 to a reader, service, compiler privilege and printing mode.
+The compiler-only `//+sopt` block recognizes 74 single options. It
+maps 72 to a reader, service, compiler privilege and printing mode.
 The other two start direct project sessions with or without a lock.
 Unknown keys leave every field untouched and exit with status 2.
 Only `--compiler` grants host stubs. `--test-interpret` arms fixture
@@ -979,7 +1035,7 @@ record-length precondition and that cleanup continues after an error.
 
 The [direct tests](../tools/test_seed_parallel_native.py) compare the
 serial oracle, three self-hosted stages and the stream compiler. They
-exercise both policies at O0 and O2, force the later failure first,
+exercise process and thread policies at O0 and O2, force the later failure first,
 watch the destination before a trap, repeat 3,072 calls at changing
 widths and check descriptor and PID counts. Host-side `strace` injection
 checks the wait order and retry count for interrupted waits, unexpected
@@ -992,6 +1048,10 @@ of the entry file must retain its exact trap span with or without pins.
 A depth-511 worker calls a second imported module whose entry exhausts
 the stack budget. Changing its report to name a shorter file or an
 unknown offset must produce T0007 at the map call with no output.
+Thread tests observe three different kernel TIDs in the caller's process
+and hold them at a common barrier. They force partial launches, interrupted
+and failed futex waits, missing acknowledgments and failed unmaps, checking
+the output before each infrastructure trap.
 Pool tests force stale flags on each side and interrupt the first send
 and read in both the owner and every worker. They also force a mapping
 at address zero,

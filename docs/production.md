@@ -128,7 +128,9 @@ both optimization settings. Keep timing separate from CI correctness.
   dispatch, buffer validation, isolated startup, persistent worker
   handshakes, shared mapping lifetime, the worker claim loop,
   failure ordering and teardown. LLVM still handles individual atomics,
-  typed job calls, data movement and system calls. Compare
+  typed job calls, data movement and system calls.
+  [Explicit shared-memory threads](seed-parallel-map.md#joined-shared-memory-threads)
+  join at each map. Reusing a thread team remains open. Compare
   serial, reusable process and shared-memory thread modes on one program
   before changing the default. Measure staging, startup and the crossover
   by workload. Test cancellation, trap rollback and an in-flight edit
@@ -196,6 +198,9 @@ both optimization settings. Keep timing separate from CI correctness.
   The standalone pool and isolated processes use checked C100 scheduling
   and Linux primitives. Verify loan checks, per-job traps, cancellation
   order, cleanup and synchronous joins without the C worker runtime.
+- [x] Run both maps on real Linux threads in the standalone stream compiler.
+  Check concurrent TIDs, launch gating, cancellation, failure order,
+  acknowledgments, joins and rollback on partial startup or cleanup errors.
 - [x] Run both maps in the standalone live interpreter. Retain the active
   task's generation, stage outputs and reject a worker with a failed proof.
 - [x] Check serial [native live maps](seed-live-native.md#ordered-map-calls)

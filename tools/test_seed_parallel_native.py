@@ -1,4 +1,4 @@
-"""Direct process workers, ordered failures and publication boundaries."""
+"""Direct process and thread workers, ordered failures and publication boundaries."""
 from pathlib import Path
 import os
 import re
@@ -99,15 +99,15 @@ def force_reverse_completion(ir):
     # In this separate instrumented run, delay the earlier job until
     # the later one actually sets the stop bit. Bound the test wait.
     # The checked policy calls the private invokeJob operation. Keep
-    # the test-only batch length local to each process for pool reuse.
+    # the test-only batch length atomic when concurrent threads share it.
     local = b"  %context = alloca %BatchWorker"
     assert ir.count(local) == 1
-    ir = ir.replace(local, b"  store i64 %n, ptr @testCount\n"+local)
+    ir = ir.replace(local, b"  store atomic i64 %n, ptr @testCount monotonic, align 8\n"+local)
     ir += b"\n@testCount = internal global i64 0\n"
     entry = b"  store i32 %index, ptr %record"
     assert ir.count(entry) == 1
     return ir.replace(entry, b"""  %claims = extractvalue %BatchWorker %args, 4
-  %n = load i64, ptr @testCount
+  %n = load atomic i64, ptr @testCount monotonic, align 8
   %hold = icmp eq i32 %index, 1
   br i1 %hold, label %delay, label %invoke
 delay:
@@ -1013,6 +1013,8 @@ i32 main(){
         "--certificate-coverage-project-locked": (15, 74, 0, 0),
         "--isolated": (8, 142, 0, 0),
         "--isolated-result": (8, 143, 0, 1),
+        "--threads": (8, 156, 0, 0),
+        "--threads-result": (8, 157, 0, 1),
         "--compiler": (8, 8, 1, 0),
         "--emit-llvm": (8, 8, 0, 3),
         "--print-result": (8, 8, 0, 1),
@@ -2358,7 +2360,7 @@ premature:
   unreachable
 publish:
 """
-    for mode in ("--print-result", "--isolated-result"):
+    for mode in ("--print-result", "--isolated-result", "--threads-result"):
         ir = watch_output(command([stream, mode], text.encode()))
         assert ir.count(publish) == 1
         ir = ir.replace(publish, publish + check)
@@ -2684,6 +2686,105 @@ continue:
         inject(folder, raw, fault, 3, text, pooled=True)
 
 
+def joined_threads(folder, stream, tools):
+    """A real shared address space, a closed startup gate and synchronous teardown."""
+    text = BATCH.encode()
+    ir = command([stream,"--threads-result"],text)
+    assert b"@threadSpawn" in ir and b"@poolWorker" not in ir and b"@batchChild" not in ir
+    assert b"@jobRecord" not in ir and b"@threadSelf" in ir
+    first = text.index(b"parallel_map")
+    trap = f"T0007 at [{first},{text.index(b';',first)})\n".encode()
+    start = b"work:\n  %frame = getelementptr %Ticket, ptr %ticket"
+    assert ir.count(start)==1
+    # Require all three workers to be live simultaneously before a
+    # single job can run. Every worker reports its real (TGID,TID)
+    # to the test in one atomic pipe write, without a libc runtime.
+    instrument = ir.replace(start,b'''work:
+  %pid = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 39)
+  %tid = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 186)
+  %pair = alloca [2 x i64]
+  %second = getelementptr i64, ptr %pair, i64 1
+  store i64 %pid, ptr %pair
+  store i64 %tid, ptr %second
+  %out = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 2, ptr %pair, i64 16)
+  %previous = atomicrmw add ptr @arrivals, i32 1 acq_rel
+  br label %barrier
+barrier:
+  %ready = load atomic i32, ptr @arrivals acquire, align 4
+  %full = icmp eq i32 %ready, 3
+  br i1 %full, label %go, label %barrier
+go:
+  %frame = getelementptr %Ticket, ptr %ticket''')+b"\n@arrivals = internal global i32 0\n"
+    # Hold the whole team until the owner has entered its first wait.
+    # Even failed waits must drain the workers before returning.
+    waiting = ir.replace(start,b'''work:
+  %go = load atomic i32, ptr @joining acquire, align 4
+  %open = icmp ne i32 %go, 0
+  br i1 %open, label %run, label %work
+run:
+  %frame = getelementptr %Ticket, ptr %ticket''')
+    wait = b'wait:\n  %rc = call i64 asm sideeffect "syscall"'
+    assert waiting.count(wait)==1
+    waiting = waiting.replace(wait,b'wait:\n  store atomic i32 1, ptr @joining release, align 4\n'+wait[6:])
+    waiting += b"\n@joining = internal global i32 0\n"
+
+    def trace(exe, workers, fault="", expected=b"0\n"):
+        path = folder/"thread.log"
+        flags = ["-e","inject="+fault] if fault else []
+        result = subprocess.run(["strace","-qq","-o",path,"-e",
+                                 "trace=mmap,mprotect,munmap,clone,clone3,futex,fork,wait4",
+                                 *flags,exe],capture_output=True,timeout=20)
+        trace = path.read_text()
+        assert not re.search(r"^(fork|wait4|clone3)\(",trace,re.M),trace
+        tids = re.findall(r"^clone\(.*CLONE_VM.*CLONE_THREAD.*CLONE_CHILD_CLEARTID.* = (\d+)$",trace,re.M)
+        assert len(tids)==workers,trace
+        if fault:
+            assert "INJECTED" in trace,trace
+        if fault and "EINTR" not in fault:
+            assert (result.returncode,result.stdout,result.stderr)==(101,b"",trap),(result,trace)
+        else:
+            assert (result.returncode,result.stdout,result.stderr)==(0,expected,b""),(result,trace)
+        if workers:
+            assert trace.rfind("munmap(")>trace.rfind("clone("),trace
+            assert trace.rfind("munmap(")>trace.rfind("futex("),trace
+    for level in (0,2):
+        _, overlap = compile_module(folder,"overlap",watch_output(instrument),level,tools)
+        with subprocess.Popen([overlap],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
+            try:
+                output, ids = proc.communicate(timeout=15)
+                assert (proc.returncode,output,len(ids))==(0,b"0\n",48),(proc.returncode,output,ids)
+                pairs = list(struct.iter_unpack("<QQ",ids))
+                assert all(group==proc.pid and tid!=group for group,tid in pairs),pairs
+                assert len({tid for group,tid in pairs})==3,pairs
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        # Any job starting on an incomplete team would write a TID
+        # record before reporting failure, which the trace forbids.
+        for syscall,count in (("mmap:error=ENOMEM:when=2",0),("clone:error=EAGAIN:when=1",0),
+                              ("clone:error=EAGAIN:when=2",1),("mprotect:error=ENOMEM:when=3",2)):
+            trace(overlap,count,syscall)
+        _, wait_exe = compile_module(folder,"join",watch_output(waiting),level,tools)
+        trace(wait_exe,3)
+        trace(wait_exe,3,"futex:error=EINTR:when=1")
+        trace(wait_exe,3,"futex:error=EIO:when=1")
+        trace(wait_exe,3,"munmap:error=ENOMEM:when=1")
+        trace(wait_exe,3,"munmap:error=ENOMEM:when=2")
+        # Kernel exit alone is insufficient without an acknowledgment.
+        ack = b"store atomic i32 1, ptr %ack release"
+        assert ir.count(ack)==1
+        _, lost = compile_module(folder,"lost",watch_output(ir.replace(ack,ack.replace(b"1",b"0"))),level,tools)
+        assert command([lost],status=101)==trap
+        plain = command([stream,"--threads"],text)
+        _, quiet = compile_module(folder,"plain",plain,level,tools)
+        trace(quiet,3,expected=b"")
+        _, repeat = compile_module(folder,"repeat",command([stream,"--threads-result"],repeated(3).encode()),level,tools)
+        trace(repeat,27,expected=b"42\n")
+        serial = command([stream,"--threads-result"],text.replace(b"add_five, 3",b"add_five, 1"))
+        _, direct = compile_module(folder,"direct",serial,level,tools)
+        trace(direct,0)
+
+
 def exercise(folder, stream, tools):
     src = folder / "map.c100"
     for name, text, expected in cases():
@@ -2696,6 +2797,7 @@ def exercise(folder, stream, tools):
             assert reference == (f"{expected}\n".encode(), b"")
         ir = command([stream, "--print-result"], text.encode())
         isolated = command([stream, "--isolated-result"], text.encode())
+        threaded = command([stream, "--threads-result"], text.encode())
         for cc in SEEDS:
             assert command([cc, "emit-llvm", src, "--print-result"]) == ir
         for level in (0, 2):
@@ -2704,12 +2806,12 @@ def exercise(folder, stream, tools):
                 assert run(exe, status=status) == reference, (name, level)
             if name in ("cancel", "trap-first", "cancel-twice", "trap-twice",
                         "packed-cancel", "packed-trap", "depth-cancel", "depth-trap"):
-                for variant in (ir, isolated):
+                for variant in (ir, isolated, threaded):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
             if name == "mixed-claims":
-                for variant in (ir, isolated):
+                for variant in (ir, isolated, threaded):
                     _, observed = compile_module(folder, "claims", watch_claims(variant), level, tools)
                     assert run(observed, status=status) == reference
             if name in ("ordered", "one", "pool", "cancel", "serial-late"):
@@ -2717,6 +2819,8 @@ def exercise(folder, stream, tools):
                 assert run(observed, status=status) == reference
             _, fresh = compile_module(folder, "isolated", isolated, level, tools)
             assert run(fresh, status=status) == reference, ("isolated", name, level)
+            _, joined = compile_module(folder, "threads", threaded, level, tools)
+            assert run(joined, status=status) == reference, ("threads", name, level)
             if name in ("pool", "cancel"):
                 pooled_faults(folder, ir, text, level, tools)
                 # An abnormal worker exit invalidates all staged output
@@ -2754,6 +2858,7 @@ def exercise(folder, stream, tools):
     ]:
         err = command([stream], text.encode(), 1)
         assert err.startswith(code.encode()+b" at ["), (code, err)
+        assert command([stream,"--threads"],text.encode(),1)==err
 
 
 # Run the identical policy definitions as ordinary C100 with test workers.
@@ -3938,7 +4043,7 @@ void pairPolicy(){
     #check(startPair(9,7,rootedKey,pairName,watchChar,watchLeaf,noServerSlot,fifthSlot,sixthSlot,watchSource,pairRoot)==91);
     #check(startPair(9,8,derivedKey,watchWord,noArgument,noWatchLeaf,noServerSlot,fifthSlot,sixthSlot,noWatch,pairProof)==91);
 }
-bool rawKey(usize text,usize key){#check(key<72);return text==key+1;}
+bool rawKey(usize text,usize key){#check(key<74);return text==key+1;}
 void noMode(usize reader,usize service,usize compiler,usize printing){#check(false);}
 void hostMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==0 && compiler==1 && printing==0);
@@ -3952,9 +4057,17 @@ void versionMode(usize reader,usize service,usize compiler,usize printing){
 void bundleMode(usize reader,usize service,usize compiler,usize printing){
     #check(reader==8 && service==155 && compiler==0 && printing==0);
 }
+void threadMode(usize reader,usize service,usize compiler,usize printing){
+    #check(reader==8 && service==156 && compiler==0 && printing==0);
+}
+void threadResult(usize reader,usize service,usize compiler,usize printing){
+    #check(reader==8 && service==157 && compiler==0 && printing==1);
+}
 void optionPolicy(){
     #check(singleOption(0,noServerSlot,noMode)==-1);
-    #check(singleOption(73,rawKey,noMode)==-1);
+    #check(singleOption(75,rawKey,noMode)==-1);
+    #check(singleOption(74,rawKey,threadResult)==0);
+    #check(singleOption(73,rawKey,threadMode)==0);
     #check(singleOption(72,rawKey,bundleMode)==0);
     #check(singleOption(70,rawKey,noMode)==3);
     #check(singleOption(71,rawKey,noMode)==4);
@@ -6683,6 +6796,7 @@ def main():
         compiler = command([SEEDS[-1], "emit-llvm", ROOT / "compiler/seed.c100", "--compiler"])
         _, stream = compile_module(folder, "compiler", compiler, 0, tools)
         exercise(folder, stream, tools)
+        joined_threads(folder, stream, tools)
         inherited_links(folder, stream, tools)
         imported_outcome(folder, stream, tools)
         trap_routing(folder, stream, tools)
