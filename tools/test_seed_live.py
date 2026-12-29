@@ -1429,6 +1429,101 @@ pub i32 answer(){return f190()+f4601();}
             assert ask("call main")["value"] == 43
 
 
+def project_declaration_edits(folder, backend=()):
+    """Compare edited imports to a fresh interpreter without live indexes."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        main, left, right = (root/(name+".c100") for name in ("main", "left", "right"))
+
+        def compare(edits, reused):
+            # Each graph has three checked bodies including concrete
+            # template instances. Only main is called through handle @1.
+            revision, value = 1, 42
+            with live_session(cli, "--project", root, *backend) as ask:
+                assert ask("call main")["value"] == value
+                for changes, expected in edits:
+                    saved = {path: path.read_text() for path in changes}
+                    for path, source in changes.items():
+                        path.write_text(source)
+                    cold = subprocess.run([cli, "interpret", "--project", root], capture_output=True,
+                                          env={"PATH": ""}, timeout=10, text=True)
+                    publish = isinstance(expected, int)
+                    row = ask(f"reload {revision}", publish)
+                    if publish:
+                        assert cold.returncode == 0 and cold.stdout == f"{expected}\n", cold
+                        assert row["semantic_checked"] == 3-reused and row["semantic_reused"] == reused, row
+                        revision, value = revision+1, expected
+                    else:
+                        if expected == "incompatible interface":
+                            # A valid new program may still change the published declarations.
+                            assert cold.returncode == 0 and cold.stdout == f"{value}\n", cold
+                            assert row["error"] == expected and not row["diagnostics"], row
+                        else:
+                            diag, = row["diagnostics"]
+                            assert diag["code"] == expected and cold.returncode == 1, (row, cold)
+                            assert cold.stderr == f'{expected} at [{diag["start"]},{diag["end"]})\n', (row, cold)
+                        for path, source in saved.items():
+                            path.write_text(source)
+                    assert row["revision"] == revision and ask("call @1")["value"] == value, row
+
+        # Both modules have 14 tokens plus 505 pairs of braces. Removing
+        # one pair switches from the shared table to one local table and
+        # moves the second module. Reversing the edit must rebuild both.
+        main.write_text("module app; import left; import right; i32 main(){return left.answer()+right.answer();}")
+        first = "module left; pub i32 answer(){" + "{}"*505 + "return 10;}"
+        second = first.replace("left", "right").replace("10;", "32;")
+        left.write_text(first)
+        right.write_text(second)
+        compare([
+            ({left: first.replace("{}", "", 1).replace("10;", "11;")}, 43),
+            ({right: second.replace("pub ", "    ")}, "E0301"),
+            ({right: second.replace("answer()", "answer(i32 n)")}, "E0400"),
+            ({right: second.replace("32;", "33;")}, 44),
+            ({left: first}, 43),
+            ({left: first.replace("pub ", "    ")}, "E0301"),
+            ({left: first.replace("10;", "12;")}, 45),
+        ], reused=2)
+
+        # Warm the imported body snapshot. A root digit edit alone can
+        # hit it, but a simultaneous same-width edit in the transitive
+        # alias-only module must invalidate it and recheck the caller.
+        app = "module app; import right; i32 main(){return right.answer()+offset();} i32 offset(){return 1;}"
+        alias = "module left; pub type Count=i32;"
+        main.write_text(app)
+        left.write_text(alias)
+        right.write_text("module right; import left; pub left.Count answer(){return 41;}")
+        pending = app.replace("1;", "3;")
+        compare([
+            ({main: app.replace("1;", "2;")}, 43),
+            ({main: pending, left: alias.replace("i32", "u32")}, "E0400"),
+            ({main: pending, left: alias.replace("pub ", "    ")}, "E0301"),
+            ({main: pending}, 44),
+        ], reused=1)
+
+        # These dependencies have no ordinary functions. Recheck both
+        # specializations, even if a same-width change leaves the caller,
+        # the other template and both qualified spellings untouched.
+        main.write_text("module app; import left; import right; "
+                        "i32 main(){return left.add::<left.Count>(9)+right.add::<right.Count>(29);}")
+        first = "module left; pub type Count=i32; pub T add<T>(T n){return n+1;}"
+        second = first.replace("left", "right").replace("n+1", "n+3")
+        left.write_text(first)
+        right.write_text(second)
+        changed = first.replace("n+1", "n+2")
+        compare([
+            ({left: changed}, 43),
+            ({left: changed.replace("Count=i32", "Count=u32")}, "E0400"),
+            ({left: changed.replace("Count=i32", "Count=Count")}, "E0400"),
+            ({left: changed.replace("pub type", "    type")}, "E0301"),
+            ({right: second.replace("pub T", "    T")}, "E0301"),
+            ({right: second.replace("T n)", "T n,T m)")}, "E0400"),
+            ({right: second.replace("n+3", "x+3")}, "E0301"),
+            ({right: second.replace("T n){return n", "T x){return x")}, "incompatible interface"),
+            ({right: second.replace("n+3", "n+3+1")}, 44),
+        ], reused=0)
+
+
 def complex_project_reuse(folder, backend):
     """Restore only the dependency prefix of a fresh, validated project."""
     cli = folder / "bin/c100"
@@ -1541,6 +1636,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
         guarded_project(folder, backend)
         scalar_project_reuse(folder, backend)
         large_project_scopes(folder, backend)
+        project_declaration_edits(folder, backend)
         complex_project_reuse(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]
