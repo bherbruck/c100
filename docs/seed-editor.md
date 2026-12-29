@@ -466,7 +466,7 @@ UTF-16 coordinates relative to each file.
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
 | `textDocument/hover` | Plain-text function signature and documentation, checked scalar or inferred type and name, or written declaration prefix, with a range on the selected occurrence |
-| `textDocument/completion` | Prefix matches for a checked reference or a partially typed name in the open module, with UTF-16 replacement edits |
+| `textDocument/completion` | UTF-16 replacement edits for checked names, public imported members and partially typed names in the open module |
 | `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
 | `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
 | `textDocument/prepareRename` | Selected identifier range for a local or parameter that can be renamed |
@@ -486,6 +486,16 @@ match does not guarantee that its parameter types fit the call.
 Matches follow source order. The server marks the result incomplete
 when there are further matches after 128 items or after the response
 has passed 900,000 bytes.
+
+With a checked import graph, place the cursor after `pro` in
+`prefix.provided()`. If `prefix` exports `provided` and `probe`,
+completion offers both and replaces only `provided`. The module name,
+dot and surrounding comments stay intact. A cursor at the start of
+the member lists public declarations of the same kind in that module.
+Private names, transitive imports and declarations from the caller
+stay out of the result. The same rule applies to constants and types.
+Opted-in [unsaved imports](#checking-unsaved-imports) supply the
+current declarations until the corresponding document closes.
 
 If typing `pl(42)` instead gives an unresolved name (`E0301`), request
 completion immediately after `pl`. The server tries the first eight
@@ -512,8 +522,10 @@ snapshots skips both types of speculative completion.
 
 These trials leave the open version and diagnostics unchanged.
 Suggestions never use the last successful document after a failed edit.
-Other errors, unbound positions, declarations, fields and imported
-names return an empty list. Function details include
+Other errors, unbound positions, declarations, fields and module
+qualifiers return an empty list. Imported completion requires a bound
+member in a checked graph. It cannot fill in a bare `prefix.` or
+guess a misspelled imported name. Function details include
 written signatures up to 512 source bytes. Longer signatures are
 omitted. Stage zero has no completion method.
 

@@ -770,18 +770,24 @@ def navigation_session(args, folder, direct):
                 proc.kill()
 
 
-def completion_session(args, folder, graph=False):
+def completion_session(args, folder, graph=False, zero=None):
     """Complete checked references without guessing at private or local scope."""
     uri = (folder / "completions 🌙.c100").as_uri()
     doc = dict(uri=uri)
     imported = folder / "prefix.c100"
-    lib = "module prefix; i32 privateName(){return 0;} pub i32 provided(){return 1;}"
+    lib = ("module prefix; import nested; type publicCount=i32; "
+           "publicCount privateName(){return 0;} /* pub */ i32 protectedName(){return 2;} "
+           "pub i32 provided(){return nested.project();} pub/* api */ i32 probe(){return 3;} "
+           "pub const i32 PRICE=41; pub const i32 PRIOR=40; pub#pure i32 extra(){return 4;} "
+           "pub type Label=i32; type Lane=i32; pub type Layer=i32;")
     original = ("module demo; " + ("import prefix;" if graph else "") +
                 "\r\ntype Count=i32; const i32 PRICE=1;\r\n"
                 "pub Count plus(Count n){return n+PRICE;} i32 plane(i32 n){return n;}\r\n"
-                "i32 main(){/* 🌙 */ Count local=40; return plus(local)" +
-                ("+prefix.provided()" if graph else "") + ";}")
+                "i32 main(){/* 🌙 */ " + ("prefix.Label" if graph else "Count") +
+                " local=40; return plus(local)" +
+                ("+prefix /* 🌙 */ . /* fake. */ provided()+prefix.PRICE" if graph else "") + ";}")
     if graph:
+        (folder/"nested.c100").write_text("module nested; pub i32 project(){return 1;}")
         imported.write_text(lib)
     with subprocess.Popen(args, env={"PATH": ""}, cwd=folder, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -822,8 +828,34 @@ def completion_session(args, folder, graph=False):
             assert c.request("textDocument/hover", textDocument=doc, position=cursor) == dict(
                 range=use, contents=dict(kind="plaintext", value="pub Count plus(Count n)"))
             if graph:
-                assert ask(span(original, "provided")["start"]) == []
+                member = span(original, "provided")
+                prefix = position(original[:original.index("provided")+3])
+                selected = ask(prefix)
+                assert not selected["isIncomplete"]
+                assert [(x["label"],x["kind"],x["detail"]) for x in selected["items"]] == [
+                    ("provided",3,"pub i32 provided()"), ("probe",3,"pub/* api */ i32 probe()")]
+                for item in selected["items"]:
+                    assert item["textEdit"] == dict(range=member, newText=item["label"])
+                assert [x["label"] for x in ask(member["start"])["items"]] == [
+                    "provided","probe","extra"]
+                assert ask(member["end"])["items"] == selected["items"][:1]
+                assert ask(span(original, "prefix", 1)["start"]) == []
+                assert ask(span(original, ". /* fake.")["start"]) == []
+                denied(prefix,0,-32801)
+                aliases = ask(position(original[:original.index("Label")+2]))["items"]
+                assert [(x["label"],x["kind"]) for x in aliases] == [("Label",18),("Layer",18)]
+                assert aliases[1]["textEdit"] == dict(range=span(original,"Label"),newText="Layer")
+                constants = ask(position(original[:original.rindex("PRICE")+2]))["items"]
+                assert [(x["label"],x["kind"]) for x in constants] == [("PRICE",21),("PRIOR",21)]
+                assert constants[1]["textEdit"] == dict(range=span(original,"PRICE",2),newText="PRIOR")
+                # A public sibling that turns private must disappear even
+                # if the root and dependency length and mtime stay fixed.
+                stat = imported.stat()
+                imported.write_text(lib.replace("pub/* api */","   /* api */"))
+                os.utime(imported,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                assert ask(prefix)["items"] == selected["items"][:1]
                 imported.write_text(lib.replace("provided", "replaced"))
+                assert ask(prefix) == []
                 assert ask(cursor) == []
                 imported.write_text(lib)
                 assert ask(cursor) == result
@@ -842,6 +874,20 @@ def completion_session(args, folder, graph=False):
             page = ask(position(many[:many.rindex("fn0")+2]))
             assert page["isIncomplete"] and [x["label"] for x in page["items"]] == [
                 f"fn{i}" for i in range(128)]
+            if graph:
+                c.change(uri,5,original)
+                assert not c.diagnostics(uri,5) and ask(prefix) == selected
+                edit = selected["items"][1]["textEdit"]
+                c.notify("textDocument/didChange",textDocument=dict(doc,version=6),
+                         contentChanges=[dict(range=edit["range"],text=edit["newText"])])
+                assert not c.diagnostics(uri,6)
+                assert c.request("textDocument/definition",textDocument=doc,position=prefix) == [
+                    dict(uri=imported.as_uri(), range=span(lib,"pub/* api */ i32 probe(){return 3;}"))]
+                if zero:
+                    sample = folder/"replacement.c100"
+                    sample.write_bytes(original.replace("provided",edit["newText"]).encode())
+                    command([zero.resolve(),"check",sample,"--root",folder])
+                    sample.unlink()
             c.request("shutdown")
             c.notify("exit")
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
@@ -1913,7 +1959,7 @@ def open_imports(args, folder, workspace):
     source = "module app; import pkg.lib; i32 main(){auto answer=lib.step();return answer;}"
     saved = "module pkg.lib; pub i32 step(){return 1;}"
     declaration = "pub i32 step(){return leaf.get();}"
-    dirty = "module pkg.lib; import leaf;\r\n/* 🌙 */ " + declaration
+    dirty = "module pkg.lib; import leaf;\r\n/* 🌙 */ " + declaration + " pub i32 stepMore(){return 3;}"
     value = "module leaf; /* 🌙 */ pub i32 get(){return 2;}"
     dep.write_text(saved)
     leaf.write_text(value)
@@ -1947,10 +1993,14 @@ def open_imports(args, folder, workspace):
             c.open(uri, source)
             disk = definition()
             assert disk == [dict(uri=dep.as_uri(), range=span(saved, "pub i32 step(){return 1;}"))]
+            disk_items = ask("completion",position=point)
+            assert [item["label"] for item in disk_items["items"]] == ["step"]
             c.open(dep.as_uri(), dirty)
             target = dict(uri=dep.as_uri(), range=span(dirty, declaration))
             assert definition() == [target]
             qualified = span(source, "lib.step")
+            dirty_items = ask("completion",position=point)
+            assert [item["label"] for item in dirty_items["items"]] == ["step","stepMore"]
             assert ask("hover", position=point)["range"] == qualified
             assert ask("references", position=point, context=dict(includeDeclaration=True)) == [
                 dict(uri=uri, range=qualified), target]
@@ -1971,6 +2021,7 @@ def open_imports(args, folder, workspace):
             assert issue["code"] == "E0400" and issue["relatedInformation"][0]["location"] == dict(
                 uri=leaf.as_uri(), range=span(broken, "true")), issue
             assert not definition() and ask("hover", position=point) is None
+            assert not ask("completion",position=point)
             assert not ask("references", position=point, context=dict(includeDeclaration=True))
             assert not ask("documentHighlight", position=qualified["start"])
             c.change(leaf.as_uri(), 2, value)  # duplicate revision is ignored
@@ -2010,8 +2061,10 @@ def open_imports(args, folder, workspace):
             assert definition() == [target]
             dep.write_text(saved)
             close(leaf)
+            assert ask("completion",position=point) == dirty_items
             close(dep)
             assert definition() == disk
+            assert ask("completion",position=point) == disk_items
             assert ask("hover", position=point)["range"] == qualified
             assert not (workspace/"main.c100").exists() and leaf.read_text() == value
             c.request("shutdown")
@@ -2584,6 +2637,10 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                     denied("prepareRename", version=2)
                     denied("rename", version=0)
                     assert query("prepareRename", position=point) is None  # Imported declaration.
+                    exports = query("completion",position=point)
+                    assert [x["label"] for x in exports["items"]] == ["answer","identity"]
+                    assert query("completion",position=identity)["items"][1]["textEdit"] == dict(
+                        range=span(overlay,"identity"),newText="identity")
                     selected = span(overlay, "got", 1)
                     proposal = dict(position=selected["start"], newName="received")
 
@@ -2629,6 +2686,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                             assert query("definition", position=qualifier) == []
                             if compiler == driver:
                                 assert query("documentHighlight", position=point) == []
+                                assert query("completion",position=point) == []
                                 assert query("inlayHint", range=span(overlay, overlay)) == []
                             assert query("hover", position=identity) is None
                             assert not query("definition", position=span(overlay, "buffer", 1)["start"])
@@ -2636,6 +2694,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                             assert not pull()
                             if compiler == driver:
                                 assert query("inlayHint", range=span(overlay, overlay)) == hints
+                                assert query("completion",position=point) == exports
                                 rename(7)
                     for target in (entry, lock, dep):
                         assert query("definition", position=point) == [definition]
@@ -2790,7 +2849,7 @@ def main():
             actual = session(launch, folder, True)
             symbols = navigation_session(launch, folder, True)
             completion_session(launch, folder)
-            completion_session([*launch, imports, ROOT, "--graph"], imports, graph=True)
+            completion_session([*launch, imports, ROOT, "--graph"], imports, graph=True, zero=args.zero)
             for mode in ("", "legacy", "graph", "locked"):
                 repair_session(exe, stream, folder / f"repair-{mode}-{level}", mode)
             rename_session(launch, folder)
