@@ -118,9 +118,13 @@ Navigation queries also pick up saved changes without reopening the entry.
 The checker reopens the saved entry and optional lock relative to the
 pinned directories. It records successful and failed file probes, then
 rechecks their status and file metadata before returning a result.
-The server also rechecks the directory identities before and after each
-check. A detected concurrent change, unavailable entry or lock, or a
-mismatched query version returns `-32801`. Retry after the inputs
+Before and after each check, the server reopens the project and
+installation directories and any lock directory. Each must still match
+the pinned device and inode. The server closes the temporary descriptors
+and keeps the original grants. Failure to inspect or close a temporary
+descriptor invalidates that check. A detected concurrent change,
+unavailable entry or lock, or a mismatched query version returns
+`-32801`. Retry after the inputs
 stabilize. An accepted edit retains its text and version even on an
 availability failure and publishes a diagnostic. Keep the project and
 toolchain trusted. A change after the final probe can escape detection.
