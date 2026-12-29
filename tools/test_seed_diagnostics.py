@@ -1837,8 +1837,55 @@ def short_ownership(cli, zero):
     print("Matched conditional-transfer diagnostics and skipped-path event ordering")
 
 
+def secondary_proof_messages(cli, zero):
+    """The unproved summary and the underlying obligation are independent."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src = root / "app.c100"
+        dep = root / "dep.c100"
+        for body, site, message in (
+            ("i32 f(i32 n){return n + 1;}", "n + 1", "overflow unknown"),
+            ("u8 f(u8 n){return n*2;}", "n*2", "overflow unknown"),
+            ("u8 f(u8 n){return n-1;}", "n-1", "overflow unknown"),
+            ("u8 f(){return 255+1;}", "255+1", "overflow refuted"),
+            ("i32 f(){return 1/0;}", "1/0", "nonzero divisor refuted"),
+            ("i32 f() #ensures(result==1){return 0;}", "#ensures(result==1)", "ensures refuted"),
+            ("void f(u8 n){#check(n==0);}", "#check(n==0);", "check unknown"),
+            ("void f(u32 n){while(n>0)#decreases(n){break;}#check(n==0);}",
+             "#check(n==0);", "check unknown"),
+            ("i32 f(i32 n){return f(n);}", "#terminates i32 f(i32 n){return f(n);}", "termination unknown"),
+        ):
+            for imported in (False, True):
+                target = dep if imported else src
+                if imported:
+                    src.write_text("module app; import dep;")
+                target.write_text(f"module {target.stem}; #terminates {body}")
+                args = ("check", src, "--root", root, "--json")
+                data = json.loads(run(cli, *args, status=1))
+                ref = json.loads(run(zero, *args, status=1))
+                assert data == ref, (body, data, ref)
+                summary, detail = data["diagnostics"]
+                assert summary["code"] == "E0700" and detail["message"] == message
+                assert detail["file"] == str(target)
+                assert target.read_bytes()[detail["start"]:detail["end"]] == site.encode(), detail
+        for body in ("u8 f(u8 n){if(n<255){return n+1;}return n;}",
+                     "i32 f() #ensures(result==1){return 1;}"):
+            src.write_text("module app; #terminates " + body)
+            assert run(cli, "check", src, "--json") == run(zero, "check", src, "--json")
+        # A conditional, a parameter and an earlier call do not establish
+        # a reachable counterexample to a postcondition or an arithmetic guard.
+        for body in ("i32 f(i32 n) #ensures(result==1){return n;}",
+                     "i32 f(bool b){if(b){return 1/0;}return 0;}",
+                     "i32 f(){u8 x=0;return 1/0;}"):
+            src.write_text("module app; #terminates " + body)
+            data = json.loads(run(cli, "check", src, "--json", status=1))
+            assert all(d["code"] != "E0701" for d in data["diagnostics"]), data
+    print("Matched ordered termination summaries, checked sites and eager counterexamples")
+
+
 def effect_obligation_messages(cli, zero):
     """The primary message must identify the obligation at the existing span."""
+    secondary_proof_messages(cli, zero)
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory) / "case.c100"
 
