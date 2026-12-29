@@ -4017,6 +4017,7 @@ def shared_float_calls(folder):
 
 def shared_pool_calls(folder):
     """A named server controls pool eligibility and each client chooses its own calls."""
+    import time
     import uuid
     from test_seed_native import tool_env
     tools = tool_env()
@@ -4066,6 +4067,21 @@ i32 main(){return run(40);}
             subprocess.run([cli,"lock","--project",root,"--entry","-o",dest],
                            check=True, timeout=10)
 
+        def idle_fds(proc):
+            # A reply can reach the client before close(2). A watched
+            # server also opens the source every 100 ms. Sample only
+            # during the idle poll(2) on Linux x86-64, on both sides.
+            pid = Path(f"/proc/{proc.pid}")
+            syscall = pid/"syscall"
+            deadline = time.monotonic()+2
+            while time.monotonic() < deadline:
+                if syscall.read_text().startswith("7 "):
+                    files = list((pid/"fd").iterdir())
+                    if syscall.read_text().startswith("7 "):
+                        return files
+                time.sleep(0.005)
+            raise AssertionError(("server did not return to poll", proc.args))
+
         base = src.read_text()
         for i, (backend, watched, project) in enumerate((
             ("",False,False), ("pool",True,False), ("threads",True,False),
@@ -4096,10 +4112,9 @@ i32 main(){return run(40);}
                         key = candidate+"_allowed"
                         assert opening.get(key) is (True if backend==candidate else None), opening
                         assert request("status").get(key, False) is (backend==candidate)
-                    pid = Path(f"/proc/{proc.pid}")
                     handle = request("handle","run")["handle"]
                     assert request("call",handle,"40")["value"] == 42
-                    fds = len(list((pid/"fd").iterdir()))
+                    fds = idle_fds(proc)
                     for option in ("--pool","--threads"):
                         assert not request("step",handle,option,option)["ok"]
                         if option!=flag:
@@ -4120,7 +4135,8 @@ i32 main(){return run(40);}
                             patch = request("reload","1")
                             assert patch["native_emitted"] == 1 and patch["native_reused"] == 2, patch
                         assert request("step",handle,flag)["value"] == (6 if project else 4)
-                    assert len(list((pid/"fd").iterdir())) == fds, (fds, list((pid/"fd").iterdir()))
+                    current = idle_fds(proc)
+                    assert len(current) == len(fds), (args, fds, current)
                     assert not children(proc)
                     assert request("stop")["ok"]
                     assert proc.wait(timeout=5) == 0
