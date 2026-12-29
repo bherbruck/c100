@@ -2581,6 +2581,10 @@ bool floatLeaf(i32 t) {
            (kind(t) == 45 && io_get(LEFT,t) == 0 && io_get(RIGHT,t) == 0);
 }
 
+bool castLiteral(i32 t) {
+    return floatLeaf(t) || (kind(t)==45 && io_get(LEFT,t)==0 && kind(io_get(RIGHT,t))==DECIMAL);
+}
+
 u64 floatLiteral(i32 t) {
     i32 ty = valueType(t);
     if (kind(t) == 45) { return flipSign(ty,decimalBits(t+1,ty)); }
@@ -5278,11 +5282,19 @@ i32 primary(i32 hint,i32 groups,i32 prior) {
         i32 dest = readType();
         expect(62);
         expect(40);
+        if (!numberType(dest)) {
+            // Syntax still wins, but an invalid destination fails
+            // before resolving any name in the operand.
+            syntaxExpr();
+            expect(41);
+            typeFailure(NEED_NUMERIC_CAST,start(t),finish(at()-1));
+        }
         i32 child = tree(1,0,0,0);
         expect(41);
-        if (reg(CLAUSE) != CONST && (!numberType(dest) ||
-            (valueType(child) != INT && !floatHint(valueType(child)) && !numberType(valueType(child))))) {
-            fail(400, start(t), finish(at() - 1));
+        if (reg(CLAUSE)!=CONST && valueType(child)!=INT && !floatHint(valueType(child)) &&
+            !numberType(valueType(child))) {
+            if (valueType(child)==PENDING_TAG) { untypedConstructor(child); }
+            typeFailure(NEED_NUMERIC_CAST,start(t),finish(at()-1));
         }
         set(RIGHT, t, child);
         set(VALUE, t, dest);
@@ -5888,12 +5900,13 @@ i32 tree(i32 min,i32 hint,i32 groups,i32 prior) {
         set(RIGHT, t, z);
         set(START, t, start(a));
         set(END, t, finish(at() - 1));
-        // For constants defer operand checking to the declaration-aware
-        // pass. Preserve the INT marker only on all-literal arithmetic.
+        // For constants, only all-literal arithmetic retains an
+        // untyped marker. Preserve a decimal on either side until a
+        // typed peer or declaration determines the actual width.
         i32 k = INT;
         if (reg(CLAUSE) == CONST) {
             k = valueType(a);
-            if (k == INT) { k = valueType(z); }
+            if (k==INT || (k==DECIMAL && !untypedNumber(valueType(z)))) { k=valueType(z); }
         } else {
             k = commonType(t,a,z,hint,groups,prior);
             if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
@@ -6881,9 +6894,7 @@ i32 atom(i32 t) {
     if (k == CAST) {
         i32 child = io_get(RIGHT, t);
         i32 from = inferred(child);
-        if (floatType(ty) && (kind(child) == DECIMAL || kind(child) == INT ||
-            (kind(child) == 45 && io_get(LEFT,child) == 0 &&
-             (io_get(RIGHT,child) == 0 || kind(io_get(RIGHT,child)) == DECIMAL)))) { from = ty; }
+        if (floatType(ty) && castLiteral(child)) { from=ty; }
         i32 input = emit(child, from);
         if (ty == from) { return input; }
         i32 dest = newTemp(ty);
@@ -11803,6 +11814,7 @@ i32 block() {
 void constant() {
     i32 first = at();
     expect(CONST);
+    resolveCallableSlot();
     i32 k = readType();
     i32 t = at();
     identifierSpelling();
@@ -11813,7 +11825,7 @@ void constant() {
     if (navigating()) { navDeclaration(t,14,first,at()-1); }
     if (!scalar(k)) {
         if (kind(first - 1) == PUB) { first = first - 1; }
-        fail(400, start(first), finish(at() - 1));
+        typeFailure(NEED_SCALAR_CONSTANT,start(first),finish(at()-1));
     }
     set(VALUE, t, k);
     set(SYMBOL, first, t);
@@ -11827,7 +11839,7 @@ void constant() {
 
 // Propagate the declared width top down. Check a typed comparison peer
 // first, even on the right, but leave the evaluation order unchanged.
-// Cast inputs receive no width hint. Both logical arms are checked.
+// Both logical arms are checked, including the one that may be skipped.
 i32 checkConstant(i32 t, i32 want, i32 depth) {
     if (depth > 128) { reject(200, t); }
     i32 hint = 0;
@@ -11860,8 +11872,10 @@ i32 constantType(i32 t, i32 hint, i32 depth) {
     if (op == ID && io_get(SYMBOL, a) != CONST) { sourceTypeError(t,NEED_CONSTANT); }
     if (op == ID || op == MEMBER || op == TRUE || op == FALSE) { return valueType(t); }
     if (op == CAST) {
-        if (integerWidth(valueType(t)) == 0 || integerWidth(checkConstant(b, 0, depth)) == 0) {
-            reject(400, t);
+        i32 width=0;
+        if (floatType(valueType(t)) && castLiteral(b)) { width=valueType(t); }
+        if (!numberType(valueType(t)) || !numberType(checkConstant(b,width,depth))) {
+            sourceTypeError(t,NEED_NUMERIC_CAST);
         }
         return valueType(t);
     }
@@ -11878,14 +11892,19 @@ i32 constantType(i32 t, i32 hint, i32 depth) {
     }
     bool arithmetic = precedence(op) >= 5;
     if (!arithmetic) { hint = 0; }
-    if (hint == 0 && valueType(a) == INT && valueType(b) != INT) {
-        i32 swap = a;
-        a = b;
-        b = swap;
+    if (hint==0 && untypedNumber(valueType(a))) {
+        if (!untypedNumber(valueType(b))) {
+            i32 swap=a;
+            a=b;
+            b=swap;
+        } else {
+            if (valueType(a)==DECIMAL || valueType(b)==DECIMAL) { hint=F64; }
+        }
     }
     i32 ty = checkConstant(a, hint, depth);
     i32 right = checkConstant(b, ty, depth);
-    if (integerWidth(ty) == 0 && !((op == EQ || op == NE) && (ty == BOOL || enumType(ty)))) {
+    if (op==37 && floatType(ty)) { sourceTypeError(t,NEED_INTEGER_REMAINDER); }
+    if (!numberType(ty) && !((op == EQ || op == NE) && (ty == BOOL || enumType(ty)))) {
         reject(400, t);
     }
     if (arithmetic) { return ty; }
@@ -12019,7 +12038,14 @@ Number constantValue(i32 s) {
         }
         if (op!=ID && op!=TRUE && op!=FALSE && op!=MEMBER && op!=INT &&
             op!=DECIMAL && !(op==45 && a==0 && b==0)) {
-            if (floatType(valueType(t)) && op!=45) { reject(400,t); }
+            // Only actually visited operations require evaluation.
+            // Leaves, references and unary sign changes are the full
+            // floating constant profile. Never pass even comparisons,
+            // subtraction or casts on float bits to integer folding.
+            if (!(op==45 && a==0) && (floatType(valueType(t)) ||
+                (a!=0 && floatType(valueType(a))) || (op==CAST && floatType(valueType(b))))) {
+                sourceTypeError(t,NEED_FLOAT_CONSTANT);
+            }
             save(SPILLS+1+level*4,t);
             level=level+1;
             if (a==0) { t=b; } else { t=a; }
@@ -26422,6 +26448,10 @@ const i32 ZERO_ARRAY_LENGTH=73;
 const i32 ARRAY_OVERFLOW=74;
 const i32 RECORD_OVERFLOW=75;
 const i32 TAG_OVERFLOW=76;
+const i32 NEED_NUMERIC_CAST=77;
+const i32 NEED_SCALAR_CONSTANT=78;
+const i32 NEED_FLOAT_CONSTANT=79;
+const i32 NEED_INTEGER_REMAINDER=80;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -26454,6 +26484,10 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_NUMERIC_CAST) { /* cast requires numeric source and destination */ irText5(8494799975717073123,7339696902599440745,7198396520756475122,8343922190895829093,62416317155357940); return; }
+    if (reason==NEED_SCALAR_CONSTANT) { /* Expected a scalar constant */ irText3(2362586219771870277,2370449651514789985,65789343989217251); return; }
+    if (reason==NEED_FLOAT_CONSTANT) { /* Floating constants require a literal or a constant reference */ irText6(2364314278648608326,8352412658350929891,2363205971229636896,7837331180574412897,7989259321225295776,7407235045348899443); irText(3497141041509); return; }
+    if (reason==NEED_INTEGER_REMAINDER) { /* Remainder requires integers */ irText3(8271867278232613586,8343986276377655584,8351247378159482016); return; }
     if (reason==ZERO_ARRAY_LENGTH) { /* Array length must be positive */ irText4(7983669410688448833,2371655028577024615,7631815344864637666,13046); return; }
     if (reason==ARRAY_OVERFLOW) { /* Array size overflows target address space */ irText5(8850643125282847041,8059644078295076965,8415995795778058743,2371091530352504992,27321202803); return; }
     if (reason==RECORD_OVERFLOW) { /* Record size overflows target address space */ irText5(7630930822924137170,7840145930889736954,7336305584437525487,8351810705767813236,3497113958816); return; }

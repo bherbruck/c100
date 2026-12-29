@@ -1147,7 +1147,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
     if (code==301 || code==401) { limit=1; }
-    if (code==400) { limit=76; }
+    if (code==400) { limit=80; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1586,6 +1586,10 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==68) { /* spawn requires an enclosing scope */ lit(8199868578174367859); lit(2368195245197014261); lit(7484322457060964197); lit(3500632766880); return; }
         if (reason==69) { /* Expected a named handle or a cold call */ lit(2362586219771870277); lit(7512447482903367777); lit(2370508613918209889); lit(7045462869755351137); lit(13932); return; }
         if (reason==70) { /* Expected a task or join handle */ lit(2362586219771870277); lit(8277197610209316961); lit(7981400015752656160); lit(1668708); return; }
+        if (reason==77) { /* cast requires numeric source and destination */ lit(8494799975717073123); lit(7339696902599440745); lit(7198396520756475122); lit(8343922190895829093); lit(62416317155357940); return; }
+        if (reason==78) { /* Expected a scalar constant */ lit(2362586219771870277); lit(2370449651514789985); lit(65789343989217251); return; }
+        if (reason==79) { /* Floating constants require a literal or a constant reference */ lit(2364314278648608326); lit(8352412658350929891); lit(2363205971229636896); lit(7837331180574412897); lit(7989259321225295776); lit(7407235045348899443); lit(3497141041509); return; }
+        if (reason==80) { /* Remainder requires integers */ lit(8271867278232613586); lit(8343986276377655584); lit(8351247378159482016); return; }
         if (reason==73) { /* Array length must be positive */ lit(7983669410688448833); lit(2371655028577024615); lit(7631815344864637666); lit(13046); return; }
         if (reason==74) { /* Array size overflows target address space */ lit(8850643125282847041); lit(8059644078295076965); lit(8415995795778058743); lit(2371091530352504992); lit(27321202803); return; }
         if (reason==75) { /* Record size overflows target address space */ lit(7630930822924137170); lit(7840145930889736954); lit(7336305584437525487); lit(8351810705767813236); lit(3497113958816); return; }
@@ -1641,6 +1645,10 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==24) { /* Expected an Option or Result type for 'Ok' */ lit(2362586219771870277); lit(7989288599846139745); lit(7848594568409560992); lit(8055958071601336436); lit(1368918708338); return; }
         if (reason==25) { /* Expected an Option or Result type for 'Err' */ lit(2362586219771870277); lit(7989288599846139745); lit(7848594568409560992); lit(8055958071601336436); lit(175471571095666); return; }
     }
+    ownershipEffectProofMessage(code,reason,base,low,high);
+}
+
+void ownershipEffectProofMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     if (code==500) {
         if (reason==1) { /* Access conflicts with a live loan */ lit(8054269703540502977); lit(8593377876898427758); lit(8562381956226628201); lit(3805844017253); return; }
         if (reason==2) { /* Owners, borrows and capturing closures cannot be stored here */ lit(7079856110458092495); lit(7981086210690693487); lit(7630742256113733732); lit(8280940483352998894); lit(8421655944163244517); lit(7342485492351988000); lit(3501148737636); return; }
