@@ -111,8 +111,7 @@ def locations(diagnostics):
     return [(d["code"], d["start"], d["end"]) for d in diagnostics]
 
 
-def session(src, native, installed=None):
-    src.write_text(BASE)
+def live_args(src, native, installed):
     backend = []
     if native:
         backend = ["--native"]
@@ -120,7 +119,12 @@ def session(src, native, installed=None):
             from test_seed_native import tool_env
             tools = tool_env()
             backend.extend([tools["C100_LLC"], tools["C100_LD"]])
-    with subprocess.Popen([installed or CC,"live",src, *backend],
+    return [installed or CC, "live", src, *backend]
+
+
+def session(src, native, installed=None):
+    src.write_text(BASE)
+    with subprocess.Popen(live_args(src, native, installed),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         def request(line):
             print(line, file=proc.stdin, flush=True)
@@ -235,9 +239,9 @@ i32 ambiguous(bool b) {
 """
 
 
-def callable_session(src, native):
+def callable_session(src, native, installed=None):
     src.write_text(CALLABLES)
-    args = [CC, "live", src] + (["--native"] if native else [])
+    args = live_args(src, native, installed)
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         def request(line):
             print(line, file=proc.stdin, flush=True)
@@ -285,7 +289,8 @@ def callable_session(src, native):
             ]:
                 src.write_text(updated.replace(old, new))
                 rejected = request("reload 2")
-                assert rejected.get("error") == "incompatible interface, restart required", (old, rejected)
+                expected = "incompatible interface" if installed else "incompatible interface, restart required"
+                assert rejected.get("error") == expected, (old, rejected)
                 assert rejected["revision"] == 2 and not rejected["diagnostics"], rejected
                 retained()
         finally:
@@ -298,8 +303,9 @@ with tempfile.TemporaryDirectory() as tmp:
     if len(sys.argv) == 4 and sys.argv[2] == "--standalone":
         cli = Path(sys.argv[3]).resolve()
         for native in (False, True):
+            callable_session(Path(tmp)/"values.c100", native, cli)
             session(Path(tmp)/"edit.c100", native, cli)
-        print("Installed live passed 1,000 cold comparisons plus VM and native handle, state and rollback tests")
+        print("Installed live passed 1,000 cold comparisons plus VM and native handle, closure, state and rollback tests")
     elif len(sys.argv) <= 2:
         declaration_ranges(Path(tmp)/"ranges.c100")
         block_edges(Path(tmp)/"edges.c100")

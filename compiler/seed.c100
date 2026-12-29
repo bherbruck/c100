@@ -11538,7 +11538,7 @@ i32 liveReturned(i32 owner) {
     return found;
 }
 
-bool liveReturnedMatch(i32 s,i32 prior) {
+bool liveLiteralMatch(i32 s,i32 prior) {
     if (s==0 || !liveEffectsMatch(s,prior)) { return false; }
     // The fn token itself covers the entire expression. Compare only
     // its parameter and result tokens up to the opening brace.
@@ -11553,6 +11553,93 @@ bool liveReturnedMatch(i32 s,i32 prior) {
     return true;
 }
 
+// A copied closure can have multiple local uses. Compare the original
+// initializer in its enclosing declaration, never an alias or a frame
+// offset. Immediate and nested calls have no independently named slot.
+i32 liveSiteWord(i32 bank,i32 t,bool old) {
+    if (old) { return liveOld(bank,t); }
+    return io_get(bank,t);
+}
+
+i32 liveLocalSite(i32 t,i32 end,bool old) {
+    while (t<end) {
+        if (liveSiteWord(KIND,t,old)==FN) {
+            i32 s=liveSiteWord(LEFT,t,old);
+            if (s>0 && liveSiteWord(KIND,s,old)==FN && liveSiteWord(ARITY,s+1,old)==t) {
+                i32 last=liveSiteWord(VALUE,s+1,old);
+                if (last<=t || last>=end) { return 0; }
+                if (liveSiteWord(KIND,t+1,old)==91) {
+                    i32 a=t;
+                    i32 b=last;
+                    while (liveSiteWord(KIND,a-1,old)==40 && liveSiteWord(KIND,b+1,old)==41) {
+                        a=a-1; b=b+1;
+                    }
+                    if (liveSiteWord(KIND,a-1,old)==61 && liveSiteWord(KIND,a-2,old)==ID &&
+                        liveSiteWord(KIND,a-3,old)==AUTO && liveSiteWord(KIND,b+1,old)==59) { return t; }
+                }
+                t=last;
+            }
+        }
+        t=t+1;
+    }
+    return 0;
+}
+
+i32 liveLocalName(i32 t,bool old) {
+    while (liveSiteWord(KIND,t-1,old)==40) { t=t-1; }
+    return t-2;
+}
+
+bool liveDeclarationBytes(i32 s,i32 prior) {
+    i32 i=start(io_get(ARITY,s+1));
+    i32 j=liveOld(START,liveOld(ARITY,prior+1));
+    i32 end=finish(io_get(VALUE,s+1));
+    if (end-i!=liveOld(END,liveOld(VALUE,prior+1))-j) { return false; }
+    while (i<end) {
+        if (io_read(i)!=io_lock(15,j,0)) { return false; }
+        i=i+1; j=j+1;
+    }
+    return true;
+}
+
+bool liveLocalEnvironments(i32 owner,i32 prior) {
+    if (reg(LAMBDA_HEAD)==0 || liveOld(0,LAMBDA_HEAD)==0) { return true; }
+    i32 end=io_get(VALUE,owner+1);
+    i32 oldEnd=liveOld(VALUE,prior+1);
+    i32 t=liveLocalSite(owner+1,end,false);
+    if (t==0) { return true; }
+    i32 j=liveLocalSite(prior+1,oldEnd,true);
+    // A private set may be introduced or removed wholesale. When it
+    // persists, require ordered, distinct names and stable field types.
+    if (j==0) { return true; }
+    i32[16] names=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize n=0;
+    while (t!=0 && j!=0) {
+        i32 name=liveLocalName(t,false);
+        if (!liveSameToken(name,liveLocalName(j,true))) { return false; }
+        // Bound duplicate detection. An ambiguous anchor is safe only
+        // if the entire containing declaration is unchanged.
+        if (n==16) { return liveDeclarationBytes(owner,prior); }
+        usize i=0;
+        while (i<n) {
+            if (equal(names[i],name)==1) { return liveDeclarationBytes(owner,prior); }
+            i=i+1;
+        }
+        names[n]=name; n=n+1;
+        i32 s=io_get(LEFT,t);
+        i32 old=liveOld(LEFT,j);
+        if (!liveLiteralMatch(s,old) || io_get(SYMBOL,s+1)!=liveOld(SYMBOL,old+1)) { return false; }
+        i32 cap=firstCapture(s);
+        while (cap!=0) {
+            if (valueType(cap)!=liveOld(VALUE,j+(cap-t))) { return false; }
+            cap=nextCapture(cap);
+        }
+        t=liveLocalSite(io_get(VALUE,s+1)+1,end,false);
+        j=liveLocalSite(liveOld(VALUE,old+1)+1,oldEnd,true);
+    }
+    return t==j;
+}
+
 void liveReturnSlots(i32 rev) {
     if (reg(LAMBDA_HEAD)==0 && (rev==0 || liveOld(0,LAMBDA_HEAD)==0)) { return; }
     i32 i=0;
@@ -11561,7 +11648,7 @@ void liveReturnSlots(i32 rev) {
         i32 s=0;
         if (reg(LAMBDA_HEAD)!=0) { s=liveReturned(io_get(VM_FRAME,LIVE_NAMES+i)); }
         if (rev!=0 && liveOld(VM_FRAME,returnSlot)<0) {
-            if (!liveReturnedMatch(s,0-liveOld(VM_FRAME,returnSlot))) { liveReject(10001,0,0); }
+            if (!liveLiteralMatch(s,0-liveOld(VM_FRAME,returnSlot))) { liveReject(10001,0,0); }
             s=0-s;
         }
         set(VM_FRAME,returnSlot,s);
@@ -11628,7 +11715,7 @@ bool liveInsertHelpers() {
             set(VM_FRAME,LIVE_IDS+n,oldRoots+added);
         } else {
             if (m>=oldCount || (n>=roots && m<oldRoots) ||
-                !liveEffectsMatch(s,prior)) { return false; }
+                !liveEffectsMatch(s,prior) || !liveLocalEnvironments(s,prior)) { return false; }
             i32 previous=liveOld(VALUE,prior+1);
             i32 brace=liveOpen(last,false);
             i32 oldBrace=liveOpen(previous,true);
@@ -11680,7 +11767,7 @@ bool liveCompatible() {
     while (n < count) {
         i32 s = io_get(VM_FRAME,LIVE_NAMES+n);
         i32 prior = liveOld(VM_FRAME,LIVE_NAMES+n);
-        if (!liveEffectsMatch(s,prior)) { return false; }
+        if (!liveEffectsMatch(s,prior) || !liveLocalEnvironments(s,prior)) { return false; }
         i32 last = io_get(VALUE,s+1);
         i32 previous = liveOld(VALUE,prior+1);
         i32 brace = 0;
@@ -13280,7 +13367,7 @@ void nativeEntry(i32 s,i32 id) {
 // replacement switch in the current revision, so no wrapper ever
 // retains an old local token. The parent checks visibility first.
 void nativeReturned() {
-    /* define void @returned(i32 %fn) noreturn comdat($revision) {\n */ irText(8064965270285431524); irText(8280944539339338345); irText(2684367060856287982); irText(8416044074524112742); irText(7046364844665846133); irText(7631252495310328948); irText(376682739567);
+    /* define void @returned(i32 %fn) noreturn nounwind comdat($revision) {\n */ irText(8064965270285431524); irText(8280944539339338345); irText(2684367060856287982); irText(8416044074524112742); irText(8637296600359352693); irText(7046364844665681769); irText(7631252495310328948); irText(376682739567);
     /* switch i32 %fn, label %bad [\n */ irText(3734191378764823539); irText(7050527495707775026); irText(2362567992322765538); irText(1371);
     i32 i=0;
     while (reg(LAMBDA_HEAD)!=0 && i<liveRoots()) {
@@ -13335,15 +13422,7 @@ bool nativeSame(i32 s,i32 prior) {
             token=token+1;
         }
     }
-    i32 i = nativeOrigin(s);
-    i32 j = liveOld(START,liveOld(ARITY,prior+1));
-    i32 end = finish(io_get(VALUE,s+1));
-    if (end-i != liveOld(END,liveOld(VALUE,prior+1))-j) { return false; }
-    while (i < end) {
-        if (io_read(i) != io_lock(15,j,0)) { return false; }
-        i = i+1;
-        j = j+1;
-    }
+    if (!liveDeclarationBytes(s,prior)) { return false; }
     // A private target never satisfies nativeCallsMatch, even when
     // its ordinal happens to match. Rebuild every such direct caller.
     return (!liveProject() && reg(TEMPLATES)==0) || nativeCallsMatch(s,prior);

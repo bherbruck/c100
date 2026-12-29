@@ -1641,6 +1641,18 @@ captureless literals can have public handles. An edit to a module
 with captures rechecks all bodies and rebuilds their frame layouts.
 A failed check leaves the previous code and handles available.
 
+If an ordinary function retains capturing literals assigned directly
+to `auto` locals, their order, local names, headers, capture lists,
+field types and published effects must match. Duplicate local names in
+sibling scopes make matching ambiguous. In that case, or beyond 16 such
+initializers in a function, the enclosing declaration must remain
+byte-identical. The installed engines can rebuild or remove a whole
+private set of environments, including nested and immediately invoked
+literals. The hosted engine applies stricter checks to those changes.
+The [shared live test](../tools/test_live.py) exercises compatible body
+edits and ten rejected interface changes, then calls the old handles
+after each rejection.
+
 Save this module as `rows.c100`, start `bin/c100 live rows.c100` and
 send `start answer`, `poll`, then `drain`. The result is 42 because
 `f` took a copy of the array before the assignment.
