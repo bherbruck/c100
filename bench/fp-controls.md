@@ -40,6 +40,34 @@ Range checks, private storage, checked indexing and serial divisions
 remain worth measuring separately. The C17 control uses caller
 memory directly and lacks C100's rollback guarantee.
 
+### A single store with the same views
+
+A separate 0.178 run kept the public signature and both shape checks.
+It replaced the loop in [geometry.c100](geometry.c100) with
+`dst[0] = src[0];`. The two builds use the same buffer lengths.
+The caller checked success, all input and output bits and both guard
+words on each array after every batch. In the control all destination
+words except the first must retain their initial bits.
+
+| Input | Full transform | One store |
+|---|---:|---:|
+| One point | 7.937 µs | 8.391 µs |
+| 512 points | 23.581 µs | 15.367 µs |
+
+The one-store version still took 65% of the full median on 512 points.
+It exercises range validation, mapping, staging, publication and the
+host call. This experiment does not separate those costs. Use these
+within-run comparisons separately from the C17 ratios above.
+
+The [raw data](fp-controls.json) under `one_store_0_178` include
+the complete control source, compiler digest and thread CPU nanoseconds
+per call. Both modules used the full O2 path of [fp_controls.py](fp_controls.py)
+on CPU 2 with the [geometry inputs and caller](geometry.py). Randomize
+each pair with Python's `Random(904).sample`, sampling the full transform
+and control in that list order. Run the one-point case first with 64
+calls per batch, then the 512-point case with 16. Discard three warmup
+pairs for each case before retaining 31.
+
 ### Reproduce the export comparison
 
 Build matching independent bootstrap and standalone compilers for
