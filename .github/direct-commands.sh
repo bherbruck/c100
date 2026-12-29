@@ -95,6 +95,19 @@ for level in 0 2; do
     printf '1 passed, 0 failed, 0 errors\n' | cmp - answer
 done
 
+# The application itself has only a task entry. Keep the CLI checks
+# separate from the bounded test runner, including an explicit lock.
+cp events/tests/reader.c100 events/main.c100
+"$cli" lock --project events --entry --async verify -o task-pins
+PATH='' "$cli" check --project events --entry --async verify --locked task-pins --json > answer
+case $(cat answer) in '{"schema":1,"revision":"r'*'","ok":true,"diagnostics":[]}') ;; *) exit 1 ;; esac
+PATH='' "$cli" interpret --project events --async verify --locked task-pins --input-hex 00ff > answer
+printf '0\n' | cmp - answer
+for level in 0 2; do
+    "$cli" run --project events --async verify --locked task-pins --input-hex 00ff --print-result --opt "$level" > answer
+    printf '0\n' | cmp - answer
+done
+
 # Execution by the checked interpreter needs no compiler or linker.
 C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" eval "$1/examples/midpoint.c100" midpoint 40 44 > answer
 printf '42\n' | cmp - answer

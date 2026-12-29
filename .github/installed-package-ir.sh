@@ -666,7 +666,22 @@ exercise_cli() {
                 }
                 next
             }
-            if ($8=="--async") reject()
+            if ($6=="--check-json" && $8=="Y") {
+                if (NF!=17 || $4!=$2 || $12!="events" || $14!="/install/bin/.." || $16!="verify") reject()
+                if ($10=="events/main.c100") taskChecks++
+                else if ($10=="/proc/self/fd/9/inputs/main.c100") taskReceipts++
+                else reject()
+                next
+            }
+            if ($8=="--async") {
+                if ($4!=$2 || $10!="verify") reject()
+                if ($6=="--project-locked" && NF==11) taskLocks++
+                else if ($12!="--input-hex" || $14!="00ff") reject()
+                else if ($6=="--eval-project-locked" && NF==15) taskCalls++
+                else if ($6=="--project-locked" && NF==17 && $16=="--print-result") taskRuns++
+                else reject()
+                next
+            }
             if ($6=="--eval-project" && $10=="--example") reject()
             if ($6=="--inventory-strict-locked" || $6=="--inventory-expired-locked") {
                 if (NF!=15 || $4!=$2 || $8!="0" || $10!="services.c100" ||
@@ -742,11 +757,12 @@ exercise_cli() {
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=33+synchronous+asynchronous+1 ||
-            !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+1 ||
+            taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
+            !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=2*5+1 || benchmarks!=1 ||
             llcVersions!=opt+1+2 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
-            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136+boundedNative || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
+            boundedVM!=78 || boundedNative!=52 || fixtures!=78 || verdicts!=136+boundedNative || opt!=24 || passes!=requested*opt || links!=49 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*
