@@ -90,9 +90,10 @@ exclude direct callback payloads.
 The seed emits declarations in dependency order. Record, tagged union
 and callback dependencies share a maximum height of 32. Cycles are
 rejected, including a callback taking a record containing that callback.
-Each callback occupies one cell. A stored record can hold 1,023 cells
-and a fixed array can hold 2,048. Signature dependencies count toward
-depth even though the function body occupies no space in the record.
+Each callback occupies one cell. A stored record or fixed array can hold
+2,048 logical cells. A record must also fit in 1,023 storage words.
+Signature dependencies count toward depth even though the function
+body occupies no space in the record.
 
 Synchronous callback aliases take data, thin callback or
 [borrowed callback](seed-borrowed.md) parameters and return data,

@@ -340,9 +340,10 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-Each stored fixed array can hold up to 2,048 logical cells. The seed can store
-a record value of up to 1,023 cells. An array counts its length times
-the size of its element.
+A stored fixed array or record can hold up to 2,048 logical cells. A
+record must also fit in 1,023 eight-byte storage words. The checker
+caches both widths in dependency order. An array counts its length
+times the logical size of its element.
 A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. An array with one such record fits.
@@ -353,10 +354,14 @@ of 2,048 and a request for 2,052. Stage zero accepts the larger array.
 
 The array and temporary limits are independent. A 2,048-cell parameter
 can be indexed directly. A synchronous `u8[2048]` temporary takes
-257 slots, one identifier and 256 eight-byte words. Each byte array
-rounds up separately. Other array types, including nested arrays and
-arrays in records, retain their logical charges. An array of 1,023
-`u16` literals uses all 1,024 temporary slots. A `u16[1024]` literal
+257 slots, one identifier and 256 eight-byte words. Synchronous
+record copies also use their word count. Each byte field or row inside
+a record rounds up independently. For example, a record containing
+`u8[2047]` and a trailing `u64` uses 2,048 logical cells, 257 words
+and 258 temporary slots. Tags reserve their full logical payload, and
+standalone nested and non-byte arrays retain their logical charges.
+An array of 1,023 `u16` literals uses all 1,024 temporary slots.
+A `u16[1024]` literal
 requires at least 1,025 and fails with `temporary-slots-per-function`.
 Other expressions, retained copies and spills can exhaust the budget
 sooner. Async temporaries, frame widths in the VM, transform scratch
@@ -399,7 +404,7 @@ apply to record declarations.
 An attempt to use a larger record as a value, parameter,
 return type, slice element in a binding or pointer target in a binding
 fails with `E0200`. This includes inactive alternatives of a tagged value.
-The largest stored record plus its temporary identifier fits exactly in the
+A 1,023-word synchronous copy and its identifier fit exactly in the
 [1,024-slot function budget](#implementation-limits). A function can
 forward such a parameter to a `void` callee. A second temporary in
 that function exceeds the budget. Captures, arrays, async frames and
@@ -1143,9 +1148,9 @@ may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
-each scalar cell in a copied record or array. A synchronous one-dimensional
-`u8` array temporary uses one slot per eight bytes or fraction thereof
-in addition to its identifier. A slice temporary costs two
+each scalar cell in a copied record or array. Synchronous record copies
+and one-dimensional `u8` arrays charge each byte row in groups of eight,
+including a final partial group. A slice temporary costs two
 slots. A direct synchronous call to a named function with integer
 or Boolean parameters and result can retire the argument slots once the
 call finishes. All arguments must be nonnegative integer literals,

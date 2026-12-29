@@ -144,6 +144,12 @@ def resources(cli, zero):
         capacity(check("void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}"),
                  slots, 1024, 1028)
         capacity(check("async void f(u8[1024] x){auto a=x;}"))
+        # Round each row before multiplying. With two 1017-byte rows
+        # four copies use 4 * (2 * 128 + 1) slots, even inside a record.
+        copies = "type Row=u8[1017];struct R{Row[2] x;};void f(R x){auto a=x;auto b=x;auto c=x;auto d=x;}"
+        arrays_ok(copies.replace("1017", "1016"))
+        capacity(check(copies), slots, 1024, 1028)
+        capacity(check("struct R{u8[1024] x;};async void f(R x){auto a=x;}"))
         assert check(f"void f(u8[{2**60}] a){{}}")["code"] == "E0400"
         capacity(check("void f(" + ",".join(f"u8 v{i}" for i in range(65)) + "){}"),
                  "parameters-per-function", 64, 65)

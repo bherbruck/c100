@@ -179,12 +179,14 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed ws ") as tmp:
         path.write_text(path.read_text() + "struct TooDeep{R0 root;};")
         check(path, "E0200", STAGES[1:])
 
-    for n in (255, 256):
+    # The last three fields use 96 words. The tag still needs its
+    # discriminant and one word per logical byte in the alternative.
+    for n in (255, 256, 926, 927):
         path.write_text("module layout;struct S{Result<u8,Row> value;u8[256] a;u8[256] b;u8[255] c;};"
                         f"struct Row{{u8[{n}] bytes;}};i32 main(){{return 0;}}")
         check(path)
         path.write_text(path.read_text() + "void take(S x){}")
-        if n == 255:
+        if n <= 926:
             check(path)
         else:
             check(path, stages=STAGES[:1])

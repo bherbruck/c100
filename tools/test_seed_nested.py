@@ -236,9 +236,14 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     path.write_text("module demo;" + dag + "struct Huge{R9 a;R9 b;};i32 main(){return 0;}")
     compare(path, out, 0)
 
+    copies = "struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}"
+    for width in (256, 2040):
+        path.write_text("module demo;" + copies.replace("256", str(width)) + "i32 main(){return 0;}")
+        compare(path, out, 0)
+
     # Shared tagged aliases above the value limit still need bounded
     # layout checks. Expanding this graph would visit 2^31 leaves.
-    unused = "struct S{u8[256] a;u8[256] b;u8[256] c;u8[256] d;u8 other;};"
+    unused = "struct S{u8[2048] a;u8 other;};"
     path.write_text("module demo;" + unused + "i32 main(){return 0;}")
     compare(path, out, 0)
     aliases = "type X0=S;" + "".join(f"type X{i+1}=Result<X{i},X{i}>;" for i in range(31))
@@ -276,7 +281,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
         *oversized,
         (unused + "void take(S x){}", "E0200"),
         (unused + aliases + "void take(X31 x){}", "E0200"),
-        ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),
+        (copies.replace("256", "2041"), "E0200"),
         ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
     ]:

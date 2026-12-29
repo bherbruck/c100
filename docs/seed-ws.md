@@ -26,9 +26,10 @@ alternative. Constructing, copying and changing a field need no allocation.
 
 The record layout pass visits both alternatives before emitting the containing
 type. A path through a record's fields may contain up to 32 records and tags
-combined. Inline arrays contribute their element's depth. The 1,023-cell
-storage limit for a record value charges one cell for the discriminant
-and the larger alternative's size for the payload. Larger declarations
+combined. Inline arrays contribute their element's depth. A stored record
+must fit in 2,048 logical cells and 1,023 storage words. A tagged field
+charges one word for the discriminant and the larger alternative's full
+logical size for the payload. Larger declarations
 can be checked without allocating a value. The checker verifies the depth
 at each use even when the size is cached. Cycles through either alternative
 are rejected. Named thin [callback fields](seed-callable-fields.md) also participate

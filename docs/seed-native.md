@@ -45,18 +45,20 @@ Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
-with their own array fields. The checker allows 1,023 logical cells
-per stored record and 2,048 per stored fixed array. An unused record or
-tag declaration can contain larger scalar and thin callback arrays
+with their own array fields. Each stored record or fixed array can
+use up to 2,048 logical cells. A record also needs to fit in 1,023
+storage words. An unused record or tag declaration can contain larger
+scalar and thin callback arrays
 up to the target address limit. The checker validates every field and
 alternative, including the discriminant, without allocating LLVM storage
 for the layout. Arrays of records still have the stored array limit.
-Each byte counts as one logical cell. A record containing a full
-1,024-byte array exceeds the stored record limit even before adding
-other fields. The checker charges an identifier and one slot per
-copied cell against the function's 1,024 temporary slots. Synchronous
-one-dimensional `u8` temporaries use their packed width, rounded up
-separately for each array. A 2,048-byte copy takes 257 temporary slots.
+Each byte counts as one logical cell. Against the function's 1,024
+temporary slots the checker charges an identifier and one slot per
+copied cell. Synchronous records and one-dimensional `u8` temporaries
+use their packed width, rounding up each byte field and row independently.
+A 2,048-byte array copy takes 257 temporary slots, even as a record's
+sole field. A record containing 1,024 `u64` elements exceeds the word
+limit. Async spills and VM frames retain the full logical width.
 Captured values retain their full logical cost against the closure's
 256-cell budget.
 
@@ -99,11 +101,12 @@ Fixed array fields made entirely of nonnegative integer literals are
 written directly into the fresh record buffer. A short final byte group
 retains zero padding. Mixed arrays keep their own storage and evaluate
 each element in order. The [record tests](../tools/test_seed_record_native.py)
-exercise 513 and 1,023 logical cells, including full-width and packed
-storage and the independent per-function temporary limit. They also
-check that a 1,024-cell record declaration compiles, a value of that
-type fails with `E0200`, and the first record and tag layouts beyond
-the target address range fail with `E0400`.
+exercise records through 2,048 logical cells and 1,023 storage words.
+A record with `u64[876]` and `u8[1172]` fields reaches both limits.
+Replacing one byte with another `u64` keeps the logical size but
+requires 1,024 words. Its declaration compiles and a value fails with
+`E0200`. Record and tag layouts beyond the target address range fail
+with `E0400`.
 
 ## Owned values and loans
 
@@ -116,8 +119,8 @@ the existing one.
 The compiler embeds [`mapCells`](../tools/pack-ir.c100) in programs that
 allocate or free owners or need [import scratch](seed-imports.md). The
 checked C100 function validates a positive word count before multiplying
-by eight. The owner ceiling is 1,055 words, enough for the largest
-materializable 1,023-cell record plus 32 tag cells. The independent
+by eight. The owner ceiling is 1,055 words, enough for a 1,023-word
+record plus 32 tag words. The independent
 type, temporary and nesting limits still apply. The compiler supplies
 the same private width for allocation and release. A 2,048-byte
 array requires 256 words. Larger non-byte array parameters remain

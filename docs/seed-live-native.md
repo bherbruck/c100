@@ -166,8 +166,10 @@ an assignment evaluates its destination before the right operand.
 Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Nested records count
-toward the layout depth limit of 32 and the 1,023-cell limit per stored
-record. Larger declarations are checked without allocating storage
+toward the layout depth limit of 32. Each stored record must fit in
+2,048 guest cells and 1,023 storage words. Live native execution checks
+both widths and uses logical guest offsets even for packed byte fields.
+Larger declarations are checked without allocating storage
 and cannot be used as values. This includes record fields and tagged
 alternatives with oversized scalar or thin callback arrays. Each stored
 fixed array occupies at most 2,048 guest cells, counting the full width
