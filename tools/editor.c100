@@ -1147,7 +1147,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=22; }
     if (code==301 || code==401) { limit=1; }
-    if (code==400) { limit=92; }
+    if (code==400) { limit=96; }
     if (code==500) { limit=33; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1571,6 +1571,10 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
     if (code==401 && reason==1) { /* Integer is out of range */ lit(7584566647990335305); lit(2363753218522730611); lit(27329802482); return; }
     if (code==301 && reason==1) { /* Missing i32 main() */ lit(7584518579282572493); lit(2977366772848007475); return; }
     if (code==400) {
+        if (reason==93) { /* Incompatible Result payload types */ lit(7631780056875464521); lit(7848594568409347682); lit(7260857475975090292); lit(3978718771744); return; }
+        if (reason==94) { /* Incompatible Option payload types */ lit(7631780056875464521); lit(8058016726280402530); lit(7260857475975090286); lit(3978718771744); return; }
+        if (reason==95) { /* Expected Result, got Option */ lit(2362586219771870277); lit(7440144113430491858); lit(7989288599846140527); return; }
+        if (reason==96) { /* Expected Option, got Result */ lit(2362586219771870277); lit(7440143908052219983); lit(8419998053465340527); return; }
         if (reason==85) { /* Expected parallel_map(input, output, worker, workers) */ lit(2362586219771870277); lit(6906717971318354160); lit(8425042442001854701); lit(3236354783383900204); lit(2331117683763575712); lit(23590667787483127); return; }
         if (reason==86) { /* Expected parallel_try_map(input, output, worker, workers) */ lit(2362586219771870277); lit(6906717971318354160); lit(7589061315683842420); lit(8425035347680655470); lit(7774831137404041968); lit(7338557866091690341); lit(686578); return; }
         if (reason==87) { /* parallel_map requires scalar elements */ lit(6906717971318354160); lit(7632412998792655085); lit(7050815259713270514); lit(8421053378525220978); lit(115); return; }
