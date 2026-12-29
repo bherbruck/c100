@@ -680,6 +680,17 @@ the current object and image until the worker and snapshot checks
 succeed. An older adapter without these operations fails the build.
 Use the complete self-rebuild to upgrade both compiler and adapter.
 
+The startup probe and subsequent calls use the same packet exchange.
+The checked C100 function `exchangePacket` in [pack-ir.c100](../tools/pack-ir.c100)
+borrows the executable and acquires two distinct anonymous files. It
+requires a complete 772-byte request before launching the child once.
+After a successful exit, it requests 17 bytes at offset zero and accepts
+exactly 16. This rejects truncated replies and replies with trailing
+data. It closes the output and input in reverse order, even on failure.
+A failed close also rejects the exchange. The Linux adapter supplies
+file creation, positional I/O, execution and close. It copies the staged
+reply to the caller only after C100 accepts the exchange.
+
 The cache requires GNU ld with ELF COMDAT support. During a patch
 merge the pinned linker alone also receives the sealed previous object
 on descriptor 3. The host must support the

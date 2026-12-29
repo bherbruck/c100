@@ -457,6 +457,9 @@ The `//+live`, `//+mark` and `//+span` blocks implement the
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
+The compiler-only `//+xchg` block handles [native live packets](seed-live-native.md#tool-and-process-boundary).
+Its signature requires three scalar arguments and five callbacks for file
+creation, writing, execution, reading and cleanup.
 The `//+auth` block authorizes the launch and configures TLS contexts.
 The packer checks for two scalar arguments and three callbacks in the
 grant function, then five scalars and six callbacks in the configuration

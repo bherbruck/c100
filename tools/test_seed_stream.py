@@ -45,6 +45,7 @@ def check(folder, first, source, level, tools):
     frame_limit(folder, exe, level, tools)
     cell_bounds(folder, first, level, tools)
     snapshot_reads(folder, first, level, tools)
+    packet_exchange(folder, first, level, tools)
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
     services(folder, exe)
@@ -138,8 +139,7 @@ def frame_limit(folder, compiler, level, tools):
             assert command([exe], status=101) == b"T0011 at [13,35)\n"
 
 
-def snapshot_reads(folder, module, level, tools):
-    """Inject one interruption after a short read and inspect the exact output."""
+def adapter_probe(module, names):
     def function(name):
         line = next(s for s in module.splitlines() if s.startswith(b"define internal ") and b"@"+name+b"(" in s)
         start = module.index(line)
@@ -148,10 +148,109 @@ def snapshot_reads(folder, module, level, tools):
     probe = module[:module.index(b"@fixture_default =")]
     probe += b"".join(s for s in module.splitlines(keepends=True)
                       if s.startswith((b"declare ", b"@meta =")))
-    for name in (b"exit", b"snaps75", b"snapshot_read", b"snapshot_kind", b"snapshot_close",
-                 b"read_regular_fd", b"read_stream_fd"):
+    for name in names:
         probe += function(name)
-    probe += function(b"live_sys").replace(b"@live_sys(", b"@kernel(")
+    return probe + function(b"live_sys").replace(b"@live_sys(", b"@kernel(")
+
+
+def packet_exchange(folder, module, level, tools):
+    """Check frame sizes, close order and publication with faulting operations."""
+    probe = adapter_probe(module, (b"exit", b"relay76", b"native_packet"))
+    probe += b"""
+@case = internal global i64 0
+@trace = internal global i64 0
+@request = internal global [772 x i8] zeroinitializer
+@reply = internal global [3 x i64] [i64 11, i64 12, i64 13]
+define internal void @guard(i1 %ok, i32 %code, i32 %a, i32 %b) {
+  call void @exit(i32 99)
+  unreachable
+}
+define internal void @record(i64 %event) {
+  %old = load i64, ptr @trace
+  %shift = mul i64 %old, 10
+  %next = add i64 %shift, %event
+  store i64 %next, ptr @trace
+  ret void
+}
+define internal i64 @packet_file(i32 %depth) {
+  %old = load i64, ptr @trace
+  call void @record(i64 1)
+  %first = icmp eq i64 %old, 0
+  %which = load i64, ptr @case
+  %nofd = icmp eq i64 %which, 2
+  %low = icmp eq i64 %which, 8
+  %bad = select i1 %low, i64 2, i64 7
+  %a = select i1 %nofd, i64 -24, i64 %bad
+  %noout = icmp eq i64 %which, 3
+  %b = select i1 %noout, i64 -24, i64 8
+  %fd = select i1 %first, i64 %a, i64 %b
+  ret i64 %fd
+}
+define internal i64 @packet_write(i32 %depth, i64 %fd, i64 %src, i64 %size) {
+  call void @record(i64 2)
+  %which = load i64, ptr @case
+  %short = icmp eq i64 %which, 4
+  %n = select i1 %short, i64 771, i64 %size
+  ret i64 %n
+}
+define internal i1 @packet_run(i32 %depth, i64 %exe, i64 %in, i64 %out) {
+  call void @record(i64 3)
+  %which = load i64, ptr @case
+  %ok = icmp ne i64 %which, 5
+  ret i1 %ok
+}
+define internal i64 @packet_read(i32 %depth, i64 %fd, i64 %dst, i64 %size) {
+  call void @record(i64 4)
+  %p = inttoptr i64 %dst to ptr
+  %q = getelementptr i64, ptr %p, i64 1
+  store i64 21, ptr %p, align 4
+  store i64 22, ptr %q, align 4
+  %which = load i64, ptr @case
+  %short = icmp eq i64 %which, 6
+  %long = icmp eq i64 %which, 7
+  %n = select i1 %short, i64 15, i64 16
+  %ret = select i1 %long, i64 %size, i64 %n
+  ret i64 %ret
+}
+define internal i64 @snapshot_close(i32 %depth, i64 %fd) {
+  call void @record(i64 %fd)
+  %which = load i64, ptr @case
+  %fault = add i64 %fd, 2
+  %fail = icmp eq i64 %which, %fault
+  %ret = select i1 %fail, i64 -4, i64 0
+  ret i64 %ret
+}
+define void @c100_start(ptr %stack) noreturn {
+  %argc = load i64, ptr %stack
+  store i64 %argc, ptr @case
+  %ok = call i1 @native_packet(i64 9, ptr @request, ptr @reply)
+  %status = zext i1 %ok to i64
+  %result = alloca [2 x i64]
+  %second = getelementptr i64, ptr %result, i64 1
+  %events = load i64, ptr @trace
+  store i64 %events, ptr %result
+  store i64 %status, ptr %second
+  %ptr = ptrtoint ptr %result to i64
+  %written = call i64 @kernel(i64 1, i64 1, i64 %ptr, i64 16, i64 0, i64 0, i64 0)
+  %frame = call i64 @kernel(i64 1, i64 1, i64 ptrtoint (ptr @reply to i64), i64 24, i64 0, i64 0, i64 0)
+  call void @exit(i32 0)
+  unreachable
+}
+"""
+    _, exe = compile_module(folder, "exchange", probe, level, tools)
+    # A descriptor acquired at 2 must be closed without launching a tool.
+    # Both close failures leave the result and its canary untouched.
+    for i, events in enumerate((1123487, 1, 117, 11287, 112387, 1123487, 1123487,
+                                12, 1123487, 1123487)):
+        data = command([exe] + ["fault"] * i)
+        expected = (events, 1, 21, 22, 13) if i == 0 else (events, 0, 11, 12, 13)
+        assert struct.unpack("<5Q", data) == expected, (level, i, data)
+
+
+def snapshot_reads(folder, module, level, tools):
+    """Inject one interruption after a short read and inspect the exact output."""
+    probe = adapter_probe(module, (b"exit", b"snaps75", b"snapshot_read", b"snapshot_kind",
+                                  b"snapshot_close", b"read_regular_fd", b"read_stream_fd"))
     probe += b"""
 @calls = internal global i64 0
 @closes = internal global i32 0

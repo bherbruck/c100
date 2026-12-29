@@ -52,7 +52,9 @@ planner selects the tools and optional proof inputs. The Linux adapter
 pins executables and tracks file metadata. C100 checks each candidate,
 assigns stable handles to private additions with `--extend`, and
 controls the order of native compilation, patch linking, sealing and
-verification. Linux supplies the descriptor operations and the fixed
+verification. Checked C100 also enforces native request and reply sizes
+and retires both packet files before accepting a reply.
+Linux supplies the descriptor operations and the fixed
 tool invocations. Only the parent can commit the result after the worker
 exits and the checked snapshot is mapped.
 The direct interpreter also supports explicit project live sessions
