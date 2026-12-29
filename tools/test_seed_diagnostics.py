@@ -1648,6 +1648,17 @@ def parallel_batches(cli, zero):
                 assert span == token.encode(), (body, first)
             return actual["diagnostics"]
 
+        # The full examples include checks on match payloads, grouped
+        # array equalities, and a second try_map after array writes.
+        for file, events in (("batch", "BCC"), ("try_map", "BCCBCC")):
+            body = (ROOT / "examples/parallel" / (file + ".c100")).read_text().split(";", 1)[1]
+            body = body.replace("i32 main()", "#terminates i32 main()").rstrip()
+            main = body[body.index("#terminates i32 main()"):]
+            summary, *sites = compare(body, "E0700", main)
+            assert summary["message"] == "termination unknown"
+            assert [d["message"] for d in sites] == [
+                "parallel batch unknown" if kind == "B" else "check unknown" for kind in events], sites
+
         views = "view(a,0,2),view_mut(b,0,2)"
         for name, result, value, imported in (("parallel_map", "u32", "n", "run"),
                                              ("parallel_try_map", "Option<u32>", "Some(n)", "attempt")):
@@ -1696,6 +1707,41 @@ def parallel_batches(cli, zero):
             case(code="E0400", site=asynchronous, decl=asynchronous)
             case(code="E0600", flags="#pure ")
             case(code="E0700", flags="#terminates ")
+
+            start = ("#terminates void f(){u32[2] a=[5,7];u32[2] b=[0,0];" + assignment +
+                     name + "(" + views + ",go,1);")
+            # A proven check contributes no site. At 100 sites the
+            # summary itself no longer fits in stage zero's diagnostic cap.
+            for n in (98, 102):
+                caller = start + "#check(true);" + "".join(f"#check(b[0]=={i});" for i in range(n)) + "}"
+                call = name + "(" + views + ",go,1)"
+                rows = compare(worker + caller, "E0700", caller if n == 98 else call)
+                assert len(rows) == 100 and rows[int(n == 98)]["message"] == "parallel batch unknown"
+                last = src.read_bytes()[rows[-1]["start"]:rows[-1]["end"]]
+                assert last == (b"#check(b[0]==97);" if n == 98 else b"#check(b[0]==98);")
+
+            # A known non-batch tag payload and a dead branch do not
+            # contribute unknowns just because a batch preceded them.
+            caller = (start + "Result<usize,u32> sure=Ok(1);"
+                      "match(sure){Ok(i)=>{#check(i==1);}Err(e)=>{}}"
+                      "if(false){#check(b[0]==3);}#check(b[1]==4);}")
+            _, batch, check = compare(worker + caller, "E0700", caller)
+            assert batch["message"] == "parallel batch unknown" and check["message"] == "check unknown"
+            assert src.read_bytes()[check["start"]:check["end"]] == b"#check(b[1]==4);"
+
+            # The unsupported store rejects this function immediately
+            # outside plain JSON. Failed diagnostic collection must
+            # preserve that refusal even if a later expression is bad.
+            for tail in ("u32 x=false;", "missing();", "return +;"):
+                caller = start + "#check(b[0]==1);a[0]=2;" + tail + "}"
+                src.write_text("module app; /* λ */\r\n" + worker + caller)
+                issue, = json.loads(run(cli, "check", src, "--json", status=1))["diagnostics"]
+                assert (issue["code"], issue["message"]) == ("E0700", "termination unknown"), issue
+                assert src.read_bytes()[issue["start"]:issue["end"]] == caller.encode(), issue
+                header = f'E0700 at [{issue["start"]},{issue["end"]})\n'.encode()
+                raw = subprocess.run([cli.with_name("c100-ir"), "--check"], input=src.read_bytes(),
+                                     capture_output=True, timeout=10)
+                assert (raw.returncode, raw.stdout, raw.stderr) == (1, b"", header), raw
 
 
 def grouped_constructors(cli, zero):
