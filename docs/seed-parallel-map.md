@@ -423,7 +423,8 @@ build/threaded
 
 For a [single-module async entry](seed-async.md#shared-memory-pair-continuations)
 the raw compiler accepts `--threads --async NAME` with optional `--stdin`.
-The dispatcher still waits at each source-level join.
+Ordinary batches wait synchronously. An explicit `await parallel` block
+lets the dispatcher run other tasks until both jobs have drained.
 
 At active widths 2 through 16 the first synchronous map starts a team,
 and later maps reuse it. If a wider batch needs more workers, checked

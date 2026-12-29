@@ -76,9 +76,11 @@ differ, the [index](seed-mcp.md) also reports `secondWorker`.
 The interpreter and `--serial` run the same jobs in order. Native worker
 selection follows the [ordinary map rules](seed-parallel-map.md).
 Live calls hold one generation for both jobs through publication.
-The block does not suspend the caller or produce handles. The broader
-structured concurrency work in [#13](https://github.com/bherbruck/c100/issues/13)
-still needs asynchronous admission, cancellation and general joins.
+The ordinary block does not suspend the caller or produce handles.
+The experimental [`await parallel` statement](seed-async.md#shared-memory-pair-continuations)
+adds suspension and cancellation to the raw single-module thread profile.
+General admission and backend parity remain open under
+[#13](https://github.com/bherbruck/c100/issues/13).
 For larger batches or jobs requiring explicit data marshalling, use
 a [checked dispatcher](#dispatching-different-jobs).
 

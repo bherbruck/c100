@@ -68,6 +68,23 @@ must be writable and disjoint from both sources. The closing brace
 joins the batch. See [parallel blocks](../docs/parallel-map.md#parallel-blocks)
 for type, effect, trap and publication rules.
 
+## Suspending pair extension
+
+```ebnf
+stmt        = awaitedPair | ... ;
+awaitedPair = "await" pair ;
+```
+
+Only the installed Linux x86-64 single-module
+`c100-ir --threads --async NAME [--stdin]` profile supports this
+experimental statement. The closing brace ends the statement. In the
+installed checker it requires an async body (E0400) and the selected
+profile (E0600). It adds suspension to the ordinary pair checks and
+effects. The two jobs always join. Cancellation suppresses publication.
+See [shared-memory pair continuations](../docs/seed-async.md#shared-memory-pair-continuations)
+for the failure, admission and storage rules. The cold compiler and
+other execution modes have no suspending pair lowering.
+
 ## Indexed loop extension
 
 Both compilers also implement this contextual statement form.
