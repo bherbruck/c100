@@ -1265,6 +1265,56 @@ i32 main(){return go(39);}
                     proc.kill()
 
 
+def complex_project_reuse(folder, backend):
+    """Restore only the dependency prefix of a fresh, validated project."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        entry = root / "main.c100"
+        dep = root / "lib.c100"
+        original = """module main;
+import lib;
+u8 literal(){return 101;}
+i32 main(){u8[2] a=[literal(),0];return lib.inc(cast<i32>(a[0]));}
+"""
+        util = "module lib; pub i32 inc(i32 v){return v+1;}"
+        entry.write_text(original)
+        dep.write_text(util)
+        with live_session(cli, "--project", root, *backend) as ask:
+            assert ask("call main")["value"] == 102
+            for rev, number in enumerate((102, 103), 1):
+                entry.write_text(original.replace("101", str(number)))
+                reply = ask(f"reload {rev}")
+                assert reply["semantic_reused"] == (0 if backend else 1), reply
+                assert reply["semantic_checked"] == (3 if backend else 2), reply
+                assert ask("call main")["value"] == number + 1
+
+            # A bad literal has the same width and passes the edit filter.
+            # The entry still has to be checked, even after a cache hit.
+            entry.write_text(original.replace("101", "256"))
+            failed = ask("reload 3", False)
+            assert failed["revision"] == 3 and failed["diagnostics"], failed
+            assert ask("call main")["value"] == 104
+            entry.write_text(original.replace("101", "104"))
+            again = ask("reload 3")
+            assert again["semantic_reused"] == (0 if backend else 1), again
+            assert ask("call main")["value"] == 105
+
+            # Same-length dependency edits and invalid dependencies must
+            # invalidate the prefix, even with an eligible root edit.
+            entry.write_text(original.replace("101", "105"))
+            dep.write_text(util.replace("v+1", "x+1"))
+            failed = ask("reload 4", False)
+            assert failed["revision"] == 4 and failed["diagnostics"], failed
+            assert ask("call main")["value"] == 105
+            dep.write_text(util.replace("v+1", "v+2"))
+            assert ask("reload 4")["semantic_reused"] == 0
+            assert ask("call main")["value"] == 107
+            entry.write_text(original.replace("101", "9"))
+            assert ask("reload 5")["semantic_reused"] == 0
+            assert ask("call main")["value"] == 11
+
+
 def project_live(folder, native=False):
     """Exercise the same project edits using the installed VM and native adapters."""
     import shutil
@@ -1313,6 +1363,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             live_generics(folder, backend)
         guarded_project(folder, backend)
         scalar_project_reuse(folder, backend)
+        complex_project_reuse(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]
 
