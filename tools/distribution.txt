@@ -96,6 +96,8 @@
 - bench/fp-chains.json
 - bench/fp-controls.json
 - bench/fp-controls.md
+- bench/fp-weights.json
+- bench/fp-weights.md
 - bench/fp_controls.py
 - bench/frame-comparison.md
 - bench/frame-results.json

@@ -100,6 +100,8 @@ def measure(functions, inputs, cases, workloads, rounds, report):
     rng = Random(846)
     for name, reps in workloads:
         samples = report["thread_ns"][name] = {k: [] for k in functions}
+        if "wall_ns" in report:
+            report["wall_ns"][name] = {k: [] for k in functions}
         for i in range(rounds + 3):
             for label in rng.sample(list(functions), len(functions)):
                 geo, fn = functions[label]
@@ -108,15 +110,17 @@ def measure(functions, inputs, cases, workloads, rounds, report):
                     def invoke():
                         if geo(*call.args):
                             raise ValueError(name)
-                    _, elapsed = mesh_views.elapsed(invoke, reps)
+                    wall, elapsed = mesh_views.elapsed(invoke, reps)
                     call.verify(0)
                 else:
                     packet = cases[name]
                     packet.reset()
-                    _, elapsed = mesh_views.elapsed(lambda: packet.call(fn), reps)
+                    wall, elapsed = mesh_views.elapsed(lambda: packet.call(fn), reps)
                     packet.verify()
                 if i >= 3:
                     samples[label].append(elapsed/reps)
+                    if "wall_ns" in report:
+                        report["wall_ns"][name][label].append(wall/reps)
         print(name, {k: round(median(v)/1000, 3) for k, v in samples.items()}, flush=True)
 
 
@@ -206,13 +210,17 @@ def chain_study(args, folder):
 
 def reuse_study(args, folder):
     """Checked geometry and mesh calls with unmodified production modules."""
-    old, zero_old, zero_new = (p.resolve(strict=True) for p in args.reuse)
+    old = (args.weights or args.reuse[0]).resolve(strict=True)
     cc = os.getenv("CC", "cc")
-    variants = {"stream-before": old, "stream-after": args.stream,
-                "stage0-before": zero_old, "stage0-after": zero_new}
+    variants = {"stream-before": old, "stream-after": args.stream}
+    if args.reuse:
+        variants["stage0-before"] = args.reuse[1].resolve(strict=True)
+        variants["stage0-after"] = args.reuse[2].resolve(strict=True)
+    tools = ["llc", "opt", "ld", cc]
+    if args.reuse:
+        tools.append(os.getenv("C100_CLANG", "clang"))
     report = dict(cpu=args.cpu, compilers={k: geometry.digest(p) for k, p in variants.items()},
-                  versions={t: geometry.run(t, "--version").decode().splitlines()[0]
-                            for t in ("llc", "opt", "ld", cc, os.getenv("C100_CLANG", "clang"))},
+                  versions={t: geometry.run(t, "--version").decode().splitlines()[0] for t in tools},
                   sizes={}, probes={}, thread_ns={})
     inputs = geometry.cases(512)
     cases = {}
@@ -258,9 +266,15 @@ def reuse_study(args, folder):
         functions[label] = (geo, fn)
     workloads = [("singleton", 8), ("cloud", 8), ("grid512", 4), ("relief8192", 1),
                  ("invalid_first8192", 1)]
+    if args.weights:
+        report["wall_ns"] = {}
+        workloads = [("singleton", 160), ("cloud", 32), ("grid512", 16), ("grid8192", 4),
+                     ("relief8192", 4), ("invalid_first8192", 4), ("invalid_last8192", 4)]
+        report["repeats"] = dict(workloads)
     measure(functions, inputs, cases, workloads, args.rounds, report)
     direct = {"before": old, "after": args.stream}
-    report["body"] = body_study(folder, direct, inputs, functions["C17"][0], args.rounds)
+    if args.reuse:
+        report["body"] = body_study(folder, direct, inputs, functions["C17"][0], args.rounds)
     report["mesh_probes"] = mesh_probes(folder, direct, cases)
     return report
 
@@ -276,6 +290,8 @@ if __name__ == "__main__":
     compare.add_argument("--reuse", type=Path, nargs=3,
                         metavar=("OLD_STREAM", "OLD_STAGE0", "NEW_STAGE0"),
                         help="compare unmodified compiler pairs and C17 on both workloads")
+    compare.add_argument("--weights", type=Path, metavar="OLD_STREAM",
+                         help="compare public geometry and mesh calls with C17 and separate wall samples")
     parser.add_argument("--rounds", type=int, default=31)
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--json", type=Path, required=True)
@@ -287,5 +303,5 @@ if __name__ == "__main__":
     if args.staging:
         args.staging = args.staging.resolve(strict=True)
     with TemporaryDirectory() as tmp:
-        run_study = chain_study if args.chains else reuse_study if args.reuse else study
+        run_study = chain_study if args.chains else reuse_study if args.reuse or args.weights else study
         args.json.write_text(json.dumps(run_study(args, Path(tmp)), indent=2) + "\n")
