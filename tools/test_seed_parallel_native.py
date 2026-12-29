@@ -936,6 +936,9 @@ usize socketDigits(usize stack,usize index){
 }
 isize highDescriptor(usize fd){#check(fd==2147483647);return 3;}
 isize closeZero(isize fd){#check(fd==0);return -4;}
+isize denyPacketFile(){#check(false);return -1;}
+isize fixedPacketFile(){return 9;}
+bool denyPacketRun(isize exe,isize input,isize output){#check(false);return false;}
 isize snapshotRelease(isize fd){#check(fd==9);return 0;}
 isize denyFetch(isize fd,usize address,usize used,usize available){#check(false);return 0;}
 isize shortFetch(isize fd,usize address,usize used,usize available){
@@ -953,6 +956,12 @@ isize overFetch(isize fd,usize address,usize used,usize available){return 6;}
 isize fullFetch(isize fd,usize address,usize used,usize available){return 5;}
 isize emptyFetch(isize fd,usize address,usize used,usize available){return 0;}
 void readerPolicy(){
+    #check(exchangePacket(-1,10,11,denyPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
+    #check(exchangePacket(2,10,11,denyPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
+    #check(exchangePacket(9,0,11,denyPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
+    #check(exchangePacket(9,10,0,denyPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
+    #check(exchangePacket(9,10,11,fixedPacketFile,noTransfer,denyPacketRun,noTransfer,forbiddenInput)==0);
+    #check(exchangePacket(8,10,11,fixedPacketFile,noTransfer,denyPacketRun,noTransfer,snapshotRelease)==0);
     #check(readSnapshot(-1,11,5,1,forbiddenInput,denyFetch,forbiddenInput)==-1);
     #check(readSnapshot(9,0,5,1,forbiddenInput,denyFetch,snapshotRelease)==-1);
     #check(readSnapshot(9,11,0,1,forbiddenInput,denyFetch,snapshotRelease)==-1);
@@ -1947,6 +1956,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("packet-duplicate", POLICY_CASE.replace("denyPacketRun,noTransfer,snapshotRelease", "denyPacketRun,noTransfer,forbiddenInput")),
         ("snapshot-stat", POLICY_CASE.replace("errorInput,denyFetch,snapshotRelease", "errorInput,denyFetch,forbiddenInput")),
         ("snapshot-partial", POLICY_CASE.replace("brokenFetch,snapshotRelease", "brokenFetch,forbiddenInput")),
         ("snapshot-full", POLICY_CASE.replace("fullFetch,snapshotRelease", "fullFetch,forbiddenInput")),
@@ -2073,7 +2083,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 76
+    assert len(definitions) >= 77
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks", "roots"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
@@ -2088,7 +2098,7 @@ def checked_policy(folder, stream, tools):
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"opens", "dials", "ports", "slots", "waits", "times", "files", "views", "dgram", "peers", "flows", "shuts"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"opens", "dials", "ports", "slots", "waits", "times", "views", "steps", "peers", "setup", "grant", "pumps"}))
-    modules.append((pack_ir, {"snaps"}))
+    modules.append((pack_ir, {"snaps", "relay"}))
     modules.append((views, {"views", "cells"}))
     # Both declaration orders must retain the staged view's scratch path.
     foreign = b"#extern_c void sink(slice<u8> data);"
@@ -2111,7 +2121,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -2136,7 +2146,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -2192,11 +2202,11 @@ def checked_policy(folder, stream, tools):
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
                        (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928"),
                        (59, b" 16\n"), (60, b"2147483648"), (61, b"8527872"), (62, b" 1\n"), (63, b"8440"),
-                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305")):
+                       (64, b"65536"), (65, b"4095"), (66, b"16777343"), (67, b"2147483648"), (68, b"526337"), (69, b" 2\n"), (70, b"65536"), (71, b" 34\n"), (72, b" 128\n"), (73, b" 772\n"), (74, b"16384"), (75, b"4194305"), (76, b" 772\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -2280,7 +2290,7 @@ def checked_policy(folder, stream, tools):
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
                      (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt"), (59, b"fork"), (60, b"scan"),
                      (61, b"root"), (62, b"root"), (63, b"bank"), (64, b"dial"), (65, b"dial"), (66, b"dial"), (67, b"jobs"),
-                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap")):
+                     (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
