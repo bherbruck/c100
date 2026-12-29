@@ -411,8 +411,9 @@ const i32 STRUCT_BASE = ENUM_BASE + TOKEN_CELLS;
 // In pointer payloads the gap below arrays identifies structural tags.
 const i32 POINTER_TAG = STRUCT_BASE + TOKEN_CELLS;
 const i32 ARRAY_BASE = POINTER_TAG + 8192;
-// A fixed array uses an unsigned element code and eight bits for
-// length minus one. Even the last record fits below SLICE_BASE.
+// A fixed array stores the high length bit in the element rank and
+// the low eight bits of length minus one below it. The largest record
+// element code still fits below SLICE_BASE.
 const i32 SLICE_BASE = 900000000;
 const i32 MUT_BASE = 1000000000;
 const i32 TAG_BASE = 1100000000;
@@ -4735,6 +4736,31 @@ i32 recordValue(i32 t) {
     return dest;
 }
 
+// A synchronous wide literal can exceed the temporary budget just by
+// retaining every completed element until the final C initializer. Store
+// into a fresh, fully charged result instead. Array elements are values:
+// no loan, capture environment or task can outlive the element block.
+// The enclosing destination is still untouched if a later operand traps
+// or propagates an error. Polling needs its existing spill representation.
+i32 wideLiteral(i32 t, i32 elem) {
+    i32 dest=declareTemp(valueType(t));
+    line();
+    i32 visible=reg(TYPE_COUNT);
+    i32 item=io_get(LEFT,t);
+    i32 i=0;
+    while (item!=0) {
+        put(123);
+        i32 v=emit(item,elem);
+        temp(dest); /* .d[ */ chars(46100091); num(i); put(93); put(61); temp(v); line();
+        put(125);
+        save(TEMP,dest);
+        save(TYPE_COUNT,visible);
+        i=i+1;
+        item=io_get(NEXT,item);
+    }
+    return dest;
+}
+
 // Literal tables need one array temporary, not one extra scalar per
 // cell. Emit only plain integer digits directly. For every other array,
 // retain the ordered evaluation of calls, reads, conversions and traps.
@@ -4742,6 +4768,9 @@ i32 arrayValue(i32 t) {
     i32 elem = arrayElement(valueType(t));
     i32 item = io_get(LEFT, t);
     bool table = literalTable(t,valueType(t));
+    if (!table && tagCells(valueType(t))>256 && reg(POLLING)==0 && !asyncDecl(reg(CURRENT))) {
+        return wideLiteral(t,elem);
+    }
     i32 mark = reg(SPILLS);
     while (!table && item != 0) {
         i32 v = emit(item, elem);
