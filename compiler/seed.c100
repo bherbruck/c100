@@ -234,17 +234,17 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
             limit=0;
             requested=0;
             typeReason(earlier.rule);
-            // Discard both parts of the consumer's failed conversion.
-            // A literal mismatch has its own destination and type.
-            i32 actual=0;
-            if (earlier.expected!=0) { actual=BOOL; }
+            // A deferred scalar uses the ordinary text-note protocol.
+            // A T note is reserved for labels with non-scalar operands.
             if (sourceDetail()) {
                 set(VM_FRAME,jsonTable()+JSON_EXPECTED,earlier.expected);
-                set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
+                set(VM_FRAME,jsonTable()+JSON_ACTUAL,earlier.actual);
             }
             if (editorDetails()) {
-                set(CERT_STATE,EDITOR_EXPECTED,earlier.expected);
-                set(CERT_STATE,EDITOR_ACTUAL,actual);
+                limit=earlier.expected;
+                requested=cast<u64>(earlier.actual);
+                set(CERT_STATE,EDITOR_EXPECTED,0);
+                set(CERT_STATE,EDITOR_ACTUAL,0);
                 set(CERT_STATE,EDITOR_VALUE,0);
             }
         }
@@ -378,7 +378,8 @@ bool diagnosticNote(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
                     /*  range */ noteWord(3498214717728,true,false);
                 } else {
                     /* Expected  */ noteWord(2362586219771870277,true,false);
-                    noteWord(scalarWord(limit),true,false);
+                    if (tagged(limit)) { noteWord(taskDestination(limit),true,false); }
+                    else { noteWord(scalarWord(limit),true,false); }
                     /* , got  */ noteWord(1130884616236,true,false);
                     noteWord(scalarWord(cast<i32>(requested)),true,false);
                 }
@@ -4400,7 +4401,11 @@ i32 arityHeaderEnd(i32 t) {
     return next;
 }
 
-i32 plainArity(i32 first,i32 close) {
+i32 plainArity(i32 first,i32 close) { return countArguments(first,close,true); }
+
+// A diagnostic retry must not enter the parser or modify its cursor.
+// If a type header could hide a comma, leave the original error intact.
+i32 countArguments(i32 first,i32 close,bool parseHeaders) {
     if (first==close) { return 0; }
     i32 count=1;
     i32 depth=0;
@@ -4408,6 +4413,7 @@ i32 plainArity(i32 first,i32 close) {
     while (i<close) {
         i32 k=kind(i);
         if (depth==0 && (k==APPLY || k==CAST || k==FN)) {
+            if (!parseHeaders) { return -1; }
             i=arityHeaderEnd(i);
             continue;
         }
@@ -4732,29 +4738,36 @@ void bindCaptures(i32 s) {
 // A lifted body normally waits for the specialization queue. A failed
 // consumer can hide an earlier error in its first return. Resolve names
 // against the literal's captures, parameters and module only. Negative
-// bindings are locals with no accessible module signature.
+// bindings are locals. Keep a known primitive type as its negation
+// and use -1 when a binding would require additional resolution.
 i32 lambdaBinding(i32 s,i32 t) {
     i32 cap=firstCapture(s);
     while (cap!=0) {
-        if (equal(cap,t)==1) { return -1; }
+        if (equal(cap,t)==1) {
+            if (batchScalar(valueType(cap))) { return -valueType(cap); }
+            return -1;
+        }
         cap=nextCapture(cap);
     }
     i32 p=firstType(s);
     i32 n=io_get(ARITY,s);
     while (n>0) {
-        if (equal(typeEnd(p)+1,t)==1) { return -1; }
+        if (equal(typeEnd(p)+1,t)==1) {
+            if (typeEnd(p)==p && batchScalar(kind(p))) { return -kind(p); }
+            return -1;
+        }
         n=n-1;
         if (n>0) { p=nextType(p); }
     }
     return lookupIn(t,io_get(TYPE_BINDING,s));
 }
 
-struct ReturnFailure { i32 first; i32 last; i32 code; i32 rule; i32 expected; };
+struct ReturnFailure { i32 first; i32 last; i32 code; i32 rule; i32 expected; i32 actual; };
 
 // Diagnostic-only walk. Never check the deferred body in the caller's
 // mutable scope, emit code or change the specialization queue.
 ReturnFailure lambdaReturnFailure(i32 begin,i32 end,bool storage) {
-    auto keep=ReturnFailure{first:0,last:0,code:0,rule:0,expected:0};
+    auto keep=ReturnFailure{first:0,last:0,code:0,rule:0,expected:0,actual:0};
     i32 s=reg(LAMBDA_TAIL);
     if (s==0 || kind(s)!=FN || io_get(PUBLIC,s)!=reg(MODULE_ID) ||
         start(s)<begin || finish(s)>end || s==reg(CURRENT)) { return keep; }
@@ -4780,8 +4793,8 @@ ReturnFailure lambdaReturnFailure(i32 begin,i32 end,bool storage) {
             continue;
         }
         if (kind(t)==TRUE || kind(t)==FALSE) {
-            if (t+1==stop && numberType(ty)) {
-                return ReturnFailure{first:t,last:t,code:400,rule:0,expected:ty};
+            if (t+1==stop && (numberType(ty) || tagged(ty))) {
+                return ReturnFailure{first:t,last:t,code:400,rule:0,expected:ty,actual:BOOL};
             }
             return keep;
         }
@@ -4790,21 +4803,29 @@ ReturnFailure lambdaReturnFailure(i32 begin,i32 end,bool storage) {
         i32 binding=lambdaBinding(s,t);
         i32 tag=variantName(t);
         if (sole || precedence(kind(t+1))!=0) {
-            if (resultName(t)) { return ReturnFailure{first:t,last:t,code:400,rule:CLAUSE_RESULT,expected:0}; }
+            if (resultName(t)) { return ReturnFailure{first:t,last:t,code:400,rule:CLAUSE_RESULT,expected:0,actual:0}; }
+            if (sole && binding< -1 && (tagged(ty) || batchScalar(ty)) && -binding!=ty) {
+                return ReturnFailure{first:t,last:t,code:400,rule:0,expected:ty,actual: -binding};
+            }
             if (binding!=0) { return keep; }
-            if (tag!=NONE) { return ReturnFailure{first:t,last:t,code:301,rule:0,expected:0}; }
+            if (tag!=NONE) { return ReturnFailure{first:t,last:t,code:301,rule:0,expected:0,actual:0}; }
             if (ty==0 || (sole && compatibleTag(NONE,ty))) { return keep; }
             i32 reason=CLAUSE_NONE;
             if (sole && tagged(ty)) { reason=INVALID_NONE; }
-            return ReturnFailure{first:t,last:t,code:400,rule:reason,expected:0};
+            return ReturnFailure{first:t,last:t,code:400,rule:reason,expected:0,actual:0};
         }
         if (kind(t+1)!=40 || exactSplit(t+2,stop,41)!=stop-1 || ty==0) { return keep; }
         if (binding==0 && tag!=0 && tag!=NONE) {
             if (!tagged(ty)) {
-                return ReturnFailure{first:t,last:stop-1,code:400,rule:constructorRule(tag),expected:0};
+                return ReturnFailure{first:t,last:stop-1,code:400,rule:constructorRule(tag),expected:0,actual:0};
             }
             if (!compatibleTag(tag,ty)) {
-                return ReturnFailure{first:t,last:t,code:400,rule:invalidAlternative(tag),expected:0};
+                return ReturnFailure{first:t,last:t,code:400,rule:invalidAlternative(tag),expected:0,actual:0};
+            }
+            i32 arguments=countArguments(t+2,stop-1,false);
+            if (arguments<0) { return keep; }
+            if (arguments!=1) {
+                return ReturnFailure{first:t,last:stop-1,code:400,rule:payloadRule(tag),expected:0,actual:0};
             }
             if (positiveTag(tag)) { ty=successType(ty); } else { ty=errorType(ty); }
         } else {
@@ -4812,9 +4833,9 @@ ReturnFailure lambdaReturnFailure(i32 begin,i32 end,bool storage) {
             // Its argument can still have an unknown name, but never
             // borrow a type hint from the enclosing tagged return.
             if (binding<=0 || kind(binding+1)!=40 || io_get(ARITY,binding)!=1) { return keep; }
+            if (countArguments(t+2,stop-1,false)!=1) { return keep; }
             ty=0;
         }
-        if (exactSplit(t+2,stop-1,44)!=0) { return keep; }
         t=t+2;
         stop=stop-1;
     }
@@ -27268,7 +27289,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
             else { /* , got slice */ irText2(7627352875185328172,13027); }
             return;
         }
-        if (spellConversion(expected,actual)) {
+        if (spellConversion(expected,actual) || (tagged(expected) && batchScalar(actual))) {
             /* Expected  */ irText(2362586219771870277); conversionSpelling(expected);
             /* , got  */ irText(1130884616236); conversionSpelling(actual);
             return;

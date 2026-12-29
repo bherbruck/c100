@@ -1657,7 +1657,7 @@ def grouped_constructors(cli, zero):
                 prefix = "i32 x=1;" if "[x]" in literal else ""
                 # A new primary error must clear both types of the stale
                 # enclosing conversion in the editor's private transport.
-                note = {"true": b"Ti32 bool\n", "bad+1": b""}.get(term)
+                note = {"true": b"Expected i32, got bool\n", "bad+1": b""}.get(term)
                 compare("Option<i32> f(){" + prefix + "return Some(" + literal + ");}", code, token,
                         editor_note=note)
         compare("Option<i32> f(){return Some(fn()->i32{return absent;return 4;});}", "E0301", "absent")
@@ -1673,10 +1673,32 @@ def grouped_constructors(cli, zero):
                     "E0400", literal)
         compare("Option<i32> f(){return Some(fn()->i32{return true;});return +;}", "E0100", "+")
 
+        # Keep the complete cross-product of the remaining failures in
+        # the generated 288-case probe. Each primary diagnostic must
+        # match the independent C99 JSON report down to the UTF-8 span.
+        for use in ("Some({})", "view({},0,1)", "alloc({})"):
+            for result, label in (("Option<i32>", "Option"), ("Result<i32,u32>", "Result")):
+                for term, actual in (("x", "i32"), ("y", "i32"), ("true", "bool"), ("false", "bool")):
+                    literal = "fn[x](i32 y)->" + result + "{return " + term + ";}"
+                    note = f"Expected {label}, got {actual}\n".encode() if use == "Some({})" else None
+                    compare("Option<i32> f(){i32 x=1;return " + use.format(literal) + ";}",
+                            "E0400", term, editor_note=note)
+            literal = "fn[x](i32 y)->Result<i32,u32>{return Ok(bad,z);}"
+            compare("Option<i32> f(){i32 x=1;return " + use.format(literal) + ";}", "E0400", "Ok(bad,z)")
+
+        # Syntax precedes arity, arity precedes lookup, and a comma
+        # inside a type application does not introduce a new payload.
+        compare("i32 f(){return fn()->Option<i32>{return Some(x,);};}", "E0100", ")")
+        compare("i32 f(){return fn()->Option<i32>{return Some();};}", "E0400", "Some()")
+        compare("i32 f(){return fn()->Result<i32,u8>{return Err();};}", "E0400", "Err()")
+        literal = "fn(i32 y)->Option<i32>{return Some(id::<i32,u8>(y));}"
+        compare("T id<T,U>(T y){return y;} i32 f(){return " + literal + ";}", "E0400", literal)
+        compare("Option<fn(i32)->Option<i32>> f(){return Some(fn(i32 y)->Option<i32>{return Some(y);});}")
+
         # The checked initializer precedes the ownership restriction
         # on storing a capture. A valid return still fails at the literal.
         for wrapper in ("alloc({})", "[{}]"):
-            for term, code, note in (("bad", "E0301", b""), ("true", "E0400", b"Ti32 bool\n"),
+            for term, code, note in (("bad", "E0301", b""), ("true", "E0400", b"Expected i32, got bool\n"),
                                      ("x", "E0500", None)):
                 literal = "fn[x]()->i32{return " + term + ";}"
                 compare("void f(){i32 x=1;auto a=" + wrapper.format(literal) + ";}",
