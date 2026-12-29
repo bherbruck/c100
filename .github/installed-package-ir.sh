@@ -901,6 +901,7 @@ exercise_cli() {
             else if ($6=="--check-project-locked" && NF==7 && $4==$2) summaries++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="S") apiInputs++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="K") lockInventories++
+            else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="J") testInventories++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="P") replayDiagnostics++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="F") fuzzDiagnostics++
             else if ($6=="--scan-graph" && NF==9 && $4==$2 && $8=="E") finiteDiagnostics++
@@ -1005,6 +1006,13 @@ exercise_cli() {
             if ($6=="--check-project-locked") {
                 if (NF!=7 || $4!=$2) reject()
                 graphChecks++
+                next
+            }
+            if ($6=="--check-json" && ($8=="(" || $8==")")) {
+                if (NF!=15 || $4!=$2 || $8!=")" || $14!="/install/bin/..") reject()
+                if ($10=="demo/tests/.first case.c100" && $12=="demo") demoProbes++
+                else if ($10=="events/tests/reader.c100" && $12=="events") eventProbes++
+                else reject()
                 next
             }
             if ($6=="--check-json" && $8=="Y") {
@@ -1128,7 +1136,9 @@ exercise_cli() {
         # Each of the five lock publications verifies two raw
         # inventories. The two suite writers no longer start a second
         # planner to normalize the source listing on either pass.
-        baseProjectPlans=22+3
+        # Four suite summaries now use the wide scanner. Each root
+        # contributes a pair of probe receipts to the ordinary planner.
+        baseProjectPlans=22+3-testInventories+demoProbes+eventProbes
         print projectPlans, "project plans,", reviewPlans, "descriptor plans,", cachePlans, "cache plans"
         for (dir in runStage) {
             if (runStage[dir]!=4) bad=1
@@ -1151,6 +1161,7 @@ exercise_cli() {
             replayDiagnostics!=fileReplays || fuzzDiagnostics!=plainFuzz || finiteDiagnostics!=plainFinite ||
             caseInputs!=2 || caseChecks!=2 || caseSaves!=1 || caseReplays!=1 || caseResumes!=1 ||
             boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 ||
+            testInventories!=4 || demoProbes!=2 || eventProbes!=6 ||
             reviewPlans!=1+1+2*2+boundedNative+5*cacheLocks+1 || projectPlans!=baseProjectPlans+synchronous+asynchronous+5+2+1 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||

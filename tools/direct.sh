@@ -2968,19 +2968,30 @@ check_directories() {
         [ "$pins" -ef /proc/self/fd/9 ] || fail 'lock directory changed'
     fi
 }
-check_roots() {
+snapshot_root() {
+    receipt=$(check_root | "$bin/c100-plan" --interpret) || fail 'cannot read project snapshot'
+    [ -n "$receipt" ] && printf '%s' "$receipt" || fail 'missing project snapshot'
+}
+suite_roots() {
     exec 7< "$root" 8< "$base"
-    if [ -n "$pins" ]; then exec 9< "$pins"; fi
-    case $actions in
-        1) kind='*'; probe='(' ;;
-        2) kind='+'; probe=')' ;;
+    probe='('
+    if [ -n "$pins" ]; then exec 9< "$pins"; probe=')'; fi
+    case $1/$actions in
+        check/1) suite=C; kind='*' ;;
+        check/2) suite=C; kind='+' ;;
+        test/*) suite=J; kind=$probe ;;
         *) exit 2 ;;
     esac
     line='
 '
-    printf '\000C%s%s\000' "$kind" "$total" || exit 2
+    printf '\000%s%s%s\000' "$suite" "$kind" "$total" || exit 2
     while IFS= read -r name; do
         check_inputs
+        if [ "$suite" = J ]; then
+            snapshot_root
+            printf '%s\000' "$name" || exit 2
+            continue
+        fi
         status=0
         receipt=$(check_root | "$bin/c100-plan" --interpret) || status=$?
         case $status in
@@ -2996,14 +3007,24 @@ check_roots() {
 $names
 EOF
     printf '\000' || exit 2
+    if [ "$suite" = J ]; then
+        # Capture every root before the first bounded test. Keep the
+        # directory grants private to the adapter during execution.
+        check_directories
+        while IFS= read -r name; do
+            check_inputs
+            test_one "$@" < /dev/null 7<&- 8<&- 9<&-
+        done <<EOF
+$names
+EOF
+    fi
     # Resolve the graph and lock again without a second semantic pass.
     # C100 verifies each response before comparing both snapshot sets.
     check_directories
     kind=$probe
     while IFS= read -r name; do
         check_inputs
-        receipt=$(check_root | "$bin/c100-plan" --interpret) || fail 'cannot refresh project snapshot'
-        [ -n "$receipt" ] && printf '%s' "$receipt" || fail 'missing project snapshot'
+        snapshot_root
     done <<EOF
 $names
 EOF
@@ -3014,10 +3035,11 @@ EOF
     done <<EOF
 $names
 EOF
-    directory_names "$base"
+    directory_names "$base" || exit 2
+    if [ "$suite" = J ]; then printf '%s\000' "$outcomes"; fi
 }
 if [ "$project" = 62 ] && [ "$1" = check ]; then
-    check_roots | "$bin/c100-plan" --scan-graph C || {
+    suite_roots "$@" | "$bin/c100-plan" --scan-graph C || {
         if [ "$?" = 1 ]; then exit 1; fi
         fail 'incomplete check results or changed project inputs'
     }
@@ -3112,20 +3134,19 @@ EOF
         exit 0 ;;
 esac
 if [ "$project" = 62 ]; then
-    while IFS= read -r name; do
-        source=$base/$name
-        if [ -n "$pins" ]; then pin=$pins/$name.lock; fi
-        test_one "$@" < /dev/null
-    done <<EOF
-$names
-EOF
-else
-    total=0
-    for index in $entries; do total=$((total+1)); done
-    for index in $entries; do
-        pick "$index" "$@"
-        source=$selected
-        test_one "$@"
-    done
+    # A conditional pipeline would disable errexit inside test_one:
+    # a rejected translation must never advance to lowering or linking.
+    set +e
+    (set -e; suite_roots "$@") | "$bin/c100-plan" --scan-graph J
+    status=$?
+    case $status in 0|1) exit "$status" ;; esac
+    fail 'project test error, incomplete results or changed inputs'
 fi
+total=0
+for index in $entries; do total=$((total+1)); done
+for index in $entries; do
+    pick "$index" "$@"
+    source=$selected
+    test_one "$@"
+done
 printf '\000J%s\000%s\000' "$total" "$outcomes" | "$bin/c100-plan" --interpret

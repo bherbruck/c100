@@ -4236,6 +4236,113 @@ async i32 reader(){
     print("Project evaluation passed locked calls, script traces, VM limits, stale pins and traps")
 
 
+def project_test_edits(folder):
+    """The single-backend runner must withhold counts for mixed inputs."""
+    import shutil
+
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        work = Path(tmp)
+        cli = work/"bin/c100"
+        cli.parent.mkdir()
+        for name in ("c100","c100-plan"):
+            shutil.copy2(folder/"bin"/name, cli.parent/name)
+        app = work/"application"
+        tests = app/"tests"
+        tests.mkdir(parents=True)
+        a,b = tests/"a.c100",tests/"second $.c100"
+        helper = app/"helper.c100"
+        helper.write_text("module helper; pub i32 get(){return 0;}")
+        a.write_text("module a; import helper; i32 main(){return helper.get();}")
+        b.write_text("module b; i32 main(){return 0;}")
+        pins = work/"locks"
+        pin = pins/"a.c100.lock"
+        mark = work/"ran"
+        mirror = work/"original"
+        engine = cli.with_name("c100-ir")
+        graph = ("--project",app)
+        locked = ("--locked",pins)
+        subprocess.run([folder/"bin/c100","lock",*graph,"-o",pins],check=True,
+                       stdout=subprocess.PIPE,timeout=20)
+        # Interpose on the real worker, including when the VM has no
+        # PATH or writable scratch. Edit inputs after the first test.
+        engine.write_text(r"""#!/bin/sh
+set -eu
+if [ "$1" = --check-json ]; then
+    case $FAULT in
+        silent) exit 0 ;;
+        truncated) printf '%s' "$2"; exit 0 ;;
+        late) if [ -e "$MARK" ]; then exit 0; fi ;;
+    esac
+fi
+"$REAL" "$@"
+if [ "$1" = --test-case ] && [ ! -e "$MARK" ]; then
+    : > "$MARK"
+    case $FAULT in
+        edit) printf ' ' >> "$EDIT" ;;
+        replace) "$MOVE" "$EDIT" "$OLD"; "$COPY" -a "$OLD" "$EDIT" ;;
+        insert) : > "$EDIT" ;;
+    esac
+fi
+""")
+        engine.chmod(0o700)
+        env = dict(os.environ, REAL=str(folder/"bin/c100-ir"), TMPDIR=str(work),
+                   MARK=str(mark), OLD=str(mirror), MOVE=shutil.which("mv"), COPY=shutil.which("cp"))
+
+        def run(*args, status=2, **changes):
+            settings = {**env, "FAULT":"none", **changes}
+            if "--opt" not in args:
+                settings.update(PATH="",TMPDIR="/unavailable")
+            mark.unlink(missing_ok=True)
+            result = subprocess.run([cli,"test",*graph,*args],cwd=work,env=settings,
+                                    capture_output=True,timeout=30)
+            assert result.returncode==status and not list(work.glob(".c100.*")),result
+            if status==2:
+                assert not result.stdout and result.stderr,result
+            return result
+
+        passed = b"2 passed, 0 failed, 0 errors\n"
+        for fault in ("silent","truncated","late"):
+            bad = run(*locked,FAULT=fault)
+            assert mark.exists()==(fault=="late") and (b"TEST " in bad.stderr)==mark.exists(),bad
+        for fault,path,flags in (("edit",a,()),("edit",b,locked),("edit",helper,()),
+                                 ("replace",a,locked),("replace",pin,locked),
+                                 ("replace",tests,locked),("replace",pins,locked),
+                                 ("insert",tests/".added.c100",())):
+            old = path.read_bytes() if path.is_file() else None
+            run(*flags, FAULT=fault, EDIT=path)
+            assert mark.exists()
+            if fault=="insert":
+                path.unlink()
+            elif fault=="edit":
+                assert path.read_bytes()==old+b" "
+                path.write_bytes(old)
+            else:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                mirror.replace(path)
+        assert run(*locked,status=0).stdout==passed
+        # With an already stale lock, keep the affected root's source
+        # failure and the other root's result. Never lower rejected IR.
+        linker = work/"link"
+        linker.write_text('#!/bin/sh\nprintf "L" >> "$LINKS"\nexec "$LD_REAL" "$@"\n')
+        linker.chmod(0o700)
+        links = work/"links"
+        original = helper.read_bytes()
+        helper.write_bytes(original+b" ")
+        stale = run(*locked,"--opt","0",C100_LD=linker,LINKS=links,
+                    LD_REAL=os.environ.get("C100_LD","ld"),status=1)
+        assert links.read_bytes()==b"L" and stale.stderr.count(b"E0304")==1,stale
+        assert stale.stdout==b"1 passed, 1 failed, 0 errors\n",stale
+        helper.write_bytes(original)
+        linker.write_text('#!/bin/sh\nset -eu\n"$LD_REAL" "$@"\nprintf " " >> "$EDIT"\n')
+        for flags in ((),locked):
+            run(*flags,"--opt","0",C100_LD=linker,EDIT=helper,LD_REAL=os.environ.get("C100_LD","ld"))
+            assert helper.read_bytes()==original+b"  "
+            helper.write_bytes(original)
+        assert run(*locked,"--opt","2",status=0).stdout==passed
+    print("Project tests rejected changed sources, imports, pins, inventories and broken probes")
+
+
 def project_backend_matrix(folder):
     """Pin one source set across VM, native debug and native optimized runs."""
     cli = folder/"bin/c100"
@@ -7348,6 +7455,7 @@ if __name__ == "__main__":
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)
+        project_test_edits(folder)
         project_backend_matrix(folder)
         project_eval(folder)
         freestanding_projects(folder)
