@@ -520,13 +520,17 @@ publish the selected role and task.
 The compiler-only `//+leaf` and `//+wopt` blocks check [file and project
 watch arguments](direct-dist.md#watch-a-file-in-the-interpreter).
 The basename policy takes a text address and a byte reader. The action
-policy takes four scalars and callbacks to match a proof flag, check
-its arguments, stage the action and allocate watch storage. The option
+policy takes four scalars and seven callbacks to match a proof flag,
+validate supplied evidence arguments, stage the action, allocate watch
+storage, fetch words and bytes, and capture a derivation selector. The option
 policy takes five scalars for the stack, argument count and three mode
 flags. Its twelve callbacks include both policies, word and byte reads,
 option matching, two tool pins, proof, action and storage callbacks,
-capture of an interactive derivation selector and publication of
-the selected names. Foreground watches keep the action bytes intact.
+capture of the derivation selector and publication of the selected
+names. A foreground watcher snapshots its metadata selector using
+the checked argument copier and a separate 32 KiB buffer. Only a
+completed copy is readable. Reporting a failed proof leaves the
+original action bytes intact across polls.
 The compiler-only `//+prob` block controls watch table queries.
 Five scalars identify the table, row, field, source directory and
 editor mode. Ten callbacks read and clear the count, wait, read

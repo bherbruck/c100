@@ -1046,16 +1046,16 @@ async i32 task() {
 
         app.write_text(text)
         # A stale or absent supplied proof is never a request to derive.
-        for source in ((app,), (app,"--root",root), project):
-            p=subprocess.run([cli,"watch",*source,*guard],env=offline,capture_output=True,timeout=5)
-            assert p.returncode==2 and not p.stdout,p
-        for args in ([cli,"live",app], [cli,"live",app,"--root",root], [cli,"live",*project],
+        for args in ([cli,"watch",app], [cli,"watch",app,"--root",root], [cli,"watch",*project],
+                     [cli,"live",app], [cli,"live",app,"--root",root], [cli,"live",*project],
                      [cli,"serve",app,"--session",name], [cli,"serve",*project,"--session",name]):
             supplied=("--require-cert","midpoint",root/"missing")
             for bad in (("--derive-cert",),("--derive-cert",""),("--derive-cert","bad name"),
                         (*guard,*guard),(*supplied,*guard),(*guard,*supplied),(*guard,"artifact")):
                 p=subprocess.run([*args,*bad],env=offline,capture_output=True,timeout=5)
                 assert p.returncode==2 and not p.stdout,p
+            if args[1]=="watch":
+                continue  # A watcher waits for repairs after an initial rejection.
             for rejected in (supplied,("--derive-cert","absent")):
                 p=subprocess.run([*args,*rejected],env=offline,capture_output=True,timeout=5)
                 assert p.returncode==1 and not json.loads(p.stdout)["ok"],p
