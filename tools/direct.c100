@@ -845,13 +845,70 @@ i32 batchLabel() {
     return io_finish();
 }
 
+// Use one schedule for argv planning, preflight and the execution
+// receipt. Zero separates passes. There is no separator after O2.
+i32 matrixStep(i32 step) {
+    if (step==0) { return TEST_VM; }
+    if (step==1 || step==6) { return 0; }
+    if (step==2 || step==7) { return TRANSLATE_PIN_PRINT; }
+    if (step==3) { return LOWER_DEBUG; }
+    if (step==8) { return LOWER_OPT; }
+    if (step==4 || step==9) { return LINK; }
+    return TEST_RESULT;
+}
+
+// NUL n, exact actions after ALL_BACKENDS, NUL. Validate the whole
+// stream before opening a graph or starting the first test process.
+i32 matrixSchedule() {
+    i32 p=2;
+    i32 step=0;
+    while (step<11) {
+        i32 stop=endDigits(p);
+        if (natural(p,stop)!=matrixStep(step)) { return 2; }
+        if (step<10 && io_read(stop)!=32) { return 2; }
+        p=stop+1;
+        step=step+1;
+    }
+    if (io_read(p-1)!=0 || io_read(p)!= -1) { return 2; }
+    /* VM O0 O2 */
+    put(86); put(77); put(32);
+    put(79); put(48); put(32);
+    put(79); put(50);
+    return io_finish();
+}
+
+// Require the label and the actions used by the child processes.
+// Three VM passes or a shifted pass boundary cannot satisfy this.
+i32 matrixPass(i32 p,i32 pass) {
+    i32 step=0;
+    if (pass==0) {
+        if (io_read(p)!=86 || io_read(p+1)!=77) { return -1; }
+    } else {
+        if (io_read(p)!=79) { return -1; }
+        if (pass==1 && io_read(p+1)==48) { step=2; }
+        else {
+            if (pass!=2 || io_read(p+1)!=50) { return -1; }
+            step=7;
+        }
+    }
+    if (io_read(p+2)!=58) { return -1; }
+    p=p+3;
+    while (step<11 && matrixStep(step)!=0) {
+        i32 stop=endDigits(p);
+        if (natural(p,stop)!=matrixStep(step) || io_read(stop)!=32) { return -1; }
+        p=stop+1;
+        step=step+1;
+    }
+    return p;
+}
+
 // NUL J count NUL, one decimal status and space per entry, NUL.
-// NUL N uses the same entry count but requires all three backends.
+// NUL N requires that many statuses in each tagged pass, VM, O0, O2.
 i32 batchSummary(bool matrix) {
     i32 p=endDigits(2);
     i32 count=natural(2,p);
     if (count<1 || count>4096 || io_read(p)!=0) { return 2; }
-    if (matrix) { count=count*3; }
+    if (matrix) { return executionOutcomes(count*3,p,0,count); }
     return batchOutcomes(count,p,0);
 }
 
@@ -869,11 +926,19 @@ i32 pinnedTestOutcome() {
 // Project tests append the same statuses after their paired graph
 // probes. A test cannot pass on a graph that failed to resolve.
 i32 batchOutcomes(i32 count,i32 p,i32 width) {
+    return executionOutcomes(count,p,width,0);
+}
+
+i32 executionOutcomes(i32 count,i32 p,i32 width,i32 entries) {
     i32 errors=0;
     i32 failed=0;
     i32 i=0;
     while (i<count) {
         i32 start=p+1;
+        if (entries>0 && i%entries==0) {
+            start=matrixPass(start,i/entries);
+            if (start<0) { return 2; }
+        }
         p=endDigits(start);
         i32 status=natural(start,p);
         if (status<0 || status>255 || io_read(p)!=32) { return 2; }
@@ -3677,9 +3742,11 @@ i32 projectPlan(i32 command,i32 start) {
         // Each child gets its own bounded test process. Pin the same
         // graph for both translations even without a caller lock set.
         send(ALL_BACKENDS);
-        send(TEST_VM); send(0);
-        send(TRANSLATE_PIN_PRINT); send(LOWER_DEBUG); send(LINK); send(TEST_RESULT); send(0);
-        send(TRANSLATE_PIN_PRINT); send(LOWER_OPT); send(LINK); send(TEST_RESULT);
+        i32 step=0;
+        while (step<11) {
+            send(matrixStep(step));
+            step=step+1;
+        }
         return io_finish();
     }
     emitRequirements(guards);
@@ -9337,6 +9404,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==106) { return pinnedTestOutcome(); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
+        if (io_read(0)==0 && io_read(1)==110) { return matrixSchedule(); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
         if (io_read(0)==0 && io_read(1)==114) { return runTrace(); }
         if (io_read(0)==0 && io_read(1)==116) { return scheduleStream(); }

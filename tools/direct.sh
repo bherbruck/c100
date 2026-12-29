@@ -3168,11 +3168,14 @@ EOF
 case $project/$actions in
     '62/277'|'62/277 '*)
         plan=${actions#277 }
-        [ "$plan" = '65 0 7 8 10 14 0 7 9 10 14' ] || fail 'incomplete project test plan'
+        engines=$(printf '\000n%s\000' "$plan" | "$bin/c100-plan" --interpret) ||
+            fail 'incomplete project test plan'
+        [ "$engines" = 'VM O0 O2' ] || fail 'invalid project test schedule'
         matrix_inputs
-        for engine in VM O0 O2; do
+        for engine in $engines; do
             actions=${plan%% 0 *}
             plan=${plan#* 0 }
+            outcomes="${outcomes}$engine:$actions "
             while IFS= read -r name; do
                 source=$work/inputs/$name
                 pin=$work/pins/$name.lock

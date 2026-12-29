@@ -4819,6 +4819,36 @@ def project_backend_matrix(folder):
         bad = run(*args, status=2)
         assert not bad.stdout and b"TEST " not in bad.stderr
 
+    # Check the private schedule and receipts without trusting the launcher.
+    # Preserve the total number of zero statuses in the malformed examples.
+    def frame(data, status=2):
+        result = subprocess.run([cli.with_name("c100-plan"), "--interpret"],
+                                input=data, capture_output=True, env={"PATH": ""}, timeout=10)
+        assert (result.returncode, result.stderr) == (status, b""), (data, result)
+        if status == 2:
+            assert not result.stdout, (data, result)
+        return result.stdout
+
+    schedule = b"\0n65 0 7 8 10 14 0 7 9 10 14\0"
+    assert frame(schedule, 0) == b"VM O0 O2"
+    for cut in range(len(schedule)):
+        frame(schedule[:cut])
+    for malformed in (schedule + b"\0", schedule.replace(b"9", b"8"),
+                      schedule.replace(b" 0 ", b" 00 "), schedule.replace(b" 0 ", b"  ")):
+        frame(malformed)
+    vm, debug, opt = b"VM:65 0 0 ", b"O0:7 8 10 14 0 0 ", b"O2:7 9 10 14 0 0 "
+    start = b"\0N2\0"
+    receipt = start + vm + debug + opt + b"\0"
+    assert frame(receipt, 0) == b"6 passed, 0 failed, 0 errors\n"
+    assert frame(receipt.replace(b"65 0 ", b"65 101 "), 1) == b"5 passed, 1 failed, 0 errors\n"
+    for rows in (b"0 " * 6, vm * 3, vm + opt + debug, vm + debug + debug,
+                 vm[:-2] + debug + b"0 " + opt, vm + debug + opt.replace(b" 9 ", b" 8 "),
+                 vm + debug + opt.replace(b"O2:", b"O0:"), vm + debug + opt + b"0 "):
+        frame(start + rows + b"\0")
+    for cut in range(len(receipt)):
+        frame(receipt[:cut])
+    frame(receipt + b"\0")
+
     # Incomplete action streams must not run the VM three times.
     planner = cli.with_name("c100-plan")
     real = planner.with_suffix(".real")
@@ -4827,7 +4857,7 @@ def project_backend_matrix(folder):
         planner.write_text('#!/bin/sh\nif [ "$#" = 0 ]; then cat >/dev/null; echo "$PLAN"; exit 0; fi\n'
                            'exec "$REAL" "$@"\n')
         planner.chmod(0o700)
-        for tail in ("", " 65", " 65 0 65 0 65"):
+        for tail in ("", " 65", " 65 0 65 0 65", " 65 0 7 8 10 14 0 7 8 10 14"):
             malformed = run(*modes, status=2, REAL=real, PLAN="4 3 0 0 62 277"+tail)
             assert not malformed.stdout and b"TEST " not in malformed.stderr
             assert b"incomplete project test plan" in malformed.stderr
