@@ -2823,10 +2823,11 @@ of 100,000,000. Runs default to 1,000 and top out at 1,000,000. Seeds
 are unsigned 64-bit integers, defaulting to 1. Supply canonical decimal
 values. JSON is always enabled.
 
-The compiler checks the module graph once. A private worker runs the
-same checked VM instructions as `eval`. An anonymous shared page carries
-the last input, counters and trap across a fork. Shrink probes use
-fresh workers and preserve the trap code and exact graph location.
+The compiler checks the module graph before running trials. A private
+worker runs the same checked VM instructions as `eval`. An anonymous
+shared page carries the last input, counters and trap across a fork.
+Shrink probes use fresh workers and preserve the trap code and exact
+graph location.
 The reported span is local to the named origin. Use the witness
 arguments with `eval` on the same sources to reproduce a failure.
 To save the first failure and reproduce it in a fresh process, try
@@ -2843,6 +2844,14 @@ A malformed file or stale revision exits 2. Use `--from` for the first
 trial of a new campaign with its own fuel. It can be combined with
 `--save` at a different path. A prior case replaces the first boundary
 sample. Exhaustive mode takes neither option.
+
+For file commands, place the function or case immediately after the
+source. Both `fuzz FILE NAME --root DIR --locked PIN --from CASE` and
+`replay FILE CASE --locked PIN --root DIR` accept the graph options in
+either order. The planner rejects invalid counts or options first.
+A file command checks the dependency lock before reading its case. A
+stale lock exits 1 with E0304 even when the case is missing or malformed.
+After restoring the locked graph, a missing or malformed case exits 2.
 
 For a project, use `replay --project DIR CASE`. Apply `--locked` and
 `--require-cert` again as needed. Replay checks the requested policy

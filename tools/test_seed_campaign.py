@@ -86,6 +86,46 @@ def campaigns(cli, zero):
         report = json.loads(run(cli,*args,status=1).stdout)
         assert report["witness"]["origin"] == "lib"
         assert report["witness"]["start"] == imported.read_text().index("42/d")
+        # A file case is positional. Both drivers accept either order of
+        # graph options immediately after the function or case. Keep the
+        # entry outside its import root and use each VM's own case format.
+        outside = folder/"entry files"
+        outside.mkdir()
+        source = outside/"demo.c100"
+        source.write_bytes(path.read_bytes())
+        rooted = ("--root", folder)
+        pinned = ("--locked", lock)
+        invalid = folder/"broken.json"
+        invalid.write_bytes(b"[]")
+        missing = folder/"missing.json"
+        for index, driver in enumerate((zero, cli)):
+            case = folder/f"case $ {index}.json"
+            target = (driver, "fuzz", source, "target")
+            replay_file = (driver, "replay", source, case)
+            run(*target, *rooted, *pinned, "--save", case, "--runs", "4", status=1, native=True)
+            original = case.read_bytes()
+            for graph in (rooted, pinned+rooted, rooted+pinned):
+                assert json.loads(run(*replay_file, *graph, native=True).stdout)["reproduced"]
+            trial = run(*target, *pinned, *rooted, "--from", case, "--runs", "1", status=1, native=True)
+            assert json.loads(trial.stdout)["witness"]["trap"] == "T0002"
+            # A stale lock is a source error even with an unreadable or
+            # malformed witness. Invalid options still take precedence.
+            before = imported.read_bytes()
+            imported.write_bytes(before + b" ")
+            for prior_case in (case, invalid, missing):
+                for command in ((driver, "replay", source, prior_case, *rooted, *pinned),
+                                (*target, *rooted, *pinned, "--from", prior_case)):
+                    stale = run(*command, status=1, native=True)
+                    assert b"E0304" in stale.stderr and not stale.stdout
+            for bad in (("--runs", "0"), ("--seed", "18446744073709551616"),
+                        ("--fuel", "100000001"), rooted, pinned):
+                run(*target, *rooted, *pinned, "--from", case, *bad, status=2, native=True)
+            for bad in (("--runs", "1"), ("--from", case), rooted, pinned):
+                run(*replay_file, *rooted, *pinned, *bad, status=2, native=True)
+            imported.write_bytes(before)
+            run(driver, "replay", source, invalid, *pinned, *rooted, status=2, native=True)
+            assert case.read_bytes() == original
+            assert json.loads(run(*replay_file, *rooted, *pinned, native=True).stdout)["reproduced"]
         # Resolve only main.c100. Never run its trapping entry, hooks or
         # malformed tests. Pin validation must precede the first trial.
         entry = folder/"main.c100"
