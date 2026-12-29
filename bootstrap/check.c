@@ -754,12 +754,18 @@ static Type *float_builtin(Checker *c, Node *n, Type *expected) {
 static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
     const char *name=n->left->name;
     Node *input=n->args;
-    if (!input || !input->next || !input->next->next || !input->next->next->next ||
-        input->next->next->next->next)
-        BAD(n,"Expected %s(input, output, worker, workers)",name);
+    if (!input || !input->next || !input->next->next ||
+        (input->next->next->next && input->next->next->next->next))
+        BAD(n,"Expected %s(input, output, worker[, workers])",name);
     Node *output=input->next, *worker=output->next;
     Type *a=expr(c,input,NULL), *b=expr(c,output,NULL);
-    if (a->kind!=TY_SLICE || (a->flags&F_MUT) || b->kind!=TY_SLICE || !(b->flags&F_MUT))
+    /* Keep the original places visible to ownership analysis. A temporary
+     * array has no name to lend, and projections still need explicit views. */
+    bool reads=a->kind==TY_ARRAY ? input->kind==N_ID && place(input,false) :
+               a->kind==TY_SLICE && !(a->flags&F_MUT);
+    bool writes=b->kind==TY_ARRAY ? output->kind==N_ID && place(output,false) :
+                b->kind==TY_SLICE && (b->flags&F_MUT);
+    if (!reads || !writes)
         RESOURCE(n,"%s requires a shared input and exclusive output view",name);
     if (output->kind==N_ID && !place(output,true))
         RESOURCE(output,"Cannot pass a const binding for mutation");
@@ -778,7 +784,7 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         result=result->elem;
     }
     if (!same_type(result,b->elem)) BAD(worker,"Worker result does not match the output view");
-    expr(c,worker->next,USIZE);
+    if (worker->next) expr(c,worker->next,USIZE);
     n->kind=N_PARALLEL;
     n->effects=EFFECT_SPAWN|EFFECT_ALLOC|EFFECT_EXTERNAL|EFFECT_BLOCK;
     c->ctx->uses_parallel=true;
