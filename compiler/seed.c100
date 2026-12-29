@@ -29505,6 +29505,53 @@ bool ivBetweenOffsets(IvLine moved,IvLine old) {
            ivSameMath(moved.atom,old.atom,0);
 }
 
+// On a selected comparison both compared values were evaluated.
+// If x+k is a checked signed operand, x+u fits between x and x+k
+// for 0 <= u <= k, or symmetrically for k <= u <= 0. A strict
+// comparison against the same signed type leaves another unit.
+// A quotient by a positive literal can leave more upper room.
+bool ivShiftEdge(i32 ty,IvLine moved,i32 a,i32 b,bool strict) {
+    bool upper=moved.offset>0;
+    if (!upper) { i32 tmp=a; a=b; b=tmp; }
+    if (!ivSignedEndpoint(a,ty)) { return false; }
+    i64 need=moved.offset;
+    if (!ivSameMath(a,moved.atom,0)) {
+        IvLine old=ivShiftBase(ty,ivSignedShift(ty,a));
+        if (old.atom<=0 || !ivSameMath(old.atom,moved.atom,0)) { return false; }
+        need=need-old.offset;
+    }
+    if (!upper) { need= -need; }
+    if (need<=0) { return true; }
+    if (strict && need==1 && ivSignedEndpoint(b,ty)) { return true; }
+    if (upper && ivTerm(b,0)==47 && ivTerm(b,4)==ty) {
+        i64 d=ivKnown(ivTerm(b,2));
+        if (d<=0) { return false; }
+        i64 high=cast<i64>(literalLimit(ty,0));
+        if (strict) { need=need-1; }
+        return need<=high-high/d;
+    }
+    return false;
+}
+
+bool ivShiftFact(i32 ty,IvLine moved,i32 test,bool yes,i32 depth) {
+    if (depth>12 || test==0 || iv(IV_RELATIONS)<=0) { return false; }
+    ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (op==33) { return ivShiftFact(ty,moved,a,!yes,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        return ivShiftFact(ty,moved,a,yes,depth+1) || ivShiftFact(ty,moved,b,yes,depth+1);
+    }
+    if (op==EQ && yes) {
+        return ivShiftEdge(ty,moved,a,b,false) || ivShiftEdge(ty,moved,b,a,false);
+    }
+    if (op!=LE && op!=60) { return false; }
+    if (yes) { return ivShiftEdge(ty,moved,a,b,op==60); }
+    return ivShiftEdge(ty,moved,b,a,op==LE);
+}
+
 // A previous successful runtime guard must dominate this site. Compare
 // both endpoints with the destination type. Limit the path search even
 // for large straight-line functions containing repeated expressions.
@@ -29516,10 +29563,13 @@ bool ivBetweenOffsets(IvLine moved,IvLine old) {
 bool ivEarlierGuard(i32 ty,i32 ref) {
     IvLine moved=ivSignedShift(ty,ref);
     IvLine base=ivShiftBase(ty,moved);
+    ivSet(IV_RELATIONS,64);
     i32 f=iv(IV_CHAIN);
     i32 left=32;
     while (f!=0 && left>0) {
         i32 test=ivFact(f,1);
+        if (base.atom>0 && base.offset!=0 && ivFact(f,0)==IV_SOURCE && ivFact(f,5)==iv(IV_CONTEXT) &&
+            ivShiftFact(ty,base,test,ivFact(f,7)!=0,0)) { return true; }
         if (ivFact(f,0)==IV_SAFE && ivFact(f,7)==1 &&
             ivFact(f,5)==iv(IV_CONTEXT) && ivTerm(test,0)==AND) {
             i32 lo=ivTerm(test,1);
@@ -29582,6 +29632,9 @@ bool ivFits(i32 t,i32 predicate) {
         // The inner negation still traps on MIN. On continuation a
         // second negation recovers the original mathematical operand.
         i32 inner=ivTerm(ref,2);
+        // -1-x exchanges the signed endpoints, even for MIN.
+        if (integerWidth(ty)<0 && ivTerm(ref,0)==45 && ivSmallSigned(ivTerm(ref,1))== -1 &&
+            (ivSignedEndpoint(inner,ty) || ivCastRange(inner,true)==ty)) { return true; }
         if (integerWidth(ty)<0 && ivTerm(ref,0)==45 && ivKnown(ivTerm(ref,1))==0 &&
             ivTerm(inner,0)==45 && ivKnown(ivTerm(inner,1))==0) {
             i32 x=ivTerm(inner,2);
@@ -29589,6 +29642,9 @@ bool ivFits(i32 t,i32 predicate) {
         }
         return false;
     }
+    if (op==43 && integerWidth(ty)<0 && ivTerm(ref,0)==43 &&
+        (ivSignedMidpoint(ref,ty,false) || (ivKnown(ivTerm(ref,2))==1 &&
+            ivSignedMidpoint(ivTerm(ref,1),ty,true)))) { return true; }
     if (op==43 && ivTerm(ref,0)==43 && ivLiteral(ivTerm(ref,2))==0 &&
         ivEarlierGuard(ty,ivTerm(ref,1))) { return true; }
     if (op==43 && (ivSpace(ty,ref,0) || ivUnsignedRemainderSpace(ty,ref))) { return true; }
@@ -30780,6 +30836,21 @@ bool ivEndpointFits(i32 ref,i32 ty) {
     i32 source=ivTerm(ref,4);
     if (sliceType(source)) { return integerWidth(ty)==64; }
     return integerWidth(source)>0 && integerWidth(source)<=integerWidth(ty);
+}
+
+// On continuation from a checked signed subtraction, truncating
+// (b-a)/d toward zero puts a+(b-a)/d between a and b, in either
+// order. The extra +1 requires a strictly positive gap and d>=2.
+bool ivSignedMidpoint(i32 sum,i32 ty,bool next) {
+    if (ivTerm(sum,0)!=43 || (next && ivTerm(sum,5)!=ty)) { return false; }
+    i32 a=ivTerm(sum,1);
+    i32 q=ivTerm(sum,2);
+    if (ivTerm(q,0)!=47 || ivTerm(q,4)!=ty) { return false; }
+    i64 d=ivKnown(ivTerm(q,2));
+    i32 gap=ivTerm(q,1);
+    if (d<1 || ivTerm(gap,0)!=45 || ivTerm(gap,5)!=ty ||
+        ivTerm(gap,2)!=a || !ivSignedEndpoint(a,ty) || !ivSignedEndpoint(ivTerm(gap,1),ty)) { return false; }
+    return !next || (d>=2 && ivLower(gap,1));
 }
 
 // For ordered unsigned endpoints and d>=1, lo+floor((hi-lo)/d)
