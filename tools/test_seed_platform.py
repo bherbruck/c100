@@ -32,8 +32,7 @@ DNS_CHECKS = (NETWORK.parent / "wire.c100").read_bytes()
 
 
 def dns_limits():
-    # A 222-byte name gives a 240-byte question and a full 256-byte
-    # answer, the largest single fixed byte array in the direct compiler.
+    # Exercise both the 256-byte boundary and the longest valid name.
     name = b".".join([b"a" * 63] * 3 + [b"b" * 30])
     return b"""
 module wire_limits;
@@ -77,9 +76,26 @@ i32 main() {
     #check(dns.respond(view(ask,0,240),view(name,0,222),1,2,view_mut(reply,0,240))==240);
     auto miss=dns.answer(view(ask,0,240),view(reply,0,240));
     #check(miss.error==-2 && miss.address==0 && miss.ttl==0);
+
+    u8[254] longest=[%s];
+    u8[272] request=[%s];
+    u8[300] packet=[%s];
+    dns.Address6 address=[32,1,13,184,4,5,6,7,8,9,10,11,12,13,14,255];
+    #check(dns.query6(view(longest,0,254),1,view_mut(request,0,272))==0);
+    #check(dns.query6(view(longest,0,253),1,view_mut(request,0,270))==0);
+    #check(unchanged(view(request,0,272)));
+    #check(dns.query6(view(longest,0,253),1,view_mut(request,0,272))==271 && request[271]==42);
+    #check(dns.respond6(view(request,0,271),view(longest,0,253),address,1,view_mut(packet,0,298))==0);
+    #check(dns.respond6(view(request,0,271),view(longest,0,253),address,2147483648,view_mut(packet,0,300))==0);
+    #check(unchanged(view(packet,0,300)));
+    #check(dns.respond6(view(request,0,271),view(longest,0,253),address,2147483647,view_mut(packet,0,300))==299);
+    #check(packet[299]==42);
+    auto found=dns.answer6(view(request,0,271),view(packet,0,299));
+    #check(found.error==0 && found.ttl==2147483647 && found.address[15]==255);
     return 0;
 }
-""" % tuple(",".join(map(str, data)).encode() for data in (name, b"*" * 240, b"*" * 256))
+""" % tuple(",".join(map(str, data)).encode() for data in (
+        name, b"*" * 240, b"*" * 256, name + b"b" * 32, b"*" * 272, b"*" * 300))
 
 
 def declarations(source):
@@ -867,12 +883,12 @@ def main():
                 assert calls.count("INJECTED") == calls.count("close(") == 48 and "bind(" not in calls
                 trace(folder, tcp6, True)
                 trace_packets(folder, udp6, 3, True)
-                trace_packets(folder, dns6, 4, True)
+                trace_packets(folder, dns6, 8, True)
                 trace(folder, exe)
                 trace_rollback(folder, exe)
                 trace_rollback(folder, tcp6)
                 trace_packets(folder, udp, 3)
-                trace_packets(folder, dns, 4)
+                trace_packets(folder, dns, 8)
     print("Checked C100 IPv4 and IPv6 TCP and UDP loopback, DNS, read-only grant, deadlines and cancellation at O0 and O2")
 
 

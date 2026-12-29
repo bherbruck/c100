@@ -449,21 +449,31 @@ installation using
 bin/c100 run examples/network/resolver.c100 --linux-loopback
 ```
 
-The application first checks a cancelled wait. It then sends two
+The application first checks a cancelled wait. It then sends four
 transactions with separate IDs. The server answers `node.test` with
-127.0.0.1 and a TTL of 60 seconds, and returns NXDOMAIN for `mode.test`.
+127.0.0.1 or ::1 and a TTL of 60 seconds, and returns NXDOMAIN for
+`mode.test` with either question type. Both record types run on each
+transport family in the loopback test.
 Both sides use the same C100 datagram helpers and share one deadline per
 transaction. They exchange no public DNS traffic and open no files.
 The returned address grants no authority to connect to it.
 
-The [wire codec](../std/dns.c100) accepts one A/IN question
-with a lowercase ASCII hostname, no final dot and no empty labels. Labels
-contain 1 to 63 letters, digits or internal hyphens. It checks the echoed
-question, ID, flags and counts. A successful reply must be authoritative
-with one A record, a pointer back to the question, a 31-bit TTL and four
-address bytes. A malformed reply yields `-74` and a negative reply yields
-`-2`. Neither returns a usable address. The example limits queries to 32
-bytes and replies to 48. It does not implement a recursive resolver,
+The [wire codec](../std/dns.c100) accepts one A/IN question through
+`query`, `respond` and `answer`, or one AAAA/IN question through
+`query6`, `respond6` and `answer6`. The former uses a u32 with the first
+octet in the high byte. The latter uses `Address6`, a fixed array of
+16 bytes in network order. A lowercase ASCII hostname may contain up
+to 253 bytes with no final dot. Labels contain 1 to 63 letters, digits
+or internal hyphens. Request and response builders return the encoded
+length, or zero with the destination unchanged on failure.
+
+The decoder checks the echoed question, ID, flags and counts. A successful
+reply must be authoritative with one matching record, a pointer back to
+the question, a 31-bit TTL and exactly four or sixteen address bytes.
+A malformed reply yields `-74` and a negative reply yields `-2`. Both
+return zero address bytes and TTL. The largest question occupies 271 bytes
+and the largest AAAA response occupies 299. The example limits queries to
+32 bytes and replies to 56. It does not implement a recursive resolver,
 search domains, DNSSEC, retries over TCP, caching or arbitrary name servers.
 
 ## Limits and verification

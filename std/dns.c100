@@ -1,7 +1,9 @@
 module std.dns;
 
-// A bounded A/IN exchange with one authoritative record. Use only the
+// A bounded A/IN or AAAA/IN exchange with one authoritative record. Use only the
 // DNS wire representation here. Socket and time capabilities live outside.
+pub type Address6 = u8[16];
+pub struct Answer6 { i32 error; Address6 address; u32 ttl; };
 pub struct Answer { i32 error; u32 address; u32 ttl; };
 
 bool host_byte(u8 ch) {
@@ -29,6 +31,14 @@ bool hostname(slice<u8> text) {
 // Host names must be lowercase ASCII without the final root dot.
 // Validate the complete request before modifying the output.
 pub usize query(slice<u8> name, u16 id, slice_mut<u8> output) {
+    return make_query(name,id,output,1);
+}
+
+pub usize query6(slice<u8> name, u16 id, slice_mut<u8> output) {
+    return make_query(name,id,output,28);
+}
+
+usize make_query(slice<u8> name, u16 id, slice_mut<u8> output, u8 kind) {
     if (name.len>253 || !hostname(name) || output.len<name.len+18) { return 0; }
     output[0]=cast<u8>(id/256);
     output[1]=cast<u8>(id%256);
@@ -53,17 +63,17 @@ pub usize query(slice<u8> name, u16 id, slice_mut<u8> output) {
     output[label]=cast<u8>(12+i-label);
     output[13+i]=0;
     output[14+i]=0;
-    output[15+i]=1;
+    output[15+i]=kind;
     output[16+i]=0;
     output[17+i]=1;
     return i+18;
 }
 
-bool question(slice<u8> packet) {
+bool question(slice<u8> packet, u8 kind) {
     if (packet.len<19 || packet.len>271 || packet[2]!=1 || packet[3]!=0 ||
         packet[4]!=0 || packet[5]!=1) { return false; }
     usize end=packet.len-5;
-    if (packet[end]!=0 || packet[end+1]!=0 || packet[end+2]!=1 ||
+    if (packet[end]!=0 || packet[end+1]!=0 || packet[end+2]!=kind ||
         packet[end+3]!=0 || packet[end+4]!=1) { return false; }
     usize i=6;
     while (i<12) {
@@ -119,21 +129,56 @@ void header(slice<u8> request, slice_mut<u8> output, bool known)
 // An exact match produces one compressed answer. Other valid names get
 // an authoritative negative response. A malformed request gets no reply.
 pub usize respond(slice<u8> request, slice<u8> name, u32 address, u32 ttl, slice_mut<u8> output) {
+    usize size=begin_reply(request,name,ttl,output,1,4);
     usize n=request.len;
-    if (n<19 || n>271 || !hostname(name) || !question(request) || ttl>2147483647) { return 0; }
+    if (size==0 || size==n) { return size; }
+    if (n>271) { return 0; }
+    usize end=n+16;
+    if (output.len<end) { return 0; }
+    output[n+12]=cast<u8>(address/16777216);
+    output[n+13]=cast<u8>(address/65536%256);
+    output[n+14]=cast<u8>(address/256%256);
+    output[n+15]=cast<u8>(address%256);
+    return size;
+}
+
+pub usize respond6(slice<u8> request, slice<u8> name, Address6 address, u32 ttl, slice_mut<u8> output) {
+    usize size=begin_reply(request,name,ttl,output,28,16);
+    usize n=request.len;
+    if (size==0 || size==n) { return size; }
+    if (n>271) { return 0; }
+    usize end=n+28;
+    if (output.len<end) { return 0; }
+    write6(view_mut(output,n+12,end),address);
+    return size;
+}
+
+void write6(slice_mut<u8> bytes, Address6 address)
+    #requires(bytes.len==16)
+{
+    usize i=0;
+    while (i<16) {
+        bytes[i]=address[i];
+        i=i+1;
+    }
+}
+
+usize begin_reply(slice<u8> request, slice<u8> name, u32 ttl, slice_mut<u8> output, u8 kind, u8 width) {
+    usize n=request.len;
+    if (n<19 || n>271 || !hostname(name) || !question(request,kind) || ttl>2147483647) { return 0; }
     if (output.len<n) { return 0; }
     if (!matches(name,request)) {
         header(request,output,false);
         return n;
     }
-    usize size=n+16;
-    if (output.len<size) { return 0; }
+    usize size=n+12+cast<usize>(width);
+    if (output.len<n+12 || output.len<size) { return 0; }
     // Both capacities are checked before writing the record or header.
-    // Compression pointer to the question, type A, class IN.
+    // Compression pointer to the question, type A or AAAA, class IN.
     output[n]=192;
     output[n+1]=12;
     output[n+2]=0;
-    output[n+3]=1;
+    output[n+3]=kind;
     output[n+4]=0;
     output[n+5]=1;
     output[n+6]=cast<u8>(ttl/16777216);
@@ -141,32 +186,57 @@ pub usize respond(slice<u8> request, slice<u8> name, u32 address, u32 ttl, slice
     output[n+8]=cast<u8>(ttl/256%256);
     output[n+9]=cast<u8>(ttl%256);
     output[n+10]=0;
-    output[n+11]=4;
-    output[n+12]=cast<u8>(address/16777216);
-    output[n+13]=cast<u8>(address/65536%256);
-    output[n+14]=cast<u8>(address/256%256);
-    output[n+15]=cast<u8>(address%256);
+    output[n+11]=width;
     header(request,output,true);
     return size;
 }
 
 // The only accepted compression pointer names the already validated
 // question. Never follow packet-controlled offsets or return partial data.
-pub Answer answer(slice<u8> request, slice<u8> packet) {
-    auto bad=Answer{error:-74,address:0,ttl:0};
+i32 validate(slice<u8> request, slice<u8> packet, u8 kind, u8 width) {
     usize n=request.len;
-    if (n<19 || n>271 || !question(request) || packet.len<n || packet[2]!=133) { return bad; }
+    if (n<19 || n>271 || !question(request,kind) || packet.len<n || packet[2]!=133) { return -74; }
     usize i=0;
     while (i<n) {
-        if (i!=2 && i!=3 && i!=7 && packet[i]!=request[i]) { return bad; }
+        if (i!=2 && i!=3 && i!=7 && packet[i]!=request[i]) { return -74; }
         i=i+1;
     }
     if (packet[3]==3 && packet[7]==0 && packet.len==n) {
-        return Answer{error:-2,address:0,ttl:0};
+        return -2;
     }
-    if (packet[3]!=0 || packet[7]!=1 || packet.len!=n+16 ||
-        packet[n]!=192 || packet[n+1]!=12 || packet[n+2]!=0 || packet[n+3]!=1 ||
+    if (packet[3]!=0 || packet[7]!=1 || packet.len<n+12 || packet.len!=n+12+cast<usize>(width) ||
+        packet[n]!=192 || packet[n+1]!=12 || packet[n+2]!=0 || packet[n+3]!=kind ||
         packet[n+4]!=0 || packet[n+5]!=1 || packet[n+10]!=0 ||
-        packet[n+11]!=4 || packet[n+6]>127) { return bad; }
+        packet[n+11]!=width || packet[n+6]>127) { return -74; }
+    return 0;
+}
+
+pub Answer answer(slice<u8> request, slice<u8> packet) {
+    i32 status=validate(request,packet,1,4);
+    if (status!=0) { return Answer{error:status,address:0,ttl:0}; }
+    usize n=request.len;
+    if (n>271 || packet.len!=n+16) { return Answer{error:-74,address:0,ttl:0}; }
     return Answer{error:0,address:word(packet,n+12),ttl:word(packet,n+6)};
+}
+
+pub Answer6 answer6(slice<u8> request, slice<u8> packet) {
+    Address6 address=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    i32 status=validate(request,packet,28,16);
+    if (status!=0) { return Answer6{error:status,address:address,ttl:0}; }
+    usize n=request.len;
+    if (n>271 || packet.len!=n+28) { return Answer6{error:-74,address:address,ttl:0}; }
+    address=read6(view(packet,n+12,n+28));
+    return Answer6{error:0,address:address,ttl:word(packet,n+6)};
+}
+
+Address6 read6(slice<u8> bytes)
+    #requires(bytes.len==16)
+{
+    Address6 address=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize i=0;
+    while (i<16) {
+        address[i]=bytes[i];
+        i=i+1;
+    }
+    return address;
 }
