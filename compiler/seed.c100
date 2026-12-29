@@ -4350,9 +4350,30 @@ bool viewInitializer(i32 callee,i32 close) {
     return first==callee && kind(close+1)==59;
 }
 
-// Count only top-level arguments. A generic type list or lambda can
-// contain other commas. Leave those to the ordinary expression parser.
-// No name resolution, temporary creation or loan changes occur here.
+// Commas inside angle brackets can belong to a type argument list,
+// a cast destination or the return type of a lambda. Consume just
+// the header with the syntax parser before counting outer arguments.
+// Callable types can specify effects. Keep the enclosing declarations
+// intact, as for inlineSlotEnd. No operands or names are resolved.
+i32 arityHeaderEnd(i32 t) {
+    i32 cursor=at();
+    i32 flags=reg(FLAGS);
+    i32 bound=reg(BOUND);
+    i32 total=reg(TERMINATING);
+    save(CURSOR,t+1);
+    if (kind(t)==FN) { syntaxLambdaHeader(); }
+    else {
+        if (kind(t)==APPLY) { syntaxArguments(); }
+        else { syntaxNeed(60); syntaxBase(); syntaxNeed(62); }
+    }
+    i32 next=at();
+    save(CURSOR,cursor);
+    save(FLAGS,flags);
+    save(BOUND,bound);
+    save(TERMINATING,total);
+    return next;
+}
+
 i32 plainArity(i32 first,i32 close) {
     if (first==close) { return 0; }
     i32 count=1;
@@ -4360,7 +4381,10 @@ i32 plainArity(i32 first,i32 close) {
     i32 i=first;
     while (i<close) {
         i32 k=kind(i);
-        if (depth==0 && (k==APPLY || k==CAST || k==FN)) { return -1; }
+        if (depth==0 && (k==APPLY || k==CAST || k==FN)) {
+            i=arityHeaderEnd(i);
+            continue;
+        }
         if (k==40 || k==91 || k==123) { depth=depth+1; }
         if (k==41 || k==93 || k==125) { depth=depth-1; }
         if (k==44 && depth==0) { count=count+1; }
@@ -35713,6 +35737,20 @@ void syntaxList(i32 close,bool named) {
     syntaxNeed(close);
 }
 
+void syntaxLambdaHeader() {
+    if (syntaxTake(91)) {
+        while (true) {
+            if (peek()==38) { advance(); }
+            syntaxId();
+            if (!syntaxTake(44)) { break; }
+        }
+        syntaxNeed(93);
+    }
+    syntaxParams(false);
+    syntaxNeed(45062);
+    syntaxType();
+}
+
 void syntaxPrimary() {
     i32 k=peek();
     if (syntaxTake(91)) { syntaxList(93,false); return; }
@@ -35724,17 +35762,7 @@ void syntaxPrimary() {
     if (k==INT || k==DECIMAL || k==TRUE || k==FALSE ||
         (k==SLICE && kind(at()+1)==46)) { advance(); return; }
     if (syntaxTake(FN)) {
-        if (syntaxTake(91)) {
-            while (true) {
-                if (peek()==38) { advance(); }
-                syntaxId();
-                if (!syntaxTake(44)) { break; }
-            }
-            syntaxNeed(93);
-        }
-        syntaxParams(false);
-        syntaxNeed(45062);
-        syntaxType();
+        syntaxLambdaHeader();
         syntaxFunctionBody(false);
         return;
     }
