@@ -255,12 +255,12 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     # Preserve both former over-limit layouts, then check the last
     # fitting width and the next larger width for each array stride.
     oversized = []
-    for n, width in ((129, 65), (256, 128), (257, 129)):
+    for n, width in ((129, 65), (256, 128), (257, 129), (512, 256), (513, 257)):
         forward = (f"struct Outer{{Rows values;}};type Rows=Row[{n}];"
                    "struct Row{i32 a;i32 b;};")
         nested = f"struct Row{{u8[{width}] data;}};type Rows=Row[4];"
         for decl, cells in ((forward, 2 * n), (nested, 4 * width)):
-            if cells > 512:
+            if cells > 1024:
                 oversized.append((decl, "E0200"))
             else:
                 path.write_text("module demo;" + decl + "i32 main(){return 0;}")

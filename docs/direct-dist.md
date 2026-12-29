@@ -2122,22 +2122,25 @@ every condition test. Proof-only expressions never run.
 Enums, records and fixed arrays have value semantics. Arguments,
 assignments and returns copy the whole value. The interpreter accepts
 up to 64 fields per record, 32 levels of nested records, 1,023 scalar
-slots per stored record and 512 per fixed array. [Unused record
+slots per stored record and 1,024 per fixed array. [Unused record
 declarations](../compiler/README.md) can describe larger layouts within
 the target address range. Fields occupy consecutive
 slots in declaration order. Even an empty record occupies one slot.
 A record containing a `u8[256]` and a flag occupies 257 slots, so one
 such record fits in an array. Changing the buffer to `u8[512]` produces
-a 513-slot record. Stage zero accepts an array of one such record.
-The standalone compiler reports `E0200` for `cells-per-array`. Each array
-inside a record must also fit independently.
+a 513-slot record. One such record fits in an array. Two would require
+1,026 slots, so the standalone compiler reports `E0200` for
+`cells-per-array`. Each array inside a record must also fit independently.
+A 1,024-cell array parameter fits, but creating a temporary copy would
+exceed the separate 1,024-slot limit by at least one identifier.
 For a nested array the limit covers the entire value, including all
 rows. With `type Row=i32[3]; type Table=Row[2];`, a table uses six slots.
 Each index has its own bounds check. Assigning `auto row=a[1];` copies
 three cells. A slice such as `view_mut(a[1],0,3)` borrows those cells.
 Stored values allow at most 32 dimensions. Nested array and slice
 element types share the 8,192-entry row table with the element types of
-arrays longer than 256 elements. Unused scalar and thin callback
+arrays longer than 256 elements, keyed by element and upper length bits.
+Unused scalar and thin callback
 array aliases can describe up to 256 dimensions and `2^60 - 1` cells.
 The compiler checks layout arithmetic even if no value is ever stored.
 For example,

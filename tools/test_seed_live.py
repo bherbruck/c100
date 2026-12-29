@@ -236,7 +236,11 @@ def live_wide_arrays(folder):
     native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
     def source(kind, size):
         return f"""module columns;
-i32 prefix(){{{kind}[{size}] other=[{','.join(['1']*size)}];return cast<i32>(other[0]);}}
+i32 prefix(){{
+    {kind}[{size}] other=[{','.join(['1']*size)}];
+    #check(other.len=={size});
+    return cast<i32>(other[{size-1}]);
+}}
 i32 tail(usize n){{
     u16[512] a=[{','.join(map(str,range(512)))}];
     auto p=&mut a;
@@ -253,7 +257,8 @@ i32 main(){{return prefix()+tail(511);}}
             with live_session(folder/"bin/c100", src, *backend) as ask:
                 target = ask("handle tail")["handle"]
                 assert ask("call main")["value"] == 42
-                for rev, (kind, size) in enumerate([("i32",257), ("u8",1), ("u16",512)],1):
+                edits = [("i32",257), ("u8",1), ("u16",512), ("u16",513), ("u16",769), ("u16",768)]
+                for rev, (kind, size) in enumerate(edits,1):
                     data = source(kind,size)
                     src.write_text(data)
                     assert ask(f"reload {rev}")["revision"] == rev+1
@@ -261,9 +266,11 @@ i32 main(){{return prefix()+tail(511);}}
                     assert ask("call "+target+" 510")["value"] == 510
                     trap = ask("call "+target+" 512",False)
                     assert trap["trap"] == "T0006" and data[trap["start"]:trap["end"]] == "a[n]", trap
-                    src.write_text(source(kind,513))
+                    src.write_text(source(kind,1025))
                     rejected = ask(f"reload {rev+1}",False)
-                    assert rejected["revision"] == rev+1 and rejected["diagnostics"][0]["code"] == "E0200"
+                    issue, = rejected["diagnostics"]
+                    assert rejected["revision"] == rev+1 and issue["code"] == "E0200"
+                    assert (issue["resource"], issue["limit"], issue["requested"]) == ("cells-per-array",1024,1025)
                     assert ask("call "+target+" 511")["value"] == 41
     print("Live wide arrays preserved rank identity, handles, bounds spans and rollback")
 

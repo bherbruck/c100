@@ -411,7 +411,7 @@ const i32 STRUCT_BASE = ENUM_BASE + TOKEN_CELLS;
 // In pointer payloads the gap below arrays identifies structural tags.
 const i32 POINTER_TAG = STRUCT_BASE + TOKEN_CELLS;
 const i32 ARRAY_BASE = POINTER_TAG + 8192;
-// A fixed array stores the high length bit in the element rank and
+// A fixed array stores the high length bits in its interned row and
 // the low eight bits of length minus one below it. The largest record
 // element code still fits below SLICE_BASE.
 const i32 SLICE_BASE = 900000000;
@@ -1179,11 +1179,13 @@ i32 addressType(i32 access, i32 item) {
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
 
-// Nested sequences and arrays of length 257..512 carry an interned
+// Nested sequences and arrays of length 257..1024 carry an interned
 // element rank. Both bands lie above primitives and below task IDs.
 // Pointer payloads use these same ranks shifted past the record band.
 // This table follows tag origins in path scratch and outlives block-local
-// C typedefs. Hashing only selects a chain. Compare exact type IDs.
+// C typedefs. Each row stores an element ID and the high bits of length
+// minus one (zero for ordinary rows). The one-based chain link needs
+// 14 bits for 8192 rows. Compare both keys even on a hash collision.
 const i32 ROW_TYPES = 270336;
 const i32 ROW_BUCKETS = 286720;
 const i32 ROW_COUNT = 303104;
@@ -1192,29 +1194,30 @@ const i32 ROW_COUNT = 303104;
 // must never establish checked signature equality.
 const i32 TAG_LAYOUTS = ROW_COUNT + 1;
 const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
-i32 rowRank(i32 k) {
+i32 rowRank(i32 k,i32 high) {
     // Callback elements have negative declaration IDs. Hash the
     // magnitude, retaining the signed ID for equality and unpacking.
     i32 key=k;
     if (k<0) { key= -k; }
-    i32 bucket=ROW_BUCKETS+(key%16384+key/16384*257)%16384;
+    i32 bucket=ROW_BUCKETS+(key%16384+key/16384*257+high*521)%16384;
     i32 link=io_get(PATH_BYTES,bucket);
     while (link!=0) {
         i32 row=ROW_TYPES+2*(link-1);
-        if (io_get(PATH_BYTES,row)==k) { return 511+link; }
-        link=io_get(PATH_BYTES,row+1);
+        i32 chain=io_get(PATH_BYTES,row+1);
+        if (io_get(PATH_BYTES,row)==k && chain/16384==high) { return 511+link; }
+        link=chain%16384;
     }
     i32 n=io_get(PATH_BYTES,ROW_COUNT);
     if (n>=8192) { exhausted(at(),CAP_ROW_TYPES,8192,n+1); }
     set(PATH_BYTES,ROW_TYPES+2*n,k);
-    set(PATH_BYTES,ROW_TYPES+2*n+1,io_get(PATH_BYTES,bucket));
+    set(PATH_BYTES,ROW_TYPES+2*n+1,high*16384+io_get(PATH_BYTES,bucket));
     set(PATH_BYTES,bucket,n+1);
     set(PATH_BYTES,ROW_COUNT,n+1);
     return 512+n;
 }
 
 i32 packElement(i32 k) {
-    if (arrayType(k)) { return rowRank(k); }
+    if (arrayType(k)) { return rowRank(k,0); }
     if (k < 0) { return CALLBACK_BASE - k; }
     return k;
 }
@@ -1229,9 +1232,12 @@ i32 arrayElement(i32 k) {
     if (wideArray(k)) { rank=rank-8192; }
     return unpackElement(rank);
 }
-#pure i32 arrayLength(i32 k) {
+i32 arrayLength(i32 k) {
     i32 n=(k-ARRAY_BASE)%256+1;
-    if (wideArray(k)) { return n+256; }
+    if (wideArray(k)) {
+        i32 row=(k-ARRAY_BASE)/256-WIDE_RANK;
+        return n+256*(io_get(PATH_BYTES,ROW_TYPES+2*row+1)/16384);
+    }
     return n;
 }
 i32 element(i32 k) {
@@ -1240,9 +1246,9 @@ i32 element(i32 k) {
     return arrayElement(k);
 }
 
-// The rank band selects the high bit of length minus one. Keep the
+// The wide rank carries the upper bits of length minus one. Keep the
 // storage budget distinct from the containing record's layout budget.
-const i32 ARRAY_CELLS = 512;
+const i32 ARRAY_CELLS = 1024;
 // The largest standalone record temporary must fit with its identifier.
 // Additional temporaries in the same function still count independently.
 const i32 TEMP_SLOTS = 1024;
@@ -1274,7 +1280,10 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
         inner=arrayElement(inner);
     }
     if (count > ARRAY_CELLS / cells(elem)) { exhausted(t,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,count*cells(elem)); }
-    if (count>256) { return ARRAY_BASE + (8192+rowRank(elem))*256 + count-257; }
+    if (count>256) {
+        i32 rank=8192+rowRank(elem,(count-1)/256);
+        return ARRAY_BASE + rank*256 + (count-1)%256;
+    }
     return ARRAY_BASE + packElement(elem) * 256 + count - 1;
 }
 
@@ -1359,7 +1368,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     return k;
 }
 
-// A materializable payload costs at most 1023 record cells plus
+// A materializable payload costs at most 1024 array cells plus
 // 32 discriminants. The two larger codes store the heavier alternative
 // of a declaration-only tag. Follow that edge alone on a cache hit, so
 // a shared binary DAG costs at most one depth-bounded walk per edge.
@@ -10760,7 +10769,7 @@ void vmDescriptor(i32 top, i32 address, i32 length) {
     set(VM_HIGH,top,0);
 }
 
-#pure i32 vmExtent(i32 ty) {
+i32 vmExtent(i32 ty) {
     if (pointer(ty)) { ty = pointee(ty); }
     if (arrayType(ty)) { return arrayLength(ty); }
     return 1;
@@ -34694,7 +34703,7 @@ i32 irExtent(i32 k, i32 storage) {
 i32 irCellAddress(i32 k, i32 storage, i32 index) {
     if (sliceType(k)) { storage = irSlicePart(storage,0); }
     // The bounds check uses elements. Scale only after that check,
-    // when the entire checked array layout fits in 512 cells.
+    // when the entire checked array layout fits in 1024 cells.
     i32 stride = irCells(element(k));
     if (stride > 1) {
         i32 scaled = irFresh();
@@ -51766,7 +51775,7 @@ void nativeRuntime4() {
 
 // A descriptor stores a checked stack index in the high half and
 // an element count in the low half. Views only narrow a borrowed
-// array. The type checker caps each array at 512 cells, so offsets
+// array. The type checker caps each array at 1024 cells, so offsets
 // after the full unsigned comparison fit in the guest index type.
 // Forward copies permit extraction from a temporary into its prefix.
 void nativeStorage0() {
