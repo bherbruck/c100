@@ -939,6 +939,10 @@ exercise_cli() {
         # The compiler edit benchmark makes one separate --compiler call.
         # Include the cache hit and the two rejected true/false optimizer
         # selections. Each consults llc before resolving an optimizer.
+        # Proof issuance and the plain guarded check each verify one
+        # receipt. Both pinned JSON checks verify the entry and summary.
+        baseProjectPlans=36+1+1+2*2
+        print projectPlans, "project plans,", cachePlans, "cache plans"
         if (bad || editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
@@ -947,7 +951,7 @@ exercise_cli() {
             issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
             issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+1+2 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=baseProjectPlans+synchronous+asynchronous+1+2 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||
