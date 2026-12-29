@@ -2732,9 +2732,11 @@ bin/c100 self-rebuild -o ../c100-next
 
 The C100 command planner requests three compiler generations. The
 first two use the shipped `compiler/seed.c100`. Stage 1 may differ
-after an emitter change. Stage 2 compiles `tools/pack-ir.c100` and
-uses the resulting program and LLVM module to [regenerate the checked
-runtime functions](seed-parallel-map.md#regenerate-the-checked-functions)
+after an emitter change. This temporary compiler uses `llc -O=0`,
+translates the staged seed once and is discarded. Both fixed-point
+generations use `llc -O=2` independently. Stage 2 compiles
+`tools/pack-ir.c100` and uses the resulting program and LLVM module to
+[regenerate the checked runtime functions](seed-parallel-map.md#regenerate-the-checked-functions)
 inside a private copy of the compiler. The entire regenerated file
 must match the original before it becomes the input to stage 3.
 Stage 3 builds its own generator, repeats the regeneration and verifies
@@ -2773,7 +2775,7 @@ destination components and existing outputs are rejected. Both modes
 return status 2 on failure and discard private intermediate files.
 
 The build uses the package utilities listed below, Linux `/proc`,
-`llc -O=2` and `ld`. Set `C100_LLC` and `C100_LD` to absolute tool paths
+`llc` and `ld`. Set `C100_LLC` and `C100_LD` to absolute tool paths
 or names on a trusted PATH. By default no `opt` pass runs. The adapter copies
 the installed shell scripts as source. Keep inputs stable throughout
 the build. Rebuilding assumes a trusted starting compiler, planner,
@@ -2788,13 +2790,10 @@ bin/c100 self-rebuild --opt 2 -o ../c100-fast
 
 This mode runs LLVM `default<O2>` before code generation for the
 compiler in stages 2 and 3. It compares the optimized IR as well as
-the original IR, objects and executables. The temporary first
-generation uses `llc -O=0` in this mode. It incorporates changed
-platform helpers, translates the staged seed once and is discarded.
-Both fixed-point generations still run through `opt` and `llc -O=2`
-independently. Tools retain their original build pipeline. This option
-only affects the compiler executable. It leaves application optimization
-settings and the standard `dist` recipe unchanged.
+the original IR, objects and executables. Stage 1 and the tools use the
+same settings as an ordinary rebuild. This option only affects the
+compiler executable. Application optimization settings and the standard
+`dist` recipe stay unchanged.
 
 Use absolute paths to matching `C100_LLC` and `C100_OPT` or put
 `llc` and its sibling `opt` on an absolute PATH. Missing, disabled or
@@ -2886,7 +2885,8 @@ linker and target. Comparison does not authenticate a download.
 The shell selects the local direct compiler if present. Otherwise it
 starts with the full installation's self-hosted stage 3. The compiler
 translates `compiler/seed.c100`, then its output translates that source
-again. Both generations must match in IR, object and executable bytes.
+again. This two-generation recipe uses `llc -O=2` for both compilers.
+Both generations must match in IR, object and executable bytes.
 The second compiler builds the command planner from
 `tools/direct.c100` and tests its selection of a locked optimized run.
 Before publication, the staged command runs all 26 installed acceptance

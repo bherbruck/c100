@@ -208,18 +208,16 @@ assemble() {
     [ -s "$1.ll" ] || fail "missing LLVM IR $1"
     module=$1.ll
     level=2
-    # In the planner's optimized profile, stage 1 runs just once to
-    # translate the staged seed. Only stages 2 and 3 enter the fixed
-    # point comparison. Keep the tool and archive recipes unchanged.
-    if [ -n "$optimizer" ]; then
-        case $1 in
-            "$work/stage1") level=0 ;;
-            "$work/stage2"|"$work/stage3")
-                "$optimizer" '-passes=default<O2>' -S -o - - < "$module" > "$1.opt.ll" ||
-                    fail 'compiler optimization failed'
-                module=$1.opt.ll
-                [ -s "$module" ] || fail 'empty optimized compiler module' ;;
-        esac
+    # The three-stage plan uses stage 1 just once to translate the
+    # staged seed. A two-generation repack compares its first compiler
+    # too, so it must retain the release flags for both generations.
+    if [ "$1" = "$work/stage1" ]; then
+        level=0
+    elif [ -n "$optimizer" ] && { [ "$1" = "$work/stage2" ] || [ "$1" = "$work/stage3" ]; }; then
+        "$optimizer" '-passes=default<O2>' -S -o - - < "$module" > "$1.opt.ll" ||
+            fail 'compiler optimization failed'
+        module=$1.opt.ll
+        [ -s "$module" ] || fail 'empty optimized compiler module'
     fi
     "$llc" -filetype=obj "-O=$level" -o "$1.o" - < "$module"
     [ -f "$1.o" ] && [ ! -L "$1.o" ] && [ -s "$1.o" ] || fail "missing object $1"
