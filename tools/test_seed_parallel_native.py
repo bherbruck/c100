@@ -5388,12 +5388,30 @@ def pair_equivalence(pack, source):
     inputs.append(b"!"*262143 + b"\n")
     # Check every packed word in the installed source independently.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
-    blocks = re.findall(rb"((?:^    //\|[^\n]*\n)+)((?:    irBlob\([0-9,]+\);\n)+)", seed, re.M)
-    assert blocks
-    assert sum(body.count(b"irBlob(") for _, body in blocks) == seed.count(b"    irBlob(")
-    for lines, body in blocks:
+    calls = rb"((?:    irBlob\([0-9,]+\);\n)+)"
+    blocks = re.findall(rb"((?:^    //\|[^\n]*\n)+)" + calls, seed, re.M)
+    grouped = re.findall(rb"^    /\*\|\n(.*?)^    \|\*/\n" + calls, seed, re.M | re.S)
+    assert blocks and grouped
+    assert len(grouped) == len(re.findall(rb"^    //\+[a-z]{4}\n", seed, re.M))
+    assert sum(body.count(b"irBlob(") for _, body in blocks + grouped) == seed.count(b"    irBlob(")
+    for lines, body in blocks + [(block(raw_text), body) for raw_text, body in grouped]:
         encoded = b"".join(int(n).to_bytes(8, "little") for n in re.findall(rb"[0-9]+", body))
         assert block(expand(encoded.rstrip(b"\0"))) == lines
+    opening, closing = b"    /*|\n", b"    |*/\n"
+    for text in (b"\n", b"ret void\n\n", b"!"*262143 + b"\n"):
+        source_block = opening + text + closing
+        packed = source_block + canonical(text)[len(block(text)):]
+        assert command([pack], source_block) == packed
+        assert command([pack], packed) == packed
+        assert command([pack, "--check"], packed) == b""
+        assert command([pack, "--check"], packed.replace(b"irBlob(", b"irBlob(0,", 1), 1) == b""
+    for broken in (opening, opening + closing, opening[:-1] + b"x\n" + closing,
+                   opening + b"x\n" + closing[:-1], opening + b"x" + closing,
+                   opening + b"!"*262144 + b"\n" + closing,
+                   opening + b"\t\n" + closing, opening + b"x\x7f\n" + closing,
+                   opening + b"a*/b\n" + closing, opening + b"/*\n" + closing):
+        assert command([pack], broken, 2) == b""
+        assert command([pack, "--check"], broken, 2) == b""
     expected = sep.join(map(canonical, inputs))
     assert command([pack], sep.join(map(block, inputs))) == expected
     assert command([pack], expected) == expected

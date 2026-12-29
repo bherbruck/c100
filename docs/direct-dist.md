@@ -436,7 +436,7 @@ that need formatting on stderr.
 
 ## Edit LLVM templates
 
-The compiler keeps runs of literal LLVM lines in comments beginning with
+The compiler keeps handwritten LLVM lines in comments beginning with
 four spaces and `//|`. Everything after the marker, including the newline,
 is literal printable ASCII. To edit a run, change those lines, then
 regenerate the adjacent calls with the C100 tool. From the package root
@@ -451,6 +451,18 @@ ld -static -e _start --build-id=none -o build/pack build/pack.o
 build/pack < compiler/seed.c100 > build/refreshed.c100
 build/pack --check < build/refreshed.c100
 ```
+
+Generated C100 functions use a single block comment per group. The
+opening line contains four spaces followed by `/*|` and the closing
+line contains four spaces followed by `|*/`. Both lines include a
+final line feed. The intervening LLVM text retains its original line
+feeds. The packer rejects embedded comment delimiters, empty blocks,
+nonprinting characters other than line feeds and missing terminators.
+
+The single-input check decodes the comment as the input to the packer.
+The two-input check regenerates that text and the calls from the compiled
+C100 definitions. It also accepts the old line format as input for
+regeneration. Use the packer built from the same checkout as the compiler.
 
 Review the refreshed file before replacing the source. Each run supports
 at most 262,144 bytes. Remove the generated calls along with a deleted

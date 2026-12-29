@@ -4632,16 +4632,61 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     return n;
 }
 
-void renderPolicy(i32 n) {
-    i32 i=0;
-    while (i<n) {
-        if (i==0 || io_get(0,i-1)==10) {
-            put(32);put(32);put(32);put(32);
-            put(47);put(47);put(124);
+// The generated functions share one multiline comment per group.
+// Delimiter lines are exactly eight bytes including the newline.
+// Reject embedded comment delimiters even in quoted LLVM strings.
+bool policyBlock(i32 p) {
+    return indent(p) && io_read(p+4)==47 && io_read(p+5)==42 && io_read(p+6)==124;
+}
+
+bool boundary(i32 a,i32 b) {
+    return (a==42 && b==47) || (a==47 && b==42);
+}
+
+void blockMark(bool opening) {
+    put(32);put(32);put(32);put(32);
+    if (opening) { put(47);put(42);put(124); }
+    else { put(124);put(42);put(47); }
+    put(10);
+}
+
+// With no policy module, reconstruct the encoded calls directly from
+// the comment bytes. During regeneration validate and skip the old
+// block without overwriting the newly compiled bytes in bank zero.
+i32 readBlock(i32 p,i32 limit,bool copyBytes) {
+    if (p+8>limit || io_read(p+7)!=10) { return -1; }
+    p=p+8;
+    i32 start=p;
+    i32 prior=10;
+    while (p<limit) {
+        i32 c=io_read(p);
+        if (prior==10 && c==32 && p+8<=limit && indent(p) &&
+            io_read(p+4)==124 && io_read(p+5)==42 && io_read(p+6)==47 && io_read(p+7)==10) {
+            if (p==start) { return -1; }
+            return p-start;
         }
-        put(io_get(0,i));
+        if (p-start>=262144 || (c!=10 && (c<32 || c>126)) || boundary(prior,c)) { return -1; }
+        if (copyBytes) { i32 ignored=io_set(0,p-start,c); }
+        prior=c;
+        p=p+1;
+    }
+    return -1;
+}
+
+bool renderPolicy(i32 n) {
+    if (n<=0 || io_get(0,n-1)!=10) { return false; }
+    blockMark(true);
+    i32 i=0;
+    i32 prior=10;
+    while (i<n) {
+        i32 c=io_get(0,i);
+        if (boundary(prior,c)) { return false; }
+        put(c);
+        prior=c;
         i=i+1;
     }
+    blockMark(false);
+    return true;
 }
 
 i32 main() {
@@ -4668,7 +4713,8 @@ i32 main() {
         limit=io_get(1,2);
     }
     while (p<limit && io_read(p)>=0) {
-        if (!literal(p) && policy==0) {
+        bool grouped=policyBlock(p);
+        if (!literal(p) && !grouped && policy==0) {
             if (policyMode()) {
                 policy=policyMarker(p);
                 if (policy!=0) {
@@ -4690,9 +4736,13 @@ i32 main() {
         i32 n=0;
         if (policy!=0) {
             n=policyBytes(p,policy,view_mut(starts,0,139));
-            if (n<0) { return 2; }
-            renderPolicy(n);
+            if (n<0 || !renderPolicy(n)) { return 2; }
             policy=0;
+            if (grouped) {
+                i32 prior=readBlock(p,limit,false);
+                if (prior<0) { return 2; }
+                p=p+16+prior;
+            }
             while (literal(p)) {
                 while (io_read(p)!=10) {
                     if (io_read(p)<0) { return 2; }
@@ -4700,8 +4750,15 @@ i32 main() {
                 }
                 p=p+1;
             }
+        } else {
+            if (grouped) {
+                n=readBlock(p,limit,true);
+                if (n<0 || !renderPolicy(n)) { return 2; }
+                p=p+16+n;
+            }
         }
         while (literal(p)) {
+            if (grouped) { return 2; }
             i32 start=p+7;
             while (p<start) { put(io_read(p)); p=p+1; }
             while (true) {
