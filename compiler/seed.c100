@@ -30257,8 +30257,16 @@ u64 ivUpperFact(i32 test,bool yes,i32 ref,u64 ceiling,i32 depth) {
     }
     if (op!=60 && op!=LE) { return ceiling; }
     if (!yes) { i32 tmp=a; a=b; b=tmp; }
-    if (a!=ref || !ivExactPositive(b)) { return ceiling; }
-    u64 n=ivUnsigned(b);
+    if (a!=ref) { return ceiling; }
+    u64 n=0;
+    if (ivExactPositive(b)) { n=ivUnsigned(b); }
+    else {
+        // A checked widening conversion retains its original unsigned
+        // snapshot. In i < cast<usize>(byte) the upper bound is 254.
+        if (a==b || ivTerm(a,0)!=IV_VAR || integerWidth(ivTerm(a,4))<=0 ||
+            ivTerm(b,0)!=IV_VAR || integerWidth(ivTerm(b,4))<=0) { return ceiling; }
+        n=literalLimit(ivTerm(b,4),0);
+    }
     if (n!=0 && ((op==60)==yes)) { n=n-1; }
     if (n<ceiling) { return n; }
     return ceiling;

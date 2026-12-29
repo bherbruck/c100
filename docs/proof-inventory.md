@@ -953,6 +953,24 @@ stage zero. All six pass the independent graph checks above. Of
 The remaining differences are 75 stage-zero-only proofs and 52
 standalone-only proofs.
 
+### Unsigned dimensions in the matrix benchmark
+
+If `i<dim` and `dim` is a checked widening of an unsigned byte,
+the original type bounds `dim` by 255 and `i` by 254. The standalone
+checker now uses that type bound on an exact snapshot. It still
+requires the comparison on the selected path. The tests change either
+operand, skip the comparison, allow equality or widen the source type
+and check that the first unsafe operation remains guarded.
+
+On `bench/combined.c100` at `fffcabb6`, this raises standalone proofs
+from 29 to 35 of 56. The six additional formulas for the two index
+expressions pass the same independent satisfiability and implication
+checks. Across the six benchmark inputs with ordinary reports,
+standalone proves 617 of 771 visits and stage zero proves 597.
+Every stage-zero proof has a standalone match. The two inputs that
+require explicit foreign adapters still produce the expected refusal.
+The frozen compiler input retains the preceding counts.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and

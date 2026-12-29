@@ -2101,6 +2101,13 @@ i8 high(i64 x){if(x< -1289||x>1280){return 0;}return cast<i8>(x/10);}
 i8 lower(i64 x){if(x< -1290||x>1279){return 0;}return cast<i8>(x/10);}
 i8 replace(i64 x,i64 y){if(x< -1289||x>1279){return 0;}x=y;return cast<i8>(x/10);}
 i8 negativeQuot(i64 x){if(x< -1289||x>1279){return 0;}return cast<i8>(x/ -10);}
+usize matrix(usize i,u8 d,usize j){usize dim=cast<usize>(d);if(i>=dim||j>=dim){return 0;}return 2+i*dim+j;}
+usize staleDim(usize i,u8 d,usize other){usize dim=cast<usize>(d);if(i>=dim){return 0;}dim=other;return 2+i*dim;}
+usize staleI(usize i,u8 d,usize other){usize dim=cast<usize>(d);if(i>=dim){return 0;}i=other;return 2+i*dim;}
+usize wideDim(usize i,usize dim){if(i>=dim){return 0;}return 2+i*dim;}
+usize weakDim(usize i,u8 d,bool run){usize dim=cast<usize>(d);if(run&&i>=dim){return 0;}return 2+i*dim;}
+u8 byteStep(usize i,u8 d){if(i>=cast<usize>(d)){return 0;}return cast<u8>(i+1);}
+u8 weakStep(usize i,u8 d){if(i>cast<usize>(d)){return 0;}return cast<u8>(i+1);}
 i8 signed(i64 x,i64 d){return cast<i8>(x/d% -128);}
 i8 trap(i64 x,i64 d){return cast<i8>(x/d%129);}
 u64 wide(u64 x){if(x>=9223372036854775808){return 0;}return x*2;}
@@ -2124,6 +2131,10 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
                        "skipped", "stale", "badLink", "below", "trap", "wideBad"):
                 assert rows(data, fn)[-1]["enforcement"] == mode, fn
             assert [g["status"] for g in rows(data, "linked")] == ["proved", "proved"]
+            assert [g["status"] for g in rows(data, "matrix")] == ["proved"] * 4
+            assert [g["status"] for g in rows(data, "byteStep")] == ["proved"] * 3
+            for fn in ("staleDim", "staleI", "weakDim", "wideDim", "weakStep"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
             for fn in ("signed", "one", "hiword", "sbyte"):
                 assert rows(data, fn)[-1]["status"] == "proved", fn
             assert rows(data, "one")[1]["enforcement"] == mode
@@ -2137,6 +2148,8 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
                  "weakLink 1073741824 1073741824", "unsafe -1073741825 -1073741825",
                  "weak 1073741824", "tooLow -1073741825", "weakOr 1073742336",
                  "skipped 1073742336 false", "stale 512 1073742336", "badLink 1073741824 1 2147483647",
+                 "staleDim 2 3 9223372036854775808", "staleI 1 2 9223372036854775808",
+                 "weakDim 9223372036854775808 2 false", "wideDim 2 9223372036854775808", "weakStep 255 255",
                  "one -9223372036854775808", "large 128 1", "badWidth 128 1", "minWidth 128 1",
                  "neg -1", "high 1280", "lower -1290", "replace 0 1280", "negativeQuot -1280",
                  "below -1073741824", "trap 128 1", "wideBad 9223372036854775808",
@@ -2144,7 +2157,7 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
         runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
                                timeout=15) for cc in (cli, zero)]
         assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
-        cast_traps = ("trap", "large", "badWidth", "minWidth", "neg", "high", "lower", "replace", "negativeQuot")
+        cast_traps = ("weakStep", "trap", "large", "badWidth", "minWidth", "neg", "high", "lower", "replace", "negativeQuot")
         code = b"T0009" if call.split()[0] in cast_traps else b"T0002" if call == "narrow 1 0" else b"T0001"
         trap = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
         assert trap, call
@@ -2156,8 +2169,9 @@ u64 wideBad(u64 x){if(x>9223372036854775808){return 0;}return x*2;}
                              ("cast<i32>(narrow(1,0))", "x/d", b"T0002"),
                              ("cast<i32>(one(-9223372036854775808))", "x% -1", b"T0001"),
                              ("cast<i32>(negativeQuot(-1280))", "cast<i8>(x/ -10)", b"T0009"),
+                             ("cast<i32>(weakStep(255,255))", "cast<u8>(i+1)", b"T0009"),
                              ("cast<i32>(trap(128,1))", "cast<i8>(x/d%129)", b"T0009")):
-        start = source.index(site)
+        start = source.rindex(site) if "weakStep(" in expr else source.index(site)
         result = traps(source + "i32 main(){return " + expr + ";}", code)
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
