@@ -347,13 +347,17 @@ static unsigned expr(Builder *b, Node *n) {
     case N_PARALLEL: {
         unsigned params=slots(b,5);
         Node *in=n->args, *out=in->next, *job=out->next;
-        a=expr(b,in);
+        /* A named array contributes only its address and extent. Keep
+         * ordinary slice arguments and the explicit count in source order. */
+        a=view(b,in);
         emit(b,in,K_COPY,params,a,0,2);
-        a=expr(b,out);
+        a=view(b,out);
         emit(b,out,K_COPY,params+2,a,0,2);
         unsigned fn=expr(b,job);
-        a=expr(b,job->next);
-        emit(b,job->next,K_COPY,params+4,a,0,1);
+        if (job->next) {
+            a=expr(b,job->next);
+            emit(b,job->next,K_COPY,params+4,a,0,1);
+        } else emit(b,n,K_CONST,params+4,0,0,1);
         if (n->type->kind==TY_RESULT) {
             /* Return the first cancelled index, or count if committed.
              * Form the Result tag in ordinary checked IR for both engines. */
