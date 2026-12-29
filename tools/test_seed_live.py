@@ -1906,6 +1906,43 @@ def project_source_words(folder, backend=()):
                     assert ask("call main")["value"] == int(digit)
 
 
+def project_column_moves(folder, backend=()):
+    """Relocate checked imports across short circuits, casts, guards and calls."""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        entry = root / "main.c100"
+        dep = root / "dep.c100"
+        leaf = root / "leaf.c100"
+        cli = folder / "bin/c100"
+        base = ("module app; import dep; i32 pad(){return 1;} "
+                "i32 go(i32 n){return dep.use(n)+pad();} i32 main(){return go(2);}")
+        source = ("module dep; import leaf; pub i32 use(i32 n){"
+                  "if(n==0||8/n>4){return 0;} #check(n!=3);"
+                  "return leaf.sum(cast<u8>(n));}")
+        dep.write_text(source)
+        leaf.write_text("module leaf; pub i32 sum(u8 x){return cast<i32>(x)+39;}")
+        entry.write_text(base)
+        with live_session(cli, "--project", root, *backend) as ask:
+            assert ask("call main")["value"] == 42
+            for rev, (expr, value) in enumerate((("1+2", 3), ("1", 1), ("(1)", 1),
+                                                 ("1+2+3", 6), ("2", 2)), 1):
+                entry.write_text(base.replace("return 1;", f"return {expr};"))
+                row = ask(f"reload {rev}")
+                assert row["revision"] == rev+1 and row["semantic_checked"] == 1, row
+                assert row["semantic_reused"] == row["reused"] == 4, row
+                assert ask("call main")["value"] == 41+value
+                assert ask("call go 0")["value"] == value
+                assert ask("call go 1")["value"] == value
+                trap = ask("call go 3", False)
+                assert trap["origin"] == "dep" and trap["trap"] == "T0003", trap
+                assert source[trap["start"]:trap["end"]] == "#check(n!=3);", trap
+                dep.write_text(source.replace("leaf.sum", "leaf.missing"))
+                refused = ask(f"reload {rev+1}", False)
+                assert refused["revision"] == rev+1 and refused["diagnostics"][0]["code"] == "E0301"
+                assert ask("call main")["value"] == 41+value
+                dep.write_text(source)
+
+
 def scalar_project_reuse(folder, backend=()):
     """Relocate unchanged scalar callers through both root and dependency edits."""
     cli = folder / "bin/c100"
@@ -2377,6 +2414,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
         guarded_project(folder, backend)
         project_source_words(folder, backend)
         scalar_project_reuse(folder, backend)
+        project_column_moves(folder, backend)
         floating_project_reuse(folder, backend)
         floating_project_reuse(folder, backend, guarded=True)
         large_project_scopes(folder, backend)

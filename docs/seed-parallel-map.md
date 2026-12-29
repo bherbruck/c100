@@ -618,7 +618,11 @@ The compiler-only `//+edir` block takes the interface, action, offset
 and value with no callbacks. It checks editor and MCP operation
 permissions and byte access to the 64 MiB product buffer before the
 adapter dispatches a request. Rejected requests exit with status 2.
-Other compiler and live actions continue through their own handlers.
+For single-file and project live workers the same policy selects
+[range copies](direct-dist.md) for actions 43 through 47. The adapter
+still checks that the candidate is distinct from the active image and
+that both ranges fit. Other compiler and live actions continue through
+their own handlers.
 In particular, proof replay still reads evidence through action 21,
 which is a byte store only for the editor and MCP servers.
 

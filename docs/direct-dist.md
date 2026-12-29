@@ -2081,6 +2081,14 @@ branch targets and token operands separately, resolves call targets
 again and updates the instruction count after processing the copy.
 The normal checked emitter handles large shifts and older adapters.
 
+Single files and projects, including locked graphs, can use these
+checked copies. Both workers copy into a private candidate and rebuild
+reverse call edges. A failed edit leaves the published image intact.
+The complex import cache selects its page snapshot before checking
+bodies, only when neither scalar nor mixed reuse is available. In
+that mode there is no checked body copy. Raw lexical copies still
+register touched pages before the cache decision.
+
 C100 chooses the ranges, adjusts byte offsets and rebuilds bindings.
 For shifts beyond 4,095 rows in either direction or an older adapter
 that rejects the packed index, it retains the original overlap-safe
