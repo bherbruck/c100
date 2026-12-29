@@ -283,7 +283,7 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
             save(FAIL_SCOPE,0);
             save(FAIL_ARENA,0);
         }
-        syntaxRetry(reg(MODULE_ID));
+        if (reg(RETRY_SYNTAX)!=0) { syntaxRetry(reg(MODULE_ID)); }
         if (reg(RETRY_SYNTAX)==RETRY_TASK && reg(FAIL_REASON)!=0) {
             code=400;
             begin=reg(FAIL_START);
@@ -3771,7 +3771,7 @@ i32 construct(i32 t, i32 s) {
             expect(58);
             i32 hint=0;
             if (field!=0) { hint=valueType(field); }
-            i32 value = tree(1,hint,0,0);
+            i32 value = contextTree(1,hint,0,0,hint);
             if (field == 0 || equal(field, name) != 1) {
                 fail(400, start(name), finish(at() - 1));
             }
@@ -3811,7 +3811,7 @@ i32 arrayLiteral(i32 hint) {
     i32 firstTypeHint = INT;
     i32 n = 0;
     while (true) {
-        i32 item = tree(1,itemHint,0,0);
+        i32 item = contextTree(1,itemHint,0,0,itemHint);
         if (handle(valueType(item)) || pointer(valueType(item)) || sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { storageError(item); }
         n = n + 1;
         if (head == 0) { head = item; }
@@ -4498,7 +4498,7 @@ i32 makeView(i32 t,i32 callee) {
     i32 n = 0;
     if (peek() != 41) {
         while (true) {
-            i32 arg = tree(1,0,0,0);
+            i32 arg = contextTree(1,0,0,0,0);
             n = n + 1;
             if (n == 1) {
                 set(LEFT, t, arg);
@@ -4702,10 +4702,10 @@ i32 variant(i32 t,i32 hint) {
         i32 expected=payloadHint(k,hint);
         expect(40);
         i32 payload = 0;
-        if (peek() != 41) { payload = tree(1,expected,0,0); }
+        if (peek() != 41) { payload = contextTree(1,expected,0,0,expected); }
         while (peek() == 44) {
             advance();
-            i32 extra = tree(1,0,0,0);
+            i32 extra = contextTree(1,0,0,0,0);
             payload = 0;
         }
         expect(41);
@@ -5014,7 +5014,7 @@ i32 allocation(i32 t,i32 hint) {
         i32 item=pointee(hint);
         if (arrayType(item) || tagged(item)) { initial=item; }
     }
-    i32 a = tree(1,initial,0,0);
+    i32 a = contextTree(1,initial,0,0,initial);
     expect(41);
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
@@ -5121,7 +5121,7 @@ i32 pointerExpr(i32 t,i32 expectedSlot) {
     if (exclusive && sharedViewHead(at())) {
         i32 previous = reg(LOAN_PLACE);
         save(LOAN_PLACE,-1);
-        a = tree(7,0,0,0);
+        a = contextTree(7,0,0,0,0);
         deferred = reg(LOAN_PLACE);
         save(LOAN_PLACE,previous);
         if (kind(a) == INDEX) {
@@ -5129,7 +5129,7 @@ i32 pointerExpr(i32 t,i32 expectedSlot) {
             i32 hint = valueType(index);
             if (hint != INT && hint != USIZE && hint != PENDING_TRY) { reject(400,index); }
         }
-    } else { a = tree(7,0,0,0); }
+    } else { a = contextTree(7,0,0,0,0); }
     i32 ty = valueType(a);
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
@@ -5256,7 +5256,7 @@ i32 pauseExpr(i32 t, i32 name) {
     }
     expect(40);
     if (timer) {
-        i32 ticks = tree(1,0,0,0);
+        i32 ticks = contextTree(1,0,0,0,0);
         set(LEFT, t, ticks);
         if (peek() == 44) { reject(400, name); }
     }
@@ -5300,6 +5300,13 @@ i32 taskExpr(i32 t) {
         i32 height=syntaxTree(7);
         typeFailure(reason,start(t),finish(at()-1));
     }
+    // A second prefix cannot denote a handle or a call. Check its
+    // complete syntax (including the input depth bound) before lookup,
+    // and report the same operand as the outermost task expression.
+    if (taskPrefix(name)) {
+        i32 height=syntaxTree(7);
+        typeFailure(NEED_HANDLE_EXPRESSION,start(name),finish(at()-1));
+    }
     if (launch) { includeEffects(reg(CURRENT), 16); }
     else {
         includeEffects(reg(CURRENT), 8);
@@ -5312,7 +5319,7 @@ i32 taskExpr(i32 t) {
             return pauseExpr(t, name);
         }
     }
-    i32 a = tree(7,0,0,0);
+    i32 a = contextTree(7,0,0,0,0);
     i32 ty = valueType(a);
     set(END, t, finish(at() - 1));
     if (kind(a) != ID && kind(a) != 40) { sourceTypeError(a,NEED_HANDLE_EXPRESSION); }
@@ -5686,7 +5693,7 @@ i32 parallelBatch(i32 t) {
                 save(BATCH_SOURCE,last);
             }
         }
-        i32 a = tree(1,0,0,0);
+        i32 a = contextTree(1,0,0,0,0);
         if (count==1) {
             save(BATCH_VIEW,priorView);
             save(BATCH_SOURCE,priorSource);
@@ -5968,6 +5975,9 @@ i32 primary(i32 hint,i32 groups,i32 prior,i32 diagnostic) {
             i32 child=contextTree(7,operandHint,groups,prior,context);
             set(RIGHT, t, child);
             if (k == 33) {
+                // A plain integer cannot be a boolean. Diagnose the
+                // innermost operand before an outer conversion fails.
+                if (reg(CLAUSE)==0 && kind(child)==INT) { rejectConversion(child,BOOL,INT); }
                 // A contract's ! operand must already be boolean.
                 // Deferring this check to emission hides its type
                 // error behind a forbidden expression on the right.
@@ -6099,10 +6109,10 @@ i32 namedValue(i32 t,i32 s) {
 // Only a complete argument can borrow a local callable. Forwarded
 // parameters keep their original context. No reborrowing or storage.
 i32 argument(i32 param) {
-    if (param == 0) { return tree(1,0,0,0); }
+    if (param == 0) { return contextTree(1,0,0,0,0); }
     i32 expected = namedType(param);
     if (!callbackRef(expected)) {
-        i32 arg=tree(1,expected,0,0);
+        i32 arg=contextTree(1,expected,0,0,expected);
         // Diagnose the argument before checking the enclosing result.
         // Preserve deferred callback checks when only aliases differ.
         i32 ty=valueType(arg);
@@ -6117,7 +6127,7 @@ i32 argument(i32 param) {
     i32 t = at();
     while (kind(t) == 40) { t = t + 1; }
     if (!erasure(t)) {
-        i32 arg = tree(1,0,0,0);
+        i32 arg = contextTree(1,0,0,0,0);
         i32 actual=valueType(arg);
         if (kind(arg) != ID || !callbackRef(actual)) {
             if (actual<0) { typeFailure(NEED_COMPATIBLE_FN,start(arg),finish(arg)); }
@@ -6432,6 +6442,9 @@ void earlierTaskExit(i32 loop, bool extra) {
 // A new destination resets groups and prior. Transparent groups retain
 // both the diagnostic expectation and the earlier arithmetic operand.
 // These values never change the syntax depth or the checked tree.
+// Use this wrapper only outside recursive expression descent. A frame
+// per prefix here would exhaust the compiler's 512-call budget before
+// enter() could report the parser's 128-level limit at the input token.
 i32 tree(i32 min,i32 hint,i32 groups,i32 prior) {
     return contextTree(min,hint,groups,prior,hint);
 }
@@ -6492,7 +6505,7 @@ i32 contextTree(i32 min,i32 hint,i32 groups,i32 prior,i32 diagnostic) {
             }
             i32 outer = reg(HELD);
             i32 owner = holdIndexedBase(a);
-            i32 index = tree(1,0,0,0);
+            i32 index = contextTree(1,0,0,0,0);
             save(HELD, outer);
             expect(93);
             set(START, t, start(a));
