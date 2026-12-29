@@ -15575,6 +15575,14 @@ bool liveCompatible() {
         io_get(VM_FRAME,LIVE_MIXED)!=0 && liveOld(VM_FRAME,LIVE_MIXED)!=0 &&
         count==io_get(VM_FRAME,LIVE_TOTAL) && count==liveOld(VM_FRAME,LIVE_TOTAL) &&
         liveOld(0,TEMPLATES)==0;
+    // A completed single-module mixed plan already matched every raw
+    // declaration prefix, including trivia-sensitive token boundaries.
+    // Effects and local environments still depend on the checked body.
+    // Confirm that the concrete names retain their plan ordinals before
+    // skipping this second comparison. An ineligible body loses its
+    // marker, so use the ordinary checks for it and the following prefix.
+    bool planned=mixed && io_get(VM_FRAME,LIVE_PLANNED)!=0;
+    bool preceding=true;
     i32 boundary=0;
     i32 previousBoundary=0;
     i32 n = 0;
@@ -15601,17 +15609,23 @@ bool liveCompatible() {
             if (!liveTemplateDeclarations(i,j,brace,oldBrace)) { return false; }
         } else {
             if (brace-i != oldBrace-j) { return false; }
-            while (i < brace) {
-                if (!liveSameToken(i,j)) {
-                    // Compare the entire prefix, including constants
-                    // preceding this function and all its contracts.
-                    if (!mixed || !livePrefixBytes(boundary,start(brace),
-                        previousBoundary,liveOld(START,oldBrace))) { return false; }
-                    break;
+            i32 marked=0;
+            if (planned) { marked=io_get(VM_FRAME,LIVE_DECLS+n); }
+            bool inPlanOrder=planned && (marked==s || marked==0-s);
+            if (!inPlanOrder || !preceding) {
+                while (i < brace) {
+                    if (!liveSameToken(i,j)) {
+                        // Compare the entire prefix, including constants
+                        // preceding this function and all its contracts.
+                        if (!mixed || !livePrefixBytes(boundary,start(brace),
+                            previousBoundary,liveOld(START,oldBrace))) { return false; }
+                        break;
+                    }
+                    i = i+1;
+                    j = j+1;
                 }
-                i = i+1;
-                j = j+1;
             }
+            preceding=inPlanOrder;
         }
         if (mixed) {
             boundary=finish(last);
