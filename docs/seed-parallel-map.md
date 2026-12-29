@@ -651,6 +651,15 @@ Other compiler and live actions continue through their own handlers.
 In particular, proof replay still reads evidence through action 21,
 which is a byte store only for the editor and MCP servers.
 
+The compiler-only `//+eofs` block distinguishes raw input from module
+and directory boundaries. It receives the reader mode, published length,
+32-bit offset, byte and directory marker. Raw and framed inputs keep
+NUL bytes. Concatenated modules use NUL to end a file. Directory
+imports end only at a recorded boundary, so the lexer still diagnoses
+an embedded NUL. Only project readers answer the reserved `-2` length
+query. The adapter checks the physical input cap and current length
+before loading a byte. Unmarked nonzero bytes pass through directly.
+
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag
 table. It selects the live extension, test fixture, or native test
