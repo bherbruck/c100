@@ -28,7 +28,7 @@ help_text() {
         'c100 status [--json] | index|status FILE [--bindings] [--root DIR] [--locked PIN]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 bench --project DIR --replace FROM TO [--locked PINS] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
-        'c100 bench FILE --replace FROM TO [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
+        'c100 bench FILE --replace FROM TO [--root DIR] [--locked PIN] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
@@ -2081,11 +2081,24 @@ EOFPLAN
                 '') ;;
                 *) fail 'invalid benchmark proof plan' ;;
             esac
-            pick "$fromarg" "$@"; from=$selected
-            pick "$((fromarg+1))" "$@"; to=$selected
         else
-            from=$4 to=$5 backendarg=7
+            if [ "$dirarg" != 0 ] || [ "$pinarg" != 0 ]; then
+                kind=--bench-rooted
+                watch_input "$source"
+                entry=$leaf
+                base=$path
+                directory "$root"
+                root=$path
+                if [ -n "$pin" ]; then
+                    watch_input "$pin"
+                    pins=$path
+                    pin=$pins/$leaf
+                fi
+            fi
+            case $source in */*) ;; *) source=./$source ;; esac
         fi
+        pick "$fromarg" "$@"; from=$selected
+        pick "$((fromarg+1))" "$@"; to=$selected
         cp -P -- "$source" "$work/original" || fail 'cannot snapshot benchmark input'
         [ -f "$work/original" ] && [ ! -L "$work/original" ] || fail 'invalid benchmark input'
         { printf 'E%s\000%s\000' "$from" "$to"; cat "$work/original"; } > "$work/input"
@@ -2098,7 +2111,7 @@ EOFPLAN
         shift "$skip"
         {
             printf 'call %s %s' "$samples" "$warm"
-            if [ "$project" = 61 ]; then
+            if [ "$kind" != --bench ]; then
                 if [ -n "$pin" ]; then printf ' 1'; else printf ' 0'; fi
             fi
             printf '\ncall'
@@ -2110,7 +2123,7 @@ EOFPLAN
         else
             set -- "$kind" "$work/original" "$work/candidate"
         fi
-        if [ "$project" = 61 ]; then
+        if [ "$kind" != --bench ]; then
             case $options in
                 '235 '*) set -- "$@" --derive-cert "$selector" ;;
                 '47 '*) set -- "$@" --require-cert "$selector" "$work/proof" ;;
@@ -2123,8 +2136,14 @@ EOFPLAN
             else
                 compile --lock-project > "$work/main.c100.lock" || fail 'cannot snapshot benchmark graph'
             fi
-            "$bin/c100-ir" "$@" < "$work/arguments" 3< "$root" 4< "$bin/.." 5< "$work" > "$work/report" ||
-                fail 'project benchmark failed during reload, execution or result comparison'
+            if [ "$kind" = --bench-rooted ]; then
+                "$bin/c100-ir" "$@" "$entry" < "$work/arguments" 3< "$root" 4< "$bin/.." 5< "$work" 6< "$base" > "$work/report" ||
+                    fail 'file benchmark failed during reload, execution or result comparison'
+                directory "$base"
+            else
+                "$bin/c100-ir" "$@" < "$work/arguments" 3< "$root" 4< "$bin/.." 5< "$work" > "$work/report" ||
+                    fail 'project benchmark failed during reload, execution or result comparison'
+            fi
             # A save during the last native link must invalidate the
             # distribution too. Recheck the graph before publishing it.
             supplied=$pin
@@ -2132,7 +2151,6 @@ EOFPLAN
             directory "$root"
             [ -f "$source" ] && [ ! -L "$source" ] || fail 'stale benchmark entry'
             compile --check-project-locked || fail 'stale benchmark imports'
-            cmp -s -- "$source" "$work/original" || fail 'stale benchmark entry'
             if [ -n "$supplied" ]; then
                 directory "$pins"
                 [ -f "$supplied" ] && [ ! -L "$supplied" ] &&
@@ -2142,11 +2160,13 @@ EOFPLAN
                 guard_copy "$evidence" "$work/final-proof"
                 cmp -s -- "$work/proof" "$work/final-proof" || fail 'stale benchmark certificate'
             fi
-            cat "$work/report"
-            exit 0
+        else
+            "$bin/c100-ir" "$@" < "$work/arguments" > "$work/report" ||
+                fail 'benchmark failed during reload, execution or result comparison'
         fi
-        "$bin/c100-ir" "$@" < "$work/arguments" ||
-            fail 'benchmark failed during reload, execution or result comparison'
+        [ -f "$source" ] && [ ! -L "$source" ] &&
+            cmp -s -- "$source" "$work/original" || fail 'stale benchmark entry'
+        cat "$work/report"
         exit 0 ;;
 esac
 # By default rebuild only the installation. An explicit --from

@@ -3874,6 +3874,183 @@ def project_bench_commands(folder):
     print("Standalone project bench passed VM/native edits, certificate replay, locks, result bits and stale inputs")
 
 
+def final_link_probe(work, llc, ld):
+    """An ELF linker shim for the native execveat path, with no shell or C frontend."""
+    # Three static links for two cold revisions and one sample. Keep the
+    # relocation merge and all real links. Edit one input just as the
+    # last link begins. The process receives no environment or inherited
+    # descriptors except those of the real linker. The first option
+    # distinguishes -static from -r. Each append opens with O_WRONLY,
+    # O_APPEND and O_CLOEXEC and returns the previous file length.
+    asm = """
+.text
+.globl _start
+_start:
+    mov 16(%rsp), %rax
+    cmpb $115, 1(%rax)
+    jne forward
+    lea links(%rip), %rdi
+    call append
+    cmp $2, %rax
+    jne forward
+    lea target(%rip), %rdi
+    call append
+forward:
+    lea linker(%rip), %rdi
+    lea 8(%rsp), %rsi
+    xor %edx, %edx
+    mov $59, %eax
+    syscall
+    ud2
+append:
+    mov $525313, %esi
+    mov $2, %eax
+    syscall
+    mov %rax, %rdi
+    xor %esi, %esi
+    mov $2, %edx
+    mov $8, %eax
+    syscall
+    push %rax
+    lea space(%rip), %rsi
+    mov $1, %edx
+    mov $1, %eax
+    syscall
+    pop %rax
+    ret
+"""
+    constants = {"links": "links", "target": "target", "linker": "./real-ld", "space": " "}
+    module = 'target triple = "x86_64-unknown-linux-gnu"\n'
+    module += "".join('module asm "' + line + '"\n' for line in asm.splitlines())
+    for name, text in constants.items():
+        module += f'@{name} = constant [{len(text)+1} x i8] c"{text}\\00"\n'
+    obj, probe = work / "probe.o", work / "link probe"
+    (work / "real-ld").symlink_to(ld)
+    subprocess.run([llc, "-filetype=obj", "-o", obj, "-"], input=module.encode(), check=True)
+    subprocess.run([ld, "-static", "-o", probe, obj], check=True)
+    return probe
+
+
+def rooted_bench_commands(folder):
+    import json
+    import shutil
+
+    cli = folder / "bin/c100"
+    llc = Path(shutil.which(os.environ.get("C100_LLC", "llc"))).resolve()
+    ld = Path(shutil.which(os.environ.get("C100_LD", "ld"))).resolve()
+    with tempfile.TemporaryDirectory(prefix="rooted bench ", dir=folder) as tmp:
+        work = Path(tmp)
+        inputs, root, pins, tools = [work / s for s in ("inputs", 'import "$ dir', "locks", "tools")]
+        for path in (inputs, root, pins, tools):
+            path.mkdir()
+        for tool in ("cat", "cmp", "cp", "mktemp", "rm", "mv"):
+            (tools / tool).symlink_to(shutil.which(tool))
+        env = dict(PATH=str(tools), TMPDIR=tmp, C100_LLC="/missing", C100_LD="/missing")
+        src = inputs / 'other "\n$ file.c100'
+        pin = pins / "named pin"
+        dep, leaf = root / "lib.c100", root / "leaf.c100"
+        src.write_text("module api; import lib; i32 go(i32 n){return lib.inc(n)+2;}")
+        dep.write_text("module lib; import leaf; pub i32 inc(i32 n){return leaf.add(n);}")
+        leaf.write_text("module leaf; pub i32 add(i32 n){return n+1;}")
+        (root / "main.c100").write_text("invalid")
+        (inputs / "lib.c100").write_text("invalid")
+        (inputs / "main.c100").write_text("invalid")
+        (pins / "main.c100.lock").write_text("invalid")
+        rooted, locked = ("--root", root), ("--locked", pin)
+        edit = ("--replace", "inc(n)+2", "inc(n)+4")
+        call = ("--samples", "1", "--warmup", "0", "--call", "go", "39")
+        subprocess.run([cli, "lock", src, *rooted, "-o", pin], cwd=work, check=True, env=env)
+
+        def run(*args, failure=False, change=None):
+            watched = (src, dep, leaf, pin)
+            saved = [(p.stat(), p.read_bytes()) for p in watched]
+            proc = subprocess.run([cli, "bench", src, *args], env=env, cwd=work,
+                                  capture_output=True, timeout=30)
+            for path, (stat, value) in zip(watched, saved):
+                if path == change:
+                    assert path.read_bytes() == value + b" ", proc
+                else:
+                    assert path.stat().st_ctime_ns == stat.st_ctime_ns and path.read_bytes() == value
+            assert not list(work.glob(".c100.*"))
+            if failure:
+                assert proc.returncode == 2 and proc.stderr and not proc.stdout, (args, proc)
+                return proc.stderr
+            assert not proc.returncode and not proc.stderr, (args, proc)
+            row = json.loads(proc.stdout)
+            assert "project" not in row and row["results"] == [42, 44]
+            assert row["engine"] == ("standalone-native" if "--native" in args else "standalone-vm")
+            assert row["reused"] == [2] and row["totals"]["semantic_checked"] == 1
+            if "--native" in args:
+                assert row["totals"]["native_emitted"] == 1 and row["totals"]["native_reused"] == 2
+
+        for backend in ((), ("--native", llc, ld)):
+            run(*rooted, *edit, *backend, *call)
+            run(*locked, *backend, *edit, *rooted, *call)
+            run(*edit, *backend, *locked, *rooted, *call)
+            run(*rooted, *locked, "--replace", "inc(n)+2", "inc(n)/0", *backend, *call, failure=True)
+        for options in ((), locked, (*rooted, *rooted), (*rooted, *locked, *locked),
+                        ("--root", ""), (*rooted, "--locked", ""), (*rooted, "--locked", pins),
+                        (*rooted, "--derive-cert", "go"), (*rooted, "--require-cert", "go", pin)):
+            run(*options, *edit, *call, failure=True)
+        run(*rooted, *edit, *call, *locked, failure=True)
+        run(*rooted, *locked, "--replace", "import lib;", "import lib;import leaf;", *call, failure=True)
+        run(*rooted, *locked, *edit, "--call", "inc", "39", failure=True)
+        alias = work / "alias"
+        alias.symlink_to(root)
+        run("--root", str(alias)+"/", *locked, *edit, *call, failure=True)
+        alias.unlink()
+        alias.symlink_to(pin)
+        run(*rooted, "--locked", alias, *edit, *call, failure=True)
+        old = leaf.read_bytes()
+        leaf.write_bytes(old + b" ")
+        run(*rooted, *locked, *edit, *call, failure=True)
+        leaf.write_bytes(old)
+        # A pin alone grants the file parent as the source root. With
+        # neither option the original single-module scope stays isolated.
+        (inputs / "lib.c100").write_bytes(dep.read_bytes())
+        (inputs / "leaf.c100").write_bytes(leaf.read_bytes())
+        run(*locked, *edit, *call)
+        run(*edit, *call, failure=True)
+
+        # The raw entry grant is exactly one leaf. Reject even a valid
+        # nested path beneath descriptor 6, and never add proof options.
+        arguments = b"call 1 0 1\ncall go 39\n"
+        original, candidate = work / "original", work / "candidate"
+        original.write_bytes(src.read_bytes())
+        candidate.write_text(src.read_text().replace(edit[1], edit[2]))
+        (work / "main.c100.lock").write_bytes(pin.read_bytes())
+        (inputs / "nested").mkdir()
+        (inputs / "nested" / "valid").write_bytes(src.read_bytes())
+        for extra in ((src.name,), ("nested/valid",), ("../original",), (".",), (), (src.name, "--derive-cert", "go")):
+            command = ('exec 3< "$2" 4< "$3" 5< . 6< "$4"; ir=$1; shift 4; '
+                       'exec "$ir" --bench-rooted original candidate "$@"')
+            raw = subprocess.run(["/bin/sh", "-c", command, "bench", cli.with_name("c100-ir"),
+                                  root, folder, inputs, *extra], cwd=work, env=env,
+                                 input=arguments, capture_output=True, timeout=10)
+            if extra == (src.name,):
+                assert raw.returncode == 0 and json.loads(raw.stdout)["results"] == [42, 44]
+            else:
+                assert raw.returncode == 2 and not raw.stdout, raw
+
+        probe = final_link_probe(work, llc, ld)
+        links, target = work / "links", work / "target"
+        for changed in (src, leaf, pin):
+            target.symlink_to(changed)
+            links.write_bytes(b"")
+            saved = changed.read_bytes()
+            error = run(*edit, *rooted, *locked, "--native", llc, probe, *call, failure=True, change=changed)
+            assert links.read_bytes() == b"   " and b"stale benchmark" in error, error
+            changed.write_bytes(saved)
+            target.unlink()
+        # The original unrooted path must also withhold stale reports.
+        src.write_text("module api; i32 go(i32 n){return n+3;}")
+        links.write_bytes(b"")
+        target.symlink_to(src)
+        error = run("--replace", "n+3", "n+5", "--native", llc, probe, *call, failure=True, change=src)
+        assert links.read_bytes() == b"   " and b"stale benchmark entry" in error
+    print("File benchmarks passed rooted imports, private locks, native links and stale input rejection")
+
+
 def bench_commands(folder):
     import json
     import shutil
@@ -3881,7 +4058,7 @@ def bench_commands(folder):
     cli = folder / "bin/c100"
     tools = folder / "benchmark tools"
     tools.mkdir()
-    for tool in ("cat", "cp", "mktemp", "rm"):
+    for tool in ("cat", "cmp", "cp", "mktemp", "rm"):
         (tools / tool).symlink_to(shutil.which(tool))
     original = folder / 'benchmark "$ file.c100'
     source = b"""module edit;
@@ -4083,6 +4260,7 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         bench_commands(folder)
+        rooted_bench_commands(folder)
         project_bench_commands(folder)
         callback_bench_commands(folder, BUILD / "c100")
         imported_type_errors(folder, BUILD / "c100")
