@@ -814,6 +814,15 @@ and an 8,192-byte mailbox address before passing the request at word
 808 to the checked packet exchange. The host binds the descriptor slots
 and raw pointers.
 
+Standalone compiler errors use `//+derr` for usage, runtime trap and
+source reporting. JSON and named proof queries suppress a duplicate
+source line, while usage and traps still report. `//+dmsg` accepts
+details only for the supported source codes. It copies up to 128 bytes
+from bank zero into a checked private slice, preserving the low byte of
+each word. The packer validates the eight guard branches before turning
+those failures into zero-length notes. A failed detail handler cannot
+recursively trigger reporting or hide the original diagnostic.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
