@@ -3989,6 +3989,17 @@ refuted obligation blocks publication, including a failure in an unused
 private function. The inventory covers symbolic safety, separately
 from certificate replay and numerical accuracy. The offline audit
 checks that the verifier read each staged standard module.
+
+The rebuilt planner compares this report with a compact strict summary
+and a fresh check of the same locked graph. All three revisions must
+agree. It checks the catalog dependency set and consecutive IDs,
+counts the proved static obligations by function and site, and checks
+the per-row and aggregate totals. An omitted row, a guarded outcome or
+an incomplete response stops publication. The combined input to this
+check must fit the planner's 4 MiB frame. The compiler still evaluates
+the formulas. The planner checks consistency and cannot detect a
+semantic error shared by all compiler passes.
+
 During self-rebuild, stages 2 and 3 independently replay strict proof
 checking and emit LLVM IR over the same locked catalog. Each must read
 every staged module exactly once per operation. Both reports must match

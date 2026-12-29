@@ -14,7 +14,10 @@ checked instruction listings, interpreter results and LLVM on the
 26 acceptance cases. The rebuilt planner checks the compared values
 and diagnostic codes against the private manifest. Each stage also
 checks the same locked library, emits a library module and passes it
-to llc. The two extra object files are compared and discarded. They
+to llc. The planner also checks the full library inventory against a
+separate strict summary and locked graph revision, including all
+module names and the obligation counts by function and site.
+The two extra object files are compared and discarded. They
 add no linker inputs. Use
 `bin/c100 self-rebuild -o NEW_DIR` to create a fresh installation.
 To [install a trusted checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler)

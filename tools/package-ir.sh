@@ -558,8 +558,31 @@ printf 'ok\n' | cmp - "$work/receipt" >&2 || fail "missing catalog verification"
 "$compiler" --lock-project < "$work/catalog.c100" 3< "$work/examples" 4< "$work" > "$work/catalog.lock"
 [ -s "$work/catalog.lock" ] || fail "missing library lock"
 "$compiler" --inventory-strict-locked < "$work/catalog.c100" 3< "$work/examples" 4< "$work" \
-    5< "$work/catalog.lock" > "$work/catalog.json" || fail "strict library proof failed"
-[ -s "$work/catalog.json" ] || fail "empty library proof report"
+    5< "$work/catalog.lock" > "$work/catalog.json" 2> "$work/catalog.err" || fail "strict library proof failed"
+[ -s "$work/catalog.json" ] && [ ! -s "$work/catalog.err" ] || fail "invalid library proof report"
+
+# Matching output from two generations can share an omission. Count
+# the actual obligations against a fresh compact summary and graph.
+catalog_review() {
+    "$compiler" "$1" 1 catalog.c100 examples . < "$work/catalog.c100" \
+        3< "$work/examples" 4< "$work" 5< "$work/catalog.lock" \
+        > "$work/$2" 2> "$work/catalog.err" || fail 'locked catalog review failed'
+    [ ! -s "$work/catalog.err" ] && [ -s "$work/$2" ] || fail 'invalid catalog review'
+}
+catalog_review --inventory-strict-locked compact
+catalog_review --check-json graph
+{
+    printf '\000g'
+    cat "$work/graph"
+    printf '\000'
+    cat "$work/compact"
+    printf '\000'
+    cat "$work/catalog.json"
+    printf '\000+'
+} > "$work/request"
+"$work/bin/c100-plan" --interpret < "$work/request" > "$work/receipt" ||
+    fail 'inconsistent library proof inventory'
+printf 'ok\n' | cmp - "$work/receipt" >&2 || fail 'missing library proof verdict'
 
 # Rebuild the library as a single locked unit without a process entry.
 # Compare compiler outputs before sending either one to the backend.

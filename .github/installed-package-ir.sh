@@ -498,6 +498,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
                 else if (mode=="--format-map") maps++
                 else if (mode=="--lock-project" && NF==7 && $4==$2) lock++
                 else if (mode=="--inventory-strict-locked" && NF==7 && $4==$2) strict++
+                else if (mode=="--inventory-strict-locked" || mode=="--check-json") {
+                    if (NF!=15 || $4!=$2 || $8!="1" || $10!="catalog.c100" || $12!="examples" || $14!=".") reject()
+                    mode=(mode=="--check-json" ? "catalogGraph" : "catalogSummary")
+                    catalogReview[mode]++
+                }
                 else if (mode=="--project-locked-print-result") locked++
                 else if (mode!="--print-result" && mode!="--compiler") reject()
             }
@@ -551,6 +556,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
         if (mode=="--check-project" && !first++) checked[$2]++
         if (mode=="--lock-project") written[$2]++
         if (mode=="--inventory-strict-locked") proved[$2]++
+        if (mode=="catalogGraph" || mode=="catalogSummary") catalogReads[mode,$2]++
         if (mode=="--project-locked-print-result") readlock[$2]++
     }
     linker && /^(open|creat)/ && / = [0-9]+$/ {
@@ -563,11 +569,13 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
         for (path in known) {
             if (!checked[path]) { print "Missing standard root", path; bad=1 }
             if (proved[path]!=1 || written[path]!=readlock[path]+proved[path]) bad=1
+            if (catalogReads["catalogGraph",path]!=1 || catalogReads["catalogSummary",path]!=1) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
         for (path in linked) if (!assembled[path]) bad=1
         if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
-        if (planChecks!=(self ? 3 : 2) || publicationPlans!=4 ||
+        if (catalogReview["catalogGraph"]!=1 || catalogReview["catalogSummary"]!=1) bad=1
+        if (planChecks!=(self ? 3 : 2) || publicationPlans!=5 ||
             measures!=1+26 || fixtures!=26 || caseLists!=1 || verdicts!=(self ? 28 : 26) || summaries!=1 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7 || regenerated!=1 ||
                      !linked["/proc/self/fd/9/rebuild/stage1"])) bad=1
@@ -595,7 +603,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v manifest="$root/expected" 
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected+(self ? 2 : 0) || verified!=(self ? 2 : 1) || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 39+replays : 19)+89+1+26) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=members+count+(self ? 39+replays : 19)+89+1+26+3) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }

@@ -97,6 +97,76 @@ def standard_catalog(install):
         invoke(check + files + bad)
     invoke(generate + files + program)
     invoke(b"\0G2" + files)
+    # Give the same catalog to the installed compiler under the same
+    # directory grants the adapter uses. No C frontend or compiler shim.
+    with tempfile.TemporaryDirectory() as tmp:
+        pin = Path(tmp) / "catalog.lock"
+        source = Path(tmp) / "catalog.c100"
+        source.write_bytes(program)
+
+        def run(*args):
+            command = 'exec bin/c100-ir "$@" < "$SOURCE" 3< examples 4< .'
+            if pin.exists():
+                command += ' 5< "$PIN"'
+            r = subprocess.run(["/bin/sh", "-c", command, "sh", *args],
+                               cwd=install, env={"PATH": "", "PIN": str(pin), "SOURCE": str(source)},
+                               timeout=15, capture_output=True, check=True)
+            assert r.stdout and not r.stderr
+            return r.stdout
+        pin.write_bytes(run("--lock-project"))
+        flags = ("1", "catalog.c100", "examples", ".")
+        graph = run("--check-json", *flags)
+        compact = run("--inventory-strict-locked", *flags)
+        full = run("--inventory-strict-locked")
+    inventory = json.loads(full)
+    goals = inventory["obligations"]
+    count = str(len(goals)).encode()
+    assert len(goals) == json.loads(compact)["goals"] > 0
+    assert sorted(inventory["dependencies"]) == ["catalog", *["std."+p.stem for p in paths]]
+    assert [g["id"] for g in goals] == list(range(1, len(goals)+1))
+    prefix = b"\0g" + graph + b"\0" + compact + b"\0"
+    invoke(prefix+full+b"\0+", b"ok\n")
+    invoke(prefix+full+b"\0")
+    invoke(prefix+full[:-2]+b"\0+")
+    invoke(prefix+full+b"\0+extra")
+    invoke(prefix+full+full+b"\0+")
+    # Mutate the compact and full copies separately. Even internally
+    # consistent counts in the summary must agree with the actual rows.
+    changed = compact.replace(b":"+count, b":0")
+    assert changed != compact
+    invoke(b"\0g"+graph+b"\0"+changed+b"\0"+full+b"\0+")
+    revision = inventory["revision"].encode()
+    stale = revision[:-1] + (b"1" if revision[-1:] == b"0" else b"0")
+    invoke(prefix+full.replace(revision,stale,1)+b"\0+")
+    invoke(prefix.replace(revision,stale,1)+full+b"\0+")
+    first = json.dumps(inventory["dependencies"][0]).encode()
+    second = json.dumps(inventory["dependencies"][1]).encode()
+    dep = b'"dependencies":['
+    for old, new in (
+            (b'"revision":"r', b'"revision":"s'),
+            (b'"status":"proved"', b'"status":"unknown"'),
+            (b'"enforcement":"static"', b'"enforcement":"guarded"'),
+            (b'"id":1,', b'"id":2,'),
+            (b'"strict":true', b'"strict":false'),
+            (b'"proved":'+count, b'"proved":0'),
+            (b'"total":'+count, b'"total":0'),
+            (b'"static":'+count, b'"static":0'),
+            (b'"missing":'+count, b'"missing":0'),
+            (dep+first+b",", dep),
+            (dep+first, dep+second),
+            (b'"functionId":1,', b'"functionId":0,'),
+            (b'"siteId":1,', b'"siteId":2,'),
+            (b'"obligations":1,', b'"obligations":0,'),
+            (b'"generated":1,', b'"generated":0,'),
+            (b'"notGenerated":0', b'"notGenerated":1'),
+            (b'"coverage":"generated"', b'"coverage":"not-generated"'),
+            (b'"guarded":0', b'"guarded":1'),
+            (b'"analysis":"decided"', b'"analysis":"unsupported"'),
+            (b'"formulas":{', b'"formulas":{{')):
+        bad = full.replace(old, new, 1)
+        assert bad != full, old
+        invoke(prefix+bad+b"\0+")
+    print("Catalog strict proof count, graph identity, dependency set and malformed inventories passed")
     print("Staged library catalog generation, membership and exact verification passed")
 
 

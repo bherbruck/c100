@@ -8487,10 +8487,11 @@ i32 guardString(i32 p,bool path) {
 
 // Rule-specific metadata can include dependency objects and integer
 // arrays. Only skip complete values, never search for a suffix in them.
-i32 guardValue(i32 p,i32 depth) {
+i32 reportValue(i32 p,i32 depth,bool library) {
     if (p<0 || depth>8) { return -1; }
     i32 c=io_read(p);
-    if (c==34) { return guardString(p,false); }
+    if (c==34) { return guardString(p,library); }
+    if (library && c==110) { return scheduleText(p,/* null */ 228276974); }
     if (c==116) { return scheduleText(p,/* true */ 213743988); }
     if (c==102) { return scheduleText(p,/* false */ 27354935526); }
     if (c!=91 && c!=123) {
@@ -8507,7 +8508,7 @@ i32 guardValue(i32 p,i32 depth) {
             if (p<0 || io_read(p)!=58) { return -1; }
             p=p+1;
         }
-        p=guardValue(p,depth+1);
+        p=reportValue(p,depth+1,library);
         if (p<0) { return -1; }
         if (io_read(p)==c+2) { return p+1; }
         if (io_read(p)!=44) { return -1; }
@@ -8571,7 +8572,7 @@ i32 certificateFields(i32 p) {
             scheduleText(scheduleText(key,/* "limitByt */ 8427092137979049506),/* es" */ 571877)==p ||
             scheduleText(scheduleText(key,/* "cacheHit */ 8418110811317760418),34)==p ||
             scheduleText(key,/* "trusted" */ 2506701412176280098)==p) { return -1; }
-        p=guardValue(p+1,0);
+        p=reportValue(p+1,0,false);
     }
     /* ,"checked": */ p=scheduleText(p,7263091369010843948); p=scheduleText(p,7458);
     return p;
@@ -9726,12 +9727,12 @@ i32 proofFailure() {
 // NUL s fresh locked graph LF NUL strict summary LF NUL +.
 // Bind the receipt to the current graph before a cache lookup, issue
 // or coverage scan. The compiler still checks every concrete body.
-i32 strictReceipt() {
+i32 strictGoals(i32 stop) {
     i32 revision=checkRevision(2);
     i32 end=checkSuccessEnd(revision);
-    if (end<0 || io_read(end)!=0) { return 2; }
+    if (end<0 || io_read(end)!=0) { return -1; }
     i32 proof=checkRevision(end+1);
-    if (proof<0 || !sameRange(revision,revision+16,proof)) { return 2; }
+    if (proof<0 || !sameRange(revision,revision+16,proof)) { return -1; }
     i32 p=proof+16;
     /* ","ok":true,"diagnostics":[],"obligationVersion":1,"strict":true,"timeout":false,"goals": */
     p=scheduleText(p,8280124198805345826); p=scheduleText(p,7984749434574156533);
@@ -9741,18 +9742,18 @@ i32 strictReceipt() {
     p=scheduleText(p,3227901595418005876); p=scheduleText(p,32804611446010786);
     i32 goals=p;
     p=scheduleNumber(p,21000);
-    if (p<0) { return 2; }
+    if (p<0) { return -1; }
     i32 count=natural(goals,p);
     /* ,"symbolic":{"total": */
     p=scheduleText(p,7627337548884136236); p=scheduleText(p,7055380994553975139);
     p=scheduleText(p,954732);
     i32 total=p;
     p=scheduleNumber(p,21000);
-    if (p<0 || natural(total,p)!=count) { return 2; }
+    if (p<0 || natural(total,p)!=count) { return -1; }
     /* ,"proved": */ p=scheduleText(p,2506701479815680300); p=scheduleText(p,58);
     i32 proved=p;
     p=scheduleNumber(p,21000);
-    if (p<0 || natural(proved,p)!=count) { return 2; }
+    if (p<0 || natural(proved,p)!=count) { return -1; }
     /* ,"refuted":0,"unknown":0,"unsupported":0,"timeout":0,"inconclusive":0},"guarded":0,"blocked":0}\n */
     p=scheduleText(p,7263131570167124268); p=scheduleText(p,7987058803613637922);
     p=scheduleText(p,8450073979810200559); p=scheduleText(p,7343624413962402286);
@@ -9760,8 +9761,352 @@ i32 strictReceipt() {
     p=scheduleText(p,8352966879311624041); p=scheduleText(p,2475279415963646825);
     p=scheduleText(p,4198924054685055719); p=scheduleText(p,7338491892579472944);
     p=scheduleText(p,377253433700);
-    if (p<0 || io_read(p)!=0 || io_read(p+1)!=43 || io_read(p+2)!= -1) { return 2; }
+    if (p<0 || p!=stop || io_read(p)!=0) { return -1; }
+    return count;
+}
+
+i32 strictReceipt() {
+    i32 head=limit(2);
+    if (head<0) { return 2; }
+    i32 stop=limit(head+1);
+    if (strictGoals(stop)<0 || io_read(stop+1)!=43 || io_read(stop+2)!= -1) { return 2; }
     /* ok\n */ lit(177647);
+    return io_finish();
+}
+
+// Function indices identify the checked body. Site indices identify
+// the operation that generated the claim, which may be in a callee.
+i32 catalogReference(i32 p,i32 bank,i32 maximum) {
+    i32 end=scheduleNumber(p,cast<u64>(maximum));
+    if (end<0) { return -1; }
+    i32 key=natural(p,end);
+    if (key<1 || key>maximum) { return -1; }
+    i32 saved=io_set(bank,key,io_get(bank,key)+1);
+    return end;
+}
+
+i32 catalogContainer(i32 p,i32 open) {
+    if (p<0 || io_read(p)!=open) { return -1; }
+    return reportValue(p,0,true);
+}
+
+// Replay the per-function and per-site multiplicities against the
+// original rows. Reject missing or duplicate IDs and unclaimed goals.
+i32 catalogRows(i32 p,bool functions,i32 count) {
+    i32 bank=2;
+    i32 maximum=32000;
+    if (functions) { bank=1; maximum=20000; }
+    i32 id=0;
+    i32 total=0;
+    i32 generated=0;
+    while (true) {
+        id=id+1;
+        if (id>maximum) { return -1; }
+        /* {"id": */
+        p=scheduleText(p,2002203070843);
+        p=catalogNumber(p,id);
+        if (functions) {
+            /* ,"function": */
+            p=scheduleText(p,8058016288103567660); p=scheduleText(p,954734);
+            p=guardString(p,false);
+            /* ,"source": */
+            p=scheduleText(p,2507255497841496364); p=scheduleText(p,58);
+            p=catalogContainer(p,123);
+            /* ,"resultType": */
+            p=scheduleText(p,6118619133979169068); p=scheduleText(p,15642228857);
+            p=catalogContainer(p,123);
+            /* ,"inputs": */
+            p=scheduleText(p,2515211665714860332); p=scheduleText(p,58);
+            p=catalogContainer(p,91);
+            /* ,"obligations": */
+            p=scheduleText(p,8413743689643053356); p=scheduleText(p,2002234619881);
+        } else {
+            /* ,"owner": */
+            p=scheduleText(p,4198985630031270188);
+            p=scheduleNumber(p,20000);
+            /* ,"kind": */
+            p=scheduleText(p,32804096603509036);
+            p=guardString(p,false);
+            /* ,"domain": */
+            p=scheduleText(p,2512347849438073132); p=scheduleText(p,58);
+            p=guardString(p,false);
+            /* ,"source": */
+            p=scheduleText(p,2507255497841496364); p=scheduleText(p,58);
+            p=catalogContainer(p,123);
+            if (p>=0 && io_read(p+2)==111) {
+                /* ,"operationType": */
+                p=scheduleText(p,7631780123449741612); p=scheduleText(p,32804131533305711);
+                p=catalogContainer(p,123);
+            }
+            /* ,"generated": */
+            p=scheduleText(p,8413791931258753324); p=scheduleText(p,122204773);
+        }
+        i32 claims=io_get(bank,id);
+        p=catalogNumber(p,claims);
+        if (p<0) { return -1; }
+        total=total+claims;
+        if (claims!=0) { generated=generated+1; }
+        if (functions) {
+            /* ,"entry": */
+            p=scheduleText(p,4199016864625021228);
+            p=guardString(p,false);
+            /* ,"assumptions": */
+            p=scheduleText(p,8422214741454770476); p=scheduleText(p,2002234619881);
+            p=catalogContainer(p,91);
+            /* ,"exits": */
+            p=scheduleText(p,4198990542133612844);
+            p=catalogContainer(p,123);
+        } else {
+            if (claims!=0) {
+                /* ,"coverage":"generated" */
+                p=scheduleText(p,7477043210934079788); p=scheduleText(p,8271910948790243685);
+                p=scheduleText(p,9338190433);
+            } else {
+                /* ,"coverage":"not-generated" */
+                p=scheduleText(p,7477043210934079788); p=scheduleText(p,7447778950736941413);
+                p=scheduleText(p,2506701407337936741);
+            }
+        }
+        if (p<0 || io_read(p)!=125) { return -1; }
+        if (io_read(p+1)==93) { break; }
+        if (io_read(p+1)!=44) { return -1; }
+        p=p+2;
+    }
+    if (total!=count) { return -1; }
+    i32 saved=io_set(bank,0,id);
+    if (!functions) { saved=io_set(2,32001,generated); }
+    return p+2;
+}
+
+// The complete catalog inventory and the compact strict receipt must
+// describe the same freshly locked graph. Results are compared by ID,
+// never by searching expression strings for JSON fragments.
+i32 catalogNumber(i32 p,i32 expected) {
+    i32 stop=scheduleNumber(p,21000);
+    if (stop<0 || natural(p,stop)!=expected) { return -1; }
+    return stop;
+}
+
+i32 catalogGoal(i32 p,i32 id) {
+    /* {"module": */
+    p=scheduleText(p,2507295178775810427); p=scheduleText(p,58);
+    p=guardString(p,false);
+    /* ,"function": */
+    p=scheduleText(p,8058016288103567660); p=scheduleText(p,954734);
+    p=guardString(p,false);
+    /* ,"start": */
+    p=scheduleText(p,4198994869305004332);
+    p=scheduleNumber(p,4194304);
+    /* ,"end": */
+    p=scheduleText(p,256282004640044);
+    p=scheduleNumber(p,4194304);
+    /* ,"kind": */
+    p=scheduleText(p,32804096603509036);
+    p=guardString(p,false);
+    /* ,"status":"proved","enforcement":"static","origin": */
+    p=scheduleText(p,2515216025387847980); p=scheduleText(p,2506701479815680314);
+    p=scheduleText(p,7334054262065418540); p=scheduleText(p,8423571688861184749);
+    p=scheduleText(p,8277204219899574881); p=scheduleText(p,2002224051177);
+    p=guardString(p,false);
+    /* ,"ordinal": */
+    p=scheduleText(p,7837313721551278380); p=scheduleText(p,7458);
+    p=scheduleNumber(p,21000);
+    /* ,"expression": */
+    p=scheduleText(p,8351810709031047468); p=scheduleText(p,15642376169);
+    if (p<0 || (io_read(p)!=34 && io_read(p)!=110)) { return -1; }
+    p=reportValue(p,0,true);
+    /* ,"mandatory": */
+    p=scheduleText(p,8064125209025401132); p=scheduleText(p,122207474);
+    if (p<0) { return -1; }
+    if (io_read(p)==116) { p=scheduleText(p,213743988); }
+    else { p=scheduleText(p,27354935526); }
+    /* ,"id": */
+    p=scheduleText(p,2002203070764);
+    p=catalogNumber(p,id);
+    /* ,"functionId": */
+    p=scheduleText(p,8058016288103567660); p=scheduleText(p,15642207470);
+    p=catalogReference(p,1,20000);
+    /* ,"siteId": */
+    p=scheduleText(p,2506577751721169196); p=scheduleText(p,58);
+    p=catalogReference(p,2,32000);
+    /* ,"domain": */
+    p=scheduleText(p,2512347849438073132); p=scheduleText(p,58);
+    p=guardString(p,false);
+    /* ,"analysis":"decided","certificate":"missing","scope":"typed-ast" */
+    p=scheduleText(p,7631322519375991084); p=scheduleText(p,7265308052756009331);
+    p=scheduleText(p,8423304816621040229); p=scheduleText(p,4198928967291007849);
+    p=scheduleText(p,2508429466493679266); p=scheduleText(p,4198928833610305836);
+    p=scheduleText(p,8341430835259275810); p=scheduleText(p,4468);
+    if (p<0) { return -1; }
+    if (io_read(p+2)==101) {
+        /* ,"exit": */
+        p=scheduleText(p,32804645048504620);
+        p=reportValue(p,0,true);
+    } else {
+        if (io_read(p+2)==99) {
+            /* ,"clause": */
+            p=scheduleText(p,2507325964289626412); p=scheduleText(p,58);
+            p=reportValue(p,0,true);
+        }
+    }
+    /* ,"path": */
+    p=scheduleText(p,32804235636379948);
+    p=catalogContainer(p,91);
+    /* ,"pathTruncated": */
+    p=scheduleText(p,8495287837791097132); p=scheduleText(p,32804094210503150);
+    if (p<0) { return -1; }
+    if (io_read(p)==116) { p=scheduleText(p,213743988); }
+    else { p=scheduleText(p,27354935526); }
+    /* ,"pathOrigins": */
+    p=scheduleText(p,7630574719103406380); p=scheduleText(p,2002234619111);
+    p=catalogContainer(p,91);
+    /* } */
+    p=scheduleText(p,125);
+    return p;
+}
+
+// The graph may visit a transitive import before its catalog position.
+// Every installed module must appear once and catalog must be the root.
+i32 catalogDependencies(i32 p) {
+    i32 i=0;
+    while (i<STANDARD_COUNT) {
+        i32 unused=io_set(0,i,0);
+        i=i+1;
+    }
+    i=0;
+    while (i<STANDARD_COUNT) {
+        /* "std. */
+        p=scheduleText(p,12559661474);
+        if (p<0) { return -1; }
+        i32 j=0;
+        while (j<STANDARD_COUNT) {
+            i32 stop=scheduleText(p,standardName(j));
+            if (stop>=0 && io_read(stop)==34 && io_read(stop+1)==44) {
+                if (io_get(0,j)!=0) { return -1; }
+                i32 saved=io_set(0,j,1);
+                p=stop+2;
+                break;
+            }
+            j=j+1;
+        }
+        if (j==STANDARD_COUNT) { return -1; }
+        i=i+1;
+    }
+    /* "catalog"] */
+    p=scheduleText(p,2508433962789532066); p=scheduleText(p,93);
+    return p;
+}
+
+// NUL g, checked graph LF NUL compact strict report LF NUL full
+// inventory LF NUL +. Compare all three revisions and count every
+// obligation. The compiler remains the authority on proof validity.
+i32 libraryProof() {
+    i32 head=limit(2);
+    if (head<0) { return 2; }
+    i32 stop=limit(head+1);
+    i32 count=strictGoals(stop);
+    if (count<=0) { return 2; }
+    i32 proof=checkRevision(stop+1);
+    i32 revision=checkRevision(2);
+    if (proof<0 || !sameRange(revision,revision+16,proof)) { return 2; }
+    i32 p=proof+16;
+    /* ","ok":true,"diagnostics":[],"obligations":[ */
+    p=scheduleText(p,8280124198805345826); p=scheduleText(p,7984749434574156533);
+    p=scheduleText(p,6590045666498394607); p=scheduleText(p,7048035999156835933);
+    p=scheduleText(p,51484731792684276);
+    i32 i=0;
+    while (i<=32000) {
+        i32 reset=io_set(1,i,0);
+        reset=io_set(2,i,0);
+        i=i+1;
+    }
+    i32 id=1;
+    while (id<=count) {
+        if (id>1) { p=scheduleText(p,44); }
+        p=catalogGoal(p,id);
+        if (p<0) { return 2; }
+        id=id+1;
+    }
+    /* ],"strict":true,"timeout":false,"proved": */
+    p=scheduleText(p,8414878697062438493); p=scheduleText(p,8378018222843960610);
+    p=scheduleText(p,7382679240119514857); p=scheduleText(p,8063062994365249121);
+    p=scheduleText(p,15642211062);
+    p=catalogNumber(p,count);
+    /* ,"unknown":0,"refuted":0,"termination": */
+    p=scheduleText(p,7993818380318363948); p=scheduleText(p,8488607526614211874);
+    p=scheduleText(p,8378016385772106484); p=scheduleText(p,8058016219359050085);
+    p=scheduleText(p,954734);
+    p=reportValue(p,0,true);
+    /* ,"progress": */
+    p=scheduleText(p,8343986206049833260); p=scheduleText(p,954739);
+    p=reportValue(p,0,true);
+    /* ,"dependencies":[ */
+    p=scheduleText(p,7334599278900875564); p=scheduleText(p,51484731773710830);
+    p=catalogDependencies(p);
+    /* ,"inventory":{"version":1,"obligationVersion":1,"selection":"concrete-functions","scope":"typed-ast","profile":{"target":"x86_64-pc-linux-gnu","runtimeABI":4,"integers":"checked"},"symbolic":{"total": */
+    p=scheduleText(p,8064182420164464940); p=scheduleText(p,8271943836478520562);
+    p=scheduleText(p,2474945501743281395); p=scheduleText(p,8058016217479983471);
+    p=scheduleText(p,2512374514211973998); p=scheduleText(p,7191038245349300410);
+    p=scheduleText(p,8054276519404238068); p=scheduleText(p,8488360811465322990);
+    p=scheduleText(p,3190184021023601134); p=scheduleText(p,2482762328802130338);
+    p=scheduleText(p,8423848336800103668); p=scheduleText(p,7841782346717632034);
+    p=scheduleText(p,7486539086223544677); p=scheduleText(p,6876121154110143077);
+    p=scheduleText(p,7985921651303471670); p=scheduleText(p,2474881578655513717);
+    p=scheduleText(p,4792840929815542514); p=scheduleText(p,8421068378311921993);
+    p=scheduleText(p,7153098394210759653); p=scheduleText(p,3241055878739718888);
+    p=scheduleText(p,7193290384355522978); p=scheduleText(p,7837340320116170018);
+    p=scheduleText(p,7458);
+    p=catalogNumber(p,count);
+    /* ,"proved": */
+    p=scheduleText(p,2506701479815680300); p=scheduleText(p,58);
+    p=catalogNumber(p,count);
+    /* ,"refuted":0,"unknown":0,"unsupported":0,"timeout":0,"inconclusive":0},"enforcement":{"static": */
+    p=scheduleText(p,7263131570167124268); p=scheduleText(p,7987058803613637922);
+    p=scheduleText(p,8450073979810200559); p=scheduleText(p,7343624413962402286);
+    p=scheduleText(p,7913898848782553444); p=scheduleText(p,2474941103709452261);
+    p=scheduleText(p,8352966879311624041); p=scheduleText(p,2475279415963646825);
+    p=scheduleText(p,7339626177901475685); p=scheduleText(p,7055395792995531374);
+    p=scheduleText(p,15642195188);
+    p=catalogNumber(p,count);
+    /* ,"guarded":0,"blocked":0},"replay":{"status":"not-run","checked":0,"missing": */
+    p=scheduleText(p,7263061097034928428); p=scheduleText(p,7196667620082064674);
+    p=scheduleText(p,2475279415963628267); p=scheduleText(p,8895888881339871986);
+    p=scheduleText(p,4198990579398162850); p=scheduleText(p,2512401192942565154);
+    p=scheduleText(p,7263091369010843948); p=scheduleText(p,8351828108320185634);
+    p=scheduleText(p,15642261353);
+    p=catalogNumber(p,count);
+    /* },"domains": */
+    p=scheduleText(p,7985875475010983549); p=scheduleText(p,954739);
+    p=catalogContainer(p,91);
+    /* ,"omitted": */
+    p=scheduleText(p,7263131536629420332); p=scheduleText(p,7458);
+    p=catalogContainer(p,91);
+    /* ,"functions":[ */
+    p=scheduleText(p,8058016288103567660); p=scheduleText(p,24549833198);
+    p=catalogRows(p,true,count);
+    /* ,"templates": */
+    p=scheduleText(p,8413765920668586284); p=scheduleText(p,122206693);
+    p=catalogContainer(p,91);
+    /* ,"sites":[ */
+    p=scheduleText(p,4198990029659099436); p=scheduleText(p,91);
+    p=catalogRows(p,false,count);
+    /* ,"formulas": */
+    p=scheduleText(p,7050903564137894188); p=scheduleText(p,954739);
+    p=catalogContainer(p,123);
+    /* ,"siteCounts":{"selected": */
+    p=scheduleText(p,8493524118077755692); p=scheduleText(p,7342710017945827950);
+    p=scheduleText(p,32804094210536172);
+    p=catalogNumber(p,io_get(2,0));
+    /* ,"generated": */
+    p=scheduleText(p,8413791931258753324); p=scheduleText(p,122204773);
+    p=catalogNumber(p,io_get(2,32001));
+    /* ,"notGenerated": */
+    p=scheduleText(p,7340188166319214892); p=scheduleText(p,256281986019570);
+    p=catalogNumber(p,io_get(2,0)-io_get(2,32001));
+    /* }}} */
+    p=scheduleText(p,2064125);
+    if (p<0 || io_read(p)!=10 || io_read(p+1)!=0 || io_read(p+2)!=43 || io_read(p+3)!= -1) { return 2; }
+    /* ok LF */ lit(177647);
     return io_finish();
 }
 
@@ -10183,6 +10528,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==87) { return lockReceipts(true); }
         if (io_read(0)==0 && io_read(1)==79) { return proofFailure(); }
         if (io_read(0)==0 && io_read(1)==115) { return strictReceipt(); }
+        if (io_read(0)==0 && io_read(1)==103) { return libraryProof(); }
         if (io_read(0)==0 && io_read(1)==83) { return strictDiagnostics(); }
         if (io_read(0)==0 && io_read(1)==73) { return bindingFailure(false); }
         if (io_read(0)==0 && io_read(1)==105) { return bindingFailure(true); }
