@@ -2828,8 +2828,8 @@ i32 manifestFiles(i32 p,i32 rows,bool installed) {
 }
 
 // One checked process observation. I is interpreter, N is native,
-// C is a rejected translation. A rejection oracle cannot authorize an
-// executable to imitate a compiler diagnostic (or vice versa).
+// C is a translation with no executable run. An executable cannot
+// supply a compiler diagnostic, or vice versa.
 i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
     i32 base=stop+2;
     i32 p=endDigits(base);
@@ -2845,7 +2845,10 @@ i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
     if (size<=0 || size>4194304 || io_read(p)!=10) { return 2; }
     p=p+1;
     i32 end=caseEnd(p);
-    if (end-p<3 || io_read(end-1)!=0) { return 2; }
+    // If translation unexpectedly succeeds on a rejection fixture,
+    // the module is the only output. Keep this as a failed C record.
+    bool unexpected=kind==67 && want>=REJECT_CODE && status==0 && extra>0 && io_read(p)==0;
+    if (io_read(end-1)!=0 || (end-p<3 && !(unexpected && end-p==2))) { return 2; }
     i32 verdict=caseVerdict(want,status,size,p,end);
     if (kind==0) { return verdict; }
     if (extra!=0 || (kind==67 && status!=1) || (kind==78 && status==1)) { verdict=1; }
@@ -2908,6 +2911,52 @@ i32 caseRecord(i32 p,i32 row,bool native) {
     while (io_read(end)>0) { end=end+1; }
     if (io_read(end)!=0 || caseVerdict(want,status,size,p,end+1)!=0) { return -1; }
     return end+1;
+}
+
+// Authorize one native acceptance execution. The adapter reports the
+// translation status and whether IR and diagnostics are nonempty.
+// Recheck the complete interpreter receipt against the same fixture
+// before allowing code generation. The final comparison still covers
+// both observations, including a failed expectation in either lane.
+//
+// NUL A action SPACE status SPACE irFlag diagnosticFlag SPACE
+// want SPACE bytes SPACE name NUL byte 1 interpreter receipt.
+i32 caseTranslation() {
+    i32 p=endDigits(2);
+    i32 action=natural(2,p);
+    bool debug=action==112 || action==INSTALLED_DEBUG;
+    if ((!debug && action!=113 && action!=INSTALLED_OPT) || io_read(p)!=32) { return 2; }
+    i32 status=io_read(p+1)-48;
+    i32 ir=io_read(p+3)-48;
+    i32 diagnostics=io_read(p+4)-48;
+    if ((status!=0 && status!=1) || (ir!=0 && ir!=1) || (diagnostics!=0 && diagnostics!=1) ||
+        io_read(p+2)!=32 || io_read(p+5)!=32 || (status==0 && ir==0) ||
+        (status==1 && diagnostics==0)) { return 2; }
+    i32 begin=p+6;
+    p=endDigits(begin);
+    i32 want=natural(begin,p);
+    if (want<0 || (want>255 && want<TRAP_CODE) || want>=REJECT_CODE+10000 || io_read(p)!=32) { return 2; }
+    begin=p+1;
+    p=endDigits(begin);
+    i32 bytes=natural(begin,p);
+    if (bytes<=0 || bytes>4194304 || io_read(p)!=32) { return 2; }
+    begin=p+1;
+    i32 stop=limit(begin);
+    if (!suiteName(begin,stop)) { return 2; }
+    remember(1,1,begin);
+    remember(2,1,stop);
+    remember(4,1,want);
+    p=caseRecord(stop+1,1,false);
+    if (p<0 || io_read(p)!= -1 || io_get(6,1)!=bytes) { return 2; }
+    // C retains the compiler result. In particular, successful
+    // translation of a rejection fixture is itself a failed test.
+    if (status==1 || diagnostics!=0 || want>=REJECT_CODE) { put(67); }
+    else {
+        if (debug) { put(48+LOWER_DEBUG); }
+        else { put(48+LOWER_OPT); }
+    }
+    put(10);
+    return io_finish();
 }
 
 i32 caseSummary(i32 p,i32 rows,bool native) {
@@ -5405,6 +5454,7 @@ i32 main() {
         if (io_read(0)==33) { return caseObservation(0,0,0,-1); }
         if (io_read(0)==0 && io_read(1)==77) { return manifestFrame(false); }
         if (io_read(0)==0 && io_read(1)==81) { return manifestFrame(true); }
+        if (io_read(0)==0 && io_read(1)==65) { return caseTranslation(); }
         if (io_read(0)==0 && io_read(1)==79) { return caseOutcome(); }
         return caseList(caseRows(0,caseEnd(0)));
     }
