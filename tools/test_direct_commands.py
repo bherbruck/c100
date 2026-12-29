@@ -918,6 +918,9 @@ def session_derivation(folder,zero):
     offline=dict(PATH="",C100_LLC="/missing",C100_LD="/missing")
     text=(BUILD.parent/"examples/midpoint.c100").read_text()
     guard=("--derive-cert","midpoint@ordered-quotient-v1")
+    def active(revision):
+        return dict(function="midpoint",requiredRule="ordered-quotient-v1",evidence="derived",
+                    revision=revision,scope="typed-ast",status="checked")
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         root=Path(tmp)
         app=root/"main.c100"
@@ -943,10 +946,11 @@ def session_derivation(folder,zero):
                 else:
                     result=client("reload","1")
                 assert result["ok"]==ok and result["revision"]==1+int(ok),result
+                assert result["activeCertificate"]==active(result["revision"]),result
+                assert client("status")["activeCertificate"]==result["activeCertificate"]
                 if not ok:
-                    if tool==zero:
-                        assert result["failedCertificate"]=="midpoint",result
-                    else:
+                    assert result["failedCertificate"]=="midpoint",result
+                    if tool!=zero:
                         assert result["diagnostics"][0]["code"]=="E0700",result
                 return client("call","midpoint","40","48")["value"]
 
@@ -956,10 +960,11 @@ def session_derivation(folder,zero):
                 try:
                     first=json.loads(p.stdout.readline())
                     assert first["ok"] and first["revision"]==1,first
+                    assert first["activeCertificate"]==active(1),first
                     assert client("call","midpoint","40","48")["value"]==44
                     assert edit("return a;",False)==44
                     assert edit("return a + (b - a) / 4;",True)==42
-                    assert client("stop")["ok"]
+                    assert client("stop")["activeCertificate"]==active(2)
                     assert p.wait(timeout=5)==0 and not p.stdout.read() and not p.stderr.read()
                 finally:
                     if p.poll() is None:
@@ -989,12 +994,18 @@ async i32 task() {
             try:
                 assert json.loads(p.stdout.readline())["ok"]
                 assert ask("start","task","--input-hex","01")["pending"]
+                assert ask("status")["activeCertificate"]==active(1)
                 app.write_text(async_text.replace(" / 2;", " / 4;"))
                 assert ask("reload","1")["error"]=="busy"
                 assert ask("drain")["value"]==45
                 assert ask("reload","1")["revision"]==2
                 assert ask("start","task","--input-hex","02")["generation"]==2
                 assert ask("drain")["value"]==44
+                assert ask("status")["activeCertificate"]==active(2)
+                app.write_text("module broken; ???")
+                invalid=ask("reload","2")
+                assert not invalid["ok"] and invalid["activeCertificate"]==active(2)
+                assert "failedCertificate" not in invalid
                 assert ask("stop")["ok"]
                 assert p.wait(timeout=5)==0 and not p.stdout.read() and not p.stderr.read()
             finally:
@@ -1013,6 +1024,18 @@ async i32 task() {
             for rejected in (supplied,("--derive-cert","absent")):
                 p=subprocess.run([*args,*rejected],env=offline,capture_output=True,timeout=5)
                 assert p.returncode==1 and not json.loads(p.stdout)["ok"],p
+                result=json.loads(p.stdout)
+                assert result["failedCertificate"]==rejected[1] and "activeCertificate" not in result,result
+        # Keep an overlong selector out of the packet altogether. Do not
+        # truncate it to the name of another function.
+        for size in (14336,14337):
+            selector="x"*size
+            p=subprocess.run([cli,"serve",app,"--session",name,"--derive-cert",selector],
+                             env=offline,capture_output=True,timeout=10)
+            assert p.returncode==1 and len(p.stdout)<32768,(size,p.returncode)
+            result=json.loads(p.stdout)
+            assert "activeCertificate" not in result
+            assert result.get("failedCertificate") == (selector if size==14336 else None),size
     print("Named sessions derived and replayed fresh evidence on each checked edit")
 
 
