@@ -113,3 +113,72 @@ do
 done
 python3 bench/pack.py build/before build/after build/after.ll --seed build/input.c100 --rounds 9
 ```
+
+## Repeated sequences in the compiler templates
+
+The [second compression pass](../docs/direct-dist.md#edit-llvm-templates)
+replaces repeated strings of pair codes with a backward distance and
+length. The compiler source at `e1fb13e6` and its revision `21cdb10f`
+contain identical literal templates. The independent decoder expanded
+every block back to the original bytes. Both compilers produced the
+same LLVM for each individual source and for the packer.
+
+| Measurement | Pair codes | Pairs and back-references |
+| --- | ---: | ---: |
+| Source bytes | 3,917,051 | 3,450,733 |
+| Token spans | 503,965 | 456,332 |
+| Static compiler bytes | 2,297,448 | 1,945,256 |
+| LLVM bytes from each compiler's own source | 15,491,764 | 14,262,336 |
+| Median CPU ms, same revised source | 1,276.730 | 1,249.250 |
+| Median wall ms, same revised source | 3,557.746 | 3,538.058 |
+| Median CPU ms, each compiler's own source | 1,295.045 | 1,184.981 |
+| Median wall ms, each compiler's own source | 3,315.880 | 2,976.475 |
+
+Seven paired measurements follow a warmup, alternating order on one
+logical CPU of a shared Linux x86-64 machine. CPU time includes process
+startup, reading the source and emitting LLVM. The 8.5% reduction for
+the self-compile step excludes LLVM optimization, object generation,
+linking and package verification. The same-input CPU difference is
+only 2.2%. The machine was running other tests during these measurements.
+
+To reproduce, use the standalone 0.156 compiler for both builds, LLVM
+19.1.7 and GNU ld 2.44. Run from the checkout at `21cdb10f` with
+`C100_IR` pointing at the installed `bin/c100-ir`. Use an otherwise
+empty build directory. The Python timing harness runs outside the
+installed build.
+
+```sh
+set -eu
+mkdir -p build
+git show e1fb13e6:compiler/seed.c100 >build/prior.c100
+for target in ref paired
+do
+    source=compiler/seed.c100
+    if [ "$target" = ref ]; then source=build/prior.c100; fi
+    "$C100_IR" --tokens <"$source" | wc -l
+    "$C100_IR" --compiler <"$source" >"build/$target.ll"
+    llc -filetype=obj -O=2 -o "build/$target.o" - <"build/$target.ll"
+    ld -static -e _start --build-id=none -o "build/$target" "build/$target.o"
+done
+wc -c build/ref build/paired
+PYTHONPATH=bench python3 -u - <<'PY'
+from pack import timed, median, Path, subprocess
+old, new = Path("build/ref"), Path("build/paired")
+for name, sources in [
+    ("fixed", ["compiler/seed.c100"] * 2),
+    ("self", ["build/prior.c100", "compiler/seed.c100"]),
+]:
+    data = [Path(p).read_bytes() for p in sources]
+    outputs = [subprocess.check_output([old, "--compiler"], input=d) for d in data]
+    samples = [[], []]
+    for r in range(8):
+        for j in (r % 2, 1 - r % 2):
+            measurement = timed((old,new)[j], "--compiler", data[j], outputs[j])
+            if r:
+                samples[j].append(measurement)
+    print(name, [len(x) for x in outputs])
+    for key in ("cpu_ms", "wall_ms"):
+        print(key, [median(row[key] for row in runs) for runs in samples])
+    print(samples)
+PY
+```
