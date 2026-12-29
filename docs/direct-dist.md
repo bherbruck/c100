@@ -1471,9 +1471,16 @@ in path order. The synchronous entry is `i32 main()`. Async
 examples use `async i32 example()` with an empty input script and virtual
 time. No application receives network or filesystem privileges.
 
-The VM checks the graph revision again before entry. This detects stale
-inputs in a trusted installation. Revision hashes cannot authenticate
-untrusted sources. The VM limits a run to ten million instructions and
+The VM checks the graph revision again before entry. After the last
+example, the planner compares a fresh discovery scan with the initial
+catalog revision, ordered paths, entry names and graph revisions.
+An edit detected during this final check suppresses the totals and
+exits 2. Individual results already printed can refer to an earlier
+snapshot. Keep the trusted installation stable for the whole run.
+Sequential reads can miss transient edits and changes after the final
+read. Revision hashes cannot authenticate untrusted sources.
+
+The VM limits a run to ten million instructions and
 ten thousand task dispatches. Each example also runs under the
 [test process limits](#acceptance-cases). The planner checks the full
 signed integer or trap report and the child status before counting

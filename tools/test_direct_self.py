@@ -397,8 +397,9 @@ def example_protocol(folder, install):
     doc = ["--document", "0"]
     good = row(name)
     fields = packet(doc, head + good + b"Z\0", 0).split()
-    assert fields[:4] == [b"1", b"2", name, b"main"] and fields[5:] == [b"+"]
-    revision = fields[4]
+    assert fields[:2] == [b"1", b"2"] and fields[3:5] == [name, b"main"] and fields[6:] == [b"+"]
+    assert fields[2][:1] == b"i" and len(fields[2]) == 17
+    revision = fields[5]
     for bad in (b"../demo.c100", b"/" + name, b"examples/.bad.c100", b"examples/../demo.c100",
                 b"examples/demo.c", b"examples/demo x.c100", b"examples/demo\nx.c100"):
         assert not packet(doc, head + row(bad) + b"Z\0")

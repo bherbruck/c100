@@ -1249,7 +1249,7 @@ exercise_cli() {
         if (bad || runSnapshots!=taskRuns || graphChecks!=10+taskRuns ||
             editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
-            identities!=1 || bindings!=1 || queries!=6 || synchronous!=26 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
+            identities!=1 || bindings!=1 || queries!=7 || synchronous!=26 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||
             publicationTools!=5 || issueSources!=2 || pinSources!=2 || pinDestinations!=1 ||
             pinCandidates!=2 || pinChecks!=1 || pinMoves!=1 || pinCommitted!=1 ||

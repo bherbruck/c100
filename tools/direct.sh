@@ -249,8 +249,8 @@ if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
         # Globbing is disabled and catalogue paths have a restricted
         # alphabet. Never evaluate a generated command or source text.
         set -- ${answer%+.}
-        total=$1 exports=$2
-        shift 2
+        total=$1
+        shift 3
         [ "$total" -gt 0 ] && [ "$#" -eq "$((total*3))" ] || fail 'invalid example inventory'
         outcomes=
         while [ "$#" -gt 0 ]; do
@@ -276,8 +276,15 @@ if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
             esac
             outcomes=$outcomes$verdict
         done
-        printf '\000Y%s %s %s\000' "$total" "$exports" "$outcomes" | "$bin/c100-plan" --interpret
-        exit 0
+        fresh=$(catalogue test --examples | "$bin/c100-plan" --document 0 && printf .) ||
+            fail 'cannot recheck example inventory'
+        status=0
+        summary=$(printf '\000Y%s\000%s\000%s\000' "${answer%.}" "${fresh%.}" "$outcomes" |
+            "$bin/c100-plan" --interpret) || status=$?
+        case $status in 0|1) ;; *) fail 'incomplete results or changed example inputs' ;; esac
+        [ -n "$summary" ] || fail 'missing example summary'
+        printf '%s\n' "$summary"
+        exit "$status"
     fi
     case $status/$dirarg in
         0/*|1/1) printf '%s' "${answer%.}" ;;

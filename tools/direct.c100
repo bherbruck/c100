@@ -858,17 +858,43 @@ i32 exampleOutcome() {
     return 1;
 }
 
-// NUL Y count SPACE exports SPACE, exactly one verdict per example,
-// then a final NUL. Emit the summary only for a complete run.
+// NUL Y, the complete original and refreshed plans (NUL terminated),
+// then one verdict per example and NUL. A late edit to an earlier
+// sample must invalidate the summary even if the last sample passed.
 i32 exampleSummary() {
+    i32 end=limit(2);
+    if (end<0 || !sameRange(2,end+1,end+1)) { return 2; }
     i32 p=endDigits(2);
     i32 count=natural(2,p);
     if (count<1 || io_read(p)!=32) { return 2; }
     i32 start=p+1;
     p=endDigits(start);
     i32 exports=natural(start,p);
-    if (exports<1 || io_read(p)!=32) { return 2; }
+    if (exports<1 || io_read(p)!=32 || io_read(p+1)!=105 ||
+        !scheduleHex(p+2,p+18) || io_read(p+18)!=32) { return 2; }
+    p=p+19;
     i32 i=0;
+    i32 prior=0;
+    while (i<count) {
+        i32 path=p;
+        while (io_read(p)>32) { p=p+1; }
+        if (io_read(p)!=32 || !examplePath(path,p)) { return 2; }
+        if (i!=0) {
+            i32 k=0;
+            while (io_read(prior+k)==io_read(path+k) && io_read(path+k)>32) { k=k+1; }
+            if (io_read(prior+k)>=io_read(path+k)) { return 2; }
+        }
+        prior=path;
+        i32 entry=scheduleText(p+1,8822354157);
+        if (entry<0) { entry=scheduleText(p+1,18462342353812581); }
+        if (entry<0 || io_read(entry)!=114 || !scheduleHex(entry+1,entry+17) ||
+            io_read(entry+17)!=32) { return 2; }
+        p=entry+18;
+        i=i+1;
+    }
+    if (p+1!=end || io_read(p)!=43) { return 2; }
+    p=end+1+(end-2);
+    i=0;
     i32 failed=0;
     while (i<count) {
         p=p+1;
@@ -7487,7 +7513,7 @@ void unavailable(i32 query,i32 target,i32 modules,bool supported,bool json) {
 // Check every published export before returning any execution plan.
 // The adapter supplies restricted, relative example paths from its own
 // installation. Bind each selected entry to the checked source graph.
-i32 examplePlan(i32 count,i32 samples) {
+i32 examplePlan(i32 count,i32 samples,u64 hash) {
     bool missing=false;
     i32 i=0;
     while (i<count) {
@@ -7505,7 +7531,7 @@ i32 examplePlan(i32 count,i32 samples) {
         if (io_finish()!=0) { return 2; }
         return 1;
     }
-    send(samples); send(count);
+    send(samples); send(count); indexId(hash); put(32);
     i=0;
     while (i<samples) {
         i32 sample=io_get(3,i);
@@ -7685,7 +7711,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     if (f+1!=fields || discoveryHead(f)!=90 || discoveryStop(f)!=discoveryPos(f)+1) { return 2; }
     if (cmd==TEST_EXAMPLES) {
         if (!supported || core) { return 2; }
-        return examplePlan(count,samples);
+        return examplePlan(count,samples,catalogueRevision(host,target,false,count,samples));
     }
     bool ok=cmd==SEARCH || cmd==CAPABILITIES;
     i32 i=0;

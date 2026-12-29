@@ -107,6 +107,23 @@ exec "$dir/compiler" "$@"
         stream.chmod(0o700)
         out, err = run(driver, 2)
         assert not out and "E0304" in err, (out, err)
+        # The first example already passed. Change it after the last
+        # worker has checked its own graph, before publishing the totals.
+        lib.write_text(API)
+        for target, data in (("examples/demo.c100", SYNC), ("std/sample.c100", API)):
+            stream.write_text(r"""#!/bin/sh
+dir=${0%/*}
+if [ "$1" = --test-case ] && [ "$3" = example ]; then
+    "$dir/compiler" "$@" || exit 2
+    printf '\n' >> "$dir/../""" + target + r""""
+    exit 0
+fi
+exec "$dir/compiler" "$@"
+""")
+            out, err = run(driver, 2)
+            assert out == expected.split("Ran ")[0] and "changed example inputs" in err, (out, err)
+            (root / target).write_text(data)
+
         # A malformed producer cannot simulate success or a program trap.
         lib.write_text(API)
         for text, code in [(r"0", 0), (r"0\n\n", 0), (r"0\000\n", 0),
@@ -133,7 +150,18 @@ exec "{stream.parent}/compiler" "$@"
         for frame in (b"2 1 0\0", b"1 1 00\0", b"1 1 2\0", b"1 1 0\0x",
                       b"1 0 0\0", b"01 2 1\0", b"1 1 0"):
             assert not summary(frame, 2)
-        assert summary(b"2 3 01\0", 1) == b"Ran 2 examples covering 3 library functions, 1 failures\n"
+        a = b"examples/a.c100 main r" + b"b"*16 + b" "
+        b = b"examples/b.c100 example r" + b"c"*16 + b" "
+        head = b"2 3 i" + b"a"*16 + b" "
+        valid = head + a + b + b"+\0"
+        assert summary(valid*2+b"01\0", 1) == b"Ran 2 examples covering 3 library functions, 1 failures\n"
+        for bad in (valid[:-2]+b"\0", head+a+a+b"+\0", head+b+a+b"+\0", valid.replace(b"main", b"other"),
+                    valid.replace(b"i", b"j", 1), valid.replace(b"rb", b"rg"), valid.replace(b"2 3",b"3 3")):
+            assert not summary(bad*2+b"01\0", 2)
+        for changed in (valid.replace(b"ia",b"i0"),valid.replace(b"rb",b"r0"),valid.replace(b"2 3",b"2 4")):
+            assert not summary(valid+changed+b"00\0", 2)
+        for outcomes in (b"", b"1\0", b"000\0", b"20\0", b"00", b"00\0x"):
+            assert not summary(valid*2+outcomes,2)
         stream.unlink()
         (driver.parent/"compiler").rename(stream)
         lib.write_text(API)
