@@ -730,7 +730,7 @@ i32 main(){
                               rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
                               wrong_type.split(b"\n")[0]+b"\nR27\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0400 at [0,1)\nR32\n", b"1E0400 at [0,1)\nTi32 bool\n",
-                              b"1E0400 at [0,1)\nR102\n", b"1E0400 at [0,1)\nR034\n",
+                              b"1E0400 at [0,1)\nR999\n", b"1E0400 at [0,1)\nR034\n",
                               b"1E0401 at [0,1)\nR2\n", b"1E0401 at [0,1)\nR01\n",
                               b"1E0400 at [0,1)\nTi32 cold task!\n",
                               b"1E0400 at [0,1)\nTi32 join hand\n",
@@ -778,6 +778,20 @@ i32 main(){
         assert "result" not in reply and reply["error"]["code"] == -32603, reply
     issue, = report(results[-1])["diagnostics"]
     assert issue["message"] == "Unsupported construct or compiler limit" and "resource" not in issue
+
+    # These type error reasons are valid only in the E0400 family.
+    for reason, expected in enumerate(("Expected a local parallel input",
+                                       "Expected independent parallel outputs",
+                                       "Expected the same parallel worker"), 102):
+        path = folder / f"pair{reason}.c100"
+        for code in ("E0400", "E0401"):
+            path.write_bytes(f"1{code} at [0,1)\nR{reason}\n".encode())
+            reply, = query([exe, "--mcp", fake, folder], [call("check", reason, file=path.name)])
+            if code == "E0400":
+                item, = report(reply)["diagnostics"]
+                assert (item["code"], item["message"]) == (code, expected), reply
+            else:
+                assert "result" not in reply and reply["error"]["code"] == -32603, reply
 
     # Exercise every accepted syntax ordinal separately from the parser,
     # including delimiters that rarely become the first source failure.
