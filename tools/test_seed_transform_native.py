@@ -951,6 +951,72 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
 """
 
 
+ROW_LOANS = """module rows;
+type Row=u8[9];
+type Table=Row[2];
+type Cube=Table[2];
+struct Box { i32 before; Table data; i32 after; };
+usize column(mut Table* t) {
+    (*t)[1][8]=42;
+    return 8;
+}
+void update(slice_mut<Row> rows) {
+    auto saved=rows[1];
+    rows[1]=rows[0];
+    auto tail=view_mut(rows[1],7,9);
+    tail[1]=42;
+    #check(saved[8]==8 && rows[1][7]==17 && rows[0][8]==18);
+}
+Result<u8,Table> read(Result<Table,Table>* p) {
+    auto table=(*p)?;
+    return Ok(table[1][8]);
+}
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    dst[0]=17;
+    Table data=[[10,255,12,13,14,15,16,17,18],[0,1,2,3,4,5,6,7,8]];
+    auto box=Box{before:1,data:data,after:2};
+    auto p=&mut box.data;
+    auto saved=*p;
+    update(view_mut(*p,0,2));
+    auto row=&mut (*p)[1];
+    auto byte=&mut (*row)[7];
+    *byte=41;
+    #check((*p).len==2 && (*p)[1].len==9 && (*p)[1][7]==41);
+    #check(box.data[1][8]==42 && box.before==1 && box.after==2);
+    #check(saved[1][8]==8 && data[1][7]==7);
+    Cube cube=[data,box.data];
+    auto grid=&mut cube;
+    auto child=&mut (*grid)[0];
+    auto copy=*(&*child);
+    (*child)[1]=(*child)[0];
+    #check((*grid)[0][1][8]==18 && (*grid)[1][1][8]==42);
+    (*grid)[0]=(*grid)[1];
+    #check(copy[1][8]==8 && (*grid)[0][1][7]==41);
+    #check((*(&data))[1][column(&mut data)]==42);
+    Result<Table,Table> r=Err(data);
+    match(read(&r)) { Err(err)=>{#check(err[1][8]==42);} Ok(v)=>{#check(false);} }
+    r=Ok(box.data);
+    match(read(&r)) { Err(err)=>{#check(false);} Ok(n)=>{dst[0]=n;} }
+    auto live=&mut cube;
+    if (src[0]==1) { (*live)[2][1/0][0]=1/0; }
+    if (src[0]==2) { (*live)[0][2][1/0]=0; }
+    if (src[0]==3) { (*live)[0][0][9]=1/0; }
+    if (src[0]==4) { (*live)[0][0][1]=(*live)[0][0][1]+1; }
+    if (src[0]==5) { #check((*live)[1][0][8]==42); }
+    if (src[0]==6) { return cast<i32>(view((*live)[0][0],0,10)[1/0]); }
+    if (src[0]==7) { return 1/0; }
+    return cast<i32>((*live)[0][1][8]);
+}
+"""
+
+
+def row_loan_budget(frames):
+    # Physical storage rounds each packed row up to two words. Checked
+    # scratch includes every logical byte, including the inactive arm.
+    peak = max(frames["column"], frames["update"], frames["read"])
+    return loan_runner(2 + frames["transform_main"] + peak, (0,6,6,6,1,3,6,2))
+
+
 TAG_LOANS = """module tagged;
 struct Row { i32 id; u8[9] bytes; };
 enum Fault { Missing, Closed };
@@ -2008,7 +2074,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
-                                            "slot_dispatch", "tag_loans"):
+                                            "slot_dispatch", "tag_loans", "rows"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2158,7 +2224,7 @@ def reject(stream):
                  reader.replace("slice", "slice_mut"),
                  reader.replace("i32", "usize"), reader.replace("slice<u8> b",""),
                  reader.replace(" b)", " b,i32 n)"), reader.replace("_main(", "_main<T>("),
-                 reader+"type Row=i32[2];Option<Option<Row[2]>> nested(){return None;}", "async "+reader,
+                 "async "+reader,
                  "i32 unused(){return 0;}", entry+"i32 main(){return 0;}", entry+"i32 bytes_main(slice<u8> b){return 0;}",
                  entry.replace("slice_mut", "slice"), entry.replace("<u8>", "<i8>"),
                  entry.replace("i32", "u32"), entry.replace(",slice_mut<u8> y", ""),
@@ -2192,13 +2258,33 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
             assert p.stderr == b"E0200 at [0,0)\n", (mode, body, p.stderr)
 
     # Check both inhabited and absent alternatives, including an unused
-    # branch, through each raw stream before the unsupported rank cases.
+    # branch, through each raw stream.
     for mode in ("--transform", "--transform-aarch64"):
-        for body in ("Option<Option<i32[2]>> nested(){return None;}",
+        for body in ("type A=i32[2];struct T { A[2] n; }; i32 f(T a){return a.n[0][0];}",
+                     "type A=i32[2];Option<A[2]> f(){return Some([[1,2],[3,4]]);}",
+                     "type A=i32[2];struct T { Option<A[2]> o; }; Option<T> f(){return None;}",
+                     "type A=u8[2];Result<i32,Option<A[2]>> f(){return Ok(42);}",
+                     "type A=u8[2];void clear(mut Result<i32,Option<A[2]>>* p){*p=Ok(42);}",
+                     "type Row=i32[2];Option<Option<Row[2]>> nested(){return None;}",
+                     "Option<Option<i32[2]>> nested(){return None;}",
                      "Option<i32[2]> f(){return Some([1,2]);}",
                      "struct T { Option<i32[2]> o; }; Option<T> f(){return None;}",
                      "Result<i32, Option<u8[2]>> f(){return Ok(42);}"):
             assert run(stream, mode, data=("module tags;" + reader + body).encode())
+
+        # A loan is only one slot, but the complete referent must still
+        # respect the array rank and logical cell limits, even for u8.
+        for depth in (32, 33):
+            rows = "type A0=i32;" + "".join(
+                f"type A{i}=A{i-1}[1];" for i in range(1, depth+1))
+            put = f"void put(mut A{depth}* p){{(*p)" + "[0]" * depth + "=42;}"
+            data = ("module ranks;" + rows + put + main).encode()
+            assert bool(run(stream, mode, data=data, status=int(depth > 32))) == (depth == 32)
+        for width in (1024, 1025):
+            rows = f"type Row=u8[{width}];type Table=Row[2];"
+            put = "void put(mut Table* p){(*p)[1][0]=42;}"
+            data = ("module sizes;" + rows + put + main).encode()
+            assert bool(run(stream, mode, data=data, status=int(width > 1024))) == (width == 1024)
 
     # A shared child on both branches must not trigger 2**32 visits.
     aliases = "module tags;type X0=i32;" + "".join(
@@ -2235,6 +2321,20 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0400", "i32 f(){i32 x=1;*(&mut x)=9;return x;}"),
         ("E0400", "i32 f(){i32 x=1;auto p=&x;*p=9;return x;}"),
         ("E0400", "i32 f(){i32 x=1;auto p=&x;return cast<i32>(p);}"),
+        ("E0700", "type F=async fn(i32)->i32;type Row=F[2];type Table=Row[2];void bad(Table p){}"),
+        ("E0700", "type Ptr=own i32*;type Row=Ptr[2];type Table=Row[2];void bad(mut Table* p){}"),
+        ("E0400", "type Row=u8[2];type Grid=Row[2];void bad(Grid* p){(*p)[0][0]=1;}"),
+        ("E0400", "type Row=u8[2];type Grid=Row[2];void bad(mut Grid* p){(*p)[1]=[0];}"),
+        ("E0400", "type Row=u8[2];type Grid=Row[2];void bad(mut Grid* p){*p=[[0,1]];}"),
+        ("E0400", "type Row=u8[2];type Grid=Row[2];void bad(mut Grid* p){(*(&mut *p))[0][1]=2;}"),
+        ("E0500", "type Row=u8[2];type Grid=Row[2];void bad(Grid* p){auto v=view_mut((*p)[1],0,1);}"),
+        ("E0500", "type Row=u8[2];type Grid=Row[2];void bad(mut Grid* p){"
+                  "auto q=&mut (*p)[1];(*p)[0][0]=1;(*q)[0]=2;}"),
+        ("E0500", "type Row=u8[2];type Grid=Row[2];void bad(mut Grid* p){"
+                  "auto q=&(*p)[1][0];*p=[[1,2],[3,4]];auto n=*q;}"),
+        ("E0500", "type Row=u8[2];type Grid=Row[2];void bad(mut Grid* p){"
+                  "auto q=view_mut((*p)[0],0,1);auto n=(*p)[1][0];q[0]=n;}"),
+        ("E0500", "type Row=u8[2];type Grid=Row[2];Row* bad(mut Grid* p){return &(*p)[0];}"),
         ("E0500", "i32 f(){auto a=[1,2];auto p=&mut a[0];a[1]=0;return *p;}"),
         ("E0500", "i32 f(){auto a=[1,2];auto p=&view(a,0,1)[0];a[1]=0;return *p;}"),
         ("E0500", "i32 f(){auto a=[1,2];auto p=&mut view(a,0,1)[0];return *p;}"),
@@ -2305,8 +2405,6 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0500", "type F=fn(slice_mut<u8>,slice_mut<u8>)->i32;i32 bad(F f){"
                   "u8[2] a=[1,2];return f(view_mut(a,0,1),view_mut(a,0,1));}"),
         ("E0500", "type F=fn(i32)->i32; i32 bad(F[2] a){auto v=view(a,0,1);a[0]=a[1];return v[0](1);}"),
-        ("E0700", "type A=i32[2];struct T { A[2] n; }; i32 f(T a){return a.n[0][0];}"),
-        ("E0700", "type A=i32[2];Option<A[2]> f(){return Some([[1,2],[3,4]]);}"),
         ("E0500", "i32 f(Option<u8[2]> data){match(data){Some(bytes)=>{"
                   "auto v=view(bytes,0,2);bytes[0]=1;return cast<i32>(v[0]);}None=>{return 0;}}}"),
         ("E0500", "struct T { u8[3] b; }; i32 f(T x){auto b=view(x.b,0,2);"
@@ -2314,9 +2412,6 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0500", "struct T { i32 n; }; struct U { T[2] t; }; i32 f(U x){"
                   "auto b=view_mut(x.t,0,2);x.t[1].n=5;return b[1].n;}"),
         ("E0400", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){x.t.n=true;return x.t.n;}"),
-        ("E0700", "type A=i32[2];struct T { Option<A[2]> o; }; Option<T> f(){return None;}"),
-        ("E0700", "type A=u8[2];Result<i32,Option<A[2]>> f(){return Ok(42);}"),
-        ("E0700", "type A=u8[2];void bad(mut Result<i32,Option<A[2]>>* p){*p=Ok(42);}"),
         ("E0200", "void bad(mut Option<f32>* p){*p=None;}"),
         ("E0400", "void bad(Option<u8>* p){*p=None;}"),
         ("E0401", "void bad(mut Option<u8>* p){*p=Some(256);}"),
@@ -2424,6 +2519,9 @@ def main():
         probe(tmp, args, "places", PROJECTED_LOANS, projected_budget)
         probe(tmp, args, "records", RECORD_LOANS, record_budget)
         probe(tmp, args, "tag_loans", TAG_LOANS, tag_loan_budget)
+        probe(tmp, args, "rows", ROW_LOANS, row_loan_budget)
+        for name, source in (("matrix", array_tests.MATRIX), ("packed", array_tests.PACKED)):
+            probe(tmp, args, name, source, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "sequences", ARRAY_LOANS, array_loan_budget)
         probe(tmp, args, "wide_loans", WIDE_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "mixed", SCALAR_LOANS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")

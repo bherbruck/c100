@@ -1988,15 +1988,13 @@ def freestanding(cli, zero):
         source.write_text(data)
         for target in targets:
             compare(source, *flags, "--target", target)
-        # Hosted code accepts arrays of arrays under the same tag.
-        # Transforms reject that layout when charging the function frame.
+        # Check nested arrays under a tag, record and slice on both targets.
         data = data.replace("struct Pair", "type Row=i32[2];struct Pair")
         data = data.replace("Option<i32[2]>", "Option<Row[2]>")
         source.write_text(data)
         assert json.loads(run(cli, "check", source, "--json"))["ok"]
-        report = json.loads(run(cli, "check", source, *flags, status=1))
-        first, = report["diagnostics"]
-        assert first["code"] == "E0700" and data[first["start"]:first["end"]] == "words"
+        for target in targets:
+            compare(source, *flags, "--target", target)
         for extra in (("--json",), ("--target", "invalid"), ("--require-cert", "helper", pin)):
             p = subprocess.run([cli, "check", source, *flags, *extra], capture_output=True, timeout=10)
             assert p.returncode == 2 and not p.stdout, (extra, p)
