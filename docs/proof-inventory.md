@@ -175,22 +175,43 @@ Ordinary mode retains the guard. This rule skips exclusive loans,
 branches, loops, short-circuit expressions and propagation. An unsupported
 assignment discards the old value, so it cannot justify a later call.
 
-For structured loops the standalone pass can follow up to eight
-mutable integer locals. A write replaces the current value. The pass
+For structured loops the standalone pass can follow up to 64 mutable
+integer bindings. Locals take priority. In synchronous functions, any
+remaining slots can track assigned unsigned parameters passed by value.
+Exclusive loans are excluded. Contracts still read entry values at exit.
+A write replaces the current value. The pass
 saves incoming values before an `if` or two-arm `match`, checks each arm
 independently, and forgets disagreements between arms that reach the
 join. A terminating arm contributes no fallthrough value. This also
 applies to private integer locals in tasks, independently of clock
-and scheduler state. A new header
-starts with fresh values even for nested loops. The runtime invariant
+and scheduler state. At each header the analysis forgets every binding
+the body may write, including nested assignments and writes before
+`continue`. An inner loop can keep an outer counter's bounds if it
+never writes that counter. If the matching loop end lies beyond 1,024
+events the analysis forgets all tracked bindings. The runtime invariant
 guard precedes the condition on every visit, including the final false
 test. A passing check supplies a fact for that visit. Initial entry
 and every backedge, including `continue`, have separate obligations.
 A `break` can skip the final test, so the pass forgets tracked values
 at the exit of such a loop. It falls back to the single-counter
-analysis for multiple invariant clauses, a recorded variant, or
-when the product of the tracked local count and maximum control
-nesting depth exceeds 384.
+analysis for multiple invariant clauses, a recorded variant, more than
+64 mutable integer locals or a product of local count and maximum
+control nesting depth above 384. The same product bounds the addition
+of parameters.
+
+A successful overflow check for an ordered integer sum or product can
+justify a later check with the same endpoints on the same path.
+The pass searches up to 32 prior facts and compares at most three
+layers of sums and products. Variable leaves must refer to the same
+immutable term. Independent reads and different integer widths do
+not share checks. An unsigned widening of an opaque integer operand
+such as a byte from a pattern match preserves the operand's type bounds
+for that evaluation. A later read gets a fresh term.
+
+A floating-point slice contributes only its unsigned length to this
+analysis. For example, `i < points.len` justifies reading `points[i]`
+even though the proof makes no claim about the value of the coordinate.
+A separate floating-point slice must supply its own bound.
 
 For byte windows, `4 <= data.len - i` establishes `i + 3 < data.len`
 once the subtraction succeeds. A guarded `count <= data.len - base`
@@ -394,6 +415,13 @@ python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
     --baseline /path/to/f0834c7/bin/c100
 ```
 
+The 0.150 comparison covered 4,832 selected sites and 5,397 obligations
+in 68 examples. The standalone build retained all 5,164 stage-zero
+proofs and proved 16 others. It reported one refutation and 216 unknown
+obligations. The seven examples requiring a foreign implementation
+remained outside the ordinary inventory. The earlier counts below
+refer to their own source snapshots.
+
 The standalone build at `3161a49` matches every stage-zero proof on
 the 68 common reports. Both sides count 4,698 selected sites and
 5,227 obligations. The harness passes `--root examples/project` to
@@ -469,6 +497,36 @@ can check these modules without a network connection or native build.
 printf '%s\n' 'module services; import std.dns; import std.net;' > services.c100
 bin/c100 prove services.c100 --strict --json
 ```
+
+### Benchmark proof comparison
+
+Run the same source-site and obligation comparison on the application
+benchmarks with
+
+```sh
+python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --benchmarks
+```
+
+The six ordinary reports cover 707 sites and 771 obligations, including
+the [combined](../bench/combined.c100) and [split](../bench/kernels.c100)
+kernels. The file-based mesh runner uses a foreign adapter. Both proof
+commands must reject the same external declaration there. The other
+six reports must agree on sites and generated occurrences. Every
+stage-zero proof must have a corresponding standalone proof.
+
+| Compiler | Proved | Unsupported | Inconclusive |
+| --- | ---: | ---: | ---: |
+| Stage zero | 584 | 7 | 180 |
+| Standalone before the loop and arithmetic changes | 563 | 115 | 93 |
+| Standalone with those changes | 611 | 24 | 136 |
+
+The earlier standalone build missed 33 checks proved by stage zero.
+The update added 38 overflow proofs, nine index bounds and one
+nonzero divisor proof without losing an earlier standalone proof.
+The new comparison matches all 584 stage-zero proofs and adds 23
+overflow checks and four index bounds. The 160 undecided obligations
+still require runtime enforcement or strict refusal. Neither these
+counts nor a successful comparison constitute independent proof replay.
 
 ### Earlier inventory snapshots
 

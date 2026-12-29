@@ -1123,6 +1123,57 @@ def exercise(folder, cli, zero):
                        and (g["start"], g["end"]) == site
                        for g in result["obligations"]), (kind, site, source)
 
+    # Reusing a successful arithmetic guard requires the same reaching
+    # values and width. A branch, a write, or a fresh load breaks that link.
+    repeated = """module repeat;
+        usize product(usize a,usize b) {
+            auto first=8*(a+b);
+            return 8*(a+b);
+        }
+    """
+    path.write_text(repeated)
+    direct, _ = compare(path)
+    assert [g["status"] for g in direct["obligations"]] == ["unknown"]*2 + ["proved"]*2
+    timed = report(cli,path,"--timeout","0")
+    assert not timed["proved"]
+    for body in (
+        "if(run){auto first=x*x;}return x*x;",
+        "auto first=x*x;x=256;return x*x;",
+        "auto first=cast<u32>(x)*cast<u32>(x);return x*x;",
+    ):
+        initial = 1 if "x=256" in body else 256
+        denied("module repeat;u16 f(u16 x,bool run){" + body + "}"
+               f"i32 main(){{return cast<i32>(f({initial},false));}}", "overflow", b"T0001")
+    denied("module repeat;u16 f(slice_mut<u16> a){auto first=a[0]*a[0];"
+           "a[0]=256;return a[0]*a[0];}"
+           "i32 main(){u16[1] a=[1];return cast<i32>(f(view_mut(a,0,1)));}",
+           "overflow", b"T0001")
+
+    for real in ("f32","f64"):
+        path.write_text("module lengths;void walk(slice<"+real+"> data){"
+                        "usize i=0;while(i<data.len){auto v=data[i];i=i+1;}}")
+        direct, _ = compare(path, floating=True)
+        assert direct["proved"] == 2
+        terms = direct["inventory"]["formulas"]["terms"]
+        assert [t["type"]["element"] for t in terms if t.get("role")=="input"] == [real]
+    denied("module lengths;f64 get(slice<f64> a,slice<f64> b,usize i){"
+           "if(i<a.len){return b[i];}return 0.0;}"
+           "i32 main(){f64[1] v=[1.0];auto x=get(view(v,0,1),view(v,0,0),0);return 1;}",
+           "index bounds", b"T0006", floating=True)
+
+    # More than eight mutable locals. Reuse the outer comparison through
+    # the nested loop only if no nested path can assign the counter.
+    updates = "".join(f"usize k{i}=0;k{i}=1;" for i in range(9))
+    body = ("module loops;void walk(slice<u8> a,usize i,bool change){" + updates +
+            "while(i<a.len){usize j=0;while(j<2){auto x=a[i];WRITE j=j+1;}i=i+1;}}"
+            "i32 main(){u8[2] a=[1,2];walk(view(a,0,2),0,true);return 0;}")
+    path.write_text(body.replace("WRITE",""))
+    direct, _ = compare(path)
+    assert [g["status"] for g in direct["obligations"] if g["expression"]=="a[i]"] == ["proved"]
+    denied(body.replace("WRITE","if(change){i=a.len;}"),"index bounds",b"T0006")
+    denied(body.replace("WRITE j=j+1;", "i=a.len;j=j+1;continue;"),"index bounds",b"T0006")
+
+
     enum_and_cast_cases(path, compare, denied)
     denied(nested.replace("view(b,1,2)", "view(b,1,3)"), "view bounds", b"T0006")
     denied(nested.replace("c[0]", "c[1]"), "index bounds", b"T0006")
@@ -2001,12 +2052,12 @@ def exercise(folder, cli, zero):
     print("Standalone obligation inventory, strict and zero budgets, typed sites, formulas and locked imports passed")
 
 
-def coverage(cli, zero, baseline):
+def coverage(cli, zero, baseline, tree='examples'):
     """Compare symbolic decisions only where every compiler issued an inventory."""
     compilers = {"after": cli, "stageZero": zero}
     if baseline:
         compilers["before"] = baseline
-    paths = sorted((ROOT/"examples").rglob("*.c100"))
+    paths = sorted((ROOT/tree).rglob("*.c100"))
     totals = {name: Counter() for name in compilers}
     missing = {name: [] for name in compilers}
     changes = []
@@ -2076,7 +2127,12 @@ def coverage(cli, zero, baseline):
         if baseline and reports["before"]["inventory"]["symbolic"] != new["inventory"]["symbolic"]:
             changes.append(str(path.relative_to(ROOT)))
     assert missing["stageZero"] == missing["after"] and totals["after"]["reports"]
-    print(json.dumps({"entries":len(paths),"withoutInventory":missing,
+    if tree == "bench":
+        # An unexpected adapter requirement cannot silently shrink the
+        # compiler comparison, even when both tools agree on refusal.
+        assert missing["after"] == ["bench/mesh_run.c100"], missing
+        assert totals["after"]["reports"] == len(paths) - 1
+    print(json.dumps({"tree":tree,"entries":len(paths),"withoutInventory":missing,
                       "common":totals,"changed":changes,"provedDifferences":differences,
                       "standaloneUnknown":unknown},indent=2))
 
@@ -2086,9 +2142,12 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
     parser.add_argument("--examples", action="store_true", help="compare all example sites and occurrences")
+    parser.add_argument("--benchmarks", action="store_true", help="also compare standalone benchmark proofs")
     parser.add_argument("--baseline", type=Path, help="compare example coverage with an earlier installation")
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         exercise(Path(folder),args.cli.resolve(),args.zero.resolve())
     if args.examples or args.baseline:
         coverage(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve() if args.baseline else None)
+    if args.benchmarks:
+        coverage(args.cli.resolve(), args.zero.resolve(), None, "bench")
