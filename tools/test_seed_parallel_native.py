@@ -1875,6 +1875,12 @@ void coreBudget(){
     #check(transformBudget(8,8,72,3,75,4,80)==1);
     #check(transformBudget(8,8,72,4,76,4,80)==0);
     #check(transformBudget(8,8,76,4,72,3,80)==1);
+    // Keep exactly one frame cell with an empty destination, then
+    // try to spend it on input or output. A zero-length slice may have any address.
+    #check(transformBudget(8,8,72,7,maximum,0,80)==1);
+    #check(transformBudget(8,8,72,8,maximum,0,80)==0);
+    #check(transformBudget(8,8,72,7,79,1,80)==0);
+    #check(transformBudget(8,8,72,7,0,maximum,80)==0);
     #check(transformBudget(8,8,maximum,0,maximum,0,72)==8);
     #check(transformBudget(8,8,80,0,80,1,72)==7);
     #check(transformBudget(8,8,80,1,80,0,72)==7);
