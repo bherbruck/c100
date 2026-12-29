@@ -458,6 +458,11 @@ build accept the same entry certificate requirements as the file
 commands. Builds compile a private entry snapshot and dependency lock
 and recheck both before replacing the executable.
 
+For a [freestanding project](freestanding.md#direct-stream-transforms),
+add `--freestanding` to entry checks, lock creation or verification,
+and object builds. The default target is `x86_64-pc-linux-gnu`. Use
+`--target aarch64-linux-gnu` at every step for AArch64.
+
 A standalone project can use an async task instead of `i32 main()`.
 Keep the root in `main.c100` and select a zero-argument `async i32`
 or `async u32` function declared there. For example, save this file

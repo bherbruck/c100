@@ -361,6 +361,8 @@ const i32 CORE_LOWER_ARM = 168;
 const i32 CORE_DEBUG = 169;
 const i32 CORE_OPT = 170;
 const i32 CORE_LOCK_ARM = 171;
+const i32 PROJECT_CORE = 272;
+const i32 PROJECT_CORE_ARM = 273;
 const i32 CORE_REPORT = 250;
 const i32 CORE_REPORT_PIN = 251;
 const i32 CORE_REPORT_ARM = 252;
@@ -2450,6 +2452,32 @@ i32 importPlan(i32 object,i32 adapter,i32 opt,bool publish) {
     return io_finish();
 }
 
+// Freestanding object production and validation are identical for
+// project and file inputs. Only projects publish a lock directory.
+i32 corePlan(i32 command,i32 target,i32 pin,i32 opt,bool reportCheck) {
+    if (command==LOCK) {
+        if (target==ARM_TARGET) { send(CORE_LOCK_ARM); } else { send(WRITE_PIN); }
+        send(PUBLISH);
+        return io_finish();
+    }
+    if (command==CHECK) {
+        if (reportCheck) {
+            if (target==ARM_TARGET) {
+                if (pin!=0) { send(CORE_REPORT_ARM_PIN); } else { send(CORE_REPORT_ARM); }
+            } else {
+                if (pin!=0) { send(CORE_REPORT_PIN); } else { send(CORE_REPORT); }
+            }
+        } else {
+            if (target==ARM_TARGET) { send(CORE_VERIFY_ARM); } else { send(CORE_VERIFY); }
+        }
+    } else {
+        if (target==ARM_TARGET) { send(CORE_LOWER_ARM); } else { send(CORE_LOWER); }
+        if (opt==2) { send(CORE_OPT); } else { send(CORE_DEBUG); }
+        send(PUBLISH);
+    }
+    return io_finish();
+}
+
 i32 projectPlan(i32 command,i32 start) {
     i32 end=limit(start);
     if (command==INDEX || command==SERVE) { end=editorDirectory(start); }
@@ -2460,6 +2488,8 @@ i32 projectPlan(i32 command,i32 start) {
     i32 adapter=0;
     i32 object=0;
     bool adapterLock=false;
+    bool core=false;
+    i32 target=0;
     bool native=command==RUN || command==BUILD;
     bool scripted=native || command==TEST || command==EMIT_LLVM || command==INTERPRET;
     bool local=false;
@@ -2506,6 +2536,10 @@ i32 projectPlan(i32 command,i32 start) {
             checkFormat=true;
             continue;
         }
+        if (key==CORE_FLAG && !core && (command==CHECK || command==BUILD || command==LOCK)) {
+            core=true;
+            continue;
+        }
         if (key==C_API && !api && (command==BUILD || command==LOCK || command==C_HEADER || command==EMIT_LLVM)) {
             api=true;
             continue;
@@ -2545,6 +2579,11 @@ i32 projectPlan(i32 command,i32 start) {
         else { end=limit(start); }
         if (end<0) { return 2; }
         index=index+1;
+        if (key==TARGET_FLAG && target==0) {
+            target=keyword(start,end);
+            if (target!=X86_TARGET && target!=ARM_TARGET) { return 2; }
+            continue;
+        }
         if (key==TASK && (scripted || command==LOCK || command==CHECK || command==INDEX || command==SERVE) &&
             task==0 && taskName(start,end)) {
             task=index;
@@ -2617,10 +2656,15 @@ i32 projectPlan(i32 command,i32 start) {
     if ((input!=0 && task==0 && !local) || (print && input>=STDIN)) { return 2; }
     bool imports=adapterLock || adapter!=0 || object!=0 || (command==C_HEADER && !api);
     if (imports && (!entry || api || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return 2; }
+    if (target!=0 && !core) { return 2; }
+    if (core && (!entry || api || imports || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return 2; }
     if (!api && (exports!=0 || (!imports && declarations!=0))) { return 2; }
     send(index); send(3); send(pin); send(output);
     // Select the platform lock writer independently of the entry action.
     // Both run and build translate the private locked graph.
+    if (core) {
+        if (target==ARM_TARGET) { send(PROJECT_CORE_ARM); } else { send(PROJECT_CORE); }
+    }
     if (secure) { send(TLS_LOCK); }
     else { if (local) { send(NET_LOCK); } }
     emitExports(exports);
@@ -2657,6 +2701,7 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (core) { return corePlan(command,target,pin,opt,reportCheck); }
     if (command==C_HEADER && !api) { send(FOREIGN_HEADER); return io_finish(); }
     if (api || (command==EMIT_LLVM && imports)) { return apiPlan(command,opt,pin,guards,imports); }
     if (imports) { return importPlan(object,adapter,opt,command==BUILD); }
@@ -5712,29 +5757,7 @@ i32 filePlan(i32 command, i32 end) {
         else { send(ADAPTER_HEADER); }
         return io_finish();
     }
-    if (core) {
-        if (command==LOCK) {
-            if (target==ARM_TARGET) { send(CORE_LOCK_ARM); } else { send(WRITE_PIN); }
-            send(PUBLISH);
-            return io_finish();
-        }
-        if (command==CHECK) {
-            if (reportCheck) {
-                if (target==ARM_TARGET) {
-                    if (pin!=0) { send(CORE_REPORT_ARM_PIN); } else { send(CORE_REPORT_ARM); }
-                } else {
-                    if (pin!=0) { send(CORE_REPORT_PIN); } else { send(CORE_REPORT); }
-                }
-            } else {
-                if (target==ARM_TARGET) { send(CORE_VERIFY_ARM); } else { send(CORE_VERIFY); }
-            }
-        } else {
-            if (target==ARM_TARGET) { send(CORE_LOWER_ARM); } else { send(CORE_LOWER); }
-            if (opt==2) { send(CORE_OPT); } else { send(CORE_DEBUG); }
-            send(PUBLISH);
-        }
-        return io_finish();
-    }
+    if (core) { return corePlan(command,target,pin,opt,reportCheck); }
     if (adapterLock) { send(FOREIGN_LOCK); send(PUBLISH); return io_finish(); }
     if (object!=0 || adapter!=0) { return importPlan(object,adapter,opt,publish); }
     if (api) {
@@ -5925,7 +5948,8 @@ i32 entryFailure() {
     i32 project=natural(name+1,first);
     i32 action=natural(first+1,last);
     if (project<0 || action<0) { return 2; }
-    if ((command==CHECK && project==APP && action==REPORT_CHECK) ||
+    bool jsonCheck=action==REPORT_CHECK || (action>=CORE_REPORT && action<=CORE_REPORT_ARM_PIN);
+    if ((command==CHECK && project==APP && jsonCheck) ||
         (command==PROVE && project==ENTRY_PROOF && action<4) ||
         (command==PROVE && project==APP && action==PRINT_CERT)) {
         /* {"schema":1,"revision":"r */ lit(2505047228301496699); lit(8346255529966508218); lit(502561175746537);
