@@ -1091,6 +1091,80 @@ relocated suffix length to the earlier range test in `liveRestoreSuffix`.
 The standalone checker also proves 19 additional checks beyond stage
 zero. These ordinary decisions provide no replay certificates.
 
+### Retaining checked premises across a call
+
+Repeating the frozen `8ba14685` comparison with the paired drivers
+at `32e3d91c` reproduced all 28 stage-zero-only decisions. The
+diagnostic stage-zero build with the larger print limits above had
+the same 10,017 verdicts in visit order. All 28 of its disputed
+formulas had satisfiable premises and an unsatisfiable negated goal
+under those premises in Z3 4.13.3. The five earlier counterexamples
+apply to the **standalone** graphs with missing premises.
+
+Four cases arise in `batchName` and `platformSignature`. Each call
+to `triple(i+k,end)` checks `i+k>=0 && end>=0`. Stage zero retained
+this entry guard from the preceding call. For example, with `i=-17`
+and `end=-1`, the standalone path for `batchName` previously admitted
+`end-i==16` with `i+12<0`. The earlier call to `triple(i+9,end)`
+already rejects that input. The standalone checker now retains the
+checked lower bounds on these exact snapshots. It can discharge
+a later entry guard with a greater or equal nonnegative literal
+offset. The earlier entry check and both additions keep their own
+obligations. The rule cannot import a skipped call's precondition.
+
+The fifth case is `ivSignedMin(ty)+step` after checking `step>0`.
+The specialized helper returns `-1-cast<i64>(u)` for unsigned `u`.
+A value of 18446744073709551615 with step one gave a counterexample
+in the old exported graph. The conversion traps on that value.
+On normal return the conversion and subtraction have both succeeded,
+so the result lies between the signed minimum and −1 inclusive.
+The existing rule for a single pure, clause-free return now keeps
+an unsigned-to-signed cast guard alongside its arithmetic guards.
+The original cast remains independently checked.
+
+This closes exactly five of the 28 differences. The frozen standalone
+inventory increases from 5,242 to 5,247 proofs without losing a proof
+or visit. All five updated standalone graphs pass both Z3 queries.
+The `returned_guards` tests check the linked premises, smaller offsets,
+reassignment, skipped calls, disjunctions, conversion failures and
+original trap spans under the interpreter and both native optimization
+levels. These checks give no general guarantee about proof extraction
+or about the soundness of other decisions.
+
+### Arithmetic after a successful comparison or conversion
+
+A selected bound on a completed sum, difference or product can
+justify a subsequent signed shift of the *same mathematical value*.
+For example, suppose `x+d` succeeds and a branch returns when
+`x+d>500`. The expression `x+d+1` fits in an `i32` on continuation.
+Repeated evaluations of a call or a field do not share this bound.
+Similarly, a successful negative shift excludes the signed minimum
+for later negation. A positive shift cannot equal the signed minimum
+in the overflow test for division. Both rules require matching signed
+widths. For integer comparisons after widening, the original operand's
+type still bounds its value.
+
+Unsigned arithmetic can use both the nonnegative bound from an
+earlier conversion and the signed upper bound from a separate
+guard on the same expression. An unsigned difference strictly
+below another value of that width has room for one more unit.
+An unsigned divisor can inherit positivity from a smaller nonzero
+value. An unsigned quotient plus one is positive if both the
+division and addition finish successfully. The zero divisor and
+overflow obligations on these earlier operations stay independent.
+For sums of two snapshots only, a final walk bounded at 256 visits
+can recover a comparison beyond the first 96 visits. It rejects
+inconsistent induction bounds.
+
+The `extra_bounds` cases test these rules with shifted endpoints,
+width changes, stale operands, strict and weak comparisons,
+division failures and exact trap spans. On the same frozen source,
+standalone proofs rise from 5,247 to 5,260. The 13 additions all
+pass both Z3 queries with no earlier proof or visit lost. The two
+drivers now differ by 11 stage-zero-only and 72 standalone-only
+proofs. The standalone inventory still reports five refutations
+and 4,752 unknown results.
+
 ### Running the inventory comparisons
 
 Pass `--tools` to the inventory test to compare every C100 tool and
