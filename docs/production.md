@@ -309,6 +309,10 @@ both optimization settings. Keep timing separate from CI correctness.
   in `std.net` for both listener grants. Check handshake and shutdown
   ordering, shared budgets, partial completion and first-error cleanup
   through scripted drivers and real loopback clients.
+- [x] Support [full-duplex plaintext transfers](seed-platform.md#full-duplex-transfers)
+  with separate prefix counts, bounded chunks and a shared deadline
+  and timer. Exercise two independent C100 processes, real send-queue
+  saturation, cancellation and cleanup on both loopback families.
 - [x] Grant [one connected UDP socket](seed-platform.md#one-connected-udp-peer)
   to an exact numeric peer. Check cancellation, mixed keys, sender
   identity, empty and truncated packets, and cleanup on local fixtures.

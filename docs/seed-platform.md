@@ -681,6 +681,54 @@ keys in reverse order. It preserves the first failure, including a
 cleanup failure when the exchange succeeded. A trap terminates the
 program without resuming C100 callbacks. Linux reclaims open descriptors.
 
+### Full-duplex transfers
+
+Use `net.duplex(io,key,outbound,inbound,chunk,budget)` when both ends
+of a connected plaintext TCP stream may send before reading. For
+example, a protocol can send a fixed two-byte greeting while reading
+a four-byte request. Inside a `net.Client` or `net.Service` handler
+with the corresponding `linux_*` imports, use the borrowed key and
+original budget.
+
+```c100
+auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+auto budget=net.Budget{until:until,timer:timer};
+u8[4] request=[0,0,0,0];
+u8[2] greeting=[80,73];
+auto both=net.duplex(io,key,view(greeting,0,2),view_mut(request,0,4),1,budget);
+if (both.error!=0) { return both.error; }
+if (both.sent!=2 || both.received!=4 || both.eof) { return -5; }
+```
+
+Use disjoint views for the immutable outgoing bytes and mutable
+destination. An overlapping loan fails at compile time with `E0500`.
+The driver needs nonblocking reads and writes. Each round offers one
+read and one write, each at most `chunk` bytes (1 through 65,536).
+A stalled write still allows reads. A stalled read still allows writes.
+If neither advances, the helper waits for input for up to one millisecond
+before trying both again. This bounds the polling interval when output
+becomes writable first. With one direction left it waits for that
+direction under the remaining budget. Every attempt checks the same
+absolute deadline and optional cancellation timer. A timer can expire
+during a successful system call. That prefix still counts.
+
+`net.Duplex.sent` and `received` record committed prefixes independently,
+including on failure. A read returning zero sets `eof` and retires only
+the read side. The helper keeps sending until all output is accepted or
+an error occurs. An empty view skips that direction. The caller owns
+half-close and framing. Waiting for a reply that requires a prior
+half-close can exhaust the budget. Use separate operations for that
+protocol. On retry, pass only the two uncommitted suffixes and honor
+EOF. Use the [TLS helpers](seed-tls.md#transfer-a-complete-buffer)
+for secure streams because a pending provider operation constrains
+the next call.
+
+A zero-length write result or excessive positive count gives `-5`.
+A custom read callback must leave the unreported suffix untouched.
+The helper cannot reverse mutations made by a faulty callback.
+The operation borrows the driver, stream and storage. It grants no
+socket access and leaves cleanup to the enclosing owner.
+
 ### Serving a bounded batch
 
 Use `net.serve(server, listener, limit, budget)` to accept clients
@@ -765,9 +813,20 @@ They also fail timer setup and body transfers after the header, and
 verify that interrupted or temporarily unavailable reads still complete
 the frame.
 
+The independent client and server tests repeat the exchange using
+`net.duplex` at both ends. They inject interruptions and backpressure,
+cancel a client after a two-byte prefix, check its untouched suffix and
+finish another client with orderly half-closes. The trace accounts for
+every socket and timer close. Scripted drivers cover malformed counts,
+a reset after progress, EOF with output pending and cancellation
+between the read and write of one round.
+
 A second loopback test keeps the receiver open without reading. It fills
 the real TCP send queue through a nonblocking write that returns
-`-11`, observes a write timeout and cancels a waiting one-byte send.
+`-11`, observes a write timeout and sends a token in the reverse
+direction. `net.duplex` must read that token before cancellation
+despite the full send queue. A separate timer cancels a waiting
+one-byte send.
 A delayed acknowledgment can permit a successful send before the timer
 expires. Retries use the original deadline. Closing the peer with
 unread data then resets the connection. The checked client distinguishes

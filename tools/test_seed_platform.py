@@ -367,6 +367,22 @@ i32 main(){
         writes=writes+1;
     }
     #check(blocked && linux_wait(peer,0,0,2000)==0);
+    // Keep the send queue full while the other direction is ready.
+    // The token must arrive even if no output byte can be accepted.
+    u8[2] token=[7,8];
+    #check(linux_write(peer,view(data,0,1))==1 && linux_wait(client,0,0,2000)==0);
+    i64 cancel=linux_timer(100);
+    #check(cancel>0);
+    auto shared=net.deadline(io,2000,cancel);
+    usize count=0;
+    while (true) {
+        auto both=net.duplex(io,client,view(data,0,512),view_mut(token,count,1),512,shared);
+        #check(both.received<=1-count && !both.eof);
+        count=count+both.received;
+        if (both.error==-125) { #check(both.sent<512); break; }
+        #check(both.sent==512 && both.error==0);
+    }
+    #check(count==1 && token[0]==42 && token[1]==8 && linux_close(cancel)==0);
     i64 timer=linux_timer(2);
     #check(timer>0);
     // If a late ACK opens a window, retry under the same deadline.
@@ -1643,6 +1659,127 @@ i32 main() {
     return server, client, client.replace(b"cancel(){return true;}", b"cancel(){return false;}")
 
 
+# Drivers vary by key. A short read after progress sees the next original
+# destination byte, so the fixtures need no globals or mutable closures.
+DUPLEX_SCRIPT = b"""module scripted;
+import std.net;
+
+i64 tick(){return 10;}
+i64 wait(i64 key,i64 timer,i32 direction,i32 ms) {
+    if (ms==0) {
+        #check(timer>0);
+        if (timer==8 && direction==1) { return -125; }
+        return -11;
+    }
+    if (key==7) { #check(ms==1 && direction==0); return -125; }
+    #check(ms==20 && direction==1 && key==6);
+    return -110;
+}
+i64 read(i64 key,slice_mut<u8> data) {
+    #check(data.len>0 && data.len<=2);
+    if (key==7) { return -11; }
+    if (data[0]==21) {
+        if (key==2) { return 0; }
+        if (key==3) { return -104; }
+        if (key==4) { return 3; }
+    }
+    data[0]=data[0]+10;
+    return 1;
+}
+i64 write(i64 key,slice<u8> data) {
+    #check(data.len>0 && data.len<=2);
+    if (key==7) { return -4; }
+    if (key==5) { return 0; }
+    if (key==6) { return -11; }
+    if (key==8) { return 3; }
+    if (key==9 && data[0]==2) { return -32; }
+    return 1;
+}
+void expect(i64 key,i64 timer,usize sent,usize got,i64 error,bool eof) {
+    auto io=net.Driver{clock:tick,wait:wait,read:read,write:write};
+    u8[3] request=[1,2,3];
+    u8[4] reply=[20,21,22,23];
+    auto outcome=net.duplex(io,key,view(request,0,3),view_mut(reply,0,3),2,
+                           net.Budget{until:30,timer:timer});
+    #check(outcome.sent==sent && outcome.received==got && outcome.error==error && outcome.eof==eof);
+    usize i=0;
+    while (i<4) {
+        u8 x=cast<u8>(20+i);
+        if (i<got) { x=x+10; }
+        #check(reply[i]==x);
+        i=i+1;
+    }
+}
+i32 main(){
+    expect(1,0,3,3,0,false);
+    expect(2,0,3,1,0,true);
+    expect(3,0,1,1,-104,false);
+    expect(4,0,1,1,-5,false);
+    expect(5,0,0,1,-5,false);
+    expect(6,0,0,3,-110,false);
+    expect(7,9,0,0,-125,false);
+    expect(8,0,0,1,-5,false);
+    expect(9,0,1,2,-32,false);
+    expect(1,8,0,1,-125,false);
+    auto io=net.Driver{clock:tick,wait:wait,read:read,write:write};
+    auto budget=net.Budget{until:10,timer:0};
+    u8[1] src=[1];
+    u8[1] dst=[2];
+    auto r=net.duplex(io,1,view(src,0,1),view_mut(dst,0,1),0,budget);
+    #check(r.error==-22);
+    r=net.duplex(io,1,view(src,0,1),view_mut(dst,0,1),65537,budget);
+    #check(r.error==-22);
+    r=net.duplex(io,0,view(src,0,1),view_mut(dst,0,1),1,budget);
+    #check(r.error==-22);
+    r=net.duplex(io,1,view(src,0,1),view_mut(dst,0,1),65536,budget);
+    #check(r.error==-110 && r.received==0 && r.sent==0 && dst[0]==2);
+    r=net.duplex(io,1,view(src,0,0),view_mut(dst,0,0),1,budget);
+    #check(r.error==0 && r.received==0 && r.sent==0 && !r.eof);
+    return 0;
+}
+"""
+
+
+DUPLEX_ALIAS = b"""module alias;
+import std.net;
+i64 exchange(net.Driver io,i64 key,net.Budget budget) {
+    u8[3] bytes=[1,2,3];
+    auto both=net.duplex(io,key,view(bytes,0,2),view_mut(bytes,1,3),1,budget);
+    return both.error;
+}
+i32 main(){return 0;}
+"""
+
+
+def duplex_sources(server,client):
+    # Repeat the independent process and close checks with both peers
+    # making progress in either direction before the client half-close.
+    server = server.split(b"    auto got=",1)[0]+b"""
+    u8[4] reply=[80,73,78,71];
+    auto both=net.duplex(io,key,view(reply,0,2),view_mut(request,0,4),1,budget);
+    #check(both.sent==2 && both.received==4 && both.error==0 && !both.eof);
+    bool hold=request[0]==104;
+    if (hold) { #check(request[1]==111 && request[2]==108 && request[3]==100); }
+    else { #check(request[0]==112 && request[1]==105 && request[2]==110 && request[3]==103); }
+    auto end="""+server.split(b"    auto end=",1)[1]
+    client = client.split(b"    auto sent=",1)[0]+b"""
+    u8[5] reply=[20,21,22,23,24];
+    usize end=2;
+    if (cancel()) { end=5; }
+    auto both=net.duplex(io,key,view(request,0,4),view_mut(reply,0,end),4,budget);
+    #check(both.sent==4 && both.received==2 && !both.eof);
+    #check(reply[0]==80 && reply[1]==73 && reply[2]==22 && reply[3]==23 && reply[4]==24);
+    if (cancel()) { #check(both.error==-125); return both.error; }
+    #check(both.error==0 && linux_shutdown(key)==0);
+    auto tail=net.duplex(io,key,view(request,0,0),view_mut(reply,2,5),2,budget);
+    #check(tail.sent==0 && tail.received==2 && tail.eof && tail.error==0);
+    #check(reply[2]==78 && reply[3]==71 && reply[4]==24);
+    return 0;
+}
+i64 release("""+client.split(b"i64 release(",1)[1]
+    return server, client, client.replace(b"cancel(){return true;}", b"cancel(){return false;}")
+
+
 def process_pair(apps, audit=False):
     import time
     server, cancelled, complete = apps
@@ -2253,15 +2390,19 @@ def main():
     args = parser.parse_args()
     tools = tool_env()
     pair_sources = process_pair_sources()
+    both_sources = duplex_sources(*pair_sources[:2])
     if args.zero:
         command([args.zero, "prove", ROOT / "std/dns.c100", "--strict", "--json"])
         with tempfile.TemporaryDirectory(dir=ROOT/"build") as tmp:
             probe=Path(tmp)/"service.c100"
-            for source in pair_sources:
+            for source in (*pair_sources,*both_sources):
                 probe.write_bytes(source)
                 command([args.zero, "check", probe, "--json"])
-            probe.write_bytes(SERVICE_SCRIPT)
-            assert command([args.zero, "run", probe, "--print-result"])==b"0\n"
+            probe.write_bytes(DUPLEX_ALIAS)
+            assert b"E0500" in command([args.zero,"check",probe],status=1)
+            for source in (SERVICE_SCRIPT,DUPLEX_SCRIPT):
+                probe.write_bytes(source)
+                assert command([args.zero, "run", probe, "--print-result"])==b"0\n"
         for name in ("loopback.c100", "datagrams.c100", "resolver.c100", "peer.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
         for name in ("wire.c100", "partial.c100"):
@@ -2275,6 +2416,10 @@ def main():
     assert command([args.stream, MODE], fake, status=1).startswith(b"E0301")
     assert command([args.stream, "--modules"], RESOURCES, status=1).startswith(b"E0700")
     processes = [project(args.stream, MODE+"-project", source) for source in pair_sources]
+    duplex = [project(args.stream, MODE+"-project", source) for source in both_sources]
+    assert project(args.stream, "--project", DUPLEX_ALIAS, status=1).startswith(b"E0500")
+    assert project(args.stream, "--interpret-project", DUPLEX_SCRIPT) == b"0\n"
+    duplex_script = project(args.stream, "--project", DUPLEX_SCRIPT)
     app = project(args.stream, MODE+"-project", APP)
     assert b"define internal i64 @c100_import_linux_listen" in app
     assert b"define i32 @main(" not in app and b"declare i64 @c100_import_" not in app
@@ -2316,6 +2461,8 @@ def main():
 
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             process_pair([build(f"process-{i}", ir) for i, ir in enumerate(processes)], args.trace)
+            process_pair([build(f"duplex-{i}", ir) for i, ir in enumerate(duplex)], args.trace)
+            run(build("duplex-script", duplex_script))
             peer_grants(args.stream, build, args.trace)
             listener_grants(args.stream, build, args.trace)
             batch_grants(args.stream, build, args.trace)

@@ -3489,9 +3489,9 @@ def library_inventory(folder, cli, zero):
         assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
         d=json.loads(proc.stdout)
         assert d["ok"] and d["strict"] and not d["timeout"]
-        assert d["proved"]==len(d["obligations"])==2042
+        assert d["proved"]==len(d["obligations"])==2059
         assert sum(o["module"]=="std.dns" for o in d["obligations"])==229
-        assert sum(o["module"]=="std.net" for o in d["obligations"])==82
+        assert sum(o["module"]=="std.net" for o in d["obligations"])==99
         assert sum(o["module"]=="std.workers" for o in d["obligations"])==114
         for helper, count in (("continuation", 2), ("ascii_end", 10), ("punctuation", 1)):
             assert sum(o["function"]==helper for o in d["obligations"])==count
@@ -3500,7 +3500,7 @@ def library_inventory(folder, cli, zero):
         for helper, count in (("serve_batch", 6), ("serve_session", 1), ("with_peer", 3),
                               ("serve", 3), ("next_peer", 1), ("file_key", 2), ("read_file", 2), ("fill", 6),
                               ("poll", 5), ("tls_budget", 0), ("tls_read_exact", 8), ("tls_write_all", 8),
-                              ("tls_step", 1), ("tls_pair_wait", 4)):
+                              ("tls_step", 1), ("tls_pair_wait", 4), ("duplex", 16), ("duplex_wait", 1)):
             assert sum(o["module"]=="std.net" and o["function"]==helper for o in d["obligations"])==count
         # Both the blocking and TLS paths share poll. A successful wait
         # must consult the clock a second time before allowing I/O.

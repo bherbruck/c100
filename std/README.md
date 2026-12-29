@@ -52,7 +52,9 @@ example](../examples/seed_library.c100) for synchronous library calls.
 
 [std.net](net.c100) handles TCP completion and acceptance, partial
 stream transfers, bounded file reads and datagram boundaries under an
-absolute deadline. Its `read_file` helper acquires a read-only key, checks
+absolute deadline. Its [`duplex` helper](../docs/seed-platform.md#full-duplex-transfers)
+alternates bounded nonblocking reads and writes on a borrowed plaintext
+stream and reports both committed byte counts. Its `read_file` helper acquires a read-only key, checks
 for EOF and releases it after success or failure.
 Its [`serve` loop](../docs/seed-platform.md#serving-a-bounded-batch)
 borrows a listener, processes one accepted peer at a time and reports

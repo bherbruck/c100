@@ -521,3 +521,76 @@ Served serve_batch(Service io, TlsStages stages, bool secure, usize limit, Budge
     }
     return Served{count:done,error:after_close(status,io.stop())};
 }
+
+// For connected plaintext streams with nonblocking read and write.
+// Counts are independent committed prefixes. EOF ends only the incoming
+// direction. Ownership of the stream and any half-close stays with caller.
+pub struct Duplex { usize sent; usize received; i64 error; bool eof; };
+
+// A Wait callback supports one direction at a time. If both operations
+// would block, wait briefly for input before retrying both. The next
+// preflight checks the original budget even on timeout or interruption.
+i64 duplex_wait(Driver io, i64 key, Budget budget, bool sending, bool receiving) {
+    if (!sending) { return ready(io,key,budget,0); }
+    if (!receiving) { return ready(io,key,budget,1); }
+    i64 state=poll(Poller{clock:io.clock,wait:io.wait},key,budget,0,true);
+    if (state!=0) { return state; }
+    i64 status=io.wait(key,budget.timer,0,1);
+    if (status==-110 || status==-4) { return 0; }
+    if (status>0) { return -5; }
+    return status;
+}
+
+// Offer at most one chunk in each direction per round. A full send
+// queue cannot suppress a read, and absent input cannot stall output.
+pub Duplex duplex(Driver io, i64 key, slice<u8> outbound, slice_mut<u8> inbound,
+                  usize chunk, Budget budget) {
+    if (key<=0 || chunk==0 || chunk>65536) {
+        return Duplex{sent:0,received:0,error:-22,eof:false};
+    }
+    auto gate=Poller{clock:io.clock,wait:io.wait};
+    usize sent=0;
+    usize received=0;
+    bool eof=false;
+    i64 status=0;
+    while (sent<outbound.len || (!eof && received<inbound.len)) {
+        bool progress=false;
+        if (!eof && received<inbound.len) {
+            status=poll(gate,key,budget,0,true);
+            if (status!=0) { break; }
+            if (received>=inbound.len) { status=-5; break; }
+            usize end=inbound.len;
+            if (chunk<inbound.len-received) { end=received+chunk; }
+            if (received>=end || end>inbound.len) { status=-5; break; }
+            i64 n=io.read(key,view_mut(inbound,received,end));
+            if (n==0) { eof=true; progress=true; }
+            if (n>0) {
+                if (received>=end || cast<usize>(n)>end-received) { status=-5; break; }
+                received=received+cast<usize>(n);
+                progress=true;
+            }
+            if (n<0 && n!=-11 && n!=-4) { status=n; break; }
+        }
+        if (sent<outbound.len) {
+            status=poll(gate,key,budget,1,true);
+            if (status!=0) { break; }
+            if (sent>=outbound.len) { status=-5; break; }
+            usize end=outbound.len;
+            if (chunk<outbound.len-sent) { end=sent+chunk; }
+            if (sent>=end || end>outbound.len) { status=-5; break; }
+            i64 n=io.write(key,view(outbound,sent,end));
+            if (n>0) {
+                if (sent>=end || cast<usize>(n)>end-sent) { status=-5; break; }
+                sent=sent+cast<usize>(n);
+                progress=true;
+            }
+            if (n==0) { status=-5; break; }
+            if (n<0 && n!=-11 && n!=-4) { status=n; break; }
+        }
+        if (!progress) {
+            status=duplex_wait(io,key,budget,sent<outbound.len,!eof && received<inbound.len);
+            if (status!=0) { break; }
+        }
+    }
+    return Duplex{sent:sent,received:received,error:status,eof:eof};
+}
