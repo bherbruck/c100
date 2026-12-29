@@ -77,6 +77,8 @@ are nondegenerate, giving 172,032 pairs of reads per solve in this
 loop alone. See [floating-point checks](geometry.md#interpreting-the-floating-point-checks)
 for the required failure behavior. These counts identify work to
 investigate. They do not measure the cost of those checks in isolation.
+A [control-read experiment](fp-controls.md) tried direct memory operands
+while retaining every check. Performance varied by workload.
 
 ## Index failures and whole files
 

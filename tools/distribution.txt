@@ -79,6 +79,9 @@
 - bench/extensions.py
 - bench/fills.json
 - bench/fills.md
+- bench/fp-controls.json
+- bench/fp-controls.md
+- bench/fp_controls.py
 - bench/frame-comparison.md
 - bench/frame-results.json
 - bench/frame.md
