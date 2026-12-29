@@ -7544,6 +7544,76 @@ i32 proofDetail(i32 kind,i32 nameEnd,i32 retry,i32 stop,i32 status) {
     return -1;
 }
 
+// Only inventory collection can exhaust these counters. A mandatory
+// graph recheck therefore succeeds without emitting a diagnostic.
+// Match the original worker's two channels, including each bound.
+i32 inventoryBound(i32 first,i32 end) {
+    if (scheduleText(first,/* functions */ 8349039631521266406)==end) { return 20000; }
+    if (scheduleText(first,/* events */ 3982740781925)==end) { return 65000; }
+    if (scheduleText(first,/* sites */ 31083803891)==end) { return 32000; }
+    if (scheduleText(first,/* goals */ 31098173415)==end) { return 21000; }
+    if (scheduleText(first,/* terms */ 31100547828)==end) { return 256000; }
+    if (scheduleText(first,/* facts */ 31114981606)==end) { return 43000; }
+    if (scheduleText(scheduleText(first,/* analysis- */ 3307796755312572257),/* steps */ 31106628211)==end) { return 2000000; }
+    return -1;
+}
+
+bool inventoryRefusal(i32 rawEnd,i32 first,i32 end) {
+    i32 p=first;
+    /* {"schema":1,"ok":false,"diagnostics":[{"severity":"error","code":"E0200","start":0,"end":0,"resource":"inventory- */
+    p=scheduleText(p,2505047228301496699); p=scheduleText(p,7382678929108834490);
+    p=scheduleText(p,7049137351695332961); p=scheduleText(p,2515136487691646823);
+    p=scheduleText(p,8271946136384630202); p=scheduleText(p,8279187401585097321);
+    p=scheduleText(p,7334603587169335663); p=scheduleText(p,2477192632303394082);
+    p=scheduleText(p,4198994869305004332); p=scheduleText(p,3491568610414466608);
+    p=scheduleText(p,7198396520901415212); p=scheduleText(p,7983716066785136997);
+    p=scheduleText(p,12335233012);
+    if (p<0) { return false; }
+    i32 resource=p;
+    while (io_read(p)>0 && io_read(p)!=34) { p=p+1; }
+    i32 maximum=inventoryBound(resource,p);
+    if (maximum<0) { return false; }
+    i32 last=p;
+    /* ","limit": */ p=scheduleText(p,2515725960394348066); p=scheduleText(p,58);
+    if (p<0) { return false; }
+    i32 low=p;
+    p=endDigits(low);
+    if (natural(low,p)!=maximum) { return false; }
+    i32 lowEnd=p;
+    /* ,"requested": */ p=scheduleText(p,8423868406376993068); p=scheduleText(p,122204773);
+    if (p<0) { return false; }
+    i32 high=p;
+    p=endDigits(high);
+    if (natural(high,p)!=maximum+1) { return false; }
+    i32 highEnd=p;
+    /* ,"message":" */ p=scheduleText(p,7336231435998286124); p=scheduleText(p,564514);
+    i32 message=p;
+    /* Exceeded inventory  */
+    p=scheduleText(p,2362585670552714309); p=scheduleText(p,8783637371913353065);
+    p=scheduleText(p,32);
+    if (p<0) { return false; }
+    while (resource<last) {
+        i32 c=io_read(resource);
+        if (c==45) { c=32; }
+        if (c!=io_read(p)) { return false; }
+        resource=resource+1; p=p+1;
+    }
+    /*  (limit  */ p=scheduleText(p,18528209158738976);
+    if (p<0 || !sameRange(low,lowEnd,p)) { return false; }
+    p=p+lowEnd-low;
+    /* , requested  */ p=scheduleText(p,8423868406376992812); p=scheduleText(p,537189);
+    if (p<0 || !sameRange(high,highEnd,p)) { return false; }
+    p=p+highEnd-high;
+    if (io_read(p)!=41) { return false; }
+    i32 messageEnd=p+1;
+    /* )"}]}\n */ p=scheduleText(p,377348903209);
+    if (p!=end) { return false; }
+    p=4;
+    /* E0200 at [0,0)\n */ p=scheduleText(p,2371572926820161605); p=scheduleText(p,354704627803);
+    return p>=0 && rawEnd==p+messageEnd-message+1 && io_read(rawEnd-1)==10 &&
+        sameRange(message,messageEnd,p);
+}
+
 i32 proofFailure() {
     i32 kind=io_read(2)-48;
     i32 nameEnd=3;
@@ -7564,6 +7634,15 @@ i32 proofFailure() {
     if (io_read(stop)==0 && io_read(delivered)==0 && io_read(delivered+1)==43 &&
         io_read(delivered+2)== -1) {
         report=proofDetail(kind,nameEnd,retry,stop,status);
+    }
+    // An inventory error can append NUL 0 NUL I original-stdout NUL +
+    // only after a silent successful recheck of the locked graph.
+    if (kind==5 && status==0 && retry==stop && delivered==stop+2 &&
+        io_read(stop)==0 && io_read(delivered)==0 && io_read(delivered+1)==73) {
+        i32 first=delivered+2;
+        stop=limit(first);
+        if (stop>first && io_read(stop+1)==43 && io_read(stop+2)== -1 &&
+            inventoryRefusal(rawEnd,first,stop)) { report=first; }
     }
     if (report<0) {
         /* {"schema":1,"revision":null,"ok":false,"diagnostics":[]}\n */
