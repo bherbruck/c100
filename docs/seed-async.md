@@ -142,6 +142,63 @@ build/race
 * Use stage zero for tracing, replay and randomized schedule exploration.
   The direct executable implements the default deterministic order.
 
+### Async worker join prototype
+
+[Issue 13](https://github.com/bherbruck/c100/issues/13) needs a suspension
+point between submitting CPU work and reading the results. Suspending
+inside an ordinary map would leave the input and output loans live across
+a task switch. Existing maps remain synchronous, including in an async
+body. The [C100 test program](../tests/parallel/async_jobs.c100) instead
+copies two scalar requests before either task can suspend. It uses
+the [checked job protocol](parallel-map.md#dispatching-different-jobs)
+to decode a number and a boolean only after the batch completes.
+
+Run the test from a checkout with `build/c100`, an installed `c100-ir`,
+LLVM `llc`, GNU `ld` and `strace` on Linux x86-64.
+
+```sh
+build/c100 run tests/parallel/async_jobs.c100 --async baseline --print-result
+python3 tools/test_worker_limits.py --stream /path/to/bin/c100-ir
+```
+
+The baseline returns 42 through an ordinary one-worker `parallel_try_map`.
+The [test driver](../tools/test_worker_limits.py) compiles the same project
+through the installed compiler. Only the test driver binds the fixture's
+private `adapter` stub to [LLVM callbacks](../tests/parallel/async_jobs.ll).
+Calling that stub directly traps. The binding prewarms two processes
+before entering the FIFO scheduler and uses the generated map worker,
+pool signals, outcome checks, staging, trap reporting and teardown.
+The task executor waits on the pool sockets through its descriptor reader.
+This reserves the one input channel for completions throughout the test.
+
+1. The C100 coordinator admits one pair at a time and rejects an invalid
+   width, a concurrent submission, an old batch number or premature
+   retirement. It owns the batch until it has checked both completion
+   bytes and acquired both workers' published states.
+2. Each worker claims one job and signals a test barrier from inside
+   the generated job wrapper. A sibling timer advances seven virtual
+   ticks while the waiting task parks on the first outstanding completion.
+   With both jobs pending, the timer releases the coordinator to open
+   the barriers in reverse slot order. Another run completes one slot
+   before starting the timer to exercise cancellation partway through.
+3. Cancellation interrupts a wait before the first or second outstanding
+   acknowledgment. A fresh child drains the unconsumed suffix exactly
+   once. Both children must be joined. The coordinator suppresses output
+   and retires the batch before admitting another. Running jobs finish
+   normally. A worker returning `None` still competes by job index with
+   any worker trap. Two traps preserve the lower index's original span.
+4. At O0 and O2 the test compares the one-worker result, counts launches
+   and reaps, and injects a failed second fork, an interrupted read and a
+   failed claim read. It checks that both compilers reject a lost join,
+   a double join and a borrowed view crossing the wait at identical spans.
+
+This test exercises a fixed pair in one immutable executable. Its batch
+numbers protect admission within that run. Live generation pinning,
+general capture checking, independent descriptor traffic, cancellation of
+the coordinator itself and parity across interpreters and thread backends
+remain open. The barrier tests virtual timer progress with jobs outstanding.
+It gives no wall-clock latency guarantee or throughput measurement.
+
 ### Stack allocation and rollback
 
 The direct executor embeds `reserveTask`, `acquireTask` and `releaseTask` from the

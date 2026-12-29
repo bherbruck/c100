@@ -158,9 +158,10 @@ both optimization settings. Keep timing separate from CI correctness.
 - [ ] [#13](https://github.com/bherbruck/c100/issues/13) Add structured
   CPU work with linear handles, bounded admission and replay. Keep the
   cooperative executor responsive while joining. A compiler-generated
-  dispatcher still needs capture checking and typed results. A nonblocking
-  join needs generation ownership, cancellation and executor wakeups
-  tested alongside timers.
+  dispatcher still needs capture checking and typed results. Extend
+  the [async join prototype](seed-async.md#async-worker-join-prototype)
+  to general admission, independent I/O, coordinator cancellation, live
+  generation ownership and equivalent execution in all backends.
 - [ ] [#14](https://github.com/bherbruck/c100/issues/14) Support [whole-array and slice calls](parallel-map.md#whole-arrays-and-slices)
   to both map variants with an optional count. A named fixed array can
   also initialize a new result with `auto output = parallel_map(input, worker);`.
@@ -208,6 +209,7 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
 - [x] [#14](https://github.com/bherbruck/c100/issues/14) Infer a [fixed array result](parallel-map.md#returning-a-fixed-array) for `auto output = parallel_map(input, worker);` and charge its frame storage once. Check worker traps, loans, effects and mixed scalar widths.
 - [x] [#11](https://github.com/bherbruck/c100/issues/11) Prove [disjoint input and output views](parallel-map.md#disjoint-views-of-one-fixed-array) with literal bounds on one named fixed array for both map operations. Preserve the loans through later arguments and the join.
+- [x] [#13](https://github.com/bherbruck/c100/issues/13) Test a [private async join prototype](seed-async.md#async-worker-join-prototype) on two real pooled processes. Require timer progress during pending jobs, ordered cancellation drain, exact trap selection and complete reaping on partial launch.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Dispatch [different scalar jobs](parallel-map.md#dispatching-different-jobs) within a bounded synchronous map. Check ordered replies before publication and test cancellation, traps, worker creation, serial replay and live rollback.
 - [x] [#12](https://github.com/bherbruck/c100/issues/12) Check [in-place indexed updates](parallel-map.md#in-place-indexed-updates) on one named array. Charge a private snapshot and preserve whole-array map disjointness, complete rollback and live worker reload.
 - [x] [#12](https://github.com/bherbruck/c100/issues/12) Lower one checked indexed assignment to a fixed-array map. Check the scoped index and matching input, join before publication, preserve lowest-index traps and exercise live rollback.
