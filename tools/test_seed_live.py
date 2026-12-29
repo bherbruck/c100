@@ -1357,6 +1357,54 @@ i32 main(){return go(39);}
                     proc.kill()
 
 
+def large_project_scopes(folder, backend=()):
+    """Separate the current module index from sibling and private names."""
+    cli = folder / "bin/c100"
+    # Each module exceeds 1,024 tokens. These names share bucket 11033
+    # under the live hash, and all three modules declare both of them.
+    padding = "".join(f"i32 p{i}(i32 n){{return n+1;}}" for i in range(80))
+    app = """module app; import left; import right;
+i32 f190(){return 1;}
+i32 f4601(){return 2;}
+i32 main(){return f190()+f4601()+left.answer()+right.answer();}
+""" + padding
+    library = """module left;
+i32 f190(){return 10;}
+i32 f4601(){return 3;}
+pub i32 answer(){return f190()+f4601();}
+""" + padding
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        entry, left, right = (root/(name+".c100") for name in ("main", "left", "right"))
+        entry.write_text(app)
+        left.write_text(library)
+        right.write_text(library.replace("module left", "module right").replace("10;", "23;"))
+        args = [cli, "live", "--project", root]
+        with live_session(cli, "--project", root, *backend) as ask:
+            assert ask("call main")["value"] == 42
+            patch = library.replace("return 10", "return 10+1")
+            left.write_text(patch)
+            row = ask("reload 1")
+            assert row["semantic_checked"] == 1 and row["semantic_reused"] == 248, row
+            assert ask("call main")["value"] == 43
+            for path, changed, code in (
+                    (entry, app.replace("left.answer()", "left.f190()"), "E0301"),
+                    (entry, app.replace("i32 f190()", "i32 left()"), "E0302"),
+                    (left, patch.replace("i32 f4601()", "i32 f190()"), "E0302"),
+                    (left, patch.replace("return 3;", "i32 f190=3;return f190;"), "E0302")):
+                saved = path.read_text()
+                path.write_text(changed)
+                rejected = ask("reload 2", False)
+                cold = subprocess.run(args, input=b"quit\n", capture_output=True, env={"PATH": ""}, timeout=15)
+                assert cold.returncode == 1 and json.loads(cold.stdout)["diagnostics"] == rejected["diagnostics"], rejected
+                assert rejected["revision"] == 2 and rejected["diagnostics"][0]["code"] == code, rejected
+                assert ask("call main")["value"] == 43
+                path.write_text(saved)
+            entry.write_text(app.replace("return 2;", "return 5;"))
+            assert ask("reload 2")["semantic_checked"] == 1
+            assert ask("call main")["value"] == 46
+
+
 def complex_project_reuse(folder, backend):
     """Restore only the dependency prefix of a fresh, validated project."""
     cli = folder / "bin/c100"
@@ -1468,6 +1516,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             live_generics(folder, backend)
         guarded_project(folder, backend)
         scalar_project_reuse(folder, backend)
+        large_project_scopes(folder, backend)
         complex_project_reuse(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]
