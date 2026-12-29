@@ -483,6 +483,13 @@ def test_case_modes(folder):
 def exercise_programs(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder))
+    library = folder / "no-main.c100"
+    library.write_text("module lib;pub i32 inc(i32 n){return n+1;}")
+    output = folder / "missing-entry"
+    for words in (["build", library, "-o", output], ["run", library]):
+        p = subprocess.run([cli, *words], env=env, capture_output=True, timeout=10)
+        assert p.returncode == 1 and not p.stdout and b"E0301" in p.stderr, p
+    assert not output.exists()
     good = 'valid $entry.c100'
     (folder / good).write_text('module ok; i32 main(){return 0;}')
     (folder / '-return').write_text('module result_test; i32 main(){return 256;}')
@@ -2022,6 +2029,25 @@ def stream_commands(folder):
         assert actual == result([raw, *expected], status, data)
         if command == "interpret" and status == 0:
             assert actual == (b"-123\n", b"")
+    # Inspect checked library IR without inventing a process entry.
+    for body in (b"pub i32 inc(i32 n) #requires(n>0){return n+1;}",
+                 b"f64 f(f64 a){return a;}", b"i32 f(i32[2] a){return a[0];}",
+                 b"async i32 f(){await yield_now();return 2;}",
+                 b"T id<T>(T x){return x;} i32 f(){return id::<i32>(3);}"):
+        data = b"module lib;" + body
+        source.write_bytes(data)
+        ir, err = result([raw, "--emit-llvm"], 0, data)
+        assert not err and b"define internal" in ir
+        assert b"@c100_start" not in ir and b".globl _start" not in ir
+        for spelling in ("llvm", "emit-llvm"):
+            assert result([cli, spelling, source], 0) == (ir, b"")
+            assert b"E0301" in result([cli, spelling, source, "--print-result"], 1)[1]
+        assert b"E0301" in result([raw], 1, data)[1]
+    result([raw, "--emit-llvm", "extra"], 2, data)
+    for body in (b"i32 main(i32 n){return n;}", b"i32 bad(){return true;}"):
+        data = b"module lib;" + body
+        source.write_bytes(data)
+        assert result([cli, "llvm", source], 1) == result([raw, "--emit-llvm"], 1, data)
     listing = result([cli, "ir", folder / "examples/midpoint.c100"], 0)[0]
     assert b"demo.midpoint slots=5 input=2 result=1" in listing
     for instruction in (b"binary <= u32 [61,67)", b"const 2 u32 [137,138)",

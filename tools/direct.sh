@@ -1993,7 +1993,7 @@ perform() {
                     "$crt/crt1.o" "$crt/crti.o" "$work/module.o" "$@" \
                     -lc "$crt/crtn.o" || fail 'adapter link failed'
                 [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
-            27) "$bin/c100-ir" < "$source" ;;
+            27) "$bin/c100-ir" --emit-llvm < "$source" ;;
             28) "$bin/c100-ir" --c-imports < "$source" ;;
             171) scratch; compile --transform-aarch64-lock-project > "$work/product" ;;
             165|166|167|168)
