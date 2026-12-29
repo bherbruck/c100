@@ -3994,7 +3994,9 @@ i32 caseObservation(i32 kind,i32 extra,i32 name,i32 stop) {
 }
 
 // NUL O kind extra SPACE filename NUL !want status bytes LF stdout
-// NUL stderr NUL. Extra counts unexpected compiler output bytes.
+// NUL stderr NUL. Nonzero extra indicates unexpected compiler output.
+// Keep accepting byte counts from packed callers. The installed adapter
+// only needs the IR presence bit, even if the module itself is huge.
 // In --project mode the header ends at LF and fds 3 and 4 supply the
 // two streams. All successful receipts use the same canonical layout.
 i32 caseOutcome() {
@@ -4090,9 +4092,10 @@ i32 caseTranslation() {
     p=endDigits(start);
     i32 size=natural(start,p);
     if (size<=offset || size>1048576 || io_read(p)!=10) { return 2; }
-    if (io_mode()==16) {
-        // --check-project takes the interpreter receipt and the private
-        // manifest separately. Neither can borrow bytes from the other.
+    if (io_mode()==16 || io_mode()==17) {
+        // Both authorization and replay take the interpreter receipt
+        // and private manifest separately. Neither can borrow bytes
+        // from the other.
         if (io_read(p+1)!= -1) { return 2; }
         i32 record=plannerFile(3);
         if (record<0) { return 2; }
@@ -4108,7 +4111,19 @@ i32 caseTranslation() {
         !sameRange(begin,stop,io_get(1,1))) { return 2; }
     // C retains the compiler result. In particular, successful
     // translation of a rejection fixture is itself a failed test.
-    if (status==1 || diagnostics!=0 || want>=REJECT_CODE) { put(67); }
+    bool retain=status==1 || diagnostics!=0 || want>=REJECT_CODE;
+    if (io_mode()==17) {
+        // Replay the authorization before launching a backend. Check
+        // the original bytes, including exactly one final LF, before
+        // returning the independently computed decision to the adapter.
+        i32 reply=plannerFile(5);
+        i32 finish=io_read(-2);
+        if (reply<0 || finish<reply+2 || io_read(finish-1)!=10) { return 2; }
+        if (retain) {
+            if (finish!=reply+2 || io_read(reply)!=67) { return 2; }
+        } else { if (natural(reply,finish-1)!=route) { return 2; } }
+    }
+    if (retain) { put(67); }
     else { i32 written=io_number(route); }
     put(10);
     return io_finish();
@@ -8571,6 +8586,7 @@ i32 entryFailure() {
 i32 main() {
     if (io_mode()==17) {
         if (io_read(0)!=0) { return 2; }
+        if (io_read(1)==65) { return caseTranslation(); }
         if (io_read(1)==110) { return normalizeSchedule(); }
         if (io_read(1)==84 || io_read(1)==80) { return scheduleFiles(io_read(1)==80); }
         return guardInputs();
