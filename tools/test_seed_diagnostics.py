@@ -3694,7 +3694,7 @@ def numerical_witnesses(cli, zero):
                 imported = operation.startswith("accuracy.")
                 rounds = 1 if operation.startswith("fma") else 2
                 declaration = "import accuracy;" if imported else ""
-                for a,b,c in ((768,769,1),(769,768,1000)):
+                for a,b,c in ((768,769,1),(769,768,1000),(1,1,1),(1,1,1000),(3,683,1),(4,775,997)):
                     text = f"""module calc;{declaration}
 pub #pure {ty} blend({ty} x,{ty} y,{ty} z)
     #requires(finite(x)&&finite(y)&&finite(z))
@@ -3709,7 +3709,17 @@ pub #pure {ty} blend({ty} x,{ty} y,{ty} z)
                                          (fmt.mul(x,y),fmt.add(fmt.mul(x,y),z)))
                     actual = abs(fmt.real(out)-(fmt.real(x)*fmt.real(y)+fmt.real(z)))
                     assert actual > 0
-                    if b==768:
+                    gap = (a*b+c-1).bit_length() - bits - 2
+                    limit = Fraction(1, 1 << -gap)
+                    fallback = width==32 and rounds==2 and b in (683,775)
+                    if rounds==2 and not fallback:
+                        limit += Fraction(1, 1 << (bits+2-(a*b-1).bit_length()))
+                    assert actual==limit
+                    threshold=(actual*den)//1
+                    tight = text.replace(f"0,{den}",f"{threshold},{den}")
+                    checked = refuted(tight,rule)
+                    assert checked[5]==threshold and checked[7:]==args[7:]
+                    if fallback:
                         # This point ties the proposed bound. An insufficient
                         # enclosure without a strict violation proves nothing.
                         ratio = f"{actual.numerator},{actual.denominator}"

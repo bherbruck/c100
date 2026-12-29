@@ -95,8 +95,9 @@ larger spacing.
 The [grid argument](rounding.md) bounds nearest rounding by h(R).
 A fused computation has error at most h(S). The triangle inequality
 gives h(P) + h(S) for two roundings. An absolute bound remains meaningful
-even when the mathematical result is zero. These are sufficient bounds.
-The two rounding errors need not simultaneously reach their maxima.
+even when the mathematical result is zero. See the
+[counterexamples](#constructing-counterexamples-inside-the-input-box)
+for the cases where both errors can attain their maxima together.
 
 | Input limits | Width | Fused enclosure | Separate enclosure |
 | --- | ---: | ---: | ---: |
@@ -187,10 +188,85 @@ and the single tie attains the half-gap.
 The witness checker verifies the entry domain and reproduces each rounded
 word by exact arithmetic and the [integer IEEE evaluator](../tools/ieee.c100).
 Its supported traces have nonnegative x, y and sums, with either sign of z.
-The universal enclosure covers every sign combination. The bounded search
-also tries a small tie when the box excludes the larger example. An
-insufficient enclosure without a checked violation yields E0700 and
-unknown status. No failed attempt can publish a certificate.
+The universal enclosure covers every sign combination.
+
+### Constructing counterexamples inside the input box
+
+For a fused operation the bound h(S) is attainable for every supported
+box. For separate operations and [checked product helpers](numerical-dependencies.md)
+the two half-gaps add in the same direction for every binary64 box and
+for most binary32 boxes. The compiler keeps the 768 witness above
+when both factors fit. Otherwise it builds the following positive
+operands. Both engines check strict violation against the exact
+proposed fraction before reporting E0701.
+
+Let t be the precision and take p and s from the closed-interval
+bounds h(P) = 2^−p and h(S) = 2^−s. Put F = 2^(t−s), the first
+point in the last sum binade with interior points in the interval.
+Since F < S and both are integers, S − F is at least one.
+
+**Final tie.** For a fused operation choose x = A and y = B.
+Their product M = P is an exactly representable integer. Set
+
+```text
+D = max(M,F)
+z = D − M + h(S)
+```
+
+This addend is at most C since D ≤ S − 1. If D equals M it is a
+single power of two. Otherwise z is a positive multiple of h(S)
+smaller than F, so it has at most t significant bits. The exact sum
+is halfway between D and D + 2h(S). The lower encoding D is even
+and the rounded result differs by exactly h(S).
+
+**Two ties.** For a separately rounded product try
+
+```text
+u = floor(t/2) − floor(log2(A))
+v = p − u
+x = A − 2^−u
+y = B − 2^−v
+M = P − B × 2^−u − A × 2^−v
+```
+
+Then the exact product is M + h(P). The checker requires M to be
+in the last product binade and aligned to 4h(S). Because h(S) is
+an integer multiple of h(P), this gives an even lower encoding
+for the product. The checker also requires M + C > F. The grid
+alignment ensures enough room for the final tie above. Applying
+the same formula for D and z to this rounded M, the exact unrounded
+expression is D + h(P) + h(S), and the stored result is D.
+
+For binary64, both u and v are at least 17 and at most 28. Thus
+P − M ≤ 2000/2^17 < 1. Both binade tests pass by the integer
+margins, and the alignment follows from s ≥ 34. For binary32
+a product close to a binade boundary or a tight addend limit may
+prevent this construction. The compiler then tries the exact
+endpoint product and the final tie alone. For instance the
+binary32 box (3, 683, 1) gives an error of 1/8192 on that trace.
+A proposed bound of exactly 1/8192 remains unknown (E0700).
+A smaller bound is refuted. Failure to find a strict violation
+cannot establish correctness.
+
+Run the following optional inventory from the source checkout.
+
+```sh
+PYTHONPATH=tools python3 -c 'from test_float_madd import tie_domain; tie_domain()'
+```
+
+It groups the addend radii by last sum binade and counts eligible
+two-tie constructions across all 1,000³ boxes per format. The
+calculation finds 1,000,000,000 binary64 boxes and 998,889,037
+binary32 boxes. This counts the arithmetic conditions on M.
+It does not replay one billion proofs or characterize the optimal
+error in the remaining boxes.
+
+Replay checks the actual operands, intermediate, final result and
+error of each reported trace. The standalone checker decodes the
+dyadics, checks neighboring words and verifies both even endpoints.
+The independent [rounding checker](../tools/rounding.c100) can
+replay the emitted arguments with its wide-integer implementation.
+A failed proof cannot publish a certificate.
 
 Both rules use the [same publication and trust boundary](float-proofs.md)
 as the product rule. Evidence concerns the named typed function under its

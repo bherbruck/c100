@@ -254,11 +254,14 @@ A smaller proposed bound fails with E0701 only after the seed checks
 a violating tie. It uses the product near 768 when the box admits both
 operands. For the separate case, adding a negative half-gap to the
 already rounded even product creates a second tie in the same direction.
-For other boxes it tries 1 × 1 plus a positive half-gap above 1. When
-the enclosure is insufficient and this witness fails to violate the
-requested bound, the result is E0700. For example, replacing the ratio
-above with `rational(1,16777216)` yields E0700. Both outcomes block
-emission and publication.
+For other boxes it constructs [one or two ties](multiply-add-proofs.md#constructing-counterexamples-inside-the-input-box)
+using the input limits. It decodes the exact dyadics, checks the adjacent
+encodings and verifies the error against the supplied ratio. For example,
+replacing the separate operation's ratio above with `rational(1,16777216)`
+now yields E0701. The two ties give error 3/33554432. A narrow binary32
+box may still yield E0700 if the enclosure is insufficient and the
+checked witness does not violate the proposed bound. Both outcomes
+block emission and publication.
 
 ## Replaying a failed accuracy bound
 

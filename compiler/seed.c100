@@ -9391,6 +9391,85 @@ struct InputBox { u64 x; u64 y; u64 z; };
 #pure bool largeTie(u64 x,u64 y) { return x>=768 && y>=769; }
 #pure u64 halfGapWord(ProductGrid g,i32 p) { return cast<u64>(g.bias-p)*g.unit; }
 
+// Decode a positive normal word on an exact dyadic lattice. Check
+// the discarded low bits before changing either coefficient's scale.
+#pure bool tiePoint(ProductGrid g,u64 bits,u64 value,i32 shift) {
+    if (bits<g.unit || bits>=cast<u64>(2*g.bias+1)*g.unit || value==0) { return false; }
+    auto point=gridPoint(g,bits);
+    i32 delta=point.exponent+shift;
+    if (delta < -53 || delta > 53) { return false; }
+    if (delta>=0) {
+        u64 factor=powerTwo(delta);
+        return value%factor==0 && value/factor==point.coefficient;
+    }
+    u64 factor=powerTwo(-delta);
+    return point.coefficient%factor==0 && point.coefficient/factor==value;
+}
+
+#pure u64 tieWord(ProductGrid g,u64 value,i32 shift) {
+    if (value==0 || shift<0 || shift>54) { return 0; }
+    i32 top=binade(value);
+    u64 coefficient=value;
+    if (top<g.fraction) { coefficient=value*powerTwo(g.fraction-top); }
+    else { coefficient=value/powerTwo(top-g.fraction); }
+    u64 bits=cast<u64>(g.bias+top-shift)*g.unit+(coefficient-g.unit);
+    if (!tiePoint(g,bits,value,shift)) { return 0; }
+    return bits;
+}
+
+struct SumTie { u64 x; u64 y; u64 z; u64 mid; u64 rounded; u64 units; i32 exponent; };
+
+// Start at the input endpoints. A first exact rounding leaves one
+// final tie. For separate operations try two lower-even ties instead.
+// The integer coefficient of x*y uses the product half-gap as unit.
+#pure SumTie lowerTies(ProductGrid g,InputBox box,bool fused) {
+    auto bad=SumTie{x:0,y:0,z:0,mid:0,rounded:0,units:0,exponent:0};
+    i32 precision=g.fraction+1;
+    i32 p=precision-lastInterior(box.x*box.y);
+    i32 s=precision-lastInterior(box.x*box.y+box.z);
+    if (s<5 || p<s || p>54 || p-s>10) { return bad; }
+    u64 first=2*g.unit;
+    u64 align=powerTwo(p-s);
+    u64 x=gridWord(g,box.x);
+    u64 y=gridWord(g,box.y);
+    u64 product=box.x*box.y*powerTwo(s);
+    u64 error=align;
+    if (!fused) {
+        i32 u=precision/2-binade(box.x);
+        i32 v=p-u;
+        if (u<2 || v<2 || u>28 || v>28) { return bad; }
+        u64 left=box.x*powerTwo(u)-1;
+        u64 right=box.y*powerTwo(v)-1;
+        // u+v=p and A*B*2^p <= 2^(precision+1). The candidate
+        // fits in 54 bits even before subtracting the two offsets.
+        u64 lower=left*right-1;
+        if (lower>=first && lower%(4*align)==0 && lower/align+box.z*powerTwo(s)>first) {
+            x=tieWord(g,left,u);
+            y=tieWord(g,right,v);
+            product=lower/align;
+            error=align+1;
+        }
+    }
+    // Reach the last sum binade if necessary. Adding one half-gap
+    // to an even lower endpoint gives a tie rounding back down.
+    u64 lowerSum=product;
+    if (lowerSum<first) { lowerSum=first; }
+    u64 z=tieWord(g,lowerSum-product+1,s);
+    u64 rounded=tieWord(g,lowerSum,s);
+    if (x==0 || y==0 || z==0 || x>gridWord(g,box.x) || y>gridWord(g,box.y) ||
+        z>gridWord(g,box.z) || rounded==0 || rounded%2!=0 ||
+        !tiePoint(g,rounded+1,lowerSum+2,s)) { return bad; }
+    u64 mid=0;
+    if (!fused) {
+        mid=tieWord(g,product,s);
+        if (mid==0) { return bad; }
+        if (error!=align && (mid%2!=0 || !tiePoint(g,mid+1,product*align+2,p))) {
+            return bad;
+        }
+    }
+    return SumTie{x:x,y:y,z:z,mid:mid,rounded:rounded,units:error,exponent:p};
+}
+
 // A failed enclosure alone is inconclusive. Reconstruct one concrete
 // tie, or two ties, checking all input bounds and rounded outputs. The
 // sign of the half-gap addend is negative only in the two-large-tie case.
@@ -9416,18 +9495,8 @@ struct InputBox { u64 x; u64 y; u64 z; };
             magnitudeBits > gridWord(g,box.z)) { return false; }
         return compareError(n,d,2,p) == 0;
     }
-    // In a smaller box choose x = y = 1 and z = 2^-(fraction+1).
-    // The product is exact. The final midpoint rounds to even 1 in
-    // either mode. This witness need not attain the enclosure.
-    u64 one = gridWord(g,1);
-    auto next = gridPoint(g,one+1);
-    i32 p = g.fraction+1;
-    u64 z = halfGapWord(g,p);
-    auto half = gridPoint(g,z);
-    if (one == 0 || one%2 != 0 || next.coefficient != g.unit+1 ||
-        next.exponent != -g.fraction || half.coefficient != g.unit ||
-        half.exponent+g.fraction != -p || z > gridWord(g,box.z)) { return false; }
-    return compareError(n,d,1,p) == 0;
+    auto tie=lowerTies(g,box,fused);
+    return tie.units!=0 && compareError(n,d,tie.units,tie.exponent)==0;
 }
 
 // Last field with an interior point in [0,radius]. At an exact
@@ -28327,14 +28396,13 @@ void accuracyWords(AccuracyNotice note,bool message) {
                 if (!fused) {
                     u64 sign=cast<u64>(2*g.bias+2)*g.unit;
                     args[9]=sign+halfGapWord(g,g.fraction-18);
+                    args[10]=g.rounded;
                 }
             } else {
-                u64 one=gridWord(g,1);
-                args[7]=one; args[8]=one;
-                args[9]=halfGapWord(g,g.fraction+1);
-                args[11]=one;
+                auto tie=lowerTies(g,InputBox{x:note.a,y:note.b,z:note.c},fused);
+                args[7]=tie.x; args[8]=tie.y; args[9]=tie.z;
+                args[10]=tie.mid; args[11]=tie.rounded;
             }
-            if (!fused) { args[10]=args[11]; }
         }
     }
     if (message) {

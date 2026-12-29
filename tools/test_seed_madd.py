@@ -11,7 +11,8 @@ from test_seed_float_proofs import goal, refuse
 
 ZERO = STAGES[0]
 IMPORT = ROOT / "examples/numerical/product_add.c100"
-BOXES = (BIG, (1, 1, 1), (1, 1, 1000), (8, 7, 8), (768, 769, 1), (769, 768, 1))
+BOXES = (BIG, (1, 1, 1), (1, 1, 1000), (8, 7, 8), (768, 769, 1), (769, 768, 1),
+         (3, 683, 1), (4, 775, 997))
 
 
 def proposal(src, fmt, rounds, box, n, d, *, imported=False):
@@ -25,27 +26,24 @@ def proposal(src, fmt, rounds, box, n, d, *, imported=False):
     if requested >= limit:
         check(src)
         return None
-    # A tight enclosure alone cannot establish falsehood. Check the
-    # actual storage and every rounding of the bounded witness search.
-    if box[0] >= 768 and box[1] >= 769:
-        x = fmt.rounded(768)
-        y = x + 2
-        z = 0 if rounds == 1 else fmt.rounded(-Fraction(1, 1 << (fmt.f - 18)))
-    else:
-        x = y = fmt.one
-        z = fmt.rounded(Fraction(1, 1 << (fmt.f + 1)))
-    a, b, c = map(fmt.real, (x, y, z))
-    assert all(abs(v) <= lim for v, lim in zip((a, b, c), box))
-    product = fmt.mul(x, y) if rounds == 2 else 0
-    out = fmt.fma(x, y, z) if rounds == 1 else fmt.add(product, z)
-    violation = abs(fmt.real(out) - (a * b + c)) > requested
+    # The two narrow binary32 boxes can only reach the final half-gap
+    # with this witness. All other fixtures must attain the enclosure.
+    if fmt.width == 32 and rounds == 2 and box in ((3, 683, 1), (4, 775, 997)):
+        limit = expected(fmt, 1, box)[0]
+    violation = limit > requested
     code = "E0701" if violation else "E0700"
     check(src, code)
     report = json.loads(run(ZERO, "check", src, "--json", status=1)[0])
     if violation:
         assert report["certificate"] == "refuted"
-        args = [fmt.width, rounds, *box, n, d, x, y, z, product, out]
-        assert list(map(int, report["witness"]["args"])) == args
+        args = list(map(int, report["witness"]["args"]))
+        assert args[:7] == [fmt.width, rounds, *box, n, d]
+        x, y, z, product, out = args[7:]
+        a, b, c = map(fmt.real, (x, y, z))
+        assert all(abs(v) <= lim for v, lim in zip((a, b, c), box))
+        assert product == (fmt.mul(x, y) if rounds == 2 else 0)
+        assert out == (fmt.fma(x, y, z) if rounds == 1 else fmt.add(product, z))
+        assert abs(fmt.real(out) - (a * b + c)) == limit > requested
     else:
         assert report["certificate"] == "unknown" and "witness" not in report
     return code
@@ -63,7 +61,7 @@ def boundaries(src, out):
                     proposal(src, fmt, rounds, box, *ratio)
                 assert proposal(src, fmt, rounds, box, 0, 1) == "E0701"
             refuse(src, out)
-            assert proposal(src, fmt, rounds, (1, 1, 2), 1, 1 << (fmt.f + 1)) == "E0700"
+            assert proposal(src, fmt, rounds, (1, 1, 2), 1, 1 << (fmt.f + 1)) == "E0701"
             refuse(src, out)
             # A maximum numerator and small denominator remain a valid loose bound.
             assert proposal(src, fmt, rounds, BIG, MAX, 1) is None
@@ -125,7 +123,7 @@ def dependencies(src, out):
         box = (768, 769, 1)
         assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
         assert proposal(src, fmt, 2, box, 1, scale, imported=True) == "E0701"
-        assert proposal(src, fmt, 2, (1, 1, 1), 1, 1 << (fmt.f + 1), imported=True) == "E0700"
+        assert proposal(src, fmt, 2, (1, 1, 1), 1, 1 << (fmt.f + 1), imported=True) == "E0701"
         assert proposal(src, fmt, 2, (1, 1, 1), 3, 1 << (fmt.f + 2), imported=True) is None
         assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
         caller = src.read_text()
