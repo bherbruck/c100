@@ -21,7 +21,7 @@ ENV = dict(os.environ, PATH="/nonexistent", C100_CLANG="/nonexistent/clang")
 
 INSTALLED = {
     "check": "Check a root-relative C100 file and its imports",
-    "prove": "Report proof obligations or issue and replay a certificate for one root function",
+    "prove": "Report proof obligations with optional strict checks or issue and replay a certificate for one root function",
     "index": "List root functions or checked bindings and references by byte span",
     "search": "Search server tools first or set scope to library to search installed exports",
     "describe": "Describe a c100_ tool or an installed std. export",
@@ -41,15 +41,18 @@ def tool(cmd):
     if STANDALONE:
         if cmd == "prove":
             props["function"] = {"type": "string"}
+            props["strict"] = {"type": "boolean"}
         if cmd == "index":
             props["scope"] = {"type": "string", "enum": ["functions", "bindings"]}
         if cmd in service.DISCOVERY:
             props["scope"] = {"type": "string", "enum": ["server", "library"]}
             props["target"]["description"] = "Only with scope library"
     description = INSTALLED[cmd] if STANDALONE else f"C100 {cmd} query"
-    return dict(name="c100_" + cmd, description=description,
-                inputSchema={"type": "object", "properties": props,
-                             "required": [field] if field else [], "additionalProperties": False},
+    schema = {"type": "object", "properties": props,
+              "required": [field] if field else [], "additionalProperties": False}
+    if STANDALONE and cmd == "prove":
+        schema["not"] = {"required": ["strict", "function"]}
+    return dict(name="c100_" + cmd, description=description, inputSchema=schema,
                 annotations={"readOnlyHint": True})
 
 
