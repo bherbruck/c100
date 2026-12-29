@@ -41,6 +41,9 @@ before a late failing assertion. It checks exact scratch, one cell
 short, result rollback and boundary sentinels at every setting.
 [Short calls and compile costs](admission.md) are measured separately.
 
+The [call site study](inline.md) compares three inlining choices on
+the same checked IR and repeats the full workload suite.
+
 ## Reproduction
 
 Use the benchmark harness from `e644359`. For this comparison the cold
