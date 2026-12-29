@@ -1251,12 +1251,16 @@ usize launchWorker(usize index,usize existing,usize pair,AcquireInput create,
 // hold the checked ranks separately from the workers' original reports.
 // 2147483648 is outside all legal trap codes and forces resolveBatch
 // to reject the batch before copying any output.
+// The low byte of a trap is its public number. The upper bits identify
+// the defining module by its offset in the source graph. A lookup for
+// any other offset returns zero. Success and cancellation have no origin.
+type OutcomeBound = fn(usize base)->usize;
 type OutcomeWord = fn(usize records,usize slot,usize field)->usize;
 type SetRank = fn(usize ranks,usize slot,usize position)->void;
 type PickRank = fn(usize ranks,usize width)->usize;
 type TakeOutcome = fn(usize records,usize slot,usize target)->usize;
-usize auditOutcomes(usize count,usize width,usize claims,usize limit,usize optional,
-                    usize records,usize ranks,usize target,OutcomeWord wordAt,
+usize auditOutcomes(usize count,usize width,usize claims,usize optional,
+                    usize records,usize ranks,usize target,OutcomeBound bound,OutcomeWord wordAt,
                     SetRank rankSlot,PickRank pickRank,TakeOutcome takeRank) {
     usize invalid=2147483648;
     if (count>65536 || width<2 || width>16 || width>count || optional>1 ||
@@ -1274,7 +1278,8 @@ usize auditOutcomes(usize count,usize width,usize claims,usize limit,usize optio
         if (code==0 || code==4294967295) {
             if (lo!=0 || hi!=0 || (code!=0 && optional==0)) { return invalid; }
         } else {
-            if (code>14 || lo>=hi || hi>limit) { return invalid; }
+            usize trap=code%256;
+            if (trap==0 || trap>14 || lo>=hi || hi>bound(code/256)) { return invalid; }
         }
         if (code==0) { index=65536; }
         rankSlot(ranks,i,index);
@@ -1283,7 +1288,11 @@ usize auditOutcomes(usize count,usize width,usize claims,usize limit,usize optio
     usize winner=pickRank(ranks,width);
     if (winner>width || stopped!=(winner<width)) { return invalid; }
     if (!stopped) { return 0; }
-    return takeRank(records,winner,target);
+    usize selected=takeRank(records,winner,target);
+    if (selected==4294967295 && optional==1) { return selected; }
+    usize trapCode=selected%256;
+    if (trapCode==0 || trapCode>14) { return invalid; }
+    return trapCode;
 }
 
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
@@ -1574,7 +1583,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==57) { ints=5; limit=13; }
     if (index==58) { ints=2; limit=5; }
     if (index==59) { ints=3; limit=11; }
-    if (index==60) { ints=8; limit=12; }
+    if (index==60) { ints=7; limit=12; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }

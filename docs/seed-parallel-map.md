@@ -334,10 +334,21 @@ cannot win. Job indices must be below the input count and the number
 of claims. A completed batch includes one final out-of-range claim
 per worker. An interrupted batch has the stop bit set and at least
 one failed job. Only `parallel_try_map` can report cancellation. Success
-and cancellation carry zero span words. Traps use codes 1 through 14
-and a nonempty span within the largest source file in the graph.
-The four-word records carry no module ID, so this bound cannot prove
-that a span points into the correct file.
+and cancellation carry zero span words.
+
+A trap's private status word stores the public number (1 through 14)
+in the low byte. The upper 24 bits hold the defining file's start
+offset in the compiler's 4 MiB source graph. The entry starts at zero.
+The compiler attaches this offset at the guard, including when the
+worker calls a helper in a different import. The record still occupies
+16 bytes. The shared mappings and caller's depth budget are unchanged.
+
+The owner looks up the exact offset among resolved modules and checks
+a nonempty file-relative span against that file's byte length. Unknown
+offsets fail. Graph separators and lock bytes never count toward a file's
+length. Public diagnostics retain the original trap number and offsets.
+This checks that the fields agree with the indicated file. It cannot
+detect a forged but internally consistent record from corrupted code.
 
 Only validated successes get the private rank 65,536. This prevents
 a malformed failure index from matching the success sentinel. The
@@ -487,9 +498,12 @@ overwrites quiescent worker records in both modes, verifies that no
 staging or destination writes occurred, and checks the three PID joins
 and single unmap on each rejection. An imported guard beyond the end
 of the entry file must retain its exact trap span with or without pins.
-Pool tests force stale
-flags on each side and interrupt the first send and read in both the
-owner and every worker. They also force a mapping at address zero,
+A depth-511 worker calls a second imported module whose entry exhausts
+the stack budget. Changing its report to name a shorter file or an
+unknown offset must produce T0007 at the map call with no output.
+Pool tests force stale flags on each side and interrupt the first send
+and read in both the owner and every worker. They also force a mapping
+at address zero,
 repeat shutdown during cleanup and check the address, length and order
 of every unmap after a failed launch or join. Per-process traces verify
 which endpoints close before the first readiness signal, including
