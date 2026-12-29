@@ -1,8 +1,8 @@
 {
-  "corpusSHA256": "8b4dd78f57d31f76ecd899b147d2924d0be870db151ca117a76e1b878ee7941b",
+  "corpusSHA256": "f782589f5a617754510c2d02277ee32ef655fd2a6a4f0298f1d0346217d275c7",
   "counts": {
-    "accepted": 352,
-    "rejected": 488
+    "accepted": 353,
+    "rejected": 494
   },
   "gaps": [],
   "groups": {
@@ -10,14 +10,14 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 284,
-      "rejected": 488
+      "accepted": 285,
+      "rejected": 494
     },
     "std": {
       "accepted": 25
     }
   },
-  "inputs": 840,
+  "inputs": 847,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 7,
@@ -30,12 +30,12 @@
   },
   "outcomes": {
     "reference": {
-      "accepted": 352,
-      "rejected": 488
+      "accepted": 353,
+      "rejected": 494
     },
     "standalone": {
-      "accepted": 352,
-      "rejected": 488
+      "accepted": 353,
+      "rejected": 494
     }
   },
   "revisionMismatches": 0,
