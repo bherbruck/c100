@@ -477,6 +477,53 @@ i32 main(){return choose(0)+2;}
                     assert problem == {"code": "E0301", "start": bad.index("xx"),
                                        "end": bad.index("xx")+2}, rejected
                     assert ask("call main")["value"] == value
+            # Keep an identical region on each side of the reader's
+            # 128-byte rescan boundary. Length changes displace the
+            # suffix by a byte count unrelated to the token shift.
+            # A second edit can invalidate just the signature of a
+            # distant helper. A rejected plan must leave the previous
+            # values and revision visible to both engines.
+            lead = "module runs; type Word=i32; i32 low(){return 8;}" + pad
+            pivot = "i32 change(){return 11;}"
+            rest = ("i32 high(){return 23;}" + pad +
+                    "i32 main(){return low()+change()+high();}")
+            src.write_text(lead+pivot+rest)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                assert ask("call main")["value"] == 42
+                for rev, (expr, spaces, total) in enumerate([
+                    ("10+2", 129, 43), ("13", 1, 44), ("7+7", 256, 45),
+                    ("15", 128, 46), ("11", 0, 42),
+                ], 1):
+                    current = lead+pivot.replace("11", expr)+" "*spaces+rest
+                    src.write_text(current)
+                    response = ask(f"reload {rev}")
+                    assert response["revision"] == rev+1 and response["semantic_reused"] >= 2
+                    assert ask("call main")["value"] == total
+                    src.write_text(current.replace("return 8;", "return 9;")
+                                   .replace("high(){", "high(i32 n){"))
+                    failed = ask(f"reload {rev+1}", False)
+                    assert failed["revision"] == rev+1 and failed["diagnostics"]
+                    assert ask("call main")["value"] == total
+            # The reader compares in eight-byte units. Put the next
+            # differing byte immediately before, at and after its first
+            # possible suffix. The middle constant remains a declaration.
+            for offset in (127, 128, 129):
+                start = lead + "i32 change(){return "
+                start += " " * (-len(start) % 8)
+                gap = ";} const i32 bias=1; i32 high(){return "
+                gap += " " * (offset-1-len(gap))
+                end = ";}"+pad+"i32 main(){return low()+change()+bias+high();}"
+                src.write_text(start+"1"+gap+"2"+end)
+                with live_session(folder/"bin/c100", src, *backend) as ask:
+                    assert ask("call main")["value"] == 12
+                    src.write_text(start+"3"+gap+"4"+end)
+                    assert ask("reload 1")["revision"] == 2
+                    assert ask("call main")["value"] == 16
+                    src.write_text(start+"7"+gap+"x"+end)
+                    failure = ask("reload 2", False)
+                    issue, = failure["diagnostics"]
+                    assert issue["code"] == "E0301" and issue["start"] == len(start)+offset
+                    assert ask("call main")["value"] == 16
             # An unchanged body cannot validate a new signature. Move
             # type declarations across the body and check each malformed
             # parameter list or contract against a cold parse.
