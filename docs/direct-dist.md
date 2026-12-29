@@ -2447,6 +2447,22 @@ in the entry module can be selected. The whole graph is checked
 before the first instruction. A stale lock fails with E0304 and
 produces no result. Traps use offsets in the defining source file.
 
+For a directory, `eval --project DIR` selects `DIR/main.c100` and
+resolves imports under `DIR`. Use the entry lock directory, with
+`--locked PINS` immediately before or after the function name. For
+example, use the [async project](#use-a-project-directory) above.
+An explicitly empty input script supplies no bytes.
+
+```sh
+PATH='' bin/c100 eval --project app --locked pins read_one --input-hex 2a
+PATH='' bin/c100 eval --project app read_one --locked pins --input-hex ''
+```
+
+These calls print `42` and `-1`. The same syntax works for a synchronous
+function with scalar arguments and an optional trailing `--fuel N`. No
+`main` function is required. As with a file, the selected function and
+its arguments share the 32,768-byte limit. Paths do not count toward it.
+
 Direct clients can use `--interpret-project`, `--eval-project`
 or their `-locked` variants with the descriptors described under
 [project input](#project-input). The eval modes take a function

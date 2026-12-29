@@ -2992,6 +2992,80 @@ def freestanding_projects(folder):
     print("Freestanding project checks, pins and object rollback passed for x86-64 and AArch64")
 
 
+def project_eval(folder):
+    """Check project calls against file input without external tools."""
+    cli, planner = folder/"bin/c100", folder/"bin/c100-plan"
+    root = folder/"eval $ project"
+    root.mkdir()
+    entry, helper = root/"main.c100", root/"helper.c100"
+    pins = root/"entry pins"
+    pin = pins/"main.c100.lock"
+    helper.write_text("module helper; pub i32 divide(i32 n){return 42/n;}")
+    body = """module app;
+import helper;
+i32 call(i32 x){return helper.divide(x);}
+async i32 reader(){
+    match(await read_byte()){
+        Some(n)=>{return cast<i32>(n);}
+        None=>{return -1;}
+    }
+}
+"""
+    entry.write_text(body)
+    project = ("--project", root)
+    subprocess.run([cli, "lock", *project, "--entry", "--async", "reader", "-o", pins],
+                   check=True, capture_output=True, timeout=30)
+
+    def run(*args, status=0):
+        result = subprocess.run([cli, "eval", *args], env={"PATH": ""}, capture_output=True, timeout=15)
+        assert result.returncode == status, (args, result)
+        if status:
+            assert not result.stdout
+        else:
+            assert not result.stderr
+        return result.stderr if status else result.stdout
+
+    def compare(name, *args, status=0):
+        reference = run(entry, "--root", root, "--locked", pin, name, *args, status=status)
+        for prefix in ((*project, name), (*project, "--locked", pins, name), (*project, name, "--locked", pins)):
+            assert run(*prefix, *args, status=status) == reference
+        return reference
+
+    assert compare("call", "-2", "--fuel", "1000") == b"-21\n"
+    assert compare("call", "0", status=101).startswith(b"T0002 ")
+    assert compare("call", "1", "--fuel", "1", status=101).startswith(b"T0010 ")
+    assert compare("reader", "--input-hex", "2a") == b"42\n"
+    assert compare("reader", "--input-hex", "") == compare("reader") == b"-1\n"
+    assert b'"input":""' in compare("reader", "--trace", "--input-hex", "")
+    for bad in ((), ("--root", root, "call", "2"), ("helper.divide", "2"), ("missing",),
+                ("--locked", pin, "call", "2"), ("call", "2", "--locked", pins),
+                ("call", "--locked", pins, "--locked", pins), ("call", *project, "2"),
+                ("reader", "--input-hex"), ("reader", "--input-hex", "", "--input-hex", ""),
+                ("call", "2", "--fuel", "1", "3"), ("--locked", pins)):
+        run(*project, *bad, status=2)
+    redirected = root/"redirect"
+    redirected.symlink_to(pins)
+    run(*project, "call", "--locked", redirected, "1", status=2)
+    old = helper.read_bytes()
+    helper.write_bytes(old.replace(b"42/n", b"84/n"))
+    for suffix in (("--locked", pins, "call"), ("call", "--locked", pins)):
+        assert b"E0304" in run(*project, *suffix, "2", status=1)
+    assert run(*project, "call", "2") == b"42\n"
+    helper.write_bytes(old)
+    assert compare("call", "2") == b"21\n"
+
+    # Keep the 64-argument and 32768-byte boundaries independent of paths.
+    params = ",".join("i32 a%d" % n for n in range(64))
+    entry.write_text(body+"i32 last("+params+"){return a63;}")
+    assert compare("last", *map(str, range(64))) == b"63\n"
+    run(*project, "last", *map(str, range(65)), status=2)
+    for prefix in (("--locked", "pins", "call"), ("call", "--locked", "pins")):
+        for size, status in ((32762, 0), (32763, 2)):
+            words = ("eval", "--project", "root", *prefix, "1"*size)
+            assert bool(invoke(planner, ("\0".join(words)+"\0\0").encode(), status)) == (status == 0)
+    print("Project evaluation passed locked calls, script traces, VM limits, stale pins and traps")
+
+
 def project_commands(folder):
     """Exercise the actual launcher, including directory discovery without PATH."""
     cli=folder/"bin/c100"
@@ -5142,6 +5216,7 @@ if __name__ == "__main__":
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)
+        project_eval(folder)
         freestanding_projects(folder)
         project_lock_edits(folder)
         async_project_commands(folder)

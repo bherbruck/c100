@@ -49,8 +49,11 @@ help_text() {
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
+        'c100 eval --project DIR [--locked PINS] FUNCTION [ARG ...] [--fuel N]' \
+        'c100 eval --project DIR FUNCTION [--locked PINS] [ARG ...] [--fuel N]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
         'c100 eval FILE FUNCTION [--root DIR] [--locked PIN] [ARG ...] [--fuel N]' \
+        'for async eval, pass [--trace] [--input-hex HEX] in place of scalar arguments and fuel' \
         'c100 prove --project DIR --entry [--async NAME] [--locked PINS] [--strict] [--timeout 0] [--json]' \
         'c100 prove --project DIR --entry [--async NAME] [--locked PINS] --certify NAME -o CERT [--strict] [--proof-cache DIR] [--json]' \
         'c100 replay-proof --project DIR --entry [--async NAME] [--locked PINS] NAME[@RULE] CERT [--json]' \
@@ -2846,9 +2849,11 @@ EOF
         exit "$status" ;;
     '33 '*|'249 '*)
         # The planner locates the call suffix. In the name-first form
-        # the third word precedes the graph options being removed.
+        # preserve the function preceding the graph options.
         case $actions in
-            '249 '*) target=$3; shift "${actions#249 }"; set -- "$target" "$@" ;;
+            '249 '*)
+                if [ "$project" = 61 ]; then target=$4; else target=$3; fi
+                shift "${actions#249 }"; set -- "$target" "$@" ;;
             *) shift "${actions#33 }" ;;
         esac
         if [ -n "$pin" ]; then
