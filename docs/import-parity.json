@@ -10,21 +10,25 @@
   },
   "bindings": {
     "accuracyNames": 3,
-    "api": 721,
+    "api": 723,
     "arenaNames": 2,
-    "calls": 1135,
-    "modules": 435,
-    "projectReferences": 526,
+    "calls": 1137,
+    "modules": 440,
+    "projectReferences": 527,
     "standardReferences": 935,
-    "symbols": 9085,
+    "symbols": 9090,
     "taskEvents": 109,
-    "templateNames": 16,
-    "templates": 16
+    "templateNames": 17,
+    "templates": 17
   },
-  "corpusSHA256": "39abc2751fff9a44366f8700b61882cd008c60d33942a07cbc6c58c7354c665c",
+  "callerFrames": {
+    "callers": 5,
+    "inputs": 4
+  },
+  "corpusSHA256": "626591e533dd0aaedd852037f66d80193d729c0658268ddcf0a216f1707749e9",
   "counts": {
-    "accepted": 435,
-    "rejected": 777
+    "accepted": 440,
+    "rejected": 795
   },
   "gaps": [],
   "groups": {
@@ -35,8 +39,8 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 360,
-      "rejected": 777
+      "accepted": 365,
+      "rejected": 795
     },
     "std": {
       "accepted": 25
@@ -46,15 +50,16 @@
       "accepted": 5
     }
   },
-  "inputs": 1212,
+  "inputs": 1235,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 269
+    "verified": 273
   },
   "llvm": {
-    "explicitAdapter": 8,
+    "explicitAdapter": 9,
     "verified": 158
   },
+  "messageDifferences": [],
   "mode": "imports",
   "nativeO0": {
     "matchedResult": 143,
@@ -66,20 +71,30 @@
   },
   "outcomes": {
     "reference": {
-      "accepted": 435,
-      "rejected": 777
+      "accepted": 440,
+      "rejected": 795
     },
     "standalone": {
-      "accepted": 435,
-      "rejected": 777
+      "accepted": 440,
+      "rejected": 795
     }
+  },
+  "primaryMessages": {
+    "E0001": 18,
+    "E0100": 283,
+    "E0200": 11,
+    "E0301": 416,
+    "E0302": 19,
+    "E0303": 15,
+    "E0400": 32,
+    "E0700": 1
   },
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1208,
+    "accepted": 1231,
     "rejected": 4,
-    "spans": 78150
+    "spans": 78508
   },
   "vm": {
     "matchedResult": 143,
