@@ -2299,7 +2299,16 @@ exec "$ENGINE" "$@"
     # an existing lock directory, keeping --verify offline.
     helper.write_text("""#!/bin/sh
 set -eu
-if [ "$1" = --check-json ] && [ "$CHANGE" = silent ]; then exit 0; fi
+if [ "$1" = --check-json ]; then
+    case $CHANGE in
+        silent) exit 0 ;;
+        early) if [ ! -e "$MARK" ]; then exit 0; fi ;;
+        late) if [ -e "$MARK" ]; then
+            printf '%s\\n' '{"schema":1,"revision":"r0123456789abcdef","ok":true,"diagnostics":[]}'
+            exit 0
+        fi ;;
+    esac
+fi
 "$ENGINE" "$@"
 if [ "$1" = --check-project-locked ]; then
     if [ ! -e "$MARK" ]; then : > "$MARK"; exit 0; fi
@@ -2324,7 +2333,8 @@ fi
                                    (False, "silent", other), (False, "parent", other),
                                    (True, "edit", dep), (True, "edit", first),
                                    (True, "replace", target), (True, "replace", tests),
-                                   (True, "insert", target), (True, "silent", other)):
+                                   (True, "insert", target), (True, "silent", other),
+                                   (True, "early", other), (True, "late", other)):
         before = victim.read_bytes() if victim.is_file() else None
         args = ("--verify", target) if verify else ("-o", creation)
         env = dict(os.environ, ENGINE=str(folder/"bin/c100-ir"), MARK=str(mark),
@@ -2371,6 +2381,43 @@ fi
                 b"\0V2\0"+row+row[1:]+b"\0", b"\0V2\0\1"+row+row[1:]+b"\0",
                 b"\0V1\0"+row.replace(b"true", b"false")+b"\0", b"\0V0\0\0"):
         frame(raw, 2)
+    # The original sorted catalogue and actual lock directory must
+    # agree byte for byte. Filenames are data, even when reordered.
+    original = b".dot.c100\na.c100\na.c100!.c100\n"
+    pins = b"a.c100!.c100.lock\0.dot.c100.lock\0a.c100.lock\0\0"
+    check = b"\0K"+(original+b"\0")*2+pins
+    assert frame(check) == b"1\n"
+    for raw in (check[:-1], check+b"\0", check.replace(b".dot", b".Dot", 1),
+                check.replace(b"\n\0", b"\0"), check.replace(b"\n\0", b"\n\n\0"),
+                check.replace(b".dot.c100.lock\0", b""), check.replace(b".dot.c100\n", b""),
+                check.replace(pins, b".extra\0"+pins), check.replace(pins, b"a.c100.lock\0"+pins),
+                check.replace(pins, pins.replace(b".dot", b".new")),
+                check.replace(original, b"", 1), check.replace(b"\0.dot", b"\0.new", 1),
+                check.replace(original, b"a.c100\n.dot.c100\na.c100!.c100\n")):
+        frame(raw, 2)
+
+    def final(action, count, prior, reports):
+        return b"\0W%d\0%d\0" % (action, count)+prior+b"\0"+reports+b"\0"
+
+    a, b = b"0123456789abcdef", b"fedcba9876543210"
+    second = row.replace(a, b)
+    for create, verify in ((66, 68), (143, 144)):
+        assert frame(final(create, 1, b"", row)) == b"-\n"
+        assert frame(final(verify, 1, a, row)) == b"-\n"
+        frame(final(create, 2, b"", row*2), 2)
+        frame(final(verify, 2, a*2, row*2), 2)
+    assert frame(final(67, 1, b"", row)) == b"Published 1 project lock in\n"
+    assert frame(final(69, 2, a+b, row+second)) == b"Verified 2 project locks in\n"
+    for raw in (final(67, 1, a, row), final(69, 1, b"", row), final(69, 1, a[:-1], row),
+                final(69, 2, b+a, row+second), final(69, 2, a+b, row*2),
+                final(69, 1, a, row)[:-1], final(69, 1, a, row)+b"\0",
+                final(62, 1, a, row), final(0, 1, b"", row), final(69, 4097, a*4097, row*4097)):
+        frame(raw, 2)
+    # Retain the complete suite limit and maximum lock component length.
+    names = [b"%04d" % i+b"x"*241+b".c100" for i in range(4096)]
+    full = b"\0K"+(b"\n".join(names)+b"\n\0")*2+b"".join(p+b".lock\0" for p in reversed(names))+b"\0"
+    assert frame(full) == b"1\n"
+    assert frame(final(69, 4096, a*4096, row*4096)) == b"Verified 4096 project locks in\n"
     print("Project lock revalidation rejected mid-build edits and preserved one complete winner")
 
 
@@ -2387,7 +2434,7 @@ def project_commands(folder):
     program="module demo; import helper; i32 main(){return helper.delta();}\n"
     entry.write_text(program)
     pins=folder/"entry pins"
-    suite=folder/"test pins"
+    suite=folder/"test pins\n"
     out=folder/"product"
     def invoke(command,*args,status=0,offline=True):
         env={"PATH":""} if offline else os.environ
@@ -2397,9 +2444,9 @@ def project_commands(folder):
         return proc
     invoke("test",status=2)
     invoke("check","--entry")
-    invoke("lock","--entry","-o",pins,offline=False)
+    assert not invoke("lock","--entry","-o",pins,offline=False).stdout
     assert [p.name for p in pins.iterdir()]==["main.c100.lock"]
-    invoke("lock","--entry","--verify",pins)
+    assert not invoke("lock","--entry","--verify",pins).stdout
     invoke("lock","--entry","-o",pins,offline=False,status=2)
     invoke("check","--locked",pins,"--entry")
     listing = invoke("ir","--locked",pins).stdout
@@ -2455,8 +2502,8 @@ def project_commands(folder):
     cases=["a b.c100",".dot.c100"," -\\*.c100","x$.c100","b.c100"]
     for name in cases:
         (tests/name).write_text(program)
-    invoke("lock","-o",suite,offline=False)
-    invoke("lock","--verify",suite)
+    assert invoke("lock","-o",suite,offline=False).stdout == b"Published 5 project locks in "+os.fsencode(suite)+b"\n"
+    assert invoke("lock","--verify",suite).stdout == b"Verified 5 project locks in "+os.fsencode(suite)+b"\n"
     invoke("check","--locked",suite)
     run=invoke("test","--locked",suite)
     assert run.stdout==b"5 passed, 0 failed, 0 errors\n"

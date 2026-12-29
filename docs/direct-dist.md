@@ -493,16 +493,20 @@ Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. The planner
 orders separate write, verification and final recheck passes. The launcher
 copies each root into private storage, writes its lock and verifies every
-graph against the completed set. It compares the source bytes and exact
-lock names, including hidden entries, around the final graph check. The
-planner requires one complete successful check per root. Use a destination
+graph against the completed set. Before and after the final graph check,
+the launcher compares the source bytes. The C100 planner matches the
+refreshed suite and the entire lock directory against the original sorted
+root names, including hidden entries. It requires one complete successful
+check per root before preparing the suite summary. The launcher prints
+that summary only after successful verification or publication. Use a destination
 parent without symlinks. The launcher holds the parent and staging
 directory open and checks their identities before a no-replace rename.
 Only one competing writer can publish the new set.
 
-Verification with `--verify` reads the checked revisions before and after
-the ordinary locked pass to detect edits during verification. Every pass
-checks the canonical lock bytes. A root edit between commands remains
+With `--verify`, the planner compares the complete sequence of checked
+revisions before and after the ordinary locked pass. A missing, reordered
+or changed revision invalidates the result. Every pass checks the
+canonical lock bytes. A root edit between commands remains
 valid if its import graph still matches. Keep the directories trusted and
 stable throughout a command. A write after the last check of an individual
 file can escape detection. The source-bootstrap package uses its own locks.

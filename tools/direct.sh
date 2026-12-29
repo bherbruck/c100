@@ -1326,16 +1326,17 @@ lock_inventory() {
     directory "$pins"
     [ "$root" -ef /proc/self/fd/3 ] && [ "$base" -ef /proc/self/fd/8 ] &&
         [ "$pins" -ef /proc/self/fd/6 ] || fail 'project or lock directory replaced'
-    if [ "$actions" = 69 ]; then
-        current=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
-            fail 'invalid test inventory'
-        [ "$current" = "$names" ] || fail 'project inventory changed while locking'
-    fi
-    # A direct comparison also rejects omitted, renamed and extra
-    # members with the same total count, including hidden entries.
-    current=$({ printf '\000L'; directory_names "$pins"; } | "$bin/c100-plan" --interpret) ||
-        fail 'invalid lock inventory'
-    [ "$current" = "$names" ] || fail 'lock set does not match the selected roots'
+    # The planner compares both root catalogues and every lock name.
+    current=$({
+        printf '\000K%s\n\000' "$names" || exit 2
+        if [ "$actions" = 69 ]; then
+            directory_names "$base" | "$bin/c100-plan" --interpret || exit 2
+        else
+            printf '%s\n' "$names" || exit 2
+        fi
+        printf '\000' && directory_names "$pins"
+    } | "$bin/c100-plan" --interpret) || fail 'project or lock inventory changed'
+    [ "$current" = 1 ] || fail 'missing lock inventory check'
     while IFS= read -r name; do
         [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] &&
             [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] &&
@@ -1363,7 +1364,11 @@ lock_receipts() {
     {
         kind=1
         if [ "$actions" = 68 ]; then kind=3; fi
-        printf '\000V%s\000' "$total" || exit 2
+        if [ "$1" = V ]; then
+            printf '\000V%s\000' "$total" || exit 2
+        else
+            printf '\000W%s\000%s\000%s\000' "$project" "$total" "$before" || exit 2
+        fi
         while IFS= read -r name; do
             lock_inputs
             printf '\001' || exit 2
@@ -1376,6 +1381,7 @@ EOF
 }
 case $project in
     66|67|68|69|143|144)
+        before=
         destination=$pins
         if [ -z "$pins" ]; then
             destination=$out
@@ -1402,7 +1408,7 @@ EOF
         else
             lock_inventory
             # Preserve the ordinary locked diagnostic on a stale set.
-            before=$(lock_receipts) || before=
+            before=$(lock_receipts V) || before=
         fi
         while IFS= read -r name; do
             lock_inputs
@@ -1416,21 +1422,11 @@ EOF
 $names
 EOF
         lock_inventory
-        after=$(lock_receipts) || fail 'graph changed during project lock verification'
-        [ -n "$after" ] || fail 'missing project lock checks'
-        if [ -z "$out" ]; then
-            [ "$after" = "$before" ] || fail 'project changed during lock verification'
-        fi
+        summary=$(lock_receipts W) || fail 'graph changed during project lock verification'
+        [ -n "$summary" ] || fail 'missing project lock checks'
         lock_inventory
         if [ -n "$out" ]; then publish_directory "$pins"; fi
-        case $project in
-            67|69)
-                verb=Verified
-                if [ -n "$out" ]; then verb=Published; fi
-                noun=locks
-                if [ "$total" = 1 ]; then noun=lock; fi
-                printf '%s %s project %s in %s\n' "$verb" "$total" "$noun" "$destination" ;;
-        esac
+        if [ "$summary" != - ]; then printf '%s %s\n' "$summary" "$destination"; fi
         exit 0 ;;
 esac
 
