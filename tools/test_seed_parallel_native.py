@@ -2750,6 +2750,25 @@ def one_slot_only(module):
     return module.replace(launch,launch.replace(b"i64 %length",b"i64 16777216"))
 
 
+def high_thread_image(obj, tools):
+    # Place the image above the fabricated mapping at zero. Both unmaps
+    # must reach the kernel without discarding the executable.
+    high = obj.with_suffix(".high")
+    command([tools["C100_LD"],"-static","-e","_start","--build-id=none",
+             "--fatal-warnings","-Ttext=0x20000000","-o",high,obj])
+    return high
+
+
+def check_zero_stack(trace, slots):
+    # Address zero is unusable but still owns a mapping.
+    shared = re.search(r"^mmap\(NULL, (\d+), .*MAP_SHARED.* = (0x[0-9a-f]+)$",trace,re.M)
+    assert shared and trace.count("INJECTED")==1,trace[:1200]
+    length, address = shared.groups()
+    assert re.findall(r"^munmap\(([^)]+)\)\s+= 0$",trace,re.M)==[
+        f"NULL, {slots * 16777216}",f"{address}, {length}"],trace[:1200]
+    assert trace.count("munmap(")==2,trace[:1200]
+
+
 def thread_slots(trace):
     """Check each real stack range, including failed and partial teams."""
     arena = ticket = None
@@ -2820,6 +2839,8 @@ run:
         if fault:
             assert "INJECTED" in trace,trace
         retry = fault.startswith(("futex:error=EINTR:", "futex:error=EAGAIN:", "futex:retval=0:"))
+        if fault == "mmap:retval=0:when=2":
+            check_zero_stack(trace,3)
         if truncated or (fault and not retry):
             assert (result.returncode,result.stdout,result.stderr)==(101,b"",trap),(result,trace)
         else:
@@ -2828,7 +2849,8 @@ run:
             assert trace.rfind("munmap(")>trace.rfind("clone("),trace
             assert trace.rfind("munmap(")>trace.rfind("futex("),trace
     for level in (0,2):
-        _, overlap = compile_module(folder,"overlap",watch_output(instrument),level,tools)
+        obj, overlap = compile_module(folder,"overlap",watch_output(instrument),level,tools)
+        trace(high_thread_image(obj,tools),0,"mmap:retval=0:when=2")
         with subprocess.Popen([overlap],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
             try:
                 output, ids = proc.communicate(timeout=15)
@@ -3029,13 +3051,7 @@ i32 main(){
             assert trace.count("mmap(")==trace.count("munmap(")==2,trace[:1200]
             assert trace.index("munmap(")>trace.rfind("clone("),trace[:1200]
         elif fault == "mmap:retval=0:when=2":
-            # Address zero is unusable but still owns a mapping.
-            shared = re.search(r"^mmap\(NULL, (\d+), .*MAP_SHARED.* = (0x[0-9a-f]+)$",trace,re.M)
-            assert shared and trace.count("INJECTED")==1,trace[:1200]
-            length, address = shared.groups()
-            assert re.findall(r"^munmap\(([^)]+)\)\s+= 0$",trace,re.M)==[
-                "NULL, 268435456",f"{address}, {length}"],trace[:1200]
-            assert trace.count("munmap(")==2,trace[:1200]
+            check_zero_stack(trace,16)
         elif not fault:
             assert "mmap(" not in trace and "munmap(" not in trace,trace[:1200]
 
@@ -3069,11 +3085,7 @@ i32 main(){
             observed(shared,count,fault=fault)
         _, short = compile_module(folder,"team-short",watch_output(one_slot_only(probe)),level,tools)
         observed(short,1,transport_failed=True)
-        # Place the image above the fabricated 256 MiB mapping at zero.
-        # Both unmaps must reach the kernel without discarding the code.
-        high = folder/"team-high"
-        command([tools["C100_LD"],"-static","-e","_start","--build-id=none",
-                 "--fatal-warnings","-Ttext=0x20000000","-o",high,team_obj])
+        high = high_thread_image(team_obj,tools)
         observed(high,0,fault="mmap:retval=0:when=2")
         _, single = compile_module(folder,"no-team",fixed,level,tools)
         observed(single,0)
@@ -6697,6 +6709,16 @@ isize lastClone(usize h,usize token,usize i){#check(h==268439520 && token==0 && 
 isize failedClone(usize h,usize token,usize i){#check(h==16781280);return -11;}
 isize zeroClone(usize h,usize token,usize i){#check(h==16781280);return 0;}
 isize badClone(usize h,usize token,usize i){#check(false);return 0;}
+void bindTeam(usize base,usize n,usize claims){#check(base==4096 && n==268435456 && claims==871);}
+void badBind(usize base,usize n,usize claims){#check(false);}
+bool runTeam(usize token,usize width){#check(token==55 && width==16);return true;}
+bool failTeam(usize token,usize width){#check(token==55 && width==16);return false;}
+bool badTeam(usize token,usize width){#check(false);return false;}
+isize failDrop(usize base,usize n){#check(base==4096 && n==268435456);return -12;}
+isize mapTwo(usize n){#check(n==33554432);return 8192;}
+void bindTwo(usize base,usize n,usize claims){#check(base==8192 && n==33554432 && claims==92);}
+bool runTwo(usize token,usize width){#check(token==21 && width==2);return true;}
+isize dropTwo(usize base,usize n){#check(base==8192 && n==33554432);return 0;}
 i32 main(){
     #check(joinTicket(17,ended,acknowledged,badWait,badLoad));
     #check(!joinTicket(17,ended,ended,badWait,badLoad));
@@ -6750,6 +6772,15 @@ i32 main(){
     #check(spawnTicket(4096,268435456,55,16,badUnmap,badClone)== -1);
     #check(spawnTicket(9223372036854771712,16777216,55,0,badUnmap,badClone)== -1);
     #check(spawnTicket(18446744073709547520,16777216,55,0,badUnmap,badClone)== -1);
+    #check(!freshTickets(0,55,871,badLoad,badBind,badTeam,badAction,badUnmap));
+    #check(!freshTickets(1,55,871,badLoad,badBind,badTeam,badAction,badUnmap));
+    #check(!freshTickets(17,55,871,badLoad,badBind,badTeam,badAction,badUnmap));
+    #check(!freshTickets(16,55,871,failed,badBind,badTeam,badAction,badUnmap));
+    #check(!freshTickets(16,55,871,zeroBase,badBind,badTeam,badAction,dropZero));
+    #check(freshTickets(2,21,92,mapTwo,bindTwo,runTwo,clearArena,dropTwo));
+    #check(freshTickets(16,55,871,mapArena,bindTeam,runTeam,clearArena,unmap));
+    #check(!freshTickets(16,55,871,mapArena,bindTeam,failTeam,clearArena,unmap));
+    #check(!freshTickets(16,55,871,mapArena,bindTeam,runTeam,clearArena,failDrop));
     return 42;
 }
 """
@@ -6774,6 +6805,11 @@ i32 main(){
         ("gate", b"badAction", fixture.replace(b"gateOpen,badAction", b"gateClosed,badAction")),
         ("protect", b"badUnmap", fixture.replace(b"noStack,badClone", b"badUnmap,badClone")),
         ("clone", b"badClone", fixture.replace(b"firstStack,zeroClone", b"firstStack,badClone")),
+        ("fresh-zero", b"badUnmap", fixture.replace(b"badAction,dropZero", b"badAction,badUnmap")),
+        ("fresh-bind", b"badBind", fixture.replace(b"bindTwo,runTwo", b"badBind,badTeam")),
+        ("fresh-run", b"badTeam", fixture.replace(b"runTwo,clearArena", b"badTeam,badAction")),
+        ("fresh-detach", b"badAction", fixture.replace(b"failTeam,clearArena,unmap", b"failTeam,badAction,badUnmap")),
+        ("fresh-unmap", b"badUnmap", fixture.replace(b"failTeam,clearArena,unmap", b"failTeam,clearArena,badUnmap")),
         ("release", b"badUnmap", fixture.replace(b"4096,0,clearArena,unmap", b"4096,0,clearArena,badUnmap")),
     ):
         src = folder / ("ticket-" + name + ".c100")
@@ -7038,7 +7074,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 171
+    assert len(definitions) >= 172
     job = b"module job;async i32 test(){return 0;}"
     threaded = [command([stream, mode], BATCH.encode())
                 for mode in ("--threads-result", "--threads-once-result")]
@@ -7080,7 +7116,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print", "exact", "slide", "split", "futex", "futex"] + ["crews"] * 3 + ["posts"] * 4 + ["gated", "birth"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print", "exact", "slide", "split", "futex", "futex"] + ["crews"] * 3 + ["posts"] * 4 + ["gated", "birth", "fresh"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps", "extra"):
@@ -7100,7 +7136,7 @@ def checked_policy(folder, stream, tools):
 
             expected, count = re.subn(rb"call void (@guard\([^\n]+\))\nunreachable\n", returning_guard, expected)
             assert count == (10 if prefix == "range" else 2)
-        if prefix == "gated":
+        if prefix in ("gated", "fresh"):
             assert expected not in threaded[0] and threaded[1].count(expected) == 1, i
         if prefix in ("futex", "birth"):
             assert all(unit.count(expected) == 1 for unit in threaded), i
@@ -7120,7 +7156,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt", b"word", b"cols", b"eofs", b"ftex", b"crew", b"post", b"poll", b"born")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt", b"word", b"cols", b"eofs", b"ftex", b"crew", b"post", b"poll", b"born", b"once")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -7180,11 +7216,11 @@ def checked_policy(folder, stream, tools):
                        (77, b"65535"), (78, b"65535"), (79, b" 256\n"), (80, b"65536"), (81, b"32768"), (82, b"32770"), (83, b" 10\n"), (84, b" 99\n"), (85, b" 256\n"), (86, b"67108864"), (87, b" 1000\n"), (88, b" 30000\n"), (89, b" 12\n"), (90, b" 64\n"), (91, b"59768832"), (92, b"4194305"), (93, b" 8\n"), (94, b"65536"), (95, b"255"), (96, b" 68\n"), (97, b" 76\n"), (98, b"2052"), (99, b"4096"), (100, b"4096"), (101, b" 1\n"), (102, b" 7\n"), (103, b" 3\n"), (104, b"4194305"), (105, b"62914560"), (106, b"12582913"), (107, b"8192"), (108, b"8193"), (109, b" 47\n"), (110, b"4194305"), (111, b"4096"), (112, b"400001"), (113, b" 86\n"), (114, b"8193"), (115, b"67108864"), (116, b" 57\n"), (117, b" 76\n"), (118, b" 149\n"), (119, b" 76\n"), (120, b" 85\n"), (121, b" 86\n"), (122, b"8388609"), (123, b"32768"), (124, b" 31\n"), (125, b"4096"), (126, b"4194305"), (127, b" 131\n"), (128, b" 99\n"), (129, b" 47\n"), (130, b"67108864"), (131, b"709551615"), (132, b"2147483648"), (133, b"32768"), (134, b"4088"), (135, b"32768"), (136, b"32768"), (137, b"8192"), (138, b"53477376"), (139, b"8192"), (140, b" 147\n"), (141, b" 3232\n"), (142, b" 4097\n"), (143, b" 10000\n"), (144, b" 16785408\n"), (145, b" 1000000000\n"), (146, b" 48238592\n"), (147, b" 12582912\n"), (148, b" 16384\n"), (149, b" 1\n"), (150, b" 9223372036854775807\n"), (151, b" 16777343\n"), (152, b" 9223372036854774\n"), (153, b" 3\n"), (154, b" 8\n"), (155, b" 294912\n"), (156, b" 4294967295\n"), (157, b" 131072\n"), (158, b" 524288\n"), (159, b" 4294967294\n"), (160, b" -11\n"), (161, b" -110\n"),
                        (162, b" 268435456\n"), (163, b" 3\n"), (164, b" 268435456\n"),
                        (165, b" -4\n"), (166, b" 3\n"), (167, b" 2\n"), (168, b" 2\n"),
-                       (169, b" 1\n"), (170, b" 8388608\n")):
+                       (169, b" 1\n"), (170, b" 8388608\n"), (171, b" 16777216\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -7281,7 +7317,7 @@ def checked_policy(folder, stream, tools):
                      (68, b"open"), (69, b"shut"), (70, b"solo"), (71, b"init"), (72, b"auth"), (73, b"auth"), (74, b"pump"), (75, b"snap"), (76, b"xchg"),
                      (77, b"pins"), (78, b"addr"), (80, b"hexs"), (81, b"opts"), (82, b"save"), (83, b"sess"), (84, b"life"), (85, b"life"), (86, b"flow"), (87, b"chan"), (88, b"chan"), (89, b"cred"), (90, b"cred"), (91, b"swap"), (92, b"load"), (93, b"serv"), (94, b"pair"), (95, b"leaf"), (96, b"leaf"), (97, b"wopt"), (98, b"prob"), (99, b"rows"), (100, b"entr"), (101, b"entr"), (102, b"perm"), (103, b"dirs"), (104, b"info"), (105, b"edit"), (106, b"resp"), (107, b"efds"), (108, b"mcpq"), (109, b"argv"), (110, b"msrc"), (111, b"eopn"), (112, b"estr"), (113, b"esel"), (114, b"prfs"), (115, b"edir"), (116, b"pref"), (117, b"duet"), (118, b"sopt"), (119, b"mopt"), (120, b"srvc"), (121, b"srvc"), (122, b"sget"), (123, b"targ"), (124, b"imgs"), (125, b"pbuf"), (126, b"pbuf"), (127, b"path"), (128, b"exec"), (129, b"tool"), (130, b"tool"), (131, b"tick"), (132, b"rept"), (133, b"rept"), (134, b"pull"), (135, b"pull"), (136, b"cert"), (137, b"cert"), (138, b"memo"), (139, b"boot"), (140, b"caps"), (141, b"nctl"), (142, b"dmsg"), (143, b"derr"), (144, b"test"), (145, b"nums"), (146, b"prev"), (147, b"main"), (148, b"wipe"), (149, b"wipe"), (150, b"step"), (151, b"bind"), (152, b"msec"), (153, b"rarg"), (154, b"rkey"), (155, b"proj"), (156, b"prnt"), (157, b"word"), (158, b"cols"), (159, b"eofs"), (160, b"ftex"), (161, b"ftex"),
                      (162, b"crew"), (163, b"crew"), (164, b"crew"),
-                     (165, b"post"), (166, b"post"), (167, b"post"), (168, b"post"), (169, b"poll"), (170, b"born")):
+                     (165, b"post"), (166, b"post"), (167, b"post"), (168, b"post"), (169, b"poll"), (170, b"born"), (171, b"once")):
         original = definitions[i]
         # Some policies have no callback pointer to corrupt.
         wrong_type = (original.replace(b"i64 %p", b"i32 %p", 1) if i in (115, 140, 145, 146, 158, 159, 165)
@@ -7291,7 +7327,7 @@ def checked_policy(folder, stream, tools):
                       else original.replace(b"ptr %p", b"i32 %p", 1))
         changes = [wrong_type, other_type,
                    original.replace(b"@guard", b"@f1", 1), b""]
-        if 160 <= i <= 170:
+        if 160 <= i <= 171:
             result, wrong = (b"i64", b"i1") if i in (161, 166, 170) else (b"i1", b"i64")
             changes.append(original.replace(b"internal " + result, b"internal " + wrong, 1))
         if i in (142, 145):

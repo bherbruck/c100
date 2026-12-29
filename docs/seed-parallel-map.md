@@ -423,6 +423,14 @@ write the frame and slot and invoke `clone`. The owner gets a handle
 only for a positive thread ID. No fallible address calculation follows
 a successful launch.
 
+For a fresh team, `freshTickets` in `//+once` validates a width of
+2 through 16 before reserving one slot per worker. A failed reservation
+has no cleanup. A mapping at zero is unusable and must be released
+without installing it. For a positive mapping, the owner installs the
+range and closes the gate. `isolatedTeam` joins every recorded worker
+before `freshTickets` detaches the range and requests its release.
+Both the team and the release must succeed before publication.
+
 Fresh workers use `enterTicket` in `//+poll`. A zero gate makes the
 worker yield and retry the acquire load. Only the value `1` permits
 reading the batch frame. Any other nonzero value sends the worker
