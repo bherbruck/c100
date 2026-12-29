@@ -1604,6 +1604,22 @@ def grouped_constructors(cli, zero):
                     assert src.read_bytes()[d["start"]:d["end"]] == token.encode(), (body, d)
             assert actual == expected, (body, actual, expected)
 
+        # Header commas must not obscure outer arity. Resolve no names
+        # until the builtin or constructor has the right argument count.
+        for arg in ("cast<i32>(bad)", "cast<Result<i32,u32>>(bad)",
+                    "id::<i32,u32>(bad)", "id::<Result<i32,u32>,u8>(bad)",
+                    "fn[left,right](i32 a,i32 b)->i32{return bad;}",
+                    "fn()->Result<i32,u32>{return Ok(bad);}"):
+            for call, code in ((f"view({arg})", "E0400"), (f"view_mut(bad,{arg})", "E0400"),
+                               (f"alloc({arg},bad)", "E0400"), (f"free({arg},bad)", "E0500"),
+                               (f"Some({arg},bad)", "E0400")):
+                compare("Option<i32> f(){return " + call + ";}", code, call)
+        compare("Option<i32> f(){return Some(cast<i32>(bad));}", "E0301", "bad")
+        compare("Option<i32> f(){return Some(cast<i32>(42));}")
+        compare("T first<T,U>(T x,U y){return x;}Option<i32> f(){return Some(first::<i32,u8>(42,1));}")
+        compare("Option<fn(i32,i32)->i32> f(){return Some(fn(i32 x,i32 y)->i32{return x+y;});}")
+        compare("Option<i32> f(){return Some(cast<i32>(bad+),bad);}", "E0100", ")")
+
         for body in (
                 "Option<i32> f(){return (((Some)))(42);}",
                 "Option<i32> f(){Option<i32> x=(((Some))(42));return x;}",

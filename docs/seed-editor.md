@@ -397,11 +397,12 @@ For a direct return or local initializer the expected type distinguishes
 a missing constructor context from the wrong alternative or a missing
 payload. A binding named `Some`, `Ok` or `Err` keeps normal call
 resolution. `view` and `view_mut` require a source and both bounds.
-Ordinary wrong argument counts take priority over an unknown operand.
-When the argument list contains a top-level cast, generic application
-or lambda, the expression parser handles the count to avoid treating
-a type or parameter comma as a separator. In such compound invalid
-expressions, an operand error can still be reported first.
+For a view, allocation, release or contextual constructor, the checker
+counts outer arguments before resolving their names. It skips the
+complete header of a cast, explicit type application or lambda so
+commas in a type, capture list or parameter list do not add arguments.
+For example, `view(id::<i32,u32>(x))` needs both bounds even if `id`
+is unknown. Syntax errors still take priority.
 
 For a bad subscript on a scalar, syntax errors in the index take
 precedence. Otherwise the editor reports that the base requires an
