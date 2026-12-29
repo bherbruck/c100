@@ -77,6 +77,8 @@
 - bench/entry_cost.py
 - bench/extensions.md
 - bench/extensions.py
+- bench/fills.json
+- bench/fills.md
 - bench/frame-comparison.md
 - bench/frame-results.json
 - bench/frame.md

@@ -46,7 +46,8 @@ O2. The last column divides candidate combined time by split time.
 | gcds | 1.32 / 1.00 | 1.34 / 1.04 | 1.29 / 1.06 | 1.04 / 0.98 |
 | square | 1.50 / 1.27 | 1.25 / 1.17 | 1.22 / 1.21 | 1.02 / 0.96 |
 
-The original sieve remains **3.11× C** with llc alone. This loop fills
+The original sieve measured **3.11× C** with llc alone before the
+[later byte fill change](fills.md). This loop fills
 and marks a byte array, outside the guarded shift pattern. Full O2
 stayed within 1.27× C for all 18 CPU medians. Codegen elapsed medians
 also exceeded 2× C for Fibonacci in all three layouts. All six combined

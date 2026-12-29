@@ -1,8 +1,9 @@
 # Application and compiler measurements
 
-The [paired shift measurements](shifts.md) compare all six workloads
-in three layouts. With llc alone, insertion sort now met the 2× CPU
-target in all three. The original sieve measured 3.11× optimized C.
+The [strided fill measurements](fills.md) compare all six workloads
+in three layouts. With llc alone the original sieve improved from
+2.87× to 1.42× optimized C by median thread CPU. The earlier
+[paired shift study](shifts.md) covers insertion sort.
 [Very short calls](short.md) have separate ABI costs.
 
 The [0.124 measurements](pipeline-0.124.md) cover issues #3 and #4,
