@@ -416,6 +416,98 @@ int test_runner(void) {
 """.replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["descend"]))
 
 
+CAPTURE = """module capture;
+struct Marker { i32 n; };
+type Call = fn_ref(i32) -> i32;
+i32 invoke(Call f, i32 n) { return f(n); }
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 11;
+    auto start = Marker{n: 1};
+    u8 delta = 3;
+    i32 factor = 7;
+    u8[3] a = [1,2,3];
+    u8[3] b = [4,5,6];
+    auto op = fn[delta, &factor, a, &b, &start](i32 n) -> i32 {
+        usize i = cast<usize>(n);
+        return cast<i32>(delta + a[i] + b[i]) + factor + start.n;
+    };
+    a[0] = 8;
+    auto copy = op;
+    return invoke(borrow_fn(copy), cast<i32>(src[0]));
+}
+"""
+
+BORROW = """module borrow;
+type Call = fn_ref(slice_mut<u8>, i32) -> i32;
+i32 invoke(Call f, slice_mut<u8> out, i32 n) { return f(out, n); }
+i32 step(slice_mut<u8> out, i32 n) {
+    out[0] = 17;
+    #check(n >= 0);
+    if (n == 0) { return 42; }
+    if (n == 255) { n = 0; }
+    auto next = step;
+    return invoke(borrow_fn(next), out, n - 1);
+}
+i32 start(slice_mut<u8> out, i32 n) { return step(out, n); }
+i32 relay(slice_mut<u8> out, i32 n) { return start(out, n); }
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 5;
+    i32 n = cast<i32>(src[0]);
+    return relay(dst, n);
+}
+"""
+
+
+def capture_budget(frames):
+    # The borrowed lambda takes a packed environment. Its copied byte row
+    # keeps the old value while the other row and record share addresses.
+    return """
+int test_runner(void) {
+    for (uint8_t i = 0; i < 4; ++i) {
+        for (size_t n = NEED-1; n <= NEED; ++n) {
+            int32_t result = 43;
+            uint8_t dst = 27;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,&i,1,&dst,1,&result);
+            CHECK(trap == (n < NEED ? 7 : i == 3 ? 6 : 0));
+            CHECK(dst == (trap ? 27 : 11));
+            CHECK(result == (trap ? 43 : 16+2*i));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("NEED", str(2 + sum(frames.values())))
+
+
+def borrow_budget(frames):
+    # Four frames enter step. Each recursive call adds invoke, a checked
+    # adapter and step. The last adapter at depth 512 must fail before
+    # consuming scratch. Case 255 fails inside the adapted function.
+    first = 2 + sum(frames[s] for s in ("transform_main", "relay", "start", "step"))
+    cycle = sum(frames[s] for s in ("invoke", "<thin-adapter>", "step"))
+    return """
+int test_runner(void) {
+    const uint8_t cases[] = {0,169,170,255,1};
+    const size_t depths[] = {0,169,169,1,1};
+    for (unsigned i = 0; i < 5; ++i) {
+        size_t needed = FIRST + depths[i]*CYCLE + (i == 2 ? INVOKE : 0);
+        for (size_t n = needed-1; n <= needed; ++n) {
+            int32_t result = 43;
+            uint8_t dst = 27;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,cases+i,1,&dst,1,&result);
+            CHECK(trap == (n < needed ? 7 : i == 2 ? 11 : i == 3 ? 3 : 0));
+            CHECK(dst == (trap ? 27 : 17));
+            CHECK(result == (trap ? 43 : 42));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("FIRST", str(first)).replace("CYCLE", str(cycle)).replace("INVOKE", str(frames["invoke"]))
+
+
 GRID = """module grid;
 struct Head { i32 count; };
 struct Row { Head h; u8[3] bytes; };
@@ -1226,7 +1318,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed", "nested", "dispatch", "grid"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
+                                            "nested", "dispatch", "grid", "capture", "borrow"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1389,8 +1482,12 @@ def reject(stream):
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
     for code, function in (
-        ("E0700", "i32 f(){i32 a=3;auto op=fn[a](i32 b)->i32{return a+b;};return op(2);}"),
-        ("E0700", "type F=fn_ref(i32)->i32;i32 bad(F f){return f(1);}"),
+        ("E0500", "i32 f(){i32 n=4;auto op=fn[&n](i32 x)->i32{return x+n;};n=9;return op(2);}"),
+        ("E0500", "i32 f(){auto a=[1,2];auto op=fn[&a]()->i32{return a[0];};a[0]=6;return op();}"),
+        ("E0500", "type F=fn_ref(i32)->i32;F bad(F f){return f;}"),
+        ("E0500", "type F=fn_ref(i32)->i32;i32 bad(F f){auto copy=f;return copy(1);}"),
+        ("E0500", "i32 f(slice_mut<u8> x){auto op=fn[x]()->i32{return cast<i32>(x[0]);};return op();}"),
+        ("E0400", "type F=fn(i32)->i32;F bad(){i32 a=1;return fn[a](i32 b)->i32{return a+b;};}"),
         ("E0700", "type F=async fn(i32)->i32;i32 bad(F f){return 0;}"),
         ("E0400", "type F=fn(i32)->bool;i32 add(i32 x){return x;}i32 f(){F a=add;return 1;}"),
         ("E0500", "type F=fn(slice_mut<u8>,slice_mut<u8>)->i32;i32 bad(F f){"
@@ -1486,9 +1583,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "capture", CAPTURE, capture_budget)
+        probe(tmp, args, "borrow", BORROW, borrow_budget)
+        probe(tmp, args, "borrowed", (ROOT/"examples/borrowed.c100").read_text(),
+              cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "grid", GRID, grid_budget)
         probe(tmp, args, "dispatch", DISPATCH, dispatch_budget)
-        for name in ("seed_dispatch", "seed_lambdas"):
+        for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
         probe(tmp, args, "nested", NESTED_TAGS, nested_budget)
