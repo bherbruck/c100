@@ -393,6 +393,14 @@ errors in the body still take priority. A return with an unexpected
 value highlights the operand. Returning a void call is an error even
 when the containing function returns `void`.
 
+A lambda body normally waits until generic instances have been checked.
+When an enclosing operation has already failed, the checker can still
+report an unknown name in a single return, including a parenthesized
+name or one inside an unshadowed typed constructor. It checks parameters,
+captures and the declaration scope without evaluating the lambda. For
+more complex expressions or multiple statements the enclosing type
+error can still come first.
+
 For a direct return or local initializer the expected type distinguishes
 a missing constructor context from the wrong alternative or a missing
 payload. A binding named `Some`, `Ok` or `Err` keeps normal call

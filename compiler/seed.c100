@@ -230,6 +230,20 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
     // declaration reaches its initializer. Keep a syntax failure first.
     if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH ||
          id==CAP_CELLS_PER_ARRAY) && reg(RETRY_SYNTAX)==1) {
+        if (code==400 && id==0 && reg(DEPTH)<=8 && reg(LAMBDA_TAIL)!=0) {
+            i32 missing=missingLambdaReturn(begin,end);
+            if (missing!=0) {
+                code=301;
+                begin=start(missing);
+                end=finish(missing);
+                typeReason(0);
+                if (editorDetails()) {
+                    set(CERT_STATE,EDITOR_ACTUAL,0);
+                    set(CERT_STATE,EDITOR_EXPECTED,0);
+                    set(CERT_STATE,EDITOR_VALUE,0);
+                }
+            }
+        }
         // A syntax retry resets DEPTH. Keep room for a recovery walk
         // only when the original checker is near the top of its stack.
         if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }
@@ -4701,6 +4715,53 @@ void bindCaptures(i32 s) {
         cap = nextCapture(cap);
     }
     set(SYMBOL, s + 1, size);
+}
+
+// A lifted body normally waits for the specialization queue. If its
+// consumer has already failed, a missing name in the first return can
+// otherwise disappear behind that failure. Look only inside the pending
+// literal. Do not check a body in the caller's ownership or proof state.
+bool lambdaHasName(i32 s,i32 t) {
+    i32 cap=firstCapture(s);
+    while (cap!=0) {
+        if (equal(cap,t)==1) { return true; }
+        cap=nextCapture(cap);
+    }
+    i32 p=firstType(s);
+    i32 n=io_get(ARITY,s);
+    while (n>0) {
+        if (equal(typeEnd(p)+1,t)==1) { return true; }
+        n=n-1;
+        if (n>0) { p=nextType(p); }
+    }
+    return lookupIn(t,io_get(TYPE_BINDING,s))!=0;
+}
+
+i32 missingLambdaReturn(i32 begin,i32 end) {
+    i32 s=reg(LAMBDA_TAIL);
+    if (s==0 || kind(s)!=FN || io_get(PUBLIC,s)!=reg(MODULE_ID) ||
+        start(s)<begin || finish(s)>end || s==reg(CURRENT)) { return 0; }
+    i32 parent=io_get(PUBLIC,s-1);
+    if (parent!=0 && parent!=reg(CURRENT)) { return 0; }
+    i32 t=io_get(PUBLIC,s+1)+1;
+    i32 stop=io_get(VALUE,s+1)-1;
+    i32 ty=io_get(SYMBOL,s);
+    if (ty==VOID || t>=stop || kind(t)!=RETURN || kind(stop)!=59) { return 0; }
+    t=t+1;
+    // Only peel complete grouping pairs and unshadowed constructors
+    // whose expected payload is known. Other trees need normal checking.
+    while (t+1<stop && kind(stop-1)==41) {
+        if (kind(t)==40) { t=t+1; stop=stop-1; continue; }
+        if (kind(t)!=ID || kind(t+1)!=40 || !tagged(ty)) { return 0; }
+        i32 tag=variantName(t);
+        if (tag==0 || tag==NONE || !compatibleTag(tag,ty) || lambdaHasName(s,t)) { return 0; }
+        if (positiveTag(tag)) { ty=successType(ty); } else { ty=errorType(ty); }
+        t=t+2;
+        stop=stop-1;
+    }
+    if (t+1!=stop || kind(t)!=ID || variantName(t)!=0 || resultName(t) ||
+        lambdaHasName(s,t)) { return 0; }
+    return t;
 }
 
 // A lambda parameter cannot shadow a visible local. Only explicit captures
