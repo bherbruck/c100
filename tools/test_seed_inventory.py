@@ -517,6 +517,34 @@ def signed_ranges(path, report, cli, zero):
         f: (v, actual.get(f)) for f, v in expected.items() if actual.get(f) != v}
 
 
+def short_circuit_results(path, compare, cli, zero):
+    """Visit the prefix even when only one result can reach the branch."""
+    path.write_text("""module branch;
+i8 never(bool x,i8 y){if (x && false){return y+1;}return 0;}
+i8 always(bool x,i8 y){if (x || true){return 0;}return y+1;}
+i8 notTaken(i8 y){if(y+1==0 && false){return y+2;}return 0;}
+i8 taken(i8 y){if(y+1==0 || true){return y+2;}return 0;}
+i8 once(i8 y){if(y+1==0 || false){return y+2;}return 0;}
+i8 dead(i8 y){if(false && y+1==0){return y+2;}return 0;}
+i32 main(){return 0;}
+""")
+    direct, cold = compare(path)
+    expected = [("notTaken","y+1"), ("taken","y+1"), ("taken","y+2"),
+                ("once","y+1"), ("once","y+2")]
+    for data in (direct, cold):
+        assert data["inventory"]["siteCounts"] == {"selected":10, "generated":5, "notGenerated":5}
+        assert [(g["function"], g["expression"]) for g in data["obligations"]] == expected
+        assert all(g["enforcement"] == "guarded" for g in data["obligations"])
+    for function, arg, status in (("notTaken",127,101), ("notTaken",126,0),
+                                  ("taken",126,101), ("dead",127,0)):
+        pair = [subprocess.run([cc, "eval", path, function, str(arg)], capture_output=True, timeout=15)
+                for cc in (zero, cli)]
+        assert all(p.returncode == status for p in pair), pair
+        assert pair[0].stdout == pair[1].stdout and pair[0].stderr == pair[1].stderr, pair
+        if status:
+            assert pair[0].stderr.startswith(b"T0001 at ")
+
+
 def folded_constants(path, compare, report, cli, zero):
     # Forward and compound initializers must resolve completely. Endpoint
     # comparisons must keep mathematical signs, including the i64 minimum.
@@ -575,6 +603,25 @@ i32 main(){assertions();return arithmetic();}"""
         void f(i32 arg){const i32 local=arg; #check(local==Base);}""")
     for data in compare(path):
         assert data["proved"] == data["refuted"] == 0 and data["unknown"] == 1
+
+    # Independent Python comparisons at both signed endpoints and at
+    # the boundary between bounded arithmetic and full-width terms.
+    import operator
+    edges = [-2**63, -2**63+1, -2**32-1, -2**32, -2**32+1, -1, 0, 1,
+             2**32-1, 2**32, 2**32+1, 2**63-2, 2**63-1]
+    program = ["module ordering;"] + [f"const i64 V{i}={n};" for i,n in enumerate(edges)]
+    expected = {}
+    for i, left in enumerate(edges):
+        for j, right in enumerate(edges):
+            for op, test in (("==",operator.eq), ("<",operator.lt), ("<=",operator.le)):
+                name = f"case{len(expected)}"
+                expected[name] = "proved" if test(left, right) else "refuted"
+                program.append(f"void {name}(){{#check(V{i}{op}V{j});}}")
+    path.write_text("\n".join(program))
+    for data in compare(path):
+        rows = data["obligations"]
+        assert len(rows) == len(expected)
+        assert {g["function"]:g["status"] for g in rows} == expected
 
 
 def signed_distances(path, report, cli, zero):
@@ -1395,6 +1442,7 @@ def exercise(folder, cli, zero):
     byte_offsets(path, report, cli)
     unsigned_bounds(path, report, cli, zero)
     signed_ranges(path, report, cli, zero)
+    short_circuit_results(path, compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
     signed_distances(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)

@@ -27744,6 +27744,12 @@ i32 ivExpr(i32 t,i32 depth) {
             else { ivLearn(IV_SOURCE,x,a,0,op==OR); }
             return x;
         }
+        // Both possible normal exits agree on the result. Retain the
+        // obligations of the evaluated prefix, but no conditionally
+        // evaluated operand may export facts into the continuation.
+        if (rightDead==0 && ((op==AND && ivLiteral(y)==0) || (op==OR && ivLiteral(y)==1))) {
+            return y;
+        }
     }
     if (floatType(valueType(a)) || floatType(ty)) { return 0; }
     return ivBinary(t,ty,op,x,y);
