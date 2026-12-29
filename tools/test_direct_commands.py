@@ -1875,6 +1875,93 @@ exec "$REAL" "$@" < frame.$$
     print("Proof publication preserved competing records and rejected stale staging and receipts")
 
 
+def certificate_publication(folder):
+    """The public proof must match the one verified for this graph."""
+    import json
+    import shutil
+
+    root = folder / "proof destination"
+    proxy = root / "bin"
+    proxy.mkdir(parents=True)
+    cli = proxy / "c100"
+    shutil.copy2(folder / "bin/c100", cli)
+    shim = proxy / "c100-ir"
+    shim.write_text(r'''#!/bin/sh
+set -eu
+"$REAL" "$@"
+[ "$1" = --replay-proof-project-locked ] || exit 0
+case "$EDIT" in
+    append) printf ' ' >> "$TARGET" ;;
+    replace) cp "$TARGET" same; mv -T same "$TARGET" ;;
+    create) printf winner > "$TARGET" ;;
+    bytes) set -- .c100.*/product; printf x | dd of="$1" bs=1 seek=42 conv=notrunc status=none ;;
+    linked) ln .c100.*/product alias ;;
+    moved) mv dest old; mkdir dest ;;
+esac
+''')
+    shim.chmod(0o700)
+    planner = proxy / "c100-plan"
+    planner.write_text(r'''#!/bin/sh
+set -eu
+if [ "$EDIT" = late ] && [ "${1:-}" = --interpret ]; then
+    cat > request
+    "$PLAN" "$@" < request
+    if [ "$(head -c3 request | tail -c2)" = ZD ]; then printf winner > "$TARGET"; fi
+    exit 0
+fi
+exec "$PLAN" "$@"
+''')
+    planner.chmod(0o700)
+    src, dep, pin, out = [root/name for name in ("main.c100","other.c100","pin","evidence")]
+    text = (folder / "examples/midpoint.c100").read_text().replace("module demo;", "module demo;import other;")
+    src.write_text(text)
+    dep.write_text("module other; pub i32 value(){return 1;}")
+    subprocess.run([folder / "bin/c100", "lock", src, "-o", pin], check=True, timeout=15)
+    snapshot = {p:p.read_bytes() for p in (src, dep, pin)}
+    cache = root / "lemmas"
+    cached = ("--proof-cache", cache)
+
+    def issue(edit, target, *flags, path=out, status=2, project=False):
+        args = ("--project", root, "--entry") if project else (src, "--locked", pin)
+        cmd = [cli,"prove",*args,"--certify","midpoint","--json","-o",path,*flags]
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, timeout=15,
+                              env=dict(os.environ, EDIT=edit, TARGET=str(target),
+                                       PLAN=str(folder/"bin/c100-plan"), REAL=str(folder/"bin/c100-ir")))
+        assert proc.returncode == status, (cmd, proc)
+        if status:
+            assert not proc.stdout and proc.stderr, proc
+        else:
+            return json.loads(proc.stdout)
+
+    for edit in ("create", "late"):
+        issue(edit, out)
+        assert out.read_bytes() == b"winner"
+        out.unlink()
+    out.write_bytes(b"previous")
+    for edit,target in (("append",src), ("replace",src), ("append",pin), ("replace",pin),
+                        ("append",dep), ("bytes",None), ("linked",None), ("replace",out)):
+        issue(edit, target, *cached)
+        assert out.read_bytes() == b"previous" and not list(cache.iterdir())
+        if target in snapshot:
+            target.write_bytes(snapshot[target])
+    issue("bytes", None, project=True)
+    assert out.read_bytes() == b"previous"
+    destination = root / "dest"
+    destination.mkdir()
+    (destination / "proof").write_bytes(b"previous")
+    issue("moved", None, path=destination/"proof")
+    assert (root/"old/proof").read_bytes()==b"previous" and not list(destination.iterdir())
+    assert not issue("", None, *cached, status=0)["cacheHit"]
+    before = {p:(p.stat().st_ino,p.read_bytes()) for p in (*cache.iterdir(), out)}
+    issue("append", dep, *cached)
+    assert before == {p:(p.stat().st_ino,p.read_bytes()) for p in (*cache.iterdir(), out)}
+    dep.write_bytes(snapshot[dep])
+    assert issue("", None, *cached, status=0)["cacheHit"]
+    subprocess.run([folder/"bin/c100","replay-proof",src,"midpoint",out,"--locked",pin],
+                   check=True, capture_output=True, timeout=15)
+    print("Standalone proof publication preserved graph, evidence, directory and cache consistency")
+
+
 def rule_pins(folder):
     """A matching proof is required on every request, including cache hits."""
     import json
@@ -6069,6 +6156,7 @@ if __name__ == "__main__":
         project_loopback(folder)
         certificate_cache(folder)
         proof_publication_races(folder)
+        certificate_publication(folder)
         certificates(folder)
         rule_pins(folder)
         exact_pins(folder)

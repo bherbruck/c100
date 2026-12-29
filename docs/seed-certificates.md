@@ -605,6 +605,30 @@ scan still runs with an empty PATH. For an installed `std.*` file the
 launcher holds the original file open and rechecks its identity. A copy
 outside the installed library cannot claim that module name.
 
+## Publishing a checked certificate
+
+For `prove FILE --certify NAME -o CERT`, the standalone driver keeps the
+output directory open throughout issuance. Before publishing it checks
+the original entry and any supplied lock against private copies. It also
+checks the graph again under the same dependency lock, including imports
+that have no proof obligations. These checks apply with or without
+`--strict` and on cache hits.
+
+The C100 planner compares the file and lock identities, compiler tools,
+import root, output directory and any existing destination with their
+original observations. A replacement of the file or supplied lock aborts
+publication even if the replacement contains identical bytes. The existing
+destination must be a regular file with one link. A new destination uses
+a no-clobber rename to preserve a competing file.
+
+For both file and project entry certificates the checker replays a private
+copy. The planner compares that copy with the staged product byte for byte
+before any cache updates and again before the public rename. It checks both
+file sizes against the 8192-byte limit. A changed graph, missing observation
+or different product stops publication. The output directory, installed
+tools and private staging area must remain trusted. A writer can still race
+the final replacement of an existing file after its last check.
+
 ## Reusing checked lemmas
 
 All supported rules can use the [persistent lemma cache](proof-cache.md)

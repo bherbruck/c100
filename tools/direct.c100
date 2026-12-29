@@ -6667,7 +6667,7 @@ i32 entryTime(i32 p) {
 // the first mode nibble is 4 for directories and 8 for regular files.
 // Only the destination must have one link. An installed executable
 // can itself be hard linked, but must have nonempty content.
-i32 entryStamp(i32 p,bool directory,bool destination) {
+i32 entryFields(i32 p,bool directory,bool destination,bool allowEmpty) {
     p=scheduleNumber(p,18446744073709551615);
     if (p<0 || io_read(p)!=32 || io_read(p+1)==48) { return -1; }
     p=scheduleNumber(p+1,18446744073709551615);
@@ -6680,7 +6680,7 @@ i32 entryStamp(i32 p,bool directory,bool destination) {
     p=p+6;
     if (io_read(p)==48 || (destination && (io_read(p)!=49 || io_read(p+1)!=32))) { return -1; }
     p=scheduleNumber(p,4294967295);
-    if (p<0 || io_read(p)!=32 || (!destination && io_read(p+1)==48)) { return -1; }
+    if (p<0 || io_read(p)!=32 || (!allowEmpty && io_read(p+1)==48)) { return -1; }
     p=scheduleNumber(p+1,9223372036854775807);
     if (p<0 || io_read(p)!=32) { return -1; }
     p=entryTime(p+1);
@@ -6688,6 +6688,10 @@ i32 entryStamp(i32 p,bool directory,bool destination) {
     p=entryTime(p+1);
     if (p<0 || io_read(p)!=10) { return -1; }
     return p+1;
+}
+
+i32 entryStamp(i32 p,bool directory,bool destination) {
+    return entryFields(p,directory,destination,destination);
 }
 
 // The versioned prefix belongs to the planner. A new layout must not
@@ -6861,10 +6865,10 @@ i32 cacheSlotStamp(i32 first,i32 proofSlot) {
     return p+1;
 }
 
-// After cacheSlotStamp checks the full row, its last three fields
-// are size, mtime and ctime. A hit must include all recorded bytes.
-u64 cacheSlotSize(i32 stop) {
-    i32 p=stop-3;
+// The last three fields of a validated file stamp are size, mtime
+// and ctime. Callers pass the position just after the line ending.
+u64 entrySize(i32 stop) {
+    i32 p=stop-2;
     i32 fields=3;
     while (p>0) {
         if (io_read(p)==32) {
@@ -6875,6 +6879,9 @@ u64 cacheSlotSize(i32 stop) {
     }
     return 0;
 }
+
+// Cache stamps also have a final '+' after the last line.
+u64 cacheSlotSize(i32 stop) { return entrySize(stop-1); }
 
 // UB returns the checked stamp. UH (hit) and UM (miss) compare that
 // stamp with fresh observations before publishing. Require the same
@@ -6919,7 +6926,7 @@ i32 cachePublication() {
 // three compiler executables and the optional destination, followed by
 // '+' only when all probes completed. Directory times and sizes can
 // legitimately change when creating scratch space under the parent.
-i32 entrySnapshot(i32 p) {
+i32 entrySnapshot(i32 p,bool file) {
     i32 locked=io_read(p);
     i32 existing=io_read(p+1);
     if ((locked!=48 && locked!=49) || (existing!=48 && existing!=49)) { return -1; }
@@ -6928,7 +6935,7 @@ i32 entrySnapshot(i32 p) {
     if (held<0 || !sameRange(parent,held,held)) { return -1; }
     p=entryStamp(held+(held-parent),true,false);
     if (p<0) { return -1; }
-    if (locked==49) {
+    if (locked==49 && !file) {
         if (sameRange(parent,held,p)) { return -1; }
         p=entryStamp(p,true,false);
         if (p<0) { return -1; }
@@ -6939,6 +6946,16 @@ i32 entrySnapshot(i32 p) {
         if (p<0) { return -1; }
         i=i+1;
     }
+    if (file) {
+        // Even empty source and pin files must reach the compiler
+        // for its ordinary parse and lock diagnostics.
+        p=entryFields(p,false,false,true);
+        if (p<0) { return -1; }
+        if (locked==49) {
+            p=entryFields(p,false,false,true);
+            if (p<0) { return -1; }
+        }
+    }
     if (existing==49) {
         p=entryStamp(p,false,true);
         if (p<0) { return -1; }
@@ -6947,23 +6964,47 @@ i32 entrySnapshot(i32 p) {
     return p+1;
 }
 
-// NUL Z B snapshot returns only a validated snapshot. NUL Z F saved
-// NUL current returns N (no clobber) or R (replace unchanged file).
+// The checker reads a bounded private copy. Compare it against the
+// file about to be renamed, including its actual size and link count.
+bool issuedBytes(i32 p) {
+    i32 checked=entryFields(p,false,true,false);
+    if (checked<0) { return false; }
+    /* C100-CERT 1\n */
+    i32 head=scheduleText(scheduleText(checked,6099305574859282627),170144);
+    i32 stop=limit(checked);
+    if (head<0 || stop<=head || stop-checked>8192 || io_read(stop-1)!=10 ||
+        entrySize(checked)!=cast<u64>(stop-checked)) { return false; }
+    i32 candidate=entryFields(stop+1,false,true,false);
+    if (candidate<0 || entrySize(candidate)!=entrySize(checked) ||
+        !sameRange(checked,stop+1,candidate)) { return false; }
+    i32 end=candidate+stop+1-checked;
+    return io_read(end)==43 && io_read(end+1)== -1;
+}
+
+// NUL Z B (project) or C (certificate file) returns a checked stamp.
+// F (project build), E (project certificate) and D (file certificate)
+// take saved NUL current. Issuers append the replay and product bytes.
+// N requires a no-clobber move. R replaces an unchanged regular file.
 i32 entryPublication() {
-    i32 stop=entrySnapshot(3);
+    i32 op=io_read(2);
+    i32 stop=entrySnapshot(3,op==67 || op==68);
     if (stop<0) { return 2; }
-    if (io_read(2)==66 && io_read(stop)== -1) {
+    if ((op==66 || op==67) && io_read(stop)== -1) {
         copyRange(3,stop);
         return io_finish();
     }
     i32 current=stop+1;
-    if (io_read(2)!=70 || io_read(stop)!=0 || !sameRange(3,stop,current) ||
-        io_read(current+(stop-3))!= -1) { return 2; }
+    if (io_read(stop)!=0 || !sameRange(3,stop,current)) { return 2; }
+    i32 end=current+(stop-3);
+    if (op==70) {
+        if (io_read(end)!= -1) { return 2; }
+    } else {
+        if ((op!=68 && op!=69) || !issuedBytes(end)) { return 2; }
+    }
     if (io_read(4)==48) { put(78); }
     else { put(82); }
     return io_finish();
 }
-
 
 // Match the checker's terminal rejection. No passing check, partial
 // object or unrelated second report may stand in for the first error.

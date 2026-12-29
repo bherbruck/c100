@@ -443,6 +443,7 @@ directory_names() {
     printf '\000'
 }
 project=
+pins=
 entries=
 proof_task=
 lock_task=
@@ -853,30 +854,57 @@ case $parent in /*) ;; *) parent=./$parent ;; esac
 # original file may be replaced.
 entry_publication() {
     [ ! -L "$out" ] || return 2
-    if [ -n "$pins" ]; then printf 1; else printf 0; fi
+    if [ -n "$entry_pin" ]; then printf 1; else printf 0; fi
     if [ -e "$out" ]; then printf 1; else printf 0; fi
     LC_ALL=C stat -Lc '%d %i %f' -- "$entry_parent" "$parent" || return 2
     LC_ALL=C stat -c '%d %i %f' -- "$root" || return 2
     if [ -n "$pins" ]; then LC_ALL=C stat -c '%d %i %f' -- "$pins" || return 2; fi
     LC_ALL=C stat -Lc '%d %i %f %h %s %.9Y %.9Z' -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" || return 2
+    if [ "$entry_begin" = C ]; then
+        LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$entry_source" || return 2
+        if [ -n "$entry_pin" ]; then
+            LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$entry_pin" || return 2
+        fi
+    fi
     if [ -e "$out" ]; then LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$out" || return 2; fi
-    printf +
+    printf + || return 2
+    if [ "$1" = D ] || [ "$1" = E ]; then
+        for product in "$checked_product" "$work/product"; do
+            [ -f "$product" ] && [ ! -L "$product" ] &&
+                LC_ALL=C stat -c '%d %i %f %h %s %.9Y %.9Z' -- "$product" || return 2
+            dd if="$product" iflag=nofollow,nonblock,fullblock bs=8193 count=1 status=none &&
+                printf '\000' || return 2
+        done
+        printf +
+    fi
+}
+publication_decision() {
+    disposition=$({ printf '\000Z%s%s\000' "$entry_end" "$entry_before" && entry_publication "$entry_end"; } |
+        "$bin/c100-plan" --interpret) || fail 'project destination or compiler changed'
+    case $disposition in N|R) ;; *) fail 'invalid publication decision' ;; esac
 }
 # A benchmark can end with argv index 11, the same number as the
 # publish action. Only builds and certificate issuers publish products.
+entry_begin=
+entry_pin=$pins
 case "$project/$1/$actions" in
-    '61/build/'*' 11'|'61/prove/39 11'|'61/prove/39 11 41')
-        # Pin staging and cleanup to the same directory as publication.
-        # Only child compiler invocations temporarily redirect fd 5.
-        entry_parent=$parent
-        [ -d "$entry_parent" ] || fail 'missing project output directory'
-        exec 5< "$entry_parent"
-        parent=/proc/self/fd/5
-        out=$parent/${out##*/}
-        entry_before=$({ printf '\000ZB' && entry_publication; } | "$bin/c100-plan" --interpret) ||
-            fail 'invalid project publication inputs'
-        case $entry_before in *+) ;; *) fail 'missing project publication snapshot' ;; esac ;;
+    '61/build/'*' 11') entry_begin=B; entry_end=F ;;
+    '61/prove/39 11'|'61/prove/39 11 41') entry_begin=B; entry_end=E ;;
+    '/prove/39 11'|'/prove/39 11 41')
+        entry_begin=C; entry_end=D; entry_source=$source; entry_pin=$pin ;;
 esac
+if [ -n "$entry_begin" ]; then
+    # Pin staging and cleanup to the same directory as publication.
+    # Only child compiler invocations temporarily redirect fd 5.
+    entry_parent=$parent
+    [ -d "$entry_parent" ] || fail 'missing project output directory'
+    exec 5< "$entry_parent"
+    parent=/proc/self/fd/5
+    out=$parent/${out##*/}
+    entry_before=$({ printf '\000Z%s' "$entry_begin" && entry_publication "$entry_begin"; } |
+        "$bin/c100-plan" --interpret) || fail 'invalid project publication inputs'
+    case $entry_before in *+) ;; *) fail 'missing project publication snapshot' ;; esac
+fi
 # Keep original argv for guarded library builds until publication.
 # Separate the planner's positional requirements between the lock and
 # header actions. No caller-supplied word is parsed as shell text.
@@ -1410,7 +1438,7 @@ certificate_current() {
         project_current
         return 0
     fi
-    if [ -z "$strict_certificate" ] && [ -z "$issue_library" ]; then return 0; fi
+    if [ -z "$strict_certificate" ] && [ -z "$issue_library" ] && [ "$entry_begin" != C ]; then return 0; fi
     if [ "${1:-}" = publish ]; then
         compile --check-project-locked || fail 'certificate dependencies changed'
     fi
@@ -1556,6 +1584,7 @@ cache_save() {
         fail 'invalid proof cache transaction'
     IFS= read -r updates < "$work/decision" || fail 'missing proof cache plan'
     certificate_current publish
+    publication_decision
     cache_preflight | "$bin/c100-plan" --compiler > "$work/commit" ||
         fail 'invalid proof cache publication'
     {
@@ -1586,7 +1615,9 @@ cache_issue() {
     fresh=1
     if "$bin/c100-plan" --compiler < "$work/lookup" > "$work/product"; then
         cache_event A
-        if replay "$proof_target" "$work/product" > "$work/report" 2> "$work/rejected"; then
+        checked_product=$work/reused
+        guard_copy "$work/product" "$checked_product"
+        if replay "$proof_target" "$checked_product" > "$work/report" 2> "$work/rejected"; then
             cache_event H
             [ ! -s "$work/rejected" ] || fail 'unexpected replay diagnostics'
             fresh=0
@@ -1602,7 +1633,9 @@ cache_issue() {
         cache_event D
         issue_step "$work/product" compile --certify-project-locked "$proof_target"
         cache_event P
-        issue_step "$work/report" replay "$proof_target" "$work/product"
+        checked_product=$work/issued
+        guard_copy "$work/product" "$checked_product"
+        issue_step "$work/report" replay "$proof_target" "$checked_product"
         cache_event C
         cache_stage
     fi
@@ -2221,12 +2254,8 @@ perform() {
                         *) fail 'missing native cache publication plan' ;;
                     esac
                 fi
-                if [ "$project" = 61 ]; then
-                    disposition=$({ printf '\000ZF%s\000' "$entry_before" && entry_publication; } |
-                        "$bin/c100-plan" --interpret) || fail 'project destination or compiler changed'
-                    case $disposition in N|R) ;; *) fail 'invalid publication decision' ;; esac
-                fi
-                if [ "$project" = 61 ] && [ "$disposition" = N ]; then
+                if [ -n "$entry_begin" ]; then publication_decision; fi
+                if [ -n "$entry_begin" ] && [ "$disposition" = N ]; then
                     # A new destination can still appear after inspection.
                     # GNU mv -n also returns success when it skips the move.
                     mv -Tn -- "$work/product" "$out" || fail 'publication failed'
@@ -2418,7 +2447,9 @@ perform() {
                     cache_issue
                 else
                     issue_step "$work/product" compile --certify-project-locked "$proof_target"
-                    issue_step "$work/report" replay "$proof_target" "$work/product"
+                    checked_product=$work/issued
+                    guard_copy "$work/product" "$checked_product"
+                    issue_step "$work/report" replay "$proof_target" "$checked_product"
                     guard_receipt "$proof_target" "$work/report"
                 fi
                 [ -s "$work/report" ] || fail 'missing proof report'

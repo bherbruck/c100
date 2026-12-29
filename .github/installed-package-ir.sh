@@ -625,6 +625,19 @@ exercise_cli() {
         close(inventory)
     }
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
+    # The replay copy, published bytes and final rename must agree on
+    # one private directory under the held publication parent.
+    function issueFile(path,leaf,  prefix) {
+        prefix=path
+        if (!sub(/^\/proc\/self\/fd\/5\/[.]c100[.][A-Za-z0-9]+\//, "", prefix) || prefix!=leaf) return 0
+        prefix=substr(path,1,length(path)-length(leaf))
+        if (!issueParent) issueParent=prefix
+        return issueParent==prefix
+    }
+    /^renameat2/ && $4=="/proc/self/fd/5/mid.cert" {
+        if (!issueFile($2,"product") || $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
+        issueCommitted++
+    }
     FNR==1 { linker=0; map=""; editor=formatter=scan=0 }
     scan && /^(open|creat)/ && / = [0-9]+$/ {
         if (scan==2 || $1!="openat2(4, " || !($2 in shipped) || !/O_RDONLY/ ||
@@ -662,6 +675,38 @@ exercise_cli() {
             if (NF!=9 || $4!=$2 || $6!="--lsp-library" || $8!="/install/bin/c100-ir") reject()
             editor=1
             editors++
+            next
+        }
+        if ($2=="/bin/stat" && $4=="stat" && $10=="--" && $8=="%d %i %f") {
+            if (NF==15 && $6=="-Lc" && $12=="./." && $14=="/proc/self/fd/5") issueParents++
+            else if (NF==13 && $6=="-c" && $12=="/install/examples") issueRoots++
+            else reject()
+            next
+        }
+        if ($2=="/bin/stat" && $4=="stat" && $10=="--" && $8=="%d %i %f %h %s %.9Y %.9Z") {
+            if (NF==17 && $6=="-Lc" && $12=="/install/bin/c100" &&
+                $14=="/install/bin/c100-plan" && $16=="/install/bin/c100-ir") issueTools++
+            else if (NF!=13 || $6!="-c") reject()
+            else if ($12=="/install/examples/midpoint.c100") issueSources++
+            else if (issueFile($12,"issued")) issueChecks++
+            else if (issueFile($12,"product")) issueCandidates++
+            else reject()
+            next
+        }
+        if ($2=="/bin/dd" && $4=="dd" && $6 ~ /^if=\/proc\/self\/fd\/5\//) {
+            if (NF==19 && issueFile(substr($6,4),"product") && $8 ~ /^of=/ && issueFile(substr($8,4),"issued") &&
+                $10=="iflag=nofollow,nonblock,fullblock" && $12=="conv=excl" &&
+                $14=="bs=8193" && $16=="count=1" && $18=="status=none") issueCopies++
+            else if (NF!=15 || $8!="iflag=nofollow,nonblock,fullblock" || $10!="bs=8193" ||
+                $12!="count=1" || $14!="status=none") reject()
+            else if (issueFile(substr($6,4),"issued")) issueReplayReads++
+            else if (issueFile(substr($6,4),"product")) issueOutputReads++
+            else reject()
+            next
+        }
+        if ($2=="/bin/mv" && $12=="/proc/self/fd/5/mid.cert") {
+            if (NF!=13 || $4!="mv" || $6!="-Tn" || $8!="--" || !issueFile($10,"product")) reject()
+            issueMoves++
             next
         }
         if ($2=="/bin/dd" && $4=="dd" && $6 ~ /^if=\/proc\/self\/fd\/7\/c100-native-[0-9]+$/) {
@@ -895,8 +940,11 @@ exercise_cli() {
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
+            issueParents!=2 || issueRoots!=2 || issueTools!=2 || issueSources!=2 ||
+            issueChecks!=1 || issueCandidates!=1 || issueCopies!=1 || issueReplayReads!=1 ||
+            issueOutputReads!=1 || issueMoves!=1 || issueCommitted!=1 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+1 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=36+synchronous+asynchronous+1+2 ||
             taskChecks!=1 || taskReceipts!=1 || taskLocks!=1 || taskCalls!=1 || taskRuns!=2 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=26 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=12+10+1 || benchmarks!=1 ||
