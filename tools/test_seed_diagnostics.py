@@ -1837,6 +1837,79 @@ def imported_names(cli, zero):
     print("Installed import names and specialization frames matched the bootstrap")
 
 
+def declaration_modifiers(cli, zero):
+    """Declaration syntax precedes lookup, effect resolution and graph discovery."""
+    identifier = "Expected identifier"
+    prototype = "Expected a private synchronous C import prototype"
+    misplaced = "Unsupported or misplaced directive "
+    cases = [
+        ("#pure pub i32 f(){return 0;}", identifier),
+        ("pub pub i32 f(){return 0;}", identifier),
+        ("pub #noblock #noalloc pub i32 f(){return 0;}", identifier),
+        ("#terminates pub type T=i32;", identifier),
+        ("#pure struct Row{i32 n;};", identifier),
+        ("#pure const i32 n=1;", identifier),
+        ("#pure enum Color{Red};", identifier),
+        ("#effects(pub) i32 f(){return 0;}", identifier),
+        ("#effects(#pure) i32 f(){return 0;}", misplaced + "#pure"),
+        ("#effects(unknown) pub i32 f(){return missing;}", identifier),
+        ("#effects(io) #effects(clock) i32 f(){return 0;}", "Duplicate function flag"),
+        ("pub #pure #pure i32 f(){return 0;}", "Duplicate function flag"),
+        ("async pub i32 f(){return 0;}", identifier),
+        ("#pure async pub i32 f(){return 0;}", identifier),
+        ("i32 pub f(){return 0;}", identifier),
+        ("i32 f(pub i32 n){return n;}", identifier),
+        ("i32 f(i32 n pub){return n;}", "Expected ')'"),
+        ("i32 f() #requires(true) pub {}", "Expected '{'"),
+        ("i32 f(own pub* n){return 1;}", identifier),
+        ("#pure #extern_c i32 f();", misplaced + "#extern_c"),
+        ("#extern_c #extern_c i32 f();", misplaced + "#extern_c"),
+        ("#extern_c pub i32 f();", identifier),
+        ("pub #extern_c i32 f();", prototype),
+        ("#extern_c #pure i32 f();", prototype),
+        ("#extern_c async i32 f();", prototype),
+        ("#extern_c i32 f<T>();", prototype),
+        ("#extern_c i32 f() #ensures(result==0);", prototype),
+        ("async #pure i32 f(){return 0;}", misplaced + "#pure"),
+        ("i32 #noalloc f(){return 0;}", misplaced + "#noalloc"),
+        ("pub #requires(true) i32 f(){return 0;}", misplaced + "#requires"),
+        ("pub #pure", identifier),
+    ]
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        entry, dep = root / "entry.c100", root / "dep.c100"
+
+        def compare(body, message=None, source=entry):
+            source.write_text(body)
+            reports = [json.loads(run(tool, "check", entry, "--root", root, "--json",
+                                      status=int(message is not None))) for tool in (zero, cli)]
+            assert reports[0] == reports[1], (body, reports)
+            if message:
+                rows = reports[0]["diagnostics"]
+                expected = message if isinstance(message, list) else [message]
+                assert [row["message"] for row in rows] == expected, rows
+                assert all(row["file"] == str(source) for row in rows), rows
+
+        for body, message in cases:
+            text = "/* 🌙 */ i32 ok(){return 1;} " + body
+            for imports in ("", "import missing; "):
+                compare("module entry; " + imports + text, message)
+            entry.write_text("module entry; import dep;")
+            compare("module dep; " + text, message, dep)
+        # Recover earlier bad bodies in source order. A malformed importer
+        # must not include the dependency bytes in its revision.
+        dep.write_text("module dep; i32 bad( {")
+        compare("module entry; import dep; i32 ", identifier)
+        for imports in ("", "import dep; "):
+            compare("module entry; " + imports + "i32 bad(){return 1+;} #pure pub i32 f(){return 2;}",
+                    ["Expected expression", identifier])
+        for body in ("pub #pure #noalloc i32 f(){return 1;}", "pub async i32 f(){return 1;}",
+                     "type async=i32; async f(){return 1;}", "i32 async(){return 1;}",
+                     "pub type Func=fn(i32)->i32 #pure;", "#extern_c i32 f(i32 x);"):
+            compare("module entry; " + body)
+    print("Declaration modifiers, reserved words and import precedence matched the bootstrap")
+
+
 def incomplete_files(cli, zero):
     """The parser must retain the original error and its file while editing."""
     def compare(src, *args):
@@ -2383,6 +2456,7 @@ if __name__ == "__main__":
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
     imported_names(args.cli.resolve(), args.zero.resolve())
+    declaration_modifiers(args.cli.resolve(), args.zero.resolve())
     incomplete_files(args.cli.resolve(), args.zero.resolve())
     ownership_messages(args.cli.resolve(), args.zero.resolve())
     borrowed_operands(args.cli.resolve(), args.zero.resolve())

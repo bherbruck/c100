@@ -824,13 +824,15 @@ const i32 NEED_EXPRESSION= -1;
 const i32 NEED_IDENTIFIER= -2;
 const i32 NEED_BLOCK_END= -3;
 const i32 DUPLICATE_FLAG= -4;
+const i32 PRIVATE_PROTOTYPE= -5;
+const i32 MISPLACED_DIRECTIVE= -6;
 
 void expectedSyntax(i32 k) {
     if (!sourceDetail()) { return; }
     if (reg(RETRY_SYNTAX)<0 && reg(DIAGNOSTIC_SITE)!=0) { return; }
     if (k==ID) { k=NEED_IDENTIFIER; }
     if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || k==NEED_BLOCK_END ||
-        k==DUPLICATE_FLAG || k==INT || k==ARM_ARROW || k==45062 ||
+        k==DUPLICATE_FLAG || k==PRIVATE_PROTOTYPE || k==MISPLACED_DIRECTIVE || k==INT || k==ARM_ARROW || k==45062 ||
         (k>0 && k<128 && punctuation(k)!=0)) {
         set(VM_FRAME,jsonTable()+JSON_TOKEN,k);
         set(VM_FRAME,jsonTable()+JSON_TOKEN_START,start(at()));
@@ -17841,7 +17843,8 @@ void skipBlock() {
 
 void parameter(i32 definition, i32 index) {
     i32 first = at();
-    if (peek()==0 || peek()==41 || peek()==44 || peek()==INT || peek()==DECIMAL || peek()==38) {
+    if ((peek()==MUT || peek()==OWN) && kind(first+1)==PUB) { advance(); declarationError(ID); }
+    if (peek()==PUB || peek()==0 || peek()==41 || peek()==44 || peek()==INT || peek()==DECIMAL || peek()==38) {
         expectedSyntax(ID);
         reject(100,first);
     }
@@ -25043,9 +25046,19 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         if (reason==7) { /* UTF-8 byte order mark is not permitted */ irText5(8427229975961250389,7872797023363911781,8060462150199212385,8424448673906954356,12901); return; }
         if (reason==8) { /* Invalid UTF-8 */ irText2(6143353333353396041,118186836); return; }
     }
+    if (code==200 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==MISPLACED_DIRECTIVE &&
+        io_get(VM_FRAME,jsonTable()+JSON_TOKEN_START)==first && end>first && io_read(first)==35 &&
+        unresolvedIdentifier(first+1,end)) {
+        /* Unsupported or misplaced directive  */ irText4(8423349264855136085,8346213576887251557,7622486570107958896,18462684086858482);
+        while (first<end) { irByte(io_read(first)); first=first+1; }
+        return;
+    }
     if (code==100 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TOKEN)!=0 &&
         io_get(VM_FRAME,jsonTable()+JSON_TOKEN_START)==first) {
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==NEED_BLOCK_END) { /* Unclosed block */ irText2(2362586188647823189,28932044386); return; }
+        if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==PRIVATE_PROTOTYPE) {
+            /* Expected a private synchronous C import prototype */ irText6(2362586219771870277,7343549885814935649,7989327766524688800,8132274989620329199,8064187263113574767,213662964); return;
+        }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==DUPLICATE_FLAG) { /* Duplicate function flag */ irText3(7343549232967334596,7989288596422882080,27854058272); return; }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==INT) { /* Expected positive array length */ irText4(2362586219771870277,2363223563130697712,7983669410688448865,1718887); return; }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==ARM_ARROW) { /* Expected '=>' */ irText2(2362586219771870277,82812583); return; }
@@ -31526,11 +31539,65 @@ void invalidModuleEnd(i32 token) {
     reject(100,token);
 }
 
+// A directive in an identifier slot is distinct from an ordinary
+// keyword. Only the lexer's own token span may supply its spelling.
+void declarationError(i32 expected) {
+    if (peek()!=0 && io_read(start(at()))==35) {
+        expectedSyntax(MISPLACED_DIRECTIVE);
+        reject(200,at());
+    }
+    expectedSyntax(expected);
+    reject(100,at());
+}
+
+// Parse declaration qualifiers without resolving types or effect names.
+// In particular async followed by '(' can be an ordinary function name,
+// and async followed by a generic function name can be its result type.
+void declarationPrefix() {
+    bool exported=syntaxTake(PUB);
+    if (syntaxTake(TYPE) || syntaxTake(STRUCT) || syntaxTake(ENUM)) {
+        if (!syntaxName(peek())) { declarationError(ID); }
+        return;
+    }
+    bool constDecl=syntaxTake(CONST);
+    bool foreign=false;
+    bool modified=false;
+    if (!constDecl) {
+        foreign=syntaxTake(C_IMPORT);
+        i32 first=at();
+        recoverFlags();
+        if (syntaxAsyncModifier()) { advance(); }
+        modified=first!=at();
+    }
+    i32 k=peek();
+    if (!syntaxName(k) && !syntaxPrimitive(k) && k!=FN && k!=MUT && k!=OWN && !sliceKeyword(k)) {
+        declarationError(ID);
+    }
+    // A named or primitive result without a suffix ends here. Do not
+    // look through an alias, a qualified name or a callback signature.
+    if (syntaxPrimitive(k) || (syntaxName(k) && !refWord(at()) && !inlineAsync(at()))) {
+        i32 next=kind(at()+1);
+        if (next!=46 && next!=60 && next!=42 && next!=91 && !syntaxName(next)) {
+            advance(); declarationError(ID);
+        }
+    }
+    if (foreign) {
+        syntaxType(); syntaxId();
+        bool generic=syntaxTake(60);
+        if (generic) { recoverNames(); syntaxNeed(62); }
+        syntaxParams(false);
+        i32 clauses=at();
+        syntaxContracts();
+        if (exported || modified || generic || clauses!=at()) { declarationError(PRIVATE_PROTOTYPE); }
+        syntaxNeed(59);
+    }
+}
+
 // At this point the input ends with this module's own EOF. An
 // unfinished declaration must not request dependencies, change the
 // graph revision or turn a local syntax failure into an import error.
 // Count lexer tokens only. Braces in comments cannot affect the result.
-void checkModuleEnd() {
+void checkModuleEnd(i32 m,i32 base) {
     // Parse the whole import list before opening its first dependency.
     // A later malformed path outranks a missing module or import cycle.
     i32 first=at();
@@ -31541,9 +31608,41 @@ void checkModuleEnd() {
     }
     i32 eof=reg(LEX_NEXT)-1;
     i32 t=at();
+    i32 declarations=t;
+    // A failed header may follow earlier malformed declarations. Keep
+    // recovery in this module even before the graph has been resolved.
+    i32 parent=reg(MODULE_ID);
+    if (io_mode()==CHECK_JSON) {
+        save(MODULE_ID,m); set(VALUE,m,base); set(ARITY,m,t);
+        save(RETRY_SYNTAX,2);
+    }
+    i32 head=t;
     i32 opened=0;
+    i32 groups=0;
+    bool initializer=false;
     while (t<eof) {
         i32 k=kind(t);
+        if (opened==0) {
+            if (t==head) {
+                initializer=k==CONST || (k==PUB && kind(t+1)==CONST);
+                if (!syntaxPrimitive(k) || kind(t+1)!=ID) {
+                    save(CURSOR,t);
+                    declarationPrefix();
+                    save(CURSOR,declarations);
+                }
+            } else {
+                // A later pub cannot belong to this declaration. Use
+                // the grammar to distinguish a missing name from ')' or '{'.
+                if (k==PUB) {
+                    save(CURSOR,head);
+                    recoverDeclaration();
+                    save(CURSOR,t); declarationError(ID);
+                }
+            }
+            if (k==40) { groups=groups+1; }
+            if (k==41 && groups>0) { groups=groups-1; }
+            if (k==59 && groups==0) { head=t+1; }
+        }
         if (k==IMPORT) { invalidModuleEnd(t); }
         if (k==123) {
             if (opened==0 && kind(t-1)==40) { invalidModuleEnd(t); }
@@ -31552,6 +31651,7 @@ void checkModuleEnd() {
         if (k==125) {
             if (opened==0) { invalidModuleEnd(t); }
             opened=opened-1;
+            if (opened==0 && groups==0 && !initializer && kind(t+1)!=59) { head=t+1; }
         }
         // Even without a symbol table, an infix-only operator cannot
         // start a return value, initializer or array element. Minus and
@@ -31563,6 +31663,7 @@ void checkModuleEnd() {
         t=t+1;
     }
     if (opened!=0 || kind(eof-1)==PUB) { invalidModuleEnd(eof); }
+    if (io_mode()==CHECK_JSON) { save(MODULE_ID,parent); save(RETRY_SYNTAX,0); }
     save(CURSOR,first);
 }
 
@@ -31577,7 +31678,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     ModulePath self = moduleName();
     expect(59);
     i32 eof=reg(LEX_NEXT)-1;
-    if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(); }
+    if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(m,base); }
     if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
         i32 status = loadPath(self, true);
         if (status < 0) { diagnosticPath(self); fail(-status, 0, 0); }
@@ -32030,6 +32131,13 @@ bool skipTemplate() {
 
 void collectTemplates() {
     while (peek() != 0) {
+        // Modules without imports skip the structural scan. Reuse this
+        // pass over their original headers instead of walking bodies twice.
+        i32 header=at();
+        if (!syntaxPrimitive(peek()) || kind(header+1)!=ID) {
+            declarationPrefix();
+            save(CURSOR,header);
+        }
         bool exported = peek() == PUB;
         if (exported) { advance(); }
         // Modules without an import list skip the structural scan.
@@ -32639,7 +32747,10 @@ void syntaxNeed(i32 k) {
 }
 
 void syntaxId() {
-    if (!syntaxName(peek())) { expectedSyntax(ID); syntaxError(); return; }
+    if (!syntaxName(peek())) {
+        if (reg(RETRY_SYNTAX)>=0) { declarationError(ID); }
+        expectedSyntax(ID); syntaxError(); return;
+    }
     advance();
 }
 
@@ -32947,6 +33058,13 @@ void recoverFlags() {
     }
 }
 
+bool syntaxAsyncModifier() {
+    if (peek()!=ID || word(at(), /* async */ 97115121,110099000)!=1) { return false; }
+    i32 k=kind(at()+1);
+    return (syntaxName(k) && kind(recoverGroup(at()+2,60,62))!=40) || syntaxPrimitive(k) ||
+           k==FN || k==MUT || k==OWN || sliceKeyword(k);
+}
+
 void recoverDeclaration() {
     if (peek()==PUB) { advance(); }
     if (syntaxTake(TYPE)) { syntaxId(); syntaxNeed(61); syntaxType(); syntaxNeed(59); return; }
@@ -32964,11 +33082,7 @@ void recoverDeclaration() {
     }
     bool foreign=syntaxTake(C_IMPORT);
     recoverFlags();
-    if (peek()==ID && word(at(), /* async */ 97115121,110099000)==1) {
-        i32 k=kind(at()+1);
-        if ((syntaxName(k) && kind(recoverGroup(at()+2,60,62))!=40) || syntaxPrimitive(k) ||
-            k==FN || k==MUT || k==OWN || sliceKeyword(k)) { advance(); save(POLLING,1); }
-    }
+    if (syntaxAsyncModifier()) { advance(); save(POLLING,1); }
     syntaxType(); syntaxId();
     if (syntaxTake(60)) { recoverNames(); syntaxNeed(62); }
     syntaxParams(false);
