@@ -38227,7 +38227,7 @@ void irFpJoin() {
 }
 
 void irFpBarrier() {
-    if (io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
+    if (irApi() || io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
         /* store i1 false, ptr %fpReady\n */ irText4(2333890478679521907,8421873579854606566,7260812599750119538,1401);
         set(NATIVE_NAMES,IR_FP_STATE,1);
     } else { set(NATIVE_NAMES,IR_FP_STATE,-1); }
@@ -38244,7 +38244,7 @@ void irBranchHint(i32 v, i32 yes, i32 no, i32 hint) {
 }
 void irBranch(i32 v, i32 yes, i32 no) { irBranchHint(v,yes,no,0); }
 // The library has no process entry or process-global machine. Thread a
-// private status and fuel pair through the entire checked call graph.
+// private status, fuel and FP readiness through the closed export graph.
 void irApiContext() {
     if (irApi()) { /* , ptr %api */ irText2(8125220535809085484,105); }
 }
@@ -40615,11 +40615,13 @@ void irApiView(i32 field, i32 k, i32 i, bool stage) {
 
 // Share the typed call and output store sequences with the no-view path.
 void irExportContext() {
-    //|%api = alloca [2 x i32]
+    //|%api = alloca [3 x i32]
+    //|%checked = getelementptr i32, ptr %api, i64 2
+    //|store i1 false, ptr %checked
     //|store i32 0, ptr %api
     //|%fuel = getelementptr i32, ptr %api, i64 1
     //|store i32 10000000, ptr %fuel
-    irBlob(11352318371667453185,6741457771908718947,7597679937784569866,184361219747357962,16565701517419978507,2970285139964133,0,0,0,0,0,0);
+    irBlob(11352318371667453185,6741457771925496163,10303024748020770058,16143771474513125798,190951581144195220,727052273294772757,16210462790986851877,7396653201965265346,691573,0,0,0);
 }
 
 void irExportCall(i32 s,i32 count,i32 actual,i32 resultSlot,bool staged) {
@@ -40849,8 +40851,8 @@ void irIntrinsics() {
 void irFloatEnv(i32 t) {
     if (!liveMode() && io_get(NATIVE_NAMES,1) == 0) { set(NATIVE_NAMES,1,1); }
     // Keep first use at the original operation, after argument evaluation.
-    // A loop may revisit it without changing the thread controls. Never
-    // share readiness across calls, activations or suspension points.
+    // The closed export profile shares the bit within one wrapper call.
+    // Other profiles keep it private to the current function frame.
     bool reuse = !liveMode() && reg(TASK_RUNTIME)==0 && reg(POLLING)==0 && !irTransform();
     i32 state = io_get(NATIVE_NAMES,IR_FP_STATE);
     if (reuse && (state == 2 || state == -2)) { return; }
@@ -42238,6 +42240,7 @@ i32 irCall(i32 t, i32 depth) {
     }
     i32 v = irFresh();
     if (irAggregate(ty)) { v = irBuffer(ty); ty = VOID; }
+    if (irApi() && code != 0) { irFpBarrier(); }
     if (ty != VOID) { irDef(v); }
     /* call  */ irText(8818208995); irType(ty);
     if (code == 0) { irByte(32); irFunction(s); }
@@ -42252,7 +42255,11 @@ i32 irCall(i32 t, i32 depth) {
         p = io_get(NEXT,p);
     }
     /* )\n */ irChars(41010000);
-    irFpBarrier();
+    // Direct export calls stay on this thread and cannot import foreign
+    // code. Read the bit again because a nested indirect call can clear
+    // it. Treat indirect calls as barriers on both sides.
+    if (irApi() && code == 0) { irFpJoin(); }
+    else { irFpBarrier(); }
     i32 pass = 0;
     if (irApi() || irTransform()) { pass = irApiCheck(); }
     if (leaf != 0) {
@@ -42515,7 +42522,10 @@ void irEnd(i32 ty) {
 
 void irFinishFrame() {
     /* frame:\n */ irText(46000672110950);
-    if (io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
+    if (irApi() && io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
+        /* %fpReady = getelementptr i32, ptr %api, i64 2\n */ irText6(2374403118409200421,7911614186138488893,3734191726917400421,7010560455828051506,3621124682503894256,10);
+    }
+    if (!irApi() && io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
         /* %fpReady = alloca i1\nstore i1 false, ptr %fpReady\n */ irText6(2374403118409200421,2360888404450234429,2363206177122326761,3227901595417581801,5972222986778654752,2939760869);
     }
     set(NATIVE_NAMES,IR_FP_STATE,0);

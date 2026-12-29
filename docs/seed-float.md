@@ -367,8 +367,8 @@ operations have separate bit rules.
 ### Floating-point control checks in native code
 
 The direct emitter and stage-zero LLVM emitter can reuse a successful
-control check within a synchronous function invocation. Each invocation
-starts unchecked. A probe stays at the first operation that actually
+control check within a synchronous function invocation. Normally each
+function starts unchecked. A probe stays at the first operation that actually
 needs it, after operand evaluation. A skipped branch, an empty loop
 and a copy of stored bits require no probe. A prior bounds, contract or
 depth failure therefore retains priority, and T0014 still names the
@@ -378,12 +378,27 @@ arithmetic do not change the rounding mode or the exception masks.
 The compiler omits a probe along a straight-line continuation already
 known to be checked. At a control-flow join or loop header it uses a
 private readiness bit. The bit can only become true after a successful
-probe on that path. It is cleared on return from calls, including
+probe on that path. Ordinary functions clear it on return from calls, including
 indirect calls, foreign code and parallel work. A recursive call or
 a worker gets a fresh bit. In the single-pass direct emitter, if a call
 has already been emitted before the first numerical operation, a
 backedge might revisit that call. Such a function only uses straight-line
 reuse. There is no process-wide or thread-local cache.
+
+The direct C API has one exception. Each public call, including a staged
+view call, starts with a false bit beside its private status and fuel.
+The export profile excludes foreign imports, parallelism and suspension
+throughout the checked graph. Direct calls to helpers on this thread
+share that bit, including recursion. A return invalidates the emitter's
+straight-line assumption so a later use consults the current bit.
+An indirect call clears the bit on entry and return, even inside a
+helper. Independent public calls never share the bit. This changes no
+C signature or externally visible storage.
+
+The [boundary tests](../tools/test_float_boundaries.py) switch x87 and
+MXCSR modes independently between calls to the same exported chain,
+including a skipped loop and a failed check before the first iteration.
+See [mesh measurements](../bench/fp-controls.md#sharing-a-check-with-private-helpers).
 
 Coroutine dispatch retains separate checks. The standalone live emitter
 and stage-zero runtime cast helper also retain their own checks. The
