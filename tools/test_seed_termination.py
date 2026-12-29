@@ -125,9 +125,31 @@ i32 main(){
     source(inc, "return inc(2147483647);")
     compare(path, out, 101, b"T0004")
 
+    # The false edge of p == 0 and the true edge of p != 0 both
+    # establish positivity for an unchanged unsigned read.
+    defs, calls = [], []
+    for ty in ("u8","u16","u32","u64","usize"):
+        defs.append(f"#pure #terminates {ty} div_{ty}({ty} n,{ty} p){{"
+                    "if(p==0 || n==0){return 0;} return n/p;}")
+        defs.append(f"#pure #terminates {ty} rem_{ty}({ty} n,{ty} p){{"
+                    "if(0!=p && n!=0){return n%p;} return 0;}")
+        calls.append(f"#check(div_{ty}(9,0)==0 && div_{ty}(9,4)==2);")
+        calls.append(f"#check(rem_{ty}(9,0)==0 && rem_{ty}(9,4)==1);")
+    source("".join(defs),"".join(calls)+"return 42;")
+    compare(path,out,42)
+
     midpoint = ("#terminates u32 m(u32 a,u32 b) #requires(a<=b) "
                 "#ensures(a<=result && result<=b)")
     for decl in (
+        # Neither a possible assignment nor a disjunction supplies
+        # a nonzero divisor. Signed MIN/-1 is a separate obligation.
+        "#terminates u32 f(u32 n,u32 p){if(p==0){return 0;}p=0;return n/p;}",
+        "#terminates u32 f(u32 n,u32 p){if(p==0){return 1;}if(n>0){p=0;}return n%p;}",
+        "#terminates u32 f(u32 n,u32 p){if(n==0){return 0;}return n/p;}",
+        "#terminates u32 f(u32 n,u32 p){if(p!=0 || n!=0){return n%p;}return 0;}",
+        "#terminates u32 f(u32 n,u32 p){if(p==0 && n==0){return 0;}return n/p;}",
+        "#terminates u32 f(u32 n,u32 p){if(p==1){return 0;}return n/p;}",
+        "#terminates i64 f(i64 n,i64 p){if(p==0){return 0;}return n/p;}",
         # Facts from nested arms do not survive a join unless warranted.
         "#terminates void f(bool b){if(b){#check(b);}#check(b);}",
         "#terminates u32 f(u32 a,u32 b){if(a<=b){if(a==0){return 0;}}return b-a;}",
