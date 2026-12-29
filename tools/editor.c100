@@ -652,10 +652,11 @@ i32 baseOf(i32 slot) {
     return pos;
 }
 
-void replace(i32 slot, i32 base, i32 buffer, i32 size) {
+void replace(i32 slot, i32 base, i32 buffer, i32 size, i32 tail) {
     i32 prev=meta(slot,BYTES);
     copy(base+size,base+prev,DOCS+get(USED)-base-prev);
-    copy(base,buffer,size);
+    if (size!=prev) { tail=0; }
+    copy(base,buffer,size-tail);
     update(slot,BYTES,size);
     set(USED,get(USED)-prev+size);
 }
@@ -701,11 +702,15 @@ bool delimiter(i32 c) {
     return c==40 || c==41 || c==44 || c==59 || c==91 || c==93 || c==123 || c==125;
 }
 
-bool sameCode(i32 a,i32 old,i32 b,i32 size) {
+bool sameCode(i32 a,i32 old,i32 b,i32 size,i32 tail) {
     i32 left=a+old;
     i32 right=b+size;
     i32 prev=0;
     while (true) {
+        // Both scans are outside comments, after the same code byte.
+        // Exit only at equal offsets from EOF inside the exact suffix
+        // copied from the clean buffer by every edit in this batch.
+        if (left-a<=tail && left-a==right-b) { return true; }
         i32 x=triviaEnd(a,left);
         i32 y=triviaEnd(b,right);
         if (x<0 || y<0) { return false; }
@@ -780,10 +785,11 @@ void writePoint(i32 base, i32 size, i32 pos) {
     /* {"line": */ lit(32804130963263867); number(line); /* ,"character": */ lit(8414843507568070956); lit(122206565); number(column); emit(125);
 }
 
-struct Snapshot { i32 base; i32 size; };
+struct Snapshot { i32 base; i32 size; i32 tail; };
 
 Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
-    auto bad=Snapshot{base:0,size:-1};
+    auto bad=Snapshot{base:0,size:-1,tail:0};
+    i32 tail=size;
     if (edits<=0 || io_get(TAG,edits)!=ARRAY || io_get(NEXT,edits)==edits+1) { return bad; }
     i32 t=edits+1;
     i32 count=0;
@@ -820,6 +826,9 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
         // A validated empty insertion still consumes one change and its
         // full pre-edit work allowance, but needs no staging copy.
         if (first==end && inserted==0) { t=io_get(NEXT,t); continue; }
+        // An edit may shorten the proven suffix but cannot extend it,
+        // even if a later edit appears to restore the original text.
+        if (size-end<tail) { tail=size-end; }
         copy(dest,base,first);
         copy(dest+first,io_get(BASE,text),inserted);
         copy(dest+first+inserted,base+end,size-end);
@@ -828,7 +837,7 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
         if (dest==LEFT) { dest=RIGHT; } else { dest=LEFT; }
         t=io_get(NEXT,t);
     }
-    return Snapshot{base:base,size:size};
+    return Snapshot{base:base,size:size,tail:tail};
 }
 
 // GRF1 is a private snapshot from the same checked process as the
@@ -1138,7 +1147,7 @@ void document(i32 params, i32 kind, i32 id) {
     if (kind==CLOSE) {
         if (get(NAV_SLOT)==slot+1) { set(NAV_SLOT,0); }
         if (get(SAVED)==slot+1) { set(SAVED,0); }
-        replace(slot,base,base,0);
+        replace(slot,base,base,0,0);
         update(slot,NAME,0);
         update(slot,ERROR,0);
         publish(uri,slot,base,0,false);
@@ -1168,6 +1177,7 @@ void document(i32 params, i32 kind, i32 id) {
     if (exists && rev<=meta(slot,REV)) { return; }
     i32 buffer=0;
     i32 size=0;
+    i32 tail=0;
     if (kind==OPEN) {
         i32 text=field(doc,TEXT);
         if (!string(text)) { invalid(id); return; }
@@ -1177,10 +1187,11 @@ void document(i32 params, i32 kind, i32 id) {
         auto staged=changes(base,old,field(params,CHANGES),MAX_TEXT-get(USED)+old);
         if (staged.size<0) { invalid(id); return; }
         buffer=staged.base;
+        tail=staged.tail;
         size=staged.size;
     }
     if (size>LIMIT || get(USED)-old+size>MAX_TEXT) { invalid(id); return; }
-    bool sameText=exists && old==size && equal(base,buffer,size);
+    bool sameText=exists && old==size && equal(base,buffer,size-tail);
     bool reused=io_mode()==57 && sameText && meta(slot,ERROR)>=0;
     i32 hit=0;
     if (graphMode() && sameText) {
@@ -1200,7 +1211,7 @@ void document(i32 params, i32 kind, i32 id) {
         if (get(SAVED)==slot+1 && size==get(SAVED_SIZE) && equal(BASELINE,buffer,size)) {
             reused=true;
         } else {
-            if (io_mode()==57 && exists && meta(slot,ERROR)==0 && sameCode(base,old,buffer,size)) {
+            if (io_mode()==57 && exists && meta(slot,ERROR)==0 && sameCode(base,old,buffer,size,tail)) {
                 reused=true;
                 if (get(NAV_SLOT)==slot+1) { set(NAV_SLOT,0); }
             } else {
@@ -1213,7 +1224,7 @@ void document(i32 params, i32 kind, i32 id) {
             set(SAVED,slot+1);
             set(SAVED_SIZE,old);
         }
-        replace(slot,base,buffer,size);
+        replace(slot,base,buffer,size,tail);
         update(slot,ERROR,diag.code);
         update(slot,LOW,diag.low);
         update(slot,HIGH,diag.high);
