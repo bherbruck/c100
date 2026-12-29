@@ -495,6 +495,8 @@ def installed_diagnostics(driver, project):
             "i32 main(){return missing;}",
             "i32 main(){return "+"n"*4096+";}",
             "i32 main(){return "+"n"*4097+";}",
+            "const i32 K=Err(1); i32 main(){return 0;}",
+            "i32 main() #ensures(result[bad]>0){return 0;}",
             "i32 main(){return true;}",
             "isize f(){return false;} i32 main(){return 0;}",
             "f32 f(){return false;} i32 main(){return 0;}",
@@ -584,7 +586,7 @@ i32 main(){
                               wrong_range.replace(b"E0401", b"E0400"), wrong_range[:-1],
                               rule+b"R0\n", rule+b"R01\n", rule+b"R32\n", rule+b"R1\nextra",
                               rule+b"R1", rule+b"R-1\n", rule+b"R1\"\n", header+b"R1\n",
-                              wrong_type.split(b"\n")[0]+b"\nR15\n", b"1E0701 at [0,1)\nR5\n",
+                              wrong_type.split(b"\n")[0]+b"\nR26\n", b"1E0701 at [0,1)\nR5\n",
                               b"1E0301 at [0,999)\n", header)):
         path = folder / f"case{i}.c100"
         path.write_bytes(data)

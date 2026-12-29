@@ -241,7 +241,13 @@ The public `--check` stream keeps its existing output format.
 
 For `E0400`, push and pull diagnostics distinguish invalid calls, generic
 applications, match subjects, C imports, callable signatures and borrow
-arguments. A missing type argument list names the generic function. The
+arguments. In specifications and constants, the compiler also reports
+forbidden calls, indexing, member access, propagation, unary operations
+and invalid uses of `result`. The editor distinguishes a forbidden call
+to a user function named `Some` from a misplaced `Some` constructor.
+The constructor name comes from a fixed rule, never from worker text.
+
+A missing type argument list names the generic function. The
 editor validates the identifier in the checked document, skipping a module
 qualifier and scanner trivia when present. Only an ASCII identifier of up
 to 4096 bytes can be quoted. Malformed spans fall back to a general type

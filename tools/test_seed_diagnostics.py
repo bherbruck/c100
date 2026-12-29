@@ -1678,6 +1678,50 @@ def guarded_checks(cli, zero):
     print("Guarded check JSON matched file and project replay, ordered sets and rejection spans")
 
 
+def forbidden_expressions(cli, zero):
+    """Choose the reason for the checked node, preserving syntax priority."""
+    expression = "Forbidden expression in specification or constant"
+    call = "Calls are forbidden in specifications and constants"
+    propagation = "Propagation is forbidden in specifications and constants"
+    unary = "Forbidden operation in a specification or constant"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "packet.c100"
+        for body, span, reason in (
+            ("const i32 K=missing(1);", "missing(1)", call),
+            ("const i32 K=missing(1)?;", "missing(1)?", propagation),
+            ("const i32 K=missing(1)?[bad];", "missing(1)?[bad]", expression),
+            ("const i32 K=[missing,1][0];", "[missing,1][0]", expression),
+            ("struct R{i32 n;};const i32 K=R{n:1}.n;", "R{n:1}", expression),
+            ("struct R{i32 n;};void f() #requires(R{n:1}.n==1){}", "R{n:1}", expression),
+            ("const bool K=finite(1.0);", "finite(1.0)", "Floating intrinsic in constant"),
+            ("const i32 K=*p;", "*p", unary),
+            ("void f(i32 n) #requires(&mut n==n){}", "&mut n", unary),
+            ("void f(i32 n) #requires(cast<i32>(n)==2){}", "cast<i32>(n)", expression),
+            ("void f() #requires(result){}", "result", "result requires a non-void postcondition"),
+            ("void f() #requires(fn()->i32{return missing;}){}", "fn()->i32{return missing;}", expression),
+            ("struct R{i32 n;};void f(R x) #requires(x.n>0){}", "x.n",
+             "Only .len or enum members are permitted in specifications"),
+            ("const i32 K=Some(1);", "Some(1)", "Expected an Option or Result type for 'Some'"),
+            ("const i32 K=None;", "None", "Expected an Option or Result type for 'None'"),
+            ("const i32 K=Ok(1);", "Ok(1)", "Expected an Option or Result type for 'Ok'"),
+            ("const i32 K=Err(1);", "Err(1)", "Expected an Option or Result type for 'Err'"),
+            ("i32 Some(i32 x){return x;}const i32 K=Some(1);", "Some(1)", call),
+            ("void f() #requires(Some(1)?){}", "Some(1)?", propagation),
+            ("void f(i32[2] a) #requires(a[bad]?){}", "a[bad]?", propagation),
+            ("void f(i32[2] a) #requires(a[bad]? [0]){}", "a[bad]? [0]", expression),
+            ("i32 g(){return 3;}void f() #requires((g)()==0){}", "g)()", call),
+        ):
+            source = "module packet; " + body
+            path.write_text(source)
+            args = ("check", path, "--json")
+            expected = json.loads(run(zero, *args, status=1))
+            actual = json.loads(run(cli, *args, status=1))
+            assert actual == expected, (body, actual, expected)
+            diag, = expected["diagnostics"]
+            assert (diag["code"], source[diag["start"]:diag["end"]], diag["message"]) == (
+                "E0400", span, reason), (body, diag)
+
+
 def aggregate_clauses(cli, zero):
     """A forbidden index covers its full operand, even inside a contract."""
     header = "module packet;struct Packet{u8[1024] bytes;};"
@@ -2521,6 +2565,7 @@ if __name__ == "__main__":
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())
+    forbidden_expressions(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
     imported_names(args.cli.resolve(), args.zero.resolve())
