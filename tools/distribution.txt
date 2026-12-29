@@ -527,6 +527,7 @@
 - docs/0.186.md
 - docs/0.187.md
 - docs/0.188.md
+- docs/0.189.md
 - docs/0.19.md
 - docs/0.20.md
 - docs/0.21.md
