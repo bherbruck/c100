@@ -941,6 +941,7 @@
 - tools/test_extension_syntax.py
 - tools/test_fill_certificate.py
 - tools/test_float.py
+- tools/test_float_boundaries.py
 - tools/test_float_dependencies.py
 - tools/test_float_live.py
 - tools/test_float_madd.py
