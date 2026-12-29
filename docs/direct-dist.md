@@ -2431,9 +2431,12 @@ unchanged machine code.
 ### Reuse scalar bodies across imports
 
 Live project sessions and project benchmarks resolve the complete graph
-before matching any previous body. An unguarded graph of integer and
-Boolean functions, scalar constants and direct calls can reuse unchanged
-bodies. The checker compares non-body tokens in source order across all
+before matching any previous body. An unguarded graph of integer,
+Boolean and IEEE scalar functions, constants and direct calls can
+reuse unchanged bodies. Both live engines restore exact binary32 and
+binary64 literal payloads, including signed zero. They resolve qualified
+constants against the new declaration map even if the use and definition
+move by different amounts. The checker compares non-body tokens in source order across all
 files, including import lists, module boundaries and declarations after
 the final function. It matches body bytes exactly, including whitespace
 inside each body. A changed body receives a fresh check. Declarations,

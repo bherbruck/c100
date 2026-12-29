@@ -1661,6 +1661,67 @@ i32 main(){return cast<i32>(midpoint(40,44));}
                 assert ask("call main")["value"] == 41
 
 
+def floating_project_reuse(folder, backend=()):
+    """Move IEEE literal limbs, qualified constants and forward calls independently."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        entry, dep, config = (root / f"{n}.c100" for n in ("main", "dep", "config"))
+        source = """module app; import dep; import config;
+i32 pad(){return 1;}
+f32 tiny(){return dep.bits();}
+f64 exact(){return config.up;}
+f64 zero(){return dep.zero();}
+i32 trap(){return cast<i32>(dep.large());}
+i32 main(){return cast<i32>(dep.number());}
+"""
+        other = """module dep;
+pub f64 number(){return 42;}
+pub f64 zero(){return -0.0;}
+pub f32 bits(){return 1.401298464324817e-45;}
+pub f64 large(){return 1e400;}
+"""
+        fixed = "module config; pub const f64 up=1.0000000000000002;"
+        entry.write_text(source)
+        dep.write_text(other)
+        config.write_text(fixed)
+        with live_session(cli, "--project", root, *backend) as ask:
+            handle = ask("handle exact")["handle"]
+            for rev, expr in enumerate(("1+1", "1+1", "1", "(1)", "(1)"), 1):
+                text = source.replace("return 1;", f"return {expr};")
+                if rev == 3:
+                    text = text.replace("return 1;", "{}"*2048+"return 1;")
+                lib = other.replace("return 42;", "return 42.0+0.5;") if 2 <= rev <= 4 else other
+                entry.write_text(text)
+                dep.write_text(lib)
+                row = ask(f"reload {rev}")
+                assert row["semantic_checked"] == 1 and row["semantic_reused"] == 9, row
+                if backend:
+                    assert row["native_emitted"] == 1 and row["native_reused"] == 9, row
+                calls = ["call tiny --bits", "call zero --bits", "call exact --bits", "call main"]
+                with live_session(cli, "--project", root) as cold:
+                    for cmd, result in zip(calls, ("00000001", "8000000000000000", "3ff0000000000001", 42)):
+                        got = ask(cmd)
+                        assert got == {**cold(cmd), "revision":rev+1}, got
+                        assert got.get("result_bits", got.get("value")) == result, got
+                    fault = ask("call trap", False)
+                    assert fault == {**cold("call trap", False), "revision":rev+1}, fault
+                    assert fault["trap"] == "T0009" and text[fault["start"]:fault["end"]] == "cast<i32>(dep.large())"
+                dep.write_text(lib.replace("return -0.0;", "return missing;"))
+                rejected = ask(f"reload {rev+1}", False)
+                assert rejected["revision"] == rev+1 and rejected["diagnostics"][0]["code"] == "E0301"
+                assert ask(f"call {handle} --bits")["result_bits"] == "3ff0000000000001"
+                dep.write_text(lib)
+            config.write_text(fixed.replace("1.0000000000000002", "-0.0"))
+            reset = ask(f"reload {rev+1}", False)
+            assert reset["error"] == "incompatible interface" and reset["revision"] == rev+1, reset
+            assert ask(f"call {handle} --bits")["result_bits"] == "3ff0000000000001"
+            config.write_text(fixed)
+            entry.write_text(source)
+            final = ask(f"reload {rev+1}")
+            assert final["semantic_checked"] == 1 and final["semantic_reused"] == 9, final
+
+
 def scalar_project_reuse(folder, backend=()):
     """Relocate unchanged scalar callers through both root and dependency edits."""
     cli = folder / "bin/c100"
@@ -2051,6 +2112,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             live_generics(folder, backend)
         guarded_project(folder, backend)
         scalar_project_reuse(folder, backend)
+        floating_project_reuse(folder, backend)
         large_project_scopes(folder, backend)
         project_declaration_edits(folder, backend)
         complex_project_reuse(folder, backend)
