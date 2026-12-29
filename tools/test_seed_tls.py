@@ -224,8 +224,34 @@ def cli_cases(cli, folder, tools, audit):
                   ["--input-file"], ["--input-tcp"], ["--input-hex", "00"],
                   ["--stdin"], ["--print-result"]):
         plan(["build", source, MODE, "-o", product, *flags], b"")
+    project = ("--project", root)
+    pins = folder / "project pins"
+    graph = ("--locked", pins)
+    plan(["run", *project, *credentials, *graph, MODE, "--opt", "2"],
+         b"12 3 9 0 44 61 45 5 6 7 43 9 46 12")
+    plan(["build", *project, MODE, *graph, "-o", product], b"8 3 6 8 44 61 43 8 46 11")
+    plan(["lock", *project, "--entry", MODE, "-o", pins], b"7 3 0 7 44 66 68 237")
+    plan(["lock", *project, MODE, "--entry", "--verify", pins], b"7 3 7 0 44 68 237")
     for length in (1, 2, 3):
         plan(["run", source, MODE, *credentials[:length]], b"")
+        plan(["run", *project, MODE, *credentials[:length]], b"")
+    for args in [
+        ["run", *project, MODE], ["run", *project, *credentials],
+        ["run", *project, "--linux-loopback", *credentials],
+        ["run", *project, MODE, "--tls", "ca", "chain", "--locked", pins],
+        ["run", *project, MODE, "--tls", "", "chain", "key"],
+        ["run", *project, MODE, *credentials, *credentials],
+        ["run", *project, MODE, *credentials, "--input-file", source],
+        ["build", *project, MODE, *credentials, "-o", product],
+        ["lock", *project, MODE, "-o", pins],
+        ["lock", *project, "--entry", MODE, *credentials, "-o", pins],
+        ["check", *project, "--entry", MODE], ["interpret", *project, MODE],
+    ]:
+        plan(args, b"")
+    for flags in ([MODE], ["--linux-loopback"], ["--async", "go"], ["--stdin"],
+                  ["--input-file"], ["--input-tcp"], ["--input-hex", "00"], ["--c-api"],
+                  ["--print-result"], ["--cache", root], ["--require-cert", "main", lock]):
+        plan(["build", *project, MODE, "-o", product, *flags], b"")
 
     def invoke(*args, status=0, trace=False, **overrides):
         env = dict(tools, PATH=os.environ["PATH"], TMPDIR=str(folder), CC="/missing/cc")
@@ -246,11 +272,12 @@ def cli_cases(cli, folder, tools, audit):
             assert any("-l:libssl.so.3" in line and "-l:libcrypto.so.3" in line for line in children)
             products = [line for line in children if re.search(r'execve\("[^"]*/product"', line)]
             assert len(products) == 1, children
+            names = ("ca $file", "server ' chain", r"key\nfile")
             for line in children[1:]:
                 if line == products[0]:
-                    assert '"--tls"' in line and "ca $file" in line
+                    assert '"--tls"' in line and all(name in line for name in names), line
                 else:
-                    assert "ca $file" not in line and "server ' chain" not in line, line
+                    assert all(name not in line for name in names), line
         return p.stderr
 
     invoke("lock", source, *base, "-o", lock)
@@ -272,7 +299,48 @@ def cli_cases(cli, folder, tools, audit):
     invoke("build", source, "--root", root, "--linux-loopback", "-o", product, status=1)
     invoke("build", source, *base, *pin, "-o", product, status=2, C100_LD="/missing/ld")
     assert product.read_bytes() == image
+    # Both forms must produce the same graph and executable. A reviewed
+    # graph alone never selects the OpenSSL link or authorizes plaintext.
+    entry = root / "main.c100"
+    entry.write_bytes(APP)
+    invoke("lock", *project, MODE, "--entry", "-o", pins)
+    assert (pins / "main.c100.lock").read_bytes() == original
+    invoke("lock", *project, MODE, "--entry", "--verify", pins, PATH="")
+    invoke("build", *project, MODE, "-o", product)
+    run(product, credentials)
+    invoke("build", *project, MODE, *graph, "--opt", "2", "-o", product)
+    assert product.read_bytes() == image
+    invoke("run", *project, *credentials, *graph, MODE, "--opt", "2", trace=audit)
+    invoke("run", *project, MODE, *credentials)
+    for ca, chain in (("other.pem", "local.pem"), ("root.pem", "wrong.pem"), ("root.pem", "cn.pem")):
+        invoke("run", *project, MODE, *graph, "--tls", ca, chain, "leaf.key", status=1)
+    invoke("run", *project, MODE, "--tls", "missing", "local.pem", "leaf.key", status=2)
+    invoke("run", *project, MODE, "--tls", "root.pem", "local.pem", root, status=2)
+    invoke("build", *project, *graph, "-o", product, status=1)
+    invoke("build", *project, "--linux-loopback", *graph, "-o", product, status=1)
+    invoke("build", *project, MODE, *graph, "-o", product, status=2, C100_LD="/missing/ld")
+    entry.write_bytes((NETWORK / "loopback.c100").read_bytes())
+    refused = folder / "refused"
+    invoke("lock", *project, MODE, "--entry", "-o", refused, status=1)
+    assert not refused.exists()
+    invoke("build", *project, MODE, "-o", product, status=1)
+    entry.write_bytes(APP)
+    # Even after a successful TLS link, changing the entry suppresses
+    # execution and preserves the previous executable.
+    linker = folder / "changing linker"
+    linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
+    linker.chmod(0o700)
+    for cmd, extra in (("run", credentials), ("build", ("-o", product))):
+        invoke(cmd, *project, *graph, MODE, *extra, C100_LD=linker, REAL=tools["C100_LD"],
+               CHANGE=entry, status=2)
+        assert entry.read_bytes() == APP + b" " and product.read_bytes() == image
+        entry.write_bytes(APP)
     (root / "frames.c100").write_bytes((root / "frames.c100").read_bytes() + b"\n")
+    for args in (("lock", *project, "--entry", MODE, "--verify", pins),
+                 ("build", *project, MODE, *graph, "-o", product),
+                 ("run", *project, MODE, *graph, *credentials)):
+        assert invoke(*args, status=1).startswith(b"E0304 ")
+    assert (pins / "main.c100.lock").read_bytes() == original
     err = invoke("build", source, *base, *pin, "-o", product, status=1)
     assert err.startswith(b"E0304 "), err
     assert product.read_bytes() == image and lock.read_bytes() == original
