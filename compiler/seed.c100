@@ -5551,7 +5551,12 @@ i32 parallelBatch(i32 t) {
                 if (cancellable) { rule=RES_TRY_MAP_VIEWS; }
                 ownershipFailure(rule,begin,end);
             }
+            if (io_mode()==CHECK_JSON && batchArray(last) && batchArray(a) &&
+                borrowPath(last)==borrowPath(a)) {
+                set(VM_FRAME,JSON_MAP_INPUT,last);
+            }
             batchBorrow(a,true);
+            if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
             if (!batchScalar(element(input)) || !batchScalar(element(output))) {
                 i32 rule=MAP_SCALAR;
                 if (cancellable) { rule=TRY_MAP_SCALAR; }
@@ -27040,6 +27045,8 @@ const i32 TERM_NESTED_CALL= -4;
 const i32 JSON_BATCH_FUNCTION=5151;
 const i32 JSON_BATCH_SITE=5152;
 const i32 JSON_BATCH_STOP=5153;
+// Only the current output borrow can report its paired input.
+const i32 JSON_MAP_INPUT=5154;
 const i32 TERM_OVERFLOW= -3;
 const i32 TERM_CYCLE= -1;
 const i32 ZERO_DIVISOR= -2;
@@ -27808,6 +27815,16 @@ void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Ac
             } else { accuracyWords(note,true); } }
         }
         irByte(34);
+    }
+    if (code==500 && io_mode()==CHECK_JSON && io_get(VM_FRAME,JSON_OWNERSHIP)==RES_CONFLICT &&
+        io_get(VM_FRAME,JSON_MAP_INPUT)>0) {
+        i32 input=io_get(VM_FRAME,JSON_MAP_INPUT);
+        /* ,"conflict":{"kind":"parallel-map","input":{"start": */ irText6(7193290078342926636,7268149379430519156,7843449304861154594,2474881403379742309,2519457327874848617,256286307940979); irNum(start(input)-base);
+        /* ,"end": */ irText(256282004640044); irNum(finish(input)-base);
+        /* },"output":{"start": */ irText3(8425042651529123453,8423287830274301218,7458); irNum(begin-base);
+        /* ,"end": */ irText(256282004640044); irNum(end-base);
+        /* },"elements":{"start":0,"end": */ irText4(7983676176074315389,7055395792995531252,7983344347884599922,954724); irNum(arrayLength(valueType(input)));
+        /* },"suggestion":"Use a separate output array of the sam */ irText6(8343937829149644413,8334625596208051444,8269667948287250533,8494303120570546785,8016942864084258932,7909390797808406630); /* e length."} */ irText2(3373709863090327653,16034);
     }
     irByte(125);
 }

@@ -18,6 +18,46 @@ def run(*argv, status=0):
     return p.stdout
 
 
+def parallel_conflicts(cli, zero):
+    """Pin both byte spans and the half-open element range of a whole-array conflict."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        src = root / "main.c100"
+        dep = root / "jobs.c100"
+        for name, result, expr in (("parallel_map", "u8", "x"),
+                                   ("parallel_try_map", "Option<u8>", "Some(x)")):
+            for count in ("", ",1", ",3"):
+                for imported in (False, True):
+                    assign = "auto outcome=" if name == "parallel_try_map" else ""
+                    body = (f"module jobs;/* λ */ #pure #terminates {result} work(u8 x){{return {expr};}}"
+                            "pub i32 test(){u8[3] input=[1,2,3];u8[3] output=[0,0,0];"
+                            f"{assign}{name}(input, /* dst */ input, work{count});return 0;}}")
+                    file = dep if imported else src
+                    if imported:
+                        src.write_text("module main;import jobs;i32 main(){return jobs.test();}")
+                    file.write_text(body)
+                    data = file.read_bytes()
+                    a = data.index(b"(input,") + 1
+                    b = data.index(b"input, work")
+                    pair = dict(kind="parallel-map", input=dict(start=a, end=a+5),
+                                output=dict(start=b, end=b+5), elements=dict(start=0, end=3),
+                                suggestion="Use a separate output array of the same length.")
+                    reports = [json.loads(run(exe, "check", src, "--json", status=1)) for exe in (cli, zero)]
+                    assert reports[0] == reports[1], reports
+                    row, = reports[0]["diagnostics"]
+                    assert row["code"] == "E0500" and row["file"] == str(file), row
+                    assert (row["start"], row["end"]) == (b, b+5) and row["conflict"] == pair, row
+                    file.write_bytes(data[:b] + b"output" + data[b+5:])
+                    for exe in (cli, zero):
+                        assert json.loads(run(exe, "check", src, "--json"))["ok"]
+                    # Arbitrary view expressions have no whole-array witness.
+                    views = body.replace("input, /* dst */ input", "view(input,0,2),view_mut(input,1,3)")
+                    file.write_text(views)
+                    for exe in (cli, zero):
+                        item, = json.loads(run(exe, "check", src, "--json", status=1))["diagnostics"]
+                        assert item["code"] == "E0500" and "conflict" not in item, item
+
+
 def array_syntax(cli, zero):
     """Parse errors precede array materialization, including in imported bodies."""
     with tempfile.TemporaryDirectory() as folder:
@@ -4968,6 +5008,7 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
+    parallel_conflicts(args.cli.resolve(), args.zero.resolve())
     array_syntax(args.cli.resolve(), args.zero.resolve())
     resources(args.cli.resolve(), args.zero.resolve())
     local_declarations(args.cli.resolve(), args.zero.resolve())

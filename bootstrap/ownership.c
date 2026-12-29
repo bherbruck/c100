@@ -17,7 +17,7 @@ struct Resource {
 };
 struct Event {
     Action action;
-    Node *at, *root;
+    Node *at, *root, *map_input;
     Resource *path;
     Event *next, *alt, *previous;
     uint64_t *live, *owned;
@@ -227,7 +227,10 @@ static void expression(Flow *f, Node *n) {
             expression(f,arg);
             if (arg==in || arg==out) {
                 Node *origin=base(arg);
-                step(f,arg,arg==in ? SHARED : EXCLUSIVE,origin);
+                Event *access=step(f,arg,arg==in ? SHARED : EXCLUSIVE,origin);
+                if (arg==out && in->kind==N_ID && out->kind==N_ID &&
+                    in->type->kind==TY_ARRAY && in->binding==out->binding)
+                    access->map_input=in;
                 track(f,arg,origin,arg==out);
                 step(f,arg,DEFINE,arg);
             }
@@ -461,7 +464,11 @@ static void analyze_flow(Context *ctx, Node *function, Context *scratch) {
         memcpy(out,e->owned,bytes);
         const char *error = validate(&f,e,out);
         if (error) {
-            diagnose(ctx,e->at->span,"E0500","%s",error);
+            Diagnostic *d=diagnose(ctx,e->at->span,"E0500","%s",error);
+            if (d && e->map_input) {
+                d->map_input=e->map_input->span;
+                d->map_length=e->map_input->type->length;
+            }
             return;
         }
         Event *succ[] = {e->next,e->alt};

@@ -119,8 +119,8 @@ static int compare(const Diagnostic *a, const Diagnostic *b) {
     return strcmp(a->code, b->code);
 }
 
-void diagnose(Context *ctx, Span span, const char *code, const char *format, ...) {
-    if (ctx->errors >= 100) return;
+Diagnostic *diagnose(Context *ctx, Span span, const char *code, const char *format, ...) {
+    if (ctx->errors >= 100) return NULL;
     if (!format) format = "Invalid diagnostic";
     va_list args;
     va_start(args, format);
@@ -128,19 +128,20 @@ void diagnose(Context *ctx, Span span, const char *code, const char *format, ...
     va_end(args);
     if (n < 0) {
         ctx->failed = true;
-        return;
+        return NULL;
     }
     char *message = arena_alloc(ctx, (size_t)n + 1);
     va_start(args, format);
     vsnprintf(message, (size_t)n + 1, format, args);
     va_end(args);
     Diagnostic *d = arena_alloc(ctx, sizeof *d);
-    *d = (Diagnostic){span, code, message, NULL};
+    *d = (Diagnostic){.span=span, .code=code, .message=message};
     Diagnostic **slot = &ctx->diagnostics;
     while (*slot && compare(*slot, d) <= 0) slot = &(*slot)->next;
     d->next = *slot;
     *slot = d;
     ++ctx->errors;
+    return d;
 }
 
 /* Return the width of one Unicode scalar, rejecting truncated sequences,
@@ -192,7 +193,7 @@ void json_string(FILE *out, const char *str) {
     fputc('"', out);
 }
 
-void write_diagnostics(Context *ctx, FILE *out) {
+static void diagnostic_rows(Context *ctx, FILE *out, bool details) {
     fputc('[', out);
     for (Diagnostic *d = ctx->diagnostics; d; d = d->next) {
         if (d != ctx->diagnostics) fputc(',', out);
@@ -202,16 +203,27 @@ void write_diagnostics(Context *ctx, FILE *out) {
         json_string(out, filename(d->span));
         fprintf(out, ",\"start\":%zu,\"end\":%zu,\"message\":", (size_t)d->span.start, (size_t)d->span.end);
         json_string(out, d->message);
+        if (details && d->map_input.source) {
+            fprintf(out,",\"conflict\":{\"kind\":\"parallel-map\",\"input\":{\"start\":%zu,\"end\":%zu},"
+                        "\"output\":{\"start\":%zu,\"end\":%zu},\"elements\":{\"start\":0,\"end\":%" PRIu64 "},"
+                        "\"suggestion\":\"Use a separate output array of the same length.\"}",
+                    (size_t)d->map_input.start,(size_t)d->map_input.end,
+                    (size_t)d->span.start,(size_t)d->span.end,d->map_length);
+        }
         fputc('}', out);
     }
     fputc(']', out);
+}
+
+void write_diagnostics(Context *ctx, FILE *out) {
+    diagnostic_rows(ctx,out,false);
 }
 
 void print_diagnostics(Context *ctx, bool json) {
     if (json) {
         printf("{\"schema\":1,\"revision\":\"r%016" PRIx64 "\",\"ok\":%s,\"diagnostics\":",
                ctx->revision, ctx->errors || ctx->failed ? "false" : "true");
-        write_diagnostics(ctx, stdout);
+        diagnostic_rows(ctx, stdout, true);
         if (ctx->json_fields) fputs(ctx->json_fields, stdout);
         puts("}");
     } else {
