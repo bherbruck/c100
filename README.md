@@ -19,6 +19,19 @@ i32 main() {
 }
 ```
 
+## Editing C100
+
+Install [C100 for VS Code](https://github.com/bherbruck/c100/tree/main/editors/vscode)
+for automatic `.c100` detection, syntax highlighting, comments and bracket
+pairs. The [language server](docs/seed-editor.md) provides semantic queries
+separately.
+
+GitHub's language chart currently omits C100, including the
+[compiler](compiler/seed.c100) and [standard library](std). The
+[GitHub Linguist proposal](https://github.com/bherbruck/c100/tree/main/editors/linguist)
+tracks recognition requirements. The chart excludes tests and benchmarks
+across languages.
+
 ## Try it
 
 ### From the standalone installation
