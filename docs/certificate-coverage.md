@@ -48,7 +48,7 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations in stage zero. Of 209 named functions across 26 standard modules,
-43 have replayable claims and 166 remain unsupported, including the eight
+44 have replayable claims and 165 remain unsupported, including the eight
 TLS control, transfer and budget helpers,
 `std.real.sqrt` and the `std.net` functions `with_connection`, `with_peer` and
 `with_datagrams`. The [status rule](#status-selection) covers only
@@ -75,9 +75,9 @@ python3 tools/test_certificate_matrix.py build/c100
 ```
 
 The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
-For each of the 29 current issuance rules it compares individual issuance,
+For each of the 30 current issuance rules it compares individual issuance,
 module coverage and independent replay. The remaining rule, `slice-scan-v1`,
-only replays [frozen evidence](../tests/replay/scan-v1.json). For all 30
+only replays [frozen evidence](../tests/replay/scan-v1.json). For all 31
 it compares the bound goals with the reported claims and checks the
 profile, evidence format and rule pin. It rejects a wrong pin, an
 extra goal and a modified proof row in separate trials. The linked suites
@@ -91,6 +91,7 @@ exercise additional source mutations and boundary cases separately.
 | `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. | [least](../tests/replay/scalars.c100) |
 | `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. | [greatest](../tests/replay/scalars.c100) |
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. | [select_u32](../std/core.c100) |
+| `guarded-share-v1` | [Guarded division](certificate-coverage.md#guarded-division) over two `usize` inputs. Prove division safety, exact quotient selection and both result bounds. | [Guard combinations](../tools/test_seed_certificates.py) and [replay and cache tests](../tools/test_selection_certificate.py) reject swapped operands, a missing zero exit and forged ranks. | [share](../std/workers.c100) |
 | `status-selection-v1` | [Status selection](certificate-coverage.md#status-selection) for two signed 64-bit inputs. Preserve the primary failure, fall back to close status on success and map positive codes to −5. | [Sign and exit combinations](../tools/test_seed_certificates.py) and [stale and forged evidence](../tools/test_selection_certificate.py). | [after_close](../std/net.c100) |
 | `slice-scan-v2` | [Shared slice scan](scan-certificate.md) over a stable integer slice. Check the cursor invariant, read, arithmetic, termination and both result bounds. Prove the first index satisfying the actual comparison or length on absence. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject changed predicates, skipped indices, forged rank cases, false exhaustion or stale evidence. | [find_byte](../std/mem.c100) |
 | `slice-scan-v1` | [Legacy replay](scan-certificate.md#existing-artifacts) retains the original safety, termination and result bounds. | [Compatibility tests](../tools/test_scan_certificate.py) reject attempts to relabel old evidence as a first-match proof. | [seek](../tests/replay/scan.c100) |
@@ -200,6 +201,47 @@ tests C or its negation. The `checked-boolean-v1` profile uses
 exit and binder. The checker takes C in order 0, 1 and derives the actual
 test and exit. It checks binder identity for arbitrary X and Y. Sampling
 equal payload values would miss a swapped return.
+
+## Guarded division
+
+The `guarded-share-v1` rule checks [`std.workers.share`](../std/workers.c100)
+for every unsigned 64-bit `usize` total N and part count P. Return 1
+without dividing when P is zero. Otherwise compute Q = floor(N / P)
+and return 1 exactly on the zero-quotient branch, returning Q directly
+on the positive branch. Thus the result lies between 1 and max(1, N).
+No claim covers host limits, worker scheduling or a caller's choice of N
+and P.
+
+The synchronous helper must be `#pure #terminates` with no contract
+clauses. The checked body has a guard on P, a quotient local, a guard
+on Q and a final return. Each guard compares its binder to 0 or 1
+and returns one of those literals. The header binds both operators,
+thresholds, fallbacks, operands and the final binder. The kernel
+requires N / P and the actual quotient binder on the positive exit.
+For example, returning 1 on Q = 1 gives the same value but fails this
+stronger branch requirement.
+
+Seven `shr P Q EXIT VALUE` rows cover the entire domain. Ranks 0, 1
+and 2 denote 0, 1 and at least 2. Only the row with P = 0 uses rank
+3 for Q, meaning no division. On each positive divisor rank, check all
+three quotient ranks in increasing order. The pairs are feasible with
+P equal to 1 or 2 and N equal to P times the quotient rank. Under
+`integer-total-order-v1`, each comparison against 0 or 1 is constant
+within its rank. Under `natural-division-v1`, positive P gives
+N = Q × P + R with 0 ≤ R < P, hence 0 ≤ Q ≤ N. This argument uses
+mathematical integers and never computes a potentially overflowing
+product at runtime.
+
+Exits 0, 1 and 2 are the first guard, second guard and fallthrough.
+Value 1 is the literal and 2 is the quotient binder. Replay requires
+the first guard exactly on P = 0, then the second guard exactly on
+Q = 0. No evidence can make an unchecked divisor safe. Issuance and
+replay also require the ordinary termination checks to succeed.
+
+```sh
+build/c100 prove std/workers.c100 --certify share -o build/share.cert --json
+build/c100 replay-proof std/workers.c100 share build/share.cert --json
+```
 
 ## Status selection
 

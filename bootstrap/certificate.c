@@ -21,7 +21,7 @@ typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
     BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT,
-    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION
+    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD, STATUS_SELECTION, GUARDED_SHARE
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -38,6 +38,10 @@ static const RuleInfo rules[]={
     [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
         "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]",
         "natural-division-v1","nonnegative-linear-v1"},
+    [GUARDED_SHARE]={"guarded-share-v1","checked-unsigned-v1","shr",7,9,
+        "[\"divisor-nonzero\",\"quotient-safe\",\"zero-fallback\",\"positive\","
+        "\"upper-bound\",\"exact-share\",\"termination\"]",
+        "natural-division-v1","integer-total-order-v1"},
     [STATUS_SELECTION]={"status-selection-v1","checked-order-v1","sts",9,7,
         "[\"sign-partition\",\"primary-error\",\"close-fallback\",\"positive-to-eio\","
         "\"nonpositive\",\"termination\"]",
@@ -299,6 +303,58 @@ static bool select_status(Node *fn,ProofData *d) {
  * No arithmetic, literal, local, call or side effect can occur in this
  * rule. Both branches have one return and the final return is mandatory. */
 static const char *const comparisons[]={"<","<=",">",">=","==","!="};
+
+/* A share guard compares a checked binding with 0 or 1 and returns
+ * one of those literals. Keep both constants and the exact operator. */
+static bool share_guard(Node *stmt,Node *binding,unsigned *g) {
+    if (!stmt || stmt->kind!=N_IF || node_extra(stmt)->other || !stmt->body) return false;
+    unsigned op_id=0;
+    while (op_id<6 && !op(stmt->left,comparisons[op_id])) op_id++;
+    if (op_id==6 || !ref(stmt->left->left,binding)) return false;
+    Node *ret=stmt->body->body;
+    if (!ret || ret->kind!=N_RETURN || ret->next) return false;
+    Node *atoms[]={stmt->left->right,ret->left};
+    g[0]=op_id;
+    for (unsigned i=0;i<2;i++) {
+        Node *v=atoms[i];
+        if (!v || v->kind!=N_INT || !same_type(v->type,binding->type) ||
+            v->value>1 || v->name[0]=='-') return false;
+        g[i+1]=(unsigned)v->value;
+    }
+    return true;
+}
+
+static bool guarded_share(Node *fn,ProofData *d) {
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_TERMINATES) || !(fn->flags&F_PURE) || node_extra(fn)->clauses ||
+        fn->type->effects.inferred || !fn->body) return false;
+    Type *t=fn->type->elem;
+    Node *n=node_extra(fn)->params,*p=n ? n->next : NULL;
+    if (!p || p->next || t->kind!=TY_INT || strcmp(t->name,"usize") || t->bits!=64 ||
+        !same_type(t,n->type) || !same_type(t,p->type)) return false;
+    Node *first=fn->body->body;
+    unsigned fields[9];
+    if (!share_guard(first,p,fields)) return false;
+    Node *q=first->next;
+    if (!q || q->kind!=N_LOCAL || !same_type(q->type,t) || !op(q->left,"/") ||
+        !same_type(q->left->type,t) || !share_guard(q->next,q,fields+5)) return false;
+    Node *args[]={q->left->left,q->left->right};
+    for (unsigned i=0;i<2;i++) {
+        if (ref(args[i],n)) fields[3+i]=0;
+        else if (ref(args[i],p)) fields[3+i]=1;
+        else return false;
+    }
+    Node *last=q->next->next;
+    if (!last || last->kind!=N_RETURN || last->next) return false;
+    if (ref(last->left,q)) fields[8]=2;
+    else if (ref(last->left,n)) fields[8]=3;
+    else if (ref(last->left,p)) fields[8]=4;
+    else return false;
+    memcpy(d->branch,fields,sizeof fields);
+    d->width=64;
+    d->rule=GUARDED_SHARE;
+    return true;
+}
 
 static unsigned binder(Node *fn,Node *expr) {
     unsigned i=0;
@@ -1605,7 +1661,8 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
         memset(g,0,sizeof *g);
     }
     ProofData *d=g->entries;
-    if (!(select_status(fn,d) || select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
+    if (!(guarded_share(fn,d) || select_status(fn,d) || select_range(fn,d) || select_pair(fn,d) ||
+          slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
           affine_function(g,fn) || byte_map(fn,d) || byte_fold(fn,d))) {
         memset(g,0,sizeof *g);
@@ -2226,6 +2283,15 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "ensures x<=result<=y\n"
             "goals sub-safe divisor-nonzero add-safe range\n",d->width,d->divisor);
         break;
+    case GUARDED_SHARE:
+        n=snprintf(body,space,
+            "forall n p usize64\nrequires true\n"
+            "if p%s%u return %u\nq=%c/%c\nif q%s%u return %u\nreturn %c\n"
+            "ensures result=(p==0?1:max(1,floor(n/p))) && 1<=result<=max(1,n)\n"
+            "goals divisor-nonzero quotient-safe zero-fallback positive upper-bound exact-share termination\n",
+            comparisons[r[0]],r[1],r[2],"np"[r[3]],"np"[r[4]],
+            comparisons[r[5]],r[6],r[7],"qnp"[r[8]-2]);
+        break;
     case STATUS_SELECTION: {
         const char *outputs[]={"x","y","-5"};
         n=snprintf(body,space,
@@ -2452,7 +2518,8 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d) || numerical_rule(d->rule) || d->rule==STATUS_SELECTION || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
+    if (calls(d) || numerical_rule(d->rule) || d->rule==STATUS_SELECTION ||
+        d->rule==GUARDED_SHARE || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
         d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];

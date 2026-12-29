@@ -1626,6 +1626,64 @@ def check_predicates(issue, replay, interchange):
         assert replay(src,good,"accept",1).startswith(b"E0700")
 
 
+SHARE = (b"module workers; #pure #terminates usize f(usize n,usize p){if(p<1){return 1;}"
+         b"usize q=n/p;if(q==0){return 1;}return q;}")
+
+
+def share_oracle(scan):
+    # Each accepted guard must return the fallback exactly on zero.
+    # Compute branch identity as well as the concrete quotient. A guard
+    # returning 1 for q==1 has the same value but takes the wrong exit.
+    rows, valid = [], []
+    for i,(guard,op,limit) in enumerate(product(("<1","<=0","<=1"),OPS,(0,1))):
+        sample = SHARE.split(b"; ",1)[1].replace(b" f(",f" f{i}(".encode())
+        rows.append(sample.replace(b"p<1",("p"+guard).encode()).replace(b"q==0",f"q{op}{limit}".encode()))
+        for n,p in product((0,1,2,3,9,2**64-1),repeat=2):
+            if (p<=1 if guard=="<=1" else p==0) != (p==0):
+                break
+            if p and OPS[op](n//p,limit) != (n//p==0):
+                break
+        else:
+            valid.append(i)
+    results = scan(b"module shares;"+b"".join(rows),1)["functions"]
+    assert len(results)==len(rows) and all(row["rule"]=="guarded-share-v1" for row in results)
+    assert [i for i,r in enumerate(results) if r["ok"]]==valid and len(valid)==6
+
+
+def check_share(issue,replay,interchange):
+    good = interchange(SHARE,"f")
+    renamed = SHARE.replace(b" q",b" quotient").replace(b"(q",b"(quotient")
+    assert interchange(renamed,"f")==good
+    changed = SHARE.replace(b"p<1",b"p<=0").replace(b"q==0",b"q<1")
+    assert interchange(changed,"f")!=good
+    assert replay(changed,good,"f",1).startswith(b"E0700")
+    rows = good.splitlines(keepends=True)
+    for i in range(-7,0):
+        assert rows[i].startswith(b"shr ")
+        for j in range(1,5):
+            fields = rows[i].split()
+            fields[j] = str(int(fields[j]) ^ 1).encode()
+            forged = rows.copy()
+            forged[i] = b" ".join(fields)+b"\n"
+            assert replay(SHARE,b"".join(forged),"f",1).startswith(b"E0700")
+    for bad in (good[:-len(rows[-1])],good+rows[-1],good.replace(rows[-2],rows[-3]),
+                good.replace(b"shr 0",b"shr 00"),good.replace(b"max(1,n)",b"max(2,n)")):
+        assert replay(SHARE,bad,"f",1).startswith(b"E0700")
+    # A plausible rank table cannot substitute a different numerator.
+    altered = SHARE.replace(b"n/p",b"p/p")
+    assert replay(altered,good.replace(b"q=n/p",b"q=p/p"),"f",1).startswith(b"E0700")
+    for old,new in ((b"p<1",b"p<=1"),(b"p<1",b"p>0"),(b"n/p",b"p/p"),(b"n/p",b"n/n"),
+                    (b"q==0",b"q<=1"),(b"q==0",b"q!=0"),(b"q==0",b"p==0"),
+                    (b"return 1;",b"return 0;"),(b"return q",b"return n"),
+                    (b"return q",b"return p"),(b"#pure ",b""),(b"#terminates ",b""),
+                    (b"n/p",b"n%p"),(b"usize",b"u64"),(b"p){if",b"p)#requires(p>0){if"),
+                    (b"return q;",b"#check(true);return q;")):
+        bad = SHARE.replace(old,new)
+        assert bad != SHARE
+        assert issue(bad,"f",1).startswith(b"E070"),bad
+        assert replay(bad,good,"f",1).startswith(b"E070"),bad
+
+
 STATUS = (b"module close; i64 f(i64 x,i64 y){if(x>0){return -5;}if(x<0){return x;}"
           b"if(y>0){return -5;}return y;}")
 
@@ -1727,6 +1785,7 @@ def coverage(folder, stream, zero):
                                                  data=data+b"\0"+proof))
         return seen
 
+    share_oracle(scan)
     status_oracle(scan)
     assert not scan(b"module empty;")["functions"]
     mixed = (b"module mixed; void f(){} void g(){} pub T identity<T>(T x){return x;}"
@@ -1846,6 +1905,10 @@ def coverage(folder, stream, zero):
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
             assert row["certificate"] == ref["certificate"], (source,row["function"])
+            if ref["rule"] == "guarded-share-v1":
+                assert source.name == "workers.c100" and row["function"] == "share"
+                assert {**ref,"trusted":row["trusted"]} == row
+                exchange(row,ref)
             if ref["rule"] == "status-selection-v1":
                 assert source.name == "net.c100" and row["function"] == "after_close"
                 assert {**ref,"trusted":row["trusted"]} == row
@@ -1908,7 +1971,7 @@ def coverage(folder, stream, zero):
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
         checked += observed["summary"]["checked"]
-    assert (total, checked) == (209, 43), (total, checked)
+    assert (total, checked) == (209, 44), (total, checked)
 
 
 def exercise(folder, stream, zero):
@@ -2021,6 +2084,7 @@ def exercise(folder, stream, zero):
         assert issue(bad, status=1) == replay(bad, good, status=1) == expected
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
+    check_share(issue, replay, interchange)
     check_status(issue, replay, interchange)
     check_orders(issue, replay, interchange)
     check_calls(issue, replay, interchange)
