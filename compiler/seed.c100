@@ -2937,17 +2937,15 @@ bool capturesRoot(i32 ty, i32 source) {
     return false;
 }
 
-// Only auto locals can store a closure. A copy keeps every shared
-// capture of its literal live until that copy's own last use.
+// Only auto locals can store a closure. Each copy borrows its
+// captured roots independently until its last reachable use.
 void checkShared(i32 source, i32 node) {
     if (reg(LAMBDA_HEAD) == 0) { return; }
-    i32 from = at();
-    if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
     i32 local = reg(SCOPE);
     while (local != source && local != 0) {
         i32 tag = io_get(SYMBOL, local);
         if ((tag == ID || tag == CONST) && closure(bindingType(local)) &&
-            capturesRoot(bindingType(local), source) && lastUse(local) >= from) { reject(500, node); }
+            capturesRoot(bindingType(local), source)) { checkLoanUse(local, node, at()); }
         local = io_get(LINK, local);
     }
 }
@@ -4116,7 +4114,7 @@ i32 primary() {
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
         i32 ty = valueType(t);
-        if (loan(ty) || sliceType(ty)) { readLoan(s); }
+        if (loan(ty) || sliceType(ty) || closure(ty)) { readLoan(s); }
         if (sequence(ty) || recordType(ty) ||
             (reg(POINTERS) == 1 && (scalar(ty) || tagged(ty) || loan(ty) || irThin(ty)))) {
             checkAccess(s, t, READ, t);
@@ -4171,6 +4169,8 @@ i32 argument(i32 param) {
         cap = nextCapture(cap);
     }
     if (source == reg(DESTINATION)) { reject(500, t); }
+    // borrow_fn consumes a name directly, bypassing primary().
+    if (closure(ty)) { readLoan(source); }
     set(LEFT, a, source);
     set(VALUE, a, ty);
     queueConversion(a, expected);
@@ -9608,7 +9608,7 @@ i32 valueStatement(i32 t, i32 k) {
             set(PUBLIC, s, t);
             set(TYPE_BINDING, s, at());
         }
-        if (loan(k) || sliceType(k)) { rememberLoan(s); }
+        if (loan(k) || sliceType(k) || closureLoan(k)) { rememberLoan(s); }
         if (loan(k) && kind(root) != SCOPED) {
             if (mutPtr(k) && kind(root) == ID) { reject(500, root); }
             i32 path = borrowPath(root);

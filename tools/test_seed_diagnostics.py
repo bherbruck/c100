@@ -666,6 +666,34 @@ def loop_ownership(cli, zero):
             array = "i32 f(bool flag){auto a=[1];auto s=" + view + "(a,0,a.len);"
             check(array + "if(flag){a[0]=2;return 3;}return s[0];}")
             check(array + "if(flag){a[0]=2;}return s[0];}", reject=True)
+        # Shared captures are read on invocation, copy and borrow_fn.
+        # A write in a returning arm cannot reach the sibling's read.
+        invoke = "i32 use(fn_ref()->i32 cb){return cb();}"
+        for binding, write in (
+            ("i32 x=42;auto f=fn[&x]()->i32{return x;};", "x=3;"),
+            ("i32 x=42;auto p=&x;auto f=fn[p]()->i32{return *p;};", "x=3;"),
+            ("auto a=[42];auto s=view(a,0,1);auto f=fn[s]()->i32{return s[0];};", "a[0]=3;"),
+        ):
+            header = invoke + "i32 get(bool flag){" + binding + "auto g=f;"
+            for closure_use in ("return f();", "auto h=g;return h();", "return use(borrow_fn((g)));"):
+                check(header + "if(flag){" + write + "return 3;}" + closure_use + "}")
+                check(header + "if(flag){" + write + "}" + closure_use + "}", reject=True)
+            loop_body = header + "while(flag){i32 n=g();" + write
+            check(loop_body + "break;}return 0;}")
+            check(loop_body + "continue;}return 0;}", reject=True)
+            choice = header + "Option<i32> o=Some(2);match(o){Some(n)=>{" + write
+            check(choice + "return n;}None=>{return g();}}}")
+            check(choice + "}None=>{return 0;}}return g();}", reject=True)
+        heap = (invoke + "i32 get(bool flag){auto p=alloc(42);auto r=&*p;"
+                "auto f=fn[r]()->i32{return *r;};auto g=f;")
+        check(heap + "if(flag){free(p);return 0;}i32 n=use(borrow_fn(g));free(p);return n;}"
+              "i32 main(){return get(true)+get(false);}")
+        for cc in (zero, cli):
+            assert run(cc, "eval", src, "main") == b"42\n"
+        check(heap + "free(p);return use(borrow_fn(g));}", reject=True)
+        check(heap + "if(flag){*p=0;}i32 n=g();free(p);return n;}", reject=True)
+        check(heap + "if(flag){free(p);return g();}free(p);return 0;}", reject=True)
+
         # p and q0..q63 share one root. The 65th loan used to fall
         # back to lexical order, so even a returning write failed.
         names = "".join(f"auto q{i}=&x;" for i in range(64))
