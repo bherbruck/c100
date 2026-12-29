@@ -26,6 +26,7 @@ def verify_failures(root, env, outputs, saved):
     # any output, including a byte beyond the first comparison buffer.
     (root / "simulate.c").write_text(r'''
 #define _XOPEN_SOURCE 700
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,8 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1],"emit-c")) {
         if (!strcmp(fault,"normal")) return 3;
+        if (stage==1 && !strcmp(fault,"signal")) raise(SIGKILL);
+        if (stage==1 && !strcmp(fault,"timeout")) sleep(6);
         if (stage==2 && !strcmp(fault,"empty")) return 0;
         if (stage==3 && !strcmp(fault,"large")) return ftruncate(1,64*1024*1024)!=0;
         puts(stage==2 && !strcmp(fault,"c") ? "codE":"code");
@@ -77,14 +80,29 @@ int main(int argc, char **argv) {
 ''')
     subprocess.run([env["C100_CLANG"], "-std=c99", "simulate.c", "-o", "build/mock0"],
                    cwd=root, env=env, check=True, timeout=30)
+    # Exercise timeout reporting with a short-lived test coordinator.
+    # Production continues to use the fixed 90-second verification deadline.
+    adapter = root / "compiler/build_host.c"
+    host = adapter.read_text()
+    assert host.count("DEADLINE = 90") == 1
+    try:
+        adapter.write_text(host.replace("DEADLINE = 90", "DEADLINE = 2"))
+        subprocess.run(["build/c100", "build", "compiler/build.c100", "--opt", "2",
+                        "--host", "compiler/build_host.c", "-o", "build/short"],
+                       cwd=root, env=env, timeout=30, check=True)
+    finally:
+        adapter.write_text(host)
     work = root / "build" / "mock"
     old = [p.stat().st_ino for p in outputs]
     for fault, message in [
         ("seed", "seed tokens mismatch at stage 1"),
         ("coordinator", "coordinator tokens mismatch at stage 3"),
-        ("empty", "generated C failed at stage 2"),
-        ("large", "generated C failed at stage 3"),
-        ("exit", "generated C failed at stage 1"),
+        ("empty", "generated C failed at stage 2 (output 0 bytes, exclusive limit 67108864)"),
+        ("large", "generated C failed at stage 3 (output 67108864 bytes, exclusive limit 67108864)"),
+        ("exit", "generated C failed at stage 1 (exit status 1)"),
+        ("signal", "generated C failed at stage 1 (signal 9)"),
+        ("timeout", "generated C failed at stage 1 (timed out at 2 seconds)"),
+        ("launch", "LLVM IR failed at stage 1 (launch failed, errno 2)"),
         ("c", "generated C mismatch at stage 2"),
         ("ir", "LLVM IR mismatch at stage 3"),
         ("symlink", "unsafe or unavailable build/stage3"),
@@ -98,8 +116,10 @@ int main(int argc, char **argv) {
             outputs[2].rename(root / "old")
             outputs[2].symlink_to(root / "old")
         flags = [] if fault in {"seed", "coordinator"} else ["--verify"]
-        result = subprocess.run(["build/coordinator", "build/mock0", "build/mock", *flags],
-                                cwd=root, env=dict(env, C100_CLANG="build/mock0", FAULT=fault),
+        coordinator = "build/short" if fault == "timeout" else "build/coordinator"
+        backend = "build/absent" if fault == "launch" else "build/mock0"
+        result = subprocess.run([coordinator, "build/mock0", "build/mock", *flags],
+                                cwd=root, env=dict(env, C100_CLANG=backend, FAULT=fault),
                                 capture_output=True, timeout=10)
         assert result.returncode == 2 and message.encode() in result.stderr, (fault, result)
         if fault == "symlink":

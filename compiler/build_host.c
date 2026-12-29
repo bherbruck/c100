@@ -90,16 +90,29 @@ static int reference = -1, generated = -1;
 
 /* Bound the lifetime of a verification process and its descendants.
  * A process that stopped writing still needs a successful exit status. */
-static int finished(pid_t pid) {
+typedef struct { char reason[96]; } VerificationFailure;
+
+static int finished(pid_t pid, VerificationFailure *failure) {
     struct timespec start, now, delay = {0, 2000000};
     if (clock_gettime(CLOCK_MONOTONIC,&start)) goto stop;
     for (;;) {
         int status;
         pid_t done = waitpid(pid,&status,WNOHANG);
-        if (done==pid) return WIFEXITED(status) && !WEXITSTATUS(status);
+        if (done==pid) {
+            if (WIFEXITED(status)) {
+                if (!WEXITSTATUS(status)) return 1;
+                snprintf(failure->reason,sizeof failure->reason," (exit status %d)",WEXITSTATUS(status));
+            } else if (WIFSIGNALED(status)) {
+                snprintf(failure->reason,sizeof failure->reason," (signal %d)",WTERMSIG(status));
+            }
+            return 0;
+        }
         if (done<0 && errno!=EINTR) return 0;
-        if (clock_gettime(CLOCK_MONOTONIC,&now) || now.tv_sec-start.tv_sec>=DEADLINE)
+        if (clock_gettime(CLOCK_MONOTONIC,&now)) goto stop;
+        if (now.tv_sec-start.tv_sec>=DEADLINE) {
+            snprintf(failure->reason,sizeof failure->reason," (timed out at %d seconds)",DEADLINE);
             break;
+        }
         nanosleep(&delay,NULL);
     }
 stop:
@@ -111,7 +124,7 @@ stop:
 /* Capture each compiler output in an anonymous Linux file. This keeps
  * working directory names out of Clang's input identity. Limit the child
  * before it starts writing and seal its result before reading it. */
-static int capture(char *args[], int input) {
+static int capture(char *args[], int input, VerificationFailure *failure) {
     int out = memfd_create("c100-bootstrap",MFD_CLOEXEC|MFD_ALLOW_SEALING);
     if (out<0) return -1;
     if (out<=STDERR_FILENO) {
@@ -141,23 +154,31 @@ static int capture(char *args[], int input) {
         error = setrlimit(RLIMIT_FSIZE,&limit);
         if (!error) {
             error = posix_spawnp(&pid,args[0],&actions,&attr,args,environ);
-            if (error) pid=-1;
+            if (error) {
+                pid=-1;
+                snprintf(failure->reason,sizeof failure->reason," (launch failed, errno %d)",error);
+            }
             if (setrlimit(RLIMIT_FSIZE,&saved)) error=1;
         }
     }
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     struct stat st;
-    if (pid<=0 || !finished(pid) || error ||
+    if (pid<=0 || !finished(pid,failure) || error ||
         fcntl(out,F_ADD_SEALS,F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL) ||
-        fstat(out,&st) || st.st_size<=0 || (rlim_t)st.st_size>=limit.rlim_cur) goto fail;
+        fstat(out,&st)) goto fail;
+    if (st.st_size<=0 || (rlim_t)st.st_size>=limit.rlim_cur) {
+        snprintf(failure->reason,sizeof failure->reason,
+                 " (output %lld bytes, exclusive limit %lld)",(long long)st.st_size,(long long)limit.rlim_cur);
+        goto fail;
+    }
     return out;
 fail:
     close(out);
     return -1;
 }
 
-static int emit(int kind, int stage) {
+static int emit(int kind, int stage, VerificationFailure *failure) {
     char *clang=getenv("C100_CLANG");
     char *token[] = {paths[stage],"tokens",kind==SEED_TOKENS ?
                      "compiler/seed.c100" : "compiler/build.c100",NULL};
@@ -165,8 +186,8 @@ static int emit(int kind, int stage) {
     char *ir[] = {clang && *clang ? clang : "clang","-std=c99","-D_XOPEN_SOURCE=700",
                   "-DC100_HOST","-O2","-include","compiler/seed_rt.h","-x","c","-",
                   "-S","-emit-llvm","-o","-",NULL};
-    if (kind==LLVM_IR) return capture(ir,generated);
-    return capture(kind==GENERATED_C ? unit : token,-1);
+    if (kind==LLVM_IR) return capture(ir,generated,failure);
+    return capture(kind==GENERATED_C ? unit : token,-1,failure);
 }
 
 int io_verify_all(void) { return full; }
@@ -174,10 +195,11 @@ int io_verify_all(void) { return full; }
 int io_verify_stage(int kind, int stage) {
     if (!verified || kind!=expected_kind || kind>=COMPLETE ||
         stage!=expected_stage || stage<0 || stage>3 || !ready[stage]) return 2;
-    int result=emit(kind,stage);
+    VerificationFailure failure={{0}};
+    int result=emit(kind,stage,&failure);
     int *base=kind==GENERATED_C ? &generated : &reference;
     if (result<0) {
-        fprintf(stderr,"c100: bootstrap %s failed at stage %d\n",checks[kind],stage);
+        fprintf(stderr,"c100: bootstrap %s failed at stage %d%s\n",checks[kind],stage,failure.reason);
         return 2;
     }
     if (*base<0) *base=result;
