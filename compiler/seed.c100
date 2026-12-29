@@ -32176,24 +32176,33 @@ void bindingReport() {
 // oldest sufficient NAV version for ordinary unaliased parameters.
 // This pass runs only after checking, never for the JSON symbol index.
 const i32 NAV_SCALAR=29;
-bool navScalars() {
-    bool found=false;
+// NAV6 uses the high bit of the original field, constant or alias
+// declaration tag for a scalar suffix. Preserve the symbol kind so
+// imported names never acquire local rename or inlay-hint semantics.
+i32 navScalars(i32 initial) {
+    i32 version=initial;
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
-        if (io_get(VM_ARG,t)==13 && io_get(SYMBOL,t)!=ARENA &&
+        i32 tag=io_get(VM_ARG,t);
+        if ((tag==8 || tag==14 || tag==26 || (tag==13 && io_get(SYMBOL,t)!=ARENA)) &&
             io_get(VM_LOW,t)<io_get(VM_SITE,t)) {
-            i32 ty=bindingDisplayType(t,13);
+            i32 ty=bindingDisplayType(t,tag);
             if ((ty==BOOL || numberType(ty)) &&
                 (io_get(VM_LOW,t)!=io_get(VM_SITE,t-1) ||
                  (kind(t-1)!=ty && (!floatType(ty) || floatName(t-1)!=ty)))) {
-                set(VM_ARG,t,NAV_SCALAR);
+                if (tag==13) {
+                    set(VM_ARG,t,NAV_SCALAR);
+                    if (version<5) { version=5; }
+                } else {
+                    set(VM_ARG,t,tag+128);
+                    version=6;
+                }
                 set(VM_MID,t,ty);
-                found=true;
             }
         }
         t=t+1;
     }
-    return found;
+    return version;
 }
 
 void navFinish() {
@@ -32204,7 +32213,7 @@ void navFinish() {
     i32 version=2;
     if (count!=0) { version=3; }
     if (io_get(VM_MID,0)!=0) { version=4; }
-    if (navScalars()) { version=5; }
+    version=navScalars(version);
     irByte(version);
     if (version>=3) { navArguments(count); }
     i32 t=1;
@@ -32220,7 +32229,7 @@ void navFinish() {
                     if (sigEnd==0) { sigEnd=io_get(VM_END,t); }
                     navOffset(sigEnd);
                 }
-                if (io_get(VM_ARG,t)==NAV_INFERRED || io_get(VM_ARG,t)==NAV_SCALAR) {
+                if (io_get(VM_ARG,t)==NAV_INFERRED || io_get(VM_ARG,t)==NAV_SCALAR || io_get(VM_ARG,t)>=128) {
                     set(VM_SIZE,0,4096);
                     docType(io_get(VM_MID,t));
                     irByte(0);

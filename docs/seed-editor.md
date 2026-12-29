@@ -414,7 +414,7 @@ UTF-16 coordinates relative to each file.
 | `textDocument/documentSymbol` | Flat outline of root functions, constants, structs, enums and type aliases, with declaration and name ranges |
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
-| `textDocument/hover` | Plain-text function signature and documentation, checked local or parameter type and name, or written declaration prefix, with a range on the selected occurrence |
+| `textDocument/hover` | Plain-text function signature and documentation, checked scalar or inferred type and name, or written declaration prefix, with a range on the selected occurrence |
 | `textDocument/completion` | Prefix matches for a checked reference or a partially typed name in the open module, with UTF-16 replacement edits |
 | `textDocument/documentHighlight` | Identifier ranges for the selected binding in the open document, including its declaration if present |
 | `textDocument/inlayHint` | Inferred types for local declarations in the requested range |
@@ -516,10 +516,17 @@ For an explicit scalar parameter or local, hover shows its resolved
 type and name. For example, given `type Count=i32;`, hovering over
 `n` in `const Count n=input;` or a bound use shows `i32 n`. This works
 for Boolean, integer and floating-point aliases, including aliases from
-a checked dependency. Go to definition still selects the written
-declaration. Only inferred locals produce inlay hints. Function
-signatures and explicit non-scalar declarations retain the written
-type names.
+a checked dependency.
+
+The same display applies to scalar type aliases, constants and record
+fields. For a library declaring `pub type Count=i32;` and
+`pub const Count LIMIT=10;`, hover on `lib.LIMIT` shows `i32 LIMIT`.
+Go to definition still opens the written declaration in the library.
+A dependency edit can change the displayed type without a change to
+the caller. These declarations keep their original symbol kinds and
+remain ineligible for local rename. Only inferred locals produce inlay
+hints. Function signatures and explicit non-scalar declarations retain
+the written type names.
 
 Hovering over an `auto` or `const auto` local shows its checked type
 and name at the declaration and each bound use. For example, if
@@ -611,16 +618,20 @@ and appends a NUL-terminated type to each inferred local declaration.
 NAV5 adds a distinct declaration tag for an explicit scalar binding
 whose written type prefix needs resolution. This tag accepts only a
 NUL-terminated primitive scalar spelling. It never requests an inlay
-hint. A use selects its type via the existing declaration offset.
+hint. NAV6 also permits the scalar suffix on field, constant and alias
+records. The high bit on those three declaration tags indicates the
+suffix. Their lower seven bits still identify the original symbol kind.
+A use selects its type via the existing declaration offset.
 
 The checker emits the lowest version sufficient for the document.
-The editor reads NAV2 through NAV5, using the written prefix for
+The editor reads NAV2 through NAV6, using the written prefix for
 explicit bindings from an older checker. The version travels in the
 response. There is no separate negotiation request. Use the editor
 and checker from one installation because older readers cannot decode
-NAV5. A missing terminator, invalid type, unsupported version, oversized
-row or a NAV5 response without a resolved scalar declaration invalidates
-the entire response before caching.
+newer table versions. A missing terminator, invalid type, unsupported
+tag flag or version, or oversized row invalidates the entire response
+before caching. NAV5 requires at least one explicit scalar local or
+parameter. NAV6 requires at least one marked field, constant or alias.
 
 For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. The private GRF1
