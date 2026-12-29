@@ -2142,6 +2142,16 @@ no new program. The process boundary
 provides rollback for compiler and VM data. It is unsuitable for running
 untrusted native code. The static compiler starts no LLVM tool or C frontend.
 
+For a plain file, manual `live` and `serve` sample source metadata before
+the candidate opens the file. A supplied certificate is sampled separately,
+including for manual graph sessions. Before publishing, the worker checks
+device, inode, size, timestamps and other file metadata again, excluding
+access time. This check also runs on identical file reloads and after any
+native link. A detected change reports `stale inputs` and preserves the
+previous revision and step state. Retry against the same revision. The
+metadata checks detect ordinary saves during compilation. They cannot
+prevent a subsequent write after the final sample.
+
 ### Insert helpers in a running program
 
 Use `extend REV` for a single manual reload that can add private root

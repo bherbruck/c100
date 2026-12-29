@@ -766,6 +766,10 @@ moves trap sites, edits dependencies and checks stable
 artifact sizes over repeated equal-sized replacements. For guarded native
 sessions, traces verify that rejected evidence launches neither compiler
 backend nor linker and that a valid replacement can reuse machine code.
-A project test compares edits against a fresh interpreter, checks
+A delayed native launch lets the test replace either the source or
+the supplied proof after checking. Both attempts must retain the
+previous image, certificate, handles and step state. A separate
+fault injection checks rejection on an unchanged VM reload when a
+metadata read fails. A project test compares edits against a fresh interpreter, checks
 rollback on a stale pin and changed import order, and traces patches
 when two callers share one imported dependency.

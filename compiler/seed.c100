@@ -14902,13 +14902,20 @@ i32 liveTriviaMatch() {
     return -1;
 }
 
+void liveExactHit(i32 changes) {
+    // Unchanged bytes and trivia-only reloads still publish a revision.
+    // Keep the private benchmark's independent mailbox untouched.
+    if (io_lock(23,0,0)!=4 && sessionProbe(0,false)) { liveReject(10007,0,0); }
+    liveReject(10004,changes,0);
+}
+
 void liveTriviaProbe() {
     i32 savedStart=start(0);
     i32 savedEnd=finish(0);
     i32 changes=liveTriviaMatch();
     set(START,0,savedStart);
     set(END,0,savedEnd);
-    if (changes>=0) { liveReject(10004,changes,0); }
+    if (changes>=0) { liveExactHit(changes); }
 }
 
 // Offsets always refer to the checked image, even after repeated
@@ -16531,11 +16538,12 @@ LiveWindow liveLex(i32 rev,bool guarded) {
 }
 
 i32 liveReload(i32 rev,bool grow) {
-    // The certificate has an explicit path outside the graph grants.
-    // Sample before starting each watched candidate, including a manual
-    // reload on a watched server, so a concurrent replacement is retried.
-    if (liveProject() && liveSupplied() && io_lock(39,-1,0)>=0) {
-        bool sampled=sessionChanged(1);
+    // Snapshot detached inputs before the worker opens them. The parent
+    // owns these stamps, so a failed or stale worker cannot consume a save.
+    i32 role=io_lock(23,0,0);
+    if (role!=4) {
+        if (!liveProject() && role!=3) { bool sourceStamp=sessionChanged(0); }
+        if (liveSupplied() && (liveProject() || role!=3)) { bool proofStamp=sessionChanged(1); }
     }
     bool native = liveNative();
     if (native && io_lock(31,0,0) != 1) { liveError(rev,7); return rev; }
@@ -16560,7 +16568,7 @@ i32 liveReload(i32 rev,bool grow) {
         if (liveProject()) { projectInput(); }
         // The evidence file is a separate input, even with unchanged code.
         bool guarded = liveRequired();
-        if (!liveProject() && !guarded && rev != 0 && liveIdentical()) { liveReject(10004,0,0); }
+        if (!liveProject() && !guarded && rev != 0 && liveIdentical()) { liveExactHit(0); }
         save(LEX_NEXT,1);
         benchStamp(800);
         LiveWindow scanRange = liveLex(rev,guarded);
@@ -16625,17 +16633,15 @@ i32 liveReload(i32 rev,bool grow) {
         if (rev != 0 && !liveInterfaces(grow || io_lock(41,0,0)==1)) { liveReject(10001,0,0); }
         liveReturnSlots(rev);
         if (native) { benchStamp(806); nativeGeneration(); benchStamp(807); }
-        // Recheck watched inputs after the potentially slow compile/link
-        // and before the parent can activate this mapping or run a step.
-        // Only the parent consumes changes, so a save is still retried.
+        // Recheck inputs after the potentially slow compile/link and
+        // before the parent can activate this mapping or run a step.
         if (liveProject()) {
             i32 probes=io_lock(39,-1,0);
-            if (probes>=0 && (probes==0 || projectProbe(probes,true) ||
-                (liveSupplied() && sessionProbe(1,false)))) { liveReject(10007,0,0); }
+            if (probes>=0 && (probes==0 || projectProbe(probes,true))) { liveReject(10007,0,0); }
         } else {
-            if (io_lock(23,0,0)==3 && (sessionProbe(0,false) ||
-                (liveSupplied() && sessionProbe(1,false)))) { liveReject(10007,0,0); }
+            if (role!=4 && sessionProbe(0,false)) { liveReject(10007,0,0); }
         }
+        if (role!=4 && liveSupplied() && sessionProbe(1,false)) { liveReject(10007,0,0); }
         liveEnd(0);
     }
     // The child publishes neither a module nor an executable by itself.
