@@ -658,6 +658,74 @@ def installed_library(driver, project, locked):
                  project, home], data, status=2)
 
 
+def editor_grants(driver, folder, project, pins):
+    """Verify the installed editor plans and the resulting RPC permissions."""
+    planner = driver.with_name("c100-plan")
+    work = folder / "grants"
+    work.mkdir()
+    shutil.copytree(project, work / "--project")
+    shutil.copytree(pins, work / "--locked")
+    shutil.copytree(project, work / "-")
+    shutil.copytree(project, work / "--other")
+    (work / "alias").symlink_to(project)
+    (work / "pin-alias").symlink_to(pins)
+    entry = ("--project", "./--project///")
+    locked = (*entry, "--locked", "./--locked///")
+
+    for service, action in (("lsp", 51), ("mcp", 57)):
+        def frame(args):
+            return ("\0".join((service, *args))+"\0\0").encode()
+
+        for args, root, lock, mode in (
+            ((), 0, 0, 1 if service == "lsp" else 2),
+            (("./-",), 2, 0, 3 if service == "lsp" else 2),
+            (("./--other",), 2, 0, 3 if service == "lsp" else 2),
+            (entry, 3, 0, 4), (locked, 3, 5, 5),
+        ):
+            response = command([planner], frame(args))
+            assert list(map(int, response.split())) == [len(args)+1, root, lock, 0, action, mode]
+        for bad in (frame(locked)[:-1], frame(locked)+b"x", frame(locked)+b"\0"):
+            command([planner], bad, status=2)
+
+        def launch(args, data=b"", status=0):
+            proc = subprocess.run([driver, service, *args], env=ENV, cwd=work, input=data,
+                                  capture_output=True, timeout=30)
+            assert proc.returncode == status, (service, args, proc)
+            assert not (proc.stdout if status else proc.stderr), (service, args, proc)
+            return proc
+
+        # These names exist. Unqualified options must not turn into
+        # directory authority, even when a project or lock is missing.
+        for args in (("-",), ("-///",), ("--other",), ("--project", "--project"),
+                     ("--project", "--locked"), (*entry, "--locked", "--locked"),
+                     (*entry, "--locked", ""), (*locked, "extra")):
+            command([planner], frame(args), status=2)
+            launch(args, status=2)
+        for suffix in ("", "/", "///"):
+            for args in (("alias"+suffix,), ("--project", "alias"+suffix),
+                         (*entry, "--locked", "pin-alias"+suffix)):
+                assert b"expected a readable directory" in launch(args, status=2).stderr
+
+        # A qualified dash-prefixed path and trailing slashes must work.
+        # Check the actual RPC-visible distinction between file and entry.
+        for args in ((), ("./-",), entry, locked):
+            if service == "mcp":
+                caps = report(json.loads(launch(args, encode(call("capabilities", 1))+b"\n").stdout))
+                if args in (entry, locked):
+                    assert caps["entry"] == "main.c100" and caps["locked"] is (args == locked)
+                else:
+                    assert "entry" not in caps and "locked" not in caps
+            else:
+                requests = [request("initialize", 1), request("shutdown", 2),
+                            dict(jsonrpc="2.0", method="exit")]
+                rpc = b"".join(b"Content-Length: %d\r\n\r\n"%len(body)+body
+                               for body in map(encode, requests))
+                raw = launch(args, rpc).stdout
+                caps = json.loads(raw.split(b"\r\n\r\n", 1)[1].split(b"Content-Length:", 1)[0])
+                diagnostic = caps["result"]["capabilities"]["diagnosticProvider"]
+                assert diagnostic["interFileDependencies"] is bool(args)
+
+
 def entries(exe, stream, folder, level, tools, trace):
     """Check the actual launcher and verify pinned entry requests stay read-only."""
     package = folder / "install"
@@ -691,6 +759,7 @@ def entries(exe, stream, folder, level, tools, trace):
     pin.write_bytes(expected)
     base = [driver, "mcp", "--project", project]
     locked = [*base, "--locked", pins]
+    editor_grants(driver, folder, project, pins)
     installed_library(driver, project, locked)
     installed_diagnostics(driver, project)
     for args in ([driver, "mcp", "--project"], [*base, "--locked", pin], [*locked, "--locked", pins]):

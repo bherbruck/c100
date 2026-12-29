@@ -16,6 +16,11 @@ use `bin/c100 index examples/midpoint.c100`. Use
 [`bin/c100 mcp --project DIR`](#checking-a-project-entry) to restrict
 compiler queries to one project entry and optionally verify a lock.
 
+The installed C100 planner selects the directory grants before library
+discovery. Trailing slashes do not permit a final symlink on a root or
+lock directory. Use `./-` for a literal `-` directory and prefix relative
+names beginning with `--` with `./`, for example `./--locked`.
+
 ## Build and launch from source
 
 Build the [standalone editor](seed-editor.md) with the matching
