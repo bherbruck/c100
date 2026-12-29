@@ -248,6 +248,8 @@ job adapter passes the original caller depth unchanged.
 | `awaitStart` | `@doors22` | In an isolated child, close the writer, await EOF and check the start decision. |
 | `isolatedBatch` | `@teams45` | Reserve shared storage, launch and join workers, stage successful words and release the mapping. |
 | `resolveBatch` | `@apply46` | Publish successful batches, return the cancelled index or propagate a worker trap. |
+| `exchangeWorker` | `@wires55` | Publish or verify the handshake flag and retry interrupted one-byte transfers on either endpoint. |
+| `serveWorker` | `@loops56` | Acknowledge startup, normal returns and checked traps, then dispatch only authorized jobs. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -269,6 +271,18 @@ PID makes the join fail and allows one final attempt to reap the child,
 also retrying interruptions. A successful retry preserves that failure.
 A matching PID with a nonzero or missing status also fails the join.
 Cleanup continues for later workers after any failed join.
+
+For a persistent team, the owner publishes work with a release store
+of 1. A worker publishes readiness or completion with a release store
+of 2. Each sender then writes one byte. An interrupted operation retries
+the transfer without repeating the store. Both sides require a single
+byte and an acquire load matching the expected phase before proceeding.
+A failed owner exchange prevents publication. A worker exits with status
+2 on send failure or a mismatched activation. It stops with status 0
+when the channel no longer supplies work. If the owner was awaiting a
+reply, the resulting EOF still fails the batch. After a checked trap the
+worker restarts the same loop on its clean stack, acknowledges the recorded
+failure and waits for another activation.
 
 For isolation the parent records only successful launches in a private
 array of 16 PID slots. The checked launch loop allows work only if the
@@ -342,6 +356,9 @@ The `//+heap` block contains [`mapCells`](seed-native.md#owned-values-and-loans)
 for owner and imported-view mappings. Arena-only programs do not need it.
 The `//+reap`, `//+gate` and `//+stop` blocks provide the shared wait
 policy, isolated startup and joins, and pool endpoint teardown.
+Persistent pools also include `//+wire` for both directions of each
+handshake and `//+loop` for the worker dispatch loop. The packer checks
+the scalar inputs and callback slots of both functions.
 The `//+work` block provides the claim loop and range checks. The
 `//+door` block handles startup in the isolated child.
 The `//+slot` and `//+wait` blocks implement the
@@ -396,7 +413,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all fifty-five runtime
+The two-input verification additionally checks all fifty-seven runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
@@ -411,5 +428,7 @@ watch the destination before a trap, repeat 3,072 calls at changing
 widths and check descriptor and PID counts. Host-side `strace` injection
 checks the wait order and retry count for interrupted waits, unexpected
 return values and wait errors. It also covers resource failures, partial
-launches, child read failures and teardown. See the [pool measurements](../bench/pool.md) for dispatch,
+launches, child read failures and teardown. Pool tests force stale
+flags on each side and interrupt the first send and read in both the
+owner and every worker. See the [pool measurements](../bench/pool.md) for dispatch,
 copy and geometry workloads.

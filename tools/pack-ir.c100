@@ -1127,6 +1127,42 @@ bool retireInput(isize fd,NotifyInput clear,InspectInput release) {
     return true;
 }
 
+// Owner (0) sends work (1), worker (1) sends completion (2).
+// The byte wakes the receiver. Only the acquired state authorizes
+// dispatch or inspection. Retry EINTR without publishing a second time.
+// A worker stops on loss of the owner's channel. The owner must fail
+// the batch on any lost reply. Return 0 to stop, 1 to proceed, 2 on error.
+type PoolTransfer = fn(isize fd,usize sending)->isize;
+usize exchangeWorker(isize fd,usize state,usize worker,usize sending,
+                     SetTask publish,ReadTask acquire,PoolTransfer transfer) {
+    if (fd<0 || fd>2147483647 || state==0 || worker>1 || sending>1) { return 2; }
+    usize flag=1;
+    if (worker==sending) { flag=2; }
+    if (sending==1) { publish(state,flag); }
+    isize count=transfer(fd,sending);
+    while (count==-4) { count=transfer(fd,sending); }
+    if (sending==0) {
+        if (worker==1 && count!=1) { return 0; }
+        if (acquire(state)!=flag) { return 2; }
+    }
+    if (count!=1) { return 2; }
+    return 1;
+}
+
+// Startup and clean stack re-entry after a checked trap both start
+// with an acknowledgment. Never dispatch after a failed exchange.
+type WorkerSignal = fn(isize fd,usize state,usize sending)->usize;
+usize serveWorker(isize fd,usize state,WorkerSignal signal,NotifyInput dispatch) {
+    while (true) {
+        if (signal(fd,state,1)!=1) { return 2; }
+        usize status=signal(fd,state,0);
+        if (status==0) { return 0; }
+        if (status!=1) { return 2; }
+        dispatch();
+    }
+    return 2;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -1238,7 +1274,7 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the fifty-five leading policy functions
+// checked --compiler output. Only the fifty-seven leading policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
@@ -1250,7 +1286,8 @@ void emit(i32 size) {
 // @plain47 for diagnostics, @times48 for cancellation timers,
 // @dgram49 for loopback UDP transfers, @peers50 for TCP acceptance,
 // @flows51 for plaintext transfers, @input52 for read publication,
-// @tcpin53 for TCP task launch and @drops54 for input retirement.
+// @tcpin53 for TCP task launch, @drops54 for input retirement,
+// @wires55 and @loops56 for persistent worker handshakes.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1328,6 +1365,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+emit\n */ 753342956247396143)) { return 37; }
     if (bytesAt(p+4,/* //+name\n */ 749125178254634799)) { return 38; }
     if (bytesAt(p+4,/* //+drop\n */ 752223674868379439)) { return 39; }
+    if (bytesAt(p+4,/* //+wire\n */ 749130710323506991)) { return 40; }
+    if (bytesAt(p+4,/* //+loop\n */ 752223662117695279)) { return 41; }
     return 0;
 }
 
@@ -1400,6 +1439,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==52) { ints=3; limit=4; }
     if (index==53) { ints=2; limit=4; }
     if (index==54) { ints=1; limit=3; }
+    if (index==55) { ints=4; limit=7; }
+    if (index==56) { ints=2; limit=4; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1550,6 +1591,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==37) { first=52; limit=53; prefix=500186508905; }
     if (policy==38) { first=53; limit=54; prefix=474215375732; }
     if (policy==39) { first=54; limit=55; prefix=495807591012; }
+    if (policy==40) { first=55; limit=56; prefix=495623235959; }
+    if (policy==41) { first=56; limit=57; prefix=495807590252; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1573,14 +1616,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool library=index==36 || index==37 || index==44 || index==47;
         i32 calls=0;
-        if (index>=36 && index<=54) {
+        if (index>=36 && index<=56) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1703,7 +1746,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[39] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[41] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1770,7 +1813,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=39)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=41)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
