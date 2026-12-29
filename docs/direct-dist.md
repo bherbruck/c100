@@ -2910,7 +2910,7 @@ The standalone driver checks a synchronous `i32 main()` in `main.c100`
 but executes only the selected pure function. It ignores test files
 and project hooks. It snapshots the entry, pins and any required proofs,
 then checks those files and the imports again before publishing a result.
-Project fuzz and replay also use GNU `stat` to check the identities,
+Project fuzzing, replay and exhaustive checks use GNU `stat` to check the identities,
 sizes and timestamps of the launcher, planner, compiler, entry, lock,
 proofs and any prior case. These checks run again after reading a case
 and before publishing the result. A stale dependency lock at startup
@@ -2929,9 +2929,21 @@ For a small domain, create a source file and check every input pair.
     printf '%s\n' 'module demo; #pure bool lt(u8 a,u8 b){return a<b;}' > build/compare.c100
     bin/c100 exhaustive build/compare.c100 lt
 
-Both commands take a root function marked `#pure` with up to 32
+For an application, put the pure function and a synchronous entry in
+`main.c100`. The entry is checked but never executed. The project
+and file forms produce identical reports for the same inputs.
+
+    mkdir build/ordering
+    cp build/compare.c100 build/ordering/main.c100
+    printf '%s\n' 'i32 main(){return 0;}' >> build/ordering/main.c100
+    bin/c100 lock --project build/ordering --entry -o build/order-pins
+    bin/c100 exhaustive --project build/ordering lt --locked build/order-pins
+
+Fuzzing and enumeration take a root function marked `#pure` with up to 32
 integer or Boolean parameters and an integer, Boolean or void result.
-Both accept `--root`, `--locked`, `--require-cert`, `--json` and `--fuel N`.
+Both accept `--locked`, `--require-cert`, `--json` and `--fuel N`.
+File commands also accept `--root`. Only fuzzing accepts run counts,
+seeds and the `--save` and `--from` witness options.
 Default fuel is 100,000 direct VM instructions per input, with a maximum
 of 100,000,000. Runs default to 1,000 and top out at 1,000,000. Seeds
 are unsigned 64-bit integers, defaulting to 1. Supply canonical decimal

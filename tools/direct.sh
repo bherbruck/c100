@@ -41,6 +41,7 @@ help_text() {
         'c100 toolchain (report the --opt 2 pipeline. C100_OPT=off selects codegen only)' \
         'c100 replay FILE CASE [--root DIR] [--locked PIN]' \
         'c100 replay --project DIR CASE [--locked DIR]' \
+        'c100 exhaustive --project DIR NAME [--fuel N] [--locked DIR]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
@@ -2359,7 +2360,9 @@ campaign_fresh() {
 }
 campaign_source=${source:-}
 campaign_pin=$pin
-if [ "$project" = 61 ] && { [ "${1:-}" = fuzz ] || [ "${1:-}" = replay ]; }; then
+campaign=
+case ${1:-} in fuzz|replay|exhaustive) campaign=1 ;; esac
+if [ "$project" = 61 ] && [ -n "$campaign" ]; then
     campaign_actions=$actions
     campaign_before=$(campaign_identity "$@") || fail 'invalid project campaign input'
 fi
@@ -2402,7 +2405,7 @@ EOF
     48) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" --require-cert "$4" "$5" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;
-    '49 '*|'2 49 '*)
+    '49 '*|'2 49 '*|'64 50 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
     *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
@@ -2419,7 +2422,7 @@ EOF
     if [ "$1" = build ] || [ "$1" = run ]; then
         guard_copy "$certificate" "$work/guard.$certarg"
         certificate=$work/guard.$certarg
-    elif [ "$1" = fuzz ] || [ "$1" = replay ]; then
+    elif [ -n "$campaign" ]; then
         cp -P -- "$certificate" "$work/guard.$certarg" || fail 'cannot snapshot evidence'
         certificate=$work/guard.$certarg
         [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid campaign evidence'
@@ -2468,8 +2471,9 @@ EOF
         fi
         printf '%s\n' "$report"
         exit "$status" ;;
-    '49 '*|'2 49 '*|'50 '*)
+    '49 '*|'2 49 '*|'50 '*|'64 50 '*)
         case $actions in
+            '64 50 '*) compile --project-locked > /dev/null; actions=${actions#64 } ;;
             '2 49 '*) compile --check-project-locked; actions=${actions#2 } ;;
         esac
         read -r op runarg seedarg fuelarg priorarg <<EOF
@@ -2479,7 +2483,7 @@ EOF
         if [ "$runarg" != 0 ]; then pick "$runarg" "$@"; runs=$selected; fi
         if [ "$seedarg" != 0 ]; then pick "$seedarg" "$@"; seed=$selected; fi
         if [ "$fuelarg" != 0 ]; then pick "$fuelarg" "$@"; fuel=$selected; fi
-        if [ "$op" = 49 ] && [ -n "$work" ]; then
+        if [ -n "$work" ]; then
             target=$3
             entry=
             if [ "$project" = 61 ]; then target=$4; entry=--entry; fi
@@ -2518,8 +2522,12 @@ EOF
             # pass through this split.
             status=0
             if [ "$flags" = 0 ]; then flags=; fi
-            compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" $flags $words \
-                > "$work/report" || status=$?
+            if [ "$op" = 50 ]; then
+                compile --eval-project-locked "$target" --all "$fuel" > "$work/report" || status=$?
+            else
+                compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" $flags $words \
+                    > "$work/report" || status=$?
+            fi
             if [ "$status" -gt 1 ]; then
                 if [ "$project" = 61 ]; then fail 'invalid project campaign or stale case'; fi
                 exit "$status"

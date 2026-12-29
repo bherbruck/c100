@@ -1970,7 +1970,6 @@ i32 samplePlan(i32 command,i32 end) {
     bool project=keyword(file,end)==PROJECT;
     i32 count=3;
     if (project) {
-        if (command==ENUMERATE) { return 2; }
         end=campaignEnd(end+1,project);
         if (end<0) { return 2; }
         count=4;
@@ -2037,6 +2036,9 @@ i32 samplePlan(i32 command,i32 end) {
     // The file driver checks the pinned graph before opening a witness.
     // Unpinned runs already check it while creating the private lock.
     if (!project && pin!=0 && prior!=0) { send(VERIFY_PIN); }
+    // The VM checks a fuzz entry itself. Exhaustive enumeration accepts
+    // libraries, so first validate the application on the private lock.
+    if (project && command==ENUMERATE) { send(CHECK_PIN_MAIN); }
     if (command!=ENUMERATE) { send(SAMPLE_VM); } else { send(ENUMERATE_VM); }
     send(runs); send(seed); send(fuel); send(prior);
     return io_finish();
