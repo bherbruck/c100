@@ -1584,6 +1584,7 @@ For example, try these commands in order.
 ```text
 handle midpoint
 definition @1 1
+callers @1 1
 call @1 40 44
 call midpoint 44 40
 status
@@ -1610,11 +1611,25 @@ revision must match the published one or the request returns
 `stale revision` without ranges. Apply these offsets only to source
 from that revision. An unpublished edit may already be on disk.
 
-This query reads the checked image without reopening files, running
-the function or advancing a suspended task. It works in interactive
+Use `callers NAME [REVISION [CURSOR]]` or substitute a handle for the name
+to find direct callers. For example, `callers @1 1` finds the call to
+`midpoint` from `main`. The `callers` array lists up to 16 declarations
+in source order. Each row includes the caller's handle, the same four byte
+offsets as `definition` and a `calls` count of direct call instructions in
+the checked body. A loop contributes one per static site, regardless of
+its trip count. Function values and indirect invocations do not count.
+
+If `next` is a number, repeat the query with the same target, the response
+revision and that number as the cursor. A final page has `"next":null`.
+A successful reload expires older cursors. A rejected edit leaves the
+published revision and its pages available.
+
+Both queries read the checked image without reopening files, running
+the function or advancing a suspended task. They work in interactive
 and named sessions with either backend. Only named root declarations
-with live handles are eligible. Imported functions, generated instances
-and handles to anonymous functions return `unknown function`.
+with live handles are eligible as targets or callers. Imported functions,
+generated instances and handles to anonymous functions return
+`unknown function` when queried directly.
 
 For a synchronous function with an `f32` or `f64` parameter or result,
 use `call NAME --bits ARG ...` in an interactive or named session.
@@ -3314,6 +3329,7 @@ In another terminal, use the same installation.
 
     bin/c100 client math status
     bin/c100 client math definition midpoint 1
+    bin/c100 client math callers midpoint 1
     bin/c100 client math call midpoint 40 44
     bin/c100 client math update
     bin/c100 client math stop
@@ -3321,8 +3337,8 @@ In another terminal, use the same installation.
 Omit `--watch` to publish only on `client math reload REVISION`.
 Use the current revision from `status`. Exactly one of two competing
 reloads with the same base can succeed. Clients can use the live
-`call`, `step`, `handle` and `definition` commands. State and handles belong to the
-server. The source path and any `--require-cert FUNCTION CERT` pair
+`call`, `step`, `handle`, `definition` and `callers` commands. State and
+handles belong to the server. The source path and any `--require-cert FUNCTION CERT` pair
 are fixed at launch. For synchronous native execution, start the
 server with the absolute paths to trusted LLVM and linker executables.
 
