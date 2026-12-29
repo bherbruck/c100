@@ -1148,6 +1148,9 @@ The provider checks the certificate during the handshake.
 The [bounded TLS listener](seed-tls.md#bounded-tls-listener) also
 uses `//+srve` to check the count and retain one private socket between
 sessions. Each admitted stream enters the TLS installer before publication.
+The [bounded mutual TLS listener](seed-tls.md#bounded-mutual-tls-listener)
+uses the same `//+srve` block with `//+mtls`, `//+vnam` and `//+cnam`
+to require the authorized DNS SAN on every admission.
 
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag

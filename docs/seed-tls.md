@@ -5,7 +5,9 @@ separate explicit provider grant. Choose a loopback pair, an
 [outbound client](#outbound-tls-client), a [mutual TLS client](#mutual-tls-client),
 a [single listener](#inbound-tls-listener),
 a [mutual TLS listener](#mutual-tls-listener) with an optional
-[client name](#named-client-authorization), or a [bounded listener](#bounded-tls-listener). The [loopback example](../examples/network/secure.c100)
+[client name](#named-client-authorization), a [bounded listener](#bounded-tls-listener)
+or a [bounded mutual TLS listener](#bounded-mutual-tls-listener).
+The [loopback example](../examples/network/secure.c100)
 schedules both endpoints in C100 on one thread. It authenticates the
 server, sends a framed request in three writes, receives the response
 and exchanges authenticated shutdown alerts. It needs a local OpenSSL 3
@@ -429,9 +431,9 @@ its own handshake completes.
 Any valid certificate meeting those requirements can authenticate.
 Choose a dedicated issuer and protect control of the authorized name.
 There is no key or certificate fingerprint pin, application-visible
-principal, URI identity, revocation service or repeated mutual TLS
-accept. Source locks exclude the credential files, name and pin. Keep
-the files stable at startup and protect the private key.
+principal, URI identity or revocation service. Source locks exclude the
+credential files, name and pin. Keep the files stable at startup and
+protect the private key.
 
 ## Bounded TLS listener
 
@@ -497,6 +499,47 @@ listener before returning the session key. The listener, live sessions
 and provider are also retired on exit or trap. Cancellation and time
 limits are cooperative. They do not interrupt unrelated computation.
 
+## Bounded mutual TLS listener
+
+Use `--mtls-serve CHAIN KEY CA NAME PIN COUNT` to require the
+[same client identity](#named-client-authorization) on every connection.
+Each client must complete a fresh TLS 1.3 handshake with a trusted chain,
+TLS client purpose and the exact authorized DNS SAN. A client can renew
+its key and certificate under the trusted roots. An earlier successful
+handshake grants no access to later sessions.
+
+Take the [bounded server example](#bounded-tls-listener) and replace
+both declarations with these imports.
+
+```c100
+#extern_c i64 linux_mtls_next(i64 until,i64 timer);
+#extern_c i64 linux_mtls_stop();
+```
+
+Set `next:linux_mtls_next` and `stop:linux_mtls_stop` in `net.Service`.
+Keep `net.serve_tls`, `respond` and the five-second budget unchanged.
+For two clients presenting the name `agent.service.test`, run either command.
+
+```sh
+bin/c100 run main.c100 --linux-loopback-tls --mtls-serve "$CHAIN" "$KEY" "$CLIENT_CA" agent.service.test 4:7f000002:9000 2
+bin/c100 run --project . --linux-loopback-tls --mtls-serve "$CHAIN" "$KEY" "$CLIENT_CA" agent.service.test 4:7f000002:9000 2
+```
+
+The built application takes the same grant at launch. It rejects the
+single-use and server-only grants. One exact numeric endpoint, client
+name, absolute deadline and cancellation timer apply to all admissions.
+`COUNT` is a canonical decimal integer from 1 through 64. Each accepted
+socket consumes one admission, including a failed handshake. Sessions
+are sequential. There is no resume or plaintext fallback.
+
+`net.serve_tls` can stop before the grant runs out. On the first failure
+it closes the current key, retires the remaining grant and reports only
+completed exchanges. A caller using the lower-level imports may close
+a failed session and request another one within the remaining admission
+and time limits. Call `linux_mtls_stop` to retire any unused admissions.
+The [bounded listener cleanup rules](#bounded-tls-listener) apply on
+cancellation, exit and trap.
+
 ## Operation contract
 
 Use the exact private prototypes in the examples. For a loopback pair, the compiler binds
@@ -504,12 +547,14 @@ Use the exact private prototypes in the examples. For a loopback pair, the compi
 The program never receives the provider pointer, descriptor, paths or key
 material. The client sends SNI and verifies the chain against the supplied
 CA file and the authorized hostname (`localhost` for the loopback pair). Wildcards and Common Name fallback are
-disabled. Both `linux_mtls` and `linux_mtls_name` require client certificates. This profile
+disabled. `linux_mtls`, `linux_mtls_name` and `linux_mtls_next` require
+client certificates. This profile
 does not offer application-selected hosts, certificate
 revocation services, ALPN, session tickets or earlier protocol versions.
 
 After `linux_dial`, `linux_mtls_dial`, `linux_admit`, `linux_mtls`,
-`linux_mtls_name` or `linux_tls_next`, or after loopback write readiness and `linux_connected`,
+`linux_mtls_name`, `linux_tls_next` or `linux_mtls_next`, or after
+loopback write readiness and `linux_connected`,
 drive the following operations on each stream. Try buffered operations before waiting on a socket.
 
 | Operation | Completion |
@@ -668,7 +713,10 @@ from the arity checked by `authorizeTls`. The grant callback passes the
 flag, numeric pin and count to `serverGrant` and checks the credentials
 with `tlsListenerGrant`. The [same C100 policies](seed-platform.md#ownership-and-waiting)
 as plaintext enforce the admission quota, exact endpoint and deadline.
-The installer always creates a pending TLS session in this profile.
+For `--mtls-serve` the adapter subtracts three words for CA, name and
+count. The same `serverGrant` checks the flag, pin and count. The
+listener also runs `tlsClientAuth` and `tlsClientName` before bind.
+Both bounded grants install a fresh pending TLS session on admission.
 Only a successful grant lets the adapter create contexts.
 The policy passes the TLS 1.3 version for both
 protocol bounds and disables the session cache on each context.
@@ -739,7 +787,10 @@ certificate and simulated provider errors. They check failed reads keep
 the caller's buffer intact and each failed session is freed once.
 Named-client probes hold issuer, subject and key constant while varying
 the DNS SAN. They also simulate failure to install the name or flags.
-The tests also check file and
+The bounded mutual TLS tests use independent C100 clients with distinct
+keys for the same identity. They also deny a second client with a wrong
+issuer, wrong SAN or matching Common Name alone and check admission
+accounting after a failed handshake. The tests also check file and
 project launches, credential isolation, stale source or lock rejection,
 plaintext and TLS 1.2 refusal, partial input and cancellation during
 handshake, receipt and shutdown. The trace checks listener retirement
