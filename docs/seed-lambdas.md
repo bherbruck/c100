@@ -58,10 +58,10 @@ module capture_example;
 ```
 
 Here both closures keep the value 6. The assignment to `bias` must
-follow the final use of either closure. As with slices, the seed uses
-a conservative lexical last-use scan. A later occurrence in another
-branch can extend a loan. A use earlier in a loop can recur on the
-next iteration. A shared capture also conflicts with a write in
+follow the final reachable use of both closures. As with slices, a
+write in a branch that returns can precede a call in the other
+branch. A use earlier in a loop can recur on the next iteration.
+A shared capture also conflicts with a write in
 progress, including a literal on the right of that same assignment.
 
 Call a closure immediately or bind it to an `auto` or `const auto`

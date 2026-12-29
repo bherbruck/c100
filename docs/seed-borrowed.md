@@ -34,10 +34,10 @@ The caller owns the binding through the call. A borrowed parameter
 cannot be reassigned, stored in a local or an aggregate, returned,
 captured, reborrowed or used as a generic type argument. A pending
 write to the source also forbids borrowing it on the right-hand side.
-For a closure, each shared capture stays live through the last use of
-every local copy. The seed uses its usual conservative lexical loan
-check, including loop backedges. In the example `delta` can be changed
-after the call.
+For a closure, each shared capture stays live through the last
+reachable use of every local copy. Borrowing a copy counts as a read.
+The checker tracks conflicts through branches and loop backedges.
+In the example `delta` can be changed after the call.
 
 The callable's parameters, result and contracts must match. The
 borrowed signature sets the effects charged at each invocation. A

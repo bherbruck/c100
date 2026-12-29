@@ -245,9 +245,9 @@ if no other owner or handle would escape cleanup.
 - A `break` still reaches code after the loop. A loan declared inside
   the loop starts fresh on each trip, but a nested loop can revisit
   that same loan. Backedge checks can conservatively include a use
-  after a nested loop in a different branch. Closure liveness and
-  suspension checks continue to assume the outer loop can repeat.
-- The checker tracks every local pointer and slice loan that fits
+  after a nested loop in a different branch. Suspension checks
+  continue to assume the outer loop can repeat.
+- The checker tracks each local pointer, slice or closure loan that fits
   the function’s 1,024 temporary slots. Each branch saves only the
   conflicts for bindings in scope on entry. A loop exit uses that
   entry count even when an inner block declares more loans. The
