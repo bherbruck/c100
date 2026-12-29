@@ -484,7 +484,11 @@ when the array is reached through fields and checked subscripts.
 When a subview directly initializes a local, the source stays reserved
 while both bounds are evaluated. In `auto q = view_mut(p, 0, a.len);`
 the last use of `p` can precede the read of its backing array's length.
-A later use of `p` can make the same read a loan conflict. Passing that
+The rule also applies to projected sources. With `auto r = &mut *owner;`,
+a local initialized by `view_mut(r.data, 0, owner.n)` can read the bound
+after the projection ends the last use of `r`. Moving the owner or passing
+it by mutable reference while computing either bound is still forbidden.
+A later use of the parent can make the bound read a loan conflict. Passing that
 view to another function also keeps the parent live through the bounds.
 
 ## Allocation and effects

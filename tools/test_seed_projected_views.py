@@ -1,5 +1,4 @@
 """Borrow array storage reached through checked field and index paths."""
-import json
 from pathlib import Path
 import tempfile
 
@@ -264,17 +263,27 @@ def main():
             src.write_text(PREFIX+declaration)
             check(src, code)
 
-        # A conflicting reborrow during a bound still fails immediately.
-        # The seed detects the earlier read of the owner.
-        statement = "auto q=&mut *p;auto v=view(q.data,0,change(&mut *p));free(p);"
-        text = PREFIX+"i32 main(){"+HEAP+statement+"return 0;}"
-        src.write_text(text)
-        for cc in STAGES:
-            reply, _ = run(cc, "check", src, "--json", env=NO_TOOLS, status=1)
-            found = json.loads(reply)["diagnostics"][0]
-            assert found["code"] == "E0500"
-            span = "*p" if cc == STAGES[0] else "p"
-            assert text[found["start"]:found["end"]] == span, (cc, text, found)
+        # The last use of q can be in the projection. Keep the root
+        # reserved through the bound even when q itself is dead.
+        program = PREFIX+"i32 main(){"+HEAP+"""
+            p.n=2;
+            auto q=&mut *p;
+            auto v=view_mut(q.data,0,p.n);
+            v[0]=40;
+            auto n=v[0]+v[1];
+            free(p);
+            return cast<i32>(n);
+        }"""
+        compare(src, out, program)
+        for statement in (
+            "auto q=&mut *p;auto v=view(q.data,0,change(&mut *p));free(p);",
+            "auto q=&mut *p;auto v=view(q.data,0,p.n);auto n=q.n;free(p);",
+            "auto q=&mut *p;auto v=view_mut(q.data,0,drop(move p));",
+            "auto q=&mut *p;auto v=view_mut(q.data,0,p.n);free(p);auto n=v.len;",
+            "auto q=&mut *p;auto v=view_mut(q.data,0,p.n);if(p.n==2){auto n=q.n;}free(p);",
+        ):
+            src.write_text(PREFIX+"i32 main(){"+HEAP+statement+"return 0;}")
+            check(src, "E0500")
         src.write_text(PREFIX+"i32 main(){"+HEAP+"auto v=view_mut(p.data,0,drop(move p));return 0;}")
         out.write_bytes(b"old")
         for cc in STAGES:

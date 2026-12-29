@@ -3325,9 +3325,11 @@ i32 makeView() {
                     checkAccess(path, arg, SHARE, at());
                     hold(parent, SHARE);
                 }
-                if (sliceType(valueType(parent)) || loan(valueType(parent))) {
-                    if (parent!=arg || !sliceType(valueType(parent)) || !viewInitializer(t)) { hold(t, KEEP); }
-                }
+                // The projected field or subscript has already been
+                // evaluated. A direct initializer needs the reservation
+                // above, but only a later use keeps its parent live.
+                if ((sliceType(valueType(parent)) || loan(valueType(parent))) &&
+                    !viewInitializer(t)) { hold(t, KEEP); }
             }
             if (n == 2) { set(RIGHT, t, arg); }
             if (n == 3) { set(TYPE_BINDING, t, arg); }
