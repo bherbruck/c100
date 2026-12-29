@@ -2351,6 +2351,29 @@ i32 cacheSchedule() {
     return cacheClock(72,0);
 }
 
+// G checks the entire product before emitting any row. Each
+// nonfinal row starts with a bounded decimal byte count and LF.
+// The last row extends to EOF, so an extra suffix cannot hide
+// beyond its declared length. One row needs no framing at all.
+i32 cacheSplits(i32 cursor,i32 count) {
+    if (io_read(cursor)!=0 || io_read(cursor+1)!=43 || io_read(cursor+2)!= -1) { return 2; }
+    i32 i=1;
+    while (i<=count) {
+        i32 head=io_get(0,i);
+        i32 end=io_get(1,i);
+        i32 first=io_get(2,i);
+        i32 stop=io_get(3,i);
+        if (i<count) {
+            i32 written=io_number(end-head+stop-first);
+            put(10);
+        }
+        copyRange(head,end);
+        copyRange(first,stop);
+        i=i+1;
+    }
+    return io_finish();
+}
+
 i32 cachePlan() {
     i32 op=io_read(0);
     if (op==73) { return cacheIdentity(); }
@@ -2366,7 +2389,7 @@ i32 cachePlan() {
         if (io_read(base)!=66) { return 2; }
         base=base+1;
     }
-    if (op!=76 && op!=66 && op!=83 && op!=84) { return 2; }
+    if (op!=76 && op!=66 && op!=83 && op!=71 && op!=84) { return 2; }
     i32 bound=limit(base);
     if (bound<=base || bound-base>8192) { return 2; }
     i32 cursor=bound+1;
@@ -2405,11 +2428,13 @@ i32 cachePlan() {
     }
     i32 select=0;
     i32 size=bound-1;
-    if (op==83) {
-        select=cacheNumber(cursor);
-        if (select<1 || select>count) { return 2; }
-        while (io_read(cursor)!=10) { cursor=cursor+1; }
-        cursor=cursor+1;
+    if (op==83 || op==71) {
+        if (op==83) {
+            select=cacheNumber(cursor);
+            if (select<1 || select>count) { return 2; }
+            while (io_read(cursor)!=10) { cursor=cursor+1; }
+            cursor=cursor+1;
+        }
         if (!sameRange(1,bound,cursor)) { return 2; }
         cursor=cursor+size;
     } else { copyRange(1,bound); }
@@ -2430,6 +2455,7 @@ i32 cachePlan() {
         }
         i32 first=cursor;
         while (rows>0 && cursor<stop && io_read(cursor)>=0) {
+            if (op==71 && io_read(cursor)==0) { return 2; }
             if (io_read(cursor)==10) { rows=rows-1; }
             cursor=cursor+1;
         }
@@ -2438,11 +2464,18 @@ i32 cachePlan() {
             if (op==66) { return 3; }
             return 2;
         }
+        if (op==71) {
+            remember(0,i,head);
+            remember(1,i,end);
+            remember(2,i,first);
+            remember(3,i,cursor);
+        }
         if (i==select) { copyRange(head,end); }
         if (op==66 || i==select) { copyRange(first,cursor); }
         rec=end+1;
         i=i+1;
     }
+    if (op==71) { return cacheSplits(cursor,count); }
     if (op==83 && io_read(cursor)!= -1) { return 2; }
     return io_finish();
 }

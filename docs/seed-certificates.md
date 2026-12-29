@@ -711,6 +711,26 @@ before deciding whether to derive new evidence, even if the first slot
 is absent. It reuses those exact bytes in the transaction and compares
 them with fresh observations before publication.
 
+After a fresh replay the planner splits all lemmas in manifest order
+in one pass. It checks the complete certificate, including the last
+row and the producer's completion marker, before emitting any bytes.
+A single lemma goes straight into private staging. For multiple lemmas
+the adapter reads bounded byte counts and copies records with `dd`.
+The last record runs to EOF, with one extra byte allowed in the read
+so the transaction check can reject a suffix. No split authorizes a
+write to the cache. The transaction check independently reconstructs
+each expected record and compares it with staging.
+
+In ten alternating cold-cache runs per version on a busy Linux x86-64
+CPU, the four-lemma diamond in
+[`certificate_cache`](../tools/test_direct_commands.py) went from 113
+successful process launches to 107 compared with `5ec7ad16`. Median
+end-to-end time fell from 1,292 to 1,158 ms. The single-lemma
+`midpoint` example went from 77 launches to 76 and from 814 to 778 ms.
+Both runs used `prove FILE --certify NAME --proof-cache cache --json -o cert`
+with a previously created output. The certificate and all slot bytes
+matched in every run. Host load affects timings more than launch counts.
+
 Before the first rename, the planner compares the private certificate
 and all staged lemmas against those checked bytes again. It checks the
 requested directory against the open descriptor and compares each
