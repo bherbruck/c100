@@ -177,6 +177,16 @@ skipped branch before the return. It rejects intervening writes, entry
 contracts and unsupported conditions. Failure to find a witness leaves
 the summary unchanged.
 
+For a simple unsigned loop measure, the checker can also report
+`decreases refuted` at the variant clause. It tries the first guard with
+unsigned parameters set to zero or to their type maxima. It must reach
+the first backedge with no body operations except an optional identity
+assignment to the counter. An empty body, a self-assignment, adding or
+subtracting zero, and multiplying by one preserve the measure. A
+`continue` immediately after the assignment also reaches the backedge.
+Entry contracts, invariants, earlier control flow and additional writes
+exclude this replay. An unsuccessful trial cannot establish termination.
+
 Inside loops the forward checker can exclude a return after a Boolean
 literal or an exact unsigned comparison rules out its branch. The loop
 header first discards values that a backedge could change. A two-way
