@@ -3227,6 +3227,34 @@ i32 twice(i32 n){return run(run(n));}
             assert ask("step twice")["value"] == 10
 
 
+def tag_row_reload(exe, source, tools):
+    from test_seed_native import ZERO
+    from test_seed_record_native import TAG_ROWS
+
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(TAG_ROWS)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            for old, new, code in (
+                    ("Some(42)", "Some(true)", "E0400"),
+                    ("Pair before", "b.slots[0]=Ok(None);Pair before", "E0500"),
+                    ("[a[1],None]", "[a[1],Err(0)]", "E0400")):
+                source.write_text(TAG_ROWS.replace(old, new))
+                error = ask("reload 1")
+                assert not error["ok"] and error["revision"] == 1, error
+                assert error["diagnostics"][0]["code"] == code, error
+                assert ask("call main")["value"] == 42
+            broken = TAG_ROWS.replace("rows[1][1]=Err(-1)", "rows[1][2]=Err(1/0)")
+            source.write_text(broken)
+            assert ask("reload 1")["revision"] == 2
+            trap = ask("call main")
+            assert trap["trap"] == "T0006", trap
+            assert broken[trap["start"]:trap["end"]] == "rows[1][2]", trap
+            source.write_text(TAG_ROWS.replace("Some(42)", "Some(43)"))
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main")["value"] == 43
+
+
 def owner_callback_reload(exe, source, tools):
     from test_seed_native import ZERO
     from test_seed_ownership import OWNER_GUARD, OWNER_TRAP
@@ -3263,6 +3291,7 @@ def loan_reload(exe, source, tools):
     from test_seed_native import ZERO
 
     owner_callback_reload(exe, source, tools)
+    tag_row_reload(exe, source, tools)
     original = STACK_LOANS
     hosted = [ZERO, "live", source]
     compiled = native(exe, source, tools)

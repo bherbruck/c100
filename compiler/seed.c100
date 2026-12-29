@@ -1293,7 +1293,7 @@ const i32 WIDE_RANK = 512 + 8192;
 bool addressable(i32 k) {
     if (tagged(k)) { return true; }
     while (arrayType(k)) { k = arrayElement(k); }
-    return scalar(k) || recordType(k) || irThin(k);
+    return scalarPayload(k) || recordType(k) || irThin(k);
 }
 
 i32 addressType(i32 access, i32 item) {
@@ -1301,7 +1301,7 @@ i32 addressType(i32 access, i32 item) {
     if (tagged(item)) { item = POINTER_TAG + (item - TAG_BASE); }
     if (arrayType(item)) {
         i32 rank = arrayElement(item);
-        if (wideArray(item) || arrayType(rank)) {
+        if (wideArray(item) || arrayType(rank) || tagged(rank)) {
             // Shift the complete interned rank, preserving the low length byte.
             item = item + 2*TOKEN_CELLS*256;
         } else {
@@ -1409,7 +1409,8 @@ i32 rowRank(i32 k,i32 high) {
 }
 
 i32 packElement(i32 k) {
-    if (arrayType(k)) { return rowRank(k,0); }
+    // Tag IDs need the full row entry, even in a narrow array.
+    if (arrayType(k) || tagged(k)) { return rowRank(k,0); }
     if (k < 0) { return CALLBACK_BASE - k; }
     return k;
 }
@@ -1418,7 +1419,7 @@ i32 unpackElement(i32 k) {
     if (k > CALLBACK_BASE && k < CALLBACK_BASE + TOKEN_CELLS) { return CALLBACK_BASE - k; }
     return k;
 }
-#pure bool elementType(i32 k) { return k < 0 || scalar(k) || recordType(k) || arrayType(k); }
+bool elementType(i32 k) { return k < 0 || scalarPayload(k) || recordType(k) || arrayType(k); }
 i32 arrayElement(i32 k) {
     i32 rank=(k-ARRAY_BASE)/256;
     if (wideArray(k)) { rank=rank-8192; }
@@ -1453,6 +1454,9 @@ i32 cells(i32 k) {
         width=width*arrayLength(k);
         k=arrayElement(k);
     }
+    // Only scalar-leaf tags are admitted in arrays. Their complete
+    // union width is known before record dependencies are resolved.
+    if (tagged(k) && scalarPayload(k)) { return width*tagCells(k); }
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
         if (count < 0) { reject(200,k-STRUCT_BASE); }
@@ -1470,7 +1474,7 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
     // budget. Reject the outermost overflowing spelling before packing.
     if (dimensionsOf(elem)>=TYPE_EDGES) {
         if (kind(t)==ARRAY) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(t)); }
-        typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(baseEnd(t)+3));
+        typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(payloadEnd(t)+3));
     }
     if (count > ARRAY_CELLS / cells(elem)) { exhausted(t,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,count*cells(elem)); }
     if (count>256) {
@@ -1744,7 +1748,7 @@ i32 typeEnd(i32 t) {
     if (kind(t) == ID || scalar(kind(t))) {
         i32 end = payloadEnd(t);
         if (kind(end + 1) == 42) { return end + 1; }
-        if (tagSpelling(t)) { return end; }
+        if (tagSpelling(t)) { return arraySuffix(end); }
     }
     if (kind(t) == INLINE_REF) { return io_get(OPERAND, t); }
     return endAtDepth(t, 0);
@@ -1772,6 +1776,13 @@ i32 inlineSlotEnd(i32 t) {
     return last;
 }
 
+i32 arraySuffix(i32 last) {
+    if (kind(last + 1) == 91 && kind(last + 2) == INT && kind(last + 3) == 93) {
+        return last + 3;
+    }
+    return last;
+}
+
 i32 endAtDepth(i32 t, i32 depth) {
     if (kind(t) == INLINE_REF) { return io_get(OPERAND,t); }
     if (depth > 0 && inlineTagSlot(t)) { return inlineSlotEnd(t); }
@@ -1795,6 +1806,7 @@ i32 endAtDepth(i32 t, i32 depth) {
             bool qualified = kind(item) == OWN || kind(item) == MUT;
             if (qualified) { item = item + 1; }
             last = endAtDepth(item, depth + 1);
+            if (tagSpelling(item)) { last=arraySuffix(last); }
             if (kind(last + 1) == 42) { last = last + 1; }
             else { if (qualified) { reject(100, last + 1); } }
             count = count + 1;
@@ -1811,14 +1823,11 @@ i32 endAtDepth(i32 t, i32 depth) {
     if (sliceKeyword(kind(t))) {
         if (kind(t + 1) != 60) { reject(100, t + 1); }
         i32 end = baseEnd(t + 2);
+        if (tagSpelling(t+2)) { end=endAtDepth(t+2,depth+1); }
         if (kind(end + 1) != 62) { reject(100, end + 1); }
         return end + 1;
     }
-    i32 last = baseEnd(t);
-    if (kind(last + 1) == 91 && kind(last + 2) == INT && kind(last + 3) == 93) {
-        return last + 3;
-    }
-    return last;
+    return arraySuffix(baseEnd(t));
 }
 
 // A type alias can describe a layout larger than any value we can
@@ -1858,9 +1867,10 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             stride=stride*cast<u64>(arrayLength(inner));
             inner=arrayElement(inner);
         }
-        if (!scalar(inner) && !irThin(inner)) { return 0; }
+        if (tagged(inner) && scalarPayload(inner)) { stride=stride*cast<u64>(tagCells(inner)); }
+        else { if (!scalar(inner) && !irThin(inner)) { return 0; } }
     }
-    i32 arrayKey=baseEnd(t)+1;
+    i32 arrayKey=payloadEnd(t)+1;
     if (dimensions>TYPE_EDGES) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(arrayKey+2)); }
     if (n==0 || n>MAX_LAYOUT/stride) { fail(400,start(t),finish(arrayKey+2)); }
     if (stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
@@ -1916,8 +1926,8 @@ i32 resolveBase(i32 t, i32 scope, i32 depth, bool payload) {
         }
         if (nodes==255) { typeFailure(NEED_TYPE_CYCLE,start(s+2),finish(io_get(OPERAND,s)-1)); }
         i32 next=depth+1+2*256;
-        if (kind(baseEnd(s+2)+1)==91) {
-            if (nodes==254) { typeFailure(NEED_TYPE_CYCLE,start(s+2),finish(baseEnd(s+2))); }
+        if (kind(payloadEnd(s+2)+1)==91) {
+            if (nodes==254) { typeFailure(NEED_TYPE_CYCLE,start(s+2),finish(payloadEnd(s+2))); }
             next=next+256;
         }
         set(ARITY, s, 1);
@@ -2006,18 +2016,21 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         return addressType(access, item);
     }
     if (kind(t) == INLINE_REF) { return io_get(TYPE_BINDING, t); }
-    if (tagSpelling(t)) { return resolveTag(t, scope, depth); }
     if (sliceKeyword(kind(t))) {
         i32 end = typeEnd(t);
-        i32 item = resolveBase(t + 2, scope, depth, false);
+        i32 item = 0;
+        if (tagSpelling(t+2)) { item=resolveTag(t+2,scope,depth); }
+        else { item=resolveBase(t + 2, scope, depth, false); }
         if (item == VOID) { fail(400, start(t), finish(end)); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
         if (!elementType(item)) { reject(200, t); }
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
         return SLICE_BASE + packElement(item);
     }
-    i32 elem = resolveBase(t, scope, depth, payload);
-    i32 last = baseEnd(t);
+    i32 elem = 0;
+    if (tagSpelling(t)) { elem=resolveTag(t,scope,depth); }
+    else { elem=resolveBase(t, scope, depth, payload); }
+    i32 last = payloadEnd(t);
     if (kind(last + 1) != 91) { return elem; }
     if (kind(last + 2) != INT) { expectedAt(INT,last+2); reject(100, last + 2); }
     if (kind(last + 3) != 93) { expectedAt(93,last+3); reject(100, last + 3); }
@@ -2726,6 +2739,9 @@ void ensureSequence(i32 k) {
         publishSequence(k);
         return;
     }
+    // Emit the element first, before reserving cells for pending rows.
+    i32 leaf=sequenceLeaf(k);
+    if (tagged(leaf)) { ensureSequence(leaf); n=reg(TYPE_COUNT); }
     if (!arrayType(element(k))) { publishSequence(k); return; }
     // Find the first row already in scope. Use only the free end of
     // the existing typedef table for pending parents. Publishing the
@@ -2753,7 +2769,8 @@ void publishSequence(i32 k) {
     if (tagged(k)) { u64 size = layoutCells(k,at()); }
     // A later hoisted matrix may depend on this row. Emit even a
     // reused typedef at file scope before its first dependent array.
-    bool hoist=arrayType(k) && cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
+    bool hoist=(arrayType(k) || (tagged(k) && scalarPayload(k))) &&
+               cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
     if (hoist) {
         if (!newArrayWrapper(k)) { return; }
         put(261);
@@ -2783,6 +2800,7 @@ void publishSequence(i32 k) {
         if (errorType(k) != 0) { typeName(errorType(k)); put(101); line(); }
         /* }p; */ chars(125112059);
         put(125); typeName(k); line();
+        if (hoist) { put(260); }
         return;
     }
     if (sliceType(k)) {
@@ -3389,6 +3407,12 @@ i32 arrayLiteral(i32 hint) {
         if (elem == INT && !untypedNumber(valueType(item))) {
             if (valueType(item)==VOID) { sourceTypeError(item,NEED_VALUE_RESULT); }
             elem = valueType(item);
+            // A constructor stays pending until emit checks the alternative
+            // and payload. Use the contextual row only for its shape. In
+            // an inferred row the first concrete value must come first.
+            if (tagged(itemHint) && (elem==PENDING_TAG || elem==PENDING_TRY)) { elem=itemHint; }
+            if (elem==PENDING_TAG) { untypedConstructor(item); }
+            if (itemHint==0 && tagged(elem)) { itemHint=elem; }
         }
         last = item;
         if (peek() != 44) { break; }
@@ -32715,7 +32739,7 @@ void callbackSignature(i32 s, bool check) {
     expect(41);
     expect(45062);
     if (sliceKeyword(peek()) || peek()==FN) { reject(100, at()); }
-    if (kind(baseEnd(at()) + 1) == 91) { reject(100, baseEnd(at()) + 1); }
+    if (kind(payloadEnd(at()) + 1) == 91) { reject(100, payloadEnd(at()) + 1); }
     i32 resultStart = at();
     i32 ty = readResult(slotType);
     if (interpreting() && ty != VOID) { vmType(ty,resultStart); }
@@ -33776,7 +33800,7 @@ void resolveLayouts(bool define) {
         // Resolve preceding array aliases in declaration order. A later
         // record field must not turn completed rows into a forward chain
         // just because the signature pass has not begun yet.
-        if (!define && peek()==TYPE && kind(baseEnd(at()+3)+1)==91) {
+        if (!define && peek()==TYPE && kind(payloadEnd(at()+3)+1)==91) {
             i32 ignored=namedType(at()+1);
             skipType();
             continue;
@@ -36781,7 +36805,7 @@ void irProfile(i32 first) {
             (kind(i+5)==BOOL || kind(i+5)==ID || numberType(kind(i+5)))) {
             // Match the parser's complete element name, including a
             // module qualifier. Resolution and access checks follow.
-            i32 last=baseEnd(i+5);
+            i32 last=payloadEnd(i+5);
             if (kind(last+1)==62 && kind(last+2)==59) { i=i+1; continue; }
         }
         if (sliceKeyword(k) || viewKeyword(k)) { i = i + 1; continue; }

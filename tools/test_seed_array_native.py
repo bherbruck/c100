@@ -714,6 +714,18 @@ def rejection(folder, env):
         ("E0400", "type A=u8[257];type B=u8[4353];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0400", "type A=u8[257];type B=u8[2305];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0200", "void f(u8[8193] x){} i32 main(){return 42;}"),
+        # Include every discriminant and the wider alternative. A large
+        # declaration may still be checked without materializing a row.
+        ("E0200", "void f(Option<i32>[4097] x){}i32 main(){return 42;}"),
+        ("E0200", "type T=Result<u8,Option<u8>>;void f(T[2731] x){}i32 main(){return 42;}"),
+        ("E0400", "type T=Option<i32>[576460752303423488];i32 main(){return 42;}"),
+        ("E0400", "type T=Option<i32>[0];i32 main(){return 42;}"),
+        ("E0400", "type T=Option<i32>[2];type U=Option<u32>[2];void f(T t){U u=t;}i32 main(){return 42;}"),
+        ("E0400", "i32 main(){auto a=[None,Some(1)];return 42;}"),
+        ("E0400", "i32 main(){Option<i32>[2] a=[None,Some(true)];return 42;}"),
+        ("E0500", "type T=Option<own i32*>[2];i32 main(){return 42;}"),
+        ("E0500", "type T=Option<fn_ref(i32)->i32>[2];i32 main(){return 42;}"),
+        ("E0500", "i32 main(){Option<i32>[2] a=[None,Some(1)];auto b=view_mut(a,0,2);a[1]=None;b[0]=None;return 42;}"),
         ("E0500", "type Row=u8[512];type Grid=Row[2];void f(Grid x){auto y=x;"
                   "auto v=view_mut(y[0],0,1);y[1][0]=7;v[0]=9;}i32 main(){return 0;}"),
         ("E0200", "type Row=u8[1017];void f(Row[2] x){auto a=x;auto b=x;auto c=x;auto d=x;}"

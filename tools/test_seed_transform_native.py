@@ -1357,6 +1357,44 @@ i32 main() {
 """
 
 
+TAG_ROWS = """module batches;
+type Step=Result<Option<u8>,u8>;
+type Pair=Step[2];
+type Values=slice<Result<Option<u8>,u8>>;
+struct Block { u8 before; Pair row; u8 after; };
+u8 lookup(Values row,usize i) {
+    match(row[i]) {
+        Ok(item)=>{match(item){Some(x)=>{return x;}None=>{return 1;}}}
+        Err(e)=>{return e;}
+    }
+}
+void update(slice_mut<Step> row){row[1]=Ok(Some(42));}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0]=13;
+    Block block=Block{before:11,row:[Err(17),Ok(None)],after:19};
+    auto row=&mut block.row;
+    Pair copy=*row;
+    update(view_mut(*row,0,2));
+    #check(lookup(view(copy,0,2),1)==1 && lookup(view(*row,0,2),1)==42);
+    auto ptr=&mut (*row)[0];
+    *ptr=Ok(Some(41));
+    #check(block.before==11 && block.after==19 && lookup(view(copy,0,2),0)==17);
+    dst[0]=lookup(view(block.row,0,2),1);
+    if(src[0]==1) { dst[0]=lookup(view(block.row,0,2),2); }
+    if(src[0]==2) { block.row[1]=Ok(Some(dst[0]+255)); }
+    if(src[0]==3) { #check(false); }
+    if(src[0]==4) { block.row[1]=Err(1/0); }
+    return cast<i32>(dst[0]);
+}
+"""
+
+def tag_row_budget(frames):
+    # Both helpers run before any selected fault. Each slot costs
+    # three logical cells even when its active member uses fewer.
+    peak = max(frames["update"], frames["lookup"])
+    return loan_runner(2 + frames["transform_main"] + peak, (0,6,1,3,2))
+
+
 TAGGED_ARRAYS = """module parray;
 struct Head { i32 count; };
 struct Row { Head head; u8[3] bytes; };
@@ -2200,7 +2238,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
                                             "slot_dispatch", "inline_dispatch", "tag_loans", "rows", "tag_slots",
-                                            "matrix_alias", "inactive"):
+                                            "matrix_alias", "inactive", "tag_rows"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2755,6 +2793,7 @@ def main():
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
+        probe(tmp, args, "tag_rows", TAG_ROWS, tag_row_budget)
         probe(tmp, args, "parray", TAGGED_ARRAYS, tagged_array_budget)
         probe(tmp, args, "tagtable", TAGGED_TABLE, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "nested", NESTED_TAGS, nested_budget)
