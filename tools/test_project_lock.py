@@ -78,7 +78,8 @@ with tempfile.TemporaryDirectory(prefix='locks "offline" ') as folder:
         shutil.copytree(CC.parent.parent / "std", install / "std")
         utilities = work / "writer tools"
         utilities.mkdir()
-        for name in ("mkdir", "mktemp", "cp", "cmp", "mv", "rm", "cat"):
+        # Single-file lock publication checks the source and destination with stat.
+        for name in ("mkdir", "mktemp", "cp", "cmp", "mv", "rm", "cat", "stat"):
             (utilities / name).symlink_to(shutil.which(name))
         WRITER = dict(OFFLINE, PATH=str(utilities))
     else:
