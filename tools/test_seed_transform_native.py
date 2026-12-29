@@ -745,7 +745,7 @@ int test_runner(void) {
 
 
 LOCAL_LOANS = """module local;
-i32 plus(i32* x) { return *x + 1; }
+i32 plus(i32* x) { i32 n = *x; return *(&n) + 1; }
 void advance(mut i32* ptr, i32 step) { *ptr = *ptr + step; }
 i32 descend(mut i32* remaining) {
     if (*remaining == 0) { return 42; }
@@ -765,10 +765,11 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
     i32 added = plus(alias);
     auto exclusive = &mut value;
     *exclusive = added;
-    advance(exclusive, 1);
+    i32 step = 1;
+    advance(exclusive, *(&mut step));
     auto final = &value;
     auto read = fn[final]() -> i32 { return *final; };
-    #check(src[0] != 2);
+    #check(src[0] != 2 && *(&value) == 42);
     dst[0] = cast<u8>(read());
     return value;
 }
@@ -808,6 +809,7 @@ int test_runner(void) {
 
 SCALAR_LOANS = """module mixed;
 enum State { Idle, Ready };
+i32 reset(i32 old, mut i32* target) { *target = 0; return old; }
 void publish(mut bool* flag, mut State* state) {
     *flag = true;
     *state = State.Ready;
@@ -819,6 +821,9 @@ i32 main() {
     auto valid = &ok;
     auto ready = &status;
     #check(*valid && *ready == State.Ready);
+    #check(*(&ok) && *(&mut status) == State.Ready);
+    i32 old = 41;
+    #check(reset(*(&((old))), &mut old) == 41 && old == 0);
     i32 value = 41;
     auto p = &value;
     return *p + 1;
@@ -1837,6 +1842,10 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0500", "i32* f(){i32 x=41;return &x;}"),
         ("E0500", "void both(mut i32* a, mut i32* b){}i32 f(){i32 x=1;both(&mut x,&mut x);return x;}"),
         ("E0500", "i32 get(i32* a, mut i32* b){return *a+*b;}i32 f(){i32 x=1;return get(&x,&mut x);}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&mut x;return *(&x)+*p;}"),
+        ("E0500", "i32 f(){i32 x=1;auto p=&x;return *(&mut x)+*p;}"),
+        ("E0500", "i32 get(mut i32* a,i32 n){return n;}i32 f(){i32 x=1;return get(&mut x,*(&x));}"),
+        ("E0400", "i32 f(){i32 x=1;*(&mut x)=9;return x;}"),
         ("E0400", "i32 f(){i32 x=1;auto p=&x;*p=9;return x;}"),
         ("E0400", "i32 f(){i32 x=1;auto p=&x;return cast<i32>(p);}"),
         ("E0700", "i32 f(){auto x=[1,2];auto p=&x[0];return *p;}"),

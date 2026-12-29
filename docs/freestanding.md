@@ -272,13 +272,14 @@ that reads the live binding before forwarding to the checked function.
 The direct profile excludes functions stored directly as tag payloads,
 arrays of arrays, allocation, borrows of aggregates, fields or indexed
 elements, reborrows such as `&*p`, floating point, workers and tasks.
-Use a binding to dereference a loan. The standalone frontend still
-rejects an immediate dereference such as `*(&x)`.
+An immediate read such as `*(&x)` or `*(&mut x)` copies the value before
+the next operand. To write through a loan, bind it to a name first.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
 A scalar loan occupies one cell. Taking an address charges both the
 address of the source binding and the result of the unary expression.
+An immediate read still pays both costs and one cell for the loaded value.
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
 A thin function occupies one cell. An indirect call evaluates its target

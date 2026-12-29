@@ -51,6 +51,8 @@ def fixtures():
     yield ("module heap; struct Empty{}; i32 main(){auto p=alloc(Empty{});"
            "auto v=*p;free(p);return 42;}"), 42
     yield PACKED, 42
+    yield scalar.IMMEDIATE, 42
+    yield scalar.IMMEDIATE_TRAP, b"T0006"
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42
     yield scalar.THIN_TRAP, b"T0004"
