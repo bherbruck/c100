@@ -2430,11 +2430,11 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
             convert = f"B{depth} convert(A{depth} x){{return x;}}"
             data = ("module ranks;" + rows + convert + main).encode()
             assert bool(run(stream, mode, data=data, status=int(depth > 254))) == (depth == 254)
-        for width in (1024, 1025, 2047, 2048, 2049):
+        for width in (1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097):
             rows = f"type Row=u8[{width}];type Table=Row[2];"
             put = "void put(mut Table* p){(*p)[1][0]=42;}"
             data = ("module sizes;" + rows + put + main).encode()
-            assert bool(run(stream, mode, data=data, status=int(width > 2048))) == (width <= 2048)
+            assert bool(run(stream, mode, data=data, status=int(width > 4096))) == (width <= 4096)
 
     # A shared child on both branches must not trigger 2**48 visits.
     aliases = "module tags;type X0=i32;" + "".join(

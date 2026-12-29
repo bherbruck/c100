@@ -576,6 +576,26 @@ i32 main(){{return run([{values}]);}}
     yield "full_width_value", source, 42
     yield "full_width_guard", source.replace("x[4095]=42", "x[4096]=1/0"), ("T0006", "x[4096]")
 
+    # Keep the five high bits distinct when the low byte is identical.
+    # The last partial group still consumes one whole storage word.
+    ranks = "".join(f"type R{i}=u8[{1+i*256}];usize n{i}(R{i}* p){{return (*p).len;}}" for i in range(32))
+    values = ",".join(str(i % 256) for i in range(7937))
+    source = f"""module upper;
+{ranks}
+type Full=u8[8192];
+type Limit=Option<Full>;
+void accept(Result<Limit,Full> value){{}}
+i32 run(R31 a){{
+    #check(n31(&a)==7937 && a[7935]==255 && a[7936]==0);
+    auto v=view_mut(a,7935,7937);
+    v[1]=42;
+    return cast<i32>(v[1]);
+}}
+i32 main(){{return run([{values}]);}}
+"""
+    yield "upper_value", source, 42
+    yield "upper_guard", source.replace("v[1]=42", "v[2]=1/0"), ("T0006", "v[2]")
+
 
 def cases():
     yield from scoped_arrays()
@@ -691,8 +711,9 @@ def rejection(folder, env):
         ("E0200", f"i32 main(){{u16[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
         ("E0200", "void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}i32 main(){return 42;}"),
         ("E0400", "type A=u8[769];type B=u8[1793];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
+        ("E0400", "type A=u8[257];type B=u8[4353];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
         ("E0400", "type A=u8[257];type B=u8[2305];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
-        ("E0200", "void f(u8[4097] x){} i32 main(){return 42;}"),
+        ("E0200", "void f(u8[8193] x){} i32 main(){return 42;}"),
         ("E0500", "type Row=u8[512];type Grid=Row[2];void f(Grid x){auto y=x;"
                   "auto v=view_mut(y[0],0,1);y[1][0]=7;v[0]=9;}i32 main(){return 0;}"),
         ("E0200", "type Row=u8[1017];void f(Row[2] x){auto a=x;auto b=x;auto c=x;auto d=x;}"
