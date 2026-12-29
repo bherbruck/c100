@@ -51,7 +51,7 @@ help_text() {
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
         'c100 eval FILE FUNCTION [--root DIR] [--locked PIN] [ARG ...] [--fuel N]' \
-        'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] [--json]' \
+        'c100 prove --project DIR --entry [--async NAME] [--locked PINS] [--strict] [--timeout 0] [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove FILE --exhaustive NAME [--strict] [--timeout MS] [--json] [--root DIR] [--locked PIN]' \
         'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
@@ -421,6 +421,7 @@ directory_names() {
 }
 project=
 entries=
+proof_task=
 lock_task=
 # An explicit project profile selects the lock writer and lowering pass.
 # The receipt and inventory checks are shared with ordinary applications.
@@ -467,7 +468,11 @@ case $actions in
                     fail 'no .c100 tests or invalid test inventory' ;;
         esac
         if [ "$project" = 157 ]; then
-            proof_options=$actions
+            proof_options=$input_end
+            if [ "$actions" != "$proof_options" ]; then
+                pick "${actions%% *}" "$@"
+                proof_task=$selected
+            fi
             actions=157
         fi
         total=0
@@ -916,7 +921,8 @@ entry_proof_pass() {
         [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
         locked=1
     fi
-    compile --prove-entry "$locked" "$proof_options" "$source" "$root" "$bin/.." || {
+    compile --prove-entry "$locked" "$proof_options" "$source" "$root" "$bin/.." \
+        ${proof_task:+"$proof_task"} || {
         if [ "$?" = 1 ]; then printf '\003'; fi
         exit 2
     }
@@ -938,7 +944,15 @@ text_proof() {
 }
 case $actions in
     157)
-        case $proof_options in
+        case ${proof_task:+task}$proof_options in
+            task0) proof_options=@; joined_proof; exit 0 ;;
+            task1) proof_options=A; joined_proof; exit 0 ;;
+            task2) proof_options=B; joined_proof; exit 0 ;;
+            task3) proof_options=C; joined_proof; exit 0 ;;
+            task4) proof_options=P ;;
+            task5) proof_options=Q ;;
+            task6) proof_options=R ;;
+            task7) proof_options=S ;;
             0|1|2|3) joined_proof; exit 0 ;;
             4) proof_options=D ;;
             5) proof_options=E ;;

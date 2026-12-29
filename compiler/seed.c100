@@ -23707,11 +23707,21 @@ bool coreJson() {
     return io_mode()==CHECK_JSON && io_async(-2,0)>=84 && io_async(-2,0)<=87;
 }
 
+// Entry proof options @..C (JSON) and P..S (text) require a named
+// task. Keep the low two bits for strict and expired on both routes.
+bool taskInventory() {
+    if (io_mode()!=PROVE_ENTRY) { return false; }
+    i32 option=io_async(-2,2);
+    return (option>=64 && option<=67) || (option>=80 && option<=83);
+}
+
 // X/Y select an async root in an unlocked/locked project. The task
 // name is a fourth field after the entry and both display roots.
 bool taskJson() {
     return io_mode()==CHECK_JSON && (io_async(-2,0)==88 || io_async(-2,0)==89);
 }
+
+bool namedTask() { return taskJson() || taskInventory(); }
 
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
@@ -23723,7 +23733,7 @@ bool jsonArgs() {
 
 bool jsonFieldArgs(i32 i,i32 size) {
     i32 fields=0;
-    bool task=taskJson();
+    bool task=namedTask();
     while (i<size) {
         i32 c=io_async(-2,i);
         if (task && fields==3 && c!=0 && letter(c)==0 &&
@@ -27955,7 +27965,7 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     }
     if (reg(SELECT_TASK) == 1 && reg(MODULE_ID) == 1 && count == 0 &&
         (k == I32 || k == U32)) {
-        if (taskJson()) {
+        if (namedTask()) {
             if (diagnosticSelector(s)) { save(TASK_ENTRY,s); }
         } else { if (io_async(start(s),finish(s))==1) { save(TASK_ENTRY,s); } }
     }
@@ -29632,6 +29642,7 @@ bool docRequest() {
         if (n<4 || io_async(-2,3)!=0) { return false; }
         i32 option=io_async(-2,2);
         if (option>=48 && option<=54) { return n==4 || jsonArgs(); }
+        if (taskInventory()) { return n>4 && jsonArgs(); }
         return option>=68 && option<=78 && option!=75 && n>4 && jsonArgs();
     }
     if (n>264) { return false; }
@@ -60780,7 +60791,7 @@ void irPrelude() {
 void compile(i32 profileFirst,i32 profileStop) {
     if (irMode() && !irTransform()) { irProfile(1); }
     if (interpreting()) { vmProfile(profileFirst,profileStop); }
-    if (taskJson()) { save(SELECT_TASK,1); }
+    if (namedTask()) { save(SELECT_TASK,1); }
     else { save(SELECT_TASK,io_async(0,0)); }
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
@@ -60870,7 +60881,7 @@ void compile(i32 profileFirst,i32 profileStop) {
     provePolls();
     proveTermination();
     if (inventoryMode()) {
-        if (io_mode()==PROVE_ENTRY && !libraryInventory() && io_async(-2,2)<76) {
+        if (io_mode()==PROVE_ENTRY && !libraryInventory() && !taskInventory() && io_async(-2,2)<76) {
             if (reg(ENTRY)==0) { fail(301,0,0); }
             if (asyncDecl(reg(ENTRY))) { fail(400,0,0); }
         }

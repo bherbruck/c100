@@ -413,6 +413,76 @@ def entry(cli, zero, trace):
     assert not report(cli, *command, "--json", status=2)["ok"]
 
 
+def async_entry(cli, zero, trace):
+    """A task selects the checked entry, never a subset of the obligations."""
+    root = work / "async proof $ project"
+    root.mkdir()
+    source, dep = root / "main.c100", root / "helper.c100"
+    pins = work / "async locks"
+    cmd = ("prove", "--project", root, "--entry")
+    task = ("--async", "root_1")
+    locked = ("--locked", pins)
+    missing = report(cli, *cmd, *task, "--json", status=2)
+    assert not missing["diagnostics"] and "inventory" not in missing
+    app = """module app;
+import helper;
+async i32 root_1(){await yield_now(); #check(false); return helper.get();}
+async u32 other(){return 8;}
+async i32 arg(i32 x){return x;}
+async bool flag(){return true;}
+i32 plain(){return 3;}
+"""
+    helper = "module helper; pub i32 get(){#check(true);return 9;} pub async i32 hidden(){return 1;}"
+    source.write_text(app)
+    dep.write_text(helper)
+    run(cli, "lock", "--project", root, "--entry", *task, "-o", pins, offline=False)
+    assert report(cli, *cmd, "--json", status=1)["diagnostics"][0]["code"] == "E0301"
+    single = ("prove", source, "--root", root)
+    for flags in ((), ("--strict",), ("--timeout", "0"), ("--strict", "--timeout", "0")):
+        status = int("--strict" in flags)
+        direct = report(cli, *cmd, *task, *flags, "--json", status=status, quiet=True,
+                        trace=trace and not flags)
+        assert direct == report(cli, *cmd, *locked, *flags, "--json", "--async", "other",
+                                status=status, quiet=True)
+        ref = report(zero, *single, *flags, "--json", status=status)
+        assert sites(direct) == sites(ref) and occurrences(direct) == occurrences(ref)
+        for key in ("revision", "diagnostics", "strict", "timeout"):
+            assert direct[key] == ref[key]
+        text = run(cli, *cmd, *flags, *task, *locked, status=status)
+        assert text == run(zero, *single, *flags, status=status)
+        assert b"async functions" in text
+    for bad in (("--async",), ("--async", ""), ("--async", "helper.hidden"), (*task, *task),
+                ("--async", "1name"), (*task, "--input-hex", "ff"), (*task, "--stdin")):
+        assert not run(cli, *cmd, *bad, status=2)
+    assert not run(cli, "prove", "--project", root, *task, "--entry", "--json", status=2)
+    assert not run(cli, "prove", "--project", root, *SCAN, *task, status=2)
+    assert not run(cli, *single, *task, "--json", status=2)
+    source.write_text(app + "i32 main(){return 0;}")
+    for name in ("absent", "hidden", "arg", "flag", "plain"):
+        rejected = report(cli, *cmd, "--async", name, "--json", *locked, status=1)
+        assert rejected["diagnostics"][0]["code"] == "E0400" and "inventory" not in rejected
+        assert not run(cli, *cmd, *locked, "--async", name, status=1)
+    source.write_text(app)
+    dep.write_text(helper.replace("return 9", "return missing"))
+    stale = report(cli, *cmd, "--json", *task, *locked, status=1)
+    assert stale["diagnostics"][0]["code"] == "E0304" and "inventory" not in stale
+    assert not run(cli, *cmd, *locked, *task, status=1)
+    diag, = report(cli, *cmd, "--json", *task, status=1)["diagnostics"]
+    assert diag["code"] == "E0301" and Path(diag["file"]) == dep
+    assert dep.read_bytes()[diag["start"]:diag["end"]] == b"missing"
+
+    # The extra field is mandatory only for task-specific selectors.
+    stream = cli.with_name("c100-ir")
+    script = 'exec "$@" < "$ENTRY" 3< "$ROOT" 4< "$STD"'
+    for mode, fields in (("@", ()), ("P", ("",)), ("A", ("0bad",)), ("S", ("a.b",)),
+                         ("@", ("root_1", "other")), ("0", ("root_1",)), ("D", ("root_1",))):
+        proc = subprocess.run(["/bin/sh", "-c", script, "raw", stream, "--prove-entry",
+                               "0", mode, source, root, cli.parent.parent, *fields],
+                              env=dict(OFFLINE, ENTRY=source, ROOT=root, STD=cli.parent.parent),
+                              capture_output=True, timeout=10)
+        assert proc.returncode == 2 and not proc.stdout, (mode, fields, proc)
+
+
 def foreign_entry(cli, zero, trace):
     """A valid dependency lock cannot authorize an unmodeled foreign call."""
     root = work / "foreign entry"
@@ -567,6 +637,7 @@ if __name__ == "__main__":
         entry_inputs(opts.cli.resolve(), opts.zero.resolve())
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
+        async_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         foreign_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         coverage(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         assert not (work / "proof").exists() and not (work / "invoked").exists()
