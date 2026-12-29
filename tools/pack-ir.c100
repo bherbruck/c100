@@ -2149,18 +2149,29 @@ isize liveFetch(isize ready,isize iface,isize role,isize required,isize derive,
 // launcher descriptors. Only a project may select an async entry here.
 type ServerSlot = fn(usize stack,usize index)->bool;
 type PublishServer = fn(usize role,usize name)->void;
+type CaptureDerived = fn(usize stack,usize offset)->void;
 bool startServer(usize stack,usize argc,usize watch,usize file,
                  ServerSlot proof,TaskOption matches,ArgumentWord word,
                  ArgumentByte fetch,ServerSlot compiler,ServerSlot linker,
-                 ServerSlot stage,StageProof observe,PublishServer publish) {
+                 ServerSlot stage,StageProof observe,PublishServer publish,CaptureDerived derive) {
     if (stack==0 || watch>1 || file>1 || argc<3+file || argc>8+file) { return false; }
     usize count=argc-file;
-    if (count!=3 && count!=5 && count!=6 && count!=8) { return false; }
-    if (count==6 || count==8) {
-        if (!proof(stack,argc-4)) { return false; }
+    // Explicitly distinguish a two-word derivation request from a
+    // supplied certificate. Never derive after a failed artifact check.
+    if ((count==5 || count==7) && matches(stack,argc-1,64)) {
+        usize selector=word(stack,argc);
+        if (selector==0 || fetch(selector,0)==0) { return false; }
+        derive(stack,argc-3);
+        count=count-2;
+    } else {
+        if (count==6 || count==8) {
+            if (!proof(stack,argc-4)) { return false; }
+            count=count-3;
+        }
     }
+    if (count!=3 && count!=5) { return false; }
     usize name=0;
-    if (count==5 || count==8) {
+    if (count==5) {
         usize first=file+4;
         if (matches(stack,first,4)) { // --async
             if (file!=0) { return false; }
@@ -3942,7 +3953,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==89) { ints=2; limit=3; }
     if (index==90 || index==91) { ints=2; limit=12; }
     if (index==92) { ints=5; limit=14; }
-    if (index==93) { ints=4; limit=13; }
+    if (index==93) { ints=4; limit=14; }
     if (index==94) { ints=3; limit=7; }
     if (index==95) { ints=1; limit=2; }
     if (index==96) { ints=4; limit=8; }
