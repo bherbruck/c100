@@ -6377,6 +6377,100 @@ i32 guardSummary() {
     return io_finish();
 }
 
+// Entry publication consumes the raw output from GNU stat. Validate
+// before passing any bytes through a shell variable, which cannot hold
+// embedded NULs. Numeric timestamps retain all nine fractional digits.
+i32 entryTime(i32 p) {
+    if (io_read(p)==45) { p=p+1; }
+    p=scheduleNumber(p,9223372036854775807);
+    if (p<0 || io_read(p)!=46) { return -1; }
+    i32 stop=p+10;
+    p=p+1;
+    while (p<stop) {
+        if (!caseDigit(io_read(p))) { return -1; }
+        p=p+1;
+    }
+    return p;
+}
+
+// %d %i %f for a directory. Files add %h %s %.9Y %.9Z. On Linux
+// the first mode nibble is 4 for directories and 8 for regular files.
+// Only the destination must have one link. An installed executable
+// can itself be hard linked, but must have nonempty content.
+i32 entryStamp(i32 p,bool directory,bool destination) {
+    p=scheduleNumber(p,18446744073709551615);
+    if (p<0 || io_read(p)!=32 || io_read(p+1)==48) { return -1; }
+    p=scheduleNumber(p+1,18446744073709551615);
+    if (p<0 || io_read(p)!=32 || !scheduleHex(p+2,p+5)) { return -1; }
+    if (directory) {
+        if (io_read(p+1)!=52 || io_read(p+5)!=10) { return -1; }
+        return p+6;
+    }
+    if (io_read(p+1)!=56 || io_read(p+5)!=32) { return -1; }
+    p=p+6;
+    if (io_read(p)==48 || (destination && (io_read(p)!=49 || io_read(p+1)!=32))) { return -1; }
+    p=scheduleNumber(p,4294967295);
+    if (p<0 || io_read(p)!=32 || (!destination && io_read(p+1)==48)) { return -1; }
+    p=scheduleNumber(p+1,9223372036854775807);
+    if (p<0 || io_read(p)!=32) { return -1; }
+    p=entryTime(p+1);
+    if (p<0 || io_read(p)!=32) { return -1; }
+    p=entryTime(p+1);
+    if (p<0 || io_read(p)!=10) { return -1; }
+    return p+1;
+}
+
+// Each snapshot starts with two flags (locked, existing output), then
+// the requested parent, held parent, root and optional lock directory,
+// three compiler executables and the optional destination, followed by
+// '+' only when all probes completed. Directory times and sizes can
+// legitimately change when creating scratch space under the parent.
+i32 entrySnapshot(i32 p) {
+    i32 locked=io_read(p);
+    i32 existing=io_read(p+1);
+    if ((locked!=48 && locked!=49) || (existing!=48 && existing!=49)) { return -1; }
+    i32 parent=p+2;
+    i32 held=entryStamp(parent,true,false);
+    if (held<0 || !sameRange(parent,held,held)) { return -1; }
+    p=entryStamp(held+(held-parent),true,false);
+    if (p<0) { return -1; }
+    if (locked==49) {
+        if (sameRange(parent,held,p)) { return -1; }
+        p=entryStamp(p,true,false);
+        if (p<0) { return -1; }
+    }
+    i32 i=0;
+    while (i<3) {
+        p=entryStamp(p,false,false);
+        if (p<0) { return -1; }
+        i=i+1;
+    }
+    if (existing==49) {
+        p=entryStamp(p,false,true);
+        if (p<0) { return -1; }
+    }
+    if (io_read(p)!=43) { return -1; }
+    return p+1;
+}
+
+// NUL Z B snapshot returns only a validated snapshot. NUL Z F saved
+// NUL current returns N (no clobber) or R (replace unchanged file).
+i32 entryPublication() {
+    i32 stop=entrySnapshot(3);
+    if (stop<0) { return 2; }
+    if (io_read(2)==66 && io_read(stop)== -1) {
+        copyRange(3,stop);
+        return io_finish();
+    }
+    i32 current=stop+1;
+    if (io_read(2)!=70 || io_read(stop)!=0 || !sameRange(3,stop,current) ||
+        io_read(current+(stop-3))!= -1) { return 2; }
+    if (io_read(4)==48) { put(78); }
+    else { put(82); }
+    return io_finish();
+}
+
+
 // Strict certificate rejection before issuer or scanner selection.
 // The inventory compiler emitted its own diagnostics and returned 1.
 // Retain the schema, revision and exact diagnostic array, including
@@ -6510,6 +6604,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(false); }
         if (io_read(0)==0 && io_read(1)==78) { return batchSummary(true); }
         if (io_read(0)==0 && io_read(1)==84) { return scheduleReport(); }
+        if (io_read(0)==0 && io_read(1)==90) { return entryPublication(); }
         if (io_read(0)==0 && io_read(1)==72) { return guardReceipt(); }
         if (io_read(0)==0 && io_read(1)==85) { return guardSummary(); }
         if (io_read(0)==0 && io_read(1)==86) { return lockReceipts(false); }
