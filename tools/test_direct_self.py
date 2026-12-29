@@ -24,7 +24,8 @@ def publication_manifest(install, original):
     programs = sorted(str(p) for p, (_, executable) in original.items() if executable)
     data = sorted(str(p) for p, (_, executable) in original.items() if not executable)
     assert programs == ["bin/c100", "bin/c100-fmt", "bin/c100-ir", "bin/c100-lsp", "bin/c100-plan"]
-    assert len(data) == 110 and programs + data == sorted(programs + data)
+    assert len(data) == 112 and {"std/workers.c100", "examples/lanes.c100"} <= set(data)
+    assert programs + data == sorted(programs + data)
     expected = b"".join(f"{mode} {NAME}/{name}\n".encode()
                         for mode, entries in (("+", programs), ("-", data)) for name in entries)
 
