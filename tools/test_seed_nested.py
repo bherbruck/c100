@@ -273,6 +273,13 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
                 path.write_text("module demo;" + decl + "i32 main(){return 0;}")
                 compare(path, out, 0)
 
+    # A record field may now hold a fixed array of tagged values.
+    # Keep the original declaration and exercise a real projection.
+    rows = "type Item=Option<i32>;struct S{Item[1] values;};"
+    path.write_text("module demo;" + rows + "i32 main(){S s=S{values:[Some(42)]};"
+                    "match(s.values[0]){Some(x)=>{return x;}None=>{return 1;}}}")
+    compare(path, out)
+
     # Larger aggregate sizes, fields with unsupported storage and
     # unsupported proof requests fail before publishing C.
     for decl, code in [
@@ -283,7 +290,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
         (unused + "void take(S x){}", "E0200"),
         (unused + aliases + "void take(X31 x){}", "E0200"),
         (copies.replace("256", "2041"), "E0200"),
-        ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
+        (rows.replace("[1]", "[8193]") + "void take(S x){}", "E0200"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
     ]:
         path.write_text("module demo;" + decl + "i32 main(){return 0;}")
