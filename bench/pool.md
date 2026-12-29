@@ -214,3 +214,55 @@ Reuse cut warm median time by 89% for tiny, 83% for copy and 19%
 for geometry. Serial won each single-CPU comparison. First calls varied
 widely and geometry's warm p95 increased from 4.85 to 6.18 ms. This
 run leaves multicore speedup and tail latency under load open.
+
+### Paired affinity and tail latency
+
+`pool_affinity.py` runs each full O2 executable from the five-policy set
+on the first CPU and on all three CPUs of the supplied mask. Both runs
+use the same executable bytes. Each round shuffles workloads and
+randomizes the order within each pair. The first pair for each executable
+warms the host and is discarded. Every invocation starts a fresh process,
+checks all outputs, and records the first map separately.
+
+```sh
+python3 bench/pool.py --stream build/c100-ir --threads --thread-startup \
+  --folder build/teams
+taskset -c 0-2 python3 bench/pool_affinity.py --folder build/teams \
+  --output build/pool-affinity.json --trials 9
+```
+
+The [paired observations](pool-affinity.json) use compiler `a82d8e7e`
+and LLVM 19.1.7. For each workload and policy the table reports pooled
+warm median and p95 in microseconds from nine processes per mask
+(900 maps per mask, or 180 for geometry). CPU usage counts child
+user and system time divided by total elapsed time over whole process
+runs, including startup and shutdown. A value over one indicates
+concurrent CPU use. The throttle count records runs during which the
+shared cgroup reported any quota throttling. These counts apply to
+the group, so they cannot attribute individual delays to a worker.
+
+| Workload | Policy | Median / p95, one CPU | Median / p95, three CPUs | CPU usage, three | Throttled, three |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Tiny | Serial | 0.11 / 0.11 | 0.11 / 0.14 | 0.02 | 1/9 |
+| Tiny | Fresh | 44.46 / 3883.71 | 49.67 / 7941.85 | 0.05 | 6/9 |
+| Tiny | Reused | 4.60 / 3942.77 | 7.83 / 11953.47 | 0.01 | 4/9 |
+| Copy | Serial | 0.19 / 0.20 | 0.19 / 0.19 | 0.05 | 0/9 |
+| Copy | Fresh | 45.57 / 4024.55 | 52.04 / 7547.64 | 0.06 | 6/9 |
+| Copy | Reused | 6.44 / 3883.17 | 7.93 / 6656.27 | 0.02 | 5/9 |
+| Geometry | Serial | 234.97 / 14598.90 | 234.94 / 732.37 | 0.14 | 2/9 |
+| Geometry | Fresh | 314.62 / 5016.27 | 439.81 / 13139.98 | 0.08 | 7/9 |
+| Geometry | Reused | 262.46 / 8090.52 | 2735.62 / 11457.59 | 0.06 | 6/9 |
+
+The host allowed four CPU-seconds per second across five logical CPUs.
+Of the 135 measured processes on each mask, 62 on one CPU and 77 on
+three overlapped a cgroup throttling event. This includes both process
+backends, whose results are also in the JSON. Even the serial geometry
+p95 varied from 14.60 ms to 0.73 ms across masks.
+
+With three CPUs available, reused geometry workers took longer in all
+nine paired comparisons of within-process warm medians. Those medians
+ranged from 387 to 4,287 µs, with CPU use averaging only 0.06 cores
+over the process runs. This is a contention result. It does not establish
+scaling on idle cores or support a worker selection threshold. Rerun on
+reserved, separately pinned cores with sufficient dedicated quota before
+using the tails for a latency budget.
