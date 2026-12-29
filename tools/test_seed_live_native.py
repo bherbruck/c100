@@ -1143,6 +1143,36 @@ def failures(exe, source, tools):
     assert not result["ok"] and result["diagnostics"][0]["code"] == "E0400"
 
 
+def tool_pins(exe, source, tools):
+    """Reject before execution and release each refused descriptor once."""
+    source.write_text("module pin;i32 main(){return 42;}")
+    args = native(exe, source, tools)
+    trace = shutil.which("strace")
+    with tempfile.TemporaryDirectory(dir=source.parent) as scratch:
+        log = Path(scratch) / "pin"
+        plain = Path(scratch).resolve() / "data"
+        plain.write_text("data")
+        plain.chmod(0o644)
+        for index in (3, 4):
+            for fault in ("nonexec", "directory", "stat"):
+                command = args.copy()
+                prefix = [trace, "-qq", "-s", "256", "-e",
+                          "trace=open,fstat,close,execveat", "-o", log]
+                if fault == "stat":
+                    prefix.extend(["-e", f"inject=fstat:error=EIO:when={index-2}"])
+                else:
+                    command[index] = plain if fault == "nonexec" else plain.parent
+                assert batch(prefix + command, "", 2) == []
+                data = log.read_text()
+                assert "execveat(" not in data, data
+                opened = re.findall(r"^open\(.*O_CLOEXEC.*O_PATH.*= (\d+)$", data, re.M)
+                assert len(opened) == 2, data
+                fd = opened[index-3]
+                assert len(re.findall(rf"^close\({fd}\)\s+= 0$", data, re.M)) == 1, data
+                if fault == "stat":
+                    assert re.search(rf"^fstat\({fd},.*EIO.*INJECTED", data, re.M), data
+
+
 def launch_grants(exe, source, tools):
     """Trace tool descriptor grants, interrupted reaping and failed setup."""
     trace = shutil.which("strace")
@@ -1809,7 +1839,6 @@ make:
   br label %skip
 skip:
   %compiled = phi i1 [true, %compile], [%built, %make]""")
-    altered = altered.replace(b"[%compiled, %compile]", b"[%compiled, %skip]")
     _, exe = compile_module(folder, "missing-patch", altered, 0, tools)
     source = folder / "missing.c100"
     source.write_text("module m;i32 tick(i32 n){return n+1;}")
@@ -1833,8 +1862,7 @@ def publication_faults(module, folder, tools):
     # comment on the candidate. Preserve the real compiler, linker and
     # packet transport, including the attempted publication on recovery.
     hook = b"define internal i32 @native_step(i32 %action, i32 %a, i32 %b) {\nentry:\n"
-    probe = b"%slot = getelementptr i32, ptr @native_probe, i32 %a\n  "
-    word = probe + b"%value = load i32, ptr %slot\n  ret i32 %value\nbad:"
+    word = b"%value = trunc i64 %reply to i32\n  ret i32 %value"
     assert module.count(hook) == module.count(word) == 1
     altered = module.replace(hook, hook + b"""  %selector = call i32 @io_read(i32 0, i32 2)
   %injected = icmp eq i32 %action, %selector
@@ -1846,14 +1874,17 @@ def publication_faults(module, folder, tools):
   %second = icmp eq i32 %selector, 56
   %selected = select i1 %imageseal, i1 %second, i1 %injected
   br i1 %selected, label %bad, label %continue
+bad:
+  ret i32 0
 continue:
-""").replace(word,probe + b"""%original = load i32, ptr %slot
+""").replace(word,b"""%original = trunc i64 %reply to i32
   %which = sub i32 %selector, 65
-  %damage = icmp eq i32 %which, %a
+  %reading = icmp eq i32 %action, 55
+  %target = icmp eq i32 %which, %a
+  %damage = and i1 %reading, %target
   %mask = zext i1 %damage to i32
   %value = xor i32 %original, %mask
-  ret i32 %value
-bad:""")
+  ret i32 %value""")
     _, exe = compile_module(folder, "publication-faults", altered, 0, tools)
     source = folder / "trial.c100"
     def write(marker, value):
@@ -4249,6 +4280,7 @@ def exercise(exe, folder, tools):
     sequences(exe, source, tools)
     replace(exe, source, tools)
     failures(exe, source, tools)
+    tool_pins(exe, source, tools)
     launch_grants(exe, source, tools)
     trace(exe, source, tools)
     guarded(exe, source, tools)
