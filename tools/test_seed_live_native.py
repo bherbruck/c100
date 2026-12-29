@@ -340,11 +340,33 @@ def nested_float_reload(exe, source, tools):
             assert ask("call main")["value"] == 47
 
 
+def propagated_float_reload(exe, source, tools):
+    from test_seed_float import PROPAGATED
+    for args in ([exe, "--live", source], native(exe, source, tools)):
+        source.write_text(PROPAGATED)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            for bad, code in (("auto extra=abs(Some(-2.0)?);", "E0400"),
+                              ("i32 extra=abs(Some(2)?);", "E0400"),
+                              ("auto extra=finite(Some(-2.0)?);", "E0400"),
+                              ("auto extra=fma(1,None?,2);", "E0400"),
+                              ("auto p=alloc(1);Small extra=abs(None?);free(p);", "E0500")):
+                mark = "Small a=abs(Some(-2.0)?);"
+                source.write_text(PROPAGATED.replace(mark, bad + mark))
+                row = ask("reload 1")
+                assert not row["ok"] and row["revision"] == 1 and row["diagnostics"][0]["code"] == code, row
+                assert ask("call main")["value"] == 42
+            source.write_text(PROPAGATED.replace("x,Ok(7)?", "x,Ok(8)?"))
+            assert ask("reload 1")["revision"] == 2
+            assert ask("call main")["value"] == 43
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
     floating_constants(exe, source, tools)
     nested_float_reload(exe, source, tools)
+    propagated_float_reload(exe, source, tools)
     floating_calls(exe, source, tools)
     floating_relocation(exe, source, tools)
     float_record_relocation(exe, source, tools)

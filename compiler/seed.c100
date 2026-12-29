@@ -3438,8 +3438,8 @@ i32 commonType(i32 t,i32 a,i32 z,i32 hint,i32 groups,i32 prior) {
     }
     if (tagged(x) || tagged(y) || x == PENDING_TAG || y == PENDING_TAG) { reject(400, t); }
     if (x == PENDING_TRY || y == PENDING_TRY) {
-        if (y == PENDING_TRY && scalar(x)) { return x; }
-        // Arithmetic may receive an integer hint from an enclosing slot.
+        if (y == PENDING_TRY && (scalar(x) || x==PENDING_FMA)) { return x; }
+        // Arithmetic may receive a numeric hint from an enclosing slot.
         // Comparisons have no such hint, so a pending left side is invalid.
         if (precedence(kind(t)) >= 5) { return PENDING_TRY; }
         reject(400, t);
@@ -3608,7 +3608,8 @@ i32 arrayLiteral(i32 hint) {
             // and payload. Use the contextual row only for its shape. In
             // an inferred row the first concrete value must come first.
             if (tagged(itemHint) && (elem==PENDING_TAG || elem==PENDING_TRY)) { elem=itemHint; }
-            if (elem==PENDING_TAG) { untypedConstructor(item); }
+            if (elem==PENDING_TRY && scalar(itemHint)) { elem=itemHint; }
+            if (elem==PENDING_TAG || elem==PENDING_TRY) { requireContext(item); }
             if (itemHint==0 && tagged(elem)) { itemHint=elem; }
         }
         last = item;
@@ -5058,7 +5059,14 @@ i32 floatCall(i32 t, i32 k) {
     if (chosen == 0) { chosen = PENDING_FMA; }
     set(KIND,t,k);
     if (k == FINITE || k == FUSED || k == ABS) {
-        if (!floatType(chosen) && chosen != PENDING_FMA) { reject(400,t); }
+        // A direct Some(x)? or Ok(x)? may need the width of this
+        // call's destination. Unlike a literal, it cannot default to
+        // f64. finite returns bool and supplies no operand width.
+        if (chosen==PENDING_TRY) {
+            if (k==FINITE) { requireContext(io_get(RIGHT,t)); }
+        } else {
+            if (!floatType(chosen) && chosen != PENDING_FMA) { reject(400,t); }
+        }
         if (k == FINITE) { chosen = BOOL; }
     }
     if (k == BITS32) { chosen = U32; }
@@ -7011,7 +7019,10 @@ i32 emit(i32 root, i32 expected) {
                 if (tagged(want)) { typeFailure(invalidAlternative(kind(t)),start(t),io_get(OPERAND,t)); }
                 untypedConstructor(t);
             }
-            if (ty == PENDING_TRY && kind(t) != 63 && !numberType(want)) { reject(400, t); }
+            if (ty==PENDING_TRY && kind(t)!=63) {
+                if ((kind(t)==ABS || kind(t)==FUSED) && !floatType(want)) { reject(400,t); }
+                if (!numberType(want)) { reject(400,t); }
+            }
             if (sliceType(want) || pointer(want)) { reject(500, t); }
             if (!tagPayload(want)) { reject(400, t); }
             ty = want;

@@ -80,6 +80,40 @@ i32 main(){
 }
 """
 
+# None and Err must bypass the following dangerous operand while
+# still executing return contracts. The error type comes from mixed.
+PROPAGATED = """module propagated;
+type Small=f32;
+Small danger(){#check(false);return 0;}
+Option<i32> maybe(bool empty){
+    if(empty){
+        Small t=abs(None?) + danger();
+        return Some(cast<i32>(t));
+    }
+    Small a=abs(Some(-2.0)?);
+    Small[1] b=[Some(40)?];
+    auto wide=abs(2.0)+Some(1.0)?;
+    #check(f64_bits(wide)==4613937818241073152);
+    return Some(cast<i32>(a+b[0]));
+}
+Result<i32,u8> mixed(bool fail) #ensures(fail || !fail){
+    if(fail){
+        Small skipped=fma(1,abs(Err(7)?),danger());
+        return Ok(cast<i32>(skipped));
+    }
+    Small[2] a=[Ok(3)?,abs(Ok(-4.0)?)];
+    Small x=fma(Ok(8)?,a[1],a[0]);
+    Small y=fma(abs(Ok(-1.0)?),x,Ok(7)?);
+    return Ok(cast<i32>(y));
+}
+i32 main(){
+    match(maybe(false)){Some(n)=>{#check(n==42);}None=>{return 1;}}
+    match(maybe(true)){Some(n)=>{return 2;}None=>{}}
+    match(mixed(true)){Ok(n)=>{return 3;}Err(e)=>{#check(e==7);}}
+    match(mixed(false)){Ok(n)=>{return n;}Err(e)=>{return 4;}}
+}
+"""
+
 SHADOW = """module names;
 i32 f32(i32 x){return x+1;}
 i32 fma(i32 x){return x+2;}
@@ -281,7 +315,7 @@ def main():
         src.write_bytes(b"1.0 2e-3 09E+3 1.abc .5 f32 f64 -0.42 " + DOUBLE_ROUND)
         assert len({run(cc,"tokens",src,env=NO_TOOLS)[0] for cc in STAGES}) == 1
         invalid(src, exe)
-        for source in (SHADOW, VALUES, VECTORS, NESTED):
+        for source in (SHADOW, VALUES, VECTORS, NESTED, PROPAGATED):
             compare(src,exe,source)
         for trap, body in TRAPS:
             compare(src,exe,"module safety;f64 guard(f64 x) #requires(finite(x))"
