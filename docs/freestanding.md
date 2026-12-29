@@ -261,7 +261,25 @@ an exclusive loan, and a loan of one field or element also restricts
 conflicting uses of its siblings. A write through `&mut dst[i]` changes
 the staged output and is discarded if a later operation traps.
 
-A named scalar loan `p` can be reborrowed with `&*p`. If `p` is
+A shared or exclusive loan can also name an entire record, including a
+nested record or a record in an array or slice. For a named record
+pointer `p`, both `p.field` and `(*p).field` access the original field.
+A local initialized with `auto copy = *p;` holds an independent snapshot.
+Assigning to `*p` requires an exclusive loan and replaces the complete
+record. The checker keeps the record borrowed while any loan of a
+field is still live.
+
+```c100
+struct Header { u8[9] bytes; bool ready; };
+
+void finish(mut Header* p) {
+    auto last = &mut (*p).bytes[8];
+    *last = 42;
+    p.ready = true;
+}
+```
+
+A named loan `p` can be reborrowed with `&*p`. If `p` is
 exclusive, `&mut *p` also grants an exclusive child loan. While that
 child is live, the parent cannot be used. A shared child still permits
 reads through the parent. For example, the last use of `q` here
@@ -305,17 +323,19 @@ and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
 The direct profile excludes functions stored directly as tag payloads,
-arrays of arrays, allocation, borrows of whole aggregates, floating
-point, workers and tasks.
+arrays of arrays, allocation, loans of whole arrays or tagged values,
+floating point, workers and tasks. Use a named loan to dereference a
+record. An immediate record read such as `*(&row)` remains unsupported.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
-A loan of a scalar or thin function occupies one cell. Taking an address
-charges one cell for the unary expression plus the cost of locating the place. For
-a field or indexed element, this is the same path as for an assignment.
-For a reborrow, locating the place loads the parent pointer from its
-binding. It does not read the pointee. An immediate read adds one cell
-for the loaded value.
+A loan occupies one cell. Taking an address charges one cell for the
+unary expression plus the cost of locating the place. A field or indexed
+element uses the same path as for an assignment. A reborrow loads the
+parent pointer from its binding. A field access through a pointer pays
+for that load and the field offset. Reading a whole record with `*p`
+charges the record’s full logical width, including every byte of a
+packed array. An immediate scalar read adds one cell for the loaded value.
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
 A thin function occupies one cell. An indirect call evaluates its target
