@@ -128,6 +128,66 @@ backing array. Workers stage one private word per result at either
 width. The successful commit to a `u8` view stores only the low byte
 of each staged word and leaves neighboring bytes untouched.
 
+### Opt-in CPU limits
+
+The [workers module](../bench/workers.c100) chooses a map argument from
+a caller-supplied snapshot. It is ordinary checked C100. Place
+`workers.c100` under your application's import root and `import workers;`.
+No C frontend or host calls are needed by the policy. For example,
+on a host with eight CPUs online, a six-CPU mask and 3.5 CPUs of quota,
+one synchronous caller can use three lanes.
+
+```c100
+auto limits = workers.Limits{online:8, affinity:6, quota:350000,
+    period:100000, unlimited:false, user:5, callers:1, serial:false};
+auto choice = workers.plan(5, 4, limits);
+#check(choice.active == 3 && choice.reason == workers.Reason.Quota);
+parallel_map(view(input,0,5),view_mut(output,0,5),add_five,choice.width);
+```
+
+Supply the actual input length and the original worker request.
+The plan takes the smallest of the online CPU count, affinity count,
+whole CPUs of quota and the user's total CPU cap. A fractional quota
+below one CPU permits only caller execution. Set `unlimited:true`
+and `quota:0` for a `max` quota and retain its positive period. Missing,
+zero or inconsistent observations select serial execution. The
+budget is divided among the declared concurrent callers, rounding
+down with a minimum of one lane per caller. The final width cannot
+exceed the request or the number of elements.
+
+- `width` goes into `parallel_map` or `parallel_try_map`. Empty work
+  passes one and launches nothing. Invalid requests pass through even
+  on empty input or in replay mode, retaining the original T0006.
+- `active` is the planned number of lanes, including the caller for
+  serial execution. Empty and rejected inputs report zero. A successful
+  parallel dispatch can reuse idle workers. The plan cannot confirm
+  that a launch succeeded or that every worker claimed an index.
+- `reason` reports the limiting observation. The request wins ties
+  against the budget. A lower input length wins last. Set `serial:true`
+  to replay on the caller. Selection never substitutes another backend
+  for isolation or changes the map's join and commit rules.
+
+Take another snapshot when limits change. Callers must agree on
+`callers` and the shared budget. This function does not discover other
+callers, reserve capacity, prevent a caller from running, resize idle
+teams or coordinate unrelated processes. There is no job-cost cutoff.
+The default map API continues to honor the explicit request.
+
+The [measurement adapter](../bench/worker_limits.py) supplies Linux
+observations at build time. It reads only a cgroup v2 namespace root
+at `/sys/fs/cgroup/cpu.max` when `/proc/self/cgroup` reports `0::/`.
+Nested paths and missing or malformed quota data select one lane.
+Tighter hidden ancestor quotas and changes between samples can escape
+observation. The adapter rejects observed changes immediately before
+or after a timed process. Each process reports its C100 decision after
+checking results. Timing covers the map, excluding selection.
+
+```sh
+python3 tools/test_worker_limits.py --stream build/c100-ir
+taskset -c 0-2 python3 bench/worker_limits.py --stream build/c100-ir \
+  --backend threads --case geometry --limit 4 --request 8 --callers 2
+```
+
 ### Shared queue and worker lifetime
 
 The active width is the smaller of the requested count and input length.
@@ -503,8 +563,8 @@ children use their fork snapshots. Persistent workers read only their
 current job fields and input from the shared mapping.
 Direct LLVM still handles atomic operations, memory layout and transfers,
 stack reset, individual system calls and typed job invocation.
-Each claim is one index. CPU quotas and job cost do not yet adjust the
-worker count.
+Each claim is one index. The scheduler does not poll CPU limits. The
+[opt-in policy](#opt-in-cpu-limits) can bound its request.
 
 #### Regenerate the checked functions
 
