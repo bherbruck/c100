@@ -1867,6 +1867,51 @@ def manifest_diagnostics(cli, zero):
     print("Acceptance manifest and scalar, lexical and syntax reports matched the bootstrap")
 
 
+def qualified_value_errors(cli, zero):
+    """Report declaration names separately from grouped, qualified use spans."""
+    with tempfile.TemporaryDirectory() as name:
+        root = Path(name)
+        path = root / "entry.c100"
+        (root / "palette.c100").write_text(
+            "module palette; pub type Num=i32; pub enum Color{Red,Green}; pub type Shade=Color;"
+            "pub const Color GOOD=Color.Green; pub const Num K=40; pub struct Pair{Num x;Num y;};"
+            "pub Num add(Num x) #requires(x>0) #ensures(result==x+K){return x+K;}")
+
+        def check(body, message, code="E0400"):
+            path.write_text("module entry; import palette; " + body)
+            a, b = (json.loads(run(tool, "check", path, "--root", root, "--json", status=1))
+                    for tool in (zero, cli))
+            assert a == b, (body, a, b)
+            d, = a["diagnostics"]
+            assert (d["code"], d["message"]) == (code, message), (body, d)
+
+        def uses(expr, constant, comparison=None, returned=None, code="E0400"):
+            check(f"const i32 V={expr};", constant, code)
+            check(f"void f() #requires({expr}==palette.K){{}}", comparison or constant, code)
+            check(f"i32 main(){{return {expr};}}", returned or constant, code)
+
+        uses("palette.add", "Expected a constant", "Expected function, got i32", "Expected i32, got function")
+        for expr in ("palette", "palette.Num", "palette.Color", "palette.Pair"):
+            uses(expr, f"Expected a value for '{expr.split('.')[-1]}'")
+        for expr in ("palette.Color.Blue", "palette.Shade.Blue", '(palette).Shade /* "λ" */ .Blue'):
+            uses(expr, "Unknown member 'Blue' of Color", code="E0301")
+        for expr in ("palette.Color.Green", "palette.Shade.Green", "palette.GOOD", "(palette).Color.Green",
+                     "(palette.Color).Green", "((palette).Shade).Green"):
+            uses(expr, "Expected i32, got Color", "Expected Color, got i32")
+        check("void f() #requires(1==palette.GOOD){}", "Expected Color, got i32")
+        check("void f() #requires(1==palette.add){}", "Expected function, got i32")
+        check("const bool V=1==palette.GOOD;", "Expected Color, got i32")
+        for expr in ("palette.K?", "palette.GOOD?", "(palette.GOOD)?"):
+            check(f"i32 main(){{return {expr};}}", "Propagation requires an Option or Result return type")
+
+        # Syntax still wins on a malformed index. Resolve names in the
+        # index only after the base has been established as a sequence.
+        check("i32 main(){return palette.K[bad];}", "Expected array or slice")
+        check("i32 main(){return (palette).K[bad];}", "Expected array or slice")
+        check("i32 main(){return palette.K[1+];}", "Expected expression", "E0100")
+        check("i32 main(){i32[2] a=[0,1];return a[bad];}", "Unknown name 'bad'", "E0301")
+
+
 def imported_names(cli, zero):
     """Use original spans, but print only checked tokens, never intervening source."""
     with tempfile.TemporaryDirectory() as name:
@@ -2613,6 +2658,7 @@ if __name__ == "__main__":
     forbidden_expressions(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
     manifest_diagnostics(args.cli.resolve(), args.zero.resolve())
+    qualified_value_errors(args.cli.resolve(), args.zero.resolve())
     imported_names(args.cli.resolve(), args.zero.resolve())
     declaration_modifiers(args.cli.resolve(), args.zero.resolve())
     body_directives(args.cli.resolve(), args.zero.resolve())

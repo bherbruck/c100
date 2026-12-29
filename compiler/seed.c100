@@ -2142,16 +2142,24 @@ bool sequenceConversion(i32 ty,i32 want) {
     return ty<0 && want<0;
 }
 
+// Negative checked types denote functions. Report an enum's canonical
+// declaration even when the expression used an imported type alias.
+bool conversionLabel(i32 ty) {
+    if (!enumType(ty)) { return batchScalar(ty) || ty<0; }
+    i32 name=ty-ENUM_BASE;
+    return unresolvedIdentifier(start(name),finish(name));
+}
+
 void rejectConversion(i32 t,i32 want,i32 ty) {
-    if ((sourceDetail() || editorDetails()) && batchScalar(want)) {
+    if (sourceDetail() || editorDetails()) {
         i32 actual=ty;
         if (actual==INT) { actual=I32; }
         if (floatHint(actual)) { actual=F64; }
-        if (batchScalar(actual)) {
-            if (editorDetails()) {
-                diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
-                return;
-            }
+        if (editorDetails() && batchScalar(want) && batchScalar(actual)) {
+            diagnose(400,start(t),finish(t),0,want,cast<u64>(actual));
+            return;
+        }
+        if (sourceDetail() && conversionLabel(want) && conversionLabel(actual)) {
             set(VM_FRAME,jsonTable()+JSON_EXPECTED,want);
             set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
         }
@@ -3001,7 +3009,16 @@ i32 commonType(i32 t, i32 a, i32 z) {
     if (handle(x) || handle(y)) { reject(400, t); }
     if (pointer(x) || pointer(y)) { reject(400, t); }
     if (recordType(x) || recordType(y) || sequence(x) || sequence(y)) { reject(400, t); }
-    if (x < 0 || y < 0 || x == VOID || y == VOID) { reject(400, t); }
+    if (x < 0 || y < 0) {
+        // The typed operand provides the peer's expected type before
+        // the operator itself is checked. No implicit function casts.
+        if (untypedNumber(x)) { rejectConversion(a,y,x); }
+        if (batchScalar(x) || enumType(x) || batchScalar(y) || enumType(y) || untypedNumber(y)) {
+            rejectConversion(z,x,y);
+        }
+        reject(400,t);
+    }
+    if (x == VOID || y == VOID) { reject(400, t); }
     if (x == y) { return x; }
     if (untypedNumber(x) && untypedNumber(y)) { return DECIMAL; }
     if ((floatHint(x) || x == INT) && (floatType(y) || y == PENDING_FMA)) {
@@ -3011,6 +3028,10 @@ i32 commonType(i32 t, i32 a, i32 z) {
     if ((floatHint(y) || y == INT) && (floatType(x) || x == PENDING_FMA)) { return x; }
     if (x == INT && integerWidth(y) != 0) { return y; }
     if (y == INT && integerWidth(x) != 0) { return x; }
+    if (enumType(x) || enumType(y)) {
+        if (untypedNumber(x)) { rejectConversion(a,y,x); }
+        rejectConversion(z,x,y);
+    }
     if (x == INT) { reject(400, a); }
     if (sourceDetail() && x==BOOL && y==INT) { rejectConversion(z,x,y); }
     reject(400, z);
@@ -4731,7 +4752,13 @@ i32 namedValue(i32 t,i32 s) {
         set(END, t, finish(name));
         i32 ty = io_get(TYPE_BINDING, s);
         i32 member = lookupIn(name, io_get(ARITY, ty - ENUM_BASE));
-        if (member == 0) { reject(301, t); }
+        if (member == 0) {
+            if (sourceDetail()) {
+                set(VM_FRAME,jsonTable()+JSON_NAME,name);
+                set(VM_FRAME,jsonTable()+JSON_EXPECTED,ty);
+            }
+            reject(301,t);
+        }
         if (bindingIndex()) { bindingUseSpan(name,start(t),finish(t)); }
         set(KIND, t, MEMBER);
         set(TYPE_BINDING, t, s);
@@ -4740,7 +4767,13 @@ i32 namedValue(i32 t,i32 s) {
         return t;
     }
     set(LEFT, t, s);
-    if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) { reject(400, t); }
+    if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) {
+        if (sourceDetail() && unresolvedIdentifier(start(s),finish(s))) {
+            set(VM_FRAME,jsonTable()+JSON_NAME,s);
+            set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,NEED_VALUE);
+        }
+        reject(400,t);
+    }
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
         i32 ty = valueType(t);
@@ -5101,7 +5134,7 @@ i32 tree(i32 min) {
             i32 ret = io_get(SYMBOL, reg(CURRENT));
             i32 ty = valueType(a);
             if (reg(CLAUSE) != 0) { rejectClause(t,CLAUSE_PROPAGATION); }
-            if (!tagged(ret)) { reject(400, t); }
+            if (!tagged(ret)) { sourceTypeError(t,NEED_PROPAGATION_RETURN); }
             if (ty == PENDING_TAG) {
                 // Context can provide T to a direct Some(x)? or Ok(x)?.
                 set(VALUE, t, PENDING_TRY);
@@ -5121,6 +5154,15 @@ i32 tree(i32 min) {
             if (reg(CLAUSE) != 0) { rejectClause(a,CLAUSE_EXPRESSION); }
             i32 t = at();
             advance();
+            if (!sequence(valueType(a))) {
+                // A malformed index is still a parse error. Otherwise an
+                // invalid base wins before resolving anything in the index.
+                syntaxExpr();
+                expect(93);
+                set(START,t,start(a));
+                set(END,t,finish(at()-1));
+                sourceTypeError(t,NEED_SEQUENCE);
+            }
             i32 outer = reg(HELD);
             i32 owner = holdIndexedBase(a);
             i32 index = tree(1);
@@ -5128,7 +5170,6 @@ i32 tree(i32 min) {
             expect(93);
             set(START, t, start(a));
             set(END, t, finish(at() - 1));
-            if (!sequence(valueType(a))) { reject(400, t); }
             if (owner != 0 && !liveOwner(owner)) {
                 i32 site = firstViewConflict(t,at());
                 if (site == t) { ownershipError(RES_USED, t); }
@@ -10630,7 +10671,7 @@ i32 checkConstant(i32 t, i32 want, i32 depth) {
     i32 hint = 0;
     if (numberType(want)) { hint = want; }
     i32 ty = constantType(t, hint, depth + 1);
-    if (want != 0 && ty != want) { reject(400, t); }
+    if (want != 0 && ty != want) { rejectConversion(t,want,ty); }
     set(VALUE, t, ty);
     return ty;
 }
@@ -10654,7 +10695,7 @@ i32 constantType(i32 t, i32 hint, i32 depth) {
         u64 n = checkedMagnitude(hint, t + neg, neg);
         return hint;
     }
-    if (op == ID && io_get(SYMBOL, a) != CONST) { reject(400, t); }
+    if (op == ID && io_get(SYMBOL, a) != CONST) { sourceTypeError(t,NEED_CONSTANT); }
     if (op == ID || op == MEMBER || op == TRUE || op == FALSE) { return valueType(t); }
     if (op == CAST) {
         if (integerWidth(valueType(t)) == 0 || integerWidth(checkConstant(b, 0, depth)) == 0) {
@@ -24988,6 +25029,17 @@ const i32 NEED_MORE_ARGUMENTS=30;
 const i32 NEED_FEWER_ARGUMENTS=31;
 const i32 CLAUSE_ERR=25;
 
+// Source reports only. The stream editor accepts a fixed set of notes.
+const i32 NEED_CONSTANT=26;
+const i32 NEED_VALUE=27;
+const i32 NEED_SEQUENCE=28;
+const i32 NEED_PROPAGATION_RETURN=29;
+
+void sourceTypeError(i32 t,i32 reason) {
+    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
+    reject(400,t);
+}
+
 // Share the reason ordinal with the editor. Names and other source
 // details stay local to each diagnostic consumer.
 void typeReason(i32 reason) {
@@ -25002,9 +25054,30 @@ void typeFailure(i32 reason,i32 first,i32 last) {
     fail(400,first,last);
 }
 
+void conversionSpelling(i32 ty) {
+    if (ty<0) { /* function */ irText(62416317159553766); return; }
+    if (enumType(ty)) { certReportName(ty-ENUM_BASE); return; }
+    scalarSpelling(ty);
+}
+
 void typeFailureMessage(i32 reason) {
     if (reason==NEED_FEWER_ARGUMENTS) { /* Too many arguments */ irText3(68604091703228372,62372474410283168,14836); return; }
     if (reason==NEED_MORE_ARGUMENTS) { /* Too few arguments */ irText3(18541263827236820,65789479553202529,115); return; }
+    if (reason==NEED_CONSTANT) {
+        /* Expected a constant */ irText3(2362586219771870277,7981455644181450849,116); return;
+    }
+    if (reason==NEED_VALUE) {
+        /* Expected a value for ' */ irText3(2362586219771870277,7368337242361532513,82327919);
+        certReportName(io_get(VM_FRAME,jsonTable()+JSON_NAME));
+        irByte(39);
+        return;
+    }
+    if (reason==NEED_SEQUENCE) {
+        /* Expected array or slice */ irText3(2362586219771870277,2370508619264080225,27321333363); return;
+    }
+    if (reason==NEED_PROPAGATION_RETURN) {
+        /* Propagation requires an Option or Result return type */ irText6(7631779744418888016,8274193946876852079,8422079878100695525,7324123578375059433,8496488825577224947,448083712817010); return;
+    }
     if (reason==CLAUSE_EXPRESSION) {
         /* Forbidden expression in specification or constant */ irText6(7983636558485698502,7631295895146738336,7341374297222952815,8058016216406144227,8349039402845720686,245084404); return;
     }
@@ -25128,6 +25201,15 @@ bool nameMessage(i32 code) {
     if (last==0) {
         if (!unresolvedIdentifier(start(token),finish(token))) { return false; }
         if (code==301) {
+            i32 parent=io_get(VM_FRAME,jsonTable()+JSON_EXPECTED);
+            if (enumType(parent)) {
+                if (!conversionLabel(parent)) { return false; }
+                /* Unknown member ' */ irText2(7872780052597503829,172654140634853);
+                certReportName(token);
+                /* ' of  */ irText(8805666855);
+                conversionSpelling(parent);
+                return true;
+            }
             /* Unknown public name ' */ irText3(8088952834711287637,7909368807040954741,643173);
             certReportName(token); irByte(39);
             return true;
@@ -25271,12 +25353,11 @@ void jsonMessage(i32 code,i32 first,i32 end) {
             else { /* , got slice */ irText2(7627352875185328172,13027); }
             return;
         }
-    }
-    if (code==400 && sourceDetail() && batchScalar(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED)) &&
-        batchScalar(io_get(VM_FRAME,jsonTable()+JSON_ACTUAL))) {
-        /* Expected  */ irText(2362586219771870277); scalarSpelling(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED));
-        /* , got  */ irText(1130884616236); scalarSpelling(io_get(VM_FRAME,jsonTable()+JSON_ACTUAL));
-        return;
+        if (conversionLabel(expected) && conversionLabel(actual)) {
+            /* Expected  */ irText(2362586219771870277); conversionSpelling(expected);
+            /* , got  */ irText(1130884616236); conversionSpelling(actual);
+            return;
+        }
     }
     if (code==401 && sourceDetail() && integerWidth(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED))!=0) {
         /* Literal is outside  */ irText3(7584540125225104588,7334577770812133491,32); scalarSpelling(io_get(VM_FRAME,jsonTable()+JSON_EXPECTED));
