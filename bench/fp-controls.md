@@ -1,5 +1,143 @@
 # Strict floating-point control checks
 
+## Paired release builds, 0.175 to 0.176
+
+**The direct 512-point transform body reached 1.77× C17. Its public
+call still took 5.91× C17.** The public 8,192-face mesh took 3.62×.
+Both public calls used about 45% less thread CPU time than in 0.175.
+
+This comparison uses the installed stream compilers and independent
+C99 bootstrap compilers from `0046578e` and `83970062`, each with
+matching runtime objects. Version 0.176 combines control reuse
+(`d2478619`, both emitters) and deferred intermediate NaN packing
+(`0d20dec0`, direct only). Neither release includes the later Linux
+prefault change. The individual experiments below use different
+compiler pairs. Their speedups cannot be added to these measurements.
+
+### Public C ABI
+
+Median thread CPU microseconds per call, with the same inputs and
+strict C17 control in each row. Ratios use unrounded medians.
+
+| Input | C17 | Direct 0.175 → 0.176 | Direct / C17 in 0.176 | Stage zero 0.175 → 0.176 | Stage zero / C17 in 0.176 |
+|---|---:|---:|---:|---:|---:|
+| One point | 0.927 | 7.272 → 6.999 | 7.55× | 2.354 → 2.109 | 2.27× |
+| 512 points | 5.256 | 56.666 → 31.066 | 5.91× | 625.140 → 505.662 | 96.21× |
+| 512 faces | 20.270 | 131.563 → 76.507 | 3.77× | 1,087.957 → 1,006.287 | 49.64× |
+| 8,192 faces, nonplanar | 301.215 | 1,995.888 → 1,088.920 | 3.62× | 16,363.290 → 15,546.254 | 51.61× |
+| 8,192 faces, first index invalid | 5.071 | 273.748 → 269.476 | 53.14× | 47.787 → 45.055 | 8.88× |
+
+Direct 0.176 beat 0.175 in 30/31 rounds on 512 points, 29/31 on
+512 faces and 31/31 on 8,192 valid faces. To reach 2× C17 it still
+needs to cut 20.555 µs (66.2%), 35.967 µs (47.0%) and 486.490 µs
+(44.7%) respectively from those public medians. Stage zero remains
+farther from the target on all three. C17 checks shape or index
+validity but uses caller memory directly and lacks the C100 trap
+and rollback guarantees.
+
+### What still costs time
+
+The [test bridge](geometry.py) passes the views straight to the
+direct compiler's checked transform body. Its separately timed C17
+control avoids comparing runs with different batch sizes. There is
+no bridged measurement for stage zero or mesh.
+
+| Input | C17 | Direct body 0.175 → 0.176 | Body / C17 in 0.176 | Dynamic FP probes per call |
+|---|---:|---:|---:|---:|
+| One point | 0.912 | 1.013 → 0.961 | 1.05× | 18 → 1 |
+| 512 points | 4.448 | 32.465 → 7.853 | 1.77× | 15,348 → 1 |
+
+The 512-point body saved 75.8% and beat its predecessor in every
+round. The gap between the public and bridged 0.176 medians is about
+23 µs. This includes differences in code generation and measurement
+overhead, so it cannot be assigned wholly to copying. The public
+wrapper validates all views, maps 24,720 bytes of private cells
+and copies both views in, then copies the destination back only
+after success. That is 37,056 bytes of logical transfers per call.
+
+The large mesh stages 560,208 bytes across four views even when the
+first index is invalid. The solver returns 4 before reaching any FP
+operation, with ABI success and unchanged outputs. This control
+favored 0.176 in only 15/31 pairs. It points to mapping and copying
+as the next public costs to investigate, while the valid mesh also
+does substantial extra work in the checked face loops.
+
+The direct mesh counts show where probes remain. The nonplanar mesh
+fell from 534,185 to **24,578 probes** per public call. The 512-face
+mesh fell from 33,765 to 1,538. Both now make three probes per face
+plus two in the solver. Both invalid index cases used zero in both
+versions, including a bad index in the last face.
+
+The 0.176 mesh assembly still reads MXCSR and the x87 control word
+inside the face loop. Each nondegenerate face makes a fresh check,
+calls `length_scaled` with its own check, then checks again after
+that call. A useful next experiment would measure check reuse through
+a proven local callee with stable controls while retaining fresh
+checks at foreign, indirect, parallel and unknown call boundaries.
+There are also checked indices and serial divisions in that loop.
+Probe counts alone do not apportion the time among these costs.
+
+For stage zero, [shared-library lowering](../bootstrap/llvm.c) still
+emits a [fuel call](../runtime/trap.c) per checked IR instruction.
+That path deserves a separate profile before attributing the large
+remaining gap to floating-point work. Any optimization must preserve
+fuel exhaustion at the same source span.
+
+### Checks and reproduction
+
+The [raw data](fp-controls.json) under `release_0_175_to_0_176`
+include compiler SHA-256 digests, tool versions, every thread CPU
+sample in nanoseconds and probe counts. The probe counters run in
+separate copies of the transform and mesh. The mesh counts come
+from a second invocation with the same compiler hashes and library
+sizes. Only the original 31-round run supplies timing samples.
+
+The table compares static helper sites in unoptimized IR and GNU
+`size` text bytes in the public libraries. For stage zero the runner
+counts sites in the ordinary
+module with a stub entry point. A static site may execute many times.
+
+| Emitter and workload | Static FP sites | Library text bytes |
+|---|---:|---:|
+| Direct geometry | 10 → 5 | 2,138 → 1,693 |
+| Direct mesh | 45 → 13 | 7,214 → 5,219 |
+| Stage zero geometry | 10 → 4 | 17,019 → 16,843 |
+| Stage zero mesh | 45 → 10 | 35,319 → 34,799 |
+
+Both releases and C17 passed all 11 [geometry](geometry_oracle.py)
+and 14 [mesh](mesh_views.py) fixtures. Checks compare complete output
+bits including NaNs, subnormal ties and signed zeros, input bytes,
+canaries, statuses and malformed geometry view rollback on the public
+C100 paths. Every timed batch rechecks results and buffers. At O0 and
+O2 each release passed [192 control paths and 28 staged calls](../tools/test_float_boundaries.py)
+across both emitters, including control changes on calls, skipped
+operations, exact T0014 spans and preservation of caller data.
+The [probe tests](../tools/test_seed_import_native.py) also confirmed
+the 0.176 counts on loops with and without work and rechecks after
+foreign calls and indirect callbacks. The 23 [IEEE and trap fixtures](../tools/test_seed_float_native.py)
+also matched the 0.176 stage-zero interpreter at both llc levels
+using the installed stream compiler, including fused rounding,
+non-contracted chains and conversion failures.
+
+Use a build directory for each revision containing `c100`, its
+runtime objects and the extracted standalone package. The run used
+CPU 2 on a shared Linux x86-64 Xeon Platinum 8573C, LLVM and Clang
+19.1.7, binutils 2.44 and GCC 14.2. Direct uses LLVM `default<O2>`
+then llc O2. Stage zero uses Clang O2. C17 uses O3 with fast math
+and contraction disabled. Each row used three warmups and 31 rounds
+in randomized order with seed 846. Treat these as paired observations
+on this host, including the calling overhead.
+
+```sh
+direct=c100-ir-linux-x86_64/bin
+nice -n 4 python3 bench/fp_controls.py --stream "$after/$direct/c100-ir" \
+    --reuse "$before/$direct/c100-ir" "$before/c100" "$after/c100" \
+    --cpu 2 --rounds 31 --json build/paired.json
+for root in "$before" "$after"; do
+    python3 tools/test_float_boundaries.py "$root/c100" "$root/$direct/c100"
+done
+```
+
 ## Reuse in synchronous LLVM code
 
 The [guard change](../docs/seed-float.md#floating-point-control-checks-in-native-code)
