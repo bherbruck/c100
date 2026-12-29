@@ -840,6 +840,15 @@ stable during the operation. `run` uses a private temporary directory
 under `TMPDIR` or the current directory. Choose a writable filesystem
 that permits execution.
 
+For ordinary executable builds and runs with `--locked PIN`, the file
+driver takes private copies of the source and lock with `cp -P`. After
+linking, it checks the import graph against the private lock and uses
+`cmp` to check both originals against their copies. The C100 planner
+requires a complete successful compiler report and a zero exit status.
+A late mismatch stops the command with status 2 before the program can
+run or replace an existing output. An unguarded, unlocked file command
+does not make these checks.
+
 For `lock FILE [--root DIR] -o PIN`, the command holds the output
 directory open. Before publication, the compiler checks the staged pin
 against the source and its current imports. The C100 planner validates
@@ -1577,7 +1586,10 @@ bounded regular certificate files. A guarded JSON check compares the
 root, lock, imports and proofs again before reporting success. For native
 commands the driver replays proofs before a cache lookup and compares
 the inputs again before publication or execution. Reusing machine code
-never skips proof replay. Keep inputs stable throughout.
+never skips proof replay. For ordinary executable builds and runs, the
+final graph check follows the certificate comparisons for both file and
+project entries. Keep inputs stable throughout. This sequence cannot
+detect changes to an input after its last read.
 
 A `live` session accepts one requirement, including for a
 [project entry](#require-a-certificate-on-each-project-reload). It opens both paths

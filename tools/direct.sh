@@ -1248,15 +1248,34 @@ build_stage() {
     fi
     if [ "$project" != 61 ]; then compile --check-project-locked; fi
 }
+# Always frame the status separately, even after a failed checker.
+native_report() {
+    status=0
+    compile --check-json 1 "$1" . . 2>&1 || status=$?
+    printf '\000%s+' "$status"
+}
+# The planner selects locked translation (5 or 7) independently of
+# whether a certificate was requested. Cover link time and the last
+# evidence reads before permitting either rename or execution.
+launch_review() {
+    [ -n "$review_launch" ] || return 0
+    verified=$({ printf '\000J' && native_report locked; } |
+        "$bin/c100-plan" --lock-project) || fail 'invalid final locked graph check'
+    [ "$verified" = ok ] || fail 'missing final locked graph check'
+    [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
+        cmp -s -- "$campaign_source" "$source" || fail 'source changed'
+    if [ -n "$campaign_pin" ]; then
+        [ -f "$campaign_pin" ] && [ ! -L "$campaign_pin" ] &&
+            cmp -s -- "$campaign_pin" "$pin" || fail 'lock changed'
+    fi
+}
 # A cache hit, miss or bypass can spend time reviewing the record or
 # replaying evidence. Check the private graph lock again after that work.
 # Always frame the checker status separately from its untrusted report.
 build_review() {
     verified=$({
         printf '\000G' && build_facts || exit 2
-        status=0
-        compile --check-json 1 native . . 2>&1 || status=$?
-        printf '\000%s+' "$status"
+        native_report native
     } | "$bin/c100-plan" --lock-project 3< "$work/identity") ||
         fail 'build tools changed or invalid final native graph check'
     [ "$verified" = ok ] || fail 'missing native cache verification'
@@ -2169,7 +2188,7 @@ perform() {
                         *) fail 'missing native cache publication plan' ;;
                     esac
                 fi
-                if [ -n "$native_cache" ]; then build_review; fi
+                if [ -n "$native_cache" ]; then build_review; else launch_review; fi
                 if [ -n "$entry_begin" ]; then publication_decision; fi
                 if [ -n "$entry_begin" ] && [ "$disposition" = N ]; then
                     # A new destination can still appear after inspection.
@@ -2183,6 +2202,7 @@ perform() {
             12)
                 if [ "$project" = 61 ]; then project_current; fi
                 validate_guards "$@"
+                launch_review
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
                 elif [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
@@ -2700,6 +2720,19 @@ EOF
     [ -s "$work/guard-report" ] || fail 'missing proof report'
     guard_receipt "$fn"
 done
+review_launch=
+case $actions in
+    '5 '*|'7 '*)
+        if [ -z "$native_cache" ] && { [ "$1" = build ] || [ "$1" = run ]; }; then
+            if [ "$guard_actions" != "$actions" ]; then
+                # Replay already staged the private source and pin.
+                review_launch=1
+            elif [ "$project" != 61 ]; then
+                proof_snapshot
+                review_launch=1
+            fi
+        fi ;;
+esac
 case $actions in
     '241 '*)
         read -r op fnarg timearg policy <<EOF
