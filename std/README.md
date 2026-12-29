@@ -54,6 +54,9 @@ borrows a listener, processes one accepted peer at a time and reports
 how many completed before an error. Its `with_connection` helper owns a listener and both ends of a
 local exchange until the handler returns. `with_datagrams` owns a pair
 of bound UDP endpoints and releases them even on a failed exchange.
+[`with_peer`](../docs/seed-platform.md#one-outbound-tcp-peer) supplies a
+`Client` handler with a confirmed outbound stream under the original
+deadline and timer. The dial callback controls the authorized endpoint.
 Applications supply clock, readiness and I/O callbacks.
 [Handshake and shutdown](../docs/seed-tls.md#drive-a-handshake-or-shutdown)
 use `net.TlsControl` for a single connection or a pair on one thread.

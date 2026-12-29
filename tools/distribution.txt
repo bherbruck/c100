@@ -762,6 +762,7 @@
 - examples/network/frames.c100
 - examples/network/loopback.c
 - examples/network/loopback.c100
+- examples/network/peer.c100
 - examples/network/program.c100
 - examples/network/reply.c100
 - examples/network/resolver.c100

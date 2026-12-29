@@ -211,7 +211,7 @@ examples/wire.c100
 examples/ws.c100'
 tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/ieee.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100 tools/rounding.c100'
 pin=examples/modules.lock
-network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100'
+network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/peer.c100 examples/network/resolver.c100 examples/network/secure.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
 files="$sources $samples $pin $network $more_samples $stdlib $corpus tests/manifest.json $tools"
 for file in $sources $samples $network $more_samples $stdlib $corpus tests/manifest.json $tools; do

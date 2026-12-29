@@ -157,6 +157,22 @@ pub i64 with_connection(Tcp io, Endpoints endpoints, Budget budget) {
     return after_close(status,endpoints.close(listener));
 }
 
+// The trusted dialer owns the destination and must return a confirmed
+// stream or a negative error. It receives the original absolute deadline
+// and timer. Neither the handler nor this helper can redirect the dial.
+pub type Dial = fn(i64, i64) -> i64;
+pub struct Client { Clock clock; Wait wait; Dial dial; KeyOperation close; Handler handle; };
+
+pub i64 with_peer(Client io, Budget budget) {
+    if (budget.until<0) { return budget.until; }
+    i64 key=io.dial(budget.until,budget.timer);
+    if (key<0) { return key; }
+    if (key==0) { return -5; }
+    i64 status=poll(Poller{clock:io.clock,wait:io.wait},key,budget,0,true);
+    if (status==0) { status=io.handle(key,budget.until,budget.timer); }
+    return after_close(status,io.close(key));
+}
+
 // Preserve the first failure, but still attempt every remaining close.
 i64 after_close(i64 status,i64 closed) {
     if (status>0) { return -5; }

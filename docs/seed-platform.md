@@ -1,4 +1,4 @@
-# Direct C100 loopback and read-only input
+# Direct C100 networking and read-only input
 
 The Linux x86-64 stream compiler has an explicit `--linux-loopback` mode.
 The [example](../examples/network/loopback.c100) makes a TCP connection to
@@ -113,6 +113,65 @@ before invoking Linux close, even if the syscall reports an error.
 Failed installation closes the descriptor. The OS reclaims any remaining
 descriptors on process exit.
 
+### One outbound TCP peer
+
+The [client example](../examples/network/peer.c100) imports the private
+`#extern_c i64 linux_peer(i64 until,i64 timer);` operation. Only a
+plaintext executable with this declaration accepts `--tcp-peer PIN`.
+The trusted launcher passes it **directly to the executable**, as the
+entire argument list. Ordinary `c100 run` supplies no peer. A file grant,
+environment variable, inherited socket, DNS result or application byte
+string cannot select a destination. There is no peer grant by default.
+
+Build the example in an extracted installation. For a controlled local
+test, have a listener on 127.0.0.2 at the port in `PORT` read `ping` up
+to the write half-close, send `PING` and close.
+
+```sh
+mkdir -p build
+src=examples/network/peer.c100
+bin/c100 lock "$src" --linux-loopback -o build/peer.lock
+bin/c100 build "$src" --linux-loopback --locked build/peer.lock --opt 2 -o build/peer
+build/peer --tcp-peer "4:7f000002:${PORT:?set the test listener port}"
+```
+
+A pin has family `4` or `6`, exactly 8 or 32 lowercase hex digits in
+network byte order and a decimal port from 1 through 65535 without
+leading zeros, separated by colons. For example, the IPv6 loopback
+address at port 9000 is `6:00000000000000000000000000000001:9000`.
+The parser rejects IPv4 first octets 0 and 224 through 255. It also
+rejects IPv6 multicast, link-local and the low /80 except for `::1`,
+including unspecified, IPv4-mapped and compatible addresses.
+Invalid launch arguments exit 2 before entry. The example returns 3 for
+missing authority or a mismatched peer and 1 for other exchange errors.
+
+The first call consumes the grant even if setup fails. Absent or spent
+grants give `-13`. The absolute monotonic deadline must be in the next
+60,000 ms. An expired deadline gives `-110`, excessive delay `-22`, an
+invalid timer key `-9` and a ready timer `-125`. Zero disables the timer.
+The dialer checks time and cancellation before socket creation, again
+before connecting, during writable polling and before key installation.
+An interrupted connection wait retries against the same deadline. Timer
+readiness wins over socket readiness. Cancellation can race with a system
+call and cannot retract a connection attempt already made.
+
+The socket remains private until `SO_ERROR` is clear and `getpeername`
+matches the exact address length, family, port, address and zero IPv6
+scope. A mismatch gives `-13`. Every failure after creation closes the
+descriptor once. A successful call transfers a connected stream key.
+Do not call the loopback-only `linux_connected` check on this key.
+`net.with_peer(client,budget)` borrows the timer and owns this stream.
+It rechecks the budget before invoking the handler, passes the same
+deadline and timer through, closes the key on ordinary return and
+preserves the first error. The handler must leave the stream open.
+
+Treat a grant as authority for the **whole program** to exchange
+plaintext with the selected endpoint. The kernel and network route the
+connection. Numeric pinning provides no server authentication or
+confidentiality. Only authorize a known endpoint appropriate for the
+protocol. No listener, arbitrary destination selection, DNS, UDP or
+TLS privilege follows from this grant.
+
 ### Ownership and waiting
 
 Both plaintext and TLS programs include the shared checked resource functions from
@@ -131,6 +190,8 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
 | `launchFile` | `@rgate153` | Check the optional plaintext file argument and publish only a validated descriptor. |
 | `claimFile` | `@rkeys154` | Revoke a plaintext launch grant before handing its descriptor to the table. |
+| `grantPeer` | `@peert181` | Parse one canonical, exact TCP endpoint into a private address slot. |
+| `connectPeer` | `@peert182` | Enforce the deadline and cancellation, verify the peer and transfer or close the socket. |
 | `bindLoopback` | `@binds151` | Select TCP or UDP, the exact loopback address and port zero. |
 | `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 | `transportClock` | `@stamp152` | Validate monotonic time and convert to whole milliseconds. |
@@ -171,7 +232,7 @@ only `127.0.0.1` and `::1` at port zero so the kernel assigns the port.
 The adapter fills a zeroed private slot, keeping IPv6 flow information
 and scope zero. The TLS profile omits both datagram entry points.
 
-For a connection, `dialStream` borrows a live listener and calls
+For a local connection, `dialStream` borrows a live listener and calls
 `getsockname` through the adapter. It checks the identity before requesting
 a 16-byte IPv4 or 28-byte IPv6 connection. A missing or invalid address
 returns `-13` without creating a socket.
@@ -198,7 +259,8 @@ If `endpointIdentity` rejects the returned address, `acceptStream` closes the
 peer once and returns `-13`, even if close fails. A valid peer transfers
 to the installer. Failure to install the peer leaves the listener usable.
 
-A plaintext program may start with no file or with exactly
+Aside from the explicit [peer option](#one-outbound-tcp-peer), a plaintext
+program may start with no arguments or with exactly
 `--input-file PATH`. Other argument lists exit silently with status 2
 before opening a path. An invalid file reports the regular-file error
 and exits with status 2. A valid descriptor, including descriptor zero,
@@ -248,7 +310,8 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_listen()` | Bind nonblocking TCP to 127.0.0.1 on a kernel-selected port, listen with backlog 16 and return a listener key. |
 | `linux_listen6()` | Bind nonblocking TCP to `::1` on a kernel-selected port and return a listener key. |
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
-| `linux_connected(stream)` | After write readiness, check SO_ERROR and getpeername. Success is 0. |
+| `linux_peer(until, timer)` | Consume one [outbound grant](#one-outbound-tcp-peer) and return a confirmed TCP stream. |
+| `linux_connected(stream)` | After loopback write readiness, check SO_ERROR and getpeername. Success is 0. |
 | `linux_accept(listener)` | Return a stream key for a loopback peer in the listener’s address family or `-11` when the queue is empty. |
 | `linux_paired(client, server)` | Borrow two live TCP keys and compare both directions. Return 0 for the two ends of the same loopback connection. |
 | `linux_datagram()` | Bind a nonblocking IPv4 UDP socket to 127.0.0.1 on a kernel-selected port and return a datagram key. |
@@ -577,8 +640,9 @@ search domains, DNSSEC, retries over TCP, caching or arbitrary name servers.
 ## Limits and verification
 
 Loopback confines addresses but does not authenticate peers. Other local
-processes can connect to the listener. The plaintext grant has no arbitrary remote
-connections, system resolver, TLS or filesystem writes. The
+processes can connect to the listener. Plaintext programs need an explicit
+[peer grant](#one-outbound-tcp-peer) for an outbound remote connection.
+They have no system resolver, TLS or filesystem writes. The
 [separate TLS grant](seed-tls.md) also restricts peers to loopback. Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
@@ -591,7 +655,14 @@ Add `--trace` for a syscall audit with strace and `--zero build/c100`
 to cross-check the source with stage zero. It tests both LLC optimization
 levels 0 and 2, invalid signatures and grants, borrow and bounds checks,
 a low descriptor limit, scripted short writes, partial failures, empty
-datagrams, truncation and unexpected senders. The connection tests suppress
+datagrams, truncation and unexpected senders. Outbound tests use only
+controlled local listeners on 127.0.0.2 and ::1. They check grant reuse,
+cancellation, failure to connect, late completion and injected peer
+identity mismatches before any application write. Nonlocal address
+fixtures only exercise argument parsing. The trace checks that each
+outbound socket closes once, that rejected peers receive no application
+bytes and that successful writes follow both peer checks.
+The connection tests suppress
 the first replies from `getsockname`, `getsockopt` and `getpeername`
 for IPv4 and IPv6. They verify the error, syscall order, subsequent reuse
 of both handles and exactly one close per descriptor. A separate test
