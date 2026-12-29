@@ -32,6 +32,12 @@ class ParityGate(unittest.TestCase):
         with self.assertRaises(AssertionError):
             symbol_rows(expected, actual, Path(__file__), Counter(), lambda path: path)
 
+    def test_array_capacity(self):
+        previous = dict(LITERALS, arrayCapacity=[dict(cells=2049, standalone=["E0200", 19, 21])])
+        for changed in ([], [dict(cells=2049, standalone=None)]):
+            with self.assertRaisesRegex(SystemExit, "Array capacity"):
+                enforce_baseline(previous, dict(previous, arrayCapacity=changed))
+
     def test_modes(self):
         for baseline, other in ((IMPORTS, LITERALS), (LITERALS, IMPORTS)):
             enforce_baseline(baseline, deepcopy(baseline))

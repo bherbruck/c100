@@ -2025,8 +2025,11 @@ exit "$rc"
     for change in ("success", "status", "code", "span", "truncate", "duplicate", "extra", "nul"):
         refuse("4", change)
     refuse("5", "success", "--locked", pin)
-    src.write_text("module app; void f(u8[2049] a){}")
-    refuse("4", "note")
+    # Exercise both one past the installed capacity and twice the limit.
+    # test_seed_parity checks each original diagnostic against both tools.
+    for cells in (2049, 4096):
+        src.write_text(f"module app; void f(u8[{cells}] a){{}}")
+        refuse("4", "note")
     src.write_text(good)
     named = ("--certify", "main", "-o", out)
     refuse("7", "selector", *named)
