@@ -2066,6 +2066,172 @@ i8 narrow(i16 x){return -cast<i8>(-x);}
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def signed_paths(path, compare, cli, zero, traps):
+    source = """module selected;
+i32 scaled(i32 x,i32 end){if(x>=end/8){return 0;}return x+2;}
+i32 cut(i32 x,i32 end){if(x>=end/8){return 0;}return x+1879048193;}
+i32 extra(i32 x,i32 end){if(x>=end/8){return 0;}return x+1879048194;}
+i32 weak(i32 x,i32 end){if(x>end/8){return 0;}return x+1879048193;}
+i32 guard(bool b,i32 x,i32 y){if(b&&x+3<y){return x+4;}return 0;}
+i32 fail(bool b,i32 x,i32 y){if(b||x+3<y){return x+4;}return 0;}
+i32 equal(bool b,i32 x,i32 y){if(b&&x+3<=y){return x+4;}return 0;}
+i32 prior(bool b,i32 x,i32 y){if(!b||y!=x+35){return 0;}return x+15;}
+i32 stale(bool b,i32 x,i32 y){if(!b||y!=x+35){return 0;}x=y;return x+15;}
+i32 lower(bool b,i32 x,i32 y){if(b&&y<x-3){return x-4;}return 0;}
+i32 lowError(bool b,i32 x,i32 y){if(b&&y<=x-3){return x-4;}return 0;}
+i32 widened(bool b,i32 x,i64 y){if(b&&cast<i64>(x+3)<y){return x+4;}return 0;}
+i32 mid(i32 x,i32 y){return x+(y-x)/2;}
+i32 next(i32 x,i32 y){if(x>=y){return 0;}return x+(y-x)/2+1;}
+i32 same(i32 x,i32 y){if(x>y){return 0;}return x+(y-x)/2+1;}
+i32 divOne(i32 x,i32 y){if(x>=y){return 0;}return x+(y-x)/1+1;}
+i32 changed(i32 x,i32 y,i32 z){return z+(y-x)/2;}
+i32 minus(i32 x,i32 y){return x+(y-x)/ -2;}
+i32 flip(i64 x){return -1-cast<i32>(x);}
+i32 flipGuard(i32 x,i32 y){return -1-(x-y);}
+i32 crop(i32 x){return -2-x;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("guard", "prior", "lower", "next", "flip", "flipGuard"):
+                goals = rows(data, fn)
+                assert goals[0]["enforcement"] == mode and goals[-1]["status"] == "proved", fn
+            for fn in ("extra", "weak", "fail", "equal", "stale", "lowError", "widened", "same",
+                       "divOne", "changed", "minus", "crop"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+        # The bootstrap lacks signed quotient endpoint propagation
+        # through a variable order and unordered midpoint bounds.
+        for fn in ("scaled", "cut", "mid"):
+            assert rows(results[0], fn)[-1]["status"] == "proved", fn
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("extra 268435454 2147483647", "weak 268435455 2147483647",
+                 "fail true 2147483647 0", "equal true 2147483644 2147483647",
+                 "stale true 2147483612 2147483647", "lowError true -2147483645 -2147483648",
+                 "widened true 2147483644 2147483648", "mid -2147483648 2147483647",
+                 "same 2147483647 2147483647", "divOne 2147483646 2147483647",
+                 "changed 0 2 2147483647", "minus 2147483647 2147483645", "crop 2147483647"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        site = re.fullmatch(rb"T0001 at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert site, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == tuple(map(int, site.groups()))
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, site in (("mid(-2147483648,2147483647)", "y-x"), ("extra(268435454,2147483647)", "x+1879048194"),
+                       ("divOne(2147483646,2147483647)", "x+(y-x)/1+1")):
+        start = source.index(site)
+        result = traps(source + "i32 main(){return " + expr + ";}", b"T0001")
+        assert result.strip() == f"T0001 at [{start},{start+len(site)})".encode()
+
+    # Exhaust signed byte endpoints. Truncate toward zero in both
+    # directions. The first failing operation must still be guarded.
+    path.write_text("module midpoint;\n" + "".join(
+        f"i8 f{d}(i8 x,i8 y){{return x+(y-x)/{d};}}\n"
+        f"i8 g{d}(i8 x,i8 y){{if(x>=y){{return 0;}}return x+(y-x)/{d}+1;}}\n"
+        for d in (1,2,3,127)))
+    direct, _ = compare(path)
+    for d in (1,2,3,127):
+        mid = rows(direct, f"f{d}")
+        step = rows(direct, f"g{d}")
+        assert mid[-1]["status"] == "proved" and step[-2]["status"] == "proved"
+        assert (step[-1]["status"] == "proved") == (d >= 2)
+        for x in range(-128,128):
+            for y in range(-128,128):
+                gap = y-x
+                if not -128 <= gap <= 127:
+                    assert mid[0]["enforcement"] == step[0]["enforcement"] == "guarded"
+                    continue
+                v = x + (abs(gap)//d if gap>=0 else -(abs(gap)//d))
+                assert -128 <= v <= 127
+                if gap>0 and v==127:
+                    assert step[-1]["enforcement"] == "guarded"
+
+
+def unsigned_paths(path, compare, cli, zero, traps):
+    source = """module bounds;
+u64 span(u64 hi,u64 lo,u64 v){if(v<=lo||hi<=v){return 0;}return v-lo;}
+u64 spanHigh(u64 hi,u64 lo,u64 v){if(v<=lo||hi<=v){return 0;}return hi-v;}
+u64 inside(u64 hi,u64 lo,u64 v){if(lo<=v&&v<=hi){return v-lo;}return 0;}
+u64 either(u64 hi,u64 lo,u64 v){if(lo<=v||v<=hi){return v-lo;}return 0;}
+u64 wrong(u64 hi,u64 lo,u64 v){if(v<=lo||hi<=v){return 0;}return lo-v;}
+u64 change(u64 hi,u64 lo,u64 v){if(v<=lo||hi<=v){return 0;}lo=hi;return v-lo;}
+u64 upper(u64 a){if(a>=9223372036854775808){return a-9223372036854775808;}return 0;}
+u64 weak(u64 a){if(a>=9223372036854775808){return a-9223372036854775809;}return 0;}
+u64 next(i32 n){u64 a=cast<u64>(n);if(n>0){return a-1;}return 0;}
+u64 zero(i32 n){u64 a=cast<u64>(n);if(n>=0){return a-1;}return 0;}
+u64 room(u64 n,u64 a,u64 b){if(n-a<b){return 0;}return a+b;}
+u64 lowRoom(u64 n,u64 a,u64 b){if(n-a<b){return 0;}return a+b+1;}
+u64 reflect(i32 x){return 18446744073709551615-cast<u64>(x-48);}
+u64 even(u64 x){return x*2+1;}
+u64 edge(u64 x){return 3+4*x;}
+u64 beyond(u64 x){return x*2+2;}
+u8 badSize(u8 x){return cast<u8>(cast<u16>(x)*2+2);}
+u8 odd(u8 x){return x*3+1;}
+u8 mixed(u8 x){return x*12+3;}
+u8 extra(u8 x){return x*12+4;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("span", "spanHigh", "inside", "upper", "next", "room", "reflect", "even", "edge", "mixed"):
+                assert rows(data, fn)[-1]["status"] == "proved", fn
+            for fn in ("even", "edge", "mixed", "room", "next"):
+                assert rows(data, fn)[0]["enforcement"] == mode, fn
+            for fn in ("either", "wrong", "change", "weak", "zero", "lowRoom", "beyond", "badSize", "odd", "extra"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("either 3 2 1", "wrong 3 1 2", "change 3 1 2", "weak 9223372036854775808", "zero 0",
+                 "lowRoom 18446744073709551615 1 18446744073709551614", "even 9223372036854775808",
+                 "beyond 9223372036854775807", "odd 85", "extra 21", "badSize 127"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                               timeout=15) for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        code = b"T0009" if call.startswith("badSize ") else b"T0001"
+        site = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert site, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == tuple(map(int, site.groups()))
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, site in (("even(9223372036854775808)", "x*2"), ("extra(21)", "x*12+4")):
+        start = source.index(site)
+        result = traps(source + "i32 main(){return cast<i32>(" + expr + ");}", b"T0001")
+        assert result.strip() == f"T0001 at [{start},{start+len(site)})".encode()
+
+    # If k*x passed, the highest possible product is 255-255%k.
+    # Check each side of this boundary and keep the original product guard.
+    factors = (1,2,3,4,5,6,7,8,9,12,16,31,63,64,127,128,254,255)
+    cases = [(k, 255%k + extra) for k in factors for extra in (0,1)]
+    path.write_text("module residue;\n" + "".join(
+        f"u8 f{i}(u8 x){{return x*{k}+{d};}}\n" for i,(k,d) in enumerate(cases)))
+    for data in compare(path):
+        for i,(k,d) in enumerate(cases):
+            product, offset = rows(data, f"f{i}")
+            for x in range(256):
+                if k*x>255:
+                    assert product["enforcement"] == "guarded", (x,k,d)
+                elif k*x+d>255:
+                    assert offset["enforcement"] == "guarded", (x,k,d)
+            if d<=255%k:
+                assert offset["status"] == "proved", (k,d)
+
+
 def guarded_intervals(path, compare, cli, zero, traps):
     source = """module interval;
 i32 rowIndex(i32 x){if(x<512||8704<=x){return 0;}return 270336+2*(x-512);}
@@ -3064,6 +3230,8 @@ def exercise(folder, cli, zero):
         return oracle.stderr
 
     guarded_paths(path, compare, cli, zero, traps)
+    signed_paths(path, compare, cli, zero, traps)
+    unsigned_paths(path, compare, cli, zero, traps)
     guarded_intervals(path, compare, cli, zero, traps)
     guarded_offsets(path, compare, cli, zero, traps)
     nested_casts(path, compare, cli, zero, traps)
