@@ -32662,6 +32662,9 @@ bool projectLexHit(i32 first,i32 base,i32 limit) {
         set(KIND,row,kind(row));
         row=(row/1024+1)*1024;
     }
+    // The raw shadow holds only kinds and source spans. A complete
+    // byte-identical module also retains its EOF callback marker.
+    set(ARITY,last,liveOld(ARITY,last));
     save(LEX_NEXT,last+1);
     return true;
 }
