@@ -1375,6 +1375,25 @@ def compare(cli, zero):
                      "missing(); return 0;", "1.23e-5;", "#prove(1.0==1.0);return 0;"):
             src.write_text("module entry; i32 main(){" + body + "}")
             check(*args, status=1)
+        # Finish parsing the import list before loading its first file.
+        # Its syntax error wins even over missing, cyclic or duplicate
+        # imports. A later file must not contribute to the revision.
+        for body in ("import absent; import broken. /* Δ */ ;",
+                     "import entry; import std. /* gap */ slice",
+                     "import sub.value; import sub.value; import a..b;",
+                     "import absent; pub import sub.value;",
+                     "i32 f(){return 0;} import sub.value;"):
+            src.write_text("module entry; " + body)
+            check(*args, status=1)
+        src.write_text("module entry; import sub.value; import .broken;")
+        malformed = check(*args, status=1)
+        lib.write_text("module sub.value; pub i32 answer(){return 42;}")
+        assert check(*args, status=1) == malformed
+        # The same priority applies inside a dependency. The diagnostic
+        # uses that file's own byte coordinates, including multibyte trivia.
+        src.write_text("module entry; import sub.value;")
+        lib.write_text("module sub.value; import absent; import a. /* Δ */ i32;")
+        check(*args, status=1)
         # A truncated importer stops at its own EOF, before any
         # transitive reads, even if that import would itself fail.
         lib.write_text("module sub.value; import absent; pub")

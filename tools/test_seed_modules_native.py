@@ -69,6 +69,20 @@ def exercise(folder, seeds, stream, tools):
         _, exe = compile_module(folder, "trap", changed, level, tools)
         assert command([exe], status=101) == expected
 
+    # The stream spans are absolute offsets in the original bundle.
+    # Diagnose a broken import before requesting any of its dependencies.
+    for broken, token in (
+        (b"module main; import missing; import bad. ;", b";"),
+        (b"module main; import missing; import std.slice", b""),
+        (b"module main; import missing; i32 f(){return 0;} import late;", b"import"),
+        (b"module main; pub import late;", b"import"),
+        (b"module main; import left;\0module left; import missing; import a.i32;", b"i32"),
+    ):
+        pos = broken.rindex(token)
+        expected = f"E0100 at [{pos},{pos+len(token)})\n".encode()
+        for mode in ("--check-modules", "--modules", "--lock"):
+            assert command([stream, mode], broken, 1) == expected, (mode, broken)
+
     # Unknown, unsupported, cyclic and extra files must never cause partial
     # output, even when a prefix of the graph is valid.
     deep = SHARED + b" i32 deep(){return " + b"1+"*132 + b"1;}"

@@ -29623,14 +29623,9 @@ void streamLockHeader() {
 }
 
 // A structural problem guarantees rejection but it may not be the
-// first error. Check the import clauses and the preceding bodies in
-// source order. Only a known-bad input pays for this second walk.
+// first error. Check preceding bodies in source order from the first
+// declaration. Only a known-bad input pays for this second walk.
 void invalidModuleEnd(i32 token) {
-    while (peek()==IMPORT) {
-        advance();
-        ModulePath ignored=moduleName();
-        expect(59);
-    }
     syntaxDeclarations(false);
     reject(100,token);
 }
@@ -29640,11 +29635,20 @@ void invalidModuleEnd(i32 token) {
 // graph revision or turn a local syntax failure into an import error.
 // Count lexer tokens only. Braces in comments cannot affect the result.
 void checkModuleEnd() {
+    // Parse the whole import list before opening its first dependency.
+    // A later malformed path outranks a missing module or import cycle.
+    i32 first=at();
+    while (peek()==IMPORT) {
+        advance();
+        ModulePath ignored=moduleName();
+        expect(59);
+    }
     i32 eof=reg(LEX_NEXT)-1;
     i32 t=at();
     i32 opened=0;
     while (t<eof) {
         i32 k=kind(t);
+        if (k==IMPORT) { invalidModuleEnd(t); }
         if (k==123) {
             if (opened==0 && kind(t-1)==40) { invalidModuleEnd(t); }
             opened=opened+1;
@@ -29663,6 +29667,7 @@ void checkModuleEnd() {
         t=t+1;
     }
     if (opened!=0 || kind(eof-1)==PUB) { invalidModuleEnd(eof); }
+    save(CURSOR,first);
 }
 
 // The module keyword anchors the module list, its own namespace, source
@@ -29675,6 +29680,8 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     expect(MODULE);
     ModulePath self = moduleName();
     expect(59);
+    i32 eof=reg(LEX_NEXT)-1;
+    if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(); }
     if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
         i32 status = loadPath(self, true);
         if (status < 0) { fail(-status, 0, 0); }
@@ -29686,8 +29693,6 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     save(MODULE_HEAD, m);
     set(VALUE, m, base);
     if (reportGraph()) { docModule(m); }
-    i32 eof=reg(LEX_NEXT)-1;
-    if (peek()==IMPORT || kind(eof-1)==PUB || kind(eof-1)==123) { checkModuleEnd(); }
     while (peek() == IMPORT) {
         i32 clause = at();
         advance();
@@ -30035,6 +30040,8 @@ void collectTemplates() {
     while (peek() != 0) {
         bool exported = peek() == PUB;
         if (exported) { advance(); }
+        // Modules without an import list skip the structural scan.
+        if (peek()==IMPORT) { reject(100,at()); }
         if (peek() == C_IMPORT) { skipImport(exported); continue; }
         if (peek() == ENUM || peek() == TYPE || peek() == STRUCT) {
             skipType();
@@ -31023,6 +31030,7 @@ void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
 void syntaxDeclarations(bool bound) {
     while (peek()!=0) {
         if (peek()==PUB) { advance(); }
+        if (peek()==IMPORT) { reject(100,at()); }
         if (peek()==TYPE || peek()==ENUM || peek()==STRUCT) {
             if (bound) { skipType(); continue; }
             // Before resolution no declaration has an end pointer.
