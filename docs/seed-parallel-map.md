@@ -823,6 +823,13 @@ each word. The packer validates the eight guard branches before turning
 those failures into zero-length notes. A failed detail handler cannot
 recursively trigger reporting or hide the original diagnostic.
 
+Test fixtures share `//+test` across native and interpreted execution.
+It resets and unblocks SIGALRM and SIGXFSZ, caps both file size limits
+at the lesser of the inherited soft limit and 1 MiB, and arms a
+15-second wall-clock alarm. Any failed setup step stops the process
+before the fixture can run. The host implements signal, limit and
+alarm operations and provides the private limit buffer.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
