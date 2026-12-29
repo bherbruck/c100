@@ -187,15 +187,27 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed slices ") as tmp:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path, code)
 
-    # The bounded checker treats later mentions on other branches and
-    # earlier mentions in an enclosing loop as possible future uses.
-    for body, code in [
-        ("auto p=view(a,0,3);if(false){a[0]=7;}else{#check(p.len==3);}", "E0500"),
-        ("auto p=view(a,0,3);while(p.len==0){a[0]=7;break;}", "E0500"),
+    # The write cannot reach a read on the other branch, or return
+    # to the loop condition after break. Exercise both outcomes.
+    for body, expected in [
+        ("if(false){a[0]=7;}else{#check(p.len==3);}", 1),
+        ("if(true){a[0]=7;}else{#check(p.len==3);}", 7),
+        ("while(p.len==0){a[0]=7;break;}", 1),
+        ("while(p.len==3){a[0]=7;break;}", 7),
     ]:
-        path.write_text("module demo;i32 main(){auto a=[1,2,3];" + body + "return 0;}")
-        check(path, stages=STAGES[:1])
-        check(path, code, STAGES[1:])
+        path.write_text("module demo;i32 main(){auto a=[1,2,3];auto p=view(a,0,3);" + body + "return 0;}")
+        check(path)
+        path.write_text(path.read_text().replace("return 0;", "return a[0];"))
+        compare(path, out, status=expected)
+
+    # A read after the join, or a back edge to the loop condition,
+    # keeps the loan alive. Failed builds must preserve the old output.
+    for body in [
+        "if(false){a[0]=7;}#check(p.len==3);",
+        "while(p.len==0){a[0]=7;}",
+    ]:
+        path.write_text("module demo;i32 main(){auto a=[1,2,3];auto p=view(a,0,3);" + body + "return 0;}")
+        check(path, "E0500")
         out.write_bytes(b"prior output")
         run(STAGES[2], "build", path, "-o", out, status=1)
         assert out.read_bytes() == b"prior output"
