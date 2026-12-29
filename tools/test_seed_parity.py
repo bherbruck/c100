@@ -681,7 +681,7 @@ def enforce_baseline(previous, report):
     metrics = {
         "libraryLLVM": ("verified", "explicitAdapter"),
         "bindings": previous.get("bindings", {}).keys(),
-        "llvm": ("verified", "explicitAdapter") if imported else ("verified",),
+        "llvm": ("verified", "explicitAdapter"),
         "vm": ("matchedResult", "matchedTrap", "infiniteLoopDirectOnly",
                "matchedResultWithExplicitFuel"),
         "async": ("verified", "matchedResult", "matchedTrap", "nativeResult", "nativeTrap"),

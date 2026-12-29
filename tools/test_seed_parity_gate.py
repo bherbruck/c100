@@ -23,6 +23,22 @@ class ParityGate(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     enforce_baseline(baseline, report)
 
+    def test_library_coverage(self):
+        for original in (LITERALS, IMPORTS):
+            baseline = deepcopy(original)
+            # Exercise both branches even if a corpus currently has
+            # no library that needs a foreign adapter.
+            baseline["libraryLLVM"] = {"verified": 2, "explicitAdapter": 1}
+            for key in ("verified", "explicitAdapter"):
+                report = deepcopy(baseline)
+                report["llvm"][key] = report["llvm"].get(key, 0) + 1
+                report["libraryLLVM"][key] -= 1
+                with self.assertRaisesRegex(SystemExit, "libraryLLVM coverage for " + key):
+                    enforce_baseline(baseline, report)
+            del report["libraryLLVM"]
+            with self.assertRaisesRegex(SystemExit, "Missing libraryLLVM"):
+                enforce_baseline(baseline, report)
+
     def test_groups(self):
         for group, key in (("literal", "rejected"), ("literal", "accepted"),
                            ("std", "accepted"), ("example", "accepted")):
