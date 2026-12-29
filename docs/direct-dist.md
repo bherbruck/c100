@@ -1576,8 +1576,11 @@ numeric endpoint. Use `run FILE --linux-loopback --tcp-peer PIN` or
 no peer. This option excludes file input, tasks, caches and TLS.
 No foreign adapter or C compiler is needed. For TLS, use the separate
 [OpenSSL 3 profile](seed-tls.md#use-a-project-entry) and explicit certificate grants.
-An [outbound TLS client](seed-tls.md#outbound-tls-client) takes a numeric
-peer, DNS identity and CA file at executable startup.
+For an [outbound TLS client](seed-tls.md#outbound-tls-client), use
+`--linux-loopback-tls --tls-peer CA HOST PIN` on a file or project
+`run`. This grants one numeric destination under the specified trust
+file and DNS identity. The same executable grant also works after
+`build` when launching the program directly.
 
 ## Replay a numerical counterexample
 

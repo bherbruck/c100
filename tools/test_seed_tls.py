@@ -411,7 +411,104 @@ i32 main() {
         run(build(folder, "step", module + EVENT_LOG, level, tools), args=())
 
 
-def client_only(folder, stream, tools, level, trace):
+def peer_cli_cases(cli, folder, tools, source, exercise):
+    planner = cli.with_name("c100-plan")
+    root = folder / "client $root"
+    root.mkdir()
+    entry = root / "main.c100"
+    entry.write_bytes(source)
+    lock, pins = folder / "client.lock", folder / "client pins"
+    ca = "trust $file.pem"
+    shutil.copyfile(folder/"root.pem", folder/ca)
+    flag = "--tls-peer"
+    grant = (flag, ca, "other.test", "4:7f000002:1234")
+    env = dict(tools, PATH=os.environ["PATH"], TMPDIR=str(folder), CC="/missing/cc")
+
+    def plan(words, expected=b""):
+        raw = b"\0".join(os.fsencode(word) for word in words)+b"\0\0"
+        out = command([planner], raw, status=0 if expected else 2)
+        assert out.split() == expected.split(), (words, out)
+
+    def call(*args, status=0, **overrides):
+        proc = subprocess.run([cli, *args], cwd=folder, env={**env, **overrides}, timeout=30, capture_output=True)
+        assert proc.returncode==status and not proc.stdout, (args, proc.returncode, proc.stderr[:400])
+        assert not list(folder.glob(".c100.*"))
+        return proc.stderr
+
+    # Only the index of the CA path goes in the plan. The validated
+    # hostname and endpoint occupy the next two original argv positions.
+    project = ("--project", root)
+    plan(["run", entry, *grant, MODE], b"7 0 0 0 313:4 291 43 8 46 12")
+    plan(["run", *project, MODE, *grant, "--locked", pins, "--opt", "2"],
+         b"12 3 10 0 44:0 313:6 61 290 43 9 46 12")
+    max_host = ".".join(["a"*63]*3+["a"*61])
+    plan(["run", entry, MODE, flag, ca, max_host, "6:"+"0"*31+"1:65535"],
+         b"7 0 0 0 313:5 291 43 8 46 12")
+    for selection in ((entry,), project):
+        for args in (["build", *selection, MODE, *grant, "-o", "out"],
+                     ["lock", *selection, MODE, *grant, "-o", "out"],
+                     ["run", *selection, *grant], ["run", *selection, "--linux-loopback", *grant],
+                     ["run", *selection, MODE, *grant[:-1]], ["run", *selection, MODE, *LAUNCH, *grant]):
+            plan(args)
+        for more in (grant, LAUNCH, ("--input-file", "f"), ("--input-tcp", "4"),
+                     ("--tcp-peer", grant[-1]), ("--async", "entry"), ("--require-cert", "main", "proof"),
+                     ("--cache", "cache"), ("--print-result",), ("--threads",), ("--c-api",)):
+            plan(["run", *selection, MODE, *grant, *more])
+        for index, bad in ((1, ""), (1, "-o"), (1, "--opt"), (2, ""), (2, "--locked"), (2, "a..b"),
+                           (2, "A.test"), (2, "*.site.test"), (2, ".site.test"), (2, "host."),
+                           (2, "127.0.0.1"), (2, max_host+"a"), (2, "a"*64), (2, "x-.test"),
+                           (3, "4:7f000002:0"), (3, "4:7f000002:1\n"), (3, "4:7F000002:1"),
+                           (3, "--tls"), (3, "6:"+"0"*20+"ffff7f000002:1")):
+            words = list(grant)
+            words[index] = bad
+            plan(["run", *selection, MODE, *words])
+
+    call("lock", entry, MODE, "-o", lock)
+    call("lock", *project, MODE, "--entry", "-o", pins)
+    graph = pins/"main.c100.lock"
+    expected = lock.read_bytes()
+    assert expected==graph.read_bytes()
+    for selection, pin in (((entry,), lock), (project, pins)):
+        base = ("run", *selection, MODE)
+        # An ambient variable or the local server grant cannot authorize a dial.
+        call(*base, "--locked", pin, status=2, tls_peer_slot="1", C100_TLS_PEER=grant[-1])
+        call(*base, *LAUNCH, status=2)
+        for missing in ("missing.pem", root):
+            err = call(*base, flag, missing, *grant[2:], status=2, C100_LLC="/absent")
+            assert b"expected a readable TLS file" in err
+        exercise(cli, options=base, trust="trust $file", ok=True)
+        locked = (*base, "--locked", pin, "--opt", "2")
+        exercise(cli, options=locked, trust="trust $file", ipv6=True, ok=True)
+        exercise(cli, options=base, host="localhost")
+        assert graph.read_bytes()==lock.read_bytes()==expected
+
+    # An edit during linking must prevent the product from dialing.
+    linker = folder / "changing-client"
+    linker.write_text('#!/bin/sh\n"$REAL" "$@" || exit 2\nprintf " " >> "$CHANGE"\n')
+    linker.chmod(0o700)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.2", 0))
+        server.listen(1)
+        server.setblocking(False)
+        target = "4:7f000002:"+str(server.getsockname()[1])
+        for selection, pin in (((entry,), lock), (project, pins)):
+            for changed in (entry, lock if pin==lock else graph):
+                saved = changed.read_bytes()
+                try:
+                    call("run", *selection, flag, ca, "other.test", target, MODE, "--locked", pin,
+                         status=2, C100_LD=linker, REAL=tools["C100_LD"], CHANGE=changed)
+                    assert changed.read_bytes()==saved+b" "
+                finally:
+                    changed.write_bytes(saved)
+        try:
+            server.accept()[0].close()
+            raise AssertionError("outbound TLS on a stale graph")
+        except BlockingIOError:
+            pass
+    print("Direct TLS peer CLI passed file/project launch, grant isolation, SAN rejection and stale graph checks")
+
+
+def client_only(folder, stream, tools, level, trace, cli=None):
     # The shipped walkthrough is the exact application used in this test.
     source = (ROOT/"docs/seed-tls.md").read_bytes().split(b"\n```c100\nmodule client;", 1)[1]
     source = b"module client;"+source.split(b"\n```", 1)[0]+b"\n"
@@ -446,7 +543,7 @@ def client_only(folder, stream, tools, level, trace):
   %n = zext i32 %exit_code to i64""") + EVENT_LOG
 
     def exercise(exe, cert="wrong", host="other.test", trust="root", ok=False, ipv6=False,
-                 legacy=False, stall=False, blocked=False):
+                 legacy=False, stall=False, blocked=False, options=()):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(folder/(cert+".pem"), folder/"leaf.key")
         if legacy:
@@ -458,14 +555,18 @@ def client_only(folder, stream, tools, level, trace):
         with socket.socket(family, socket.SOCK_STREAM) as server:
             server.bind((address, 0))
             server.listen(1)
-            server.settimeout(5)
+            server.settimeout(30 if options else 5)
             target = ("6:" if ipv6 else "4:")+socket.inet_pton(family, address).hex()
             target += ":"+str(server.getsockname()[1])
-            args = [exe, flag, trust+".pem", host, target]
+            args = [exe, *options, flag, trust+".pem", host, target]
+            env = {"PATH": ""}
+            if options:
+                env = dict(tools, PATH=os.environ["PATH"], TMPDIR=str(folder), CC="/missing/cc")
             if trace:
                 log = folder/"client.trace"
-                args = [shutil.which("strace"), "-qq", "-s", "128", "-o", log, *args]
-            with subprocess.Popen(args, cwd=folder, env={"PATH": ""}) as child:
+                flags = ["-f", "-s", "512", "-e", "execve"] if options else ["-s", "128"]
+                args = [shutil.which("strace"), "-qq", *flags, "-o", log, *args]
+            with subprocess.Popen(args, cwd=folder, env=env) as child:
                 with server.accept()[0] as conn:
                     conn.settimeout(5)
                     if stall or blocked:
@@ -498,7 +599,14 @@ def client_only(folder, stream, tools, level, trace):
                         if not legacy:
                             assert names == [host]
                 assert child.wait(timeout=5) == (0 if ok or stall or blocked else 1)
-            if trace:
+            if trace and options:
+                # After the CLI, only the launched product sees the grant.
+                children = [line for line in log.read_text().splitlines() if "execve(" in line and " = 0" in line]
+                passed = [line for line in children[1:] if any(v in line for v in (target, host, trust+".pem", flag))]
+                assert len(passed)==1 and '/product"' in passed[0], passed
+                assert f'"{flag}", "{trust}.pem", "{host}", "{target}"' in passed[0]
+                assert any("--linux-loopback-tls-project-locked" in line for line in children)
+            elif trace:
                 calls = log.read_text()
                 assert calls.count("connect(")==1 and "bind(" not in calls and "listen(" not in calls
                 assert "SOCK_DGRAM" not in calls and "leaf.key" not in calls
@@ -506,6 +614,8 @@ def client_only(folder, stream, tools, level, trace):
                 fd, = re.findall(r"^connect\((\d+),", dial, re.M)
                 assert dial.count("close("+fd+")")==1 and "ping" not in dial and "PING" not in dial
 
+    if cli:
+        peer_cli_cases(cli, folder, tools, source, exercise)
     exercise(app, ok=True)
     # Also check stream use after an authentication failure.
     repeated = source.replace(b"auto start=net.TlsControl", b"#check(linux_dial(until,0)==-13); auto start=net.TlsControl")
@@ -898,7 +1008,7 @@ def main():
             cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):
             command([compile_module(folder, "scripted", scripted, level, tools)[1]])
-            client_only(folder, args.stream, tools, level, args.trace)
+            client_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             startup_failures(folder, modules["secure"], level, tools, args.trace)
             setup_failures(folder, setup_module, level, tools, args.trace)
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}

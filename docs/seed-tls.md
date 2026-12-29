@@ -50,8 +50,8 @@ build/secure --tls "$CA" "$CHAIN" "$KEY"
 bin/c100 run "$src" --linux-loopback-tls --locked build/secure.lock --tls "$CA" "$CHAIN" "$KEY"
 ```
 
-Select `--linux-loopback-tls` explicitly for each command. Only `run`
-accepts the three launch paths, and it requires all three. It checks they
+Select `--linux-loopback-tls` explicitly for each command. For a loopback
+pair, only `run` accepts the three launch paths and it requires all three. It checks they
 name readable regular files. Pass `--root DIR` to override the import
 directory. The lock covers the source graph. Credentials and provider
 libraries remain separate host responsibilities. Neither a lock file nor
@@ -123,11 +123,26 @@ this profile. It excludes `linux_listen`, `linux_listen6`, `linux_connect`,
 `linux_connected`, `linux_accept`, `linux_paired` and all plaintext I/O.
 It also excludes the local server's `--tls CA CHAIN KEY` argument list.
 
-Build a client with `--linux-loopback-tls`, then pass exactly
-`--tls-peer CA HOST PIN` directly to the resulting executable.
-`CA` names the only trusted PEM file. It must be nonempty and cannot
-start with `--`. The client needs no server certificate or private key.
-The installed `run` command currently supports only the loopback pair.
+Choose `--linux-loopback-tls` for this client. Give `--tls-peer CA HOST PIN`
+to the installed `run` command or directly to a built executable.
+`CA` names the only trusted PEM file. The launcher requires a readable
+regular file. Prefix paths beginning with a dash with `./`. The client
+needs no server certificate or private key.
+
+The planner validates the hostname and numeric endpoint and keeps the
+argument position of this three-word grant. For file and project runs,
+the launcher snapshots the source and lock, generating a private lock
+when needed. After linking it checks the source and locked graph before
+passing the original arguments to the product. Keep tools, files and
+directories stable throughout. The trust file is opened at runtime and
+is outside the graph lock. The grant stays out of compiler and linker
+arguments. Users who can inspect process arguments may see the CA path,
+hostname and endpoint.
+
+A missing grant, mixed grant types or repeated `--tls-peer` flags fail
+with exit status 2. The grant cannot accompany `build`, `lock`, file or
+descriptor input, plaintext networking, async tasks, worker selection
+or executable caching. Environment variables never grant a peer.
 
 The [numeric TCP pin](seed-platform.md#one-outbound-tcp-peer) selects
 one IPv4 or IPv6 address and port. `HOST` supplies the **expected server
@@ -199,6 +214,17 @@ test certificate with the DNS SAN `other.test`.
 bin/c100 lock build/client.c100 --linux-loopback-tls -o build/client.lock
 bin/c100 build build/client.c100 --linux-loopback-tls --locked build/client.lock --opt 2 -o build/client
 build/client --tls-peer "${CA:?set test CA}" other.test "4:7f000002:${PORT:?set test port}"
+```
+
+To use `run`, have the listener ready for each invocation. Both locked
+and unlocked graphs are supported.
+
+```sh
+peer="4:7f000002:${PORT:?set test port}"
+bin/c100 run build/client.c100 --linux-loopback-tls --locked build/client.lock --tls-peer "$CA" other.test "$peer"
+mkdir -p build/client-project
+cp build/client.c100 build/client-project/main.c100
+bin/c100 run --project build/client-project --linux-loopback-tls --tls-peer "$CA" other.test "$peer"
 ```
 
 ## Operation contract
@@ -434,5 +460,7 @@ The [scripted policy tests](../tools/test_seed_parallel_native.py) also
 compare stage zero, the standalone interpreter and native execution for
 retry decisions, verifier errors and exact prefix lengths. The
 `--cli` option checks locked builds, launch grants and failed publication.
+For outbound clients it also checks file and project runs, failed SAN
+verification and suppressed launch after changes during linking.
 The optional `--trace` requires strace and audits process arguments and
 descriptor cleanup. Add `--zero build/c100` to cross-check the C100 source.

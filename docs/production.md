@@ -242,8 +242,9 @@ both optimization settings. Keep timing separate from CI correctness.
   grant, cancellation and peer mismatch on local fixtures only.
 - [x] Verify an [outbound TLS 1.3 client](seed-tls.md#outbound-tls-client)
   against an exact numeric endpoint, DNS SAN and explicit trust file.
-  Exercise both address families offline. Installed `run` forwarding for
-  this TLS grant, external listeners and general resolver grants remain open.
+  Exercise both address families offline through the installed `run`
+  command and directly built executables. External listeners and
+  general resolver grants remain open.
 - [ ] Require explicit network capabilities for Linux TCP clients and
   servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly
