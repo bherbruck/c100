@@ -177,7 +177,8 @@ assignment discards the old value, so it cannot justify a later call.
 
 For structured loops the standalone pass can follow up to 64 mutable
 integer bindings. Locals take priority. In synchronous functions, any
-remaining slots can track assigned unsigned parameters passed by value.
+remaining slots track assigned integer parameters passed by value.
+Unsigned indices get slots first, followed by signed parameters.
 Exclusive loans are excluded. Contracts still read entry values at exit.
 A write replaces the current value. The pass
 saves incoming values before an `if` or two-arm `match`, checks each arm
@@ -519,6 +520,15 @@ to 3,313 of 6,900. The comparison with the 0.173 standalone driver
 found 18 gains and no losses. Both implementations selected 8,951
 sites. Stage zero proved 3,517 of 6,875 generated obligations. Differences
 in path traversal mean these totals alone cannot show proof parity.
+
+Tracking signed parameters in loops on the same inputs increased
+the count to 3,425 of 6,896. The comparison found 113 gains, including
+58 in the command planner and 24 in the editor. The one lost proof
+was for the subtraction after the loop in `tools/manifest.c100`'s
+`compare`. Its placeholder `io_read` always returns −1, so the loop
+condition cannot be false in this model. The site remains selected
+but generates no obligation on that path. This analysis cannot
+justify removing a guard when the adapter supplies a real reader.
 
 ### Standard library coverage
 

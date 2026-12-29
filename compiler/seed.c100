@@ -30128,21 +30128,28 @@ void ivLocals(i32 f) {
         i=i+1;
     }
     if (!loop || level!=0 || deepest*activeCount>384) { return; }
-    // A by-value unsigned parameter may be an index or mutable counter.
-    // Track its current value separately from its entry value. Keep the
-    // original locals even if there is no room for additional parameters.
+    // Preserve the existing budget for locals and unsigned indices.
+    // Use the remaining slots for assigned signed parameters. Input
+    // snapshots are kept separately for postconditions in ivBindInputs.
     i32 s=ivFn(f,0);
     if (kind(s)==ID && !asyncDecl(s)) {
-        i32 p=firstType(s);
-        i32 remaining=io_get(ARITY,s);
-        while (remaining>0 && activeCount<64 && deepest*(activeCount+1)<=384) {
-            i32 name=typeEnd(p)+1;
-            if (io_get(VM_LOW,name)==1 && integerWidth(bindingType(name))>0) {
-                ivSet(IV_LOCAL_A+activeCount,name);
-                activeCount=activeCount+1;
+        i32 pass=0;
+        while (pass<2) {
+            i32 p=firstType(s);
+            i32 remaining=io_get(ARITY,s);
+            while (remaining>0 && activeCount<64 && deepest*(activeCount+1)<=384) {
+                i32 name=typeEnd(p)+1;
+                if (io_get(VM_LOW,name)==1) {
+                    auto width=integerWidth(bindingType(name));
+                    if ((pass==0 && width>0) || (pass==1 && width<0)) {
+                        ivSet(IV_LOCAL_A+activeCount,name);
+                        activeCount=activeCount+1;
+                    }
+                }
+                p=nextType(p);
+                remaining=remaining-1;
             }
-            p=nextType(p);
-            remaining=remaining-1;
+            pass=pass+1;
         }
     }
     ivSet(IV_NLOCALS,activeCount);

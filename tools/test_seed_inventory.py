@@ -866,6 +866,42 @@ def signed_peers(path, report, cli, zero):
         assert results[0].stderr == results[1].stderr
 
 
+def signed_parameters(path, report, cli, zero):
+    """Entry values, arbitrary iterations and loop exits must stay distinct."""
+    source = """module cursors;
+        i8 up(i8 i,i8 end){while(i<end){i=i+1;}return i;}
+        i16 down(i16 i,i16 start){while(i>start){i=i-1;}return i;}
+        i32 both(i32 i,i32 j){while(i<j){i=i+1;j=j-1;}return i;}
+        i64 step(i64 i,i64 top){while(i<top){if(i<0){i=i+1;continue;}i=i+1;}return i;}
+        i8 loose(i8 i){while(i<=127){i=i+1;}return i;}
+        i8 update(i8 i,i8 n,i8 z){while(i<n){i=z;i=i+1;}return i;}
+        i8 merge(i8 i,i8 n,i8 z){while(i<n){if(n>0){i=z;}i=i+1;}return i;}
+        i8 leave(i8 i,i8 z){while(i<0){i=z;break;}return i+1;}
+        i8 inner(i8 i,i8 z){while(i<0){while(i<0){i=z;}i=i+1;}return i;}
+        i8 post(i8 i)#ensures(i==1){while(i<1){i=1;}return i;}
+        void overwrite(mut i8* p){*p=127;}
+        i8 loan(i8 i){while(i<1){overwrite(&mut i);i=i+1;}return i;}
+    """
+    path.write_text(source)
+    direct = report(cli, path, "--strict", status=1)
+    cold = report(zero, path)
+    assert sites(direct) == sites(cold) and occurrences(direct) == occurrences(cold)
+    for run in (direct, cold):
+        results = Counter((g["function"], g["status"]) for g in run["obligations"])
+        expected = Counter((name, "proved") for name in ("up", "down", "both", "both", "step", "step"))
+        expected.update((name, "unknown") for name in ("loose", "update", "merge", "leave", "inner", "post", "loan"))
+        assert results == expected, results
+    expired = report(cli, path, "--timeout", "0")
+    assert occurrences(expired) == occurrences(direct) and not proofs(expired)
+    for call in ("loose 127", "update 0 1 127", "merge 0 1 127", "leave -1 127",
+                 "inner -1 127", "post 0", "loan 0"):
+        trap = b"T0005 at " if call == "post 0" else b"T0001 at "
+        results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                   for cc in (cli, zero)]
+        assert all(r.returncode == 101 and r.stderr.startswith(trap) for r in results), results
+        assert results[0].stderr == results[1].stderr
+
+
 def signed_quotients(path, report, cli, zero):
     """Exhaust i8 dividend values with an independent truncation oracle."""
     declarations = ["module quotients;"]
@@ -1291,7 +1327,6 @@ def mutation_calls(path, compare, cli, zero):
     for body in (
         "if(x==2){x=0;}return h(x);",
         "if(x==2){x=0;return h(x);}return 1;",
-        "while(x>1){x=0;}return h(x);",
         "x=1;auto p=&mut x;*p=0;return h(x);",
         "x=0;auto p=&mut x;*p=1;return h(x);",
         "x=0;auto b=y && h(x)>0;return x;",
@@ -1300,6 +1335,19 @@ def mutation_calls(path, compare, cli, zero):
         direct, _ = compare(path, "--strict", status=1)
         rows = [g for g in direct["obligations"] if g["function"] == "g"]
         assert rows and all(g["status"] == "unknown" for g in rows), body
+
+    # The post-loop x is a fresh value. Calling h still needs its
+    # precondition, but on entry to h that same guard suffices for f.
+    path.write_text(source("while(x>1){x=0;}return h(x);", "i32 x,bool y"))
+    for data in compare(path, "--strict", status=1):
+        rows = [g for g in data["obligations"] if g["function"] == "g"]
+        assert [(g["status"], g["enforcement"]) for g in rows] == [
+            ("unknown", "blocked"), ("proved", "static")]
+    for cc in (cli, zero):
+        run = subprocess.run([cc, "eval", path, "g", "2", "true"], capture_output=True, timeout=15)
+        guard = "#requires(x>0)"
+        start = prefix.index(guard, prefix.index("i32 h"))
+        assert run.returncode == 101 and run.stderr.strip() == f"T0004 at [{start},{start+len(guard)})".encode()
 
     # The new variable value must never replace the entry snapshot.
     path.write_text(source("x=0;return x;", post="#ensures(result==x)"))
@@ -1676,6 +1724,7 @@ def exercise(folder, cli, zero):
     signed_induction(path, compare, report, cli, denied)
     signed_distances(path, report, cli, zero)
     signed_peers(path, report, cli, zero)
+    signed_parameters(path, report, cli, zero)
     signed_quotients(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
