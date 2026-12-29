@@ -66,6 +66,6 @@ typedef enum { EDIT_BODY, EDIT_HELPERS, EDIT_CONSTANTS } EditKind;
 Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind edit);
 void dump_ir(Program *p, FILE *out);
 /* True if runtime/core.c must use compact byte buffers. */
-bool emit_core_optimized(Program *p, FILE *out, const char *target);
+bool emit_optimized(Program *p, FILE *out, bool core, const char *target);
 void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core, const char *target);
 #endif

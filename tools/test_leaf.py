@@ -42,7 +42,41 @@ static void finish_case(bool expected) {
     f.count=0;
 }
 
+static void fp_case(Ins x, bool selected) {
+    put(K_ADDR,1,2,0,0);
+    put(K_FLOAT_CAST,3,2,32,FLOATING|32);
+    put(x.op,x.dst,x.a,x.b,x.imm);
+    put(K_BRANCH,0,0,1,0);
+    put(K_RET,0,15,0,1);
+    for (unsigned i=0; i<f.count; i++) assert(valid(&f,code[i]));
+    Leaf leaf;
+    FloatFrame fp={.scalar_calls=true};
+    assert((float_frame(&leaf,&f,&fp)!=0)==selected);
+    if (selected && x.op==K_CALL) {
+        assert(!fp.map[0] && !fp.map[x.dst] && fp.map[3]);
+        for (unsigned i=0;i<x.imm;++i) assert(!fp.map[x.b+i]);
+        fp.scalar_calls=false;
+        assert(!float_frame(&leaf,&f,&fp));
+    }
+    chosen(false); /* Cold hosted only, never the freestanding profile. */
+    f.count=0;
+}
+
 int main(void) {
+    fp_case((Ins){K_CALL,7,4,8,3},true);
+    fp_case((Ins){K_CALL,7,4,0,3},false);  /* address in argument window */
+    fp_case((Ins){K_CALL,1,4,8,3},false);  /* overwrite address token */
+    fp_case((Ins){K_CALL,7,1,8,3},false);  /* use address as a callee */
+    fp_case((Ins){K_FLOAT_CAST,4,1,32,FLOATING|32},false);
+    fp_case((Ins){K_FLOAT,4,3,3,(UINT64_C(3)<<32)|(FP_FUSED<<16)|32},true);
+    fp_case((Ins){K_FLOAT,4,3,3,(UINT64_C(1)<<32)|(FP_FUSED<<16)|32},false);
+    fp_case((Ins){K_LOAD,5,1,0,1},true);
+    fp_case((Ins){K_STORE,1,5,0,1},true);
+    fp_case((Ins){K_LOAD,5,1,0,2},false);
+    fp_case((Ins){K_STORE,1,5,0,2},false);
+    fp_case((Ins){K_LOAD,5,6,0,1},false);
+    fp_case((Ins){K_COPY,4,6,0,2},false);
+    fp_case((Ins){K_VIEW,4,6,8,1},false);
     /* Ranges are file-relative. The function owns the file pointer. */
     source.length=70000;
     Ins site={.op=K_CONST,.span={65537,70000}};
@@ -281,10 +315,86 @@ def compare(tmp, source, selected, value=42, trap=0, recursion=None):
             run(exe, str(cells - 1), "7", "0")
 
 
+def hosted_numerical(tmp):
+    source = """module reductions;
+i32 count(){return 13;}
+f64 plus(f64 a, f64 b){return a+b;}
+i32 main(){
+    i32 n=count();
+    i32 i=0;
+    f64 sum=0.0;
+    while(i<n){sum=plus(sum,cast<f64>(i));i=i+1;}
+    #check(sum==78.0);
+    return 42;
+}
+"""
+    # Even an unused multiword callee invalidates the one-cell result bound.
+    wide = "struct Pair{f64 a;f64 b;};Pair extra(){return Pair{a:0.0,b:1.0};}"
+    escape = "void step(mut f64* p,f64 x){*p=*p+x;}"
+    bits = """module values;
+i32 main(){
+    f32 x=f32_from_bits(2139095041);
+    f64 y=f64_from_bits(18442240474082181121);
+    f64 tiny=f64_from_bits(1);
+    f32 zero=f32_from_bits(2147483648);
+    i32 i=0;
+    while(i<3){
+        x=x*1.0;
+        y=fma(y,1.0,0.0);
+        tiny=tiny/1.0;
+        zero=zero*1.0;
+        #check(f32_bits(x)==2143289344 && f64_bits(y)==9221120237041090560);
+        #check(f64_bits(tiny)==1 && f32_bits(zero)==2147483648);
+        i=i+1;
+    }
+    return 42;
+}
+"""
+    depth = """module depth;
+i32 recurse(i32 n){
+    i32 i=0;
+    while(i<1){#check(cast<f32>(i)==0.0);i=i+1;}
+    if(n>0){return recurse(n-1);}
+    return 42;
+}
+i32 main(){return recurse(512);}
+"""
+    for text, selected, status in [
+        (source, True, 42),
+        (bits, True, 42),
+        (source+wide, False, 42),
+        (source.replace("sum=plus(sum,", "step(&mut sum,")+escape, False, 42),
+        (source.replace("i=0", "i=2147483647").replace("i<n", "i>=n"), True, 101),
+        (source.replace("i=i+1", "i=i+cast<i32>(1.0/0.0)"), True, 101),
+        (depth, True, 101),
+    ]:
+        path, exe = tmp/"loop.c100", tmp/"hosted"
+        path.write_text(text)
+        vm = run(CC, "run", path, status=status)
+        previous = None
+        for opt in ("0", "2"):
+            run(CC, "build", path, "--opt", opt, "-o", exe, env=capture(tmp))
+            native = run(exe, status=status)
+            if text == depth:
+                assert vm.stderr.startswith(b"T0011 ") and native.stderr.startswith(b"T0011 ")
+            else:
+                assert native.stderr == vm.stderr, (native, vm)
+            ir = (tmp/"input.ll").read_text()
+            assert ("%hot = alloca" in ir) == (opt == "2" and selected), text
+            if text == bits and opt == "2":
+                assert "float bitcast (i32 2143289344 to float)" in ir
+                assert "double bitcast (i64 9221120237041090560 to double)" in ir
+                assert ir.count("fcmp uno") == ir.count("!prof !") == 4
+            frames = re.findall(r"call ptr @rt_enter[^\n]+|call void @rt_leave[^\n]+", ir)
+            assert frames and (not previous or previous == (frames, native.stderr))
+            previous = frames, native.stderr
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="private leaf ") as folder:
         tmp = Path(folder)
         probe(tmp)
+        hosted_numerical(tmp)
         (tmp / "caller.c").write_text(CALLER)
         for source, value in generated():
             compare(tmp, source, {"main"}, value)
