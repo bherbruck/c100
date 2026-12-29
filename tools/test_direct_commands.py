@@ -232,6 +232,37 @@ def schedule_parser(planner):
                      schedule=[dict(event,event="read"),event])
     normalize(frame+json.dumps(json.loads(changed),sort_keys=True).encode(),changed)
     check(frame+changed,words)
+
+    def replay(witness, actual, expected=2, prefix=b"\0P0race\0", separator=b"\0"):
+        result = subprocess.run([planner, "--interpret"], input=prefix+witness+separator+actual,
+                                capture_output=True, env={"PATH": ""}, timeout=20)
+        assert result.returncode == expected and not result.stderr, (result.returncode, result.stderr)
+        if expected == 2:
+            assert not result.stdout, result.stdout[:200]
+        else:
+            # Preserve the public report, including the raw trace's final LF.
+            truth = b"true" if expected == 0 else b"false"
+            assert result.stdout == b'{"reproduced":'+truth+b',"trace":'+actual+b'}\n'
+
+    for valid in (trace, long_trace, prop, trapped, encode(status="limit")):
+        replay(valid, valid, 0)
+    replay(changed, trace, 1)  # older identities are valid inputs
+    replay(trace, changed)     # a new producer must use the current executor
+    replay(trace, prop, 1)
+    replay(trace, encode(value=43), 1)
+    replay(long_trace, long_trace.replace(b'"clock":0}', b'"clock":1}'), 1)
+    for broken in (b"", trace[:-1], trace+trace, trace+b"\0", b"{}\n", trace+b"garbage"):
+        replay(broken, trace)
+        replay(trace, broken)
+    for field, value in (("schema", 9), ("executor", 2), ("abi", 0), ("target", "stale"),
+                         ("function", "other"), ("steps", 2)):
+        stale = encode(value=42, **{field: value})
+        replay(stale, trace, 1)
+        replay(trace, stale)
+    replay(trace, trace, prefix=b"\0P1race\0")
+    replay(trace, trace, prefix=b"\0P0\0")
+    replay(trace, trace, separator=b"")
+    replay(trace, trace, separator=b"\0\0")
     for request in (b"",trace,frame,frame[:-1]+trace,frame+trace+trace,frame+trace+b"\0",
                     frame+trace.replace(b'"seed":',b'"s\\u0065ed":1,"seed":'),
                     frame+trace.replace(b'"task":',b'"task":1,"task":'),
@@ -2096,6 +2127,16 @@ def schedule_commands(folder):
             output.write_bytes(payload)
             run("run", "--save", refused, status=2)
             assert not refused.exists()
+        # A bad regeneration is a tool failure. It must not become a JSON
+        # mismatch or change the original witness.
+        for code, payload in ((0, b""), (0, original[:-1]), (0, original+original),
+                              (0, original+b"extra\n"), (0, report), (0, b"{}\n"),
+                              (0, original.replace(b'"run"', b'"other"')),
+                              (1, original), (2, original)):
+            env["STATUS"] = str(code)
+            output.write_bytes(payload)
+            run("run", "--replay", saved, status=2)
+            assert saved.read_bytes() == original
     finally:
         backup.replace(engine)
     source.write_text("module probe; async i32 run(){return true;}")
@@ -2103,6 +2144,10 @@ def schedule_commands(folder):
                              capture_output=True, timeout=10)
     assert invalid.returncode == 1 and b"E0400" in invalid.stderr and not invalid.stdout
     assert not refused.exists()
+    invalid = subprocess.run([cli, "schedule", source, "run", "--replay", saved], env=env,
+                             capture_output=True, timeout=10)
+    assert invalid.returncode == 1 and b"E0400" in invalid.stderr and not invalid.stdout
+    assert saved.read_bytes() == original
     saved.unlink()
     saved.symlink_to(source)
     run("run", "--replay", saved, status=2)

@@ -1952,9 +1952,14 @@ rejects files larger than 2,000,000 bytes, duplicate or unknown fields
 and incomplete records. It normalizes JSON whitespace and object field
 order before comparing traces. It extracts only validated
 numbers and hexadecimal input. The interpreter regenerates the trace
-from the requested entry. Replay compares the complete record, including
-revision, outcome and every dispatch, using `cmp`. A match exits 0 and
-a mismatch exits 1. Invalid requests and malformed witnesses exit 2.
+from the requested entry. The C100 planner checks that this trace
+belongs to the selected function and current executor, verifies the
+dispatch count and budget, then compares every byte of both compact
+records. A witness with a different revision, target or ABI can still
+be compared. A match exits 0 and a mismatch exits 1. Both include the
+regenerated trace. A source rejection exits 1 with a diagnostic.
+Invalid requests, malformed witnesses and incomplete or invalid
+producer output exit 2 without a replay report.
 The interpreter's 32,768-byte argument limit also applies to replay.
 
 The same task entry syntax works with `--eval-project` and

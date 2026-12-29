@@ -3058,7 +3058,7 @@ i32 normalizeSchedule() {
 
 // C100-SCHEDULE-1 LF + the compact, ordered JSON emitted by run --trace.
 // Read through the final LF before returning any words. Only the seed,
-// budget and lowercase script enter argv. The adapter must compare the
+// budget and lowercase script enter argv. scheduleReplay compares the
 // entire witness against the regenerated trace for replay equality.
 i32 scheduleText(i32 p,u64 word) {
     if (p<0) { return -1; }
@@ -3115,6 +3115,10 @@ i32 scheduleEvent(i32 p) {
     return p;
 }
 
+// Saved runs return 0 for completion and 1 for a failed trial.
+// A raw --trace run exits 0 for every recorded outcome.
+const i32 TRACE_REGENERATED=2;
+
 // Return the first byte past the inner trace. A saved producer report
 // must match the exit status. Replays can legitimately disagree with
 // the current executor, so compare their values only after rerunning.
@@ -3128,7 +3132,8 @@ i32 scheduleTrailer(i32 p,i32 status,i32 count,bool reduced) {
     if (q<0) { q=/* property */ scheduleText(p,68631062118136176); }
     bool property=!done && !bounded && q>=0;
     if (q<0) { q=/* trap */ scheduleText(p,236484980); }
-    if (status>=0 && (done!=(status==0) || (reduced && (done || bounded)))) { return -1; }
+    if (status>=0 && status!=TRACE_REGENERATED &&
+        (done!=(status==0) || (reduced && (done || bounded)))) { return -1; }
     p=q;
     /* ","steps": */ p=scheduleText(p,2515193524856067618); p=scheduleText(p,58);
     i32 steps=p;
@@ -3199,75 +3204,91 @@ i32 scheduleReport() {
     return scheduleTrace(p,status,end,reduced);
 }
 
-i32 scheduleTrace(i32 p,i32 status,i32 selected,bool reduced) {
-    i32 begin=p;
+// All offsets refer to one input snapshot. Parsing never emits a partial
+// record, even when the last event or the producer trailer is missing.
+struct ScheduleRecord {
+    i32 end; i32 seed; i32 seedEnd; i32 budget; i32 budgetEnd;
+    i32 scriptStart; i32 size;
+};
+
+ScheduleRecord scheduleRecord(i32 begin,i32 status,i32 selected,bool reduced) {
+    ScheduleRecord bad=ScheduleRecord{end:-1,seed:0,seedEnd:0,budget:0,budgetEnd:0,scriptStart:0,size:0};
+    i32 p=begin;
     /* {"schema": */ p=scheduleText(p,2505047228301496699); p=scheduleText(p,58);
-    if (status>=0 && (p<0 || io_read(p)!=49 || io_read(p+1)!=44)) { return 2; }
+    if (status>=0 && (p<0 || io_read(p)!=49 || io_read(p+1)!=44)) { return bad; }
     p=scheduleWord(p);
     /* ,"executor": */ p=scheduleText(p,8064213133228069164); p=scheduleText(p,954738);
-    if (status>=0 && (p<0 || io_read(p)!=49 || io_read(p+1)!=44)) { return 2; }
+    if (status>=0 && (p<0 || io_read(p)!=49 || io_read(p+1)!=44)) { return bad; }
     p=scheduleWord(p);
     /* ,"revision":"r */ p=scheduleText(p,8058012098329612588); p=scheduleText(p,30673899886);
-    if (p<0 || !scheduleHex(p,p+16)) { return 2; }
+    if (p<0 || !scheduleHex(p,p+16)) { return bad; }
     p=p+16;
     /* ","target":" */ p=scheduleText(p,8415995795778082338); p=scheduleText(p,564514);
-    if (p<0) { return 2; }
+    if (p<0) { return bad; }
     i32 target=p;
     while (scheduleRead(p)!=34) {
         i32 c=scheduleRead(p);
         if (p-target>=255 || (c!=45 && c!=46 && c!=95 && (c<65 || c>90) &&
-            (c<97 || c>122) && !caseDigit(c))) { return 2; }
+            (c<97 || c>122) && !caseDigit(c))) { return bad; }
         p=p+1;
     }
-    if (p==target || (status>=0 && keyword(target,p)!=X86_TARGET)) { return 2; }
+    if (p==target || (status>=0 && keyword(target,p)!=X86_TARGET)) { return bad; }
     /* ","abi": */ p=scheduleText(p,32804265163003426);
-    if (status>=0 && (p<0 || io_read(p)!=52 || io_read(p+1)!=44)) { return 2; }
+    if (status>=0 && (p<0 || io_read(p)!=52 || io_read(p+1)!=44)) { return bad; }
     p=scheduleWord(p);
     /* ,"function":" */ p=scheduleText(p,8058016288103567660); p=scheduleText(p,72257902);
-    if (p<0) { return 2; }
+    if (p<0) { return bad; }
     i32 name=p;
     while (scheduleRead(p)!=34) {
         i32 c=scheduleRead(p);
-        if (c!=95 && (c<65 || c>90) && (c<97 || c>122) && (p==name || !caseDigit(c))) { return 2; }
+        if (c!=95 && (c<65 || c>90) && (c<97 || c>122) && (p==name || !caseDigit(c))) { return bad; }
         p=p+1;
     }
-    if (p==name || (status>=0 && (p-name!=selected-3 || !sameRange(3,selected,name)))) { return 2; }
+    if (p==name || (status>=0 && (p-name!=selected-3 || !sameRange(3,selected,name)))) { return bad; }
     /* ","seed": */ p=scheduleText(p,4198924054954546722);
     i32 seed=p;
     i32 seedEnd=scheduleWord(p);
     p=seedEnd;
     /* ,"budget": */ p=scheduleText(p,2515708160727617836); p=scheduleText(p,58);
-    if (p<0 || scheduleRead(p)==48) { return 2; }
+    if (p<0 || scheduleRead(p)==48) { return bad; }
     i32 budget=p;
     i32 budgetEnd=scheduleNumber(p,10000);
     p=budgetEnd;
     /* ,"fuel":10000000,"input":" */ p=scheduleText(p,3563626476949049644); p=scheduleText(p,2474940763726420016); p=scheduleText(p,19396584730802025);
-    if (p<0) { return 2; }
+    if (p<0) { return bad; }
     i32 scriptStart=p;
     while (scheduleRead(p)>0 && scheduleRead(p)!=34) {
-        if (p-scriptStart>=65536) { return 2; }
+        if (p-scriptStart>=65536) { return bad; }
         p=p+1;
     }
     i32 size=p-scriptStart;
-    if (size%2!=0 || !scheduleHex(scriptStart,p)) { return 2; }
+    if (size%2!=0 || !scheduleHex(scriptStart,p)) { return bad; }
     /* ","schedule":[ */ p=scheduleText(p,8487481300706956834); p=scheduleText(p,24549831404);
-    if (p<0) { return 2; }
+    if (p<0) { return bad; }
     i32 count=0;
     if (scheduleRead(p)!=93) {
         while (true) {
-            if (count>=10000) { return 2; }
+            if (count>=10000) { return bad; }
             p=scheduleEvent(p);
-            if (p<0) { return 2; }
+            if (p<0) { return bad; }
             count=count+1;
             if (scheduleRead(p)!=44) { break; }
             p=p+1;
         }
     }
     p=scheduleTrailer(p,status,count,reduced);
+    if (p<0) { return bad; }
+    if (p-begin>=2000000 || (status>=0 && count>natural(budget,budgetEnd))) { return bad; }
+    return ScheduleRecord{end:p,seed:seed,seedEnd:seedEnd,budget:budget,budgetEnd:budgetEnd,
+                          scriptStart:scriptStart,size:size};
+}
+
+i32 scheduleTrace(i32 begin,i32 status,i32 selected,bool reduced) {
+    ScheduleRecord trace=scheduleRecord(begin,status,selected,reduced);
+    i32 p=trace.end;
     if (p<0) { return 2; }
     if (status>=0) {
-        if (p-begin>=2000000 || count>natural(budget,budgetEnd) ||
-            io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
+        if (io_read(p)!=125 || io_read(p+1)!=10 || io_read(p+2)!= -1) { return 2; }
         copyRange(begin,p);
         put(10);
         return io_finish();
@@ -3278,15 +3299,40 @@ i32 scheduleTrace(i32 p,i32 status,i32 selected,bool reduced) {
         return io_finish();
     }
     /* --seed  */ lit(144200787875501);
-    scheduleCopy(seed,seedEnd);
+    scheduleCopy(trace.seed,trace.seedEnd);
     /*  --steps  */ lit(2371078336780392096);
-    scheduleCopy(budget,budgetEnd);
-    if (size!=0) {
+    scheduleCopy(trace.budget,trace.budgetEnd);
+    if (trace.size!=0) {
         /*  --input-hex  */ lit(3308412375784969888); lit(69087976);
-        scheduleCopy(scriptStart,scriptStart+size);
+        scheduleCopy(trace.scriptStart,trace.scriptStart+trace.size);
     }
     put(10);
     return io_finish();
+}
+
+// NUL P, producer status 0, selected name, NUL, canonical witness
+// with LF, NUL, regenerated trace with LF. A witness from an earlier
+// executor is eligible for comparison. The fresh trial must use the
+// current executor and describe the requested task.
+i32 scheduleReplay() {
+    i32 selected=limit(3);
+    if (io_read(2)!=48 || selected<0 || selected>32770 || !taskName(3,selected)) { return 2; }
+    i32 first=selected+1;
+    ScheduleRecord prior=scheduleRecord(first,-1,0,false);
+    if (prior.end<0 || io_read(prior.end)!=10 || io_read(prior.end+1)!=0) { return 2; }
+    i32 next=prior.end+2;
+    ScheduleRecord current=scheduleRecord(next,TRACE_REGENERATED,selected,false);
+    if (current.end<0 || io_read(current.end)!=10 || io_read(current.end+1)!= -1) { return 2; }
+    bool matched=prior.end-first==current.end-next && sameRange(first,prior.end,next);
+    /* {"reproduced": */ lit(8487525628231061883); lit(15642211043);
+    if (matched) { /* true */ lit(213743988); }
+    else { /* false */ lit(27354935526); }
+    /* ,"trace": */ lit(4198928383207084332);
+    copyRange(next,current.end+1);
+    put(125); put(10);
+    if (io_finish()!=0) { return 2; }
+    if (!matched) { return 1; }
+    return 0;
 }
 
 // A persistent case is a canonical JSON array. Only a validated
@@ -4827,6 +4873,7 @@ i32 main() {
         return caseList(caseRows(0,caseEnd(0)));
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==80) { return scheduleReplay(); }
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }
         if (io_read(0)==0 && io_read(1)==82) { return batchValue(); }
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }

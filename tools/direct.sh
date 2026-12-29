@@ -2182,6 +2182,20 @@ case $actions in
         fi
         exit 0 ;;
 esac
+# Preserve the distinction between a source rejection, a failed trial
+# with a trace and a broken producer for both --save and --replay.
+schedule_trial() {
+    status=0
+    compile "$@" > "$work/report" 2> "$work/diagnostics" || status=$?
+    # Rejected source has a diagnostic and no trial. An empty producer
+    # without a diagnostic must not masquerade as a source rejection.
+    if [ -s "$work/diagnostics" ]; then
+        cat "$work/diagnostics" >&2 || fail 'cannot write diagnostics'
+        if [ "$status" = 1 ] && [ ! -s "$work/report" ]; then exit 1; fi
+        fail 'unexpected schedule diagnostics'
+    fi
+    [ "$status" -le 1 ] || fail 'schedule producer failed'
+}
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
 # The planner reuses the bounded input stream of the editor symbol mode.
@@ -2421,19 +2435,14 @@ EOF
             { printf 'C100-SCHEDULE-1\n'; cat "$work/canonical"; } > "$work/frame"
             words=$(case_words "$work/frame") || fail 'invalid schedule'
             case $words in '--seed '*) ;; *) fail 'invalid schedule parameters' ;; esac
-            compile "$mode" "$target" --trace $words > "$work/actual" || exit "$?"
-            [ -s "$work/actual" ] || fail 'missing schedule'
-            status=0
-            cmp -s -- "$work/canonical" "$work/actual" || status=$?
-            case $status in
-                0) match=true ;;
-                1) match=false ;;
-                *) fail 'cannot compare schedules' ;;
-            esac
-            printf '{"reproduced":%s,"trace":' "$match"
-            cat "$work/actual"
-            printf '}\n'
-            exit "$status"
+            schedule_trial "$mode" "$target" --trace $words
+            { printf '\000P%s%s\000' "$status" "$target" && cat "$work/canonical" &&
+                printf '\000' && cat "$work/report"; } > "$work/frame" || fail 'cannot stage replay'
+            verdict=0
+            "$bin/c100-plan" --interpret < "$work/frame" > "$work/json" || verdict=$?
+            [ "$verdict" -le 1 ] && [ -s "$work/json" ] || fail 'invalid schedule replay'
+            cat "$work/json" || fail 'cannot write replay'
+            exit "$verdict"
         fi
         if [ -z "$out" ]; then
             compile "$mode" "$target" --schedule "$@"
@@ -2450,16 +2459,7 @@ EOF
         done
         shift "$shift_count"
         scratch
-        status=0
-        compile "$mode" "$target" --schedule "$@" > "$work/report" 2> "$work/diagnostics" || status=$?
-        # Rejected source has a diagnostic and no trial. An empty producer
-        # without a diagnostic must not masquerade as a source rejection.
-        if [ -s "$work/diagnostics" ]; then
-            cat "$work/diagnostics" >&2 || fail 'cannot write diagnostics'
-            if [ "$status" = 1 ] && [ ! -s "$work/report" ]; then exit 1; fi
-            fail 'unexpected schedule diagnostics'
-        fi
-        [ "$status" -le 1 ] || fail 'schedule producer failed'
+        schedule_trial "$mode" "$target" --schedule "$@"
         # Validate every complete or failed trial before publication.
         { printf '\000T%s%s\000' "$status" "$target" && cat "$work/report"; } > "$work/frame" ||
             fail 'cannot stage schedule'
