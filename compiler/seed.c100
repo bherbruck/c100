@@ -9010,7 +9010,7 @@ bool exactClause(i32 t, i32 hi, i32 x, i32 y, i32 z) {
     i32 n = singleToken(pair,comma,INT);
     i32 d = singleToken(comma+1,right.hi-1,INT);
     if (!ratioDigits(n) || !ratioDigits(d) || magnitude(d,0) == 0) {
-        fail(400,start(singleToken(right.lo,pair-1,ID)),finish(right.hi-1));
+        typeFailure(NEED_RATIO,start(singleToken(right.lo,pair-1,ID)),finish(right.hi-1));
     }
     set(LEFT,t,n);
     set(VALUE,t,d);
@@ -26757,6 +26757,7 @@ const i32 NEED_INTEGER_REMAINDER=80;
 const i32 NEED_FLOAT_ABS=81;
 const i32 NEED_FLOAT_FMA=82;
 const i32 NEED_FLOAT_FINITE=83;
+const i32 NEED_RATIO=84;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -26789,6 +26790,7 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_RATIO) { /* Expected rational(u64 literal, positive u64 literal) */ irText6(2362586219771870277,2943532776587866354,8271937475846151029,8418300272921228897,7800465139925875561,184057037683305); return; }
     if (reason==NEED_FLOAT_ABS) { /* abs requires floating operands */ irText4(7632412998792704353,8413778975345406706,7054210997222504297,1897070); return; }
     if (reason==NEED_FLOAT_FMA) { /* fma requires floating operands */ irText4(7632412998792410854,8413778975345406706,7054210997222504297,1897070); return; }
     if (reason==NEED_FLOAT_FINITE) { /* finite requires floating operands */ irText4(7342137531703211238,7839785767556250353,8133082283369115887,3978445748581); return; }

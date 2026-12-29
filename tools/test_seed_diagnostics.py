@@ -3251,6 +3251,15 @@ def numerical_witnesses(cli, zero):
             return args
 
         product = (ROOT/"examples/numerical/accuracy.c100").read_text()
+        # A malformed ratio is a source error, never a numerical
+        # refutation. Keep the exact call span through named replay.
+        for pair in ("1, 0", "-1, 1", "0, -1", "1+1, 2", "1, 2.0",
+                     "18446744073709551616,1", "1,18446744073709551616"):
+            text = product.replace("1, 1000000000", pair)
+            invalid = compare_failure(text)
+            error, = invalid["diagnostics"]
+            assert error["code"] == "E0400" and "certificate" not in invalid and "witness" not in invalid
+            assert text.encode()[error["start"]:error["end"]] == f"rational({pair})".encode()
         for width,bits in ((32,23),(64,52)):
             fmt = Binary(width,bits)
             ty = f"f{width}"
