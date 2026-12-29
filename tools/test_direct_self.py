@@ -128,6 +128,7 @@ def standard_inventory(folder, install, source, env):
                     reject([cli, "dist", "-o", archive], folder)
                 else:
                     reject([cli, "dist", "--from", source, "-o", archive], folder)
+                    reject([cli, "self-rebuild", "--from", source, "-o", dest], folder)
                     reject(["/bin/sh", "tools/package-ir.sh", "--from-installed", install], source)
             finally:
                 extra.unlink()
@@ -203,6 +204,41 @@ def upgrade_failures(folder, install, env):
     shutil.copyfile(install/"bin/c100-ir", compiler)
     (source/"compiler/seed.c100").write_text("module broken; i32 main(){return true;}")
     reject(picked)
+
+
+def checkout_plans(folder, install, env):
+    """Only a fresh output can select a checkout as the rebuild input."""
+    cli, planner = (install / "bin" / name for name in ("c100", "c100-plan"))
+    source = folder / "new $ checkout"
+    dest = folder / "new $ installation"
+    for opts, expected in (([], b"5 3 0 5 80 81 81 81 82 83 85 "),
+                           (["--opt", "2"], b"7 5 0 7 80 183 81 81 81 82 83 85 ")):
+        args = ["self-rebuild", *opts, "--from", source, "-o", dest]
+        packet = b"\0".join(map(os.fsencode, args)) + b"\0\0"
+        r = subprocess.run([planner], input=packet, env={"PATH": ""}, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout, r.stderr) == (0, expected, b""), r
+
+    def refused(*args):
+        r = subprocess.run([cli, "self-rebuild", *args], cwd=folder, env=env,
+                           capture_output=True, timeout=30)
+        assert r.returncode == 2 and not r.stdout and r.stderr, (args, r)
+        assert not (source / "called").exists() and not list(folder.rglob(".c100.*"))
+        return r.stderr
+
+    for args in (["--from"], ["--from", "", "-o", dest], ["--from", source, "--verify"],
+                 ["--from", source, "-o"], ["--from", source, "--from", source, "-o", dest],
+                 ["--opt", "0", "--from", source, "-o", dest], ["-o", dest, "--from", source]):
+        assert b"self-rebuild --verify" in refused(*args)
+    alias = folder / "checkout alias"
+    alias.symlink_to(source, target_is_directory=True)
+    assert b"directory component" in refused("--from", alias, "-o", dest)
+    # upgrade_failures left a rejected source and decoy bootstrap tools.
+    refused("--from", source, "-o", dest)
+    assert not dest.exists()
+    dest.mkdir()
+    (dest / "keep").write_bytes(b"existing")
+    assert b"new directory" in refused("--from", source, "-o", dest)
+    assert inventory(dest) == {Path("keep"): (b"existing", False)}
 
 
 def distribution(folder, install, archive, env):
@@ -459,6 +495,7 @@ def exercise(folder, archive):
                C100_LLC=str(Path(llc).absolute()), C100_LD=str(Path(ld).absolute()),
                C100_OPT="/missing", CDPATH="/missing")
     upgrade_failures(folder, install, env)
+    checkout_plans(folder, install, env)
     # The adapter must run its own script even from an unrelated project.
     (folder / "tools").mkdir()
     (folder / "tools/package-ir.sh").write_text("exit 17\n")

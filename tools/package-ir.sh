@@ -12,6 +12,15 @@ fail() {
 check=0
 optimizer=
 installed=
+upgrade=
+if [ "${1:-}" = --install ]; then
+    [ "$#" -eq 3 ] || [ "$#" -eq 5 ] || fail 'invalid install request'
+    upgrade=1
+    installed=$2
+    [ -n "$installed" ] || fail 'missing installation'
+    shift 2
+    set -- --self "$@"
+fi
 self=
 dist=
 if [ "$#" -eq 3 ] && [ "$1" = --dist ]; then
@@ -357,7 +366,7 @@ regenerate_runtime() {
 src=$work/compiler/seed.c100
 compiler=$work/bin/c100-ir
 [ ! -L bin ] && [ ! -L bin/c100-ir ] || fail "invalid compiler path"
-if [ -n "$installed" ] && [ -n "$dist" ]; then
+if [ -n "$installed" ] && { [ -n "$dist" ] || [ -n "$upgrade" ]; }; then
     adapter=tools/direct.sh
 elif [ -n "$installed" ]; then
     # Bootstrap a trusted source checkout with the installed planner and
@@ -657,7 +666,7 @@ if [ -n "$self" ]; then
     standard_snapshot
     if [ -n "$dist" ]; then
         [ "$finish" = 85 ] || fail 'incomplete archive plan'
-    elif [ -n "$installed" ]; then
+    elif [ -n "$installed" ] && [ -z "$upgrade" ]; then
         mv -T "$work/output" "$out"
         printf '%s\n' "$out"
     elif [ "$finish" = 84 ]; then
@@ -676,6 +685,9 @@ if [ -n "$self" ]; then
             [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] &&
                 cmp "$work/$file" "$dest/$file" >&2 || fail "invalid staged file $file"
         done
+        # A checkout carries tools/direct.sh as regular source. Only the
+        # copy inside the private verified installation is a launcher.
+        if [ -n "$upgrade" ]; then chmod 700 "$dest/bin/c100"; fi
         for file in $programs; do [ -x "$dest/$file" ] || fail "non-executable $file"; done
     fi
     exit 0

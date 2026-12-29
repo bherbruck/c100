@@ -3519,6 +3519,32 @@ Use a trusted tar reader to extract the resulting file.
 
 ## Build a clean source checkout with an installed compiler
 
+To install directly from a trusted checkout, run the following commands
+from its root. Use a release with the `self-rebuild --from` option and
+set `C100_HOME` to its absolute installation directory. The output parent
+must exist. Choose a new destination on a filesystem that allows execution.
+
+```sh
+"$C100_HOME/bin/c100" self-rebuild --from . -o ../c100-next
+../c100-next/bin/c100 --version
+../c100-next/bin/c100 test
+```
+
+The C100 planner also accepts `self-rebuild --opt 2 --from . -o NEW_DIR`
+with matching LLVM tools. The input checkout supplies the package script
+and launcher, so it must be trusted. Keep it and the tools stable. The
+launcher opens the source directory and stages its work under the output
+parent. It uses the installed compiler and planner to start the build.
+It never executes the checkout's `build/c100`, `build/stage3` or a
+local C frontend. A successful build publishes only the standalone files.
+The launcher copy becomes executable with private permissions even when
+`tools/direct.sh` is a non-executable source file. Publication uses
+GNU `mv -nT` and refuses an existing destination. A failing command exits
+2 without replacing an installation. `--verify` always uses the installed
+sources and rejects `--from`.
+
+### Build an archive from an earlier installation
+
 Run this command in the trusted checkout you want to build. Set
 `C100_HOME` to the absolute path of the earlier standalone installation.
 Use a private build directory and keep the checkout and tools stable.

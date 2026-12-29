@@ -46,6 +46,17 @@ need no C frontend, Make or Python. To build from a trusted checkout
 with a previous standalone installation, see the
 [upgrade procedure](docs/direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler).
 
+### Install a trusted checkout using C100
+
+With a standalone release that supports `self-rebuild --from`, run these
+commands in the checkout. Choose a fresh directory for the installation.
+The build uses LLVM and GNU ld. Its `bin/c100` uses the self-hosted compiler.
+
+```sh
+"$C100_HOME/bin/c100" self-rebuild --from . -o ../c100-next
+../c100-next/bin/c100 test
+```
+
 ### From a fresh checkout or the source distribution
 
 Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.175 distribution](docs/0.175.md), skip the first command.

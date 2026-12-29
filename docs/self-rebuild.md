@@ -14,6 +14,11 @@ checks the same locked library, emits a library module and passes it
 to llc. The two extra object files are compared and discarded. They
 add no linker inputs. Use
 `bin/c100 self-rebuild -o NEW_DIR` to create a fresh installation.
+To [install a trusted checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler)
+without extracting a tarball, use `bin/c100 self-rebuild --from CHECKOUT -o NEW_DIR`.
+The offline CI job compares all file contents and private executable modes
+with the independently bootstrapped archive. Its process audit requires
+one directory publication and traces every backend and linker input.
 
 The installed three-stage commands use [quick code generation for the
 temporary first stage](../bench/stage1.md). The manual reproduction

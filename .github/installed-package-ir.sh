@@ -376,7 +376,18 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
             published++
             next
         }
-        if ($2==(self==2 ? "/install/bin/c100-ir" : "bin/c100-ir")) {
+        if (self==3 && $2=="/bin/chmod") {
+            if (NF!=9 || $4!="chmod" || $6!="700" || $8!="/proc/self/fd/9/installation/bin/c100") reject()
+            launchers++
+            next
+        }
+        if (self==3 && $2=="/bin/mv") {
+            if (NF!=13 || $4!="mv" || $6!="-nT" || $8!="--" || $10!="/proc/self/fd/9/installation" ||
+                $12!="/proc/self/fd/7/standalone") reject()
+            published++
+            next
+        }
+        if ($2==(self>=2 ? "/install/bin/c100-ir" : "bin/c100-ir")) {
             if (NF!=7 || $4!=$2 || $6!="--compiler") reject()
             seed++
             verifier=1
@@ -387,6 +398,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
             if (self==1 && (NF!=9 || $6!="self-rebuild" || $8!="--verify")) reject()
             if (self==2 && (NF!=15 || $6!="dist" || $8!="--from" || $10!="/source" ||
                 $12!="-o" || $14!="/source/build/c100-ir-linux-x86_64.tar.gz")) reject()
+            if (self==3 && (NF!=15 || $6!="self-rebuild" || $8!="--from" || $10!="/source" ||
+                $12!="-o" || $14!="/source/build/standalone")) reject()
             commands++
             next
         }
@@ -561,7 +574,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" -v members="$(wc -l < "$root/
                     libraryProbes[stage,"--inventory-strict-locked",path]!=1 ||
                     libraryReads[stage,"--inventory-strict-locked",path]!=1) bad=1
         }
-        if (published!=(self==2 ? 1 : 0)) bad=1
+        if (published!=(self>=2 ? 1 : 0) || launchers!=(self==3 ? 1 : 0)) bad=1
         if (memberRuns!=members || vectorRuns!=1 || tarRuns!=1) bad=1
         if (gzipRuns!=(self ? 2 : 0) || otherGzip!=(self ? 1 : 0) || otherTar!=(self ? 1 : 0)) bad=1
         # Both later stages scan the entire installation and perform three
@@ -604,6 +617,32 @@ offline_upgrade() {
 offline_upgrade "$root/upgraded"
 cmp "$archive" "$root/upgraded/$name.tar"
 echo 'The extracted direct compiler reproduced the archive offline and rebuilt a clean source tree.'
+
+# A direct installation from a checkout must have the same complete
+# contents as the independent archive, including modes and generated pin.
+output=$root/installed
+mkdir "$output"
+docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
+    --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
+    --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
+    -e C100_LLC=/bin/llc -e C100_LD=/bin/ld \
+    -v "$output:/source/build" -w /source "$image" \
+    /bin/strace -ff -qq -s 1024 -o build/install -e trace=execve,execveat,open,openat,openat2,creat,fork,vfork,clone,clone3 \
+    /install/bin/c100 self-rebuild --from /source -o /source/build/standalone
+audit_rebuild 3 install "$output"
+# Compare the original archive on the host. The image builder adjusted
+# permissions on its own copy, so it cannot be the mode reference.
+mkdir "$root/reference"
+# The private installation uses umask 077. Apply it to the reference
+# too, including when the CI host has an unusually permissive umask.
+(umask 077 && tar --no-same-permissions -xf "$archive" -C "$root/reference")
+installed_tree() {
+    (cd "$1" && find . -mindepth 1 ! -type d -printf '%y %m %P\n' | LC_ALL=C sort)
+}
+installed_tree "$root/reference/$name" > "$root/layout"
+installed_tree "$output/standalone" | cmp - "$root/layout"
+diff -r --no-dereference "$root/reference/$name" "$output/standalone"
+echo 'Installed checkout matched the cold archive byte for byte with the same executable modes.'
 
 # Give the new source tree two independent observable changes. The
 # compiler prefixes its version with + and only the new planner knows

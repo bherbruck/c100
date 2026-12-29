@@ -534,6 +534,19 @@ i32 rebuildPlan(i32 end) {
         if (end<0) { return 2; }
         flag=keyword(start,end);
     }
+    // A checkout can only publish to a fresh destination. Verification
+    // compares an installation with its own sources.
+    i32 source=0;
+    if (flag==FROM_FLAG) {
+        source=3;
+        if (full) { source=5; }
+        end=limit(end+1);
+        if (end<0) { return 2; }
+        start=end+1;
+        end=limit(start);
+        if (end<0 || keyword(start,end)!=OUTPUT) { return 2; }
+        flag=OUTPUT;
+    }
     i32 count = 2;
     i32 output = 0;
     if (flag == OUTPUT) {
@@ -547,7 +560,8 @@ i32 rebuildPlan(i32 end) {
         count=count+2;
         if (output!=0) { output=output+2; }
     }
-    send(count); send(0); send(0); send(output);
+    if (source!=0) { count=count+2; output=output+2; }
+    send(count); send(source); send(0); send(output);
     rebuildSteps(output == 0,full);
     return io_finish();
 }
