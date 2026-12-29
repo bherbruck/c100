@@ -3844,6 +3844,8 @@ const i32 RES_CALLBACK=28;
 const i32 RES_HANDLE=29;
 const i32 RES_HANDLE_STORE=30;
 const i32 RES_ERASE=31;
+const i32 RES_MAP_VIEWS=32;
+const i32 RES_TRY_MAP_VIEWS=33;
 
 void ownershipFailure(i32 reason, i32 begin, i32 end) {
     if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,reason); }
@@ -5437,20 +5439,79 @@ bool batchName(i32 t) {
 
 #pure bool batchScalar(i32 k) { return numberType(k) || k == BOOL; }
 
+// Check the named worker before resolving the width. A local copy of
+// its pointer cannot supply the required declaration-level promises.
+void batchWorker(i32 worker,i32 input,i32 output,bool cancellable) {
+    if (kind(worker)!=ID || !directName(worker)) { sourceTypeError(worker,MAP_WORKER); }
+    i32 s= -valueType(worker);
+    if (kind(s)!=ID || asyncDecl(s) || !terminating(s) || io_get(LINK,s-1)/4%2==0 ||
+        io_get(ARITY,s)!=1 || namedType(firstType(s))!=element(input)) {
+        sourceTypeError(worker,MAP_WORKER);
+    }
+    i32 item=io_get(SYMBOL,s);
+    if (cancellable) {
+        if (!tagged(item) || errorType(item)!=0) { sourceTypeError(worker,MAP_OPTION); }
+        item=successType(item);
+    }
+    if (item!=element(output)) { sourceTypeError(worker,MAP_OUTPUT); }
+}
+
 // Acquire both complete loans in source order, before checking the
 // width expression. Neither view may be invalidated by a later argument.
 i32 parallelBatch(i32 t) {
     bool cancellable = finish(t)-start(t) == 16;
     expect(40);
+    // Count arguments without resolving names. Header commas belong
+    // to the callback, cast or type application that contains them.
+    i32 close=exactSplit(at(),reg(LEX_NEXT),41);
+    i32 arity=MAP_ARITY;
+    if (cancellable) { arity=TRY_MAP_ARITY; }
+    if (close!=0 && plainArity(at(),close)!=4) {
+        typeFailure(arity,start(t),finish(close));
+    }
     i32 outer = reg(HELD);
     i32 count = 0;
     i32 last = 0;
+    i32 input=0;
+    i32 output=0;
     while (peek() != 41) {
         i32 a = tree(1,0,0,0);
         count = count+1;
-        // An exclusive loan requires a writable binding. A mutable view
-        // held through const auto cannot be the output of either map.
-        if (count <= 2 && sliceType(valueType(a))) { borrowArgument(a,0); }
+        if (count==1) {
+            input=valueType(a);
+            // Reserve every admissible input before the output is
+            // evaluated. Invalid shapes and element kinds are rejected
+            // below even if the two operands alias.
+            if (sliceType(input) && !mutableSlice(input) && batchScalar(element(input))) {
+                borrowArgument(a,0);
+            }
+        }
+        if (count==2) {
+            output=valueType(a);
+            if (!sliceType(input) || mutableSlice(input) || !mutableSlice(output)) {
+                if (close==0) { grammarError(41); }
+                // A syntax retry restores the raw tokens. Retain the
+                // original call span before rechecking the module.
+                i32 begin=start(t);
+                i32 end=finish(close);
+                if (reg(RETRY_SYNTAX)==1 && reg(DEPTH)<=8) {
+                    save(RETRY_SYNTAX,2);
+                    syntaxRetry(reg(MODULE_ID));
+                    save(RETRY_SYNTAX,0);
+                }
+                i32 rule=RES_MAP_VIEWS;
+                if (cancellable) { rule=RES_TRY_MAP_VIEWS; }
+                ownershipFailure(rule,begin,end);
+            }
+            borrowArgument(a,0);
+            if (!batchScalar(element(input)) || !batchScalar(element(output))) {
+                i32 rule=MAP_SCALAR;
+                if (cancellable) { rule=TRY_MAP_SCALAR; }
+                if (close==0) { grammarError(41); }
+                typeFailure(rule,start(t),finish(close));
+            }
+        }
+        if (count==3) { batchWorker(a,input,output,cancellable); }
         if (last == 0) { set(RIGHT,t,a); }
         else { set(NEXT,last,a); }
         last = a;
@@ -5461,26 +5522,9 @@ i32 parallelBatch(i32 t) {
     expect(41);
     set(END,t,finish(at()-1));
     save(HELD,outer);
-    if (count != 4) { reject(400,t); }
-    i32 input = io_get(RIGHT,t);
-    i32 output = io_get(NEXT,input);
-    i32 worker = io_get(NEXT,output);
-    i32 inType = valueType(input);
-    i32 outType = valueType(output);
-    if (!sliceType(inType) || mutableSlice(inType) || !mutableSlice(outType)) { reject(500,t); }
-    if (!batchScalar(element(inType)) || !batchScalar(element(outType))) { reject(400,t); }
-    if (kind(worker) != ID || !directName(worker)) { reject(400,worker); }
-    i32 s = -valueType(worker);
-    if (kind(s) != ID || asyncDecl(s) || !terminating(s) || io_get(LINK,s-1)/4%2 == 0 ||
-        io_get(ARITY,s) != 1 || namedType(firstType(s)) != element(inType)) { reject(400,worker); }
-    i32 workerResult = io_get(SYMBOL,s);
+    if (count != 4) { sourceTypeError(t,arity); }
     i32 ty = VOID;
-    if (cancellable) {
-        if (!tagged(workerResult) || errorType(workerResult) != 0) { reject(400,worker); }
-        workerResult = successType(workerResult);
-        ty = internTag(USIZE,USIZE,t);
-    }
-    if (workerResult != element(outType)) { reject(400,worker); }
+    if (cancellable) { ty=internTag(USIZE,USIZE,t); }
     set(KIND,t,BATCH);
     set(VALUE,t,ty);
     // alloc | external_write | block | spawn. A worker is checked
@@ -8370,6 +8414,9 @@ void safeExpression(i32 t, i32 depth) {
         return;
     }
     if (k == LENGTH || k == 46) { safeExpression(a, depth + 1); return; }
+    // Neither map can establish totality. Keep the batch site
+    // alongside the enclosing failed termination obligation.
+    if (k==BATCH) { pendingProof(BATCH,t,finish(t)); return; }
     if (tagged(valueType(t)) && k != 40 && k != ID) {
         // A constructor is total exactly when its payload is safe.
         requireProof(compatibleTag(k, valueType(t)));
@@ -26670,6 +26717,7 @@ bool effectMessage(i32 first,i32 end) {
 bool proofMessage(i32 code) {
     i32 label=io_get(VM_FRAME,jsonTable()+JSON_OBLIGATION);
     if (code==700) {
+        if (label==BATCH) { /* parallel batch unknown */ irText3(2367089546928894192,7772602756014878946,232650734); return true; }
         if (label==TERM_OVERFLOW) { /* overflow unknown */ irText2(2373325975306468207,487903953876853); return true; }
         if (label==CHECK) { /* check unknown */ irText2(7772602756819940451,232650734); return true; }
         if (label==REQUIRES) { /* requires unknown */ irText2(2371030401997894386,487903953876853); return true; }
@@ -26685,6 +26733,8 @@ bool proofMessage(i32 code) {
 }
 
 bool ownershipMessage(i32 reason) {
+    if (reason==RES_MAP_VIEWS) { /* parallel_map requires a shared input and exclusive output view */ irText6(6906717971318354160,7632412998792655085,7048640317802476274,8425042441984881394,7838483446201299104,8425035362985474549); irText(67438886671694576); return true; }
+    if (reason==RES_TRY_MAP_VIEWS) { /* parallel_try_map requires a shared input and exclusive output view */ irText6(6906717971318354160,8233076062397823348,7008110296694618341,7584505078283385248,2362625131401803886,7344710870223092837); irText2(8521324718779627424,1962729); return true; }
     if (reason==RES_CONFLICT) {
         /* Access conflicts with a live loan */ irText4(8054269703540502977,8593377876898427758,8562381956226628201,3805844017253);
         return true;
@@ -26897,6 +26947,14 @@ const i32 NEED_FLOAT_ABS=81;
 const i32 NEED_FLOAT_FMA=82;
 const i32 NEED_FLOAT_FINITE=83;
 const i32 NEED_RATIO=84;
+const i32 MAP_ARITY=85;
+const i32 TRY_MAP_ARITY=86;
+const i32 MAP_SCALAR=87;
+const i32 TRY_MAP_SCALAR=88;
+const i32 MAP_WORKER=89;
+const i32 MAP_OPTION=90;
+const i32 MAP_OUTPUT=91;
+const i32 ASYNC_TERMINATES=92;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -26929,6 +26987,14 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker, workers) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,2331117683763575712,23590667787483127); return; }
+    if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker, workers) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7338557866091690341); irText(686578); return; }
+    if (reason==MAP_SCALAR) { /* parallel_map requires scalar elements */ irText5(6906717971318354160,7632412998792655085,7050815259713270514,8421053378525220978,115); return; }
+    if (reason==TRY_MAP_SCALAR) { /* parallel_try_map requires scalar elements */ irText5(6906717971318354160,8233076062397823348,8305146989377321189,7339060925816320227,31115162349); return; }
+    if (reason==MAP_WORKER) { /* Expected a named #pure #terminates scalar worker matching the input */ irText6(2362586219771870277,2540473494286340193,8271935050409097968,8305146989897299181,8277577663006847203,7550235360951579371); irText2(7584509579809650537,245201006); return; }
+    if (reason==MAP_OPTION) { /* Expected worker returning Option of the output element */ irText6(2362586219771870277,7342137974357538807,5711021134285945588,2363753216899447408,8494303120570545268,8421053378525220980); return; }
+    if (reason==MAP_OUTPUT) { /* Worker result does not match the output view */ irText5(7342137974357538775,8343972887628823283,7199434368909834016,8425035362956284008,67438886671694576); return; }
+    if (reason==ASYNC_TERMINATES) { /* #terminates is unavailable on async functions */ irText5(8413774476270467619,7052026818599598565,2363179337053270262,2362063028321007471,8349039631521266406); return; }
     if (reason==NEED_RATIO) { /* Expected rational(u64 literal, positive u64 literal) */ irText6(2362586219771870277,2943532776587866354,8271937475846151029,8418300272921228897,7800465139925875561,184057037683305); return; }
     if (reason==NEED_FLOAT_ABS) { /* abs requires floating operands */ irText4(7632412998792704353,8413778975345406706,7054210997222504297,1897070); return; }
     if (reason==NEED_FLOAT_FMA) { /* fma requires floating operands */ irText4(7632412998792410854,8413778975345406706,7054210997222504297,1897070); return; }
@@ -31625,9 +31691,8 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     if (reg(MODULE_ID) == 1 && mainName(s)) {
         typeFailure(NEED_SYNC_MAIN,start(first),finish(last));
     }
-    if (reg(TERMINATING) != 0 || external(s) == 1) {
-        fail(400, start(first), finish(last));
-    }
+    if (reg(TERMINATING)!=0) { typeFailure(ASYNC_TERMINATES,start(first),finish(last)); }
+    if (external(s)==1) { fail(400,start(first),finish(last)); }
     // Diagnose an invalid root main above before the profile refuses
     // all tasks. Never register a task runtime for a freestanding unit.
     if (irTransform()) { refuseCoreTasks(); }

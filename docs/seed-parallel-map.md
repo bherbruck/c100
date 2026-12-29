@@ -20,6 +20,13 @@ once in order. The compiler keeps both loans active during evaluation of the
 final `usize` argument and through the join. Both forms reject a named
 output view declared `const`.
 
+The same checks apply when the width is one. Both compilers check the
+argument count before resolving names, then check the views, worker and
+width in order. Invalid view shapes point to the call. Invalid workers
+point to the worker expression, including a local copy of a function
+pointer or a capturing callback. Even non-overlapping ranges of one
+allocation conflict under the current loan rules.
+
 ## Cooperative cancellation
 
 Stages 1–3 also support [`parallel_try_map`](parallel-map.md#cooperative-cancellation)
