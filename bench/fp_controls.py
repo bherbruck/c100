@@ -120,6 +120,36 @@ def measure(functions, inputs, cases, workloads, rounds, report):
         print(name, {k: round(median(v)/1000, 3) for k, v in samples.items()}, flush=True)
 
 
+def counted_module(original):
+    """Instrument a test copy only. The counter is reset for each serial call."""
+    marker = b"define internal i1 @fpEnv() {\n"
+    if original.count(marker) != 1:
+        raise ValueError("missing direct FP helper")
+    return original.replace(marker, b"@counter = global i64 0\n"+marker+b"""
+  %prior = load volatile i64, ptr @counter
+  %next = add i64 %prior, 1
+  store volatile i64 %next, ptr @counter
+""")
+
+
+def mesh_probes(folder, compilers, cases):
+    """Count actual helper entries, including calls within the face loop."""
+    counts = {}
+    for label, compiler in compilers.items():
+        module = geometry.run(compiler, "--c-api", data=(HERE/"mesh.c100").read_bytes(),
+                              env={"PATH": ""})
+        lib = compile_ir(counted_module(module), folder/("mesh-counts-"+label+".o"))
+        fn = mesh_views.load(lib, "full")
+        counter = ct.c_uint64.in_dll(ct.CDLL(str(lib)), "counter")
+        counts[label] = {}
+        for name, packet in cases.items():
+            packet.reset()
+            counter.value = 0
+            mesh_views.solve(fn, packet)
+            counts[label][name] = counter.value
+    return counts
+
+
 def body_study(folder, compilers, inputs, control, rounds):
     # Match geometry.py's test-only bridge to separate checked arithmetic
     # from the public transactional wrapper. Count probes in a separate
@@ -131,14 +161,7 @@ def body_study(folder, compilers, inputs, control, rounds):
     report = dict(probes={}, thread_ns={})
     for label, compiler in compilers.items():
         original = geometry.bridge(run(compiler, data=src, env={"PATH": ""}))
-        marker = b"define internal i1 @fpEnv() {\n"
-        if original.count(marker) != 1:
-            raise ValueError("missing direct FP helper")
-        counted = original.replace(marker, b"@counter = global i64 0\n"+marker+b"""
-  %prior = load volatile i64, ptr @counter
-  %next = add i64 %prior, 1
-  store volatile i64 %next, ptr @counter
-""")
+        counted = counted_module(original)
         for kind, ir in (("body", original), ("counts", counted)):
             obj = folder/(kind+label+".o")
             lib = compile_ir(ir, obj)
@@ -236,8 +259,9 @@ def reuse_study(args, folder):
     workloads = [("singleton", 8), ("cloud", 8), ("grid512", 4), ("relief8192", 1),
                  ("invalid_first8192", 1)]
     measure(functions, inputs, cases, workloads, args.rounds, report)
-    report["body"] = body_study(folder, {"before": old, "after": args.stream},
-                                inputs, functions["C17"][0], args.rounds)
+    direct = {"before": old, "after": args.stream}
+    report["body"] = body_study(folder, direct, inputs, functions["C17"][0], args.rounds)
+    report["mesh_probes"] = mesh_probes(folder, direct, cases)
     return report
 
 
