@@ -46,11 +46,39 @@ i32 main(){
 """
 
 
+GROUPED = """module grouped;
+struct Row {i32[2] view; i32 view_mut; i32 alloc; i32 free;};
+i32 main(){
+    Row row=Row{view:[41,1],view_mut:0,alloc:0,free:0};
+    auto parent=((view_mut))(row.view,0,2);
+    auto child=(((view_mut))(parent,0,2));
+    child[0]=child[0]+child[1];
+    auto slice1=(view)(parent,0,1);
+    auto p=((alloc))(slice1[0]);
+    row.view_mut=*p;
+    (free)(p);
+    arena t{
+        auto q=(alloc)((t),row.view_mut);
+        row.alloc=*q;
+        row.free=row.alloc;
+    }
+    return row.free;
+}
+"""
+
+# The bounds trap precedes evaluation of the store's right-hand side.
+GROUPED_BOUNDS = "module bounds; i32 main(){i32[2] a=[1,2];((view_mut))(a,0,3)[0]=1/0;return 0;}"
+GROUPED_DIV = "module div; i32 main(){auto p=(alloc)(1/0);(free)(p);return 0;}"
+
+
 def fixtures():
     yield pressure(), 42
     yield ("module heap; struct Empty{}; i32 main(){auto p=alloc(Empty{});"
            "auto v=*p;free(p);return 42;}"), 42
     yield PACKED, 42
+    yield GROUPED, 42
+    yield GROUPED_BOUNDS, b"T0006"
+    yield GROUPED_DIV, b"T0002"
     yield scalar.IMMEDIATE, 42
     yield objects.IMMEDIATE, 42
     yield tagged.IMMEDIATE, 42
@@ -243,7 +271,8 @@ def check(folder, compiler, tools):
                       'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
-        if source in (scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP,
+        if source in (GROUPED, GROUPED_BOUNDS, GROUPED_DIV,
+                      scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP,
                       scalar.POINTER_CALLS, scalar.POINTER_LAYOUTS, scalar.POINTER_TRAP,
                       scalar.POINTER_ALIASES, scalar.POINTER_ALIAS_TRAP,
                       scalar.CALLBACK_ROWS, scalar.CALLBACK_ROWS_TRAP,

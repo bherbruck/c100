@@ -1055,7 +1055,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
     if (code==301) { limit=1; }
-    if (code==400) { limit=63; }
+    if (code==400) { limit=66; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1449,6 +1449,9 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==61) { /* Incompatible operands for '<=' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646844); return; }
         if (reason==62) { /* Incompatible operands for '==' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646845); return; }
         if (reason==63) { /* Incompatible operands for '!=' */ lit(7631780056875464521); lit(7054210997222471266); lit(2828765784671318638); lit(646817); return; }
+        if (reason==64) { /* Missing argument to alloc */ lit(7008057826979149005); lit(8377209287218131954); lit(439249754673263); return; }
+        if (reason==65) { /* Missing argument to free */ lit(7008057826979149005); lit(8377209287218131954); lit(3497686306927); return; }
+        if (reason==66) { /* Expected alloc(arena, value) */ lit(2362586219771870277); lit(7342421304231540321); lit(7344160496042062062); lit(41); return; }
         if (reason==34) { /* Return value required */ lit(7056159264091222738); lit(7632412998792477420); lit(1651442); return; }
         if (reason==35) { /* Expected an enclosing loop */ lit(2362586219771870277); lit(8349589179569026913); lit(63542420936718185); return; }
         if (reason==36) { /* Unreachable statement */ lit(7116711185901991765); lit(7911649233099829996); lit(1914725); return; }
