@@ -315,7 +315,7 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
             Node *target=callee->binding;
             bool direct=target && target->kind==N_FUNC;
             Node *signature=direct ? target : callee->type->decl;
-            for (Node *q=signature->clauses; q; q=q->next)
+            for (Node *q=node_extra(signature)->clauses; q; q=q->next)
                 if (q->kind==N_REQUIRES) { SITE("requires"); break; }
             if (!direct) SITE("indirect call");
             if (n->type->kind==TY_TASK) SITE("task allocation");
@@ -323,7 +323,7 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
             break;
         }
         case N_WHILE: {
-            Node *q=n->clauses;
+            Node *q=node_extra(n)->clauses;
             while (q && q->kind!=N_DECREASES) q=q->next;
             if (total && !q) SITE("loop termination");
             break;
@@ -343,7 +343,7 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
         candidates(p,def,n->args);
         candidates(p,def,n->body);
         candidates(p,def,node_extra(n)->other);
-        candidates(p,def,n->clauses);
+        candidates(p,def,node_extra(n)->clauses);
     }
 }
 
@@ -635,13 +635,13 @@ static void inventory(Proof *p) {
         append(p,",\"obligations\":%u,\"entry\":\"%s\",\"assumptions\":[",
                d->count,d->infeasible ? "infeasible" : "not-established");
         unsigned count=0;
-        for (Node *q=fn->clauses; q; q=q->next) if (q->kind==N_REQUIRES) {
+        for (Node *q=node_extra(fn)->clauses; q; q=q->next) if (q->kind==N_REQUIRES) {
             if (count++) append(p,",");
             source(p,q);
         }
         append(p,"],\"exits\":{\"returns\":%u,\"propagations\":%u,\"fallthrough\":%s}}",
                d->returns,d->propagated,d->fallthrough ? "true" : "false");
-        candidates(p,d,fn->clauses);
+        candidates(p,d,node_extra(fn)->clauses);
         candidates(p,d,fn->body);
     }
     append(p,"],\"templates\":[");
@@ -974,7 +974,7 @@ static bool propagates(Node *list) {
  * even when evaluation exits the helper early. Preserve only that bit.
  * The payload, actual evaluation and termination checks stay separate. */
 static bool preserves_tag(const Node *fn, const Node *stmt, const Node *arg) {
-    if (!arg || arg->next || arg->kind!=N_VARIANT || fn->effects || fn->clauses ||
+    if (!arg || arg->next || arg->kind!=N_VARIANT || fn->effects || node_extra(fn)->clauses ||
         !fn->params || fn->params->next || !same_type(fn->params->type,fn->type->elem) ||
         !stmt || stmt->next || stmt->kind!=N_RETURN) return false;
     const Node *value=stmt->left;
@@ -993,7 +993,7 @@ static void completed(Proof *p, State *s, Node *signature, Binding *parameters,
     State args = *s;
     args.vars = parameters;
     bind(p,&args,NULL,result);
-    for (Node *q=signature->clauses; q; q=q->next) if (q->kind == N_ENSURES) {
+    for (Node *q=node_extra(signature)->clauses; q; q=q->next) if (q->kind == N_ENSURES) {
         Term *test = expression(p,&args,q->left);
         /* Returning from an unmarked helper must itself be safe before a
          * total caller can rely on a postcondition. An exact numerical
@@ -1061,7 +1061,7 @@ static bool field_dispatch(const Node *owner, const Node *callee) {
     if (!param) return false;
     const Type *fn=callee->type;
     if (fn->kind!=TY_FN || fn->representation!=CALL_THIN || (fn->flags&F_ASYNC) ||
-        fn->decl->clauses || fn->elem->kind!=TY_INT) return false;
+        node_extra(fn->decl)->clauses || fn->elem->kind!=TY_INT) return false;
     for (const Node *a=fn->decl->params; a; a=a->next) {
         const Type *t=a->type;
         if (t->kind==TY_INT) continue;
@@ -1108,7 +1108,7 @@ static Term *call(Proof *p, State *s, Node *n) {
     args.path = s->path;
     /* Bound repeated specialization of contracts as well as bodies.
      * Running out of work blocks this proof before any summary is used. */
-    if (p->terminating && p->depth && !inline_cost(p,signature->clauses)) {
+    if (p->terminating && p->depth && !inline_cost(p,node_extra(signature)->clauses)) {
         obligation(p,s,n,"call termination",NULL);
         return fresh(c,n->type);
     }
@@ -1117,7 +1117,7 @@ static Term *call(Proof *p, State *s, Node *n) {
     ProductGoal goal;
     bool product=direct && n->type->kind==TY_FLOAT && numerical_product(p->fn,&goal) &&
                  goal.call==n && goal.clause->value==NUM_PRODUCT_ADD;
-    for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
+    for (Node *q = node_extra(signature)->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
         Term *test = expression(p, &args, q->left);
         p->premise=q;
         if (product) record(p,args,n,"requires",PROVED,false,FORM_PRODUCT_ADD,test);
@@ -1287,7 +1287,7 @@ static void postconditions(Proof *p, State s, Term *result, Node *exit) {
     }
     s.vars = p->entry;
     bind(p,&s,NULL,result);
-    for (Node *q=p->fn->clauses; q; q=q->next) {
+    for (Node *q=node_extra(p->fn)->clauses; q; q=q->next) {
         /* Only the checked interval rules set these markers. Their proofs
          * cover both finite(result) and the exact rational bound. */
         if (q->kind==N_ACCURACY) {
@@ -1306,7 +1306,7 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop);
 
 static void backedge(Proof *p, State s, Loop *loop) {
     loop->repeats = true;
-    for (Node *q = loop->node->clauses; q; q = q->next)
+    for (Node *q = node_extra(loop->node)->clauses; q; q = q->next)
         if (q->kind == N_INVARIANT) assertion(p, &s, q, "invariant preservation");
     if (!loop->variant) return;
     p->required = true;
@@ -1320,7 +1320,7 @@ static void iteration(Proof *p, State *s, Node *n) {
     State initial = *s, header = *s;
     forget_writes(p, &header, n->left);
     forget_writes(p, &header, n->body);
-    for (Node *q = n->clauses; q; q = q->next) {
+    for (Node *q = node_extra(n)->clauses; q; q = q->next) {
         if (q->kind == N_INVARIANT) {
             assertion(p, &initial, q, "invariant entry");
             /* A runtime guard precedes the test on every visit. */
@@ -1461,7 +1461,7 @@ static bool scan(Proof *p, Node *nodes, bool *leaf, bool *nested) {
         mandatory |= scan(p, n->args, leaf, nested);
         mandatory |= scan(p, n->body, leaf, nested);
         mandatory |= scan(p, node_extra(n)->other, leaf, nested);
-        mandatory |= scan(p, n->clauses, leaf, nested);
+        mandatory |= scan(p, node_extra(n)->clauses, leaf, nested);
     }
     return mandatory;
 }
@@ -1515,7 +1515,7 @@ static bool stable_calls(Proof *p,const Node *n,unsigned depth) {
         }
         if (!stable_calls(p,n->left,depth+1) || !stable_calls(p,n->right,depth+1) ||
             !stable_calls(p,n->args,depth+1) || !stable_calls(p,n->body,depth+1) ||
-            !stable_calls(p,node_extra(n)->other,depth+1) || !stable_calls(p,n->clauses,depth+1))
+            !stable_calls(p,node_extra(n)->other,depth+1) || !stable_calls(p,node_extra(n)->clauses,depth+1))
             return false;
     }
     return true;
@@ -1563,7 +1563,7 @@ static void function(Proof *p, Node *fn, Node *old) {
         }
     }
     if (p->ctx->host && fn->name && !strncmp(fn->name, "io_", 3) &&
-        (fn->clauses || p->terminating || mandatory)) {
+        (node_extra(fn)->clauses || p->terminating || mandatory)) {
         diagnose(p->ctx, fn->span, "E0700", "Cannot verify contracts for a replaced host function");
         return;
     }
@@ -1600,7 +1600,7 @@ static void function(Proof *p, Node *fn, Node *old) {
     for (Node *a = fn->params; a; a = a->next)
         bind(p, &s, a, atom(p,a->type,"input",a,NULL));
     p->entry = s.vars;
-    for (Node *q = fn->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
+    for (Node *q = node_extra(fn)->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
         Term *test = expression(p, &s, q->left);
         bool impossible = !expired(p) && decide(s.facts, test) == REFUTED;
         Fact *prior=s.facts;

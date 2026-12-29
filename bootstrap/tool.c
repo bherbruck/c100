@@ -9,7 +9,7 @@ static bool bind_tool(Context *ctx, Program *p, const ToolService *api, ToolIO *
     io->services = arena_alloc(ctx,((size_t)p->count+1)*sizeof(unsigned));
     for (unsigned i=1; api[i].name; ++i) {
         Node *n = find_function(ctx,api[i].name);
-        if (!n || n->flags || n->clauses || strcmp(n->type->elem->name,"i32")) return false;
+        if (!n || n->flags || node_extra(n)->clauses || strcmp(n->type->elem->name,"i32")) return false;
         unsigned count = 0;
         for (Node *a=n->params; a; a=a->next) {
             if (strcmp(a->type->name,"i32")) return false;

@@ -225,7 +225,7 @@ static bool ordered_signature(Node *fn) {
     Type *t=fn->type->elem;
     if (t->kind!=TY_INT || t->is_signed || (t->bits!=8 && t->bits!=16 && t->bits!=32) ||
         !same_type(t,x->type) || !same_type(t,y->type)) return false;
-    Node *req=fn->clauses;
+    Node *req=node_extra(fn)->clauses;
     if (!req || req->kind!=N_REQUIRES || !op(req->left,"<=") ||
         !ref(req->left->left,x) || !ref(req->left->right,y)) return false;
     Node *post=req->next;
@@ -293,7 +293,7 @@ static bool select_range(Node *fn,ProofData *d) {
         count++;
     }
     if (count!=3) return false;
-    Node *a=fn->params->next,*b=a->next,*req=fn->clauses;
+    Node *a=fn->params->next,*b=a->next,*req=node_extra(fn)->clauses;
     if (!req || req->kind!=N_REQUIRES || !op(req->left,"<=") ||
         !ref(req->left->left,a) || !ref(req->left->right,b)) return false;
     Node *post=req->next;
@@ -341,7 +341,7 @@ static bool select_pair(Node *fn,ProofData *d) {
     Node *x=flag ? flag->next : first;
     Node *y=x ? x->next : NULL;
     if (!y || y->next || !same_type(t,x->type) || !same_type(t,y->type)) return false;
-    Node *post=fn->clauses;
+    Node *post=node_extra(fn)->clauses;
     if (!post || post->kind!=N_ENSURES || post->next) return false;
     Node *claim=post->left;
     Node *stmt=fn->body ? fn->body->body : NULL;
@@ -422,7 +422,7 @@ static bool bisect(Node *fn, ProofData *d) {
         (!op(loop->left,"<") && !op(loop->left,"<=")) ||
         !ref(loop->left->left,lo) || !ref(loop->left->right,hi)) return false;
     r[1]=op(loop->left,"<=");
-    Node *inv=loop->clauses, *variant=inv ? inv->next : NULL;
+    Node *inv=node_extra(loop)->clauses, *variant=inv ? inv->next : NULL;
     if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
         !op(inv->left,"&&") || !op(variant->left,"-") ||
         !ref(variant->left->left,hi) || !ref(variant->left->right,lo) ||
@@ -456,7 +456,7 @@ static bool bisect(Node *fn, ProofData *d) {
 /* The scan and fill rules use the same invariant and variant. */
 static bool cursor_clauses(Node *loop,Node *slice,Node *i) {
     Type *cursor=i->type;
-    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+    Node *inv=node_extra(loop)->clauses,*variant=inv ? inv->next : NULL;
     return variant && !variant->next && inv->kind==N_INVARIANT && variant->kind==N_DECREASES &&
         op(inv->left,"<=") && ref(inv->left->left,i) &&
         length_of(inv->left->right,slice,cursor) && op(variant->left,"-") &&
@@ -469,7 +469,7 @@ static bool cursor_clauses(Node *loop,Node *slice,Node *i) {
  * The kernel must derive the entry, stride and guard strictness. */
 static bool fill_loop(Node *fn,ProofData *d) {
     if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
-        !(fn->flags&F_TERMINATES) || fn->clauses || fn->type->elem->kind!=TY_VOID ||
+        !(fn->flags&F_TERMINATES) || node_extra(fn)->clauses || fn->type->elem->kind!=TY_VOID ||
         fn->type->effects.inferred!=EFFECT_EXTERNAL) return false;
     Node *first=fn->params,*second=first ? first->next : NULL;
     if (!second || second->next) return false;
@@ -555,7 +555,7 @@ static bool slice_loop(Node *fn,ProofData *d) {
         !integer_width(value->type) || !strcmp(value->type->name,"isize") ||
         !same_type(slice->type->elem,value->type) || cursor->kind!=TY_INT ||
         strcmp(cursor->name,"usize") || cursor->bits!=64 || cursor->is_signed) return false;
-    Node *post=fn->clauses;
+    Node *post=node_extra(fn)->clauses;
     if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"<=") ||
         !ref(post->left->left,NULL) || !length_of(post->left->right,slice,cursor)) return false;
 
@@ -620,7 +620,7 @@ static bool compare_loop(Node *fn,ProofData *d) {
         strcmp(cursor->name,"usize") || cursor->bits!=64 || cursor->is_signed ||
         !scan_literal(i->left,cursor,r)) return false;
 
-    Node *range=fn->clauses,*zero=range ? range->next : NULL;
+    Node *range=node_extra(fn)->clauses,*zero=range ? range->next : NULL;
     if (!zero || zero->next || range->kind!=N_ENSURES || zero->kind!=N_ENSURES ||
         !op(range->left,"&&") || !op(zero->left,"||")) return false;
     Node *lo=range->left->left,*hi=range->left->right;
@@ -633,7 +633,7 @@ static bool compare_loop(Node *fn,ProofData *d) {
 
     Node *loop=i->next;
     if (!loop || loop->kind!=N_WHILE || !loop->body || !op(loop->left,"&&")) return false;
-    Node *inv=loop->clauses,*dec=inv ? inv->next : NULL;
+    Node *inv=node_extra(loop)->clauses,*dec=inv ? inv->next : NULL;
     if (!dec || dec->next || inv->kind!=N_INVARIANT || !op(inv->left,"&&") ||
         dec->kind!=N_DECREASES || !op(dec->left,"-") || !ref(dec->left->right,i) ||
         !same_type(dec->left->type,cursor)) return false;
@@ -724,7 +724,7 @@ static bool byte_stores(Node *s,Node *fn,ProofData *d) {
 
 static bool byte_codec(Node *fn,ProofData *d) {
     if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
-        !(fn->flags&F_TERMINATES) || fn->clauses) return false;
+        !(fn->flags&F_TERMINATES) || node_extra(fn)->clauses) return false;
     Type *result=fn->type->elem;
     Node *bytes=fn->params,*offset=bytes ? bytes->next : NULL;
     if (result->kind!=TY_RESULT || result->error->kind!=TY_ENUM ||
@@ -817,7 +817,7 @@ static bool byte_partition(Node *fn,ProofData *d) {
     Type *t=fn->type->elem;
     if (t->kind!=TY_INT || t->is_signed || (!integer_width(t) && strcmp(t->name,"usize")))
         return false;
-    Node *post=fn->clauses;
+    Node *post=node_extra(fn)->clauses;
     if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"&&")) return false;
     Node *lo=post->left->left,*hi=post->left->right;
     unsigned *r=d->branch;
@@ -928,7 +928,7 @@ static ProofData *slice_equality(ProofGraph *g,Node *fn) {
         !compare_loop(target,child) || !same_type(call->type,target->type->elem) ||
         !same_type(a->type,target->params->type) || !same_type(b->type,a->type)) return NULL;
     Type *cursor=target->body->body->type;
-    Node *post=fn->clauses;
+    Node *post=node_extra(fn)->clauses;
     if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"||") ||
         !negation(post->left->left,NULL) || !op(post->left->right,"==") ||
         !length_of(post->left->right->left,a,cursor) ||
@@ -1035,7 +1035,7 @@ static bool affine_function(ProofGraph *g,Node *fn) {
     d->width=t->bits;
     d->signed_type=t->is_signed;
     a->arity=fn->params->next ? 2 : 1;
-    for (Node *q=fn->clauses;q;q=q->next) {
+    for (Node *q=node_extra(fn)->clauses;q;q=q->next) {
         bool post=q->kind==N_ENSURES;
         if ((!post && (q->kind!=N_REQUIRES || a->posts)) || a->clauses>=PRE+POST) return false;
         unsigned *shape=&a->shapes[a->clauses++];
@@ -1098,7 +1098,7 @@ static bool predicate_expr(ProofData *d,Node *x,Node *n,Node **targets,unsigned 
  * the whole candidate, even if Boolean simplification could hide it. */
 static ProofData *predicate(ProofGraph *g,Node *fn,unsigned depth) {
     if (!fn || !fn->module || !fn->name || !fn->body || node_extra(fn)->type_params ||
-        node_extra(fn)->generic_origin || fn->clauses || (fn->flags&F_ASYNC) ||
+        node_extra(fn)->generic_origin || node_extra(fn)->clauses || (fn->flags&F_ASYNC) ||
         fn->type->elem->kind!=TY_BOOL || fn->type->effects.inferred ||
         !fn->params || fn->params->next) return NULL;
     Type *t=fn->params->type;
@@ -1157,7 +1157,7 @@ static bool map_exit(Node *stmt,Type *result,Node *x,unsigned *r) {
 
 static bool byte_map(Node *fn,ProofData *d) {
     if (!fn || !fn->body || node_extra(fn)->type_params || node_extra(fn)->generic_origin ||
-        fn->clauses || (fn->flags&F_ASYNC) || fn->type->effects.inferred ||
+        node_extra(fn)->clauses || (fn->flags&F_ASYNC) || fn->type->effects.inferred ||
         !fn->params || fn->params->next) return false;
     Node *x=fn->params,*s=fn->body->body;
     Type *byte=x->type,*result=fn->type->elem;
@@ -1225,7 +1225,7 @@ static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
     unsigned *r=d.branch;
     Node *first=fn->body->body,*i=start;
     if (!first) return NULL;
-    Node *pre=fn->clauses;
+    Node *pre=node_extra(fn)->clauses;
     if (pre) {
         Node *post=pre->next;
         if (pre->kind!=N_REQUIRES || !op(pre->left,"<=") || !ref(pre->left->left,start) ||
@@ -1261,7 +1261,7 @@ static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
         !ref(call->args->left,slice) || !ref(call->args->right,i) ||
         !same_type(call->args->type,byte)) return NULL;
     if (pre) {
-        Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+        Node *inv=node_extra(loop)->clauses,*variant=inv ? inv->next : NULL;
         if (!variant || variant->next || inv->kind!=N_INVARIANT ||
             !prefix_range(inv->left,slice,start,i) || variant->kind!=N_DECREASES ||
             !op(variant->left,"-") || !length_of(variant->left->left,slice,pos) ||
@@ -1292,7 +1292,7 @@ static bool fold_word(Node *fn) {
 }
 
 static bool byte_fold(Node *fn,ProofData *out) {
-    if (!fold_word(fn) || fn->clauses) return false;
+    if (!fold_word(fn) || node_extra(fn)->clauses) return false;
     unsigned count=0;
     for (Node *p=fn->params;p;p=p->next) {
         Type *t=p->type;
@@ -1359,7 +1359,7 @@ static ProofData *mapped_fold(ProofGraph *g,Node *fn) {
     if (byte->kind!=TY_INT || byte->bits!=8 || byte->is_signed ||
         pos->kind!=TY_INT || strcmp(pos->name,"usize") || pos->bits!=64 || pos->is_signed)
         return NULL;
-    Node *pre=fn->clauses;
+    Node *pre=node_extra(fn)->clauses;
     if (!pre || pre->next || pre->kind!=N_REQUIRES || !op(pre->left,"&&")) return NULL;
     ProofData d={.subject=fn,.rule=MAPPED_FOLD,.width=32};
     unsigned *r=d.branch;
@@ -1477,7 +1477,7 @@ static bool all_bytes(ProofGraph *g,ProofData *d,Node *bytes,Node *guard) {
         !ref(loop->left->left,i) || !ref(loop->left->right,end) ||
         !window_return(loop->next,r+8)) return false;
     r[1]=op(loop->left,"<=");
-    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+    Node *inv=node_extra(loop)->clauses,*variant=inv ? inv->next : NULL;
     if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
         !op(inv->left,"&&") || !op(variant->left,"-") ||
         !ref(variant->left->left,end) || !ref(variant->left->right,i) ||
@@ -1508,7 +1508,7 @@ static bool all_bytes(ProofGraph *g,ProofData *d,Node *bytes,Node *guard) {
 }
 
 static ProofData *window_match(ProofGraph *g,Node *fn) {
-    if (!fn || !fn->body || node_extra(fn)->generic_origin || node_extra(fn)->type_params || fn->clauses ||
+    if (!fn || !fn->body || node_extra(fn)->generic_origin || node_extra(fn)->type_params || node_extra(fn)->clauses ||
         (fn->flags&F_ASYNC) || fn->type->effects.inferred || fn->type->elem->kind!=TY_BOOL)
         return NULL;
     Node *bytes=fn->params,*start=bytes ? bytes->next : NULL,*end=start ? start->next : NULL;

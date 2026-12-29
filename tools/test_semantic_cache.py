@@ -107,6 +107,35 @@ def scalar_edits(src, native):
         assert query("call answer")["value"] == 42
 
 
+def shifted_contracts(src, native):
+    source = """module contracts;
+i32 bounded(i32 x) #requires(x>=0) #ensures(result!=2) {
+    i32 count=0;
+    while(count<x) #invariant(count<3) { count=count+1; }
+    return count;
+}
+"""
+    with session(src, source, 1, native) as (query, reload):
+        shifted = "// shift 🚦\n" + source
+        for rev, text in enumerate((shifted, source), 1):
+            result = reload(rev, text)
+            counts(result, 1, 0)
+            assert result["syntax_reused"] == result["reused"] == 1, result
+            # Reject a partial invariant without losing the cloned guard
+            # list or rebasing its trap spans to the failed revision.
+            bad = reload(rev+1, text.replace("count<3", "count<"))
+            assert bad["diagnostics"][0]["code"] == "E0100", bad
+            assert query("call bounded 1")["value"] == 1
+            for number, code, clause in [
+                (-1, "T0004", b"#requires(x>=0)"),
+                (2, "T0005", b"#ensures(result!=2)"),
+                (3, "T0008", b"#invariant(count<3)"),
+            ]:
+                trap = query(f"call bounded {number}")
+                assert trap["trap"] == code and trap["revision"] == rev+1, trap
+                assert text.encode()[trap["start"]:trap["end"]] == clause, trap
+
+
 def imported(src):
     dependency = src.with_name("lib.c100")
     library = """module lib;
@@ -822,6 +851,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="semantic-cache-") as tmp:
         src = Path(tmp) / "edit.c100"
         for native in (False, True):
+            shifted_contracts(src, native)
             generic_collisions(src, native)
             generic_instances(src, native)
             tasks(src, native)

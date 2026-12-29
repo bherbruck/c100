@@ -117,7 +117,7 @@ static bool shape(Node *a, Node *b, bool top) {
         if (!child_shape(node_extra(a)->type_params,node_extra(b)->type_params) ||
             !child_shape(node_extra(a)->effect_names,node_extra(b)->effect_names) ||
             !child_shape(a->params,b->params) || !child_shape(a->type_ref,b->type_ref) ||
-            !child_shape(a->clauses,b->clauses) || !child_shape(a->left,b->left) ||
+            !child_shape(node_extra(a)->clauses,node_extra(b)->clauses) || !child_shape(a->left,b->left) ||
             !child_shape(a->right,b->right) || !child_shape(a->args,b->args) ||
             !child_shape(node_extra(a)->captures,node_extra(b)->captures)) return false;
         if (!top && (!child_shape(a->body,b->body) || !child_shape(node_extra(a)->other,node_extra(b)->other))) return false;
@@ -203,7 +203,7 @@ static bool compare_field(Compared *seen, Type *a, Type *b) {
         return interface(a,b) && !strcmp(a->decl->module->name,b->decl->module->name) &&
                shape(a->decl->params,b->decl->params,false) &&
                shape(a->decl->type_ref,b->decl->type_ref,false) &&
-               shape(a->decl->clauses,b->decl->clauses,false);
+               shape(node_extra(a->decl)->clauses,node_extra(b->decl)->clauses,false);
     default: return true;
     }
 }
@@ -286,7 +286,7 @@ static bool environments(Snapshot *a, Snapshot *b, bool growing) {
         if (!same_site(&a->sites[x->id],&b->sites[y->id]) ||
             !interface(p->type,q->type) || !shape(node_extra(p)->captures,node_extra(q)->captures,false) ||
             !shape(p->params,q->params,false) || !shape(p->type_ref,q->type_ref,false) ||
-            !shape(p->clauses,q->clauses,false)) return false;
+            !shape(node_extra(p)->clauses,node_extra(q)->clauses,false)) return false;
         if (!node_extra(p)->captures) continue;
         if (closure_size(p->type) != closure_size(q->type) ||
             closure_alignment(p->type) != closure_alignment(q->type)) return false;
