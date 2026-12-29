@@ -52823,7 +52823,7 @@ void irShiftStep(i32 cmp,i32 base,i32 key,i32 pos,i32 prev,i32 copyByte,i32 next
     irBranchHint(more,next,done,hint);
 }
 
-void irShiftIncoming(i32 value,i32 predBlock) {
+void irPhiIncoming(i32 value,i32 predBlock) {
     /*  ], [  */ irText(1124007095968); irRef(value); /* , %b */ irText(206131244); irNum(predBlock);
 }
 
@@ -52860,17 +52860,90 @@ void irShiftBytes(i32 t,i32 head) {
     i32 prev=irFresh();
     i32 next=irFresh();
     irDef(pos); /* phi i64 [  */ irText2(6575486038059938928,32); irRef(first); /* , %b */ irText(206131244); irNum(entry);
-    irShiftIncoming(next,copySecond); /*  ]\n */ irChars(32093010);
+    irPhiIncoming(next,copySecond); /*  ]\n */ irChars(32093010);
     irShiftStep(t+12,base,key,pos,prev,copyFirst,second,done,0);
     irLabel(second);
     irShiftStep(t+12,base,key,prev,next,copySecond,loop,done,2);
     irLabel(done);
     i32 last=irFresh();
     irDef(last); /* phi i64 [  */ irText2(6575486038059938928,32); irRef(pos); /* , %b */ irText(206131244); irNum(loop);
-    irShiftIncoming(prev,copyFirst);
-    irShiftIncoming(prev,second);
-    irShiftIncoming(next,copySecond); /*  ]\n */ irChars(32093010);
+    irPhiIncoming(prev,copyFirst);
+    irPhiIncoming(prev,second);
+    irPhiIncoming(next,copySecond); /*  ]\n */ irChars(32093010);
     /* store i64  */ irText2(3777857109205187187,32); irRef(last); irSlot(io_get(LEFT,t+2));
+    irJump(head+2);
+}
+
+// Match a byte fill with an invariant bound, value and stride.
+// while (i<n) { xs[i]=value; i=i+step; }
+// The bound can also be xs.len. No other writes or loop contracts.
+bool irByteFill(i32 t) {
+    if (!irTransform() || reg(CLAUSE)!=0 || (at()!=t+21 && at()!=t+23)) { return false; }
+    i32 i=t+2;
+    i32 xs=t+7;
+    if (kind(i)!=ID || valueType(i)!=USIZE || io_get(NATIVE_NAMES,io_get(LEFT,i))<0 ||
+        kind(t+3)!=60 || io_get(LEFT,t+3)!=i) { return false; }
+    if (at()==t+23) {
+        xs=t+9;
+        if (kind(t+5)!=LENGTH || io_get(LEFT,t+5)!=t+4 || io_get(RIGHT,t+3)!=t+5 ||
+            !irSameId(t+4,xs)) { return false; }
+    } else {
+        if (io_get(RIGHT,t+3)!=t+4 || !irInvariantIndex(t+4,i)) { return false; }
+    }
+    if (io_get(PUBLIC,t)!=xs-1 || kind(xs)!=ID || !mutableSlice(valueType(xs)) ||
+        element(valueType(xs))!=U8 || kind(xs+1)!=INDEX || io_get(LEFT,xs+1)!=xs ||
+        io_get(RIGHT,xs+1)!=xs+2 || !irSameId(xs+2,i) || kind(xs+3)!=93 ||
+        kind(xs+4)!=61 || (kind(xs+5)!=INT && kind(xs+5)!=ID) ||
+        valueType(xs+5)!=U8 || kind(xs+6)!=59) { return false; }
+    return irSameId(i,xs+7) && kind(xs+8)==61 && irSameId(i,xs+9) &&
+        kind(xs+10)==43 && io_get(LEFT,xs+10)==xs+9 && io_get(RIGHT,xs+10)==xs+11 &&
+        irInvariantIndex(xs+11,i) && kind(xs+12)==59 && kind(xs+13)==125;
+}
+
+void irFillBytes(i32 t,i32 head) {
+    i32 xs=io_get(PUBLIC,t)+1;
+    i32 first=irExpr(t+2,0);
+    i32 limit=irExpr(io_get(RIGHT,t+3),0);
+    i32 more=irFresh();
+    i32 check=irFresh();
+    irDef(more); /* icmp ult i64  */ irText2(2371624221749768681,67967849); irPair(first,limit); irByte(10);
+    irBranch(more,check,head+2);
+    irLabel(check);
+    i32 seq=irExpr(xs,0);
+    i32 size=irSlicePart(seq,1);
+    i32 base=irSlicePart(seq,0);
+    i32 value=irExpr(xs+5,0);
+    i32 step=irExpr(xs+11,0);
+    // Here limit > first >= 0. Compute (limit-1)+step modulo 2^64,
+    // without nowrap flags. The sum is below limit exactly when
+    // step is zero or the sum wrapped. Both use the checked loop,
+    // as does an oversized bound, preserving the first failure.
+    i32 last=irFresh();
+    i32 stop=irFresh();
+    i32 fits=irFresh();
+    i32 safe=irFresh();
+    i32 ready=irFresh();
+    i32 loop=irFresh();
+    i32 done=irFresh();
+    irDef(last); /* sub i64  */ irText(18244980608383731); irRef(limit); /* , 1\n */ irText(21778476);
+    irDef(stop); /* add i64  */ irText(18244980608414305); irPair(last,step); irByte(10);
+    irDef(fits); /* icmp ule i64  */ irText2(2363179972448449001,67967849); irPair(limit,size); irByte(10);
+    irDef(safe); /* icmp ule i64  */ irText2(2363179972448449001,67967849); irPair(limit,stop); irByte(10);
+    irDef(ready); /* and i1  */ irText(142449370019681); irPair(fits,safe); irByte(10);
+    irBranchHint(ready,loop,head,1);
+    irLabel(loop);
+    i32 pos=irFresh();
+    i32 next=irFresh();
+    irDef(pos); /* phi i64 [  */ irText2(6575486038059938928,32); irRef(first); /* , %b */ irText(206131244); irNum(check);
+    irPhiIncoming(next,loop); /*  ]\n */ irChars(32093010);
+    irSaveThrough(irElementAddress(base,pos,U8),U8,value);
+    irDef(next); /* add i64  */ irText(18244980608414305); irPair(pos,step); irByte(10);
+    i32 again=irFresh();
+    irDef(again); /* icmp ult i64  */ irText2(2371624221749768681,67967849); irPair(next,limit); irByte(10);
+    irBranchHint(again,loop,done,2);
+    irLabel(done);
+    // Strides greater than one can overshoot the exclusive bound.
+    /* store i64  */ irText2(3777857109205187187,32); irRef(next); irSlot(io_get(LEFT,t+2));
     irJump(head+2);
 }
 
@@ -52899,12 +52972,16 @@ void irLoopEnd(i32 token, i32 leaves) {
     irLabel(head+3);
     bool dot = irDotReduction(token);
     bool shift=irByteShift(token);
-    if (shift || dot || irReduction(token)) {
+    bool fill=irByteFill(token);
+    if (fill || shift || dot || irReduction(token)) {
         // The guarded clone shares the original loop's logical frame.
         i32 saved = io_get(NATIVE_NAMES,1);
         if (irTransform()) { set(NATIVE_NAMES,1,-1); }
-        if (shift) { irShiftBytes(token,head); }
-        else { irReduce(token,head,dot); }
+        if (fill) { irFillBytes(token,head); }
+        else {
+            if (shift) { irShiftBytes(token,head); }
+            else { irReduce(token,head,dot); }
+        }
         if (irTransform()) { set(NATIVE_NAMES,1,saved); }
     }
     else { irJump(head); }

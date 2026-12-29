@@ -21,6 +21,80 @@ sys.path.insert(0, str(ROOT / "bench"))
 from direct import kernel_cases, combined_cases, split_program
 
 
+FILL_TEST = """module fills;
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    usize i=cast<usize>(src[0]);
+    usize limit=cast<usize>(src[1]);
+    usize step=cast<usize>(src[2]);
+    if(src[2]==255){step=18446744073709551615;}
+    u8 value=src[3];
+    while(i<limit){dst[i]=value;i=i+step;}
+    #check(src[4]==0);
+    if(i>255){return -1;}
+    return cast<i32>(i);
+}
+"""
+
+
+def fill_budget(frames):
+    # Overshooting is valid even with an oversized bound. An invalid
+    # destination precedes addition overflow, which precedes a late check.
+    return """
+int test_runner(void) {
+    const unsigned steps[]={0,1,2,4,255};
+    for(unsigned length=0;length<=6;length++)
+    for(unsigned first=0;first<=7;first++)
+    for(unsigned limit=0;limit<=7;limit++)
+    for(unsigned k=0;k<5;k++)
+    for(unsigned fail=0;fail<2;fail++)
+    for(unsigned shortfall=0;shortfall<2;shortfall++){
+        if(!steps[k] && first<limit && first<length) continue;
+        uint8_t in[5]={first,limit,steps[k],251,fail};
+        uint8_t dst[8], expected[8];
+        for(unsigned j=0;j<8;j++) dst[j]=expected[j]=j;
+        size_t cells=FRAME+5+length-shortfall;
+        int32_t answer=-99;
+        unsigned i=first;
+        int trap=shortfall?7:0;
+        while(!trap && i<limit){
+            if(i>=length){trap=6;break;}
+            expected[i+1]=251;
+            if(steps[k]==255){
+                if(i) trap=1;
+                else i=256;
+                break;
+            }
+            i+=steps[k];
+        }
+        if(!trap && fail) trap=3;
+        scratch[cells]=123456;
+        CHECK(checked_run(scratch,cells,in,5,dst+1,length,&answer)==trap);
+        CHECK(scratch[cells]==123456);
+        CHECK(answer==(trap?-99:i>255?-1:(int32_t)i));
+        for(unsigned j=0;j<8;j++) CHECK(dst[j]==(trap?j:expected[j]));
+    }
+    return 0;
+}
+""".replace("FRAME", str(frames["transform_main"]))
+
+
+def fill_checks(stream):
+    for before, after, fast in (
+            ("i<limit", "i<limit", True), ("i<limit", "i<dst.len", True),
+            ("i<limit", "i<7", True), ("=value;", "=0;", True),
+            ("i+step", "i+1", True), ("i+step", "i+i", False),
+            ("i+step", "i-step", False), ("i<limit", "i<=limit", False),
+            ("i<limit", "i<i", False), ("i<limit", "i<src.len", False),
+            ("dst[i]", "dst[step]", False), ("=value;", "=src[0];", False),
+            ("i=i+step", "step=i+step", False),
+            ("limit){", "limit) #invariant(i<=limit){", False)):
+        source = FILL_TEST.replace(before, after)
+        ir = run(stream, "--transform", data=source.encode())
+        # Both unsigned comparisons must guard the register loop.
+        guard = rb"(?:%x\d+ = icmp ule i64 %x\d+, %x\d+\n){2}%x\d+ = and i1 "
+        assert bool(re.search(guard, ir)) == fast, after
+
+
 SHIFT_TEST = """module shift;
 i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
     usize i=cast<usize>(src[0]);
@@ -1467,7 +1541,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
-                                            "nested", "parray", "dispatch", "grid", "capture", "borrow", "shift"):
+                                            "nested", "parray", "dispatch", "grid", "capture", "borrow", "shift", "fill"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1760,6 +1834,7 @@ def main():
     reject(args.stream)
     retain_checks(args.stream)
     shift_checks(args.stream)
+    fill_checks(args.stream)
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
@@ -1797,6 +1872,7 @@ def main():
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
         probe(tmp, args, "staging", STAGING, CHECK_STAGING)
         probe(tmp, args, "shift", SHIFT_TEST, shift_budget)
+        probe(tmp, args, "fill", FILL_TEST, fill_budget)
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
         probe(tmp, args, "trees", TREES, check_trees)
         probe(tmp, args, "identity", IDENTITY, check_identity)
