@@ -182,3 +182,71 @@ for name, sources in [
     print(samples)
 PY
 ```
+
+## Nearby runtime copies
+
+On Linux x86-64 the standalone 0.168 compiler translated the sources at
+`de251f3b` and `38704258`. The second revision gives nearby copies of
+4 through 11 pair codes a one-byte distance. Across 370 blocks this
+shortened 31,999 of 66,846 copies. There were 329 short commands split
+across generated calls.
+
+| Artifact | Original | Short distances |
+| --- | ---: | ---: |
+| Packed bytes before padding | 361,992 | 329,993 |
+| Generated calls | 3,954 | 3,631 |
+| Compiler source bytes | 3,864,470 | 3,787,691 |
+| Lines of token output | 493,862 | 485,161 |
+| Compiler LLVM bytes | 15,587,035 | 15,369,607 |
+| O0 object bytes | 3,863,592 | 3,794,888 |
+| O0 executable bytes | 3,484,496 | 3,414,864 |
+
+For each revision, feed `compiler/seed.c100` to `c100-ir --compiler`.
+Use LLVM 19.1.7 `llc -filetype=obj -O=0` and GNU ld 2.44 with
+`-static -e _start --build-id=none`. Use `--tokens` for the line count.
+The table measures each compiler's own source. On identical input,
+both executables produced byte-identical LLVM for the new compiler and
+the new packer. A further self-translation reproduced the LLVM again.
+The independent decoder in `tools/test_seed_parallel_native.py` checks
+every embedded block against the readable text, both distance widths,
+all eight short lengths and the first length beyond the short encoding.
+
+### Rebuilding and editing the actual compiler
+
+Each build translated both the same revised source and its own source.
+The table gives [paired samples](pack-nearby.json) from O0 executables.
+
+| Input and engine | Emit median CPU ms | Emit median elapsed ms | Edit mean CPU ms | Edit median elapsed ms | Edit P95 ms | Peak process KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed, original | 2700.25 | 10872.94 | 216.45 | 1035.41 | 1396.42 | 73528 |
+| Fixed, short | 2649.49 | 10611.58 | 220.65 | 1056.41 | 1526.71 | 73528 |
+| Own, original | 2734.67 | 13910.87 | 223.87 | 1318.38 | 1518.42 | 74908 |
+| Own, short | 2664.85 | 13529.81 | 216.13 | 1195.73 | 1546.96 | 73592 |
+
+The short form used 2.6% less CPU to emit its own compiler and 3.5%
+less per edit. On the same source edit CPU rose 1.9%. Both P95s rose.
+The size improvement is clear. Shared CPU load and the small changes
+in CPU time leave the latency effect uncertain.
+
+Emission uses the timing loop above with 10 alternating pairs including
+one warmup. Every LLVM result must match the original engine's bytes.
+The edit harness changes `48 <= c` to `49 <= c` in `digit` and back.
+It measures reload through the first interpreted call for 31 pairs
+after two warmups. Both engines checked 49 and reused 2,266 functions
+on every edit. Both rejected the final unresolved name with E0301
+and preserved the last answer. File writes and fsync precede timing.
+Earlier attempts without fsync hit a stale-input rejection under load.
+The successful run used no retries or exemptions from metadata checks.
+
+For reproduction use the checkout at `38704258`, with the benchmark
+script from this report. Build `build/prev` and `build/stage2` as above
+from `build/before.c100` at `de251f3b` and `compiler/seed.c100`
+respectively. Pin both loops to a shared logical CPU. Measurements
+used CPU 2 on an Intel Xeon Platinum 8573C.
+
+```sh
+taskset -c 2 python3 bench/live-compiler.py build/prev build/stage2 \
+  compiler/seed.c100 --rounds 31 --reuse-both --edit-cpu
+taskset -c 2 python3 bench/live-compiler.py build/prev build/stage2 \
+  build/before.c100 --after-source compiler/seed.c100 --rounds 31 --reuse-both --edit-cpu
+```
