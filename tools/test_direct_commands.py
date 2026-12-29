@@ -1594,11 +1594,53 @@ int main(void) {
     print("Standalone ABI selection passed C callers, exact symbols, graph checks and selector bounds")
 
 
+def proof_slots(planner):
+    """Validate binary observations and all slot headers before a miss."""
+    def check(raw,rc=2,expected=b""):
+        result=subprocess.run([planner,"--compiler"],input=raw,capture_output=True,
+                              timeout=8,env={"PATH":""})
+        assert (result.returncode,result.stdout,result.stderr)==(rc,expected,b""),(
+            raw[:100],result.returncode,result.stdout[:100],result.stderr[:100])
+
+    def slot(number,payload=None,size=None):
+        prefix=f"{number:02}\n42\n".encode()+b"42 7 81 41c0\n"*2
+        if payload is None:
+            return b"0"+prefix+b"++"
+        if size is None:
+            size=len(payload)
+        stamp=f"42 7 82 8180 1 {size} 1.123456789 2.123456789\n+".encode()
+        return b"1"+prefix+stamp+payload+b"+"
+
+    head=b"C100-LEMMA 1\n"
+    bound=b"C100-CERT 1\n"
+    payload=head+b"row+\0\xff+\n"
+    large=payload.ljust(8193,b"+")
+    prefix=b"B"+bound+b"\0"+b"".join(bytes((n,1))+head+b"\0" for n in (34,9))+b"\xff"
+    empty=slot(34)
+    first=slot(34,payload)
+    last=slot(9,payload)
+    for valid in (empty,first,last,slot(34,large),slot(34,large,9000)):
+        check(b"P"+valid,0,valid)
+    for bad in (empty[:-1],first[:-1],last+b"+",slot(64),slot(34,b"unrelated"),
+                slot(34,large[:-1],9000),slot(34,large+b"+"),slot(34,payload,len(payload)-1),
+                first.replace(b"8180 1 ",b"8180 2 "),first.replace(b"41c0",b"41ed")):
+        check(b"P"+bad)
+    check(prefix+first+last+b"+",0,bound+b"row+\0\xff+\n"*2)
+    check(prefix+empty+last+b"+",3)
+    check(prefix+slot(34,large,9000)+last+b"+",3)
+    # The first slot is absent. A damaged final row still invalidates
+    # the entire lookup and must not authorize a fresh derivation.
+    for bad in (b"",first,last[:-1],last+b"+",last.replace(b"109\n",b"110\n"),
+                last.replace(b"8180 1 ",b"8180 2 "),last.replace(head,b"unrelated!!!\n")):
+        check(prefix+empty+bad+b"+")
+
+
 def certificate_cache(folder):
     from concurrent.futures import ThreadPoolExecutor
     import json
 
     cli = folder / "bin/c100"
+    proof_slots(cli.with_name("c100-plan"))
     source = folder / "cache.c100"
     target = folder / "bound.cert"
     cache = folder / "private $ cache"
@@ -1965,10 +2007,11 @@ exec "$REAL" "$@" < frame.$$
     slot.unlink()
     issue("")
     receipt = (root / "captured").read_bytes()
-    assert receipt.startswith(b"QT")
+    assert receipt.startswith(b"QTB")
     for bad in (receipt[:-1], receipt+b"+", receipt[:-3]+b"Z\0+",
                 receipt.replace(b"+W\0C100", b"+-\0C100", 1),
-                receipt.replace(b"\n+034\n", b"\n+033\n", 1)):
+                receipt.replace(b"\xff034\n", b"\xff033\n", 1),
+                receipt.replace(b"\000034\n", b"\000033\n", 1)):
         assert bad != receipt
         checked = subprocess.run([real, "--compiler"], input=bad, capture_output=True, timeout=10)
         assert checked.returncode == 2 and not checked.stdout, checked

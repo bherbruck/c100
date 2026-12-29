@@ -1258,17 +1258,28 @@ build_save() {
         printf '{"schema":1,"nativeCache":"%s"}\n' "$cache_result" >&2
     fi
 }
-cache_read() {
-    slot=$cache/c100-proof-$1
+# The planner bounds each read by the observed file size, checks the
+# exact bytes and returns one complete binary row. A failed producer
+# cannot supply its terminal marker.
+cache_observe() {
+    slot=$cache/c100-proof-$number
     [ ! -L "$slot" ] || fail 'symlink proof slot'
-    if [ ! -e "$slot" ]; then : > "$2"; return; fi
-    [ -f "$slot" ] && admission=$(cache_admit P "$slot") && [ "$admission" = P ] ||
-        fail 'invalid proof slot'
-    for input in "$cache_source" "$cache_pin" "$out"; do
-        if [ -n "$input" ] && [ "$slot" -ef "$input" ]; then fail 'proof slot aliases an input or output'; fi
-    done
-    dd if="$slot" of="$2" iflag=nofollow,nonblock,fullblock bs=8193 count=1 status=none ||
-        fail 'cannot read proof slot'
+    available=0
+    if [ -e "$slot" ]; then
+        [ -f "$slot" ] && admission=$(cache_admit P "$slot") && [ "$admission" = P ] ||
+            fail 'invalid proof slot'
+        for input in "$cache_source" "$cache_pin" "$out"; do
+            if [ -n "$input" ] && [ "$slot" -ef "$input" ]; then fail 'proof slot aliases an input or output'; fi
+        done
+        available=1
+    fi
+    {
+        printf P && cache_slot_facts || exit 2
+        if [ "$available" = 1 ]; then
+            dd if="$slot" iflag=nofollow,nonblock,fullblock bs=8193 count=1 status=none || exit 2
+        fi
+        printf +
+    } | "$bin/c100-plan" --compiler
 }
 # A private copy is not an installed module. Hold its original
 # descriptor for every compiler invocation, including cached replay.
@@ -1361,14 +1372,9 @@ cache_inputs() {
     for number in $slots; do
         case $number in [0-5][0-9]|6[0-3]) ;; *) fail 'invalid slot number' ;; esac
         lemmas=$((lemmas+1))
-        record=$work/record.$lemmas
-        cache_read "$number" "$record"
-        { printf P && cache_slot_facts && cat "$record" && printf +; } |
-            "$bin/c100-plan" --compiler > "$work/before.$lemmas" || fail 'unsafe proof slot'
-        [ -s "$work/before.$lemmas" ] || fail 'missing proof slot snapshot'
-        wc -c < "$record" >> "$work/lookup"
-        cat "$record" >> "$work/lookup"
+        cache_observe >> "$work/lookup" || fail 'unsafe proof slot'
     done
+    printf + >> "$work/lookup"
 }
 # Keep raw observations until C100 has validated the whole transaction.
 # A partial split must never publish an earlier row.
@@ -1386,23 +1392,20 @@ cache_stage() {
 }
 cache_transaction() {
     printf T
-    cat "$work/goals"
+    cat "$work/lookup"
     printf '%s\000' "$proof_target"
     cat "$work/report"
     printf '\000'
     cat "$work/events" "$work/product"
     printf '\000'
-    index=0
-    for number in $slots; do
-        index=$((index+1))
-        printf '%s' "$number"
-        wc -c < "$work/record.$index"
-        cat "$work/record.$index"
-        if [ "$fresh" = 1 ]; then
-            wc -c < "$staging/$index"
+    if [ "$fresh" = 1 ]; then
+        index=0
+        for number in $slots; do
+            index=$((index+1))
             cat "$staging/$index"
-        fi
-    done
+            printf '\000'
+        done
+    fi
     printf +
 }
 # Recheck every original slot, current destination and staged row
@@ -1413,9 +1416,7 @@ cache_preflight() {
     index=0
     for number in $slots; do
         index=$((index+1))
-        cache_read "$number" "$work/latest"
-        cat "$work/before.$index" && cache_slot_facts &&
-            wc -c < "$work/latest" && cat "$work/latest" || exit 2
+        cache_observe || exit 2
         if [ "$fresh" = 1 ]; then
             candidate=$staging/$index
             [ -f "$candidate" ] && [ ! -L "$candidate" ] &&
