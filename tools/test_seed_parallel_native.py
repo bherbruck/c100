@@ -852,7 +852,12 @@ i32 main(){
         denied("--check-json", "a"*32768)
         for suffix, mode, names in (("", 90, ["app"]), ("-locked", 91, ["app", "pins"])):
             check(mode, b"", "--live-file" + suffix, *names)
+            derived = ["--derive-cert", "proof"]
             check(mode, payload, "--watch-file" + suffix, *names, *words)
+            check(mode, payload, "--watch-file" + suffix, *names, *derived, *words)
+            check(mode, payload, "--watch-project" + suffix, "--async", "job", *derived, *words, task=True)
+            denied("--watch-file" + suffix, *names, *derived)
+            denied("--watch-project" + suffix, "--derive-cert", "", "status")
             check(mode, payload, "--watch-project" + suffix, *words)
             check(mode, b"go\0", "--watch-project" + suffix, "--async", "job", "go", task=True)
             denied("--live-file" + suffix, *names, "extra")
@@ -862,6 +867,9 @@ i32 main(){
                    tools["C100_LD"], "--require-cert", "fn", "proof"]
         check(91, b"x\0"*66, *guarded, *(["x"]*66))
         denied(*guarded, *(["x"]*67))
+        fresh = [*guarded[:-3], "--derive-cert", "fn"]
+        check(91, b"x\0"*66, *fresh, *(["x"]*66))
+        denied(*fresh, *(["x"]*67))
         denied("--live-file", "a/b")
         denied("--watch-file-locked", "app", "..", "go")
 
@@ -3059,9 +3067,9 @@ void watchSource(usize entry,usize lock,usize task){#check(entry==3 && lock==0 &
 void watchLocked(usize entry,usize lock,usize task){#check(entry==3 && lock==4 && task==0);}
 void watchProjectTask(usize entry,usize lock,usize task){#check(entry==0 && lock==0 && task==4);}
 void watchPolicy(){
-    #check(!prepareWatch(9,6,3,0,noBackend,noServerSlot,noWatchAction,noSelector));
-    #check(!prepareWatch(9,5,72,0,noBackend,noServerSlot,noWatchAction,noSelector));
-    #check(!prepareWatch(9,5,1,1,noBackend,noServerSlot,noWatchAction,noSelector));
+    #check(!prepareWatch(9,6,3,0,noBackend,noServerSlot,noWatchAction,noSelector,noArgument,noArgument,noDerivation));
+    #check(!prepareWatch(9,5,72,0,noBackend,noServerSlot,noWatchAction,noSelector,noArgument,noArgument,noDerivation));
+    #check(!prepareWatch(9,5,1,1,noBackend,noServerSlot,noWatchAction,noSelector,noArgument,noArgument,noDerivation));
     #check(!watchLeaf(0,noArgument));
     #check(watchLeaf(1,watchChar) && !watchLeaf(2,watchChar));
     #check(watchLeaf(3,watchChar) && watchLeaf(4,watchChar));

@@ -2248,23 +2248,30 @@ type WatchAction = fn(usize stack,usize offset,usize count)->bool;
 // basenames and backend arguments. A manual file session has no action.
 type PrepareWatch = fn(usize stack,usize prefix,usize count,usize manual,
                        TaskOption matches,ServerSlot proof,WatchAction stage,
-                       StageProof observe)->bool;
+                       StageProof observe,ArgumentWord word,ArgumentByte fetch,
+                       CaptureDerived derive)->bool;
 bool prepareWatch(usize stack,usize prefix,usize count,usize manual,
                   TaskOption matches,ServerSlot proof,WatchAction stage,
-                  StageProof observe) {
+                  StageProof observe,ArgumentWord word,ArgumentByte fetch,
+                  CaptureDerived derive) {
     if (stack==0 || prefix>5 || count>76-prefix || manual>1) { return false; }
     usize minimum=3-manual;
     if (count<minimum) { return false; }
     bool guarded=count>2 && matches(stack,prefix+3,11); // --require-cert
-    if (guarded) {
-        if (count<minimum+3) { return false; }
-        count=count-3;
-    }
+    bool fresh=!guarded && count>2 && matches(stack,prefix+3,64); // --derive-cert
+    usize skips=0;
+    if (guarded) { skips=3; }
+    if (fresh) { skips=2; }
+    if (count<minimum+skips) { return false; }
+    count=count-skips;
     if (count>68 || (manual==1 && count!=2)) { return false; }
-    if (guarded) {
-        if (!proof(stack,prefix+1)) { return false; }
-        prefix=prefix+3;
+    if (fresh) {
+        usize selector=word(stack,prefix+4);
+        if (selector==0 || fetch(selector,0)==0) { return false; }
+        derive(stack,prefix+1);
     }
+    if (guarded && !proof(stack,prefix+1)) { return false; }
+    prefix=prefix+skips;
     if (manual==0) {
         if (!stage(stack,prefix,count) || !observe()) { return false; }
     }
@@ -2311,15 +2318,7 @@ bool watchArgs(usize stack,usize argc,usize file,usize locked,usize manual,
             }
         }
     }
-    // Only interactive file sessions have a terminal selector here.
-    // Foreground watches retain their complete action and proof.
-    if (manual==1 && argc==prefix+4 && matches(stack,prefix+3,64)) {
-        usize selector=word(stack,argc);
-        if (selector==0 || fetch(selector,0)==0) { return false; }
-        derive(stack,argc-3);
-        argc=argc-2;
-    }
-    if (!prepare(stack,prefix,argc-prefix,manual,matches,proof,stage,observe)) { return false; }
+    if (!prepare(stack,prefix,argc-prefix,manual,matches,proof,stage,observe,word,fetch,derive)) { return false; }
     publish(entry,lock,task);
     return true;
 }
@@ -4129,7 +4128,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==93) { ints=4; limit=14; }
     if (index==94) { ints=3; limit=7; }
     if (index==95) { ints=1; limit=2; }
-    if (index==96) { ints=4; limit=8; }
+    if (index==96) { ints=4; limit=11; }
     if (index==97) { ints=5; limit=17; }
     if (index==98) { ints=5; limit=15; }
     if (index==99) { ints=4; limit=10; }

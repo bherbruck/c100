@@ -4745,7 +4745,7 @@ i32 watchPlan(i32 cursor,bool manual) {
             count=count+2;
             continue;
         }
-        if (manual && flag==DERIVE_CERT && guards==0) {
+        if (flag==DERIVE_CERT && guards==0) {
             i32 name=end+1;
             end=limit(name);
             if (end<0 || !addSelector(0,count+1,name,end)) { return 2; }

@@ -2637,7 +2637,8 @@ For either backend, `live FILE` (with or without `--root`) and
 proof option. A failed supplied certificate never triggers derivation.
 The worker validates the graph and lock, derives fresh evidence from
 the candidate and independently replays it before native emission or
-publication. Foreground `watch` still requires a file for proof guards.
+publication. The installed [foreground watcher](#watch-a-file-in-the-interpreter)
+also accepts this option.
 
 ```sh
 mkdir -p build/guarded
@@ -3810,6 +3811,28 @@ attempt without a source edit. The evidence path is separate from the
 source and import grants. A stale dependency lock must also be renewed
 before an updated certificate can authorize an edit.
 
+The installed compiler extends foreground `watch` with
+`--derive-cert NAME[@RULE]` for files and projects. Stage zero accepts
+this option on `live` and `serve` only among these session commands.
+For example, watch a copy of the midpoint program.
+
+```sh
+mkdir -p build
+cp examples/midpoint.c100 build/subject.c100
+bin/c100 watch build/subject.c100 --derive-cert midpoint@ordered-quotient-v1 \
+    --call midpoint 40 48
+```
+
+Change the divisor to 4. Each accepted save derives and replays a fresh
+certificate from that candidate before native compilation or execution.
+The call returns 44 initially and 42 after this edit. Replacing the
+return statement with `return a;` fails the selected proof. The watcher
+reports `failedCertificate`, retains the previous `activeCertificate`
+and skips the action. A later valid edit resumes the original action
+and any accumulated step state. The watcher tracks the graph and
+optional lock. Derivation adds no proof path. Select at most one guard.
+A missing or invalid supplied proof never triggers derivation.
+
 Place all options before an optional `--call NAME [ARG ...]` or
 `--step NAME`. Without an action the watcher only publishes the revision.
 The default interpreter checks async declarations. The `--call` and `--step`
@@ -3964,7 +3987,8 @@ directory grants as `--live-project`. For a file, use `--watch-file LEAF`
 or `--watch-file-locked LEAF PIN`. Supply the import root on descriptor 3,
 the installation on 4, the lock directory when needed on 5 and the source
 directory on 6. LEAF and PIN are basenames. For either form, append
-`[--native LLC LD] [--require-cert NAME[@RULE] CERT]` in this order, then
+`[--native LLC LD] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]]`
+in this order, then
 `status`, `call NAME [ARG ...]` or `step NAME`. For a raw interpreted
 project watch, `--async NAME` occupies the optional backend position
 before any certificate requirement. The installed CLI accepts options

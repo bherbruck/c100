@@ -384,6 +384,80 @@ i32 tick(i32 n){return n+cast<i32>(center(40,44));}
         quiet()
 
 
+def derived_watches(cli, root, trace=False):
+    """A rejected or stale candidate cannot run an action or change the guard."""
+    from test_seed_native import tool_env
+    env = tool_env()
+    native = ["--native", env["C100_LLC"], env["C100_LD"]]
+    guard = ["--derive-cert", "midpoint@ordered-quotient-v1"]
+    root.mkdir()
+    app = root / "main.c100"
+    base = (Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_text()
+    prefix = base.split("i32 main()",1)[0]
+    step = "i32 tick(i32 n){return n+cast<i32>(midpoint(40,48));}"
+    bad = "return a;"
+    good = "return a + (b - a) / 2;"
+    def descriptor(rev):
+        return dict(function="midpoint", requiredRule="ordered-quotient-v1",
+                    evidence="derived", revision=rev, scope="typed-ast", status="checked")
+
+    for backend in ([], native):
+        for file in (True, False):
+            selected = []
+            program = prefix+step
+            if not file:
+                program += "i32 main(){return 0;}"
+                if not backend:
+                    selected = ["--async", "job"]
+                    program += "async i32 job(){#check(false);return 7;}"
+            put(app, program)
+            locks = root / ("file.pin" if file else "pins")
+            temp = root / "fresh"
+            scope = [app, "--root", root] if file else ["--project", root, "--entry", *selected]
+            subprocess.run([cli,"lock",*scope,"-o",temp],timeout=12,check=True)
+            if file:
+                temp.replace(locks)
+                pin = locks
+            else:
+                locks.mkdir(exist_ok=True)
+                pin = locks / "main.c100.lock"
+                (temp / pin.name).replace(pin)
+                temp.rmdir()
+            action = ["--call", "midpoint", "40", "48"] if file else ["--step", "tick"]
+            target = [app, "--root", root] if file else [root]
+            log = root / "native.trace" if trace and backend else None
+            put(app, program.replace(good,bad))
+            with watch(cli, *target, *guard, "--locked", locks, *selected, *backend, *action,
+                       file=file, log=log, timeout=20) as (event, quiet):
+                initial = event(0, False, failedCertificate="midpoint")
+                assert "activeCertificate" not in initial, initial
+                bad_proof = initial["diagnostics"][0]["code"]
+                assert bad_proof == "E0700"
+                put(app, program)
+                event(1, activeCertificate=descriptor(1))
+                event(1, value=44)
+                put(app, program.replace(good,bad))
+                rejected = event(1, False, failedCertificate="midpoint", activeCertificate=descriptor(1))
+                assert rejected["diagnostics"][0]["code"] == "E0700"
+                quiet()
+                if not file:
+                    saved = pin.read_text()
+                    put(pin, saved[:-1])
+                    stale = event(1, False, activeCertificate=descriptor(1))
+                    assert stale["diagnostics"][0]["code"] == "E0304" and "failedCertificate" not in stale
+                    put(app, program.replace("/ 2;", "/ 4;"))
+                    assert event(1, False)["diagnostics"][0]["code"] == "E0304"
+                    put(pin, saved)
+                else:
+                    put(app, program.replace("/ 2;", "/ 4;"))
+                event(2, activeCertificate=descriptor(2))
+                event(2, value=42 if file else 86)
+                quiet()
+            if log:
+                calls = log.read_text()
+                assert calls.count("-filetype=obj") == calls.count("-static") == 2, calls[-1000:]
+
+
 def growth(cli, work, backend):
     root = work / "watch growth"
     root.mkdir()
@@ -803,6 +877,10 @@ def service_arguments(cli, root):
     launch(["serve", entry, *name, "--watch", "--extend", *guard, "--locked", pin, *backend],
            ["--extend", "--serve-file-watch-locked", entry.name, pin.name, name[1], *backend[1:], *guard])
     derive = ["--derive-cert", "f@ordered-calls-v1"]
+    launch(["watch", entry, *derive, "--locked", pin, *backend, "--step", "tick"],
+           ["--watch-file-locked", entry.name, pin.name, *backend, *derive, "step", "tick"])
+    launch(["watch", *project, *derive, *task, "--call", "f", "-1", "true"],
+           ["--watch-project", *task, *derive, "call", "f", "-1", "true"])
     launch(["live", entry, *derive], ["--live", entry, *derive])
     launch(["live", entry, *derive, *backend], ["--live-native", entry, *backend[1:], *derive])
     launch(["live", entry, *derive, "--root", app, "--locked", pin, *backend],
@@ -845,6 +923,7 @@ def main():
         log = work / "file.trace" if args.trace else None
         assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
         file_guards(cli, work)
+        derived_watches(cli, work / "derived", args.trace)
         file_evidence(cli, work / "guarded file")
         native_watches(cli, work, work / "native.trace" if args.trace else None)
         async_declarations(cli, work / "async")
