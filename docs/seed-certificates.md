@@ -647,20 +647,34 @@ can be replaced only after fresh checked issuance. A failed request
 leaves the previous public certificate untouched.
 
 The direct path rebuilds the bundle if any lemma misses or replay
-rejects a candidate. `lemmas` counts the reachable declarations including
+rejects a candidate. Before any slot replacement, the C100 planner
+requires a complete replay report for the requested function. It
+checks each slot number against the goal manifest and compares every
+staged record with its local header and the corresponding rows of the
+replayed certificate. A missing or corrupt final row stops the whole
+plan before the first replacement. A hit requires an exact match for
+every existing row and authorizes no writes. Each subsequent rename
+is atomic on its own. An I/O failure or concurrent writer can leave a
+mix of old and new records, so every future lookup still needs replay.
+
+`lemmas` counts the reachable declarations including
 the root. `lemmaHits` counts records that match the checked local
 derivations, including unchanged records on a partial miss. The direct
 timings use elapsed wall time in nanoseconds around complete subprocesses.
 `derive_ns` covers fresh issuance, `replay_ns` covers all locked replay
-attempts and `cache_ns` includes goal reconstruction and slot handling.
-These times include process startup. File operations and checking extra
-passes can outweigh construction for small goals.
+attempts and `cache_ns` includes goal reconstruction, slot reads and
+staging. The measurement ends before final plan validation and slot
+replacement. The planner checks the order of the clock readings and
+rejects missing readings or a backwards clock. These times include
+process startup. File operations and checking extra passes can outweigh
+construction for small goals.
 
 The internal `--proof-goals-project-locked NAME` mode uses the same
 descriptors as locked issuance. It emits a bound header and a sequence
 of slot seeds, local row counts and canonical lemma headers. This binary
-manifest carries no proof rows or verdict. The planner uses it only to
-assemble a candidate for replay or split an already replayed artifact.
+manifest carries no proof rows or verdict. The planner uses it to
+assemble a candidate for replay and check the split and publication
+plan for an already replayed artifact.
 
 ## Scanning a module
 

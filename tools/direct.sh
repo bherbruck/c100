@@ -1433,61 +1433,96 @@ cache_inputs() {
         cat "$record" >> "$work/lookup"
     done
 }
-# A missing or rejected row rebuilds the bundle. Split only the exact
-# bytes accepted by the independent locked replay. Count matching local
-# lemmas even if one of their siblings required the bundle to be rebuilt.
-cache_save() {
-    hits=0
+# Keep raw observations until C100 has validated the whole transaction.
+# A partial split must never publish an earlier row.
+cache_event() {
+    printf '%s' "$1" >> "$work/events"
+    date +%s%N >> "$work/events" || fail 'cannot read proof clock'
+}
+cache_stage() {
     index=0
     for number in $slots; do
         index=$((index+1))
         { printf S; cat "$work/goals"; printf '%s\n' "$index"; cat "$work/product"; } > "$work/split"
         "$bin/c100-plan" --compiler < "$work/split" > "$staging/$index" || fail 'cannot split checked evidence'
-        if cmp -s -- "$work/record.$index" "$staging/$index"; then
-            hits=$((hits+1))
-        else
-            cache_read "$number" "$work/latest"
-            mv -T -- "$staging/$index" "$slot" || fail 'cannot install checked lemma'
+    done
+}
+cache_transaction() {
+    printf T
+    cat "$work/goals"
+    printf '%s\000' "$proof_target"
+    cat "$work/report"
+    printf '\000'
+    cat "$work/events" "$work/product"
+    printf '\000'
+    index=0
+    for number in $slots; do
+        index=$((index+1))
+        printf '%s' "$number"
+        wc -c < "$work/record.$index"
+        cat "$work/record.$index"
+        if [ "$fresh" = 1 ]; then
+            wc -c < "$staging/$index"
+            cat "$staging/$index"
         fi
+    done
+    printf +
+}
+cache_save() {
+    cache_transaction > "$work/transaction"
+    "$bin/c100-plan" --compiler < "$work/transaction" > "$work/decision" ||
+        fail 'invalid proof cache transaction'
+    {
+        IFS= read -r updates || fail 'missing proof cache plan'
+        cat > "$work/report"
+    } < "$work/decision"
+    [ -s "$work/report" ] && [ "${#updates}" = "$lemmas" ] || fail 'incomplete proof cache plan'
+    case $updates in
+        *[!W-]*) fail 'invalid proof cache plan' ;;
+        *W*) [ "$fresh" = 1 ] || fail 'unexpected proof cache update' ;;
+    esac
+    certificate_current publish
+    index=0
+    for number in $slots; do
+        index=$((index+1))
+        case $updates in
+            W*)
+                cache_read "$number" "$work/latest"
+                mv -T -- "$staging/$index" "$slot" || fail 'cannot install checked lemma' ;;
+        esac
+        updates=${updates#?}
     done
 }
 cache_issue() {
     cache_source=$proof_source
     cache_pin=$proof_pin
-    started=$(date +%s%N)
+    cache_event S
     cache_inputs
-    hit=false
-    derive=0
-    checked=0
+    fresh=1
     if "$bin/c100-plan" --compiler < "$work/lookup" > "$work/product"; then
-        from=$(date +%s%N)
+        cache_event A
         if replay "$proof_target" "$work/product" > "$work/report" 2> "$work/rejected"; then
-            hit=true
-            hits=$lemmas
+            cache_event H
+            [ ! -s "$work/rejected" ] || fail 'unexpected replay diagnostics'
+            fresh=0
         else
             status=$?
             if [ "$status" != 1 ]; then cat "$work/rejected" >&2; exit "$status"; fi
+            cache_event R
         fi
-        checked=$(($(date +%s%N)-from))
     else
         [ "$?" = 3 ] || fail 'invalid cache lookup'
     fi
-    if [ "$hit" = false ]; then
-        from=$(date +%s%N)
+    if [ "$fresh" = 1 ]; then
+        cache_event D
         issue_step "$work/product" compile --certify-project-locked "$proof_target"
-        now=$(date +%s%N)
-        derive=$((now-from))
+        cache_event P
         issue_step "$work/report" replay "$proof_target" "$work/product"
-        checked=$((checked+$(date +%s%N)-now))
-        [ -s "$work/report" ] || fail 'missing proof report'
-        certificate_current publish
-        cache_save
+        cache_event C
+        cache_stage
     fi
-    elapsed=$(($(date +%s%N)-started))
-    payload=$(cat "$work/report")
-    case $payload in *'}') ;; *) fail 'missing proof report' ;; esac
-    printf '%s,"cacheHit":%s,"lemmaHits":%d,"lemmas":%d,"derive_ns":%d,"replay_ns":%d,"cache_ns":%d}\n' \
-        "${payload%?}" "$hit" "$hits" "$lemmas" "$derive" "$checked" "$((elapsed-derive-checked))" > "$work/report"
+    cache_event E
+    cache_save
 }
 reserve_directory() {
     requested_parent=$parent
@@ -1948,7 +1983,7 @@ check_proof_entry() {
 }
 guard_receipt() {
     accepted=$({
-        printf '\000H%s\000' "$1" && cat "$work/guard-report" && printf '\000'
+        printf '\000H%s\000' "$1" && cat "${2:-$work/guard-report}" && printf '\000'
     } | "$bin/c100-plan" --interpret) || fail 'invalid proof report'
     [ "$accepted" = ok ] || fail 'missing proof report'
 }
@@ -2289,6 +2324,7 @@ perform() {
                 else
                     issue_step "$work/product" compile --certify-project-locked "$proof_target"
                     issue_step "$work/report" replay "$proof_target" "$work/product"
+                    guard_receipt "$proof_target" "$work/report"
                 fi
                 [ -s "$work/report" ] || fail 'missing proof report'
                 certificate_current publish ;;
@@ -2298,6 +2334,7 @@ perform() {
                     certificate_input
                     guard_copy "$certificate" "$work/evidence"
                     replay "$proof_target" "$work/evidence" > "$work/report"
+                    guard_receipt "$proof_target" "$work/report"
                     certificate_current publish
                     guard_copy "$certificate" "$work/current"
                     cmp -s -- "$work/evidence" "$work/current" || fail 'certificate changed'
