@@ -1569,12 +1569,26 @@ The compiler compares every suffix byte starting 128 bytes past the
 first uncertain word in the shorter file, adjusting for the difference
 in file lengths. To reuse tokens, both scans must finish a real token
 at the same point in that matching suffix. The old token number can
-differ. The compiler moves overlapping token ranges in the appropriate
-direction and adjusts byte offsets through EOF. It resumes scanning if
-the boundaries differ, the token limit would be exceeded or a right
-shift would require rescanning more than 128 tokens. Projects and
-guarded inputs still use the full scanner. Declaration, effect and
-body checks remain independent of the lexer.
+differ. The compiler restores token columns at their new indices and
+adjusts byte offsets through EOF. It resumes scanning if the boundaries
+differ, the token limit would be exceeded or a right shift exceeds
+128 tokens. Projects and guarded inputs still use the full scanner.
+Declaration, effect and body checks remain independent of the lexer.
+
+The Linux x86-64 range adapter can restore three columns directly from
+the immutable previous image into the candidate. Operations 44 (raw
+tokens) and 46 (checked body tokens) encode the first source row in the
+low 19 bits of the first index and a signed row displacement in the
+upper 13 bits. The last source row is inclusive. The adapter checks
+both complete ranges against rows 1 through 524,287 before any write.
+It also checks the saved extent for raw tokens and rejects the initial
+table and the active image as destinations. Save, extent and instruction
+operations accept only zero displacement.
+
+C100 chooses the ranges, adjusts byte offsets and rebuilds bindings.
+For shifts beyond 4,095 rows in either direction or an older adapter
+that rejects the packed index, it retains the original overlap-safe
+move and checked per-cell fallback. No extra columns become reusable.
 
 On a single-file edit the VM can also reuse its previous token
 validation outside the rescanned range. Both versions must qualify

@@ -111,6 +111,7 @@ i32 main(){return read();}
     live_generic_trivia(folder)
     live_source_words(folder)
     live_token_edits(folder)
+    live_range_copy(folder)
     column_relocation(folder)
     declaration_blocks(folder)
     live_classifier_edits(folder)
@@ -425,6 +426,77 @@ i32 main(){return choose(0)+2;}
     print("Recomputed balanced blocks and rolled back failed edits in both engines")
 
 
+def live_range_copy(folder):
+    """Probe bounds and immutable source protection in the emitted adapter."""
+    import ctypes as ct
+    import mmap
+    from test_seed_native import tool_env
+
+    tools = tool_env()
+    # Expose only the emitted primitive and substitute private sparse tables.
+    ir = subprocess.check_output([folder/"bin/c100-ir", "--compiler"],
+                                 input=b"module probe; i32 main(){return 0;}", timeout=10)
+    function = ir.split(b"define internal i32 @lex_range(", 1)[1].split(b"\n}", 1)[0]
+    probe = (b"@cells = global [67108864 x i8] zeroinitializer\n@live_table = global ptr null\n"
+             b"define i32 @lex_range(" + function + b"\n}\n")
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        obj, lib = Path(tmp)/"copy.o", Path(tmp)/"copy.so"
+        subprocess.run([tools["C100_LLC"], "-O=2", "-relocation-model=pic", "-filetype=obj",
+                        "-o", obj, "-"], input=probe, check=True, timeout=20)
+        subprocess.run([tools["C100_LD"], "-shared", "-Bsymbolic", "-z", "defs",
+                        "-o", lib, obj], check=True, timeout=20)
+        api = ct.CDLL(str(lib.resolve()))
+    copy = api.lex_range
+    copy.argtypes = [ct.c_int32]*3 + [ct.c_void_p]
+    copy.restype = ct.c_int32
+    live = ct.c_void_p.in_dll(api, "live_table")
+    rows = 1 << 19
+    stride = rows * 4
+
+    def cell(base, column, index):
+        return ct.c_int32.from_address(base + column*stride + index*4)
+
+    with mmap.mmap(-1, 64<<20) as previous, mmap.mmap(-1, 64<<20) as work:
+        old = ct.addressof(ct.c_byte.from_buffer(previous))
+        active = old + 4096
+        shadow = active + 53473280
+        live.value = ct.addressof(ct.c_byte.from_buffer(work))
+        dest = live.value + stride
+        cell(shadow, 0, 0).value = rows-1
+        for op, source in ((44, shadow), (46, active+stride)):
+            for first, last, shift in ((1, 3, 0), (1, 4, 1), (2, 5, -1),
+                                       (rows-4096, rows-4096, 4095), (4097, 4098, -4096)):
+                for column in range(3):
+                    for i in range(first-1, last+2):
+                        cell(dest, column, i+shift).value = -1
+                    for i in range(first, last+1):
+                        cell(source, column, i).value = column*rows+i
+                assert copy(op, first+shift*rows, last, old) == 1
+                for column in range(3):
+                    for i in range(first, last+1):
+                        assert cell(source, column, i).value == column*rows+i
+                        assert cell(dest, column, i+shift).value == column*rows+i
+                    assert cell(dest, column, first+shift-1).value == -1
+                    assert cell(dest, column, last+shift+1).value == -1
+            # A rejected copy must leave even the in-range rows alone.
+            cell(dest, 0, 1).value = -7
+            cell(dest, 0, rows-1).value = -8
+            for first, last, shift in ((0, 2, 1), (3, 2, 0), (1, 3, -1), (1, 3, -2),
+                                       (rows-2, rows-1, 1), (rows-1, rows, -1)):
+                assert copy(op, first+shift*rows, last, old) == 0
+            assert copy(op, rows+1, 3, None) == 0
+            assert cell(dest, 0, 1).value == -7
+            assert cell(dest, 0, rows-1).value == -8
+        for op in (43, 45, 47):
+            assert copy(op, rows+1, 3, old) == 0
+        cell(shadow, 0, 0).value = 2
+        assert copy(44, rows+1, 3, old) == 0
+        for addr in (active, ct.addressof(ct.c_byte.in_dll(api, "cells"))):
+            live.value = addr
+            assert copy(46, rows+1, 3, old) == 0
+    print("Checked shifted range bounds and protected active tables")
+
+
 def column_relocation(folder):
     """A caller's PC and token range can stay fixed while its target moves."""
     from test_seed_native import tool_env
@@ -481,6 +553,28 @@ i32 main(){return route(1);}
                     assert row["semantic_reused"] == 3, row
                     assert ask("call main")["value"] == 40 + int(expr.strip(" ()"))
                     trap = ask("call route -1", False)
+                    assert trap["trap"] == "T0003", trap
+                    assert text[trap["start"]:trap["end"]] == "#check(n>=0 && n<2);", trap
+
+            # Empty blocks and a unary minus displace all later bodies
+            # by 4095 rows, then 4096. Exercise both directions of the
+            # packed copy and the checked fallback. Keep a raw token tail.
+            large = moved + "/*" + " " * 16384 + "*/\n"
+            src.write_text(large)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                handle = ask("handle route")["handle"]
+                for rev, count in enumerate((4095, 0, 4096, 0), 1):
+                    value = -2 if count % 2 else 2
+                    pad = "{}" * (count//2) + f"return {value};"
+                    text = large.replace("return 2;", pad)
+                    src.write_text(text)
+                    row = ask(f"reload {rev}")
+                    assert row["semantic_reused"] == 3, row
+                    assert ask("call main")["value"] == 40+value
+                    src.write_text(text.replace("return route(1);", "return missing;"))
+                    assert ask(f"reload {rev+1}", False)["revision"] == rev+1
+                    assert ask(f"call {handle} 1")["value"] == 40+value
+                    trap = ask(f"call {handle} -1", False)
                     assert trap["trap"] == "T0003", trap
                     assert text[trap["start"]:trap["end"]] == "#check(n>=0 && n<2);", trap
     print("Stationary callers remapped moved targets, traps and handles")
