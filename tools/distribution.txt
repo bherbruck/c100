@@ -204,6 +204,7 @@
 - bench/native-launch.md
 - bench/native-launch.py
 - bench/numerical_proofs.py
+- bench/pack-nearby.json
 - bench/pack-pairs.json
 - bench/pack.json
 - bench/pack.md
