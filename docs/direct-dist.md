@@ -2225,8 +2225,9 @@ syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 In an interactive [native live session](seed-live-native.md#ordered-map-calls),
 use `call NAME --pool [ARG ...]` or `step NAME --pool` to allow a private
-process pool for that invocation's parallel maps. Put `--pool` before
-`--bits` when supplying floating-point values. Omit it for serial replay.
+process pool for that invocation's parallel maps. Use `--threads` in
+the same position for fresh Linux threads per batch. Put the selected
+flag before `--bits` for floating-point values. Omit both for serial replay.
 
 Use `definition NAME [REVISION]` or `definition @HANDLE [REVISION]` to
 locate a function in the published file or project entry. The response
@@ -4449,7 +4450,7 @@ order after the session name. The raw forms are `--serve NAME FILE`
 and `--serve-watch NAME FILE`, optionally followed by the two absolute
 tool paths, then the optional proof arguments.
 
-**Native map pools**
+**Parallel native calls**
 
 Grant `--allow-pool` when starting a native file or project server to
 permit its clients to request a process pool. The opening reply then
@@ -4467,8 +4468,12 @@ bin/c100 client maps stop
 Only the first call can start workers. Use `call NAME --pool [ARG ...]`
 or `step NAME --pool` for each invocation. The server rejects client
 pool requests by default. The grant also works with `--watch` and
-`--extend`. In raw commands put `--allow-pool` before any `--extend`
-and the server mode. Workers share one
+`--extend`. To grant [fresh shared-memory threads](seed-live-native.md#fresh-live-threads),
+start the server with `--allow-threads` in place of `--allow-pool`.
+Its opening reply includes `"threads_allowed":true`. Clients can then
+request `call NAME --threads [ARG ...]` or `step NAME --threads`.
+Selecting both grants or both call options is an error. In raw commands
+place the grant before any `--extend` and the server mode. Workers share one
 [sealed generation](seed-live-native.md#pool-lifetime-and-replay) for
 all maps in that call and join before a queued reload can start.
 

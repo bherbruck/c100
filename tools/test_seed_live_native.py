@@ -3585,10 +3585,10 @@ def map_reload(exe, source, tools):
     for name, text, expected in cases():
         source.write_text(text)
         lines = "call main\nquit\n"
-        result = batch(native(exe, source, tools), "call main --pool\n"+lines)
+        result = batch(native(exe, source, tools), "call main --threads\ncall main --pool\n"+lines)
         assert result[0]["native"], (name, result)
         reference = batch([exe, "--live", source], lines)
-        assert result[1] == result[2] == reference[1], (name, result, reference)
+        assert result[1] == result[2] == result[3] == reference[1], (name, result, reference)
         assert result[1].get("trap", result[1].get("value")) == expected, name
 
     # The map loop must charge both the call and staging instruction
@@ -3662,7 +3662,8 @@ i32 twice(i32 n){return run(run(n));}
 
     pool_lifetime(exe, source, tools)
     pool_project(exe, source, tools)
-    pool_session_reload(exe, source, tools)
+    pool_session_reload(exe, source, tools, "pool")
+    pool_session_reload(exe, source, tools, "threads")
 
 
 def verify_pool_joins(folder, expected):
@@ -3691,7 +3692,7 @@ i32 run(i32 x){
     source.write_text(original)
     args = native(exe, source, tools)
     vm = [exe, "--live", source]
-    invalid = batch(vm, "call run --pool 1\nstep run --pool\nquit\n")
+    invalid = batch(vm, "call run --pool 1\nstep run --pool\ncall run --threads 1\nstep run --threads\nquit\n")
     assert all(not r["ok"] for r in invalid[1:]), invalid
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         folder = Path(tmp)
@@ -3734,9 +3735,10 @@ f64 run(f64 x){
     return b[1];
 }
 """)
-    _, pooled, direct = batch(args, "call run --pool --bits 7ff0000000000001\n"
-                                   "call run --bits 7ff0000000000001\nquit\n")
-    assert pooled == direct and pooled["result_bits"] == "7ff0000000000001"
+    _, threads, pooled, direct = batch(args, "call run --threads --bits 7ff0000000000001\n"
+                                             "call run --pool --bits 7ff0000000000001\n"
+                                             "call run --bits 7ff0000000000001\nquit\n")
+    assert threads == pooled == direct and pooled["result_bits"] == "7ff0000000000001"
 
     # Owned inputs and outputs live above the logical operand stack.
     # A shifted second input must still be visible to a reused worker.
@@ -3754,6 +3756,9 @@ i32 run(i32 x){
     auto answer=parallel_try_map(view(*a,1,5),view_mut(*b,0,4),keep,3);
     match(answer){Ok(n)=>{#check(false);}Err(i)=>{#check(i==3);}}
     #check((*b)[0]==0 && (*b)[1]==x+1 && (*b)[2]==3 && (*b)[3]==4);
+    // A cancelled report must be clear before the next launch.
+    parallel_map(view(*a,1,4),view_mut(*b,1,4),inc,3);
+    #check((*b)[1]==x+3 && (*b)[2]==5 && (*b)[3]==6);
     i32 value=(*a)[1];
     free(a);free(b);
     return value;
@@ -3763,8 +3768,8 @@ i32 run(i32 x){
     for x, expected in ((40, 42), (89, "T0004")):
         lines = f"call run {x}\nquit\n"
         _, checked = batch(vm, lines)
-        _, pool, serial = batch(args, f"call run --pool {x}\n"+lines)
-        assert checked == serial == pool, (checked, serial, pool)
+        _, thread, pool, serial = batch(args, f"call run --threads {x}\ncall run --pool {x}\n"+lines)
+        assert checked == serial == pool == thread, (checked, serial, pool, thread)
         assert pool.get("trap", pool.get("value")) == expected, pool
 
     # Keep declared effects stable using the same indirect call. The
@@ -3781,6 +3786,7 @@ i32 run(i32 x){
             response = ask(f"reload {rev}")
             assert response["native_emitted"] == emitted, response
             assert ask("step run --pool")["value"] == value
+            assert ask("call run --threads 40")["value"] == (40 if text == initial else 42)
 
     # Failed startup and final retirement both refuse the pending step.
     # A subsequent serial invocation sees the unchanged initial state.
@@ -3794,11 +3800,25 @@ i32 run(i32 x){
         assert "INJECTED" in log.read_text()
         assert failed["trap"] == "T0007" and original[failed["start"]:failed["end"]] == site, failed
         assert ok["value"] == 2, ok
+    # Partial creation failures drain every launched thread. A fatal
+    # signal terminates the guest group, leaving the live owner intact.
+    for failure in ("error=EAGAIN", "signal=SIGKILL"):
+        log = source.with_suffix(".threads")
+        traced = [shutil.which("strace"), "-qq", "-f", "-o", log,
+                  "-e", "trace=clone,munmap", "-e", f"inject=clone:{failure}:when=2", *args]
+        _, failed, ok = batch(traced, "step run --threads\nstep run\nquit\n")
+        records = log.read_text()
+        assert "CLONE_THREAD" in records and ok["value"]==2, (records,ok)
+        if failure.startswith("signal"):
+            assert failed["error"]=="worker failed" and "SIGKILL" in records, failed
+        else:
+            assert "INJECTED" in records and ", 33554432)" in records, records
+            assert failed["trap"]=="T0007" and original[failed["start"]:failed["end"]]=="parallel_map(a,b,inc,2)", failed
     pool_budget(exe, source, tools)
 
 
-def pool_session_reload(exe, source, tools):
-    """A same-UID client can request a reload while a pooled step is active."""
+def pool_session_reload(exe, source, tools, backend):
+    """A same-UID client can request a reload while a parallel step is active."""
     import os
     import socket
     import struct
@@ -3812,6 +3832,10 @@ i32 run(i32 x){
     return b[1];
 }
 """
+    if backend == "threads":
+        # Three fresh teams per step. Keep the 1,000-batch test for
+        # process pools where it exercises reuse of the same workers.
+        original = original.replace("i<1000","i<3")
     source.write_text(original)
     name = "map-"+uuid.uuid4().hex
     client = [exe, "--client", name]
@@ -3823,20 +3847,22 @@ i32 run(i32 x){
 
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         folder = Path(tmp)
+        startup = "clone" if backend=="threads" else "socketpair"
         trace = [shutil.which("strace"), "-qq", "-ff", "-o", folder/"events",
-                 "-e", "trace=fork,wait4,socketpair,shutdown,munmap,write",
-                 "-e", "inject=socketpair:delay_enter=150ms:when=2",
-                 exe, "--allow-pool", "--serve", name, source, tools["C100_LLC"], tools["C100_LD"]]
+                 "-e", "trace=fork,wait4,socketpair,shutdown,munmap,write,clone,exit",
+                 "-e", f"inject={startup}:delay_enter=150ms:when=2",
+                 exe, "--allow-"+backend, "--serve", name, source, tools["C100_LLC"], tools["C100_LD"]]
         with subprocess.Popen(trace, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV) as proc:
             try:
                 opened = json.loads(proc.stdout.readline())
-                assert opened["revision"] == 1 and opened["pool_allowed"], opened
-                step = ["step", ask("handle","run")["handle"], "--pool"]
+                assert opened["revision"] == 1 and opened[backend+"_allowed"], opened
+                step = ["step", ask("handle","run")["handle"], "--"+backend]
                 with subprocess.Popen([*client,*step],stdout=subprocess.PIPE,env=ENV) as active:
-                    # Wait for the first worker socket. Delay the second one so the
+                    # Wait for the first worker launch. Delay the second one so the
                     # source edit and reload request can overlap the old generation.
                     deadline = time.monotonic()+10
-                    while not any(b"socketpair(" in f.read_bytes() for f in folder.glob("events.*")):
+                    pattern = b"CLONE_THREAD" if backend=="threads" else b"socketpair("
+                    while not any(pattern in f.read_bytes() for f in folder.glob("events.*")):
                         assert time.monotonic()<deadline and active.poll() is None
                         time.sleep(.01)
                     source.write_text(original.replace("n+1","n+2"))
@@ -3859,9 +3885,22 @@ i32 run(i32 x){
                     ask("stop")
                     assert proc.wait(timeout=5) == 0
 
-        # Reuse three workers for each thousand batches. A new image
-        # gets its own team after all old workers have been joined.
-        verify_pool_joins(folder, 2)
+        if backend=="pool":
+            verify_pool_joins(folder, 2)
+            return
+
+        # Each generation produces three fresh teams of three threads.
+        # Worker tickets are acknowledged by the raw thread exit path.
+        logs = {f.suffix[1:]: f.read_text() for f in folder.glob("events.*")}
+        owners = [log for log in logs.values() if ", 1048928)" in log and "CLONE_THREAD" in log]
+        assert len(owners)==2, len(owners)
+        for log in owners:
+            assert "socketpair(" not in log and "fork(" not in log, log
+            tids = re.findall(r"^clone\(.*CLONE_THREAD.*\)\s+= (\d+)\b", log, re.M)
+            assert len(tids)==9, log
+            assert all("exit(0)" in logs[tid] and "write(" not in logs[tid] for tid in tids)
+            assert log.count(", 50331648)")==3, log
+            assert log.rfind(", 50331648)") < log.index(", 1048928)") < log.index("write(1,"), log
 
 
 def pool_project(exe, source, tools):
@@ -3936,7 +3975,8 @@ def pool_budget(exe, source, tools):
             for budget in range(256):
                 serial = invoke(budget, 0)
                 pooled = invoke(budget, 1048576)
-                assert serial == pooled, (budget, serial, pooled)
+                threaded = invoke(budget, 2097152)
+                assert serial == pooled == threaded, (budget, serial, pooled, threaded)
                 code = int.from_bytes(serial[:4], "little", signed=True)
                 if code > 0:
                     assert budget > 30 and int.from_bytes(serial[12:], "little") == 2

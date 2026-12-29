@@ -4541,8 +4541,8 @@ bool startupKey(usize stack,usize index,usize flag){
     return flag==stack%100;
 }
 bool poolKey(usize stack,usize index,usize flag){
-    #check(index>=2 && index<=4 && flag<=95);
-    if(index==2){return flag==95 && stack<200;}
+    #check(index>=2 && index<=4 && flag<=96);
+    if(index==2){return (flag==95 && stack<200) || (flag==96 && stack>=400);}
     if(index==3 && stack>=100){return flag==31;}
     #check((index==3 && stack<100) || (index==4 && stack>=100));
     return flag==stack%100;
@@ -4565,6 +4565,10 @@ void prefixPolicy(){
     #check(poolPrefix(146,5,poolKey)==1);
     #check(poolPrefix(190,5,poolKey)==1);
     #check(poolPrefix(186,5,poolKey)==-1);
+    #check(poolPrefix(446,4,poolKey)==-1);
+    #check(poolPrefix(446,5,poolKey)==2);
+    #check(poolPrefix(490,5,poolKey)==2);
+    #check(poolPrefix(491,5,poolKey)==-1);
     #check(startupPrefix(0,3,noBackend)==-1);
     #check(startupPrefix(1,2,noBackend)==0);
     #check(startupPrefix(3033,3,startupKey)==0);

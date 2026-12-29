@@ -3981,7 +3981,6 @@ def shared_pool_calls(folder):
         root = Path(tmp)
         src = root/"main.c100"
         leaf = root/"worker.c100"
-        pins = root/"pins"
         worker = "#pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}"
         caller = """i32 run(i32 x){
     auto a=[0,x,2,3];auto b=[0,0,0,0];
@@ -3997,6 +3996,14 @@ i32 main(){return run(40);}
                      [cli,"serve",src,*session,"--allow-pool",*native,"--allow-pool"],
                      [cli,"serve","--project",root,*session,"--async","run","--allow-pool"],
                      [cli,"watch",src,*native,"--allow-pool"],
+                     [cli,"serve",src,*session,"--allow-threads"],
+                     [cli,"serve",src,*session,"--allow-threads",*native,"--allow-threads"],
+                     [cli,"serve",src,*session,"--allow-pool",*native,"--allow-threads"],
+                     [cli,"serve","--project",root,*session,*native,"--allow-threads","--allow-pool"],
+                     [cli,"watch",src,*native,"--allow-threads"],
+                     [raw,"--allow-threads","--serve",name,src],
+                     [raw,"--allow-threads","--allow-pool","--serve",name,src,*native[1:]],
+                     [raw,"--allow-threads","--client",name,"status"],
                      [raw,"--allow-pool","--serve",name,src],
                      [raw,"--allow-pool","--client",name,"status"],
                      [raw,"--allow-pool","--live-native",src,*native[1:]]):
@@ -4012,48 +4019,60 @@ i32 main(){return run(40);}
             subprocess.run([cli,"lock","--project",root,"--entry","-o",dest],
                            check=True, timeout=10)
 
-        for allowed, watched, project in ((False,False,False),(True,True,False),(True,False,True)):
+        base = src.read_text()
+        for i, (backend, watched, project) in enumerate((
+            ("",False,False), ("pool",True,False), ("threads",True,False),
+            ("pool",False,True), ("threads",False,True),
+        )):
+            allowed = bool(backend)
+            grant, flag = "--allow-"+backend, "--"+backend
+            src.write_text(base)
             scope = [src,*session]
             if project:
                 src.write_text("module main;import worker;"+caller.replace(",inc,",",worker.inc,"))
                 leaf.write_text("module worker;pub "+worker)
+                pins = root/f"pins{i}"
                 lock(pins)
                 scope = ["--project",root,*session,"--locked",pins]
             opts = ["--extend",*native]
             if allowed:
-                opts.append("--allow-pool")
+                opts.append(grant)
             if watched:
-                opts = ["--watch","--root",root,"--allow-pool",*native]
+                opts = ["--watch","--root",root,grant,*native]
             args = [cli,"serve",*scope,*opts]
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
                 try:
                     line = proc.stdout.readline()
                     assert line, (args, proc.stderr.read())
                     opening = json.loads(line)
-                    assert opening.get("pool_allowed") is (True if allowed else None), opening
-                    assert request("status").get("pool_allowed",False) is allowed
+                    for candidate in ("pool","threads"):
+                        key = candidate+"_allowed"
+                        assert opening.get(key) is (True if backend==candidate else None), opening
+                        assert request("status").get(key, False) is (backend==candidate)
                     pid = Path(f"/proc/{proc.pid}")
                     handle = request("handle","run")["handle"]
                     assert request("call",handle,"40")["value"] == 42
                     fds = len(list((pid/"fd").iterdir()))
-                    assert not request("step",handle,"--pool","--pool")["ok"]
-                    step = request("step",handle,"--pool")
-                    assert step["ok"] == allowed, step
+                    for option in ("--pool","--threads"):
+                        assert not request("step",handle,option,option)["ok"]
+                        if option!=flag:
+                            assert not request("step",handle,option)["ok"]
+                    assert not request("step",handle,"--pool","--threads")["ok"]
                     if allowed:
-                        assert step["value"] == 2
-                        trap = request("call",handle,"--pool","89")
+                        assert request("step",handle,flag)["value"] == 2
+                        trap = request("call",handle,flag,"89")
                         assert trap == request("call",handle,"89") and trap["trap"] == "T0004", trap
                         if project:
                             assert trap["origin"] == "worker"
                             leaf.write_text(leaf.read_text().replace("n+1", "n+2"))
                             assert request("reload","1")["diagnostics"][0]["code"] == "E0304"
-                            assert request("call",handle,"--pool","40")["value"] == 42
-                            fresh = root/"new"
+                            assert request("call",handle,flag,"40")["value"] == 42
+                            fresh = root/f"new{i}"
                             lock(fresh)
                             (fresh/"main.c100.lock").replace(pins/"main.c100.lock")
                             patch = request("reload","1")
                             assert patch["native_emitted"] == 1 and patch["native_reused"] == 2, patch
-                        assert request("step",handle,"--pool")["value"] == (6 if project else 4)
+                        assert request("step",handle,flag)["value"] == (6 if project else 4)
                     assert len(list((pid/"fd").iterdir())) == fds, (fds, list((pid/"fd").iterdir()))
                     assert not children(proc)
                     assert request("stop")["ok"]
