@@ -223,28 +223,31 @@ if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
         total=$1 exports=$2
         shift 2
         [ "$total" -gt 0 ] && [ "$#" -eq "$((total*3))" ] || fail 'invalid example inventory'
-        failed=0
+        outcomes=
         while [ "$#" -gt 0 ]; do
             sample=$1 revision=$3
             case $2 in 1) entry=main ;; 3) entry=example ;; *) fail 'invalid example entry' ;; esac
             shift 3
             path=$home/$sample
             [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid example $sample"
-            code=0
-            result=$("$bin/c100-ir" --eval-project "$entry" --example "$revision" \
-                < "$path" 3< "$home" 4< "$home" 2>&1) || code=$?
-            case $code/$result in
-                0/0) printf 'PASS %s\n' "$sample"; continue ;;
-                0/*) printf 'FAIL %s returned %s\n' "$sample" "$result" >&2 ;;
-                101/T0010*) fail "could not complete $sample within the execution limits" ;;
-                2/*) fail "invalid example or execution limits exceeded for $sample ($result)" ;;
-                101/*) printf 'FAIL %s %s\n' "$sample" "$result" >&2 ;;
-                *) fail "invalid, changed or incomplete example $sample ($result)" ;;
+            verdict=0
+            result=$(
+                {
+                    printf '\000X\000'
+                    code=0
+                    "$bin/c100-ir" --test-case --eval-project "$entry" --example "$revision" \
+                        < "$path" 3< "$home" 4< "$home" 2>&1 || code=$?
+                    printf '\000%s\000' "$code"
+                } | "$bin/c100-plan" --interpret
+            ) || verdict=$?
+            case $verdict in
+                0) printf 'PASS %s\n' "$sample" ;;
+                1) printf 'FAIL %s %s\n' "$sample" "$result" >&2 ;;
+                *) fail "invalid example or execution limits exceeded for $sample ($result)" ;;
             esac
-            failed=$((failed+1))
+            outcomes=$outcomes$verdict
         done
-        printf 'Ran %s examples covering %s library functions, %s failures\n' "$total" "$exports" "$failed"
-        [ "$failed" -eq 0 ] || exit 1
+        printf '\000Y%s %s %s\000' "$total" "$exports" "$outcomes" | "$bin/c100-plan" --interpret
         exit 0
     fi
     case $status/$dirarg in

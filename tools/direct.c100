@@ -637,6 +637,70 @@ i32 batchValue() {
     return verdict;
 }
 
+// NUL X NUL merged output NUL status NUL. Check the producer's
+// complete response before the shell removes trailing line breaks.
+// Preserve diagnostics for a stale graph or failed interpreter.
+i32 exampleOutcome() {
+    if (io_read(2)!=0) { return 2; }
+    i32 stop=3;
+    while (stop<4099 && io_read(stop)>0) { stop=stop+1; }
+    if (io_read(stop)!=0) { return 2; }
+    i32 end=endDigits(stop+1);
+    i32 status=natural(stop+1,end);
+    if (io_read(end)!=0 || io_read(end+1)!= -1) { return 2; }
+    if (status==0) {
+        i32 value=resultValue(3,stop,false);
+        if (value!=3) { return value; }
+        /* returned */ lit(2362586017673589490);
+    } else {
+        if (status==101) {
+            i32 code=caseCode(3);
+            if (code<=TRAP_CODE || code>TRAP_CODE+14 ||
+                caseVerdict(code,101,8388608,2,stop+1)!=0) { return 2; }
+            if (code==TRAP_CODE+10) { return 2; }
+        } else {
+            if (status!=1 && status!=2) { return 2; }
+            copyRange(3,stop);
+            i32 ignored=io_finish();
+            return 2;
+        }
+    }
+    copyRange(3,stop);
+    if (io_finish()!=0) { return 2; }
+    return 1;
+}
+
+// NUL Y count SPACE exports SPACE, exactly one verdict per example,
+// then a final NUL. Emit the summary only for a complete run.
+i32 exampleSummary() {
+    i32 p=endDigits(2);
+    i32 count=natural(2,p);
+    if (count<1 || io_read(p)!=32) { return 2; }
+    i32 start=p+1;
+    p=endDigits(start);
+    i32 exports=natural(start,p);
+    if (exports<1 || io_read(p)!=32) { return 2; }
+    i32 i=0;
+    i32 failed=0;
+    while (i<count) {
+        p=p+1;
+        if (io_read(p)==49) { failed=failed+1; }
+        else { if (io_read(p)!=48) { return 2; } }
+        i=i+1;
+    }
+    if (io_read(p+1)!=0 || io_read(p+2)!= -1) { return 2; }
+    /* Ran */ lit(68923602);
+    i32 written=io_number(count);
+    /* examples covering */ lit(8343960126436029088); lit(7484322420038037920); lit(32);
+    written=io_number(exports);
+    /* library functions, */ lit(2374464694583457312); lit(8349039631521266406); lit(4140);
+    written=io_number(failed);
+    /* failures */ lit(8343986686261752608); put(10);
+    if (io_finish()!=0) { return 2; }
+    if (failed!=0) { return 1; }
+    return 0;
+}
+
 // Map one status to a progress line, then independently count the same
 // status stream at the end. Input and tool errors take priority.
 i32 batchClass(i32 status) {
@@ -4828,6 +4892,8 @@ i32 main() {
     }
     if (io_mode()==50) {
         if (io_read(0)==0 && io_read(1)==71) { return standardCatalog(); }
+        if (io_read(0)==0 && io_read(1)==88) { return exampleOutcome(); }
+        if (io_read(0)==0 && io_read(1)==89) { return exampleSummary(); }
         if (io_read(0)==0 && io_read(1)==82) { return batchValue(); }
         if (io_read(0)==0 && io_read(1)==66) { return batchLabel(); }
         if (io_read(0)==0 && io_read(1)==74) { return batchSummary(); }

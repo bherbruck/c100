@@ -622,6 +622,13 @@ exercise_cli() {
             if ($6=="--test-case") {
                 if ($4!=$2) reject()
                 if (NF==9 && $8=="--interpret-project-locked") boundedProjects++
+                else if (NF==15 && $8=="--eval-project" && $12=="--example") {
+                    if (length($14)!=17 || $14 !~ /^r[0-9a-f]+$/) reject()
+                    if ($10=="main") synchronous++
+                    else if ($10=="example") asynchronous++
+                    else reject()
+                    scan=1
+                }
                 else {
                     if ($10!="--async" || $12!="verify" || $14!="--input-hex" || $16!="00ff") reject()
                     if (NF==17 && $8=="--eval-project-locked") interpretedTasks++
@@ -631,13 +638,7 @@ exercise_cli() {
                 next
             }
             if ($8=="--async") reject()
-            if ($6=="--eval-project" && $10=="--example") {
-                if (NF!=13 || $4!=$2 || length($12)!=17 || $12 !~ /^r[0-9a-f]+$/) reject()
-                if ($8=="main") synchronous++
-                else if ($8=="example") asynchronous++
-                else reject()
-                scan=1
-            }
+            if ($6=="--eval-project" && $10=="--example") reject()
             if ($6=="--inventory-strict-locked" || $6=="--inventory-expired-locked") {
                 if (NF!=15 || $4!=$2 || $8!="0" || $10!="services.c100" ||
                     $12!="." || $14!="/install/bin/..") reject()
@@ -707,7 +708,7 @@ exercise_cli() {
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=32 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=32+synchronous+asynchronous+1 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
