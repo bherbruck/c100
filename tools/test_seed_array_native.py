@@ -757,6 +757,9 @@ def rejection(folder, env):
                   "Result<S,bool>[2] b=a;}i32 main(){return 42;}"),
         ("E0500", "type R=Option<i32>[2];void f(Result<R,bool>[2] a){"
                   "auto v=view_mut(a,0,2);a[1]=Err(true);v[0]=Err(false);}i32 main(){return 42;}"),
+        ("E0200", "type T=Option<u8[16385]>[2];void f(T value){}i32 main(){return 42;}"),
+        ("E0200", "type T=Option<u8[16385]>[2];void f(T* p){}i32 main(){return 42;}"),
+        ("E0200", "type T=Option<u8[16385]>[2];void f(slice<T> v){}i32 main(){return 42;}"),
         ("E0400", "i32 main(){auto a=[None,Some(1)];return 42;}"),
         ("E0400", "i32 main(){Option<i32>[2] a=[None,Some(true)];return 42;}"),
         ("E0500", "type T=Option<own i32*>[2];i32 main(){return 42;}"),

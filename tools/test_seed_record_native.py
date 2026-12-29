@@ -171,6 +171,15 @@ i32 main() {
 }
 """
 
+WIDE_DECLARATIONS = """
+type Op=fn(i32)->i32;
+type Huge=Option<u8[16385]>[2];
+type Payload=Result<Huge,Huge>[3];
+type Ops=Result<Op[16385],u32>[2];
+struct Archive {u8 header; Payload segments; Ops handlers; u8 tail;};
+"""
+
+
 ALLOCATED_ROWS = CALLBACK_ROW_TYPES + """
 type Table=Right[2];
 type Functions=Step[2];
@@ -1031,6 +1040,7 @@ i32 main(){
 """, 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "opaque_tag_rows", "module tables;" + WIDE_DECLARATIONS + "i32 main(){return 42;}", 42
     yield "allocated_callbacks", ALLOCATED_ROWS, 42
     yield "allocated_callbacks_trap", ALLOCATED_ROWS.replace("apply(stored[1],41)", "apply(stored[2],1/0)"), (
         "T0006", "stored[2]")
