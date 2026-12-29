@@ -11,7 +11,7 @@ from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
 from test_seed_record_native import (DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep,
                                      initialized_layout, large_record, layout_errors, record_fixtures,
-                                     record_limits, wide)
+                                     record_arrays, record_limits, wide)
 from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
 from test_seed_parallel_map import BATCH, SCALARS, TRY, TRY_WORDS, TRY_WORKER
 from test_seed_parallel_native import cases as batch_cases
@@ -850,6 +850,7 @@ def wide_frames(folder, exe):
 
 def layouts(exe):
     # Preserve the self-hosted layout budgets and whole-record loans.
+    array_requests = {text: cells for _, text, cells in record_arrays() if cells > 512}
     for code, text in [
         ("E0200", deep(33)),
         ("E0400", TAG_FLOW.replace("Err(8)?", "None?")),
@@ -867,6 +868,9 @@ def layouts(exe):
     ]:
         expected = command([exe, "--check"], text.encode(), 1)
         assert expected.startswith(code.encode() + b" at ["), expected
+        if text in array_requests:
+            cells = array_requests[text]
+            assert expected.endswith(f"Exceeded cells per array (limit 512, requested {cells})\n".encode()), expected
         assert command([exe, "--interpret"], text.encode(), 1) == expected
 
 

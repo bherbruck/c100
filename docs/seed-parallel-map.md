@@ -123,7 +123,7 @@ trap with T0006. A valid empty batch starts no worker.
 
 Each range uses its own element width for alignment, wrap and overlap
 checks. A `u8` range can begin at any byte. Other scalar views require
-eight-byte alignment. Both widths keep the 256 logical cell limit per
+eight-byte alignment. Both widths allow up to 512 logical cells per
 backing array. Workers stage one private word per result at either
 width. The successful commit to a `u8` view stores only the low byte
 of each staged word and leaves neighboring bytes untouched.

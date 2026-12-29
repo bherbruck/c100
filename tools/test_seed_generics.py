@@ -290,13 +290,16 @@ def exercise(tmp):
         for cc in STAGES:
             assert code.encode() in run(cc, "check", path, "--json", status=1).stdout
         reject_build(path, out)
-    for decl in [
-        "void f<T>(){}void g(){f::<u16[257]>();}",
-    ]:
+    # Concrete arguments are checked even when T is unused in the body.
+    for n in (257, 512, 513):
+        decl = f"void f<T>(){{}}void g(){{f::<u16[{n}]>();}}"
         path.write_text("module limit;" + decl + "i32 main(){return 0;}")
-        check(path, stages=STAGES[:1])
-        check(path, "E0200", STAGES[1:])
-        reject_build(path, out)
+        if n <= 512:
+            compare(path, out, 0)
+        else:
+            check(path, stages=STAGES[:1])
+            check(path, "E0200", STAGES[1:])
+            reject_build(path, out)
 
     path.write_text("module test;void grow<T>(){grow::<Option<T>>();}"
                     "i32 main(){grow::<u8>();return 0;}")

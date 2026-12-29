@@ -222,11 +222,14 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed callables ") as tmp:
             path.write_text("module chain;" + "".join(order) + "i32 main(){return 42;}")
             check(path, stages=STAGES[:1])
             check(path, "E0200" if n > 32 else None, STAGES[1:])
-    for n in (128, 129):
+    # A callback's array argument counts the entire element stride,
+    # independently of the number of thin slots storing that callback.
+    for n, stride in ((128, 2), (129, 2), (256, 2), (257, 2), (171, 3)):
+        fields = "u8 n;u8 c;" + ("bool valid;" if stride == 3 else "")
         path.write_text(f"module size; type F=fn(S[{n}])->i32;"
-                        "struct S{u8 n;u8 c;}; struct T{F[256] ops;}; i32 main(){return 42;}")
+                        f"struct S{{{fields}}}; struct T{{F[256] ops;}}; i32 main(){{return 42;}}")
         check(path, stages=STAGES[:1])
-        check(path, "E0200" if n > 128 else None, STAGES[1:])
+        check(path, "E0200" if n * stride > 512 else None, STAGES[1:])
     for code, fragments in ERRORS.items():
         for body in fragments:
             path.write_text(BASE + body + "i32 main(){return 0;}")

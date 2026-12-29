@@ -46,7 +46,7 @@ fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. The checker allows 1,023 logical cells
-per stored record and 256 per fixed array. An unused record declaration
+per stored record and 512 per fixed array. An unused record declaration
 can describe any larger size up to the target address limit within
 the same field, array and nesting bounds. It allocates no LLVM storage.
 Each byte counts as one logical cell. A full byte array can share a

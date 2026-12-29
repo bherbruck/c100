@@ -74,8 +74,10 @@ build cover 110 faces and five summaries. The largest relative error
 was 2.095e-16 in normal y on face 20 of grid32, tied on face 36 of
 grid64. Face IDs start at zero.
 
-The direct compiler allows 256 cells per fixed array. The contiguous
-driver fits 85 xyz vertices, 64 output quadruples and a separate summary.
+The measured contiguous driver uses arrays of up to 256 cells. It fits
+85 xyz vertices, 64 output quadruples and a separate summary. The
+[current compiler limit](../compiler/README.md) is 512 cells per array.
+The driver and these measurements still use the original sizes.
 The complete flat grid8192 packet contains 4,225 vertices and 8,192
 triangles. C100 rejects it with status 3. The three controls use dynamic
 buffers and check its additional 32,775 words. No smaller replacement
