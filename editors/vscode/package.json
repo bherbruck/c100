@@ -2,7 +2,7 @@
   "name": "c100",
   "displayName": "C100",
   "description": "Syntax highlighting, comments and bracket pairs for C100 source files.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "bherbruck",
   "private": true,
   "license": "UNLICENSED",

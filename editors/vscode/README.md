@@ -7,7 +7,7 @@ dependency or language server. The active theme chooses the colors.
 ## Install locally
 
 With the VSIX already built, use **Extensions → … → Install from VSIX…**
-and select `c100-0.1.1.vsix`. Alternatively, run the following from the
+and select `c100-0.1.2.vsix`. Alternatively, run the following from the
 repository root with Node.js 24, npm and the VS Code CLI to build and
 install a local copy. The build downloads the packaging tool from npm.
 
@@ -17,9 +17,9 @@ mkdir -p build
   cd editors/vscode
   npx --yes --ignore-scripts @vscode/vsce@4.1.1 package --no-dependencies \
     --skip-license --baseContentUrl https://github.com/bherbruck/c100/blob/main/editors/vscode/ \
-    --out ../../build/c100-0.1.1.vsix
+    --out ../../build/c100-0.1.2.vsix
 )
-code --install-extension build/c100-0.1.1.vsix
+code --install-extension build/c100-0.1.2.vsix
 code editors/vscode/example.c100
 ```
 
@@ -35,7 +35,7 @@ The TextMate grammar is [syntaxes/c100.tmLanguage.json](syntaxes/c100.tmLanguage
 with root scope `source.c100`. It recognizes dotted modules, contracts,
 generics, ownership, borrowed callbacks and non-nesting comments. It
 highlights effect names inside `#effects(...)`, task and map operations,
-and numerical intrinsics. Decimal exponents can include a sign. Missing
+parallel loop headers, two-arm blocks and numerical intrinsics. Decimal exponents can include a sign. Missing
 exponent digits and unsupported numeric suffixes get an invalid token scope.
 
 Highlighting is lexical. The grammar treats capitalized names as likely

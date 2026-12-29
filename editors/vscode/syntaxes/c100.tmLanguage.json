@@ -86,6 +86,30 @@
     "keywords": {
       "patterns": [
         {
+          "match": "(?<!\\.)\\b(parallel)\\s+(for)\\s*(\\()(?:\\s*([A-Za-z_][A-Za-z_0-9]*)\\s+(in)\\b)?",
+          "captures": {
+            "1": {
+              "name": "keyword.control.c100"
+            },
+            "2": {
+              "name": "keyword.control.c100"
+            },
+            "3": {
+              "name": "punctuation.section.group.c100"
+            },
+            "4": {
+              "name": "variable.other.index.c100"
+            },
+            "5": {
+              "name": "keyword.control.c100"
+            }
+          }
+        },
+        {
+          "name": "keyword.control.c100",
+          "match": "(?<!\\.)\\bparallel\\b(?=\\s*\\{\\s*(?:[A-Za-z_][A-Za-z_0-9]*\\s*=(?!=)|$|/[*/]))"
+        },
+        {
           "name": "keyword.control.c100",
           "match": "\\b(?:if|else|while|break|continue|return|arena)\\b|\\bmatch\\b(?=\\s*\\()|\\bscope\\b(?=\\s*\\{)|\\b(?:await|spawn)\\b(?=\\s+[A-Za-z_(\\[*-])"
         },

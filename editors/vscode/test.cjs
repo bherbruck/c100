@@ -121,6 +121,17 @@ async function test() {
   expect(tokens('type Transform = fn_ref(i32) -> i32;'), 'fn_ref', 'storage.type');
   expect(tokens('lib.fn_ref()'), 'fn_ref', 'entity.name.function');
 
+  const parallel = tokens('parallel for (i in input, 3) { output[i] = job(input[i]); }\n' +
+    'parallel { left = job(a); right = job(b); }\nparallel {\n left=work(a); right=work(b);\n}');
+  expect(parallel, 'parallel', 'keyword.control', 3);
+  expect(parallel, 'for', 'keyword.control');
+  expect(parallel, 'in', 'keyword.control');
+  expect(parallel, 'i', 'variable.other.index');
+  expect(parallel, 'job', 'entity.name.function', 3);
+  const ordinary = tokens('parallel(x); foo.parallel(); for(x); p.in = parallel { value: 1 };');
+  for (const word of ['parallel', 'for', 'in']) expect(ordinary, word, 'keyword.control', 0);
+  expect(ordinary, 'parallel', 'entity.name.function', 2);
+
   const forms = tokens('pub#pure async Result<T, E> read<T, E>(own u8* p) {\n' +
     'scope { auto child = spawn work(move p); match (await child) {\n' +
     'Ok(n) => { return Ok(n); } Err(e) => { return Err(e); } } } }');
