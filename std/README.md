@@ -51,7 +51,7 @@ The [TLS transfer helpers](../docs/seed-tls.md#transfer-a-complete-buffer)
 use a separate `net.Tls` record and retain the committed byte count
 when the operation times out or is cancelled.
 [std.dns](dns.c100)
-encodes and checks bounded DNS A queries and authoritative replies.
+encodes and checks bounded DNS A and AAAA queries and authoritative replies.
 See [driver contracts and examples](../docs/seed-platform.md#library-operations)
 for scripted tests and explicit Linux loopback capabilities.
 

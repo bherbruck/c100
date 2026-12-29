@@ -1314,7 +1314,7 @@ def library_inventory(folder, cli, zero):
         assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
         d=json.loads(proc.stdout)
         assert d["ok"] and d["strict"] and not d["timeout"]
-        assert d["proved"]==len(d["obligations"])==1886
+        assert d["proved"]==len(d["obligations"])==1912
         for helper, count in (("continuation", 2), ("ascii_end", 10), ("punctuation", 1)):
             assert sum(o["function"]==helper for o in d["obligations"])==count
         assert sum(o["function"]=="with_connection" for o in d["obligations"])==8
@@ -1759,6 +1759,33 @@ def exercise(folder, cli, zero):
     path.write_text(byte_read)
     assert report(cli, path, "--strict")["unknown"] == 0
     denied(byte_read.replace("n=n-32", "n=0;n=n-32"), "overflow", b"T0001")
+
+    # Keep the extent of a successfully constructed view, without
+    # hiding the endpoint arithmetic, bounds or precondition checks.
+    exact = """module window;
+        void use(slice<u8> x)#requires(x.len==2){}
+        void run(slice<u8> a,usize n,usize m){
+            if(n>4 || m>4 || a.len<8){return;}
+            usize end=n+3;
+            use(view(a,n+1,end));
+        }
+        i32 main(){u8[8] a=[0,1,2,3,4,5,6,7];run(view(a,0,8),1,2);return 0;}
+    """
+    for prefix in ("", "_mut"):
+        valid = exact.replace("slice<u8>", "slice"+prefix+"<u8>").replace("view(", "view"+prefix+"(")
+        path.write_text(valid)
+        compare(path, "--strict")
+        for wrong in (valid.replace("end=n+3", "end=n+4"),
+                      valid.replace("end=n+3", "end=m+3"),
+                      valid.replace("end=n+3;", "end=n+3;n=m;")):
+            traps(wrong, b"T0004")
+            for result in compare(path, "--strict", status=1):
+                assert any(g["kind"] == "requires" and g["enforcement"] == "blocked"
+                           and g["expression"].startswith("use(view") for g in result["obligations"])
+        denied(valid.replace("n>4 || ", "").replace(",1,2);return", ",18446744073709551615,2);return"),
+               "overflow", b"T0001")
+        denied(valid.replace("a.len<8", "a.len<1").replace(",0,8),1,2", ",0,2),1,2"),
+               "view bounds", b"T0006")
 
     # Both installed modules are admitted via the ordinary public import
     # path. Keep the strict scope identical to stage zero's.
