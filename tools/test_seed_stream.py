@@ -390,8 +390,9 @@ bad:
 
 def pair_bounds(folder, module, level, tools):
     """Exercise the exact emitted ranges without invoking a compiler session."""
-    end = module.index(b"\n}", module.index(b"define internal void @exit("))
-    probe = module[:end+3]
+    # The fixture budget preceding @exit now calls the checked guard.
+    # This range probe needs only the exit adapter, never startup policy.
+    probe = adapter_probe(module, (b"exit",))
     for line in module.splitlines(keepends=True):
         if line.startswith((b"@mode =", b"@source =", b"@limit =", b"@ends =", b"@live_text =")):
             probe += line
