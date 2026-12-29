@@ -680,7 +680,7 @@ quit
 """
     args = native(exe, source, tools)
     log = source.with_suffix(".record-trace")
-    traced = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+    traced = [shutil.which("strace"), "-f", "-qq", "-s", "262144", "-e",
               "trace=execveat,pwrite64", "-o", log, *args]
     replies = batch(traced, commands)
     assert replies[1:] == batch([exe, "--live", source], commands)[1:], replies
@@ -692,6 +692,10 @@ quit
     # scalar dispatcher entry. The probe and five valid calls run.
     trace = log.read_text()
     assert trace.count('["live"], NULL, AT_EMPTY_PATH') == 6
+    # Dispatcher labels follow the runtime and function bodies.
+    # A truncated trace can hide a forbidden scalar entry.
+    assert not any('"...,' in line for line in trace.splitlines()
+                   if "pwrite64(" in line and "target triple" in line)
     assert re.findall(r"\\nrun(\d+):", trace) == ["5", "7", "10", "11"]
 
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1136,7 +1140,7 @@ i32 rec(i32 n){if(n==0){return 0;}return rec(n-1);}
 i32 trap(i32 n) #requires(n>=0){return outer(n)/n;}
 """
     source.write_text(original)
-    args = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+    args = [shutil.which("strace"), "-f", "-qq", "-s", "262144", "-e",
             "trace=execveat,pwrite64", "-o", log, *native(exe, source, tools)]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True, env=ENV) as proc:
@@ -1250,7 +1254,7 @@ i32 main(){return tick(13);}
         failed, = batch(denied, "", 1)
         assert failed["error"] == "worker failed" and failed["revision"] == 0
     log = root / "calls.trace"
-    traced = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+    traced = [shutil.which("strace"), "-f", "-qq", "-s", "262144", "-e",
               "trace=execveat,pwrite64", "-o", log, *args]
     with subprocess.Popen(traced, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=ENV, text=True) as proc:
@@ -2890,7 +2894,7 @@ i32 main(){return relay(41);}
     commands = ("call lead", "call tick 2147483647", "call tick -1", "call main")
     script = "\n".join(commands)+"\nquit\n"
     log = source.with_suffix(".generic-trace")
-    traced = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+    traced = [shutil.which("strace"), "-f", "-qq", "-s", "262144", "-e",
               "trace=pwrite64", "-o", log, *compiled]
     with loan_session(traced) as ask:
         for rev, (text, instances, answer) in enumerate(
