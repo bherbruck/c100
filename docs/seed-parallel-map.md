@@ -1123,6 +1123,10 @@ The [outbound TLS client](seed-tls.md#outbound-tls-client) also uses
 `//+dest` and adds `//+vnam` for `tlsPeerName` (`@clien183`) and
 `tlsPeerTrust` (`@clien184`). They check the identity and require
 TLS 1.3 and explicit trust before the application runs.
+The [mutual TLS client](seed-tls.md#mutual-tls-client) adds `//+mtld`
+for `tlsDialCredentials` (`@creds202`). It checks explicit paths and
+requires client verification mode before loading and matching a client
+chain and key.
 
 The [inbound TLS server](seed-tls.md#inbound-tls-listener) reuses
 `//+dest` and `//+recv` with server session installation. It adds

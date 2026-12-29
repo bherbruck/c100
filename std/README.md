@@ -69,6 +69,9 @@ endpoint. The dial callback acquires the socket. To serve a
 on one pinned endpoint, use `serve_peers` with a `Service` containing
 `linux_next` and `linux_stop`. The library owns peer cleanup and
 listener retirement for the duration of the loop.
+To connect with a [client certificate](../docs/seed-tls.md#mutual-tls-client),
+use `linux_mtls_dial` in `net.with_peer` and grant a client chain and key
+for one verified numeric peer with `--mtls-peer`.
 For [one inbound TLS session](../docs/seed-tls.md#inbound-tls-listener),
 use `linux_admit` as the dial callback and complete the handshake before I/O.
 To require a [client certificate](../docs/seed-tls.md#mutual-tls-listener),

@@ -278,7 +278,11 @@ both optimization settings. Keep timing separate from CI correctness.
   on a separately granted single TLS 1.3 listener. Check both address
   families, explicit trust roots, missing and invalid certificates,
   provider errors, cancellation and release order. Named client
-  authorization and outbound client credentials remain open.
+  authorization remains open.
+- [x] Grant [a client chain and key](seed-tls.md#mutual-tls-client)
+  to one pinned TLS dial. Verify the DNS SAN, server trust and local
+  client signature. Exercise independent C100 peers, denial of a
+  server-only handshake, mismatched credentials and cancellation.
 - [x] Accept [one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection)
   on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
   listener before exposing the accepted stream.
