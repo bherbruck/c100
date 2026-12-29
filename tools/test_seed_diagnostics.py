@@ -1497,16 +1497,26 @@ def freestanding(cli, zero):
             compare(source, *flags, code=code)
 
         main = "i32 main(){return -17;}"
-        reader = "i32 bytes_main(slice<u8> data){return 1;}"
+        reader = "pub i32 bytes_main(slice<u8> data){return 1;}"
+        transform = "pub i32 transform_main(slice<u8> a,slice_mut<u8> b){return 2;}"
         source.write_text("module sample; " + main)
         for target in targets:
             compare(source, "--target", target, *flags)
         dep.write_text(valid + " i32 main(){return 0;}")
         source.write_text("module sample; import helper; i32 main(){return helper.n();}")
         compare(source, *flags, "--root", root)
-        for body in (main + reader, reader + main):
+        # Conflicting roots blame the same public declaration in either
+        # order. Repeated names are ordinary duplicate declarations.
+        for a, b in ((main, reader), (main, transform), (reader, transform)):
+            for body in (a + b, b + a):
+                source.write_text("module sample; " + body)
+                compare(source, *flags, code="E0400")
+        for body, code in ((reader * 2, "E0302"), (transform * 2, "E0302"),
+                           ("pub i32 bytes_main(i32 n){return n;}", "E0400"),
+                           ("pub async " + main, "E0400"),
+                           ("async i32 job(){return 1;}" + main, "E0600")):
             source.write_text("module sample; " + body)
-            compare(source, *flags, code="E0400")
+            compare(source, *flags, code=code)
 
         # A hosted check accepts this helper. The direct transform
         # emitter rejects its layout while charging the function frame.
