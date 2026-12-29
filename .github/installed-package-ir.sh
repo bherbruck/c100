@@ -602,12 +602,18 @@ exercise_cli() {
                 else if ($10=="E") sampleScans++
                 else reject()
             }
-            if ($8=="--async") {
-                if ($4!=$2 || $10!="verify" || $12!="--input-hex" || $14!="00ff") reject()
-                if (NF==15 && $6=="--eval-project-locked") interpretedTasks++
-                else if (NF==17 && $6=="--project-locked" && $16=="--print-result") nativeTasks++
-                else reject()
+            if ($6=="--test-case") {
+                if ($4!=$2) reject()
+                if (NF==9 && $8=="--interpret-project-locked") boundedProjects++
+                else {
+                    if ($10!="--async" || $12!="verify" || $14!="--input-hex" || $16!="00ff") reject()
+                    if (NF==17 && $8=="--eval-project-locked") interpretedTasks++
+                    else if (NF==19 && $8=="--project-locked" && $18=="--print-result") nativeTasks++
+                    else reject()
+                }
+                next
             }
+            if ($8=="--async") reject()
             if ($6=="--eval-project" && $10=="--example") {
                 if (NF!=13 || $4!=$2 || length($12)!=17 || $12 !~ /^r[0-9a-f]+$/) reject()
                 if ($8=="main") synchronous++
@@ -684,7 +690,7 @@ exercise_cli() {
             identities!=1 || bindings!=1 || queries!=6 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 ||
             strictChecks!=1 || expiredChecks!=1 ||
-            interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=32 ||
+            boundedProjects!=1 || interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=32 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||

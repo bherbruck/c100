@@ -411,6 +411,44 @@ async i32 trap(){await yield_now();return 1/0;}
     print("Async CLI passed locked projects, input modes, cancellation, traps and rollback")
 
 
+def test_case_modes(folder):
+    """Only test plans request a budget. Ordinary programs remain unrestricted."""
+    engine = folder / "bin/c100-ir"
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        root = Path(temp)
+        entry = root/"main.c100"
+        pin = root/"main.lock"
+        entry.write_text("module fixture; i32 main(){return 0;} async u32 check(){return 0;}")
+        env = {"PATH": ""}
+        with pin.open("wb") as out:
+            subprocess.run(["/bin/sh", "-c", 'exec "$1" --lock-project <"$2" 3<"$3" 4<"$4"',
+                            "lock", engine, entry, root, folder], env=env, check=True, stdout=out)
+
+        def invoke(*args, status=0):
+            result = subprocess.run(["/bin/sh", "-c",
+                'exec 0<"$1" 3<"$2" 4<"$3" 5<"$4"; shift 4; exec "$@"',
+                "test", entry, root, folder, pin, engine, *args], env=env,
+                capture_output=True, timeout=10)
+            assert result.returncode == status, (args, result.stderr[:200], result.returncode)
+            return result.stdout
+
+        for suffix in ("", "-locked"):
+            mode = "--project"+suffix
+            task = ["--async", "check"]
+            script = ["--input-hex", ""]
+            for args in ([mode+"-print-result"], [mode,*task,"--print-result"],
+                         [mode,*task,*script,"--print-result"]):
+                assert b"c100_fixture" not in invoke(*args)
+                assert b"callq c100_fixture" in invoke("--test-case", *args)
+            for args in (["--interpret-project"+suffix],["--eval-project"+suffix,*task,*script]):
+                assert invoke("--test-case",*args) == invoke(*args) == b"0\n"
+        for invalid in ([], ["--compiler"], ["--test-case"], ["--print-result"], ["--live", "x"],
+                        ["--project"], ["--project", "--async", "check", "--stdin"],
+                        ["--project", "--async", "check", "--print-result", "extra"],
+                        ["--interpret-project", "extra"], ["--eval-project", "main"]):
+            assert not invoke("--test-case", *invalid, status=2)
+
+
 def exercise_programs(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder))
@@ -3808,6 +3846,7 @@ if __name__ == "__main__":
         test_batch_protocol(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)
+        test_case_modes(folder)
         exercise_programs(folder)
         exercise_optimizer(folder)
         export_tests(folder)

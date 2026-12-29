@@ -756,6 +756,7 @@ scratch() {
     trap 'rm -rf "$work"' EXIT
     trap 'exit 2' HUP INT TERM PIPE
 }
+bounded_case=0
 compile() {
     if [ -n "$task" ]; then
         mode=$1
@@ -773,6 +774,7 @@ compile() {
         esac
         case $mode in *-print-result) set -- "$@" --print-result ;; esac
     fi
+    if [ "$bounded_case" = 1 ]; then set -- --test-case "$@"; fi
     if [ -n "$pin" ]; then
         "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
     else
@@ -2515,7 +2517,7 @@ test_one() {
     if [ -n "$task" ]; then printf 'TEST %s --async %s\n' "$source" "$task" >&2
     else printf 'TEST %s\n' "$source" >&2; fi
     set +e
-    (set -e; resolve_source "$@"; perform)
+    (set -e; bounded_case=1; resolve_source "$@"; perform)
     status=$?
     set -e
     label=$(printf '\000B%s\000' "$status" | "$bin/c100-plan" --interpret) ||
