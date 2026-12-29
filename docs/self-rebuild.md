@@ -87,6 +87,23 @@ old planner must keep the new version but reject the alias. These
 controls distinguish stale executable reuse from an actual source
 upgrade. The alias is absent from normal releases.
 
+### Installed freestanding parity
+
+The [offline transform test](../.github/installed-transform.sh) uses
+the same isolated installation. The host prepares read-only C100
+fixtures from [issue 4’s dispatcher](../bench/combined.c100) and
+verifies the hashes of both the original and split layouts. Three
+variants place the combined entry at 1,023, 1,024 and 1,025 logical
+slots. A sixth adds a failing check after an insertion-sort write.
+
+The installed CLI builds all six objects at O2. LLVM compiles an
+independent x86-64 caller embedded in the test script without a C
+frontend. Each static link must read exactly the caller and one
+transform object. Each executable checks a 17-byte sum at the exact
+scratch limit and one cell short, rejected overlap, insertion sort
+or rollback, and canaries beyond both writable ranges. CI repeats the
+run with LLVM’s optional O2 passes. Neither lane imposes a timing gate.
+
 ### 0.90 to 0.91 results
 
 On Linux x86-64 with LLVM 19.1.7 and GNU ld 2.44, the

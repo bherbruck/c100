@@ -291,7 +291,10 @@ the installed products from [the package manifest](../tools/distribution.txt).
 These are direct C call sites, including callers of the shared launcher.
 The compiler drivers can start an assembler and a linker. Separate Python
 oracles also build temporary C and LLVM fixtures, launch compilers and
-programs, and run QEMU for AArch64. They are outside application builds.
+programs, and run QEMU for AArch64. The [offline transform test](../.github/installed-transform.sh)
+embeds an independent LLVM caller. It uses llc and the static linker
+to check the installed ABI on Linux x86-64. These callers are outside
+application builds.
 
 | C source | Executed or dynamically loaded dependencies |
 | --- | --- |
