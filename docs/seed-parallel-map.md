@@ -359,6 +359,9 @@ The `//+port` block controls [TCP and UDP endpoint setup](seed-platform.md#owner
 The packer checks its three scalar arguments and five callbacks.
 The `//+time` block controls [cancellation timer setup](seed-platform.md#ownership-and-waiting)
 with a signed delay and four callbacks.
+The plaintext loopback profile adds `//+pack` for
+[UDP transfers](seed-platform.md#datagram-boundaries). The packer checks
+its seven scalar arguments and five callbacks.
 The `//+core` block provides `transformBudget` for both ABI 2 entries on
 x86-64 and AArch64. It validates all four integer ranges and charges
 staged input and output against the caller's scratch capacity. The
@@ -385,7 +388,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all forty-nine runtime
+The two-input verification additionally checks all fifty runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

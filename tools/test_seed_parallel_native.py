@@ -901,7 +901,53 @@ void timerPolicy(){
     #check(startTimer(60000,timerFd,fullMinute,giveSocket,forbiddenInput)==5);
     #check(startTimer(5,timerFd,badArmStatus,neverGive,fakeRelease)==-5);
 }
+isize packetKey(usize key,usize allow){
+    if(key==4 && (allow==48 || allow==16)){return 7;}
+    if(key==6 && (allow==48 || allow==32)){return 8;}
+    return -9;
+}
+isize noLookup(usize key,usize allow){#check(false);return -9;}
+isize packetName(isize fd,usize address){
+    #check((fd==7 || fd==8) && address==10);
+    return 0;
+}
+isize noName(isize fd,usize address){#check(false);return -5;}
+isize missingName(isize fd,usize address){return -4;}
+usize local4(usize slot){#check(slot==10 || slot==11);return 65538;}
+usize local6(usize slot){#check(slot==10 || slot==11);return 65546;}
+usize wrongPort(usize slot){if(slot==10){return 65538;}return 131074;}
+usize onlyPeer(usize slot){#check(slot==10);return 65538;}
+isize send4(isize fd,usize bytes,usize count,usize addr,usize width){
+    #check(fd==7 && bytes==0 && count==0 && addr==10 && width==16);
+    return 0;
+}
+isize send6(isize fd,usize bytes,usize count,usize addr,usize width){
+    #check(fd==8 && bytes==20 && count==65507 && addr==10 && width==28);
+    return -11;
+}
+isize noSend(isize fd,usize bytes,usize count,usize addr,usize width){#check(false);return -5;}
+isize noReceive(isize fd,usize bytes,usize count,usize addr){#check(false);return -5;}
+isize readPair(isize fd,usize bytes,usize count,usize addr){
+    #check((fd==7 || fd==8) && bytes==20 && count<=3 && addr==11);
+    return 2;
+}
+isize interrupted(isize fd,usize bytes,usize count,usize addr){return -4;}
+void packetPolicy(){
+    #check(transferPacket(1,0,0,20,65508,10,11,noLookup,noName,forbidden,noSend,noReceive)==-90);
+    #check(transferPacket(0,4,4,20,1,10,10,noLookup,noName,forbidden,noSend,noReceive)==-22);
+    #check(transferPacket(0,1,4,20,1,10,11,packetKey,noName,forbidden,noSend,noReceive)==-9);
+    #check(transferPacket(1,4,6,20,1,10,11,packetKey,noName,forbidden,noSend,noReceive)==-97);
+    #check(transferPacket(0,6,6,20,1,10,11,packetKey,missingName,forbidden,noSend,noReceive)==-4);
+    #check(transferPacket(1,4,4,20,1,10,11,packetKey,packetName,local6,noSend,noReceive)==-13);
+    #check(transferPacket(1,4,4,0,0,10,11,packetKey,packetName,local4,send4,noReceive)==0);
+    #check(transferPacket(1,6,6,20,65507,10,11,packetKey,packetName,local6,send6,noReceive)==-11);
+    #check(transferPacket(0,4,4,20,3,10,11,packetKey,packetName,onlyPeer,noSend,interrupted)==-4);
+    #check(transferPacket(0,4,4,20,1,10,11,packetKey,packetName,wrongPort,noSend,readPair)==-13);
+    #check(transferPacket(0,4,4,20,1,10,11,packetKey,packetName,local4,noSend,readPair)==-90);
+    #check(transferPacket(0,6,6,20,3,10,11,packetKey,packetName,local6,noSend,readPair)==2);
+}
 void resourcePolicy(){
+    packetPolicy();
     timerPolicy();
     endpointPolicy();
     #check(findResource(41,keyAt)==15 && findResource(0,keyAt)==0 && findResource(8,keyAt)==-1);
@@ -1079,6 +1125,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("packet-send", POLICY_CASE.replace("local4,send4,noReceive", "local4,noSend,noReceive")),
+        ("packet-recv", POLICY_CASE.replace("local6,noSend,readPair", "local6,noSend,noReceive")),
         ("timer-release", POLICY_CASE.replace("almostSecond,neverGive,fakeRelease", "almostSecond,neverGive,forbiddenInput")),
         ("timer-publish", POLICY_CASE.replace("fullMinute,giveSocket", "fullMinute,neverGive")),
         ("isolated-zero", POLICY_CASE.replace("nullMap,dropZero", "nullMap,unexpected")),
@@ -1155,7 +1203,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 49
+    assert len(definitions) >= 50
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works", "apply"}),
@@ -1167,7 +1215,7 @@ def checked_policy(folder, stream, tools):
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
-    modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "times", "files", "views"}))
+    modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "times", "files", "views", "dgram"}))
     modules.append((command([stream, "--linux-loopback-tls"], net), {"ports", "slots", "waits", "times", "views", "steps"}))
     modules.append((views, {"views", "cells"}))
     modules.append((command([stream, "--c-api"], b"module x;pub void f(slice<u8> a){}"), {"range", "stage"}))
@@ -1181,7 +1229,7 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1205,7 +1253,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == present, (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1232,11 +1280,11 @@ def checked_policy(folder, stream, tools):
                        (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
                        (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295"),
                        (43, b"115"), (44, b"1152921504606846975"), (45, b"264"), (46, b"65537"),
-                       (48, b"60000")):
+                       (48, b"60000"), (49, b"65507")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1316,7 +1364,7 @@ def checked_policy(folder, stream, tools):
         invalid = starting_at(b"line") + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
-    for i, group in ((45, b"isol"), (46, b"send"), (48, b"time")):
+    for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),
