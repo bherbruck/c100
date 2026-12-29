@@ -1185,6 +1185,36 @@ replay() {
         compile --replay-proof-project "$1" 6< "$2"
     fi
 }
+# Keep the raw reports on an anonymous pipe. fd 6 belongs to the
+# evidence file. Only diagnostics pass through shell variables.
+file_replay() {
+    locked=0
+    if [ -n "$pin" ]; then locked=1; fi
+    {
+        printf '\000h%s\000' "$proof_target" || exit 2
+        checked=0
+        compile --check-json "$locked" "$source" "$root" "$bin/.." 2>&1 || checked=$?
+        printf '\000%s\000' "$checked" || exit 2
+        exec 8>&1
+        for pass in 1 2; do
+            [ -f "$certificate" ] && [ ! -L "$certificate" ] || exit 2
+            result=0
+            reason=$(replay "$proof_target" "$certificate" 2>&1 >&8 8>&-) || result=$?
+            diagnostic=0
+            if [ -n "$reason" ]; then printf '%s\n' "$reason" >&2 || exit 2; diagnostic=1; fi
+            printf '\000%s%s\000' "$result" "$diagnostic" || exit 2
+            if [ "$result" != 0 ] || [ "$diagnostic" != 0 ] || [ "$checked" != 0 ]; then
+                printf '%s' -
+                exit 0
+            fi
+        done
+        compile --check-json "$locked" "$source" "$root" "$bin/.." 2>&1 || checked=$?
+        printf '\000%s\000+' "$checked"
+    } | "$bin/c100-plan" --interpret || {
+        [ "$?" = 1 ] && exit 1
+        fail 'invalid or inconsistent replay report'
+    }
+}
 optimize() {
     ir=$work/module.ll
     if [ -z "$native_cache" ]; then codegen=${C100_LLC:-llc}; fi
@@ -2473,7 +2503,7 @@ perform() {
                     [ -s "$work/report" ] || fail 'missing proof report'
                     cat "$work/report"
                 else
-                    replay "$proof_target" "$certificate"
+                    file_replay
                 fi ;;
             41) cat "$work/report" ;;
             100|101|102)

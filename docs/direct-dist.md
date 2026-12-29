@@ -1239,6 +1239,17 @@ may include local and installed imports. Both commands can report the
 checked obligations and the trust boundary in JSON. The [proof guide](seed-certificates.md)
 describes the exact proposition and the raw stream format.
 
+For `replay-proof FILE`, the planner checks the requested function,
+the proof rule and its profile, any exact rule pin, and the scope and
+trust fields. The checker reconstructs the proof from source and the
+evidence file. Before printing a success, the command reopens the evidence
+and requires an identical second replay report and matching graph
+revisions before and after both replays. This works with an empty
+`PATH` and no temporary files. A rejected proof returns status 1.
+A malformed or inconsistent success returns status 2 without a report.
+Use stable inputs. Matching reports do not guarantee byte-identical
+evidence, or detect reverted edits or edits after the last read.
+
 For the application entry, use
 `prove --project DIR --entry --certify FUNCTION -o CERT` and
 `replay-proof --project DIR --entry FUNCTION[@RULE] CERT`. Both
