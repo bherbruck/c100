@@ -1630,9 +1630,19 @@ Suite coverage accepts no task selector.
 
 Add `--strict` to block every undecided or refuted obligation. Add
 `--timeout 0` to exercise an exhausted analysis budget. These options
-can be combined. Positive time budgets are unavailable. The ordinary
-inventory keeps runtime guards on optional unknowns. It does not issue
-a certificate.
+can be combined in either order for a file or a project entry.
+For example, `bin/c100 prove examples/midpoint.c100 --strict --timeout 0 --json`
+reports the blocked obligations and exits 1. File proofs use the same
+two-pass check for this combination, including files without a `main`
+and installed standard modules. Positive inventory time budgets are
+unavailable. The ordinary inventory keeps runtime guards on optional
+unknowns. It does not issue a certificate.
+
+One reporting difference remains for a file such as
+`module simple; i32 zero(){return 0;}`. A zero budget sets `timeout`
+in the standalone report even when no proof query runs. The bootstrap
+sets it only when the verifier consults the exhausted budget. Both
+report zero obligations and exit successfully for this example.
 
 Omit `--json` on an entry or file proof for a line per obligation, with
 its source location, verdict and enforcement, followed by totals. A

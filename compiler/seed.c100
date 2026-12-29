@@ -27815,13 +27815,14 @@ bool ivNamedReport() {
 bool ivStrict() { return io_mode()==INV_STRICT || (io_mode()==PROVE_ENTRY && io_async(-2,2)%2==1); }
 bool ivExpired() { return io_mode()==INV_EXPIRED || (io_mode()==PROVE_ENTRY && io_async(-2,2)%4>=2); }
 // Every selector uses the two low bits for strict and expired.
-// JSON 0..3 and text D..G require a synchronous main. JSON 4..6 and
-// text H..J require installed std.* identity. Text L..N checks a file.
+// JSON 0..3 and text D..G require a synchronous main. JSON 4..7 and
+// text H..K require installed std.* identity. Text L..O checks a file.
+// Named file JSON uses ? for strict and expired together.
 bool textEntry() { return namedEntry() && io_async(-2,2)>=68; }
 bool libraryInventory() {
     if (io_mode()!=PROVE_ENTRY) { return false; }
     i32 option=io_async(-2,2);
-    return (option>=52 && option<=54) || (option>=72 && option<=74);
+    return (option>=52 && option<=55) || (option>=72 && option<=75);
 }
 const i32 IV_MATCH= -70;
 const i32 IV_TAG_ARM= -71;
@@ -33520,7 +33521,8 @@ bool docRequest() {
         i32 option=io_async(-2,2);
         if (option>=48 && option<=54) { return n==4 || jsonArgs(); }
         if (taskInventory()) { return n>4 && jsonArgs(); }
-        return option>=68 && option<=78 && option!=75 && n>4 && jsonArgs();
+        // Require validated display paths for new file and library reports.
+        return (option==55 || option==63 || (option>=68 && option<=79)) && n>4 && jsonArgs();
     }
     if (n>264) { return false; }
     if (catalogueMode()) { return true; }
@@ -36561,7 +36563,9 @@ void syntaxDeclarations(bool bound) {
 }
 
 bool requiresProofMain() {
-    return io_mode()==PROVE_ENTRY && !libraryInventory() && !taskInventory() && io_async(-2,2)<76;
+    if (io_mode()!=PROVE_ENTRY) { return false; }
+    i32 option=io_async(-2,2);
+    return (option>=48 && option<=51) || (option>=68 && option<=71);
 }
 
 // A hosted project requires a root main after declaration resolution
