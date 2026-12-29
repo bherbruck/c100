@@ -1,0 +1,26 @@
+name: C100 editor grammar
+on:
+  push:
+    paths: ['editors/**', '**/*.c100', '.github/workflows/editor.yml']
+  pull_request:
+    paths: ['editors/**', '**/*.c100', '.github/workflows/editor.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  textmate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Load the pinned editor test dependencies
+        run: |
+          mkdir -p build/c100-grammar
+          cp editors/vscode/package.json editors/vscode/package-lock.json build/c100-grammar/
+          npm ci --prefix build/c100-grammar --ignore-scripts --no-audit --no-fund
+      - name: Check C100 scopes and tokenize every tracked C100 source
+        run: NODE_PATH="$PWD/build/c100-grammar/node_modules" node editors/vscode/test.cjs --repository
