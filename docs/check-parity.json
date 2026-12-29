@@ -1,4 +1,38 @@
 {
+  "arrayCapacity": [
+    {
+      "cells": 2047,
+      "reference": null,
+      "sha256": "738981a1846c80579f720e94ca65bfbf6bd55d22d83c70d6dd03f99b2f2f8377",
+      "standalone": null
+    },
+    {
+      "cells": 2048,
+      "reference": null,
+      "sha256": "237ba827181d6ce6a9d4b5b83f0464defe852d422440a6944b3a7e76e79a7763",
+      "standalone": null
+    },
+    {
+      "cells": 2049,
+      "reference": null,
+      "sha256": "352e6210490ef5b29f86cffebed085ea49c9afbbc106ed26c2368a1a75b3797e",
+      "standalone": [
+        "E0200",
+        19,
+        21
+      ]
+    },
+    {
+      "cells": 4096,
+      "reference": null,
+      "sha256": "72f0f0a44942ca3fda521fbe76304ba7549404e84578152dc04cc2e23c2030ca",
+      "standalone": [
+        "E0200",
+        19,
+        21
+      ]
+    }
+  ],
   "async": {
     "debugResult": 98,
     "debugTrap": 14,
@@ -12,11 +46,11 @@
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 5404,
+    "api": 5449,
     "arenaNames": 44,
-    "calls": 47381,
-    "modules": 958,
-    "symbols": 160692,
+    "calls": 48021,
+    "modules": 963,
+    "symbols": 162883,
     "taskEvents": 304,
     "templateNames": 110,
     "templates": 110
@@ -25,9 +59,9 @@
     "callers": 12,
     "inputs": 3
   },
-  "corpusSHA256": "5477327b26f2f88c5ec2fb8cee162384459d0e9b4ab851e3fe23f48525b9831c",
+  "corpusSHA256": "8d3922864e119febbba0a32d0a55c5da88773027d05aade574028d07a8fae387",
   "counts": {
-    "accepted": 958,
+    "accepted": 963,
     "rejected": 172
   },
   "gaps": [],
@@ -42,7 +76,7 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 878,
+      "accepted": 883,
       "rejected": 165
     },
     "test": {
@@ -53,24 +87,24 @@
       "accepted": 19
     }
   },
-  "inputs": 1130,
+  "inputs": 1135,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 6,
-    "verified": 520
+    "verified": 521
   },
   "llvm": {
     "explicitAdapter": 15,
-    "verified": 417
+    "verified": 421
   },
   "messageDifferences": [],
   "nativeO0": {
-    "matchedResult": 348,
+    "matchedResult": 352,
     "matchedTrap": 68,
     "unboundedLoopExcluded": 1
   },
   "nativeO2": {
-    "matchedResult": 348,
+    "matchedResult": 352,
     "matchedTrap": 68,
     "unboundedLoopExcluded": 1
   },
@@ -88,13 +122,13 @@
   },
   "schema": 1,
   "tokens": {
-    "accepted": 1128,
+    "accepted": 1133,
     "rejected": 2,
-    "spans": 747708
+    "spans": 761367
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 347,
+    "matchedResult": 351,
     "matchedResultWithExplicitFuel": 1,
     "matchedTrap": 68
   }
