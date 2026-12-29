@@ -2066,6 +2066,81 @@ i8 narrow(i16 x){return -cast<i8>(-x);}
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def checked_children(path, compare, cli, zero, traps):
+    source = """module checked;
+i32 before(i32 x,i32 y){if(y<=0){return 0;}return x+y-1;}
+i32 stale(i32 x,i32 y){if(y<0){return 0;}return x+y-1;}
+i32 norm(i32 x){i32 offset=x-262144;if(offset>=32768){return 0;}return 327680+offset;}
+i32 unrelated(i32 x,i32 y){i32 offset=x-262144;if(offset>=32768){return 0;}return 327680+y;}
+i32 around(i32 x){i32 p=1-x;return -p;}
+i32 below(i32 x){i32 p=x-1;return -p;}
+i32 choose(u64 n,i32 count){return cast<i32>(n%cast<u64>(count));}
+i8 narrow(u64 n,i32 count){return cast<i8>(n%cast<u64>(count));}
+u64 positive(i32 x){if(x<2){return 0;}return cast<u64>((0+x)%2);}
+u64 negative(i32 x){if(x>=0){return 0;}return cast<u64>((0+x)%2);}
+i64 fold(i64 m,i32 radix){if(radix<2){return 0;}return m/cast<i64>(radix-1);}
+i64 zero(i64 m,i32 radix){if(radix<1){return 0;}return m/cast<i64>(radix-1);}
+i64 minimum(i64 m,i32 radix){if(radix<0){return 0;}return m/cast<i64>(radix-1);}
+i32 bounded(i32 a,i32 n){i32[4] data=[0,1,2,3];if(a<0||a>=n||n>4){return 0;}return data[cast<usize>(a)];}
+i32 weak(i32 a,i32 n){i32[4] data=[0,1,2,3];if(a<0||a>n||n>4){return 0;}return data[cast<usize>(a)];}
+i32 changed(i32 a,i32 n,i32 y){i32[4] data=[0,1,2,3];if(a<0||a>=n||n>4){return 0;}a=y;return data[cast<usize>(a)];}
+i32 wrong(i32 a,i32 n){i32[3] data=[0,1,2];if(a<0||a>=n||n>4){return 0;}return data[cast<usize>(a)];}
+i32 limit(){return 0;}
+void impossible(){i32 i=0;while(i<limit()){auto n=2+i*2;i=i+1;}}
+void impossibleEq(){i32 i=1;while(i<=limit()){auto n=80+32*i;i=i+1;}}
+i64 largeOffset(i64 x,i64 y){if(y<=0){return 0;}return x+y-1;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            for fn in ("before", "norm", "around"):
+                first, second = rows(data, fn)
+                assert first["enforcement"] == mode and second["status"] == "proved", fn
+            for fn in ("positive", "fold", "bounded"):
+                assert rows(data, fn) and all(g["status"] == "proved" for g in rows(data, fn)), fn
+            for fn in ("stale", "unrelated", "below", "narrow", "negative", "minimum", "weak", "changed", "wrong"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+            assert rows(data, "zero")[-2]["enforcement"] == mode
+            assert rows(data, "choose")[0]["enforcement"] == rows(data, "choose")[1]["enforcement"] == mode
+        assert rows(results[0], "choose")[-1]["status"] == "proved"
+        # The entered loop contradicts induction. Intersecting its
+        # source-only interval with the product's checked range would
+        # incorrectly justify a second, vacuous proof.
+        for fn in ("impossible", "impossibleEq"):
+            assert [g["status"] for g in rows(results[0], fn)] == ["unknown", "unknown", "proved"]
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    cases = {b"T0001": ("before 2147483647 1", "stale -2147483648 0", "norm -2147483648",
+                        "unrelated 262144 2147483647", "below -2147483647",
+                        "minimum -9223372036854775808 0", "largeOffset 9223372036854775807 1"),
+             b"T0002": ("choose 4 0", "zero 4 1"),
+             b"T0006": ("weak 4 4", "wrong 3 4", "changed 0 4 4"),
+             b"T0009": ("negative -1", "choose 4 -1", "narrow 128 129", "changed 0 4 -1")}
+    for code, calls in cases.items():
+        for call in calls:
+            runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                                   timeout=15) for cc in (cli, zero)]
+            assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+            site = re.fullmatch(code + rb" at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+            assert site, call
+            for data in results:
+                assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == tuple(map(int, site.groups()))
+                           for g in rows(data, call.split()[0])), call
+
+    for expr, site, code in (("norm(-2147483648)", "x-262144", b"T0001"),
+                             ("wrong(3,4)", "data[cast<usize>(a)]", b"T0006"),
+                             ("choose(4,0)", "n%cast<u64>(count)", b"T0002")):
+        start = source.index(site, source.index(" " + expr.split("(")[0] + "("))
+        result = traps(source + "i32 main(){return " + expr + ";}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+
 def signed_paths(path, compare, cli, zero, traps):
     source = """module selected;
 i32 scaled(i32 x,i32 end){if(x>=end/8){return 0;}return x+2;}
@@ -3230,6 +3305,7 @@ def exercise(folder, cli, zero):
         return oracle.stderr
 
     guarded_paths(path, compare, cli, zero, traps)
+    checked_children(path, compare, cli, zero, traps)
     signed_paths(path, compare, cli, zero, traps)
     unsigned_paths(path, compare, cli, zero, traps)
     guarded_intervals(path, compare, cli, zero, traps)
