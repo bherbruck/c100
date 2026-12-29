@@ -172,6 +172,29 @@ bin/c100 lock examples/packet.c100 --freestanding -o build/packet.lock
 bin/c100 build examples/packet.c100 --freestanding --locked build/packet.lock -o build/packet.o
 ```
 
+For a project, place the entry in `main.c100` under the project root.
+Select `--entry` for `lock` and `check`. A build already selects the
+entry. Supply the same target for every step.
+
+```sh
+mkdir -p build/parser
+cp examples/packet.c100 build/parser/main.c100
+target=aarch64-linux-gnu
+bin/c100 lock --project build/parser --entry --freestanding --target "$target" -o build/parser-pins
+bin/c100 lock --project build/parser --entry --freestanding --target "$target" --verify build/parser-pins
+bin/c100 check --project build/parser --entry --freestanding --target "$target" --locked build/parser-pins --json
+bin/c100 build --project build/parser --freestanding --target "$target" --locked build/parser-pins --opt 2 -o build/parser.o
+```
+
+The lock directory contains `main.c100.lock`. Its bytes match a file
+lock for the same graph and target. A pin for the other target fails with
+`E0304`. A project build snapshots the entry and the supplied lock or
+makes a private lock. Before publishing the object, it compares the
+entry and any supplied pin with those snapshots and rechecks the graph
+for the selected target. Keep the input tree stable throughout the build.
+Use a host that implements the [entry ABI](../runtime/core.h) to call
+the object. This profile has no `run` command or hosted adapters.
+
 [Structured checks](../tools/test_seed_diagnostics.py) compare the installed
 CLI with the independent compiler for every source under `examples/`.
 The suite supplies the enclosing project root for tests and support

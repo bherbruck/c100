@@ -85,6 +85,9 @@ help_text() {
         'c100 emit-llvm --project DIR [--locked PINS] [--async NAME [--input-hex HEX]] [--print-result]' \
         'c100 emit-llvm (FILE [--root DIR] | --project DIR) [--locked PIN_OR_DIR] (--c-api [--export NAME]... [--require-cert NAME CERT]... | --c-imports)' \
         'c100 emit-llvm FILE [--transform | --transform-aarch64]' \
+        'c100 check --project DIR --entry --freestanding [--target TRIPLE] [--locked PINS] [--json]' \
+        'c100 lock --project DIR --entry --freestanding [--target TRIPLE] (-o NEWDIR | --verify PINS)' \
+        'c100 build --project DIR --freestanding [--target TRIPLE] [--locked PINS] [--opt 0|2] -o OBJECT' \
         'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (check accepts --json, lock and build require -o FILE, build accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT]...' \
         'c100 lock FILE [--root DIR] -o PIN' \
@@ -443,7 +446,17 @@ lock_task=
 # The receipt and inventory checks are shared with ordinary applications.
 lock_writer=--lock-project
 project_lowering=
+core_receipt=
 case $actions in
+    '272 66 68 237'|'272 68 237'|'272 61 '*)
+        actions=${actions#272 }
+        core_receipt=U
+        project_lowering=--transform-project-locked ;;
+    '273 66 68 237'|'273 68 237'|'273 61 '*)
+        actions=${actions#273 }
+        core_receipt=W
+        lock_writer=--transform-aarch64-lock-project
+        project_lowering=--transform-aarch64-project-locked ;;
     '130 66 68 237'|'130 68 237'|'130 61 '*|'130 15 '*)
         actions=${actions#130 }
         lock_writer=--c-imports-lock
@@ -1543,7 +1556,7 @@ lock_inputs() {
 lock_receipts() {
     {
         kind=1
-        if [ "$actions" = 68 ] && [ -z "$lock_task" ]; then kind=3; fi
+        if [ "$actions" = 68 ] && [ -z "$lock_task" ]; then kind=${core_receipt:-3}; fi
         if [ "$1" = V ]; then
             printf '\000V%s\000' "$total" || exit 2
         else
@@ -1989,7 +2002,10 @@ project_current() {
         [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
             cmp -s -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
     fi
-    compile --check-project-locked
+    # Recheck the freestanding entry under its target's lock. The
+    # hosted validator expects a different target on AArch64.
+    if [ -n "$core_receipt" ]; then compile "$project_lowering" > /dev/null
+    else compile --check-project-locked; fi
 }
 
 perform() {

@@ -2270,6 +2270,18 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                 assert out.read_bytes() == obj.read_bytes(), (name, arm, level)
                 if name == "transform" and not arm and level == "0":
                     cli_rejections(tmp, args, src, out)
+                if name in ("transform", "bytes") and level == "opt":
+                    # Execute the project product in the same ABI harness,
+                    # including the QEMU AArch64 scratch and trap checks.
+                    project = tmp / (name + (" arm" if arm else " host"))
+                    project.mkdir()
+                    (project/"main.c100").write_bytes(src.read_bytes())
+                    pins = project/"pins"
+                    graph = ("--project", project, *flags)
+                    run(args.cli, "lock", *graph, "--entry", "-o", pins, env=env)
+                    out = project/"project.o"
+                    run(args.cli, "build", *graph, "--locked", pins, "--opt", "2", "-o", out, env=env)
+                    assert out.read_bytes() == obj.read_bytes()
                 obj = out
             cross.elf(obj, arm, 1)
             assert not run("nm", "-u", obj).strip()

@@ -2897,6 +2897,101 @@ fi
     print("Project lock revalidation rejected mid-build edits and preserved one complete winner")
 
 
+def freestanding_projects(folder):
+    """Compare project and file graphs before and after target-specific object staging."""
+    import json
+
+    cli = folder / "bin/c100"
+    root = folder / "transform $ project"
+    root.mkdir()
+    entry, helper = root/"main.c100", root/"helper.c100"
+    helper.write_text("module helper; pub i32 answer(){return 42;}")
+    project = ("--project", root)
+    profile = (*project, "--entry", "--freestanding")
+    out = folder/"freestanding.o"
+    proxy = folder/"edit after lowering"
+    proxy.write_text('#!/bin/sh\nset -eu\n"$REAL_LLC" "$@"\nprintf "\\n" >> "$EDIT"\n')
+    proxy.chmod(0o700)
+
+    def run(*args, status=0, **tools):
+        env = dict(os.environ, C100_LD="/missing", C100_CC="/missing", C100_CLANG="/missing")
+        if args[0] == "check" or "--verify" in args:
+            env["PATH"] = ""
+        result = subprocess.run([cli, *args], cwd=folder, env={**env, **tools},
+                                capture_output=True, timeout=30)
+        assert result.returncode == status, (args, result)
+        assert status or not result.stderr, result
+        assert not list(folder.rglob(".c100.*"))
+        if "--json" in args:
+            return json.loads(result.stdout)
+        assert not result.stdout, (args, result)
+        return result.stderr
+
+    absent = folder/"absent"
+    assert run("check", *profile, "--json", "--locked", absent, status=2) == {
+        "schema": 1, "revision": "r"+"0"*16, "ok": False, "diagnostics": []}
+    targets = ("x86_64-pc-linux-gnu", "aarch64-linux-gnu")
+    for i, target in enumerate(targets):
+        name = ("transform_main(slice<u8> s,slice_mut<u8> d)", "bytes_main(slice<u8> s)")[i]
+        entry.write_text("module demo; import helper; i32 "+name+"{return helper.answer();}")
+        pins, ref = folder/(target+" pins"), folder/(target+".pin")
+        pin = pins/"main.c100.lock"
+        flags = ("--target", target)
+        lock = ("lock", *profile, *flags)
+        run(*lock, "-o", pins)
+        run(*lock, "--verify", pins)
+        run("lock", entry, "--freestanding", *flags, "-o", ref)
+        assert pin.read_bytes() == ref.read_bytes()
+        check = ("check", *profile, *flags, "--locked", pins)
+        run(*check)
+        report = run(*check, "--json")
+        assert report["ok"] and report == run("check", entry, "--freestanding", *flags, "--locked", ref, "--json")
+        other = ("--target", targets[1-i])
+        assert b"E0304" in run("lock", *profile, *other, "--verify", pins, status=1)
+        wrong = run("check", *profile, *other, "--json", "--locked", pins, status=1)
+        assert wrong["diagnostics"][0]["code"] == "E0304"
+        missing = folder / "missing lock"
+        missing.symlink_to(pins)
+        run("check", *profile, *flags, "--locked", missing, status=2)
+        missing.unlink()
+        build = ("build", *project, "--freestanding", "-o", out)
+        reference = folder/"file.o"
+        for level in ("0", "2"):
+            # Exercise a private pin, a supplied pin and the default x86 target.
+            run(*build, *(flags if i or level=="2" else ()), "--opt", level,
+                *(("--locked", pins) if level=="2" else ()))
+            run("build", entry, "--freestanding", *flags, "--locked", ref, "--opt", level, "-o", reference)
+            assert reference.read_bytes() == out.read_bytes()
+        saved = out.read_bytes()
+        assert saved[:4] == b"\x7fELF" and saved[18:20] == (b">\0", b"\xb7\0")[i]
+        assert (b"c100_transform\0", b"c100_run\0")[i] in saved
+        assert b"E0304" in run(*build, *other, "--locked", pins, status=1)
+        for invalid in (entry, pin, pins/"nested.o"):
+            run("build", *project, "--freestanding", *flags, "--locked", pins, "-o", invalid, status=2)
+        for arg in (entry, pin, helper):
+            before = arg.read_bytes()
+            error = run(*build, *flags, "--locked", pins, status=1 if arg==helper else 2,
+                        REAL_LLC=os.environ.get("C100_LLC", "llc"), C100_LLC=proxy, EDIT=arg)
+            assert arg.read_bytes() == before+b"\n" and out.read_bytes() == saved
+            if arg==helper:
+                assert b"E0304" in error and b"E0304" in run(*lock, "--verify", pins, status=1)
+                assert run(*check, "--json", status=1)["diagnostics"][0]["code"] == "E0304"
+            arg.write_bytes(before)
+        run(*lock, "--verify", pins)
+    for invalid in (("--async", "read"), ("--c-api",), ("--linux-loopback",), ("--cache", root),
+                    ("--print-result",), ("--require-cert", "read", entry), ("--c-object", entry),
+                    ("--freestanding",), ("--target","unknown"), flags*2):
+        run(*build, *invalid, status=2)
+    run("check", *project, "--freestanding", status=2)
+    run("check", *project, "--entry", *flags, status=2)
+    run("lock", *project, "--freestanding", "-o", absent, status=2)
+    run("run", *project, "--freestanding", status=2)
+    entry.write_text("module demo; i32 main(){return 42;} i32 bytes_main(slice<u8> s){return 0;}")
+    run(*lock, "-o", absent, status=1)
+    assert out.read_bytes() == saved and not absent.exists()
+    print("Freestanding project checks, pins and object rollback passed for x86-64 and AArch64")
+
+
 def project_commands(folder):
     """Exercise the actual launcher, including directory discovery without PATH."""
     cli=folder/"bin/c100"
@@ -5047,6 +5142,7 @@ if __name__ == "__main__":
         manifest_commands(folder)
         manifest_lint(folder)
         project_commands(folder)
+        freestanding_projects(folder)
         project_lock_edits(folder)
         async_project_commands(folder)
         schedule_commands(folder)
