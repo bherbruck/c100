@@ -126,7 +126,7 @@ def native_tools():
             "llc": os.getenv("C100_LLC") or "llc", "ld": os.getenv("C100_LD") or "ld"}
 
 
-def build(folder, stream):
+def build(folder, stream, threads=False):
     folder.mkdir(exist_ok=True, parents=True)
     info = {"compiler_sha256": digest(stream.read_bytes()),
             "source_sha256": digest((ROOT / "compiler/seed.c100").read_bytes()),
@@ -136,9 +136,12 @@ def build(folder, stream):
     tools = native_tools()
     for tool, executable in tools.items():
         info["tools"][tool] = subprocess.check_output([executable, "--version"], text=True).splitlines()[0]
+    policies = dict(POLICIES)
+    if threads:
+        policies["threads"] = (3, "--threads-result")
     for case, (_, rounds) in CASES.items():
         calls = rounds + 1
-        for policy, (width, flag) in POLICIES.items():
+        for policy, (width, flag) in policies.items():
             source = program(case, width, calls)
             module = subprocess.check_output([stream, flag], input=source)
             timed = instrument(module, calls)
@@ -206,11 +209,14 @@ def main():
     parser.add_argument("--folder", type=Path, default=ROOT / "build/pool")
     parser.add_argument("--output", type=Path, help="measure built programs, write JSON timings")
     parser.add_argument("--trials", type=int, default=9)
+    parser.add_argument("--threads", action="store_true", help="also build the scoped shared-thread mode")
     args = parser.parse_args()
     if not (args.stream or args.output) or args.trials < 1:
         parser.error("provide --stream or --output, and positive trials")
+    if args.threads and not args.stream:
+        parser.error("--threads requires --stream when building the program set")
     if args.stream:
-        build(args.folder, args.stream.resolve())
+        build(args.folder, args.stream.resolve(), args.threads)
     if args.output:
         measure(args.folder, args.output, args.trials)
 

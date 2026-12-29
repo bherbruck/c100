@@ -162,3 +162,18 @@ taskset -c 4 python3 bench/pool_policy.py --before "$BEFORE" --after "$AFTER" \
 taskset -c 2,3,4 python3 bench/pool_policy.py --before "$BEFORE" --after "$AFTER" \
     --rounds 81 --output build/policy-three.json
 ```
+
+## Scoped shared-memory comparison
+
+To include three joined Linux threads alongside the original process and serial
+policies, use a compiler with `--threads-result` support and a separate folder.
+
+```sh
+python3 bench/pool.py --stream build/c100-ir --threads --folder build/pool-threads \
+  --output build/pool-threads.json --trials 9
+```
+
+The harness checks the same results for all four policies under fast and full
+O2. The first call and subsequent calls are timed separately. Threads start
+and join on every call, so subsequent samples still include thread creation
+and teardown. The tables above predate this mode.
