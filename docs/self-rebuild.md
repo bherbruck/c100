@@ -240,6 +240,9 @@ new platform code uses volatile byte stores in those two loops. This
 keeps the standalone link independent of libc. No application access
 or compiler checking rule changes.
 
+The [0.127 paired comparison](../bench/compiler-o2.md) records edit times,
+compiler build costs and remaining phase costs on a larger source.
+
 To compare edit times, copy a matching standalone installation twice
 and replace only `bin/c100-ir` in each copy with `gen3` and `optimized`,
 respectively. Use the same source in all runs.
