@@ -349,7 +349,7 @@ with host load. These samples do not isolate the cause of that difference.
 
 ### Checked descriptor input
 
-The direct executor selects from seven functions in
+The direct executor selects from nine functions in
 [tools/pack-ir.c100](../tools/pack-ir.c100) for Linux descriptor input.
 Only the selected acquisition path is emitted. Native adapters read
 argument bytes, decode Linux structures, issue individual system calls,
