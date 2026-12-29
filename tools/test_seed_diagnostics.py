@@ -334,6 +334,25 @@ def local_declarations(cli, zero):
     print("Named local declarations matched ordinary, generic and lifted body parsing")
 
 
+def pointer_aliases(cli, zero):
+    """An indirect parameter can own a pointer. A second star is not a type suffix."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "pointers.c100"
+        for spelling in ("own i32**", "fn()->i32*", "fn(i32*)->i32*", "mut i32**"):
+            src.write_text(f"module types; /* λ */ type Bad={spelling};")
+            expected, actual = [json.loads(run(exe, "check", src, "--json", status=1))
+                                for exe in (zero, cli)]
+            assert actual == expected, (spelling, actual, expected)
+            error, = actual["diagnostics"]
+            assert error["code"] == "E0100" and error["message"] == "Expected ';'"
+            assert src.read_bytes()[error["start"]:error["end"]] == b"*"
+        for kind in ("fn", "fn_ref"):
+            for access in ("own ", "mut ", ""):
+                src.write_text(f"module types; type Op={kind}({access}i32*)->i32;")
+                assert run(cli, "check", src, "--json") == run(zero, "check", src, "--json")
+    print("Callback pointer parameter aliases and invalid pointer suffixes matched stage zero")
+
+
 def generic_contexts(cli, zero):
     """Compare all caller frames, including order around the underlying error."""
     with tempfile.TemporaryDirectory(prefix='generic "λ" ') as directory:
@@ -2234,6 +2253,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     resources(args.cli.resolve(), args.zero.resolve())
     local_declarations(args.cli.resolve(), args.zero.resolve())
+    pointer_aliases(args.cli.resolve(), args.zero.resolve())
     generic_contexts(args.cli.resolve(), args.zero.resolve())
     tag_theorems(args.cli.resolve(), args.zero.resolve())
     index_reborrows(args.cli.resolve(), args.zero.resolve())

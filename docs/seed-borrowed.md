@@ -105,8 +105,9 @@ programs using borrowed thin slots can now trap sooner.
 - A borrowed signature takes up to 64 arguments, including callbacks,
   and returns data, a thin callback or `void`. Use named aliases for
   nested callbacks and for contracts that reference module constants.
-  The seed still excludes pointer slots in callback aliases, recursive
-  callback signatures and indirect termination proofs.
+  [Pointer parameters](seed-ownership.md#pointer-parameters-in-callbacks)
+  retain the declared access mode. Recursive callback signatures and
+  indirect termination proofs remain unsupported.
 - A [thin callback](seed-callable-fields.md) can accept a named
   `fn_ref` parameter. The thin callback itself can be stored in a
   record or array. No borrowed value travels with it.

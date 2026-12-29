@@ -6,6 +6,89 @@ from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, compare, ru
 from test_sema import OWNER, PAIR, body
 
 
+# Pointer parameters belong to the callee signature. The stored value
+# is still just a code pointer, or a borrowed code/context pair.
+POINTER_PREFIX = """module indirect;
+type Take=fn(own i32*)->i32;
+type Read=fn(i32*)->i32;
+type Write=fn(mut i32*)->void;
+type Apply=fn_ref(own i32* p)->i32;
+type Peek=fn_ref(i32*)->i32;
+i32 take(own i32* p){i32 n=*p;free(p);return n;}
+i32 read(i32* p){return *p;}
+void inc(mut i32* p){*p=*p+1;}
+i32 invoke(Apply f,own i32* p){return f(move p);}
+i32 use(Peek f,i32* p){return f(p);}
+"""
+
+POINTER_CALLS = POINTER_PREFIX + """
+i32 inlineCall(fn(own i32*)->i32 f){return f(alloc(42));}
+i32 main(){
+    i32 x=41; Read peek=read; Write bump=inc; Take eat=take;
+    bump(&mut x);
+    auto ptr=alloc(peek(&x));
+    #check(peek(ptr)==42 && inlineCall(take)==42);
+    i32 bias=1;
+    auto add=fn[bias](i32* p)->i32{return *p+bias;};
+    #check(use(borrow_fn(add),ptr)==43);
+    #check(invoke(borrow_fn(eat),move ptr)==42);
+    return eat(alloc(x));
+}
+"""
+
+POINTER_LAYOUTS = """module callback_layouts;
+type Run=fn(mut Row*)->i32;
+type Pick=fn(Adder*)->i32;
+type Read=fn(Option<i32>*)->i32;
+struct Row{i32 x;};
+type Adder=fn(i32)->i32;
+i32 inc(i32 x){return x+1;}
+i32 call(Adder* p){return (*p)(41);}
+i32 bump(mut Row* row){row.x=row.x+1;return row.x;}
+i32 get(Option<i32>* p){
+    auto v=*p;
+    match(v){Some(x)=>{return x;}None=>{return 0;}}
+}
+i32 main(){
+    Row r=Row{x:41};Run f=bump;
+    #check(f(&mut r)==42);
+    Adder plus=inc;Pick k=call;#check(k(&plus)==42);
+    Read read=get;Option<i32> val=Some(r.x);return read(&val);
+}
+"""
+
+POINTER_TRAP = """module callback_trap;
+type Read=fn(i32* p,i32 n)->i32 #requires(n>0);
+i32 get(i32* p,i32 n)#requires(n>0){return *p;}
+i32 main(){i32 x=42;Read f=get;return f(&x,0);}
+"""
+
+POINTER_ERRORS = {
+    "E0400": [
+        "type F=fn(F*)->void;",
+        "type F=fn(G*)->void;type G=fn(F*)->void;",
+        "i32 main(){Read f=take;return 0;}",
+        "i32 main(){Take f=read;return 0;}",
+        "void put(i32* x){}i32 main(){Write f=put;return 0;}",
+    ],
+    "E0500": [
+        "type F=async fn(own i32*)->i32;",
+        "type Ref=i32*;type F=fn()->Ref;",
+        "type F=fn(Peek*)->i32;",
+        "i32 main(){Take f=take;auto p=alloc(42);return f(p);}",
+        "i32 main(){Take f=take;auto p=alloc(42);auto n=f(move p);free(p);return n;}",
+        "i32 main(){Take f=take;auto p=alloc(42);auto q=&*p;auto n=f(move p);return n+*q;}",
+        "type Both=fn(i32*,mut i32*)->void;void both(i32* a,mut i32* b){}"
+        "i32 main(){Both f=both;i32 x=0;f(&x,&mut x);return 0;}",
+        "type Both=fn(own i32*,own i32*)->void;void both(own i32* a,own i32* b){free(a);free(b);}"
+        "i32 main(){Both f=both;auto p=alloc(42);f(move p,move p);return 0;}",
+    ],
+    "E0600": [
+        "type Pure=fn(mut i32*)->void #pure;i32 main(){Pure f=inc;return 0;}",
+    ],
+}
+
+
 THIN_PREFIX = """module callbacks;
 type Op=fn(i32)->i32 #noalloc;
 type Also=fn(i32)->i32 #noalloc;
@@ -502,6 +585,13 @@ TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
 
 
 def thin_checks(src, out):
+    compare(src, out, POINTER_CALLS)
+    compare(src, out, POINTER_LAYOUTS)
+    compare(src, out, POINTER_TRAP, b"T0004")
+    for code, cases in POINTER_ERRORS.items():
+        for text in cases:
+            src.write_text(POINTER_PREFIX + text)
+            check(src, code)
     compare(src, out, THIN_HEAP)
     compare(src, out, THIN_SLOTS)
     compare(src, out, THIN_LOANS)
