@@ -1,8 +1,28 @@
 {
-  "corpusSHA256": "f1dd8dd69a0fecba7286513fe34700f23d401f495042dbe5c7f131ed4780612e",
+  "async": {
+    "matchedResult": 32,
+    "matchedTrap": 5,
+    "nativeResult": 32,
+    "nativeTrap": 5,
+    "verified": 37
+  },
+  "bindings": {
+    "accuracyNames": 3,
+    "api": 576,
+    "arenaNames": 2,
+    "calls": 785,
+    "modules": 401,
+    "projectReferences": 496,
+    "standardReferences": 716,
+    "symbols": 5667,
+    "taskEvents": 106,
+    "templateNames": 16,
+    "templates": 16
+  },
+  "corpusSHA256": "4244c5876aa9d0e696179f8b53664dcbfdcb38f19c6f23b9c92dc8dcfc43c846",
   "counts": {
-    "accepted": 393,
-    "rejected": 672
+    "accepted": 401,
+    "rejected": 729
   },
   "gaps": [],
   "groups": {
@@ -10,46 +30,46 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 325,
-      "rejected": 672
+      "accepted": 333,
+      "rejected": 729
     },
     "std": {
       "accepted": 25
     }
   },
-  "inputs": 1065,
+  "inputs": 1130,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 241
+    "verified": 247
   },
   "llvm": {
     "explicitAdapter": 7,
-    "verified": 145
+    "verified": 147
   },
   "mode": "imports",
   "nativeO2": {
-    "matchedResult": 130,
+    "matchedResult": 132,
     "matchedTrap": 15
   },
   "outcomes": {
     "reference": {
-      "accepted": 393,
-      "rejected": 672
+      "accepted": 401,
+      "rejected": 729
     },
     "standalone": {
-      "accepted": 393,
-      "rejected": 672
+      "accepted": 401,
+      "rejected": 729
     }
   },
   "revisionMismatches": 0,
   "schema": 1,
   "tokens": {
-    "accepted": 1061,
+    "accepted": 1126,
     "rejected": 4,
-    "spans": 57765
+    "spans": 60094
   },
   "vm": {
-    "matchedResult": 130,
+    "matchedResult": 132,
     "matchedTrap": 15
   }
 }
