@@ -2584,6 +2584,18 @@ void rejectConversion(i32 t,i32 want,i32 ty) {
     reject(400,t);
 }
 
+// Immediate shape rejection and deferred callback checks both report
+// the outer tagged value. A zero error slot distinguishes Option.
+void taggedMismatch(i32 t,i32 want,i32 actual) {
+    if (errorType(want)==0) {
+        if (errorType(actual)==0) { sourceTypeError(t,BAD_OPTION_SLOT); }
+        else { sourceTypeError(t,RESULT_FOR_OPTION); }
+    } else {
+        if (errorType(actual)==0) { sourceTypeError(t,OPTION_FOR_RESULT); }
+        else { sourceTypeError(t,BAD_RESULT_SLOTS); }
+    }
+}
+
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
 // Negative destinations denote invariant sequences or tagged values.
@@ -2601,7 +2613,7 @@ void conversion(i32 t, i32 want) {
     }
     if (tagged(want) && tagged(ty)) {
         if (!tagSlotShape(successType(ty), successType(want)) ||
-            !tagSlotShape(errorType(ty), errorType(want))) { reject(400, t); }
+            !tagSlotShape(errorType(ty), errorType(want))) { taggedMismatch(t,want,ty); }
         queueConversion(t, want);
         return;
     }
@@ -2657,7 +2669,10 @@ void checkEffects() {
         i32 s = -valueType(t);
         if (tagged(-dest)) {
             if (!sameSlot(successType(-s),successType(-dest)) ||
-                !sameSlot(errorType(-s),errorType(-dest))) { reject(400,t); }
+                !sameSlot(errorType(-s),errorType(-dest))) {
+                conversionContext(t);
+                taggedMismatch(t,-dest,-s);
+            }
             continue;
         }
         if (dest < 0) {
@@ -26955,6 +26970,10 @@ const i32 MAP_WORKER=89;
 const i32 MAP_OPTION=90;
 const i32 MAP_OUTPUT=91;
 const i32 ASYNC_TERMINATES=92;
+const i32 BAD_RESULT_SLOTS=93;
+const i32 BAD_OPTION_SLOT=94;
+const i32 OPTION_FOR_RESULT=95;
+const i32 RESULT_FOR_OPTION=96;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -26987,6 +27006,10 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==BAD_RESULT_SLOTS) { /* Incompatible Result payload types */ irText4(7631780056875464521,7848594568409347682,7260857475975090292,3978718771744); return; }
+    if (reason==BAD_OPTION_SLOT) { /* Incompatible Option payload types */ irText4(7631780056875464521,8058016726280402530,7260857475975090286,3978718771744); return; }
+    if (reason==OPTION_FOR_RESULT) { /* Expected Result, got Option */ irText3(2362586219771870277,7440144113430491858,7989288599846140527); return; }
+    if (reason==RESULT_FOR_OPTION) { /* Expected Option, got Result */ irText3(2362586219771870277,7440143908052219983,8419998053465340527); return; }
     if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker, workers) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,2331117683763575712,23590667787483127); return; }
     if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker, workers) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7338557866091690341); irText(686578); return; }
     if (reason==MAP_SCALAR) { /* parallel_map requires scalar elements */ irText5(6906717971318354160,7632412998792655085,7050815259713270514,8421053378525220978,115); return; }

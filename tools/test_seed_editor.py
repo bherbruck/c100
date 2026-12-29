@@ -462,7 +462,7 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Tpointer i32\n", header + issue + b"Ti32 pointer!\n",
         header + issue + b"Tvoid slice\n", header + issue + b"Tslice u8\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
-        header + issue + b"Ti32 void!\n", header + issue + b"R93\n", header + issue + b"R034\n",
+        header + issue + b"Ti32 void!\n", header + issue + b"R97\n", header + issue + b"R034\n",
         header + b"E0401 at [120,124)\nR2\n", header + b"E0401 at [120,124)\nR01\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
@@ -1380,6 +1380,14 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder, reference=False):
     """Use only checked source spans and reject stale diagnostic reasons."""
     shared = [
+        ("Result<u8,u32> get (){return Err(1);}Result<u8,i32> f(){return get();}",
+         "E0400", "get()", "Incompatible Result payload types"),
+        ("Option<fn(u32)->u32> get (){return None;}Option<fn(i32)->i32> f(){return get();}",
+         "E0400", "get()", "Incompatible Option payload types"),
+        ("Option<u8> get (){return None;}Result<u8,i32> f(){return get();}",
+         "E0400", "get()", "Expected Result, got Option"),
+        ("Result<u8,i32> get (){return Err(1);}Option<u8> f(){return get();}",
+         "E0400", "get()", "Expected Option, got Result"),
         ("void f(){parallel_map();}", "E0400", "parallel_map()",
          "Expected parallel_map(input, output, worker, workers)"),
         ("void f(){parallel_try_map(1,2,3,1);}", "E0500", "parallel_try_map(1,2,3,1)",

@@ -664,6 +664,12 @@ def generic_contexts(cli, zero):
             assert reports[0] == reports[1], (body, reports)
             return reports[0]["diagnostics"]
 
+        # Deferred comparison of function payloads runs after the
+        # specializing caller has left the current checker frame.
+        compare("type A=Result<u8,fn(i32)->i32>;type B=Result<u8,fn(u64)->u64>;"
+                "B convert<T>(A item,T x){return item;}B f(A a){return convert::<i32>(a,1);}",
+                "E0400", ["convert"], "item")
+
         # The first root call precedes the cause. A second use of the same
         # instance must neither replace that span nor add another frame.
         call = "wrap::<bool>(true)"
@@ -1681,6 +1687,25 @@ def grouped_constructors(cli, zero):
                     p = subprocess.run([cli.with_name("c100-ir"), mode], input=src.read_bytes(),
                                        capture_output=True, timeout=10)
                     assert p.returncode == 1 and not p.stdout and p.stderr == header + note, (body, p)
+
+        # Distinguish a wrong alternative family from a payload mismatch.
+        # Both immediate and deferred callback failures point at the
+        # complete value. Compatible, differently named slots still work.
+        batch = "parallel_try_map(view(a,0,1),view_mut(b,0,1),go,1)"
+        prefix = ("#pure #terminates Option<i32> go(i32 n){return Some(n);}"
+                  "void f(){i32[1] a=[1];i32[1] b=[2];")
+        compare(prefix + "Result<usize,u32> r=" + batch + ";}", "E0400", batch, editor_note=b"R93\n")
+        compare(prefix + "Result<usize,usize> r=" + batch + ";}")
+        for family, reason in (("Option<{}>", b"R94\n"), ("Result<{},u8>", b"R93\n"),
+                               ("Result<u8,{}>", b"R93\n")):
+            for left, right in (("i32", "u32"), ("i32[2]", "i32[3]"), ("Result<u8,i32>", "Result<u8,u32>"),
+                                ("fn(i32)->i32", "fn(u32)->u32")):
+                body = family.format(left) + " f(" + family.format(right) + " x){return x;}"
+                compare(body, "E0400", "x", editor_note=reason)
+            compare("type F=fn(u32)->u32;type G=fn(u32)->u32;"
+                    + family.format("F") + " f(" + family.format("G") + " x){return x;}")
+        compare("void f(Option<u32> x){Result<u32,u8> y=x;}", "E0400", "x", editor_note=b"R95\n")
+        compare("void f(Result<u32,u8> x){Option<u32> y=x;}", "E0400", "x", editor_note=b"R96\n")
 
         # Header commas must not obscure outer arity. Resolve no names
         # until the builtin or constructor has the right argument count.

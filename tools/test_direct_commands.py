@@ -5558,7 +5558,7 @@ def project_bindings(folder):
                    b"E0301 at [0,1)\nD0 1", b"E0302 at [0,1)\nD0 0", b"E0302 at [0,1)\nD1",
                    b"E0302 at [0,1)\nD1 1", b"E0302 at [0,5000)\nD0 4097",
                    b"E0400 at [0,1)\nR27", b"E0400 at [0,1)\nR32",
-                   b"E0400 at [0,1)\nR93", b"E0400 at [0,1)\nR067",
+                   b"E0400 at [0,1)\nR97", b"E0400 at [0,1)\nR067",
                    b"E0401 at [0,1)\nR2", b"E0401 at [0,1)\nR01",
                    b"E0400 at [0,1)\nTi32 cold task!",
                    b"E0400 at [0,1)\nTi32 join hand",
@@ -5610,7 +5610,7 @@ def project_bindings(folder):
     ok = b"\0000\0"
     rejected = b"\0001\0"
     raw(ok,0)
-    for code,limit in ((100,22),(301,1),(400,92),(401,1),(500,33),(600,7),(700,4),(701,4)):
+    for code,limit in ((100,22),(301,1),(400,96),(401,1),(500,33),(600,7),(700,4),(701,4)):
         line = b"E%04d at [0,0)\n"%code
         for rule in range(1,limit+1):
             frame = line+b"R%d\n"%rule+rejected

@@ -9624,7 +9624,7 @@ bool bindingDetail(i32 code,i32 p,i32 end,i32 span) {
         if (rule<=0) { return false; }
         if (code==100) { return rule<=22; }
         if (code==301 || code==401) { return rule==1; }
-        if (code==400) { return rule<=92 && rule!=27 && rule!=32; }
+        if (code==400) { return rule<=96 && rule!=27 && rule!=32; }
         if (code==500) { return rule<=33; }
         if (code==600) { return rule<=7; }
         return (code==700 || code==701) && rule<=4;
