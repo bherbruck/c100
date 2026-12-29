@@ -287,3 +287,76 @@ each summed `phase_totals_us` field by the measured edit count and by
 1,000. Average `command_cpu_us` across commands, including both cold
 calls, one warmup and validation, and divide by 1,000. Compare CPU
 within a row because the series use different edit counts per command.
+
+## Many qualified calls in one edited body
+
+The previous project calls a single function in its dependency. To
+measure the cost of resolving imported names, the driver can also
+generate a two-module graph. With `--qualified-calls 512`, the edited
+entry calls `leaf.f0` through `leaf.f511` in order, passing each result
+to the next function. The edit switches the final addition from 2 to
+4. The answers to `entry(39)` are 553 and 555. These early declarations
+are near the end of a linked search through the leaf, so this stresses
+lookup more than a typical edit. The compiler still checks the edited
+body and reuses all other bodies.
+
+The [paired reports](project-qualified.json) compare `bb70235` →
+`a82d2e7` in the `restricted` series. The two compilers used the same
+optimized build procedure and measurement definitions as the preceding
+scope study. Each version handled 20 VM edits per row, in two commands
+of ten edits each. A zero call count selects the original three-module
+transitive control. The first three rows have only one large module.
+
+| Leaf functions | Direct calls | Median ms | P95 ms | CPU ms per command | Mean body phase ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 32 | 7.92 → 7.84 | 27.29 → 32.20 | 58.31 → 62.72 | 0.79 → 1.67 |
+| 128 | 0 | 12.00 → 13.40 | 34.66 → 29.68 | 95.33 → 100.39 | 2.23 → 1.94 |
+| 512 | 1 | 32.38 → 36.14 | 70.31 → 51.17 | 294.31 → 265.23 | 12.99 → 9.03 |
+| 512 | 256 | 44.25 → 36.15 | 80.09 → 70.43 | 343.34 → 303.00 | 22.62 → 9.85 |
+| 1,024 | 512 | 96.63 → 66.36 | 154.41 → 117.77 | 811.58 → 658.41 | 52.01 → 21.93 |
+| 2,048 | 512 | 265.54 → 180.38 | 405.67 → 237.16 | 1,926.94 → 1,431.35 | 150.16 → 55.73 |
+
+At 2,048 leaf functions, mean declaration time was 97.91 → 89.26 ms.
+The largest gain was in body checking. Peak reported RSS was 7,424 →
+7,468 KiB. Shared lookup uses the existing bucket and chain storage and
+one frame cell for the active module. Each match must fall in the
+target module's token interval and pass an exact spelling comparison.
+Visibility checks still run. The [tests](../tools/test_seed_live.py)
+force identical names in different modules to share a bucket.
+
+An earlier version at `92d43d3` shared the index even when only one
+module was large. With the same 2,048/512 workload the `initial` series
+measured a median of 186.92 → 125.10 ms and p95 of 292.48 → 168.32 ms.
+The `repeat` series included 48 edits per build for the three smaller
+cases. All three medians rose. The final version keeps the original
+local index when only one module is large. Small cases still vary in
+both directions, including higher CPU at 64 and 128 leaf functions.
+Concurrent builds shared the four-CPU Linux host. Compare builds within
+a row. The sample sizes and scheduling noise limit p95 estimates.
+
+### Reproducing the qualified-call measurements
+
+Use the same `base` and build loop above with `bb70235`, `92d43d3` and
+`a82d2e7` as the revisions. The raw data keeps the requested workload
+from each report, excluding the example project in the control runs.
+
+```sh
+before="$study/bb70235/bin/c100"
+measure_scope_calls() {
+    series=$1
+    revision=$2
+    pairs=$3
+    samples=$4
+    shift 4
+    for counts
+    do
+        python3 bench/project-reuse.py "$before" "$study/$revision/bin/c100" \
+            --leaf-functions "${counts%-*}" --qualified-calls "${counts#*-}" \
+            --pairs "$pairs" --samples "$samples" --native-samples 0 \
+            >"$study/$series-$counts.json"
+    done
+}
+measure_scope_calls initial 92d43d3 2 10 64-32 512-1 512-256 1024-512 2048-512
+measure_scope_calls repeat 92d43d3 4 12 64-32 128-0 512-1
+measure_scope_calls restricted a82d2e7 2 10 64-32 128-0 512-1 512-256 1024-512 2048-512
+```
