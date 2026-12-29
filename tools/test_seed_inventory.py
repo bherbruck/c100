@@ -1279,7 +1279,12 @@ def inventory_diagnostics(folder, compare, cli):
     assert named.returncode == 1
     assert [d["file"] for d in labelled["diagnostics"]] == ["other/sub/bad.c100","private.c100"]
     assert dict(labelled, diagnostics=[]) == json.loads(old.stdout)
-    for args in [("1","entry","root","lib"), ("0","entry","root"), ("0","entry","","lib"),
+    # A blocked strict check must preserve the complete failure
+    # report even when the caller requested a compact success receipt.
+    blocked = raw("1","private.c100","other","missing")
+    assert blocked.returncode == 1 and not blocked.stderr and blocked.stdout == named.stdout
+    for args in [("2","entry","root","lib"), ("1","entry","root"), ("1","entry","","lib"),
+                 ("1",bytes([255]),"root","lib"), ("0","entry","root"), ("0","entry","","lib"),
                  ("0",bytes([255]),"root","lib")]:
         invalid = raw(*args)
         assert invalid.returncode == 2 and not invalid.stdout
