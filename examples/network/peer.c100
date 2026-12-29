@@ -1,0 +1,37 @@
+module peer;
+import std.net;
+
+// The launcher chooses one exact peer. No address, socket descriptor,
+// listener, resolver or TLS provider is available to this client.
+#extern_c i64 linux_clock();
+#extern_c i64 linux_peer(i64 until,i64 timer);
+#extern_c i64 linux_wait(i64 key,i64 timer,i32 direction,i32 ms);
+#extern_c i64 linux_read(i64 key,slice_mut<u8> bytes);
+#extern_c i64 linux_write(i64 key,slice<u8> bytes);
+#extern_c i64 linux_shutdown(i64 key);
+#extern_c i64 linux_close(i64 key);
+
+i64 exchange(i64 key,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    u8[4] request=[112,105,110,103];
+    u8[4] reply=[0,0,0,0];
+    auto sent=net.write_all(io,key,view(request,0,4),2,budget);
+    if (sent.error!=0) { return sent.error; }
+    i64 status=linux_shutdown(key);
+    if (status!=0) { return status; }
+    auto got=net.read_exact(io,key,view_mut(reply,0,4),budget);
+    if (got.error!=0) { return got.error; }
+    if (got.count!=4 || reply[0]!=80 || reply[1]!=73 || reply[2]!=78 || reply[3]!=71) { return -5; }
+    return 0;
+}
+
+i32 main() {
+    auto client=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_peer,
+                           close:linux_close,handle:exchange};
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    i64 outcome=net.with_peer(client,budget);
+    if (outcome==0) { return 0; }
+    if (outcome==-13) { return 3; }
+    return 1;
+}

@@ -4572,6 +4572,7 @@ i32 publishedData(i32 p) {
     /* examples/network/datagrams.c100 */ p=artifact(p,DIST_EXAMPLES,7232692589638267630,65221995427035745,DIST_MODULE);
     /* examples/network/frames.c100 */ p=artifact(p,DIST_EXAMPLES,7376807777714123502,31083688178,DIST_MODULE);
     /* examples/network/loopback.c100 */ p=artifact(p,DIST_EXAMPLES,7809153341941691118,474018836396015,DIST_MODULE);
+    /* examples/network/peer.c100 */ p=artifact(p,DIST_EXAMPLES,8097383718093402862,1880805,DIST_MODULE);
     /* examples/network/resolver.c100 */ p=artifact(p,DIST_EXAMPLES,8241498906169258734,504879539550693,DIST_MODULE);
     /* examples/network/secure.c100 */ p=artifact(p,DIST_EXAMPLES,8313556500207186670,27352986085,DIST_MODULE);
     /* examples/packet.c100 */ p=artifact(p,DIST_EXAMPLES,4013067661552,0,DIST_MODULE);

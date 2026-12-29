@@ -4636,6 +4636,160 @@ isize poolPrefix(usize stack,usize argc,TaskOption matches) {
     return -1;
 }
 
+// Accept one exact numeric endpoint from the launcher. Return zero for
+// the ordinary file/no-grant parser, negative on malformed peer requests.
+// The private sockaddr starts zeroed. Publish its length only on success.
+isize grantPeer(usize argc,usize stack,ArgumentWord argument,FileFlag matches,
+                ArgumentByte fetch,StageByte save) {
+    if (argc!=3 || stack==0) { return 0; }
+    usize flag=argument(stack,2);
+    if (flag==0 || !matches(flag)) { return 0; }
+    usize text=argument(stack,3);
+    if (text==0) { return -1; }
+    usize family=fetch(text,0);
+    if ((family!=52 && family!=54) || fetch(text,1)!=58) { return -1; }
+    usize width=8;
+    if (family==54) { width=32; }
+    usize high=0;
+    usize low=0;
+    usize i=0;
+    while (i<width) {
+        usize c=fetch(text,2+i);
+        usize digit=0;
+        if (c>=48 && c<=57) { digit=c-48; }
+        else {
+            if (c<97 || c>102) { return -1; }
+            digit=c-87;
+        }
+        if (i==16) { high=low; low=0; }
+        low=low*16+digit;
+        i=i+1;
+    }
+    if (fetch(text,2+width)!=58) { return -1; }
+    i=0;
+    usize port=0;
+    while (true) {
+        usize c=fetch(text,3+width+i);
+        if (c==0) { break; }
+        if (i>=5 || c<48 || c>57 || (i==0 && c==48)) { return -1; }
+        port=port*10+(c-48);
+        i=i+1;
+    }
+    if (port==0 || port>65535) { return -1; }
+    usize offset=4;
+    isize length=16;
+    if (width==8) {
+        // No unspecified or non-unicast IPv4 endpoint.
+        if (low/16777216==0 || low/16777216>=224) { return -1; }
+        save(0,2);
+    } else {
+        // No unspecified, mapped/compatible, scoped or multicast IPv6.
+        // ::1 is the sole supported address in the low /80.
+        if ((high==0 && low<=281474976710655 && low!=1) ||
+            high/18014398509481984==1018 || high/72057594037927936==255) { return -1; }
+        save(0,10);
+        offset=8;
+        length=28;
+    }
+    save(2,port/256);
+    save(3,port%256);
+    i=width/2;
+    while (i>0) {
+        i=i-1;
+        save(offset+i,low%256);
+        low=low/256;
+        if (i==8) { low=high; }
+    }
+    return length;
+}
+
+// The adapter supplies a consumed launch grant, a separate zeroed
+// getpeername slot and no caller-selected address. Publish a stream key
+// only after checking the connect result and the exact returned peer.
+type PeerClock = fn()->isize;
+isize connectPeer(usize length,usize target,usize actual,isize until,usize token,
+                  ResolveKey resolve,PeerClock clock,PollPair poll,OpenEndpoint create,
+                  StartEndpoint connect,InspectInput pending,PacketName peer,
+                  ArgumentByte byteAt,GiveEndpoint install,InspectInput release) {
+    if ((length!=16 && length!=28) || target==0 || actual==0 || target==actual) { return -13; }
+    isize timer=-1;
+    if (token!=0) {
+        timer=resolve(token,4);
+        if (timer<0) { return -9; }
+    }
+    isize start=clock();
+    if (start<0) { return start; }
+    if (start>=until) { return -110; }
+    if (until-start>60000) { return -22; }
+    if (timer>=0) {
+        isize cancel=poll(-1,timer,false,0);
+        if (cancel<0) { return cancel; }
+        if (cancel!=0) { return -125; }
+    }
+    isize fd=create(2,length);
+    if (fd<0) { return fd; }
+    // Socket setup may have consumed the budget. Avoid a late dial.
+    isize before=clock();
+    isize status=0;
+    if (before<0) { status=before; }
+    else {
+        if (before<start) { status=-22; }
+        if (before>=until) { status=-110; }
+    }
+    if (status==0 && timer>=0) {
+        isize cancel=poll(-1,timer,false,0);
+        if (cancel<0) { status=cancel; }
+        if (cancel>0) { status=-125; }
+    }
+    if (status!=0) { isize dropped=release(fd); return status; }
+    status=connect(fd,target,length);
+    if (status==0 || status==-115) {
+        while (true) {
+            isize now=clock();
+            if (now<0) { status=now; break; }
+            if (now<before) { status=-22; break; }
+            before=now;
+            if (now>=until) { status=-110; break; }
+            isize events=poll(fd,timer,true,cast<i32>(until-now));
+            if (events==-4) { continue; }
+            if (events<0) { status=events; break; }
+            if (events==0) { status=-110; break; }
+            if (timer>=0 && events>1) { status=-125; break; }
+            isize code=pending(fd);
+            if (code<0) { status=code; break; }
+            if (code>4095) { status=-5; break; }
+            if (code!=0) { status=-code; break; }
+            status=peer(fd,actual);
+            if (status!=0) { break; }
+            // Linux socklen_t occupies four bytes after the address.
+            status=-13;
+            if (byteAt(actual,32)!=length || byteAt(actual,33)!=0 ||
+                byteAt(actual,34)!=0 || byteAt(actual,35)!=0) { break; }
+            usize i=0;
+            while (i<length) {
+                // IPv4 padding and IPv6 flow information are not identity.
+                if ((i<4 || (length==16 && i<8) || (length==28 && i>=8)) &&
+                    byteAt(target,i)!=byteAt(actual,i)) { break; }
+                i=i+1;
+            }
+            if (i!=length) { break; }
+            if (timer>=0) {
+                isize cancel=poll(-1,timer,false,0);
+                if (cancel<0) { status=cancel; break; }
+                if (cancel>0) { status=-125; break; }
+            }
+            isize resumed=clock();
+            if (resumed<0) { status=resumed; break; }
+            if (resumed<now) { status=-22; break; }
+            if (resumed>=until) { status=-110; break; }
+            return install(fd,2);
+        }
+    }
+    isize ignored=release(fd);
+    if (status>=0) { return -5; }
+    return status;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -5003,6 +5157,8 @@ void emit(i32 size) {
 // @audit178 reconciles distinct jobs and validates batch status.
 // @apply179 checks the private descriptor and routes the final guard.
 // @pgrnt180 restricts the pool grant to named server modes.
+// @peert181 parses the one-shot numeric stream grant.
+// @peert182 validates the connected address before installation.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -5182,6 +5338,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+owns\n */ 753067021946269487)) { return 139; }
     if (bytesAt(p+4,/* //+seal\n */ 751082326215831343)) { return 140; }
     if (bytesAt(p+4,/* //+pgrt\n */ 753352826266791727)) { return 141; }
+    if (bytesAt(p+4,/* //+dest\n */ 753353916987158319)) { return 142; }
     return 0;
 }
 
@@ -5377,6 +5534,8 @@ i32 policySignature(i32 name,i32 index) {
     if (index==178) { ints=8; limit=15; }
     if (index==179) { ints=11; limit=15; }
     if (index==180) { ints=2; limit=3; }
+    if (index==181) { ints=2; limit=6; }
+    if (index==182) { ints=5; limit=15; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -5649,6 +5808,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==139) { first=178; limit=179; prefix=499984397665; }
     if (policy==140) { first=179; limit=180; prefix=521510350945; }
     if (policy==141) { first=180; limit=181; prefix=500069197680; }
+    if (policy==142) { first=181; limit=183; prefix=500135454064; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -5689,14 +5849,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=159) || index==161 || index==166 || index==170 || index==172 || index==173 || index==177 || index==178 || index==179 || index==180)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=159) || index==161 || index==166 || index==170 || index==172 || index==173 || index==177 || index==178 || index==179 || index==180 || index==181 || index==182)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79 || index==142 || index==172 || index==177;
         i32 calls=0;
-        if (index>=36 && index<=180) {
+        if (index>=36 && index<=182) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -5876,9 +6036,9 @@ bool renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[141] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[142] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[182] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[184] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -5919,7 +6079,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,182));
+            n=policyBytes(p,policy,view_mut(starts,0,184));
             if (n<0 || !renderPolicy(n)) { return 2; }
             policy=0;
             if (grouped) {
@@ -5965,7 +6125,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=141)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=142)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

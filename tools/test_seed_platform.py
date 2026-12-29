@@ -1,10 +1,11 @@
-"""Check direct loopback programs with no C frontend, host or socket adapter."""
+"""Check direct networking programs with no C frontend, host or socket adapter."""
 import argparse
 import os
 from pathlib import Path
 import re
 import resource
 import shutil
+import socket
 import subprocess
 import tempfile
 
@@ -666,6 +667,7 @@ i32 main() {
 
 def refusals(stream):
     for signature in (
+        "i64 linux_peer(i64 a,u64 b)", "i64 linux_peer(i32 a,i64 b)", "i64 linux_peer(i64 a)",
         "i64 linux_open()", "i64 linux_listenX()", "i64 xinux_listen()",
         "u64 linux_listen()", "i64 linux_listen(i32 port)",
         "i64 linux_paired(i64 key)", "i64 linux_paired(i64 a,u64 b)",
@@ -714,6 +716,170 @@ def run(*args, status=0):
     assert p.returncode == status and not p.stdout, (args, p.returncode, p.stderr[:500])
     if not status:
         assert not p.stderr, p.stderr
+
+
+def peer_grants(stream, build, audit=False):
+    # Only the explicit plaintext import can accept a launcher grant.
+    header = b"module peer; #extern_c i64 linux_peer(i64 until,i64 timer);"
+    empty = header + b" i32 main(){return 0;}"
+    plain = command([stream, MODE], empty.replace(b"linux_peer(i64 until,i64 timer)", b"linux_clock()"))
+    assert b"@peert" not in plain and b"--tcp-peer" not in plain
+    run(build("no-grant", plain), "--tcp-peer", "4:7f000002:1", status=2)
+    assert command([stream, MODE+"-tls"], empty, status=1).startswith(b"E0400")
+    assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
+
+    # Only parse these arguments. This fixture never calls the dialer.
+    raw = command([stream, MODE], empty)
+    parser = build("pin", raw)
+    for pin in ("4:c0000201:1", "6:20010db8000000000000000000000001:65535"):
+        run(parser, "--tcp-peer", pin)
+    for pin in ("", "5:7f000002:1", "4:7f0002:1", "4:7f0000002:1", "4:7F000002:1",
+                "4:00000000:1", "4:00000001:1", "4:e0000001:1", "4:ffffffff:1",
+                "6:"+"0"*32+":1", "6:"+"0"*24+"7f000002:1", "6:"+"0"*20+"ffff7f000002:1",
+                "6:fe80"+"0"*27+"1:443", "6:ff02"+"0"*27+"1:443", "6:::1:443",
+                *("4:7f000002:"+p for p in ("", "0", "01", "-1", "+1", "1 ", "65536", "123456"))):
+        run(parser, "--tcp-peer", pin, status=2)
+    run(parser, "--tcp-peer", status=2)
+    run(parser, "--tcp-peer", "4:7f000002:1", "--input-file", "file", status=2)
+
+    # Inspect the private address bytes for a nontrivial numeric peer
+    # without passing them to a socket, including the high IPv6 half.
+    marker = b"  store i64 %length, ptr @peer_length\n  ret void\n"
+    assert raw.count(marker) == 1
+    for family, host, port in ((socket.AF_INET, "192.0.2.1", 4660),
+                               (socket.AF_INET6, "2001:db8:1234:abcd:45:7:fedc:9", 43981)):
+        packed = socket.inet_pton(family, host)
+        expected = family.to_bytes(2, "little") + port.to_bytes(2, "big")
+        if family == socket.AF_INET6:
+            expected += bytes(4)
+        expected += packed
+        fixture = f"""  %image = load i256, ptr @peer_target, align 1
+  %same = icmp eq i256 %image, {int.from_bytes(expected, "little")}
+  %code = select i1 %same, i32 0, i32 1
+  call void @exit(i32 %code)
+  unreachable
+""".encode()
+        check = build("packed-peer", raw.replace(marker, fixture))
+        run(check, "--tcp-peer", ("6:" if len(packed)==16 else "4:")+packed.hex()+":"+str(port))
+
+    sample = (NETWORK/"peer.c100").read_bytes()
+    ir = project(stream, MODE+"-project", sample)
+    run(build("unauthorized", ir), status=3)
+    # Exercise the same one-use restriction after a successful dial.
+    source = sample.replace(b"if (outcome==0)", b"#check(linux_peer(budget.until,0)==-13); if (outcome==0)")
+    app = build("outbound", project(stream, MODE+"-project", source))
+
+    def pin(server):
+        host, port, *_ = server.getsockname()
+        family = "4:" if server.family == socket.AF_INET else "6:"
+        return family + socket.inet_pton(server.family, host).hex() + ":" + str(port)
+
+    def exchange(server, exe, status):
+        argv = [exe, "--tcp-peer", pin(server)]
+        if audit:
+            log = exe.parent / "peer_calls"
+            argv = [shutil.which("strace"), "-qq", "-o", log, *argv]
+        with subprocess.Popen(argv, env={"PATH": ""}, preexec_fn=limit_descriptors) as proc:
+            with server.accept()[0] as conn:
+                conn.settimeout(5)
+                data = b""
+                while part := conn.recv(32):
+                    data += part
+                    assert len(data) <= 4
+                if status:
+                    assert not data
+                else:
+                    assert data == b"ping"
+                    conn.sendall(b"PING")
+            assert proc.wait(timeout=5) == status
+
+        if audit:
+            calls = log.read_text()
+            fd, = re.findall(r"^socket\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            assert re.findall(r"^connect\((\d+),", calls, re.M) == [fd], calls
+            assert calls.count("close("+fd+")") == 1, calls
+            assert not re.search(r"^(bind|listen|accept4|open|openat)\(", calls, re.M), calls
+            if server.family == socket.AF_INET6:
+                assert calls.count("IPV6_V6ONLY, [1], 4) = 0") == 1, calls
+            if status:
+                assert "sendto(" not in calls, calls
+            else:
+                assert calls.index("SO_ERROR") < calls.index("getpeername(") < calls.index("sendto(")
+
+    # Corrupt getpeername only, never the destination passed to connect.
+    # Family, port, address, length and IPv6 scope all participate.
+    at = ir.index(b"  ret i64 %got", ir.index(b"define internal i64 @socket_peer("))
+    for family, host, offsets in ((socket.AF_INET, "127.0.0.2", (0, 2, 7, 32)),
+                                  (socket.AF_INET6, "::1", (8, 23, 24, 35))):
+        with socket.socket(family, socket.SOCK_STREAM) as server:
+            server.bind((host, 0))
+            server.listen(1)
+            server.settimeout(5)
+            exchange(server, app, 0)
+            for offset in offsets:
+                fault = (b"  %loc = getelementptr i8, ptr %addr, i64 %d\n"
+                         b"  %old = load i8, ptr %loc\n  %bad = xor i8 %old, 1\n"
+                         b"  store i8 %bad, ptr %loc\n").replace(b"%d", str(offset).encode())
+                exchange(server, build("wrong-peer", ir[:at]+fault+ir[at:]), 3)
+
+            if family == socket.AF_INET:
+                # Inject simultaneous stream and timer readiness. A
+                # cancellation wins even when connect succeeded immediately.
+                timed = sample.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 ms); i32 main()")
+                timed = timed.replace(b"linux_clock,2000,0", b"linux_clock,2000,linux_timer(60000)")
+                timed = timed.replace(b"outcome==-13", b"outcome==-125")
+                unit = project(stream, MODE+"-project", timed)
+                pos = unit.index(b"  ret i64 %status", unit.index(b"define internal i64 @poll_pair("))
+                unit = unit[:pos] + b"  %both = select i1 %send, i64 2, i64 %status\n  ret i64 %both\n" + unit[unit.index(b"}", pos):]
+                exchange(server, build("cancel-ready", unit), 3)
+
+                # Advance the monotonic clock after the OS confirms the
+                # peer. A late success must be closed before publication.
+                delayed = project(stream, MODE+"-project", sample.replace(b"outcome==-13", b"outcome==-110"))
+                pos = delayed.index(b"  ret i64 %got", delayed.index(b"define internal i64 @socket_peer("))
+                delayed = delayed[:pos] + b"  store i1 true, ptr @late\n" + delayed[pos:]
+                pos = delayed.index(b"  ret i64 %now", delayed.index(b"define internal i64 @peer_clock("))
+                delayed = delayed[:pos] + b"""  %after = load i1, ptr @late
+  %value = select i1 %after, i64 9223372036854775807, i64 %now
+  ret i64 %value
+""" + delayed[delayed.index(b"}", pos):]
+                exchange(server, build("late-ready", delayed+b"\n@late = internal global i1 false\n"), 3)
+
+    # An unused loopback listener must never see a connection attempt
+    # after expiration, cancellation or a malformed timer. A bound socket
+    # with no listener exercises the kernel's pending error path first.
+    probe = header + b"""
+#extern_c i64 linux_timer(i32 ms);
+#extern_c i64 linux_clock();
+#extern_c i64 linux_close(i64 key);
+i32 main(){
+    i64 start=linux_clock();
+    #check(start>0);
+    TEST
+    #check(linux_peer(start+2000,0)==-13);
+    return 0;
+}"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.2", 0))
+
+        def failure(check):
+            unit = command([stream, MODE], probe.replace(b"TEST", check))
+            run(build("failed-dial", unit), "--tcp-peer", pin(server))
+
+        failure(b"#check(linux_peer(start+2000,0)==-111);")
+        server.listen(1)
+        server.setblocking(False)
+        failure(b"#check(linux_peer(start,0)==-110);")
+        failure(b"#check(linux_peer(start+120000,0)==-22);")
+        failure(b"#check(linux_peer(start+2000,42)==-9);")
+        failure(b"i64 key=linux_timer(2); #check(key>0); i64 now=linux_clock();"
+                b"while(linux_clock()<now+10){} #check(linux_peer(now+2000,key)==-125);"
+                b"#check(linux_close(key)==0);")
+        try:
+            server.accept()[0].close()
+            raise AssertionError("unexpected connection")
+        except BlockingIOError:
+            pass
 
 
 # The launch descriptor remains private until linux_file consumes it.
@@ -1094,7 +1260,7 @@ def main():
     tools = tool_env()
     if args.zero:
         command([args.zero, "prove", ROOT / "std/dns.c100", "--strict", "--json"])
-        for name in ("loopback.c100", "datagrams.c100", "resolver.c100"):
+        for name in ("loopback.c100", "datagrams.c100", "resolver.c100", "peer.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
         for name in ("wire.c100", "partial.c100"):
             command([args.zero, "check", NETWORK.parent / name, "--json"])
@@ -1144,6 +1310,7 @@ def main():
                 return compile_module(folder, label, ir, level, tools)[1]
 
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
+            peer_grants(args.stream, build, args.trace)
             run(build("scripted", scripted))
             run(build("bad-clock", bad_clock))
             file_grants(folder, build("grant", read_only), args.trace)
@@ -1213,7 +1380,7 @@ def main():
                 trace_rollback(folder, tcp6)
                 trace_packets(folder, udp, 3)
                 trace_packets(folder, dns, 8)
-    print("Checked C100 IPv4 and IPv6 TCP and UDP loopback, DNS, read-only grant, deadlines and cancellation at O0 and O2")
+    print("Checked C100 IPv4 and IPv6 TCP and UDP loopback, DNS, peer and file grants, deadlines and cancellation at O0 and O2")
 
 
 if __name__ == "__main__":
