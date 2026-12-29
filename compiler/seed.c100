@@ -1285,6 +1285,17 @@ const i32 ROW_COUNT = 303104;
 // must never establish checked signature equality.
 const i32 TAG_LAYOUTS = ROW_COUNT + 1;
 const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
+// Row metadata packs a 14-bit chain link, three high length bits
+// (2048-1)/256, and the stored element rank (0..128). The maximum
+// packed value is below 2^25. No new row or path storage is needed.
+const i32 ARRAY_DIMENSIONS = 128;
+i32 dimensionsOf(i32 k) {
+    if (!arrayType(k)) { return 0; }
+    i32 row=(k-ARRAY_BASE)/256;
+    if (row>=WIDE_RANK && row<WIDE_RANK+8192) { row=row-8192; }
+    if (row<512 || row>=WIDE_RANK) { return 1; }
+    return 1+io_get(PATH_BYTES,ROW_TYPES+2*(row-512)+1)/131072;
+}
 i32 rowRank(i32 k,i32 high) {
     // Callback elements have negative declaration IDs. Hash the
     // magnitude, retaining the signed ID for equality and unpacking.
@@ -1295,13 +1306,13 @@ i32 rowRank(i32 k,i32 high) {
     while (link!=0) {
         i32 row=ROW_TYPES+2*(link-1);
         i32 chain=io_get(PATH_BYTES,row+1);
-        if (io_get(PATH_BYTES,row)==k && chain/16384==high) { return 511+link; }
+        if (io_get(PATH_BYTES,row)==k && chain/16384%8==high) { return 511+link; }
         link=chain%16384;
     }
     i32 n=io_get(PATH_BYTES,ROW_COUNT);
     if (n>=8192) { exhausted(at(),CAP_ROW_TYPES,8192,n+1); }
     set(PATH_BYTES,ROW_TYPES+2*n,k);
-    set(PATH_BYTES,ROW_TYPES+2*n+1,high*16384+io_get(PATH_BYTES,bucket));
+    set(PATH_BYTES,ROW_TYPES+2*n+1,dimensionsOf(k)*131072+high*16384+io_get(PATH_BYTES,bucket));
     set(PATH_BYTES,bucket,n+1);
     set(PATH_BYTES,ROW_COUNT,n+1);
     return 512+n;
@@ -1327,7 +1338,7 @@ i32 arrayLength(i32 k) {
     i32 n=(k-ARRAY_BASE)%256+1;
     if (wideArray(k)) {
         i32 row=(k-ARRAY_BASE)/256-WIDE_RANK;
-        return n+256*(io_get(PATH_BYTES,ROW_TYPES+2*row+1)/16384);
+        return n+256*(io_get(PATH_BYTES,ROW_TYPES+2*row+1)/16384%8);
     }
     return n;
 }
@@ -1352,27 +1363,26 @@ const u64 MAX_LAYOUT = 1152921504606846975;
 const u64 LAYOUT_RADIX = 1073741824;
 i32 cells(i32 k) {
     if (largeArray(k)) { rejectArrayStorage(k,at()); }
-    if (arrayType(k)) { return arrayLength(k)*cells(arrayElement(k)); }
+    i32 width=1;
+    while (arrayType(k)) {
+        width=width*arrayLength(k);
+        k=arrayElement(k);
+    }
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
         if (count < 0) { reject(200,k-STRUCT_BASE); }
         // Forward references get a provisional width. defineField checks
         // every array edge again when its element layout is available.
-        if (count != 0) { return count; }
+        if (count != 0) { return width*count; }
     }
-    return 1;
+    return width;
 }
 
 i32 arrayID(i32 elem, i32 count, i32 t) {
     if (elem == VOID) { reject(400, t); }
     if (!elementType(elem)) { reject(200,t); }
-    i32 inner=elem;
-    i32 dimensions=1;
-    while (arrayType(inner)) {
-        dimensions=dimensions+1;
-        if (dimensions>32) { exhausted(t,CAP_ARRAY_DIMENSIONS,32,dimensions); }
-        inner=arrayElement(inner);
-    }
+    i32 dimensions=1+dimensionsOf(elem);
+    if (dimensions>ARRAY_DIMENSIONS) { exhausted(t,CAP_ARRAY_DIMENSIONS,ARRAY_DIMENSIONS,dimensions); }
     if (count > ARRAY_CELLS / cells(elem)) { exhausted(t,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,count*cells(elem)); }
     if (count>256) {
         i32 rank=8192+rowRank(elem,(count-1)/256);
@@ -1528,7 +1538,7 @@ u64 layoutCells(i32 k, i32 site) {
     i32 code = LAYOUT_OK;
     if (b > a) { a = b; code = LAYOUT_ERR; }
     if (a >= MAX_LAYOUT) {
-        i32 intro = io_get(PATH_BYTES,TAG_ORIGINS+(k-TAG_BASE));
+        i32 intro = io_get(PATH_BYTES,TAG_ORIGINS+(k-TAG_BASE))%TOKEN_CELLS;
         if (tagSpelling(intro)) { fail(400,start(intro),finish(payloadEnd(intro))); }
         reject(400,site);
     }
@@ -1549,6 +1559,54 @@ i32 tagCells(i32 k) {
     u64 n = layoutCells(k,at());
     if (declarationOnly(k)) { reject(200,at()); }
     return cast<i32>(n);
+}
+
+// Resolved type depth is independent of the compiler's layout stack.
+// A function signature, pointer, slice, tag, nonempty record field and
+// each array dimension consume one edge, even through named aliases.
+// Called only after the record and callback dependencies are defined.
+const i32 TYPE_EDGES = 256;
+i32 typeEdges(i32 k) {
+    i32 edges=0;
+    if (pointer(k)) { edges=1; k=pointee(k); }
+    if (sliceType(k)) { edges=1; k=element(k); }
+    if (largeArray(k)) {
+        edges=edges+io_get(ARITY,k-LARGE_ARRAY_BASE);
+        k=sequenceLeaf(layoutElement(k));
+    } else {
+        if (arrayType(k)) { edges=edges+dimensionsOf(k); k=sequenceLeaf(k); }
+    }
+    if (recordType(k)) { return edges+io_get(VALUE,k-STRUCT_BASE-1)/64; }
+    if (k<0) {
+        i32 s= -k;
+        if (cachedSignature(s)) { return edges+io_get(VALUE,s+2)/64; }
+        // A literal can infer a named function as its element type.
+        i32 height=typeEdges(io_get(SYMBOL,s));
+        i32 t=firstType(s);
+        i32 n=io_get(ARITY,s);
+        while (n>0) {
+            i32 child=typeEdges(namedType(t));
+            if (child>height) { height=child; }
+            t=nextType(t);
+            n=n-1;
+        }
+        return edges+height+1;
+    }
+    if (!tagged(k)) { return edges; }
+    // A tag origin uses 19 bits. Cache its independent height in the
+    // high bits to bound shared Result DAGs without losing the span.
+    i32 index=TAG_ORIGINS+k-TAG_BASE;
+    i32 originToken=io_get(PATH_BYTES,index);
+    if (originToken>=TOKEN_CELLS) { return edges+originToken/TOKEN_CELLS; }
+    i32 left=typeEdges(successType(k));
+    i32 right=typeEdges(errorType(k));
+    if (right>left) { left=right; }
+    set(PATH_BYTES,index,originToken+(left+1)*TOKEN_CELLS);
+    return edges+left+1;
+}
+
+void checkEdges(i32 k,i32 first,i32 last,i32 outer) {
+    if (typeEdges(k)+outer>TYPE_EDGES) { typeFailure(NEED_RESOLVED_DEPTH,start(first),finish(last)); }
 }
 
 void requireStorage(i32 ty, i32 site) {
@@ -1703,7 +1761,7 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
     if (n==0 || n>MAX_LAYOUT/stride || dimensions>256) {
         fail(400,start(t),finish(arrayKey+2));
     }
-    if (dimensions<=32 && stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
+    if (dimensions<=ARRAY_DIMENSIONS && stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
     saveExtent(arrayKey,stride*n);
     saveExtent(arrayKey+1,n);
     set(ARITY,arrayKey,dimensions);
@@ -1714,7 +1772,7 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
 void rejectArrayStorage(i32 k,i32 t) {
     i32 arrayKey=k-LARGE_ARRAY_BASE;
     i32 dimensions=io_get(ARITY,arrayKey);
-    if (dimensions>32) { exhausted(t,CAP_ARRAY_DIMENSIONS,32,dimensions); }
+    if (dimensions>ARRAY_DIMENSIONS) { exhausted(t,CAP_ARRAY_DIMENSIONS,ARRAY_DIMENSIONS,dimensions); }
     diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayExtent(arrayKey));
 }
 
@@ -1742,14 +1800,28 @@ i32 resolveBase(i32 t, i32 scope, i32 depth, bool payload) {
     if (s == 0) { reject(301, t); }
     if (!alias(s) && kind(s - 1) != ENUM && kind(s - 1) != STRUCT) { fail(400, start(t), finish(last)); }
     k = io_get(TYPE_BINDING, s);
+    // The low byte guards recursion on this compiler's own stack.
+    // The upper bits track the reference resolver's pending syntax
+    // nodes independently of completed layout height. A forward array
+    // alias visits the declaration, array and named child in sequence.
+    i32 nodes=depth/256;
+    if (nodes>=255 && k<0 && alias(s) && io_get(SYMBOL,s)==TYPE) {
+        typeFailure(NEED_TYPE_CYCLE,start(s+2),finish(io_get(OPERAND,s)-1));
+    }
     if (k == 0) {
         // Only simple aliases need expansion. The declaration's arity
         // slot marks a pending visit until its canonical type is known.
-        if (io_get(ARITY, s) != 0 || depth >= 128) {
+        if (io_get(ARITY, s) != 0 || depth%256 >= 128 || nodes>=256) {
             typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s)));
         }
+        if (nodes==255) { typeFailure(NEED_TYPE_CYCLE,start(s+2),finish(io_get(OPERAND,s)-1)); }
+        i32 next=depth+1+2*256;
+        if (kind(baseEnd(s+2)+1)==91) {
+            if (nodes==254) { typeFailure(NEED_TYPE_CYCLE,start(s+2),finish(baseEnd(s+2))); }
+            next=next+256;
+        }
         set(ARITY, s, 1);
-        k = resolveType(s + 2, io_get(SYMBOL, io_get(VALUE, s)), depth + 1);
+        k = resolveType(s + 2, io_get(SYMBOL, io_get(VALUE, s)), next);
         set(TYPE_BINDING, s, k);
     }
     if (largeArray(k) && !payload && kind(t-1)!=TYPE && !arrayAliasRhs(t)) { rejectArrayStorage(k,t); }
@@ -1793,12 +1865,12 @@ i32 resolveTagSlot(i32 t, i32 scope, i32 depth) {
 i32 resolveTag(i32 t, i32 scope, i32 depth) {
     i32 k = io_get(TYPE_BINDING, t);
     if (k != 0) { return k; }
-    if (depth >= 128) { reject(200, t); }
+    if (depth%256 >= 128) { reject(200, t); }
     i32 end = endAtDepth(t, 0);
-    i32 a = resolveTagSlot(t + 2, scope, depth + 1);
+    i32 a = resolveTagSlot(t + 2, scope, depth + 257);
     i32 b = 0;
     i32 middle = typeEnd(t + 2) + 1;
-    if (middle != end) { b = resolveTagSlot(middle + 1, scope, depth + 1); }
+    if (middle != end) { b = resolveTagSlot(middle + 1, scope, depth + 257); }
     // Reserve the discriminant before enforcing the smaller value
     // budget. Overflow belongs to the complete tagged type.
     if ((largeArray(a) && arrayExtent(a-LARGE_ARRAY_BASE)==MAX_LAYOUT) ||
@@ -2032,6 +2104,9 @@ bool samePointer(i32 a, i32 b) {
 // Only distinct callback aliases can require deferred checks for a
 // sequence conversion. The container and access mode stay invariant.
 bool sequenceConversion(i32 ty,i32 want) {
+    // A C typedef lookup compares a row against every shorter prefix.
+    // Discard different ranks before walking any shared dimensions.
+    if (dimensionsOf(ty)!=dimensionsOf(want)) { return false; }
     // Equal cell counts alone do not imply the same indexing bounds.
     while (sequence(ty) && sequence(want)) {
         if (arrayType(ty)!=arrayType(want) || mutableSlice(ty)!=mutableSlice(want) ||
@@ -3003,6 +3078,7 @@ i32 arrayLiteral() {
     if (elem == PENDING_FMA || (elem == INT && firstTypeHint == DECIMAL)) { elem = F64; }
     if (elem == INT) { elem = I32; }
     i32 ty = arrayID(elem, n, t);
+    checkEdges(ty,t,t,0);
     ensureSequence(ty);
     set(LEFT, t, head);
     set(VALUE, t, ty);
@@ -3844,6 +3920,7 @@ i32 allocation(i32 t) {
         // Preserve the allocation mode until the initializer is checked.
         if (ty != PENDING_TAG && ty != PENDING_TRY && !addressable(ty)) { reject(200, a); }
         includeEffects(reg(CURRENT), 1);
+        if (addressable(ty)) { checkEdges(ty,t,t,1); }
         if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, addressType(MUT, ty)); }
         else { set(VALUE, t, addressType(OWN, ty)); }
     }
@@ -3961,6 +4038,7 @@ i32 pointerExpr(i32 t) {
     if (inventoryMode() && exclusive) { set(VM_LOW,source,3); }
     set(LEFT, t, source);
     set(RIGHT, t, projected);
+    checkEdges(ty,t,t,1);
     if (exclusive) { set(VALUE, t, addressType(MUT, ty)); }
     else { set(VALUE, t, addressType(SHARED, ty)); }
     // Reads and pending roots were checked while parsing the path.
@@ -10073,6 +10151,7 @@ i32 valueStatement(i32 t, i32 k) {
         }
         if (k == AUTO) { k = inferred(root); }
         requireStorage(k,s);
+        if (pointer(k) || tagged(k)) { checkEdges(k,t,s,0); }
         permitWait(root);
         if (pointer(k)) { pointerMode(root); }
         if (callbackRef(k)) {
@@ -17699,6 +17778,10 @@ void parameter(i32 definition, i32 index) {
         else { fail(400,start(first),finish(at()-1)); }
     }
     requireStorage(k,first);
+    if (!scalar(k)) {
+        checkEdges(k,first,at()-1,0);
+        checkEdges(k,first,at(),1);
+    }
     if (!slotType(k)) { reject(200, first); }
     // A local callback can outlive the scope used to resolve its
     // parameter types. Keep those checked IDs for the hover printer.
@@ -24692,6 +24775,7 @@ const i32 NEED_SYNC_MAIN=1;
 const i32 NEED_MAIN_PARAMETERS=2;
 const i32 NEED_PATH_RETURN=3;
 const i32 NEED_VOID_STATEMENT=4;
+const i32 NEED_RESOLVED_DEPTH=14;
 const i32 NEED_TYPE_CYCLE=5;
 const i32 NEED_UNSIGNED_VARIANT=6;
 
@@ -24715,6 +24799,9 @@ void typeFailureMessage(i32 reason) {
     }
     if (reason==NEED_VOID_STATEMENT) {
         /* Expression statement must be a void call or void await */ irText6(8058012437390834757,7339626757464313966,7080172770627697262,2362603645114536037,8521315695036412131,8418221378936321263); return;
+    }
+    if (reason==NEED_RESOLVED_DEPTH) {
+        /* Resolved type nesting limit exceeded */ irText4(2362586290928284370,8423868144115530996,8418273677410957161,7263060651394609824); return;
     }
     if (reason==NEED_TYPE_CYCLE) {
         /* Recursive or excessively nested type */ irText4(7344710869436658386,8343920816611440544,7339886416928552179,7341403550772722291); return;
@@ -30604,6 +30691,7 @@ void function(i32 pass) {
     i32 resultStart=at();
     i32 k = readResult(slotType);
     requireStorage(k,first);
+    if (!scalar(k)) { checkEdges(k,first,at()-1,1); }
     i32 s = at();
     expect(ID);
     // Host declarations are checked, including their inert stub bodies.
@@ -31342,15 +31430,17 @@ void recordLayout() {
 // still participates in the dependency graph. Cache the completed height
 // on the fn token and reject recursive signatures before emitting C.
 i32 defineCallback(i32 s, i32 depth) {
-    i32 height = io_get(VALUE, s + 2);
+    i32 height = io_get(VALUE, s + 2)%64;
     if (height < 0) { typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s))); }
     if (depth >= 32 || depth + height > 32) { reject(200, s); }
     if (height > 0) { return height; }
     set(VALUE, s + 2, -1);
     height = 1;
+    i32 edges=1;
     i32 ty = io_get(SYMBOL, s);
     i32 t = firstType(s);
     i32 n = io_get(ARITY, s);
+    i32 param=0;
     while (true) {
         // Even a pointer needs the pointee typedef before the signature.
         // Follow the dependency through the same recursion guard as a
@@ -31359,14 +31449,24 @@ i32 defineCallback(i32 s, i32 depth) {
         if (pointer(item)) { item=pointee(item); }
         i32 child = defineField(item, depth + 1, s);
         if (height <= child) { height = child + 1; }
+        i32 path=typeEdges(ty)+1;
+        if (path>TYPE_EDGES) {
+            if (param==0) {
+                if (alias(s)) { typeFailure(NEED_RESOLVED_DEPTH,start(s+2),finish(io_get(OPERAND,s)-1)); }
+                reject(400,s);
+            }
+            typeFailure(NEED_RESOLVED_DEPTH,start(param),finish(typeEnd(param)));
+        }
+        if (edges<path) { edges=path; }
         ensureSlot(ty);
         if (n == 0) { break; }
+        param=t;
         ty = namedType(t);
         t = nextType(t);
         n = n - 1;
     }
     signatureType(s);
-    set(VALUE, s + 2, height);
+    set(VALUE, s + 2, edges*64+height);
     return height;
 }
 
@@ -31380,8 +31480,16 @@ i32 defineField(i32 ty, i32 depth, i32 field) {
         // Signature and field collection may see a forward record with
         // no size yet. Recheck its full width on every array edge, even
         // under a tag or callback. Arrays do not add a layout level.
-        i32 child = defineField(arrayElement(ty), depth, field);
-        if (tagCells(ty) > ARRAY_CELLS) { exhausted(field,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,tagCells(ty)); }
+        i32 child = defineField(sequenceLeaf(ty), depth, field);
+        // All dimensions have positive lengths. A fitting outer width
+        // therefore proves every inner bound. On failure report the
+        // innermost overflowing row, as in the recursive layout walk.
+        if (cells(ty)>ARRAY_CELLS) {
+            while (arrayType(arrayElement(ty)) && cells(arrayElement(ty))>ARRAY_CELLS) {
+                ty=arrayElement(ty);
+            }
+            exhausted(field,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,cells(ty));
+        }
         return child;
     }
     if (sliceType(ty)) { return defineField(element(ty),depth,field); }
@@ -31422,12 +31530,13 @@ i32 recordWords(i32 s,u64 total,bool opaque) {
 // Store the materializable size or -1 on the name. Check height even on a
 // cache hit so the limit is independent of declaration order.
 i32 defineRecord(i32 s, i32 depth) {
-    i32 height = io_get(VALUE, s - 1);
+    i32 height = io_get(VALUE, s - 1)%64;
     if (height < 0) { typeFailure(NEED_TYPE_CYCLE, start(s - 1), finish(io_get(OPERAND, s))); }
     if (depth >= 32 || depth + height > 32) { reject(200, s); }
     if (height > 0) { return height; }
     set(VALUE, s - 1, -1);
     height = 1;
+    i32 edges=0;
     u64 total = 0;
     bool opaque=false;
     i32 field = io_get(ARITY, s);
@@ -31435,6 +31544,13 @@ i32 defineRecord(i32 s, i32 depth) {
         i32 ty = valueType(field);
         i32 child = defineField(ty, depth + 1, field);
         if (height <= child) { height = child + 1; }
+        i32 path=typeEdges(ty)+1;
+        if (path>TYPE_EDGES) {
+            i32 begin=field-1;
+            while (kind(begin-1)!=123 && kind(begin-1)!=59) { begin=begin-1; }
+            typeFailure(NEED_RESOLVED_DEPTH,start(begin),finish(field+1));
+        }
+        if (edges<path) { edges=path; }
         u64 width = layoutCells(ty,field);
         // Even a one-cell array can exceed the stored rank limit.
         if (declarationOnly(ty)) { opaque=true; }
@@ -31448,7 +31564,7 @@ i32 defineRecord(i32 s, i32 depth) {
         set(LEFT,s-1,cast<i32>(total/LAYOUT_RADIX));
         set(RIGHT,s-1,cast<i32>(total%LAYOUT_RADIX));
         set(VALUE,s,-1);
-        set(VALUE,s-1,height);
+        set(VALUE,s-1,edges*64+height);
         opaqueType(STRUCT_BASE+s);
         return height;
     }
@@ -31471,7 +31587,7 @@ i32 defineRecord(i32 s, i32 depth) {
     // count. Repeated fields never expand a shared child layout again.
     set(LEFT, s-1, words);
     set(VALUE, s, cast<i32>(total));
-    set(VALUE, s - 1, height);
+    set(VALUE, s - 1, edges*64+height);
     return height;
 }
 
@@ -31491,6 +31607,14 @@ void nextTypeAction() {
 
 void resolveLayouts(bool define) {
     while (peek() != 0) {
+        // Resolve preceding array aliases in declaration order. A later
+        // record field must not turn completed rows into a forward chain
+        // just because the signature pass has not begun yet.
+        if (!define && peek()==TYPE && kind(baseEnd(at()+3)+1)==91) {
+            i32 ignored=namedType(at()+1);
+            skipType();
+            continue;
+        }
         if (define && peek() == TYPE && callbackToken(at() + 3)) {
             i32 ignored = defineCallback(at() + 1, 0);
             skipType();
@@ -31893,6 +32017,7 @@ i32 declareLambda(i32 parent) {
             if (ty == VOID) { fail(400, start(first), finish(at() - 1)); }
             if (!slotType(ty)) { reject(200, first); }
             ensureSlot(ty);
+            checkEdges(ty,first,at()-1,1);
             count = count + 1;
             if (count > 64) { exhausted(t,CAP_PARAMETERS_PER_FUNCTION,64,count); }
             if (peek() != 44) { break; }
@@ -31903,6 +32028,7 @@ i32 declareLambda(i32 parent) {
     expect(45062);
     i32 resultType = readResult(slotType);
     requireStorage(resultType,t);
+    checkEdges(resultType,t,at()-1,1);
     i32 body = at();
     skipBlock();
     set(END, t, finish(at() - 1));
@@ -32770,6 +32896,9 @@ void resolveSequences() {
     while (true) {
         i32 k=kind(t);
         if (k==0) { save(CURSOR,t); return; }
+        if (k==TYPE && !callbackToken(t+3)) {
+            checkEdges(io_get(TYPE_BINDING,t+1),t+3,io_get(OPERAND,t+1)-1,0);
+        }
         if (k==TYPE && largeArray(io_get(TYPE_BINDING,t+1))) {
             save(CURSOR,t);
             skipType();
@@ -32806,6 +32935,7 @@ void resolveSequences() {
             save(CURSOR,t);
             i32 ty=readType();
             ensureSlot(ty);
+            checkEdges(ty,t,at()-1,0);
             t=at();
         } else { t=t+1; }
     }
@@ -37415,9 +37545,15 @@ i32 irItem(i32 k) {
 i32 irCells(i32 k) {
     if (tagged(k)) { return tagCells(k); }
     if (arrayType(k)) {
-        i32 item = irItem(k);
-        if (item == U8) { return (arrayLength(k)+7)/8; }
-        return arrayLength(k)*irCells(item);
+        if (!irFieldType(k)) { reject(700,reg(CURRENT)); }
+        i32 rows=1;
+        while (arrayType(k)) {
+            i32 item=arrayElement(k);
+            if (item==U8) { return rows*((arrayLength(k)+7)/8); }
+            rows=rows*arrayLength(k);
+            k=item;
+        }
+        return rows*irCells(k);
     }
     if (recordType(k)) {
         i32 budget = cells(k);

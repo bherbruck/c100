@@ -378,7 +378,7 @@ including arrays inside `Option` and `Result`. Nested arrays use a type
 alias for each inner dimension. For example, `type Row=u8[3];` and
 `type Grid=Row[2];` define a six-cell grid. Indexing checks each dimension
 separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
-its storage. Stored arrays support up to 32 dimensions. The 8,192-entry
+its storage. Stored arrays support up to 128 dimensions. The 8,192-entry
 row type table is shared by array types used as elements of arrays or
 slices and element types of arrays with 257 through 2,048 elements.
 For the latter, repeated uses share one entry per element type and
@@ -393,8 +393,17 @@ a tag as one cell plus its largest alternative. Size overflow gives
 of a tag whose payload exceeds the storage limit. The C bridge emits
 an opaque declaration for such records and tagged types.
 
-An alias for a scalar or thin callback array can describe up to 256
-dimensions and `2^60 - 1` cells without allocating a value. Layout
+An unused scalar array alias can describe up to 256 dimensions and
+`2^60 - 1` cells without allocating a value. The resolved type path
+also counts each record field, tag, pointer, slice and function
+signature toward the 256-edge language limit. An array of
+`fn(i32)->i32` therefore allows at most 255 dimensions in an alias.
+The independent 128-dimensional storage limit is lower than the C99
+compiler's limit. Declare the inner rows first. Each unresolved forward
+row traverses three syntax nodes in the resolver's separate 256-node
+budget. For example, a chain ending in `type A0=i32;` permits 84 forward
+rows and rejects 85. Expression nesting and postfix operations also
+retain their own bounds. Layout
 checking performs division before multiplication to catch overflow.
 The compiler records each oversized dimension on its bracket token,
 outside the packed value IDs. The editor can display the exact type.
@@ -402,7 +411,7 @@ A record field or an `Option` or `Result` alternative can describe such
 an array too. For example, `type L=u8[1048576]; type T=Option<L>;`
 declares a 1,048,577-cell layout without allocating it. If an array exceeds
 either storage limit, the containing record or tag also has no runtime
-representation. This includes a one-cell array with more than 32 dimensions.
+representation. This includes a one-cell array with more than 128 dimensions.
 Callback signature cycles remain errors. Trying to store a wide array
 directly reports `E0200` with the requested width or rank. Arrays of records
 still need a materializable layout. The 64-field and 32-level limits still

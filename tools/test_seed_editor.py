@@ -719,6 +719,8 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder):
     """Use only checked source spans and reject stale diagnostic reasons."""
     cases = [
+        ("type A0=fn(i32)->i32;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(256)),
+         "E0400", "A255[1]", "Resolved type nesting limit exceeded"),
         ("i32 f(){}", "E0400", "i32 f(){}", "Missing return on a reachable path"),
         ("i32 f(){return true;}", "E0400", "true", "Expected i32, got bool"),
         ("void f(){auto x=alloc(1);}", "E0500", "auto x=alloc(1);", "Live owner at scope exit"),
