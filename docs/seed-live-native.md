@@ -227,9 +227,12 @@ call main
 Both calls return zero. The first starts three workers and joins them
 before replying. The second runs entirely on the caller. The same
 option works with `step NAME --pool` and `call NAME --pool --bits ARG ...`.
-Named sessions, automatic actions, benchmarks and the interpreter have
-no pooled call option. Empty batches and effective widths of one never
-start a team.
+A [named server](direct-dist.md#share-a-running-session) must also
+grant this option at startup with `--native /path/to/llc /path/to/ld
+--allow-pool`. The server advertises `"pool_allowed":true` in the opening
+reply. The grant permits manual calls on watched sessions. Automatic
+actions, benchmarks and the interpreter have no pooled call option.
+Empty batches and effective widths of one never start a team.
 
 The call validates both lengths, disjoint ranges and a width of 1 to
 16, including on empty inputs. A private stack interval holds one cell
@@ -852,7 +855,10 @@ creator and target identities.
 The map suite compares the interpreter, serial native and pooled native
 results. It checks pool growth and joins before replies across caller and
 worker edits, the first map added to a running session, owned views,
-rejected proofs and injected launch and shutdown failures. Guest copies
+rejected proofs and injected launch and shutdown failures. A named client
+requests a reload during a pooled step. The trace checks that each of
+two successive generations uses three workers for 1,000 maps and joins
+all three before replying. Guest copies
 with smaller instruction budgets sweep the execution of two maps at
 O0 and O2 and compare every response word.
 The suite exercises rollback after failed calls, failed publication,

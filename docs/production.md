@@ -219,6 +219,9 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Pin [native live worker processes](seed-live-native.md#pool-lifetime-and-replay)
   to one sealed invocation. Check growth, joins before reply, ordered
   replay, failed edits, source spans and rollback on shutdown failure.
+- [x] Require a server grant and client opt-in for named native pools.
+  Check a pinned project edit and queue a reload during a pooled step.
+  Trace 1,000 maps on each side of the edit and verify worker joins.
 - [ ] Extend live dispatch to shared-memory threads with private guest
   stacks and fuel. Preserve generation lifetime across replacement.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.

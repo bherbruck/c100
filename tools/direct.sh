@@ -65,8 +65,8 @@ help_text() {
         'c100 prove FILE --certificate-coverage --json [--strict] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--strict] [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
-        'c100 serve FILE --session NAME [--root DIR] [--locked PIN] [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT | --derive-cert FUNCTION[@RULE]]' \
-        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]]' \
+        'c100 serve FILE --session NAME [--root DIR] [--locked PIN] [--extend] [--watch] [--native /path/to/llc /path/to/ld [--allow-pool]] [--require-cert FUNCTION[@RULE] CERT | --derive-cert FUNCTION[@RULE]]' \
+        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--async NAME | --native /path/to/llc /path/to/ld [--allow-pool]] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]]' \
         'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--extend] [--locked DIR] [--async NAME | --native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
@@ -563,7 +563,14 @@ case $actions in
         read -r prefix op grow slots <<EOF
 $actions
 EOF
-        case $grow in 0) growth= ;; 1) growth=--extend ;; *) fail 'invalid growth plan' ;; esac
+        pool= growth=
+        case $grow in
+            0) ;;
+            1) growth=--extend ;;
+            2) pool=--allow-pool ;;
+            3) pool=--allow-pool; growth=--extend ;;
+            *) fail 'invalid service permissions' ;;
+        esac
         case $slots in 0|*' 0') ;; *) fail 'incomplete service plan' ;; esac
         case $op in
             38) option=--live; scope=file ;;
@@ -625,7 +632,7 @@ EOF
                 set -- "$entry" "$@"
             fi
         fi
-        exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$@" ;;
+        exec "$bin/c100-ir" ${pool:+"$pool"} ${growth:+"$growth"} "$option" "$@" ;;
 esac
 if [ -n "$tls_ca$tls_chain$tls_key" ]; then
     for credential in "$tls_ca" "$tls_chain" "$tls_key"; do

@@ -566,7 +566,8 @@ inherits process and descriptor limits. It requires Linux support for
 
 The live interpreter runs both map operations serially. The
 [native live engine](seed-live-native.md#ordered-map-calls) defaults to
-serial execution and supports explicit `--pool` calls. A map completes
+serial execution and supports explicit `--pool` calls. Named native
+servers require a separate `--allow-pool` grant at launch. A map completes
 before its caller returns or suspends. The active task pins its generation
 until completion, and a failed reload leaves the old worker and caller
 available. Tests cover cancellation before a later trap, an invalid edit
@@ -1053,6 +1054,13 @@ an embedded NUL. Only project readers answer the reserved `-2` length
 query. The adapter checks the physical input cap and current length
 before loading a byte. Unmarked nonzero bytes pass through directly.
 
+The compiler-only `//+pgrt` block runs `poolPrefix` (`@pgrnt180`)
+before normal startup. It accepts a leading `--allow-pool` only for
+named file and project servers, including watched and locked modes,
+with an optional intervening `--extend`. A granted server must select
+a native backend before binding its socket. Each client still has to
+request `--pool` for the individual call or step.
+
 The compiler-only `//+pref` block validates `--extend` and
 `--test-case` against the startup argument count and a fixed flag
 table. It selects the live extension, test fixture, or native test
@@ -1103,7 +1111,7 @@ A final one-byte read distinguishes exact EOF from overflow.
 Short reads continue. Syscall errors, including EINTR, still terminate
 the request with status 2. No partial length is published.
 
-At startup `//+main` applies at most one validated prefix, then calls
+After `//+pgrt`, `//+main` applies at most one validated prefix, then calls
 the selector with the committed argument count and stack address. A
 ready service skips stdin entirely. An input service publishes its
 length only after the reader accepts a complete frame.

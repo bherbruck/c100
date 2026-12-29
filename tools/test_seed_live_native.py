@@ -3662,6 +3662,19 @@ i32 twice(i32 n){return run(run(n));}
 
     pool_lifetime(exe, source, tools)
     pool_project(exe, source, tools)
+    pool_session_reload(exe, source, tools)
+
+
+def verify_pool_joins(folder, expected):
+    logs = [f.read_text() for f in folder.glob("events.*")]
+    owners = [log for log in logs if "socketpair(" in log]
+    assert len(owners) == expected, len(owners)
+    for log in owners:
+        launched = re.findall(r"^fork\(\)\s+= (\d+)$", log, re.M)
+        reaped = re.findall(r"^wait4\((\d+),.* = \1$", log, re.M)
+        assert launched == reaped and len(launched) == 3, log
+        assert log.count("shutdown(") == 3, log
+        assert log.rfind("wait4(") < log.index("munmap(") < log.index("write(1,"), log
 
 
 def pool_lifetime(exe, source, tools):
@@ -3711,15 +3724,7 @@ i32 run(i32 x){
 
         # There are five pooled calls across three revisions. Within a
         # call, the second map recruits only one additional worker.
-        logs = [f.read_text() for f in folder.glob("events.*")]
-        owners = [log for log in logs if "socketpair(" in log]
-        assert len(owners) == 5, len(owners)
-        for log in owners:
-            launched = re.findall(r"^fork\(\)\s+= (\d+)$", log, re.M)
-            reaped = re.findall(r"^wait4\((\d+),.* = \1$", log, re.M)
-            assert launched == reaped and len(launched) == 3, log
-            assert log.count("shutdown(") == 3, log
-            assert log.rfind("wait4(") < log.index("munmap(") < log.index("write(1,"), log
+        verify_pool_joins(folder, 5)
 
     source.write_text("""module bits;
 #pure #terminates f64 keep(f64 x){return x;}
@@ -3790,6 +3795,73 @@ i32 run(i32 x){
         assert failed["trap"] == "T0007" and original[failed["start"]:failed["end"]] == site, failed
         assert ok["value"] == 2, ok
     pool_budget(exe, source, tools)
+
+
+def pool_session_reload(exe, source, tools):
+    """A same-UID client can request a reload while a pooled step is active."""
+    import os
+    import socket
+    import struct
+    import uuid
+    original = """module cohort;
+#pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}
+i32 run(i32 x){
+    auto a=[0,x,2,3];auto b=[0,0,0,0];
+    i32 i=0;
+    while(i<1000){parallel_map(a,b,inc,3);i=i+1;}
+    return b[1];
+}
+"""
+    source.write_text(original)
+    name = "map-"+uuid.uuid4().hex
+    client = [exe, "--client", name]
+
+    def ask(*tokens):
+        r = subprocess.run([*client,*tokens], env=ENV, capture_output=True,
+                           check=True, timeout=30)
+        return json.loads(r.stdout)
+
+    with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+        folder = Path(tmp)
+        trace = [shutil.which("strace"), "-qq", "-ff", "-o", folder/"events",
+                 "-e", "trace=fork,wait4,socketpair,shutdown,munmap,write",
+                 "-e", "inject=socketpair:delay_enter=150ms:when=2",
+                 exe, "--allow-pool", "--serve", name, source, tools["C100_LLC"], tools["C100_LD"]]
+        with subprocess.Popen(trace, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV) as proc:
+            try:
+                opened = json.loads(proc.stdout.readline())
+                assert opened["revision"] == 1 and opened["pool_allowed"], opened
+                step = ["step", ask("handle","run")["handle"], "--pool"]
+                with subprocess.Popen([*client,*step],stdout=subprocess.PIPE,env=ENV) as active:
+                    # Wait for the first worker socket. Delay the second one so the
+                    # source edit and reload request can overlap the old generation.
+                    deadline = time.monotonic()+10
+                    while not any(b"socketpair(" in f.read_bytes() for f in folder.glob("events.*")):
+                        assert time.monotonic()<deadline and active.poll() is None
+                        time.sleep(.01)
+                    source.write_text(original.replace("n+1","n+2"))
+                    # Queue the complete packet before checking that the
+                    # first client is still waiting for its result.
+                    addr = b"\0c100.vm1."+struct.pack("<I",os.geteuid())+name.encode()
+                    with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as peer:
+                        peer.settimeout(30)
+                        peer.connect(addr)
+                        peer.sendall(b"reload\x001\x00")
+                        assert active.poll() is None
+                        patch = json.loads(peer.recv(32768))
+                    prior = json.loads(active.communicate(timeout=5)[0])
+                    assert active.returncode == 0 and prior["revision"] == prior["value"] == 1, prior
+                assert patch["revision"] == 2 and patch["native_emitted"] == patch["native_reused"] == 1, patch
+                later = ask(*step)
+                assert later["revision"] == 2 and later["value"] == 3, later
+            finally:
+                if proc.poll() is None:
+                    ask("stop")
+                    assert proc.wait(timeout=5) == 0
+
+        # Reuse three workers for each thousand batches. A new image
+        # gets its own team after all old workers have been joined.
+        verify_pool_joins(folder, 2)
 
 
 def pool_project(exe, source, tools):
