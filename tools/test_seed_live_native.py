@@ -530,7 +530,7 @@ def sequences(exe, source, tools):
 
     # Packed temporary accounting does not reduce the logical width of
     # guest frames. Both engines must trap at the same recursive call.
-    for width in (1025, 2048):
+    for width in (1025, 2048, 4096):
         values = ",".join(["0"] * width)
         text = (f"module stack; type Big=u8[{width}]; i32 f(Big xs,bool yes){{return f(xs,yes);}}"
                 f"i32 main(){{return f([{values}],true);}}")
@@ -836,7 +836,7 @@ i32 main(){return tick(41);}
     # already consumes the last edge before a by-value function call.
     rank = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(255))
     for decl, code in (("type L=u8[1152921504606846974];struct Box{Result<i32,L> value;};", "E0200"),
-                       (rank + "struct Box{A129[2049] value;};", "E0200"),
+                       (rank + "struct Box{A129[4097] value;};", "E0200"),
                        (rank + "struct Box{A255 value;};", "E0400")):
         text = "module sizes;" + decl + "i32 main(){return 42;}"
         edited = text + "void take(Box x){}"

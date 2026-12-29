@@ -558,6 +558,24 @@ i32 main(){{
     yield "packed_value", source, 42
     yield "packed_guard", source.replace("x[2047]=42", "x[2048]=1/0"), ("T0006", "x[2048]")
 
+    # All four upper length bits set. One byte vector costs 513 slots.
+    # The callee mutates its own parameter and the caller retains its copy.
+    values = ",".join(str(i % 256) for i in range(4096))
+    source = f"""module full_width;
+type A=u8[4096];
+type Tag=Result<A,u8>;
+void accept(Option<Tag> value){{}}
+u8 last(A x){{x[4095]=42;return x[4095];}}
+i32 run(A a){{
+    auto v=last(a);
+    #check(a[4095]==255 && a.len==4096);
+    return cast<i32>(v);
+}}
+i32 main(){{return run([{values}]);}}
+"""
+    yield "full_width_value", source, 42
+    yield "full_width_guard", source.replace("x[4095]=42", "x[4096]=1/0"), ("T0006", "x[4096]")
+
 
 def cases():
     yield from scoped_arrays()
@@ -673,7 +691,8 @@ def rejection(folder, env):
         ("E0200", f"i32 main(){{u16[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
         ("E0200", "void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}i32 main(){return 42;}"),
         ("E0400", "type A=u8[769];type B=u8[1793];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
-        ("E0200", "void f(u8[2049] x){} i32 main(){return 42;}"),
+        ("E0400", "type A=u8[257];type B=u8[2305];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
+        ("E0200", "void f(u8[4097] x){} i32 main(){return 42;}"),
         ("E0500", "type Row=u8[512];type Grid=Row[2];void f(Grid x){auto y=x;"
                   "auto v=view_mut(y[0],0,1);y[1][0]=7;v[0]=9;}i32 main(){return 0;}"),
         ("E0200", "type Row=u8[1017];void f(Row[2] x){auto a=x;auto b=x;auto c=x;auto d=x;}"

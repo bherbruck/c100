@@ -226,12 +226,13 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed callables ") as tmp:
     # independently of the number of thin slots storing that callback.
     for n, stride in ((128, 2), (129, 2), (256, 2), (257, 2), (171, 3),
                       (512, 2), (513, 2), (341, 3), (342, 3),
-                      (1024, 2), (1025, 2), (682, 3), (683, 3)):
+                      (1024, 2), (1025, 2), (682, 3), (683, 3),
+                      (2048, 2), (2049, 2), (1365, 3), (1366, 3)):
         fields = "u8 n;u8 c;" + ("bool valid;" if stride == 3 else "")
         path.write_text(f"module size; type F=fn(S[{n}])->i32;"
                         f"struct S{{{fields}}}; struct T{{F[256] ops;}}; i32 main(){{return 42;}}")
         check(path, stages=STAGES[:1])
-        check(path, "E0200" if n * stride > 2048 else None, STAGES[1:])
+        check(path, "E0200" if n * stride > 4096 else None, STAGES[1:])
     for code, fragments in ERRORS.items():
         for body in fragments:
             path.write_text(BASE + body + "i32 main(){return 0;}")

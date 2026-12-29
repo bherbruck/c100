@@ -347,7 +347,7 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-A stored fixed array or record can hold up to 2,048 logical cells. A
+A stored fixed array or record can hold up to 4,096 logical cells. A
 record must also fit in 1,023 eight-byte storage words. The checker
 caches both widths in dependency order. An array counts its length
 times the logical size of its element.
@@ -355,13 +355,13 @@ A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. An array with one such record fits.
 A record with a `u8[512]` buffer and the same length field costs 513
-cells. An array of three such records fits. Four elements require
-2,052 cells. The seed reports `E0200` with `cells-per-array`, a limit
-of 2,048 and a request for 2,052. Stage zero accepts the larger array.
+cells. An array of seven such records fits. Eight elements require
+4,104 cells. The seed reports `E0200` with `cells-per-array`, a limit
+of 4,096 and a request for 4,104. Stage zero accepts the larger array.
 
-The array and temporary limits are independent. A 2,048-cell parameter
-can be indexed directly. A `u8[2048]` temporary takes
-257 slots, one identifier and 256 eight-byte words. Ordinary and async
+The array and temporary limits are independent. A 4,096-cell parameter
+can be indexed directly. A `u8[4096]` temporary takes
+513 slots, one identifier and 512 eight-byte words. Ordinary and async
 record copies also use their word count. Each byte field or row inside
 a record rounds up independently. For example, a record containing
 `u8[2047]` and a trailing `u64` uses 2,048 logical cells, 257 words
@@ -384,7 +384,7 @@ separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
 its storage. Stored arrays use the same 256-edge type limit as aliases.
 The 8,192-entry row type table is shared by array types used as
 elements of arrays or slices and element types of arrays with 257
-through 2,048 elements.
+through 4,096 elements.
 For the latter, repeated uses share one entry per element type and
 256-element length band.
 

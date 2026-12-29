@@ -1313,7 +1313,7 @@ bool objectPointer(i32 k) { return pointer(k) && (objectTypeID(pointee(k)) || po
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
 
-// Nested sequences and arrays of length 257..2048 carry an interned
+// Nested sequences and arrays of length 257..4096 carry an interned
 // element rank. Both bands lie above primitives and below task IDs.
 // Pointer payloads use these same ranks shifted past the record band.
 // This table follows tag origins in path scratch and outlives block-local
@@ -1328,16 +1328,16 @@ const i32 ROW_COUNT = 303104;
 // must never establish checked signature equality.
 const i32 TAG_LAYOUTS = ROW_COUNT + 1;
 const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
-// Row metadata packs a 14-bit chain link, three high length bits
-// (2048-1)/256, and the stored element rank (0..256). The maximum
-// packed value is below 2^26. No new row or path storage is needed.
+// Row metadata packs a 14-bit chain link, four high length bits
+// (4096-1)/256, and the stored element rank (0..256). The maximum
+// packed value is below 2^27. No new row or path storage is needed.
 const i32 TYPE_EDGES = 256;
 i32 dimensionsOf(i32 k) {
     if (!arrayType(k)) { return 0; }
     i32 row=(k-ARRAY_BASE)/256;
     if (row>=WIDE_RANK && row<WIDE_RANK+8192) { row=row-8192; }
     if (row<512 || row>=WIDE_RANK) { return 1; }
-    return 1+io_get(PATH_BYTES,ROW_TYPES+2*(row-512)+1)/131072;
+    return 1+io_get(PATH_BYTES,ROW_TYPES+2*(row-512)+1)/262144;
 }
 i32 rowRank(i32 k,i32 high) {
     // Callback elements have negative declaration IDs. Hash the
@@ -1349,13 +1349,13 @@ i32 rowRank(i32 k,i32 high) {
     while (link!=0) {
         i32 row=ROW_TYPES+2*(link-1);
         i32 chain=io_get(PATH_BYTES,row+1);
-        if (io_get(PATH_BYTES,row)==k && chain/16384%8==high) { return 511+link; }
+        if (io_get(PATH_BYTES,row)==k && chain/16384%16==high) { return 511+link; }
         link=chain%16384;
     }
     i32 n=io_get(PATH_BYTES,ROW_COUNT);
     if (n>=8192) { exhausted(at(),CAP_ROW_TYPES,8192,n+1); }
     set(PATH_BYTES,ROW_TYPES+2*n,k);
-    set(PATH_BYTES,ROW_TYPES+2*n+1,dimensionsOf(k)*131072+high*16384+io_get(PATH_BYTES,bucket));
+    set(PATH_BYTES,ROW_TYPES+2*n+1,dimensionsOf(k)*262144+high*16384+io_get(PATH_BYTES,bucket));
     set(PATH_BYTES,bucket,n+1);
     set(PATH_BYTES,ROW_COUNT,n+1);
     return 512+n;
@@ -1381,7 +1381,7 @@ i32 arrayLength(i32 k) {
     i32 n=(k-ARRAY_BASE)%256+1;
     if (wideArray(k)) {
         i32 row=(k-ARRAY_BASE)/256-WIDE_RANK;
-        return n+256*(io_get(PATH_BYTES,ROW_TYPES+2*row+1)/16384%8);
+        return n+256*(io_get(PATH_BYTES,ROW_TYPES+2*row+1)/16384%16);
     }
     return n;
 }
@@ -1393,9 +1393,9 @@ i32 element(i32 k) {
 
 // The wide rank carries the upper bits of length minus one. Keep the
 // storage budget distinct from the containing record's layout budget.
-// Lengths through 2048 use three high bits in an existing interned row.
+// Lengths through 4096 use four high bits in an existing interned row.
 // IDs, nested ranks and pointer payloads keep their original bit ranges.
-const i32 ARRAY_CELLS = 2048;
+const i32 ARRAY_CELLS = 4096;
 // The largest standalone record temporary must fit with its identifier.
 // Additional temporaries in the same function still count independently.
 const i32 TEMP_SLOTS = 1024;
@@ -1557,14 +1557,14 @@ i32 internTag(i32 a, i32 b, i32 t) {
     return k;
 }
 
-// A materializable payload costs at most 2048 array cells plus
+// A materializable payload costs at most 4096 array cells plus
 // 32 discriminants. The two larger codes store the heavier alternative
 // of a declaration-only tag. Follow that edge alone on a cache hit, so
 // a shared binary DAG costs at most one depth-bounded walk per edge.
 // A full-width array or a tag containing one must never look like a
 // declaration-only cache entry. There are 19 bits above the depth fields.
-const i32 LAYOUT_OK = 4096;
-const i32 LAYOUT_ERR = 4097;
+const i32 LAYOUT_OK = 8192;
+const i32 LAYOUT_ERR = 8193;
 bool declarationOnly(i32 k) {
     if (largeArray(k)) { return true; }
     if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE) < 0; }
@@ -61649,7 +61649,7 @@ void nativeRuntime4() {
 
 // A descriptor stores a checked stack index in the high half and
 // an element count in the low half. Views only narrow a borrowed
-// array. The type checker caps each array at 2048 cells, so offsets
+// array. The type checker caps each array at 4096 cells, so offsets
 // after the full unsigned comparison fit in the guest index type.
 // Forward copies permit extraction from a temporary into its prefix.
 void nativeStorage0() {

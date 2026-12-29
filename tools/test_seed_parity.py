@@ -705,23 +705,28 @@ def compare_index(zero, cli, source, origin, totals, flags=()):
     return expected
 
 
+# Keep the previously refused sources in ordinary library emission,
+# indexing and token checks as well as the generated capacity probes.
+ARRAY_PARAMETERS = (b"module app; void f(u8[2049] a){}", b"module app; void f(u8[4096] a){}")
+
+
 def array_capacity(zero, stream, cli, source):
     """Track the installed parameter budget separately from language errors."""
     probes = []
-    for cells in (2047, 2048, 2049, 4096):
+    for cells in (2047, 2048, 2049, 4096, 4097, 8192):
         data = f"module app; void f(u8[{cells}] a){{}}".encode()
         source.write_bytes(data)
         revision, reference = check([zero, "check", source, "--json"])
         assert reference is None and revision
         actual = check([stream, "--check"], data)
-        expected = None if cells <= 2048 else ("E0200", 19, 21)
+        expected = None if cells <= 4096 else ("E0200", 19, 21)
         assert actual == expected, (cells, actual)
         if cli:
             messages = []
             observed = check([cli, "check", source, "--json"], primary=messages)
             assert observed == (revision, actual), (cells, observed)
             if actual:
-                assert messages == [f"Exceeded cells per array (limit 2048, requested {cells})"]
+                assert messages == [f"Exceeded cells per array (limit 4096, requested {cells})"]
         probes.append(dict(cells=cells, sha256=hashlib.sha256(data).hexdigest(),
                            reference=reference, standalone=list(actual) if actual else None))
     return probes
@@ -804,7 +809,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
                   inputs=sum(counts.values()), counts=counts, gaps=gaps, groups=groups)
     report["arrayCapacity"] = array_capacity(zero, stream, cli, source)
-    print("Array parameter probes: both accept 2047 and 2048, only stage zero accepts 2049 and 4096")
+    print("Array parameter probes: both accept 2047 through 2049 and 4096, only stage zero accepts 4097 and 8192")
     if cli:
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
@@ -867,8 +872,16 @@ def enforce_baseline(previous, report):
                     report["groups"].get(group), ("accepted", "rejected"))
         if report["revisionMismatches"] > previous["revisionMismatches"]:
             raise SystemExit("More import revision mismatches")
-    if "arrayCapacity" in previous and previous["arrayCapacity"] != report.get("arrayCapacity"):
-        raise SystemExit("Array capacity observations changed")
+    if "arrayCapacity" in previous:
+        probes = {row["cells"]: row for row in report.get("arrayCapacity", [])}
+        for old in previous["arrayCapacity"]:
+            new = probes.get(old["cells"])
+            # A previous capacity refusal may become a match. Keep the
+            # source identity and the cold checker's acceptance fixed.
+            if new != old and not (old.get("sha256") and old.get("reference") is None and
+                                   old["standalone"] and old["standalone"][0] == "E0200" and
+                                   new == dict(old, standalone=None)):
+                raise SystemExit("Array capacity observations changed")
     if "messageDifferences" in previous:
         if "messageDifferences" not in report:
             raise SystemExit("Missing primary diagnostic difference inventory")
