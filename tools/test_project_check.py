@@ -285,18 +285,34 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         rows = prefix+a+b+b"\0"
         final = b"a.c100\nb.c100\n\0"
         listing = b"b.c100\0.note\0a.c100\0\0"
-        for changed in (prefix+b+a+b"\0",prefix+a+b"\0",rows[:-1],rows+b"\0",
-                        rows.replace(b"*",b"+",1),rows.replace(a,a[:-1]+b"Z",1),
-                        rows.replace(b"0a.c100",b"2a.c100"),rows.replace(b"0a.c100",b"0../a.c100"),
-                        rows.replace(b"0a.c100",b"0z.c100"),rows.replace(b"1b.c100",b"1a.c100"),
-                        b"\0C2\0000a.c100\0001b.c100\0\0"):
+        def observed(name,stamp,mode=b"("):
+            mark,code = (b"\1",b"0") if stamp.startswith(b"0000") else (b"\2",b"1")
+            return mode+name+mark+stamp+b"\n\0/"+code+b"\0"
+        pa,pb = observed(b"a.c100",a),observed(b"b.c100",b)
+        probes = pa+pb+b"\0"
+        wide = prefix+probes
+        for first_pass in (prefix.replace(b"*",b"+",1),prefix.replace(a,a[:-1]+b"Z",1),
+                           prefix.replace(b"0a.c100",b"2a.c100"),prefix.replace(b"0a.c100",b"0../a.c100"),
+                           prefix.replace(b"0a.c100",b"0z.c100"),prefix.replace(b"1b.c100",b"1a.c100"),
+                           b"\0C2\0000a.c100\0001b.c100\0\0"):
+            verify(first_pass+a+b+b"\0"+final)
+            verify(first_pass+probes+listing,raw=True)
+        for changed in (prefix+b+a+b"\0",prefix+a+b"\0",rows[:-1],rows+b"\0"):
             verify(changed+final)
-            verify(changed+listing,raw=True)
-        verify(rows+listing,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n",raw=True)
+        for broken in (a+b+b"\0",pb+pa+b"\0",pa+b"\0",probes[:-1],probes+b"\0",
+                       pa+pa+b"\0",probes.replace(b"(",b")",1),probes.replace(b"(",b"*",1),
+                       probes.replace(b"b.c100",b"a.c100"),probes.replace(a,b,1),
+                       probes.replace(b"\1",b"\2",1),probes.replace(b"\n",b"",1),
+                       probes.replace(b"/0",b"/1",1),probes.replace(b"/0",b"/00",1),
+                       probes.replace(b"/0",b"/2",1),probes.replace(b"/0",b"0",1),
+                       probes.replace(b"\0/",b"/",1),probes.replace(b"\0/",b"\0\0/",1)):
+            verify(prefix+broken+listing,raw=True)
+        verify(wide+listing,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n",raw=True)
         for broken in (listing[:-1],listing+b"\0",listing.replace(b".note",b"x.c100"),
                        listing.replace(b"b.c100",b"a.c100"),listing.replace(b"a.c100",b"ab.c100"),
-                       listing.replace(b"b.c100",b"b.c100.c100"),final):
-            verify(rows+broken,raw=True)
+                       listing.replace(b"b.c100",b"b.c100.c100"),b"/0\0"+listing,
+                       listing.replace(b".note",b".note/0"),final):
+            verify(wide+broken,raw=True)
         verify(rows+final,1,b"OK tests/a.c100\nChecked 2 project roots, 1 failure\n")
         for listing in (final[:-1],b"a.c100\n\0",b"a.c100\nc.c100\n\0",b"b.c100\na.c100\n\0"):
             verify(rows+listing)
@@ -306,21 +322,25 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         def tested(data, status=2, summary=b"", timeout=5):
             verify(data,status,summary,timeout,raw=True,role="J")
         entries = b"\0J(2\0"+a+b"a.c100\0"+b+b"b.c100\0\0"
-        test_rows = entries+a+b+b"\0"
+        test_rows = entries+probes
         listing = b"b.c100\0.ignore\0a.c100\0\0"
         pair = test_rows+listing
         tested(pair+b"0 0 \0",0,b"2 passed, 0 failed, 0 errors\n")
         tested(pair+b"1 3 \0",1,b"0 passed, 2 failed, 0 errors\n")
         tested(pair+b"101 2 \0",2,b"0 passed, 1 failed, 1 errors\n")
         for invalid in (pair[:-1],pair+b"\0",pair.replace(b"(",b")",1),
-                        pair.replace(a,b,1),entries+b+a+b"\0"+listing,
+                        pair.replace(a,b,1),entries+pb+pa+b"\0"+listing,
                         pair.replace(b".ignore",b"extra.c100"),
                         pair.replace(b"a.c100",b"bad.c100",1),
-                        pair.replace(b"a.c100",b"b.c100"),rows+listing):
+                        pair.replace(b"a.c100",b"b.c100"),wide+listing,
+                        pair.replace(b"/0",b"/1",1),pair.replace(b".ignore",b"/0")):
             tested(invalid+b"0 0 \0")
         for suffix in (b"",b"0 \0",b"0 0 ",b"00 0 \0",b"0 0 1 \0",b"0 256 \0",b"0 0 \0+"):
             tested(pair+suffix)
-        unresolved = pair.replace(a,b"0304"+a[4:])
+        stale = b"0304"+a[4:]
+        unresolved = entries.replace(a,stale)+observed(b"a.c100",stale)+pb+b"\0"+listing
+        tested(unresolved.replace(b"/1",b"/0",1)+b"1 0 \0")
+        tested(unresolved.replace(b"\2",b"\1",1)+b"1 0 \0")
         tested(unresolved+b"0 0 \0")
         tested(unresolved+b"1 0 \0",1,b"1 passed, 1 failed, 0 errors\n")
         verify(pair+b"0 0 \0",raw=True)
@@ -338,13 +358,14 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         # ignored non-test entries after two full-width snapshot passes.
         raw = b"\0".join(reversed(roots))+b"\0"+b"".join(
             f"{i:05}".encode()+b"x"*250+b"\0" for i in range(12288))
-        rows = b"\0C+4096\0"+reports+b"\0"+record*4096+b"\0"
+        final_probes = b"".join(observed(name,record,b")") for name in roots)
+        rows = b"\0C+4096\0"+reports+b"\0"+final_probes+b"\0"
         assert len(raw)==4194304
         verify(rows+raw[:-2]+b"\0\0",0,summary+b"Checked 4096 project roots, 0 failures\n",
                timeout=30,raw=True)
         verify(rows+raw+b"\0",timeout=30,raw=True)
         tests = b"".join(record+name+b"\0" for name in roots)
-        tests = b"\0J)4096\0"+tests+b"\0"+record*4096+b"\0"
+        tests = b"\0J)4096\0"+tests+b"\0"+final_probes+b"\0"
         tested(tests+raw[:-2]+b"\0\0"+b"255 "*4096+b"\0",2,
                b"0 passed, 0 failed, 4096 errors\n",timeout=30)
 
@@ -362,6 +383,8 @@ case "$2" in
     '('|')')
         case $FAULT in
             noprobe) exit 0 ;;
+            mismatch) "$real" "$@"; exit 1 ;;
+            forge) "$real" "$@"; printf '\000/0\000\000.note'; exit 1 ;;
             swap_probe) exec "$real" "$1" "$2" "wrong.c100" "$4" "$5" ;;
         esac
         exec "$real" "$@" ;;
@@ -380,7 +403,7 @@ case $FAULT in
 esac
 """)
             worker.chmod(0o700)
-            for fault in ("silent","swap","append","noprobe","swap_probe","add"):
+            for fault in ("silent","swap","append","noprobe","swap_probe","mismatch","forge","add"):
                 offline.update(FAULT=fault,LATE=str(late))
                 assert not run(*args,status=2).stdout
             assert late.exists()

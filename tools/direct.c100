@@ -3181,11 +3181,32 @@ i32 suiteReceipt() {
 
 struct RootList { i32 count; i32 bank; i32 next; };
 
+// A final probe echoes mode and name, then a graph verdict, stamp
+// and LF. The adapter appends NUL slash exit NUL. Match the first
+// pass directly, including the already validated decimal/hex fields.
+// A resolved graph can still have failed the semantic check.
+i32 suiteProbe(i32 p,i32 name,i32 stop,i32 width,i32 mode) {
+    i32 end=limit(name);
+    if (io_read(p)!=mode || !sameRange(name,end,p+1)) { return -1; }
+    i32 mark=p+1+end-name;
+    if (!sameRange(stop-width,stop,mark+1)) { return -1; }
+    i32 tail=mark+1+width;
+    if (io_read(tail)!=10 || io_read(tail+1)!=0 || io_read(tail+2)!=47 || io_read(tail+4)!=0) { return -1; }
+    if (scheduleText(stop-width,101455920)==stop-width+4) {
+        if (io_read(mark)!=1 || io_read(tail+3)!=48) { return -1; }
+    } else {
+        if (io_read(mark)!=2 || io_read(tail+3)!=49) { return -1; }
+    }
+    return tail+5;
+}
+
 // NUL C mode count NUL, then one snapshot, status and terminated
 // name per root. Compare an equally ordered probe pass and a fresh
-// catalogue. The wide channel receives the raw listing after both
-// passes (at most 746 bytes per root), the narrow one a sorted LF
-// list. Keep receipt names in bank 2, independent of the merge runs.
+// catalogue. The wide channel receives raw probes and a raw listing.
+// At most 501 + 506 + 4 bytes per root including test outcomes leave
+// room for a full 4 MiB listing. The narrow channel accepts compact
+// stamps and a sorted LF list. Keep receipt names in bank 2,
+// independent of the merge runs.
 // A broken producer must never leave a successful prefix on the screen.
 // NUL J uses probe modes on both passes. Its first pass contains
 // names without check verdicts. Test statuses follow the final raw
@@ -3226,10 +3247,16 @@ i32 suiteResults(bool testing) {
     p=p+1;
     i=0;
     while (i<n) {
-        i32 stop=io_get(2,i);
+        i32 name=io_get(2,i);
+        i32 stop=name;
         if (!testing) { stop=stop-1; }
-        if (!sameRange(stop-width,stop,p)) { return 2; }
-        p=p+width;
+        if (io_mode()==127) {
+            p=suiteProbe(p,name,stop,width,40+mode%2);
+            if (p<0) { return 2; }
+        } else {
+            if (!sameRange(stop-width,stop,p)) { return 2; }
+            p=p+width;
+        }
         i=i+1;
     }
     if (io_read(p)!=0) { return 2; }
@@ -3300,8 +3327,15 @@ RootList sortedRoots(i32 p,i32 suffix) {
     i32 n=0;
     i32 seen=0;
     while (io_read(p)!=0) {
-        i32 end=limit(p);
-        if (end<0 || end-p>255 || seen==16384) { return bad; }
+        // Even ignored directory entries cannot contain slash. A
+        // worker injecting a fake end of probes must never turn the
+        // adapter's real /status trailer into an ignored filename.
+        i32 end=p;
+        while (io_read(end)>0) {
+            if (io_read(end)==47 || end-p>=255) { return bad; }
+            end=end+1;
+        }
+        if (io_read(end)!=0 || seen==16384) { return bad; }
         if (suffix!=0) {
             // A lock inventory covers every entry, including hidden files.
             if (end-p<=10 || triple(end-5,end)!=46108111 || triple(end-2,end)!=99107000) { return bad; }

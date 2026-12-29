@@ -695,6 +695,25 @@ rejected roots it also requires the same failure code if resolution
 or lock verification failed. This detects a dependency edit even
 when the first diagnostic would be unchanged.
 
+For suite checks and single-backend tests, the final probes stream
+straight to the C100 planner that checks the refreshed directory listing.
+It binds each reply to the expected ordered name, lock mode, graph
+verdict, snapshot and worker exit status. The adapter prefixes each
+observed exit status with a slash. The planner rejects a slash anywhere
+in a directory entry, including ignored entries, so an injected end of
+probes cannot make a worker exit look like a filename. Each first-pass
+test probe still has to pass validation before any test starts.
+
+On Linux x86-64, a locked suite of eight roots calling the same
+imported function that returns zero used 28 successful `execve` calls for
+`check --project app --locked pins` and 52 for
+`test --project app --locked pins` with empty `PATH`. At `a49ede0b` the
+same commands used 36 and 60. Both versions ran `c100-ir --check-json`
+16 times per command and produced identical output. Over ten alternating
+runs per version on one busy CPU, median wall times fell from 435 to
+233 ms for checks and from 620 to 543 ms for tests. Host load varied
+considerably. The repeatable saving is one planner launch per root.
+
 The Linux x86-64 adapter exposes the first 30 words of the existing
 `fstat` buffer to the checker. C100 selects device, inode, size,
 modification time and change time for the source (fd 0) and any
