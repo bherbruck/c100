@@ -26299,6 +26299,43 @@ IvRange ivPoint(i32 ref) {
     return IvRange{lo:1,hi:0};
 }
 
+// If hi-lo >= step on this path, lo is at most MAX-step and hi
+// is at least MIN+step. Compare exact retained terms of the same
+// signed type. The subtraction keeps its own overflow obligation.
+// step is bounded by UINT32_MAX+1, so both endpoint adjustments fit
+// in i64, including for the widest signed type.
+IvRange ivSeparated(i32 lo,i32 hi,i64 step,i32 ref,IvRange r) {
+    if (step<=0 || (lo!=ref && hi!=ref) || ivTerm(lo,0)!=IV_VAR ||
+        ivTerm(hi,0)!=IV_VAR || ivTerm(lo,4)!=ivTerm(hi,4)) { return r; }
+    i32 ty=ivTerm(ref,4);
+    if (integerWidth(ty)>=0) { return r; }
+    i64 lower=ivSignedMin(ty)+step;
+    i64 upper=cast<i64>(literalLimit(ty,0))-step;
+    if (lo==ref && upper<r.hi) { r.hi=upper; }
+    if (hi==ref && lower>r.lo) { r.lo=lower; }
+    return r;
+}
+
+// Read a <= b or a < b. Strict integer inequalities add one unit.
+// Only small literal bounds can shift the two endpoints.
+IvRange ivSignedOrder(i32 a,i32 b,bool strict,i32 ref,IvRange r) {
+    i64 step=0;
+    if (strict) { step=1; }
+    if (ivTerm(b,0)==45) {
+        i64 n=ivSmallConstant(a);
+        if (n!=IV_ABSENT) {
+            return ivSeparated(ivTerm(b,2),ivTerm(b,1),step+n,ref,r);
+        }
+    }
+    if (ivTerm(a,0)==45) {
+        i64 n=ivSmallConstant(b);
+        if (n!=IV_ABSENT) {
+            return ivSeparated(ivTerm(a,1),ivTerm(a,2),step-n,ref,r);
+        }
+    }
+    return ivSeparated(a,b,step,ref,r);
+}
+
 // Intersect the input type with comparisons on the same value. Negative
 // branches reverse ordering and strictness. A disjunction on a true path
 // need not establish either side individually.
@@ -26314,7 +26351,10 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth) {
         r=ivSignedFact(a,yes,ref,r,depth+1);
         return ivSignedFact(b,yes,ref,r,depth+1);
     }
-    if ((op!=60 && op!=LE && (op!=EQ || !yes)) || (a!=ref && b!=ref)) { return r; }
+    if (op!=60 && op!=LE && (op!=EQ || !yes)) { return r; }
+    if (op==EQ || yes) { r=ivSignedOrder(a,b,op==60,ref,r); }
+    if (op==EQ || !yes) { r=ivSignedOrder(b,a,op==LE,ref,r); }
+    if (a!=ref && b!=ref) { return r; }
     i32 other=a;
     if (a==ref) { other=b; }
     IvRange point=ivPoint(other);
@@ -26393,7 +26433,8 @@ IvRange ivLimits(i32 ref,i32 depth) {
     IvRange point=ivPoint(ref);
     if (point.lo<=point.hi) { return point; }
     i32 op=ivTerm(ref,0);
-    if (op==IV_VAR && ivTerm(ref,1)>=0 && integerWidth(ivTerm(ref,4))<0) {
+    if (op==IV_VAR && (ivTerm(ref,1)>=0 || ivTerm(ref,1)== -7) &&
+        integerWidth(ivTerm(ref,4))<0) {
         return ivSignedInput(ref,ivTerm(ref,4));
     }
     if (op==IV_VAR && ivTerm(ref,1)== -5) {

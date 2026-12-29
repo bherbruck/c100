@@ -517,6 +517,79 @@ def signed_ranges(path, report, cli, zero):
         f: (v, actual.get(f)) for f, v in expected.items() if actual.get(f) != v}
 
 
+def signed_distances(path, report, cli, zero):
+    """A distance fact applies only to the two values that established it."""
+    forms = (
+        ("x<y", lambda x, y: x < y),
+        ("!(y<=x)", lambda x, y: not y <= x),
+        ("x<=y", lambda x, y: x <= y),
+        ("x==y", lambda x, y: x == y),
+        ("y-x>=7", lambda x, y: y-x >= 7),
+        ("6<y-x", lambda x, y: 6 < y-x),
+        ("x-y<= -7", lambda x, y: x-y <= -7),
+        ("-6>x-y", lambda x, y: -6 > x-y),
+        ("y-x==7", lambda x, y: y-x == 7),
+        ("-7==x-y", lambda x, y: -7 == x-y),
+        ("!(y-x<7)", lambda x, y: not y-x < 7),
+        ("y-x!=7", lambda x, y: y-x != 7),
+        ("y-x>=7 || x==y", lambda x, y: y-x >= 7 or x == y),
+    )
+    source = "module distances;\n"
+    expected = {}
+    for text, predicate in forms:
+        # Ignore pairs that trap in the condition. The difference itself
+        # must still carry a separate unresolved overflow obligation.
+        pairs = [(x, y) for x in range(-128, 128) for y in range(-128, 128)
+                 if ("x-y" not in text or -128 <= x-y <= 127)
+                 and ("y-x" not in text or -128 <= y-x <= 127)
+                 and predicate(x, y)]
+        assert pairs
+        for delta in (1, 7, 8):
+            for op in ("x+", "y-"):
+                name = f"distance{len(expected)}"
+                source += f"i8 {name}(i8 x,i8 y){{if({text}){{return {op}{delta};}}return 0;}}\n"
+                safe = all(x+delta <= 127 if op == "x+" else y-delta >= -128 for x, y in pairs)
+                prior = ["unknown"] if "-" in text else []
+                expected[name] = prior + ["proved" if safe else "unknown"]
+    path.write_text(source)
+    direct = report(cli, path)
+    reference = report(zero, path)
+    assert sites(direct) == sites(reference) and occurrences(direct) == occurrences(reference)
+    actual = {}
+    for goal in direct["obligations"]:
+        assert goal["kind"] == "overflow"
+        actual.setdefault(goal["function"], []).append(goal["status"])
+    assert actual == expected, {f: (want, actual.get(f)) for f, want in expected.items()
+                                if actual.get(f) != want}
+
+    path.write_text("""module endpoints;
+        i32 keyword(i32 x,i32 y){i32 n=y-x;if(n==10 && x+9<y){return y-5;}return 0;}
+        i64 wide(i64 x,i64 y){if(x<y){return x+1;}return 0;}
+        i16 stale(i16 x,i16 y,i16 z){if(x<y){x=z;return x+1;}return 0;}
+        i32 unrelated(i32 x,i32 y,i32 z){if(y-x>=10){return z+9;}return 0;}
+        i8 narrow(i8 x,i16 y){if(cast<i16>(x)<y){return x+1;}return 0;}
+        i32 reversed(i32 x,i32 y){if(y-x>=10){return y+9;}return 0;}
+    """)
+    direct = report(cli, path, "--strict", status=1)
+    rows = {}
+    for goal in direct["obligations"]:
+        if goal["kind"] == "overflow":
+            rows.setdefault(goal["function"], []).append(goal["status"])
+    assert rows == {"keyword": ["unknown", "proved", "proved"], "wide": ["proved"],
+                    "stale": ["unknown"], "unrelated": ["unknown"]*2, "narrow": ["unknown"],
+                    "reversed": ["unknown"]*2}, rows
+    expired = report(cli, path, "--timeout", "0")
+    assert occurrences(expired) == occurrences(direct)
+    assert all(g["analysis"] == ("unsupported" if g["function"] == "stale" else "timeout")
+               for g in expired["obligations"])
+    for call in ("keyword -2147483648 1", "stale 1 2 32767", "unrelated 0 10 2147483647",
+                 "narrow 127 128", "reversed 0 2147483647"):
+        results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                   for cc in (cli, zero)]
+        assert all(p.returncode == 101 and p.stderr.startswith(b"T0001 at ") for p in results), results
+        assert results[0].stderr == results[1].stderr
+
+
 def signed_divisions(path, report, cli, zero):
     """Discharge / and % independently and preserve the checked continuations."""
     import itertools
@@ -1262,6 +1335,7 @@ def exercise(folder, cli, zero):
     byte_offsets(path, report, cli)
     unsigned_bounds(path, report, cli, zero)
     signed_ranges(path, report, cli, zero)
+    signed_distances(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
     # A verified interval justifies both endpoints, not an arbitrary
@@ -2053,6 +2127,70 @@ def exercise(folder, cli, zero):
     print("Standalone obligation inventory, strict and zero budgets, typed sites, formulas and locked imports passed")
 
 
+def tooling_report(cli, zero, baseline):
+    """Compare tool inventories, retaining differences in path multiplicity."""
+    paths = sorted((ROOT/"tools").rglob("*.c100")) + [ROOT/"compiler/build.c100"]
+    compilers = {"stageZero": zero, "standalone": cli}
+    if baseline:
+        compilers["baseline"] = baseline
+    counts = {name: Counter() for name in compilers}
+    changes = Counter()
+    files = {}
+
+    def proofs(doc):
+        return occurrences({"obligations": [g for g in doc["obligations"] if g["status"] == "proved"]})
+
+    with TemporaryDirectory() as tmp:
+        # Only rounding imports a local tool. Exposing the checkout as
+        # the project root would also shadow the installed std directory.
+        imports = Path(tmp)/"tools"
+        imports.mkdir()
+        (imports/"ieee.c100").write_bytes((ROOT/"tools/ieee.c100").read_bytes())
+        for path in paths:
+            reports = {}
+            for name, compiler in compilers.items():
+                args = ["--root", tmp] if path == ROOT/"tools/rounding.c100" else []
+                result = subprocess.run([compiler, "prove", path, "--json", *args], cwd=ROOT,
+                                        capture_output=True, timeout=90)
+                assert result.returncode == 0, (path, name, result.stderr[:300], result.stdout[:300])
+                data = json.loads(result.stdout)
+                if name != "stageZero":
+                    checks.check_graph(data)
+                tally = data["inventory"]["symbolic"]
+                assert tally == checks.tally(data["obligations"])
+                counts[name].update(tally)
+                counts[name]["selected"] += data["inventory"]["siteCounts"]["selected"]
+                reports[name] = data
+            cold = reports["stageZero"]
+            new = reports["standalone"]
+            # Both must select the same operations, even when their
+            # branch traversal generates different numbers of checks.
+            def selected(doc):
+                return Counter(row[:-1] for row in sites(doc).elements())
+            assert selected(cold) == selected(new), (path, selected(cold)-selected(new),
+                                                     selected(new)-selected(cold))
+            for established, peer in ((cold, new), (new, cold)):
+                denied = occurrences({"obligations": [g for g in peer["obligations"]
+                                                      if g["status"] == "refuted"]})
+                overlap = proofs(established) & denied
+                assert not overlap, (path, "proved and refuted", overlap)
+            delta = {
+                "stageZeroOnly": sum((occurrences(cold)-occurrences(new)).values()),
+                "standaloneOnly": sum((occurrences(new)-occurrences(cold)).values()),
+                "stageZeroOnlyProved": sum((proofs(cold)-proofs(new)).values()),
+                "standaloneOnlyProved": sum((proofs(new)-proofs(cold)).values()),
+            }
+            if baseline:
+                old = reports["baseline"]
+                delta.update(gained=sum((proofs(new)-proofs(old)).values()),
+                             lost=sum((proofs(old)-proofs(new)).values()))
+            changes.update(delta)
+            if any(delta.values()):
+                files[str(path.relative_to(ROOT))] = delta
+    print(json.dumps({"tree": "tools and bootstrap coordinator", "entries": len(paths),
+                      "totals": counts, "changes": changes, "files": files}, indent=2))
+
+
 def coverage(cli, zero, baseline, tree='examples'):
     """Compare symbolic decisions only where every compiler issued an inventory."""
     compilers = {"after": cli, "stageZero": zero}
@@ -2143,6 +2281,7 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
     parser.add_argument("--examples", action="store_true", help="compare all example sites and occurrences")
+    parser.add_argument("--tools", action="store_true", help="compare tool and coordinator proof inventories")
     parser.add_argument("--benchmarks", action="store_true", help="also compare standalone benchmark proofs")
     parser.add_argument("--baseline", type=Path, help="compare example coverage with an earlier installation")
     args = parser.parse_args()
@@ -2152,3 +2291,5 @@ if __name__ == "__main__":
         coverage(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve() if args.baseline else None)
     if args.benchmarks:
         coverage(args.cli.resolve(), args.zero.resolve(), None, "bench")
+    if args.tools:
+        tooling_report(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve() if args.baseline else None)
