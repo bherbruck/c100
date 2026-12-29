@@ -5790,6 +5790,145 @@ i32 plain(){return 9;}
         assert run("status", *project, *task, status=1).stderr == b"E0301 at [14,28) (imported module)\n"
 
 
+def discovery_metadata(folder):
+    """Compare capabilities, ownership and higher-order signatures in a small installation."""
+    import json
+    import shutil
+
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+        home = Path(tmp)
+        for directory in ("bin", "std", "examples", "tools"):
+            (home / directory).mkdir()
+        for tool in ("c100", "c100-ir", "c100-plan"):
+            shutil.copy(folder / "bin" / tool, home / "bin" / tool)
+        shutil.copy(BUILD / "c100", home / "bin/reference")
+        for source in ("discover.c100", "rounding.c100", "ieee.c100"):
+            shutil.copy(BUILD.parent / "tools" / source, home / "tools")
+        env = {"PATH": "", "C100_LLC": "/missing", "C100_LD": "/missing", "C100_OPT": "/missing"}
+
+        def compare(*args, plain=False, status=0):
+            outputs = []
+            for tool in ("reference", "c100"):
+                command = [home / "bin" / tool, *args]
+                if not plain:
+                    command.append("--json")
+                r = subprocess.run(command, cwd="/", env=env, capture_output=True, timeout=30)
+                assert (r.returncode, r.stderr) == (status, b""), (command, r)
+                outputs.append(r.stdout if plain else json.loads(r.stdout))
+            assert outputs[0] == outputs[1], (args, outputs)
+            return outputs[1]
+
+        jobs = home / "std/jobs.c100"
+        demo = home / "examples/demo.c100"
+        # A valid library can have exports but no known capability prefix.
+        jobs.write_text("module std.jobs; pub #effects(foreign) i32 answer(){return 42;}")
+        demo.write_text("module demo; import std.jobs; i32 main(){return jobs.answer();}")
+        assert b"core" not in compare("capabilities", plain=True).splitlines()
+        assert compare("capabilities")["capabilities"] == []
+        assert compare("describe", "std.jobs.answer")["capabilities"] is None
+        shutil.copy(BUILD.parent / "std/proof.c100", home / "std")
+        jobs.write_text("""module std.jobs;
+pub i32 answer(){return 42;}
+pub async i32 quick(){return 42;}
+pub async i32 tick(){await yield_now();return 42;}
+pub async i32 input(){auto data=await read_byte();return 42;}
+pub #effects(external) i32 wide(){return 42;}
+pub async i32 unsafe_call(){if(cancelled()){return 0;}return wide();}
+pub type Poll=fn() -> i32 #effects(external);
+pub async i32 indirect(Poll action){if(cancelled()){return 0;}return action();}
+pub async i32 observed(){if(cancelled()){return 0;}return 42;}
+pub f64 product(f64 x,f64 y)
+    #requires(finite(x) && finite(y))
+    #requires(abs(x) <= 1000.0 && abs(y) <= 1000.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - real(x) * real(y)) <= rational(1, 1000000000))
+{return x*y;}
+pub own i32* create(){return alloc(42);}
+pub void consume(own i32* value){free(value);}
+""")
+        ops = home / "std/ops.c100"
+        ops.write_text("""module std.ops;
+pub enum Failure{Bad, Gone};
+pub type Item=i32;
+pub type Work=fn_ref(Item item) -> Result<Item, Failure> #pure #requires(item > 0);
+pub type Async=async fn(i32) -> i32;
+pub type Allocator=fn() -> Option<i32> #effects(alloc);
+pub type View=fn(i32*,mut i32*,own i32*) -> Item;
+pub i32 load(i32* value){return *value;}
+pub void update(mut i32* value){*value=42;}
+pub Result<Item,Failure> run(Work operation,Item n){return operation(n);}
+pub i32 callback(View operation,Allocator make, Async job){return 42;}
+pub i32 apply(fn(i32 x) -> i32 #pure #requires(x>0) #ensures(result==x) operation)
+    #ensures(result==42){return operation(42);}
+pub type Pair=fn(i32,i32)->i32;
+pub type Nested=fn(Pair) -> Result<Pair,Pair>;
+pub i32 nested(Nested operation){return 42;}
+""")
+        report = compare("search", "std")
+        rows = {row["id"]: row for row in report["matches"]}
+        for name in ("quick", "tick"):
+            assert rows["std.jobs." + name]["capabilities"] == ["core", "alloc", "async"]
+        assert rows["std.jobs.input"]["capabilities"] == ["core", "alloc", "async", "io"]
+        assert rows["std.jobs.unsafe_call"]["capabilities"] is None
+        assert rows["std.jobs.indirect"]["capabilities"] is None
+        assert rows["std.jobs.observed"]["capabilities"] == ["core", "alloc", "async"]
+        assert rows["std.jobs.product"]["ensures"][-1].endswith("rational(1, 1000000000)")
+        assert rows["std.jobs.create"]["resultMode"] == "own"
+        assert rows["std.jobs.consume"]["modes"] == ["own"]
+        assert rows["std.ops.load"]["modes"] == ["shared"]
+        assert rows["std.ops.update"]["modes"] == ["exclusive"]
+        borrowed = rows["std.ops.run"]["parameters"][0]
+        assert borrowed["mode"] == "shared" and borrowed["callable"]["requires"] == ["item > 0"]
+        assert borrowed["callable"]["representation"] == "fn_ref" and borrowed["callable"]["size"] == 16
+        assert borrowed["callable"]["errors"] == ["std.ops.Failure.Bad", "std.ops.Failure.Gone"]
+        view, make, job = [p["callable"] for p in rows["std.ops.callback"]["parameters"]]
+        assert view["modes"] == ["shared", "exclusive", "own"] and view["result"] == "Item"
+        assert make["errors"] == ["None"] and make["effects"] == ["alloc"]
+        assert job["kind"] == "async" and job["allocation"] == "required"
+        nested = rows["std.ops.nested"]["parameters"][0]["callable"]
+        assert nested["errors"] == ["fn(i32,i32)->i32"]
+        apply = compare("describe", "std.ops.apply")
+        assert apply["requires"] == [] and apply["ensures"] == ["result==42"]
+        slot = apply["parameters"][0]["callable"]
+        assert slot["effects"] == [] and slot["requires"] == ["x>0"] and slot["ensures"] == ["result==x"]
+        assert compare("capabilities", plain=True).splitlines()[1:5] == [b"alloc", b"async", b"core", b"io"]
+        assert compare("examples", "std.jobs")["examples"][0]["id"] == "examples/demo.c100"
+        arm = ("--target", "aarch64-linux-gnu")
+        available = compare("search", "std", *arm)["matches"]
+        assert {row["id"] for row in available if not row["id"].startswith("std.proof.")} == {
+            "std.ops.apply", "std.ops.callback", "std.ops.load", "std.ops.run", "std.ops.nested"}
+        compare("describe", "std.jobs.input", *arm, status=1)
+
+        # Corrupt a real compiler frame. A bad mode, callback kind or
+        # incomplete extension cannot publish even the preceding rows.
+        raw = subprocess.run(
+            ["/bin/sh", "-c", 'exec bin/c100-ir --document 0 C < std/ops.c100 3< . 4< .'],
+            cwd=home, env=env, capture_output=True, check=True, timeout=30).stdout
+
+        def render(frame, expected):
+            prefix = b"search\0std\0--json\0\0x86_64-pc-linux-gnu\0M\0"
+            r = subprocess.run([home / "bin/c100-plan", "--document", "0"],
+                               input=prefix + frame + b"Z\0", cwd="/", env=env,
+                               capture_output=True, timeout=30)
+            assert (r.returncode, r.stderr) == (expected, b""), r
+            assert bool(r.stdout) == (expected == 0)
+
+        render(raw, 0)
+        modes = b"000123\0"
+        assert raw.count(modes) == 1
+        for bad in (b"000923\0", b"200123\0", b"020123\0", b"00\0"):
+            render(raw.replace(modes, bad), 2)
+        render(raw.split(modes)[0] + modes + b"unknown\n\0", 2)
+        render(raw[:-4], 2)
+
+        # The promised bound alone changes the callback interface.
+        ops.write_text(ops.read_text().replace("#effects(alloc)", "#pure"))
+        changed = compare("describe", "std.ops.callback")
+        assert changed["indexRevision"] != report["indexRevision"]
+        assert changed["parameters"][1]["callable"]["effectSummary"] == {
+            "version": 2, "declared": [], "inferred": "unknown", "published": []}
+
+
 def discovery_commands(folder):
     """Compare offline checked profiles, including graph revisions and all row metadata."""
     import json
@@ -8646,6 +8785,7 @@ if __name__ == "__main__":
         callback_bench_commands(folder, BUILD / "c100")
         imported_type_errors(folder, BUILD / "c100")
         identity_commands(folder)
+        discovery_metadata(folder)
         discovery_commands(folder)
         project_bindings(folder)
         source_limits(folder)

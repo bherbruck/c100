@@ -6860,7 +6860,9 @@ void separated(i32 first,i32 end) {
     renderByte(91);
     while (first<end) {
         i32 p=first;
-        while (p<end && io_read(p)!=44) { p=p+1; }
+        // Only comma-space separates alternatives. Resolved types
+        // can contain commas inside callback and Result parameters.
+        while (p<end && (io_read(p)!=44 || io_read(p+1)!=32)) { p=p+1; }
         quote(first,p); first=p+2;
         if (first<end) { renderByte(44); }
     }
@@ -6926,41 +6928,24 @@ void effects(i32 f) {
 void discoveryMode(i32 c) {
     if (c==49) { /* "shared" */ lit(19583604207794594); return; }
     if (c==50) { /* "exclusive" */ lit(8562415666223526562); lit(4453); return; }
+    if (c==51) { /* "own" */ lit(9359456162); return; }
     /* "value" */ lit(153035549997858);
-}
-void callback(i32 f) {
-    i32 i=discoveryPos(f)+2;
-    /* ,"callable":{"kind":"sync","representation":"thin","callingConvention":"c100", */ lit(7837819602090905900); lit(7268149379430519141); lit(3190113654983400738); lit(7983702565988170018); lit(2482762637759033588); lit(7045469721836811380); lit(8565211104498316908); lit(2482762637759035237); lit(1521056749795);
-    /* "effectSummary":{"version":2,"declared":"unknown","inferred":"unknown","published":"unknown"}, */ lit(8477976950908498594); lit(2519457329210488557); lit(4198968380092101366); lit(8269650283765208626); lit(7987058803642774117); lit(7412262061744045039); lit(8450135082839882085); lit(2474881340571104750); lit(7263078725709249264); lit(8637828626725248290); lit(94327150);
-    /* "effects":"unknown","allocation":"unknown","modes":[ */ lit(2515211044269961890); lit(7993818380318363962); lit(7045810590277211682); lit(7992352024527893748); lit(7873612760607356779); lit(402224466981487);
-    while (i<discoveryStop(f) && io_read(i)!=58) {
-        discoveryMode(io_read(i)); i=i+1;
-        if (io_read(i)!=58) { renderByte(44); }
-    }
-    /* ],"result": */ lit(8419998053532472925); lit(7458); quote(i+1,discoveryStop(f));
-    /* ,"typeArguments":[],"errors":[],"resultMode":"value","requires":[],"ensures":[], */ lit(7486397854273835308); lit(6590045671072036597); lit(8351291740038665821); lit(8343983817198329122); lit(4198928421247334005); lit(2474881030790085410); lit(2515145590073750258); lit(8495965011751431610); lit(25181958654718706);
-    /* "size":8,"alignment":8,"captures":[]} */ lit(3202315617358739874); lit(7983676483979391138); lit(8125493264495055220); lit(6752840977301158644); lit(125);
 }
 void allocation(i32 f) {
     if (discoveryHead(f)==117) { /* "unknown" */ lit(2512409903385787042); }
     else { if (discoveryHead(f)==97) { /* "possible" */ lit(7339050240243922978); lit(34); } else { /* "none" */ lit(1195575605026); } }
 }
-void apiFields(i32 r,i32 target) {
-    i32 effective=r+7;
-    if (discoveryHead(effective)==117) { effective=r+8; }
-    i32 pre=r+12;
-    i32 post=afterList(pre);
-    i32 args=afterList(post);
-    bool task=io_read(discoveryPos(r+6))==49;
-    i32 cap=io_read(discoveryPos(r+6)+2)-48;
-    /* "id": */ lit(15642211490); stringField(r);
-    /* ,"revision":" */ lit(8058012098329612588); lit(72257902); graphId(io_get(4,r)+1);
-    /* ","public":true,"start": */ lit(7193289942784054818); lit(8305960628806032674); lit(2002236780788); plain(r+1);
-    /* ,"end": */ lit(256282004640044); plain(r+2);
-    /* ,"signature": */ lit(8496471114988179756); lit(122204914); stringField(r+3);
-    /* ,"kind": */ lit(32804096603509036); if (task) { /* "async" */ lit(152964979028130); } else { /* "sync" */ lit(1195038898594); }
-    /* ,"representation":"thin","callingConvention":"c100","effectSummary":{"version":2,"declared": */ lit(7343004392460423468); lit(4198968380093921902); lit(7153036820198603298); lit(7989121026921018977); lit(4198968380094132982); lit(7297151991511019938); lit(7916156749704950630); lit(7344398867806189921); lit(3198937920031062514); lit(7263122088485548578); lit(7458);
-    effects(r+7); /* ,"inferred": */ lit(7342498167769420076); lit(954724); effects(r+8);
+// Function rows and callback slots share the same callable schema.
+// A slot has only a declared bound, never an inferred body.
+void discoveryCallable(bool task,bool borrowed,i32 bound,i32 inferredSlot) {
+    i32 effective=bound;
+    if (inferredSlot!=0 && discoveryHead(bound)==117) { effective=inferredSlot; }
+    /* "kind": */ lit(256282004714914); if (task) { /* "async" */ lit(152964979028130); } else { /* "sync" */ lit(1195038898594); }
+    if (borrowed) { /* ,"representation":"fn_ref" */ lit(7343004392460423468); lit(4198968380093921902); lit(19592400296719138); }
+    else { /* ,"representation":"thin" */ lit(7343004392460423468); lit(4198968380093921902); lit(1197980924450); }
+    /* ,"callingConvention":"c100","effectSummary":{"version":2,"declared": */ lit(7484322215714410796); lit(8058016663647008707); lit(2477192611560853870); lit(6046521404279050540); lit(8895888885880157941); lit(2512374514211978018); lit(7050824120502262074); lit(15642211058);
+    effects(bound); /* ,"inferred": */ lit(7342498167769420076); lit(954724);
+    if (inferredSlot==0) { /* "unknown" */ lit(2512409903385787042); } else { effects(inferredSlot); }
     /* ,"published": */ lit(7559194556877246764); lit(122204773); effects(effective);
     /* },"effects": */ lit(8414860688772077181); lit(954739); effects(effective);
     if (task) {
@@ -6972,24 +6957,62 @@ void apiFields(i32 r,i32 target) {
         /* ,"allocation": */ lit(8413726303636181292); lit(15642376169); allocation(effective);
     }
     /* ,"modes":[ */ lit(4198990025376616748); lit(91);
+}
+void discoveryTags(i32 tag,i32 mode) {
+    /* ,"typeArguments":[] */ lit(7486397854273835308); lit(6590045671072036597); lit(93);
+    if (!empty(tag)) {
+        /* ,"family": */ lit(2518553767913820460); lit(58);
+        if (empty(tag+1)) { /* "Option" */ lit(19627925894342562); }
+        else { /* "Result" */ lit(19654214313142562); }
+        /* ,"successType": */ lit(8351810190139248940); lit(2002205293780); stringField(tag);
+        if (!empty(tag+1)) { /* ,"errorType": */ lit(8766761896752271660); lit(122204912); stringField(tag+1); }
+    }
+    /* ,"errors": */ lit(2515202664008601900); lit(58);
+    if (empty(tag+2)) { /* [] */ lit(11995); }
+    else { separated(discoveryPos(tag+2)+20,discoveryStop(tag+2)-1); }
+    /* ,"resultMode": */ lit(5614215975713673516); lit(15642227311); discoveryMode(mode);
+}
+i32 nextParameter(i32 p) {
+    if (discoveryStop(p+2)>discoveryPos(p+2)+1) { return afterList(afterList(p+8)); }
+    return p+3;
+}
+void callback(i32 f) {
+    i32 start=discoveryPos(f);
+    bool borrowed=io_read(start)==49;
+    /* ,"callable":{ */ lit(7837819602090905900); lit(258904421);
+    discoveryCallable(io_read(start+1)==49,borrowed,f+1,0);
+    i32 i=start+3;
+    while (i<discoveryStop(f)) {
+        if (i!=start+3) { renderByte(44); }
+        discoveryMode(io_read(i)); i=i+1;
+    }
+    /* ],"result": */ lit(8419998053532472925); lit(7458); stringField(f+2);
+    discoveryTags(f+3,io_read(start+2));
+    /* ,"requires": */ lit(7342459138040697132); lit(954739); discoveryStrings(f+6);
+    /* ,"ensures": */ lit(8343986688151343404); lit(7458); discoveryStrings(afterList(f+6));
+    if (borrowed) { /* ,"size":16 */ lit(3563626242043072812); lit(54); } else { /* ,"size":8 */ lit(4068029400308568364); }
+    /* ,"alignment":8,"captures":[]} */ lit(7339665895336726828); lit(7045469727632177774); lit(6590045667054156400); lit(16093);
+}
+void apiFields(i32 r,i32 target) {
+    i32 pre=r+12;
+    i32 post=afterList(pre);
+    i32 args=afterList(post);
+    bool task=io_read(discoveryPos(r+6))==49;
+    i32 cap=io_read(discoveryPos(r+6)+2)-48;
+    /* "id": */ lit(15642211490); stringField(r);
+    /* ,"revision":" */ lit(8058012098329612588); lit(72257902); graphId(io_get(4,r)+1);
+    /* ","public":true,"start": */ lit(7193289942784054818); lit(8305960628806032674); lit(2002236780788); plain(r+1);
+    /* ,"end": */ lit(256282004640044); plain(r+2);
+    /* ,"signature": */ lit(8496471114988179756); lit(122204914); stringField(r+3);
+    renderByte(44); discoveryCallable(task,false,r+7,r+8);
     i32 p=args;
     while (!empty(p)) {
         if (p!=args) { renderByte(44); }
-        discoveryMode(discoveryHead(p+2)); p=p+3;
+        discoveryMode(discoveryHead(p+2)); p=nextParameter(p);
     }
     /* ],"result": */ lit(8419998053532472925); lit(7458); stringField(r+5);
-    /* ,"typeArguments":[] */ lit(7486397854273835308); lit(6590045671072036597); lit(93);
-    if (!empty(r+9)) {
-        /* ,"family": */ lit(2518553767913820460); lit(58);
-        if (empty(r+10)) { /* "Option" */ lit(19627925894342562); }
-        else { /* "Result" */ lit(19654214313142562); }
-        /* ,"successType": */ lit(8351810190139248940); lit(2002205293780); stringField(r+9);
-        if (!empty(r+10)) { /* ,"errorType": */ lit(8766761896752271660); lit(122204912); stringField(r+10); }
-    }
-    /* ,"errors": */ lit(2515202664008601900); lit(58);
-    if (empty(r+11)) { /* [] */ lit(11995); }
-    else { separated(discoveryPos(r+11)+20,discoveryStop(r+11)-1); }
-    /* ,"resultMode":"value","requires": */ lit(5614215975713673516); lit(7837346454939726447); lit(8494799976101622517); lit(2002234472809); discoveryStrings(pre);
+    discoveryTags(r+9,io_read(discoveryPos(r+6)+3));
+    /* ,"requires": */ lit(7342459138040697132); lit(954739); discoveryStrings(pre);
     /* ,"ensures": */ lit(8343986688151343404); lit(7458); discoveryStrings(post);
     /* ,"size":8,"alignment":8,"captures":[],"parameters":[ */ lit(4068029400308568364); lit(7339665895336726828); lit(7045469727632177774); lit(6590045667054156400); lit(7339609096549078621); lit(402224467194612);
     p=args;
@@ -6999,7 +7022,7 @@ void apiFields(i32 r,i32 target) {
         /* ,"type": */ lit(32804131533820204); stringField(p+1);
         /* ,"mode": */ lit(32804128291508524); discoveryMode(discoveryHead(p+2));
         if (discoveryStop(p+2)>discoveryPos(p+2)+1) { callback(p+2); }
-        renderByte(125); p=p+3;
+        renderByte(125); p=nextParameter(p);
     }
     /* ],"targets":[ */ lit(8415995795778082397); lit(191795571); stringField(target);
     /* ],"availability":"available","verification": */ lit(7050850376306169437); lit(2482763017058202850); lit(7339049963465767777); lit(7623934008485254690); lit(32804440469483747);
@@ -7172,7 +7195,7 @@ void reportCaps(i32 max,bool json) {
     } else {
         if (max>=2) { /* alloc\n */ lit(370407061089); }
         if (max>=3) { /* async\n */ lit(370405177825); }
-        /* core\n */ lit(2898048995);
+        if (max>=1) { /* core\n */ lit(2898048995); }
         if (max>=4) { /* io\n */ lit(178153); }
     }
 }
@@ -7317,10 +7340,33 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
         bool published=false;
         while (f<fields && !empty(f)) {
             i32 r=f;
-            if (r+12>=fields || discoveryStop(r+6)-discoveryPos(r+6)!=3) { return 2; }
+            if (r+12>=fields || discoveryStop(r+6)-discoveryPos(r+6)!=4) { return 2; }
+            i32 flags=discoveryPos(r+6);
+            if (io_read(flags)<48 || io_read(flags)>49 || io_read(flags+1)<48 || io_read(flags+1)>49 ||
+                io_read(flags+2)<48 || io_read(flags+2)>52 || io_read(flags+3)<48 || io_read(flags+3)>51) { return 2; }
             i32 cap=io_read(discoveryPos(r+6)+2)-48;
             f=afterList(afterList(r+12));
-            while (f<fields && !empty(f)) { f=f+3; }
+            while (f<fields && !empty(f)) {
+                if (f+2>=fields || empty(f+1) || empty(f+2)) { return 2; }
+                i32 pos=discoveryPos(f+2);
+                i32 stop=discoveryStop(f+2);
+                if (stop>pos+1 && (stop<pos+3 || f+7>=fields || empty(f+3) || empty(f+4) ||
+                    io_read(pos)>49 || io_read(pos+1)>49)) { return 2; }
+                while (pos<stop) {
+                    if (io_read(pos)<48 || io_read(pos)>51) { return 2; }
+                    pos=pos+1;
+                }
+                if (stop==discoveryPos(f+2)+1) { f=f+3; }
+                else {
+                    f=f+8;
+                    while (f<fields && !empty(f)) { f=f+1; }
+                    if (f>=fields) { return 2; }
+                    f=f+1;
+                    while (f<fields && !empty(f)) { f=f+1; }
+                    if (f>=fields) { return 2; }
+                    f=f+1;
+                }
+            }
             if (f>=fields) { return 2; }
             f=f+1;
             if (allowed && (!core || cap==1)) {

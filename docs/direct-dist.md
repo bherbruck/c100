@@ -291,6 +291,20 @@ The compiler reports resolved references, signatures, checked bounds,
 effects and source spans. The planner joins examples by referenced
 function, sorts rows and renders plain text or schema 1 JSON.
 
+In JSON, `modes` and `resultMode` describe checked ownership. Shared
+borrows and `fn_ref` slots use `shared`, mutable borrows use `exclusive`
+and owning pointers use `own`. A callback parameter's `callable` record
+includes its representation, layout, declared effects, parameter modes,
+result spelling, typed errors and contracts. An inline callback's
+clauses belong to that record. The callback's body is unknown, so
+the effect summary keeps `inferred` at `"unknown"`.
+
+A hosted async export can require `async` without checking cancellation.
+Input also requires `io`. A call that may perform an external write
+prevents classifying cancellation as the only external effect. When
+no export has known requirements, `capabilities` lists the installed
+modules without naming any capabilities and its JSON list is empty.
+
 `status` and `status --json` show the installed launcher path, query
 names and the host capabilities report, including the checked catalogue
 revision. This revision is independent of the installation directory.
