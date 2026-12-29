@@ -2161,11 +2161,12 @@ The Linux x86-64 range adapter can restore three columns directly from
 the immutable previous image into the candidate. Operations 44 (raw
 tokens) and 46 (checked body tokens) encode the first source row in the
 low 19 bits of the first index and a signed row displacement in the
-upper 13 bits. The last source row is inclusive. The adapter checks
-both complete ranges against rows 1 through 524,287 before any write.
-It also checks the saved extent for raw tokens and rejects the initial
-table and the active image as destinations. Save and extent operations
-accept only zero displacement.
+upper 13 bits. The last source row is inclusive. The checked C100
+`columnTarget` policy validates the operation and both complete ranges
+against rows 1 through 524,287 before any write. Save and extent
+operations accept only zero displacement. The Linux adapter also
+checks the saved extent for raw tokens and rejects a missing table,
+the initial table and the active image as destinations.
 
 Operation 47 uses the same encoding to restore opcodes, arguments
 and source sites. Its source and destination must both fit in rows
