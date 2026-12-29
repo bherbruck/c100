@@ -29302,6 +29302,27 @@ IvLine ivSignedShift(i32 ty,i32 ref) {
     return IvLine{atom:inner,offset:shift};
 }
 
+// Up to four typed shifts, each at most UINT32_MAX in magnitude,
+// can be reassociated without approaching either i64 endpoint.
+// Stop at the first non-shift. Do not exchange operands of a difference.
+IvLine ivShiftBase(i32 ty,IvLine moved) {
+    i32 steps=1;
+    while (steps<4 && moved.atom>0) {
+        IvLine prior=ivSignedShift(ty,moved.atom);
+        if (prior.atom<=0) { return moved; }
+        moved.atom=prior.atom;
+        moved.offset=moved.offset+prior.offset;
+        steps=steps+1;
+    }
+    return moved;
+}
+
+bool ivBetweenOffsets(IvLine moved,IvLine old) {
+    return ((moved.offset>=0 && moved.offset<=old.offset) ||
+            (moved.offset<=0 && moved.offset>=old.offset)) &&
+           ivSameMath(moved.atom,old.atom,0);
+}
+
 // A previous successful runtime guard must dominate this site. Compare
 // both endpoints with the destination type. Limit the path search even
 // for large straight-line functions containing repeated expressions.
@@ -29312,6 +29333,7 @@ IvLine ivSignedShift(i32 ty,i32 ref) {
 // a different call, loan or read.
 bool ivEarlierGuard(i32 ty,i32 ref) {
     IvLine moved=ivSignedShift(ty,ref);
+    IvLine base=ivShiftBase(ty,moved);
     i32 f=iv(IV_CHAIN);
     i32 left=32;
     while (f!=0 && left>0) {
@@ -29330,9 +29352,8 @@ bool ivEarlierGuard(i32 ty,i32 ref) {
                 // them fits. Match x by its exact captured term.
                 if (moved.atom>0) {
                     IvLine old=ivSignedShift(ty,prior);
-                    if (old.atom==moved.atom &&
-                        ((moved.offset>=0 && moved.offset<=old.offset) ||
-                         (moved.offset<=0 && moved.offset>=old.offset))) { return true; }
+                    if (old.atom>0 && (ivBetweenOffsets(moved,old) ||
+                        ivBetweenOffsets(base,ivShiftBase(ty,old)))) { return true; }
                 }
             }
         }
@@ -29735,11 +29756,11 @@ IvRange ivSignedFact(i32 test,bool yes,i32 ref,IvRange r,i32 depth,bool link) {
     i32 other=a;
     if (a==ref) { other=b; }
     IvRange point=ivPoint(other);
-    // Follow at most one comparison between distinct input snapshots
+    // Follow at most one comparison between distinct signed snapshots
     // of the same signed type. For x < y use y's upper endpoint to
     // bound x, and x's lower endpoint to bound y, never the converse.
     if (link && ref!=other && ivTerm(ref,0)==IV_VAR && ivTerm(other,0)==IV_VAR &&
-        ivTerm(ref,1)>=0 && ivTerm(other,1)>=0 && ivTerm(ref,3)==ivTerm(other,3) &&
+        ivTerm(ref,3)==ivTerm(other,3) &&
         ivTerm(ref,4)==ivTerm(other,4) && integerWidth(ivTerm(ref,4))<0) {
         point=ivInputBounds(other,ivTerm(other,4),false);
     }
@@ -29926,6 +29947,35 @@ IvRange ivProductRange(IvRange a,IvRange b) {
     return ivInclude(r,a.hi*b.hi);
 }
 
+// Only an earlier successful integer cast on this exact snapshot
+// supplies the destination range. Reuse neither a source spelling
+// nor a guard learned on a conditional path that did not return here.
+i32 ivCastRange(i32 ref,bool intoSigned) {
+    i32 fact=iv(IV_CHAIN);
+    i32 left=24;
+    while (fact!=0 && left>0) {
+        ivTick();
+        if (ivFact(fact,0)==IV_SAFE && ivFact(fact,7)==1 && ivFact(fact,5)==iv(IV_CONTEXT) &&
+            kind(ivFact(fact,3))==CAST) {
+            i32 test=ivFact(fact,1);
+            if (ivTerm(test,0)==AND) {
+                i32 lo=ivTerm(test,1);
+                i32 hi=ivTerm(test,2);
+                if (ivTerm(lo,0)==LE && ivTerm(hi,0)==LE && ivTerm(lo,2)==ref && ivTerm(hi,1)==ref) {
+                    i32 a=ivTerm(lo,1);
+                    i32 b=ivTerm(hi,2);
+                    i32 ty=ivTerm(a,4);
+                    if (ivTerm(a,0)==IV_LOW && ivTerm(b,0)==IV_HIGH && ty==ivTerm(b,4) &&
+                        integerWidth(ty)!=0 && (integerWidth(ty)<0)==intoSigned) { return ty; }
+                }
+            }
+        }
+        fact=ivFact(fact,4);
+        left=left-1;
+    }
+    return 0;
+}
+
 IvRange ivLimits(i32 ref,i32 depth,bool link) {
     IvRange missing=IvRange{lo:1,hi:0};
     if (ref==0 || depth>6) { return missing; }
@@ -29936,6 +29986,15 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
     if (op==IV_VAR && (ivTerm(ref,1)>=0 || ivTerm(ref,1)== -7 ||
         ivTerm(ref,1)== -6 || ivTerm(ref,1)== -10) && integerWidth(ivTerm(ref,4))<0) {
         return ivInputBounds(ref,ivTerm(ref,4),link);
+    }
+    if (op==IV_VAR && integerWidth(ivTerm(ref,4))>0) {
+        i32 signedType=ivCastRange(ref,true);
+        if (signedType!=0) { return IvRange{lo:0,hi:cast<i64>(literalLimit(signedType,0))}; }
+    }
+    // A typed unsigned remainder has a nonnegative numerator.
+    // The divisor still has its own nonzero obligation.
+    if (op==37 && integerWidth(ivTerm(ref,4))>0 && ivKnown(ivTerm(ref,2))>0) {
+        return IvRange{lo:0,hi:ivKnown(ivTerm(ref,2))-1};
     }
     // Signed division truncates toward zero. A positive denominator
     // preserves order and cannot trigger MIN / -1. Only operand nodes
@@ -29956,7 +30015,7 @@ IvRange ivLimits(i32 ref,i32 depth,bool link) {
         return r;
     }
     if (op==IV_VAR && ivTerm(ref,1)== -5 && integerWidth(ivTerm(ref,4))<0) {
-        IvRange bounds=ivInputBounds(ref,ivTerm(ref,4),false);
+        IvRange bounds=ivInputBounds(ref,ivTerm(ref,4),link);
         i32 f=iv(IV_CHAIN);
         while (f!=0) {
             ivTick();
@@ -30109,7 +30168,7 @@ bool ivMinimum(i32 ref,i64 need,bool link) {
     if (ivExactPositive(ref)) { return ivUnsigned(ref)>=cast<u64>(need); }
     IvLine form=ivLine(ref,0);
     if (form.atom>=0 && form.offset>=need) { return true; }
-    if (ivTerm(ref,0)!=IV_VAR && ivTerm(ref,0)!=45) { return false; }
+    if (ivTerm(ref,0)!=IV_VAR && ivTerm(ref,0)!=45 && ivTerm(ref,0)!=43 && ivTerm(ref,0)!=42) { return false; }
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0) {
         ivTick();
@@ -30207,6 +30266,9 @@ IvCap ivUnsignedBound(i32 ref,i32 depth) {
     i32 op=ivTerm(ref,0);
     if (op==IV_VAR) {
         i32 ty=ivTerm(ref,4);
+        if (integerWidth(ty)<0 && ivCastRange(ref,false)!=0) {
+            return IvCap{known:true,high:literalLimit(ty,0)};
+        }
         if (integerWidth(ty)<=0) { return missing; }
         u64 limit=ivCeiling(ref,literalLimit(ty,0));
         if (ivTerm(ref,1)== -5) { limit=ivChoiceCeiling(ref,limit); }
@@ -30319,11 +30381,41 @@ bool ivExcludes(i32 ref,i64 target) {
     return false;
 }
 
+// A prior successful division or remainder can exclude zero for
+// this exact divisor. The signed overflow predicate additionally
+// requires the same dividend and signed minimum.
+bool ivEarlierDivision(i32 x,i32 y,i32 ty) {
+    i32 f=iv(IV_CHAIN);
+    i32 left=32;
+    while (f!=0 && left>0) {
+        ivTick();
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_SAFE && ivFact(f,7)==1 && ivFact(f,5)==iv(IV_CONTEXT) &&
+            ivTerm(test,0)==33) {
+            i32 a=ivTerm(test,1);
+            if (ty==0 && ivTerm(a,0)==EQ && ivTerm(a,1)==y && ivLiteral(ivTerm(a,2))==0) { return true; }
+            if (ty!=0 && ivTerm(a,0)==AND) {
+                i32 first=ivTerm(a,1);
+                i32 second=ivTerm(a,2);
+                i32 low=ivTerm(first,2);
+                if (ivTerm(first,0)==EQ && ivTerm(first,1)==x &&
+                    ivTerm(low,0)==IV_LOW && ivTerm(low,4)==ty &&
+                    ivTerm(second,0)==EQ && ivTerm(second,1)==y &&
+                    ivSmallConstant(ivTerm(second,2))== -1) { return true; }
+            }
+        }
+        f=ivFact(f,4);
+        left=left-1;
+    }
+    return false;
+}
+
 bool ivDivisor(i32 predicate) {
     if (ivTerm(predicate,0)!=33) { return false; }
     i32 eq=ivTerm(predicate,1);
     i32 y=ivTerm(eq,1);
-    return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 && (ivLower(y,1) || ivExcludes(y,0));
+    return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 &&
+        (ivLower(y,1) || ivExcludes(y,0) || ivEarlierDivision(0,y,0));
 }
 
 // The nonzero check is a separate obligation for both / and %.
@@ -30346,7 +30438,8 @@ bool ivDivisionSafe(i32 t,i32 predicate) {
     i32 low=ivTerm(left,2);
     if (ivTerm(left,0)!=EQ || ivTerm(right,0)!=EQ || ivTerm(low,0)!=IV_LOW ||
         ivTerm(low,4)!=ty || ivSmallConstant(ivTerm(right,2))!= -1) { return false; }
-    return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1);
+    return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1) ||
+        ivEarlierDivision(ivTerm(left,1),ivTerm(right,1),ty);
 }
 
 // x+y fits if both are nonnegative and the checked continuation
@@ -30718,7 +30811,7 @@ i32 ivBandResult(i32 s,i32 site,i32 depth) {
     i32 lo=ivExpr(io_get(LEFT,a),depth+1);
     i32 hi=ivExpr(io_get(RIGHT,b),depth+1);
     if (ivSmallConstant(lo)==IV_ABSENT || ivSmallConstant(lo)>ivSmallConstant(hi)) { return 0; }
-    i32 answer=ivNew(IV_VAR,-5,site,ty,site);
+    i32 answer=ivNew(IV_VAR,-5,site,ty,iv(IV_OWNER));
     i32 fact=ivOp(AND,ivOp(LE,lo,answer),ivOp(LE,answer,hi));
     ivLearn(IV_ENSURES,fact,site,q,true);
     return answer;
@@ -30748,7 +30841,7 @@ i32 ivSliceResult(i32 s,i32 site) {
         if (io_get(LEFT,base)==name && io_get(VM_LOW,name)==0) {
             i32 extent=io_get(VM_LOW,arg);
             if (extent==0 || ivTerm(extent,3)!=iv(IV_CONTEXT)) { return 0; }
-            i32 answer=ivNew(IV_VAR,-5,site,USIZE,site);
+            i32 answer=ivNew(IV_VAR,-5,site,USIZE,iv(IV_OWNER));
             ivLearn(IV_ENSURES,ivOp(LE,answer,extent),site,q,true);
             return answer;
         }
@@ -30790,7 +30883,7 @@ i32 ivChoiceResult(i32 s,i32 site) {
     i32 x=ivChoiceArg(io_get(RIGHT,yes));
     i32 y=ivChoiceArg(io_get(RIGHT,no));
     if (flag==0 || ivChoiceArg(io_get(RIGHT,neg))!=flag || !ivExactPositive(x) || !ivExactPositive(y)) { return 0; }
-    i32 answer=ivNew(IV_VAR,-5,site,ty,site);
+    i32 answer=ivNew(IV_VAR,-5,site,ty,iv(IV_OWNER));
     i32 left=ivOp(AND,flag,ivOp(EQ,answer,x));
     i32 right=ivOp(AND,ivOp(33,flag,0),ivOp(EQ,answer,y));
     ivLearn(IV_ENSURES,ivOp(OR,left,right),site,q,true);
@@ -30846,7 +30939,7 @@ i32 ivCall(i32 t,i32 depth) {
             // Even a checked dispatch supplies no body facts. Model the
             // normal scalar result freshly for each invocation.
             if (integerWidth(valueType(t))!=0 && iv(IV_OWNER)==iv(IV_CONTEXT)) {
-                return ivNew(IV_VAR,-5,t,valueType(t),t);
+                return ivNew(IV_VAR,-5,t,valueType(t),iv(IV_OWNER));
             }
         }
         return 0;
@@ -30962,7 +31055,7 @@ i32 ivCall(i32 t,i32 depth) {
         }
         if (value!=0) { return value; }
     }
-    if (identity) { value=ivNew(IV_VAR,-5,t,io_get(SYMBOL,s),t); }
+    if (identity) { value=ivNew(IV_VAR,-5,t,io_get(SYMBOL,s),iv(IV_OWNER)); }
     if (value!=0 && (divisor!=0 || identity)) {
         i32 before=iv(IV_OUT);
         ivSet(IV_OUT,value);
@@ -30980,8 +31073,8 @@ i32 ivCall(i32 t,i32 depth) {
     // carries its type, never an assumed body, purity or postcondition.
     // Distinct invocations, including consecutive calls to the same
     // function with the same arguments, cannot share an atom.
-    if (value==0 && outer && integerWidth(valueType(t))!=0 && !ivExpired()) {
-        return ivNew(IV_VAR,-5,t,valueType(t),t);
+    if (value==0 && integerWidth(valueType(t))!=0 && !ivExpired()) {
+        return ivNew(IV_VAR,-5,t,valueType(t),iv(IV_OWNER));
     }
     return value;
 }
@@ -31259,7 +31352,7 @@ i32 ivExpr(i32 t,i32 depth) {
                 i32 child=io_get(VM_OP,callee);
                 if (child!=0 && ivFn(child,9)<0 && inferredBound(callee)==0) {
                     tag=kind(-ivFn(child,9));
-                } else { ignored=ivNew(IV_VAR,-5,a,valueType(a),a); }
+                } else { ignored=ivNew(IV_VAR,-5,a,valueType(a),iv(IV_OWNER)); }
             }
             bool known=compatibleTag(tag,valueType(a));
             if (known) { test=ivTruth(positiveTag(tag)); }
@@ -31392,6 +31485,10 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
         } else { if (op==47 && termRef!=0) {
             ivLearn(IV_BOUND,ivOp(LE,ivNumber(0),termRef),0,t,true);
             ivLearn(IV_BOUND,ivOp(LE,termRef,x),0,t,true);
+        } else {
+            if (op==37 && ivTerm(termRef,0)==37 && ivTerm(termRef,1)==x && ivTerm(termRef,2)==y) {
+                set(VM_SITE,IV_TERM_BASE+termRef,ty);
+            }
         } }
     }
     return termRef;
@@ -32387,9 +32484,9 @@ void ivReportTerm(i32 i) {
             ivSource(ivFn(f,1),ivTerm(i,5),ivTerm(i,5));
             /* ,"container": */ irText2(7985875715284848940,122206565); irNum(b);
         } else {
-            // An inlined condition or field read has the caller's term
+            // An inlined condition, call or field read has the caller's term
             // namespace but its expression belongs to the callee's file.
-            if (a== -8 || a== -10) { ivSource(ivFn(ivTerm(i,5),1),b,b); }
+            if (a== -5 || a== -8 || a== -10) { ivSource(ivFn(ivTerm(i,5),1),b,b); }
             else { ivSource(ivFn(f,1),b,ivTerm(i,5)); }
         }
         if (a>=0) { /* ,"input": */ irText(4198994976398004524); irNum(a); }

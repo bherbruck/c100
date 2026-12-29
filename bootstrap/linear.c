@@ -373,6 +373,24 @@ static Z endpoint(Term *x, bool upper, int *budget) {
     }
 }
 
+/* A checked unsigned conversion establishes zero as a lower bound
+ * on its exact integer operand. This suffices for the lower half of
+ * an unsigned product guard even when coefficients exceed the row
+ * budget. The product's upper limit remains a separate query. */
+static bool nonnegative_factor(Fact *facts, Term *v) {
+    if (v->op == S_NUM) return v->z.sign > 0;
+    if (v->op != S_VAR || !v->type || v->type->kind != TY_INT) return false;
+    if (!v->type->is_signed) return true;
+    int remaining = 32;
+    for (Fact *f = facts; f && remaining-- > 0; f = f->next) {
+        Term *test = f->test;
+        if (!f->positive || test->op != S_AND) continue;
+        Term *lo = test->a;
+        if (lo->range_bound && lo->b == v && !lo->a->z.n) return true;
+    }
+    return false;
+}
+
 /* After a checked v, the bound on v+d can be tighter than bound(v)+d.
  * If v expands to a single integer row k*x+b, round the applicable
  * endpoint of its earlier guard inward to a value congruent to b mod |k|.
@@ -447,6 +465,8 @@ static Verdict query(Fact *facts, Term *x, int *budget) {
             if (contradict(facts, b, a, x->op == S_LE)) return REFUTED;
             if (x->range_bound) {
                 bool upper = b->op == S_NUM;
+                if (!upper && !a->z.n && b->op == S_MUL &&
+                    nonnegative_factor(facts, b->a) && nonnegative_factor(facts, b->b)) return PROVED;
                 Z edge = guarded_offset(facts, upper ? a : b, upper);
                 if (edge.sign && !(upper ? smaller(b->z,edge) : smaller(edge,a->z))) return PROVED;
             }

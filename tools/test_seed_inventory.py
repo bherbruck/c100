@@ -1819,6 +1819,189 @@ i32 rewritten(i32 p,i32 q,i32 a,i32 b,i32 t){
         assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
 
 
+def nested_casts(path, compare, cli, zero, traps):
+    # Specialization stops before the body of atom. Its result is
+    # fresh, typed and attributed to a call site in the helper file.
+    helper = path.with_name("castlib.c100")
+    helper.write_text("""module castlib;
+i32 atom(i32 v){i32 x=v;return x;}
+pub u64 pack(i32 a,i32 b){return cast<u64>(atom(a))*4294967296+cast<u64>(atom(b));}
+pub i64 upper(u64 x){return -1-cast<i64>(x);}
+pub u64 bad(i32 a,i32 b){return cast<u64>(atom(a))*8589934596+cast<u64>(atom(b));}
+pub i64 lower(u64 x){return -2-cast<i64>(x);}
+pub i32 same(i32 a,i32 b){return atom(a)+atom(b);}
+""")
+    source = """module castcheck;
+import castlib;
+u64 packed(i32 a,i32 b){return castlib.pack(a,b);}
+u64 large(i32 a,i32 b){return castlib.bad(a,b);}
+i64 upperCall(u64 x){return castlib.upper(x);}
+i64 lowerCall(u64 x){return castlib.lower(x);}
+i32 independent(i32 a,i32 b){return castlib.same(a,b);}
+u64 plus(i32 x){return 9223372036854775807+cast<u64>(x);}
+i32 different(i32 x,i32 y){u64 a=cast<u64>(x);return y-1;}
+i64 skip(u64 x,bool run){if(run){i64 a=cast<i64>(x);}return -2-cast<i64>(x);}
+i64 narrow(u64 x){i64 v=cast<i64>(x);return -1-v;}
+i32 leak(i64 x){u32 a=cast<u32>(x);return cast<i32>(x);}
+u64 huge(i32 x){return cast<u64>(x)*8589934597;}
+i32 saved(i32 a,i32 b,i32 n){
+ i32 total=castlib.same(a,b);
+ if(n<0 || n>total){return 0;}
+ return total-n;
+}
+i32 stale(i32 a,i32 b,i32 n){
+ i32 total=castlib.same(a,b);
+ if(n<0 || n>total){return 0;}
+ total= -2147483648;
+ return total-n;
+}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            first, product, second, total = rows(data, "packed")
+            assert first["enforcement"] == second["enforcement"] == mode
+            assert product["kind"] == total["kind"] == "overflow"
+            assert product["status"] == "proved"
+            assert [g["status"] for g in rows(data, "saved")] == ["unknown", "proved"]
+            assert total["status"] == "proved"
+            assert all(row["origin"] == "castlib" for row in rows(data, "packed"))
+            calls = [t for t in data["inventory"]["formulas"]["terms"]
+                     if t["functionId"] == first["functionId"] and t.get("role") == "call-result"]
+            assert len(calls) == 2 and calls[0]["id"] != calls[1]["id"]
+            for term, expr in zip(calls, (b"atom(a)", b"atom(b)")):
+                site = term["source"]
+                assert site["module"] == "castlib"
+                assert helper.read_bytes()[site["start"]:site["end"]] == expr
+            for fn in ("upperCall", "plus", "narrow"):
+                cast, op = rows(data, fn)
+                assert cast["enforcement"] == mode and op["status"] == "proved"
+            for fn in ("large", "lowerCall", "independent", "different", "skip", "leak", "huge", "stale"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    # 2147483647 * 8589934596 is UINT64_MAX - 3. Both casts
+    # succeed but a low part of 4 still overflows.
+    for call in ("packed -1 0", "packed 1 -1", "large 2147483647 4", "lowerCall 9223372036854775807",
+                 "upperCall 9223372036854775808", "independent 2147483647 1", "plus -1",
+                 "different 0 -2147483648", "skip 9223372036854775807 false", "leak 2147483648",
+                 "huge 2147483647", "saved 2147483647 1 0", "stale 1 1 1"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        trap = re.fullmatch(rb"(T0001|T0009) at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == (int(trap[2]), int(trap[3]))
+                       and g["kind"] == ("cast" if trap[1] == b"T0009" else "overflow")
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, code, site in (("packed(-1,1)", b"T0009", "cast<u64>(atom(a))"),
+                             ("large(2147483647,4)", b"T0001", "cast<u64>(atom(a))*8589934596+cast<u64>(atom(b))")):
+        start = helper.read_text().index(site)
+        result = traps(source + "i32 main(){u64 x=" + expr + ";return 0;}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+    helper.unlink()
+
+
+def paired_guards(path, compare, cli, zero, traps):
+    source = """module paths;
+i32 read(i32 x){i32 v=x;return v;}
+i32 counter(i32 n){
+ i32 end=read(n);
+ if(end<2 || end>4){return 0;}
+ i32 i=0;
+ while(i<end){i32 field=680+(2+i);i=i+1;}
+ return i;
+}
+i32 revised(i32 n,i32 bad,i32 start){
+ i32 end=read(n);
+ if(end<2 || end>4){return 0;}
+ end=bad;
+ i32 i=start;
+ while(i<end){i32 field=680+(2+i);i=i+1;}
+ return i;
+}
+i32 label(i32 n){i32 first=640+(3+3*n);return 4+3*n;}
+i32 signed(i32 n){i32 first=640+(3+3*n);return 3*n-3;}
+i32 over(i32 n){i32 first=640+(3+3*n);return 646+3*n;}
+i32 other(i32 n,i32 k){i32 first=640+(3+3*n);return 4+3*k;}
+i32 repeated(i32 x,i32 y){i32 q=x/y;return x%y;}
+i32 different(i32 x,i32 y,i32 z){i32 q=x/y;return z%y;}
+i32 wider(i32 x,i32 y){i64 q=cast<i64>(x)/cast<i64>(y);return x%y;}
+i32 changed(i32 x,i32 y){i32 q=x/y;y=0;return x%y;}
+i32 branch(i32 x,i32 y,bool run){if(run){i32 q=x/y;}return x%y;}
+i32 digit(u64 n,u64 d){return 48+cast<i32>(n/d%10);}
+i32 wide(u64 n,u64 d){return cast<i32>(n/d%4294967295);}
+u64 sign(i64 n){return cast<u64>(n%10);}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        results = compare(path, *flags, status=int(bool(flags)))
+        for data in results:
+            assert [g["status"] for g in rows(data, "counter")] == ["proved"] * 3
+            assert [g["status"] for g in rows(data, "label")] == ["unknown"] * 3 + ["proved"] * 2
+            assert [g["status"] for g in rows(data, "repeated")] == ["unknown"] * 2 + ["proved"] * 2
+            assert [g["status"] for g in rows(data, "digit")] == ["unknown"] + ["proved"] * 3
+            assert rows(data, "revised")[0]["enforcement"] == mode
+            for fn in ("signed", "over", "other", "different", "wider", "branch", "wide", "sign"):
+                assert rows(data, fn)[-1]["enforcement"] == mode, fn
+            for fn in ("different", "wider"):
+                assert rows(data, fn)[-2]["status"] == "proved", fn
+            assert rows(data, "changed")[-2]["enforcement"] == mode
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for call in ("revised 3 2147483647 2147483646", "signed -715827882", "over 715827668", "other 0 715827882",
+                 "repeated 1 0", "different 0 -1 -2147483648", "wider -2147483648 -1", "changed 1 1",
+                 "branch -2147483648 -1 false", "digit 1 0", "wide 2147483648 1", "sign -1"):
+        runs = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                for cc in (cli, zero)]
+        assert all(r.returncode == 101 for r in runs) and runs[0].stderr == runs[1].stderr, call
+        trap = re.fullmatch(rb"(T0001|T0002|T0009) at \[(\d+),(\d+)\)", runs[0].stderr.strip())
+        assert trap, call
+        for data in results:
+            assert any(g["enforcement"] == "blocked" and (g["start"], g["end"]) == (int(trap[2]), int(trap[3]))
+                       for g in rows(data, call.split()[0])), call
+
+    for expr, code, fn, site in (("repeated(1,0)", b"T0002", "repeated", "x/y"),
+                                 ("wider(-2147483648,-1)", b"T0001", "wider", "x%y"),
+                                 ("over(715827668)", b"T0001", "over", "646+3*n")):
+        start = source.index(site, source.index("i32 " + fn + "("))
+        result = traps(source + "i32 main(){return " + expr + ";}", code)
+        assert result.strip() == code + f" at [{start},{start+len(site)})".encode()
+
+    # Enumerate every multiplication and signed shift in evaluation
+    # order. A later step can rely only on the preceding successful ones.
+    import itertools
+    cases = list(itertools.product((3, 8, 13), (-19, -1, 0, 2, 15), (-17, 0, 16), (-20, -2, 1, 6, 21)))
+    path.write_text("module chains;\n" + "".join(
+        f"i8 f{i}(i8 x){{i8 prior=({m}*x{a:+d}){b:+d};return {m}*x{c:+d};}}\n"
+        for i, (m, a, b, c) in enumerate(cases)))
+    for index, data in enumerate(compare(path)):
+        for i, (m, a, b, c) in enumerate(cases):
+            checks = rows(data, f"f{i}")
+            assert len(checks) == 5
+            for x in range(-128, 128):
+                for g, n in zip(checks, (m*x, m*x+a, m*x+a+b, m*x, m*x+c)):
+                    if not -128 <= n <= 127:
+                        assert g["enforcement"] == "guarded", (g, x)
+                        break
+            if index == 0 and min(0, a+b) <= c <= max(0, a+b):
+                assert checks[-1]["status"] == "proved", (m, a, b, c)
+
+
 def guarded_offsets(path, compare, cli, zero, traps):
     # A guard can cross a pure helper boundary in either direction, but
     # needs the same range and operands on every path reaching its use.
@@ -2691,6 +2874,8 @@ def exercise(folder, cli, zero):
 
     guarded_paths(path, compare, cli, zero, traps)
     guarded_offsets(path, compare, cli, zero, traps)
+    nested_casts(path, compare, cli, zero, traps)
+    paired_guards(path, compare, cli, zero, traps)
 
     # An exact array extent, the lengths of its projected views and
     # fresh payloads from each read are distinct pieces of evidence.
