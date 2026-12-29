@@ -3682,6 +3682,10 @@ void turns(){
 void noWaitFirst(usize item,usize following){#check(item==1 && following==0);}
 usize resumedFirst(usize item){#check(item==1);return item;}
 isize waitInput(isize amount){#check(amount==-1);return 1;}
+isize pendingJob(isize timeout,usize input){#check(timeout==0 && input==0);return 0;}
+isize readyJob(isize timeout,usize input){#check(timeout== -1 && input==1);return 3;}
+isize badJob(isize timeout,usize input){#check(timeout== -1 && input==0);return 2;}
+void takeJob(usize value){#check(value==1 || value==3);}
 isize probeInput(isize amount){#check(amount==0);return 0;}
 isize errorInput(isize amount){return -5;}
 isize forbiddenInput(isize amount){#check(false);return -5;}
@@ -5782,6 +5786,12 @@ void readerPolicy(){
     #check(!retireInput(-1,badAction,forbiddenInput));
     #check(retireInput(0,idle,closeZero));
     #check(retireInput(9,idle,fakeRelease));
+    #check(notifyJobs(3,1,0,0,0,0,readyJob,checkOne,sequence,checkTwo,takeJob)==1);
+    #check(notifyJobs(3,1,0,1,0,0,pendingJob,checkOne,sequence,checkTwo,checkOne)==0);
+    #check(notifyJobs(3,1,2,0,1,0,pendingJob,none,forbidden,none,none)==0);
+    #check(notifyJobs(3,0,0,0,0,1,pendingJob,none,forbidden,none,none)==0);
+    #check(notifyJobs(3,0,0,0,0,0,badJob,none,forbidden,none,none)== -1);
+    #check(notifyJobs(1,1,0,0,0,0,badJob,none,forbidden,none,none)== -1);
     #check(notifyReader(0,0,false,0,0,forbiddenInput,none,forbidden,none,none));
     #check(notifyReader(1,2,false,0,0,forbiddenInput,none,forbidden,none,none));
     #check(notifyReader(1,0,false,1,0,probeInput,none,forbidden,none,none));
@@ -7739,7 +7749,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 200
+    assert len(definitions) >= 201
     job = b"module job;async i32 test(){return 0;}"
     threaded = [command([stream, mode], BATCH.encode())
                 for mode in ("--threads-result", "--threads-once-result")]
@@ -7747,6 +7757,8 @@ def checked_policy(folder, stream, tools):
     modules = [(emitted, {"queue", "traps", "reaps", "stops", "works", "solos", "apply", "wires", "loops", "batch", "drain", "forks", "audit"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "traps", "reaps", "gates", "works", "solos", "doors", "teams", "apply", "audit"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
+    mixed_job = BATCH.encode() + b"\nasync i32 test(){return 0;}"
+    modules.append((command([stream, "--async", "test"], mixed_job), modules[0][1] | roles | {"bytes", "wakes"}))
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops", "rgate"}),
                         ("--input-tcp", {"socks", "tcpin", "pinip", "pinok", "drops"})):
         unit = command([stream, "--async", "test", flag], job)
@@ -7797,7 +7809,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print", "exact", "slide", "split", "futex", "futex"] + ["crews"] * 3 + ["posts"] * 4 + ["gated", "birth", "fresh", "taddr", "fiber", "fiber", "vtime", "vtime", "trecd", "audit", "apply", "pgrnt", "peert", "peert", "clien", "clien"] + ["incom"] * 3 + ["dnsup"] * 5 + ["udpio"] * 2 + ["servr"] * 2 + ["quota"] * 3)
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain", "forks", "audit", "roots", "roots", "lease", "dials", "dials", "dials", "audit", "opens", "shuts", "solos", "setup", "grant", "grant", "pumps", "snaps", "relay", "pinip", "pinok", "traps", "hexes", "picks", "saves", "pause", "lives", "lives", "flush", "frame", "frame", "local", "local", "image", "fetch", "serve", "pairs", "lbase", "lbase", "wopts", "probe", "track", "entry", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "front", "stdin", "argio", "trial", "pfile", "pfile", "paths", "spawn", "tools", "tools", "clock", "notes", "notes", "pulls", "pulls", "certs", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "purge", "purge", "txfer", "binds", "stamp", "rgate", "rkeys", "reach", "print", "exact", "slide", "split", "futex", "futex"] + ["crews"] * 3 + ["posts"] * 4 + ["gated", "birth", "fresh", "taddr", "fiber", "fiber", "vtime", "vtime", "trecd", "audit", "apply", "pgrnt", "peert", "peert", "clien", "clien"] + ["incom"] * 3 + ["dnsup"] * 5 + ["udpio"] * 2 + ["servr"] * 2 + ["quota"] * 3 + ["wakes"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain", "traps", "extra", "taddr", "trecd"):
@@ -7837,7 +7849,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt", b"word", b"cols", b"eofs", b"ftex", b"crew", b"post", b"poll", b"born", b"once", b"seek", b"fibr", b"jump", b"lane", b"owns", b"seal", b"pgrt", b"dest", b"vnam", b"recv", b"dnsq", b"udpp", b"stls", b"srve")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt", b"fork", b"scan", b"root", b"bank", b"dial", b"jobs", b"open", b"shut", b"solo", b"init", b"auth", b"pump", b"snap", b"xchg", b"pins", b"addr", b"fail", b"hexs", b"opts", b"save", b"sess", b"life", b"flow", b"chan", b"cred", b"swap", b"load", b"serv", b"pair", b"leaf", b"wopt", b"prob", b"rows", b"entr", b"perm", b"dirs", b"info", b"edit", b"resp", b"efds", b"mcpq", b"argv", b"msrc", b"eopn", b"estr", b"esel", b"prfs", b"edir", b"pref", b"duet", b"sopt", b"mopt", b"srvc", b"sget", b"targ", b"imgs", b"pbuf", b"path", b"exec", b"tool", b"tick", b"rept", b"pull", b"cert", b"memo", b"boot", b"caps", b"nctl", b"dmsg", b"derr", b"test", b"nums", b"prev", b"main", b"wipe", b"step", b"bind", b"msec", b"rarg", b"rkey", b"proj", b"prnt", b"word", b"cols", b"eofs", b"ftex", b"crew", b"post", b"poll", b"born", b"once", b"seek", b"fibr", b"jump", b"lane", b"owns", b"seal", b"pgrt", b"dest", b"vnam", b"recv", b"dnsq", b"udpp", b"stls", b"srve", b"wake")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -7905,11 +7917,11 @@ def checked_policy(folder, stream, tools):
                        (191, b" 28\n"), (192, b" 299\n"),
                        (193, b" 28\n"), (194, b" 65507\n"),
                        (195, b" 45\n"), (196, b" 772\n"),
-                       (197, b" 64\n"), (198, b" 4\n"), (199, b" 64\n")):
+                       (197, b" 64\n"), (198, b" 4\n"), (199, b" 64\n"), (200, b" 3\n")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -8012,7 +8024,7 @@ def checked_policy(folder, stream, tools):
                      (188, b"dnsq"), (189, b"dnsq"), (190, b"dnsq"), (191, b"dnsq"), (192, b"dnsq"),
                      (193, b"udpp"), (194, b"udpp"),
                      (195, b"stls"), (196, b"stls"),
-                     (197, b"srve"), (198, b"srve"), (199, b"srve")):
+                     (197, b"srve"), (198, b"srve"), (199, b"srve"), (200, b"wake")):
         original = definitions[i]
         # Some policies have no callback pointer to corrupt.
         wrong_type = (original.replace(b"i64 %p", b"i32 %p", 1) if i in (115, 140, 145, 146, 158, 159, 165, 172, 177, 193)
@@ -8022,8 +8034,8 @@ def checked_policy(folder, stream, tools):
                       else original.replace(b"ptr %p", b"i32 %p", 1))
         changes = [wrong_type, other_type,
                    original.replace(b"@guard", b"@f1", 1), b""]
-        if 160 <= i <= 199:
-            result, wrong = (b"i64", b"i1") if i in (161, 166, 170, 172, 173, 177, 178, 179, 180, 181, 182, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 197, 198, 199) else (b"i1", b"i64")
+        if 160 <= i <= 200:
+            result, wrong = (b"i64", b"i1") if i in (161, 166, 170, 172, 173, 177, 178, 179, 180, 181, 182, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 197, 198, 199, 200) else (b"i1", b"i64")
             changes.append(original.replace(b"internal " + result, b"internal " + wrong, 1))
         if i in (142, 145):
             changes.append(original.replace(b"{ ptr, i64 }", b"i64", 1))

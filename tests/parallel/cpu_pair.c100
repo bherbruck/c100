@@ -1,0 +1,68 @@
+module cpu_pair;
+
+#pure #terminates
+i32 first(i32 n) #requires(n < 100) { return n + 1; }
+#pure #terminates
+i32 second(i32 n) #requires(n < 99) { return n + 10; }
+
+// Only the integration test binds the private suspending batch ABI
+// at this site. The explicit yield keeps the ordinary loan check.
+async i32 pair() {
+    i32 a = 21;
+    i32 b = 10;
+    i32 left = 96;
+    i32 right = 97;
+    await yield_now();
+    parallel { left = first(a); right = second(b); }
+    if (cancelled()) {
+        #check(left == 96 && right == 97);
+        return 17;
+    }
+    return left + right;
+}
+
+// A test barrier releases exactly two jobs after both have announced
+// their claims through a pipe wired to the descriptor input.
+void release() { #check(false); }
+
+async i32 deadline() {
+    usize pending = 2;
+    while (pending > 0) {
+        match (await read_byte()) {
+            None => { return 1; }
+            Some(value) => { #check(value == 65); }
+        }
+        pending = pending - 1;
+    }
+    await sleep_ticks(7);
+    return 0;
+}
+
+async i32 run_pair(bool stop) {
+    scope {
+        auto task = spawn pair();
+        auto clock = spawn deadline();
+        i32 elapsed = await clock;
+        #check(elapsed == 0);
+        if (stop) { request_cancel(task); }
+        release();
+        return await task;
+    }
+}
+
+async i32 gated() {
+    i32 first_run = await run_pair(true);
+    #check(first_run == 17 && now_ticks() == 7);
+    i32 second_run = await run_pair(false);
+    #check(second_run == 42 && now_ticks() == 14);
+    return second_run;
+}
+
+async i32 busy() {
+    scope {
+        auto a = spawn pair();
+        auto b = spawn pair();
+        i32 left = await a;
+        return left + await b;
+    }
+}
