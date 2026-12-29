@@ -27478,7 +27478,7 @@ const i32 IV_SITES=3;
 const i32 IV_GOALS=4;
 const i32 IV_TERMS=5;
 const i32 IV_TERM_LIMIT=256000;
-const i32 IV_FACT_LIMIT=43000;
+const i32 IV_FACT_LIMIT=52000;
 const i32 IV_FACTS=6;
 const i32 IV_CONTEXT=7;
 const i32 IV_OWNER=8;
@@ -27517,7 +27517,7 @@ void ivPut(i32 f,i32 col,i32 n) { ivSet(1024+f*12+col,n); }
 i32 ivSite(i32 i,i32 col) { return io_get(VM_SITE,8*i+col); }
 i32 ivGoal(i32 i,i32 col) { return io_get(VM_END,12*i+col); }
 // Inventory never runs VM instructions. The event, goal, site and
-// fact rows end at 260003, 252011, 256007 and 258005 respectively.
+// fact rows end at 260003, 252011, 256007 and 260004 respectively.
 // Use their unused upper halves for four columns. The two most
 // frequently read fields stay together in VM_SIZE. A maximum term
 // row addresses cell 512001 there and 518144 in the shared banks.
@@ -27531,15 +27531,17 @@ i32 ivTerm(i32 i,i32 col) {
     return io_get(VM_HIGH,IV_TERM_BASE+i);
 }
 // Context and owner are function IDs in 0..20000. Their combined
-// value is at most 400040000. Roles 1..5 leave room for polarity.
-// Keep the predicate, token, basis and chain in their own columns.
+// value is at most 400040000. The four low bits of the chain
+// cell encode roles 1..6 and polarity. A predecessor is an earlier
+// fact, so the packed value is always below 52000*16.
 const i32 IV_FN_RADIX=20001;
 i32 ivFact(i32 i,i32 col) {
-    if (col==0) { return io_get(VM_HIGH,6*i)%8; }
-    if (col==7) { return io_get(VM_HIGH,6*i)/8; }
-    if (col==5) { return io_get(VM_HIGH,6*i+5)%IV_FN_RADIX; }
-    if (col==6) { return io_get(VM_HIGH,6*i+5)/IV_FN_RADIX; }
-    return io_get(VM_HIGH,6*i+col);
+    if (col==0) { return io_get(VM_HIGH,5*i)%8; }
+    if (col==7) { return io_get(VM_HIGH,5*i)/8%2; }
+    if (col==4) { return io_get(VM_HIGH,5*i)/16; }
+    if (col==5) { return io_get(VM_HIGH,5*i+4)%IV_FN_RADIX; }
+    if (col==6) { return io_get(VM_HIGH,5*i+4)/IV_FN_RADIX; }
+    return io_get(VM_HIGH,5*i+col);
 }
 i32 ivEvent(i32 i,i32 col) { return io_get(VM_ARG,4*i+col); }
 
@@ -27854,12 +27856,11 @@ void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
     i32 n=ivInc(IV_FACTS,IV_FACT_LIMIT);
     i32 encoded=role;
     if (positive) { encoded=encoded+8; }
-    set(VM_HIGH,n*6,encoded);
-    set(VM_HIGH,n*6+1,predicate);
-    set(VM_HIGH,n*6+2,t);
-    set(VM_HIGH,n*6+3,basis);
-    set(VM_HIGH,n*6+4,iv(IV_CHAIN));
-    set(VM_HIGH,n*6+5,iv(IV_OWNER)*IV_FN_RADIX+iv(IV_CONTEXT));
+    set(VM_HIGH,n*5,iv(IV_CHAIN)*16+encoded);
+    set(VM_HIGH,n*5+1,predicate);
+    set(VM_HIGH,n*5+2,t);
+    set(VM_HIGH,n*5+3,basis);
+    set(VM_HIGH,n*5+4,iv(IV_OWNER)*IV_FN_RADIX+iv(IV_CONTEXT));
     // Skip derived guards in the bounded path view in O(1). These
     // indices sit above the last possible certReturnSlot entry.
     i32 path=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));

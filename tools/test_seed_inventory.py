@@ -2622,16 +2622,40 @@ def compiler_report(cli, zero):
     assert cold["inventory"]["symbolic"] == checks.tally(cold["obligations"])
     delta = compare_tool(path, cold, new)
     graph = inv["formulas"]
-    assert graph["nodeLimit"] == 299000 and graph["omitted"] == 0
+    assert graph["nodeLimit"] == 308000 and graph["omitted"] == 0
     assert len(graph["terms"]) > 131072 and len(graph["facts"]) > 0
     assert inv["siteCounts"]["generated"] and inv["symbolic"]["total"]
     print(json.dumps({"tree": "compiler as ordinary source", "sites": inv["siteCounts"],
                       "terms": len(graph["terms"]), "facts": len(graph["facts"]),
                       "standalone": inv["symbolic"], "stageZero": cold["inventory"]["symbolic"],
                       "changes": delta}))
+    fact_capacity(cli)
+
+
+def fact_capacity(cli):
+    # A full final row must preserve its predecessor, polarity and
+    # context even above the former 43,000-row boundary.
+    check = "#check(" + " && ".join(["x"]*10) + ");"
+    last = "#check(" + " || ".join(["x"]*10) + ");"
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)/"capacity.c100"
+        source = "module capacity;" + "".join(
+            f"void f{i}(bool x){{{check*50}}}" for i in range(103))
+        source += f"void tail(bool x){{{check*49}{last}}}"
+        path.write_text(source)
+        checks.CC = cli
+        data = checks.report(path, timeout=120)
+        graph = data["inventory"]["formulas"]
+        facts = graph["facts"]
+        assert len(facts) == 52000 and graph["omitted"] == 0
+        for i, fact in enumerate(facts[-10:], 51991):
+            assert fact["id"] == i and fact["functionId"] == 104
+            assert fact["previous"] == 51990 and fact["role"] == "source"
+            assert fact["positive"] == (i == 52000)
+
     # Reach each limit independently and require atomic failure.
     cases = [("terms", 256000, 65, ("#check(" + "!"*32 + "x);")*128),
-             ("facts", 43000, 100, ("#check("+" && ".join(["x"]*10)+");")*50)]
+             ("facts", 52000, 105, check*50)]
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"overflow.c100"
         for resource, limit, functions, body in cases:

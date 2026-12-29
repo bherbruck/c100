@@ -412,13 +412,14 @@ templates without emitting symbolic facts for them. A rejected mandatory proof
 prevents publication of the inventory.
 
 The direct tables support 20,000 definitions, 65,000 body events,
-32,000 sites, 21,000 obligations, 256,000 terms and 43,000 facts.
+32,000 sites, 21,000 obligations, 256,000 terms and 52,000 facts.
 The four extra term columns share the unused upper halves of the
 event, obligation, site and fact banks. Their indices start at 262,145
 and end at 518,144. Formula nodes count terms and facts together
-with a combined limit of 299,000. Each six-cell fact row encodes
-polarity with its role and combines owner and context in base 20,001.
-The highest fact cell is 258,005, below the first shared term cell.
+with a combined limit of 308,000. Each five-cell fact row encodes
+polarity and role in the four low bits of the predecessor link.
+The owner and context share one cell in base 20,001.
+The highest fact cell is 260,004, below the first shared term cell.
 The expression traversal limit is 128 levels with a two-million-step
 analysis budget. The ordinary stream size limits apply. Exhausting an
 accounting table rejects the request before emitting the inventory.
@@ -462,7 +463,7 @@ the compiler as ordinary source. It checks every formula and site
 reference, reconciles counts and requires zero omitted roots. Both
 checkers must select the same source sites. A proof in one and a
 refutation for the same occurrence in the other fail the test. A
-pair of generated inputs must fail at term 256,001 and fact 43,001
+pair of generated inputs must fail at term 256,001 and fact 52,001
 respectively, each with E0200 and no partial graph.
 
 This is a capacity and consistency test. The source uses placeholder
