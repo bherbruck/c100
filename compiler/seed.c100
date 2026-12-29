@@ -2188,7 +2188,7 @@ bool declarationLabel(i32 name) {
 // Negative checked types denote functions. Report an enum's canonical
 // declaration even when the expression used an imported type alias.
 bool conversionLabel(i32 ty) {
-    if (!enumType(ty)) { return batchScalar(ty) || ty<0; }
+    if (!enumType(ty)) { return batchScalar(ty) || ty==VOID || ty<0; }
     return declarationLabel(ty-ENUM_BASE);
 }
 
@@ -3016,11 +3016,20 @@ void span(i32 t) {
 // A typed arithmetic peer fixes their width in either operand order.
 i32 valueType(i32 t) { return io_get(VALUE, t); }
 
+void untypedConstructor(i32 t) {
+    if (kind(t)==SOME) { sourceTypeError(t,CLAUSE_SOME); }
+    if (kind(t)==NONE) { sourceTypeError(t,CLAUSE_NONE); }
+    if (kind(t)==OK) { sourceTypeError(t,CLAUSE_OK); }
+    if (kind(t)==ERR) { sourceTypeError(t,CLAUSE_ERR); }
+    reject(400,t);
+}
+
 // Without a destination, a bare constructor inside alloc or before
 // propagation has no payload type. Report the constructor itself.
 void requireContext(i32 t) {
     if (kind(t) == 63 && valueType(t) == PENDING_TRY) { reject(400, io_get(LEFT, t)); }
-    if (valueType(t) == PENDING_TAG || valueType(t) == PENDING_TRY) { reject(400, t); }
+    if (valueType(t) == PENDING_TAG) { untypedConstructor(t); }
+    if (valueType(t) == PENDING_TRY) { reject(400, t); }
 }
 
 // Auto initializers and cast operands have no external type hint.
@@ -6380,7 +6389,7 @@ i32 emit(i32 root, i32 expected) {
         if (ty == PENDING_TAG || ty == PENDING_TRY) {
             if (ty == PENDING_TAG && !compatibleTag(kind(t), want)) {
                 if (tagged(want)) { fail(400, start(t), io_get(OPERAND, t)); }
-                reject(400, t);
+                untypedConstructor(t);
             }
             if (ty == PENDING_TRY && kind(t) != 63 && !numberType(want)) { reject(400, t); }
             if (sliceType(want) || pointer(want)) { reject(500, t); }
@@ -10203,7 +10212,7 @@ i32 statement() {
     if (k == 123) { return block(); }
     if (k == BREAK || k == CONTINUE) {
         if (reg(LOOPS) == 0) {
-            if (kind(t + 1) == 59) { fail(400, start(t), finish(t + 1)); }
+            if (kind(t + 1) == 59) { typeFailure(NEED_LOOP,start(t),finish(t+1)); }
             reject(400, t);
         }
         if (provingLoop()) {
@@ -10236,9 +10245,21 @@ i32 statement() {
         i32 ty = io_get(SYMBOL, reg(CURRENT));
         i32 v = 0;
         if (ty == VOID) {
-            if (peek() != 59) { reject(400, at()); }
+            // A void function cannot return even a void call. Resolve
+            // the operand first for its range and any earlier errors.
+            if (peek() != 59) {
+                i32 root=tree(1);
+                expect(59);
+                i32 actual=valueType(root);
+                if (actual==VOID) { sourceTypeError(root,NEED_VALUE_RESULT); }
+                if (actual==PENDING_TAG) { untypedConstructor(root); }
+                if (arrayType(actual)) { sourceTypeError(root,VOID_ARRAY); }
+                if (pointer(actual)) { sourceTypeError(root,VOID_POINTER); }
+                if (sliceType(actual)) { sourceTypeError(root,VOID_SLICE); }
+                rejectConversion(root,VOID,actual);
+            }
         } else {
-            if (peek() == 59) { fail(400,start(t),finish(at())); }
+            if (peek() == 59) { typeFailure(NEED_RETURN_VALUE,start(t),finish(at())); }
             i32 root = tree(1);
             save(LAST_EXPR, root);
             permitWait(root);
@@ -10400,7 +10421,10 @@ i32 valueStatement(i32 t, i32 k) {
             if (bindingIndex()) { set(VM_ADDR,s,bindingOrigin(root)); }
             k = valueType(root);
         }
-        if (k == AUTO) { k = inferred(root); }
+        if (k == AUTO) {
+            if (valueType(root)==VOID) { sourceTypeError(root,NEED_VALUE_RESULT); }
+            k = inferred(root);
+        }
         requireStorage(k,s);
         if (pointer(k) || tagged(k) || sequence(k)) { checkEdges(k,t,s,0); }
         permitWait(root);
@@ -10476,9 +10500,12 @@ i32 valueStatement(i32 t, i32 k) {
         // operator (including '*') cannot be a stand-alone call. Check
         // the expression grammar before resolving operands, as with an
         // unreachable statement. Preserve ordinary assignment diagnostics.
+        if (k==ID && kind(baseEnd(t)+1)==59) {
+            typeFailure(NEED_VOID_STATEMENT,start(t),finish(baseEnd(t)+1));
+        }
         if (k==ID && precedence(kind(baseEnd(t)+1))>0 && !taskPrefix(t)) {
             syntaxExpr();
-            if (peek()==59) { fail(400,start(t),finish(at())); }
+            if (peek()==59) { typeFailure(NEED_VOID_STATEMENT,start(t),finish(at())); }
             if (peek()!=61) { expect(59); }
             save(CURSOR,t);
         }
@@ -10497,9 +10524,9 @@ i32 valueStatement(i32 t, i32 k) {
             i32 ptr = placePointer(base, access);
             if (ptr != 0) {
                 // Even an exclusive address temporary is not a writable place.
-                if (kind(ptr) != ID) { reject(400, target); }
+                if (kind(ptr) != ID) { sourceTypeError(target,NEED_WRITABLE); }
                 i32 path = io_get(LEFT, ptr);
-                if (sharedPtr(valueType(ptr)) || io_get(SYMBOL, path) != ID) { reject(400, target); }
+                if (sharedPtr(valueType(ptr)) || io_get(SYMBOL, path) != ID) { sourceTypeError(target,NEED_WRITABLE); }
                 checkAccess(path, target, EXCLUSIVE, at());
                 advance();
                 i32 place = checkPath(base, access, target);
@@ -10552,9 +10579,9 @@ i32 valueStatement(i32 t, i32 k) {
                 }
             }
             bool temporary = kind(base) == MUT_VIEW && access != 0;
-            if (kind(base) != ID && !temporary) { reject(400, target); }
+            if (kind(base) != ID && !temporary) { sourceTypeError(target,NEED_WRITABLE); }
             i32 s = borrowPath(base);
-            if (io_get(SYMBOL, s) != ID) { reject(400, target); }
+            if (io_get(SYMBOL, s) != ID) { sourceTypeError(target,NEED_WRITABLE); }
             checkShared(s, target);
             if (handle(valueType(base)) || loan(valueType(base)) || sliceType(valueType(base)) || closure(valueType(base)) || callbackRef(valueType(base))) {
                 if (access == 0) {
@@ -10563,7 +10590,7 @@ i32 valueStatement(i32 t, i32 k) {
                     if (handle(valueType(base))) { reason = RES_TASK_ASSIGN; }
                     ownershipFailure(reason, start(target), finish(at()));
                 }
-                if (!mutableSlice(valueType(base))) { reject(400, target); }
+                if (!mutableSlice(valueType(base))) { sourceTypeError(target,NEED_WRITABLE); }
             }
             if (sequence(valueType(base)) || recordType(valueType(base)) ||
                 (reg(POINTERS) == 1 && (scalar(valueType(base)) || tagged(valueType(base)) || irThin(valueType(base))))) {
@@ -10662,7 +10689,7 @@ i32 block() {
         if (leaves == 1) {
             i32 dead=at();
             syntaxStatement();
-            fail(400,start(dead),finish(at()-1));
+            typeFailure(DEAD_STATEMENT,start(dead),finish(at()-1));
         }
         leaves = statement();
     }
@@ -25104,6 +25131,14 @@ const i32 NEED_MORE_ARGUMENTS=30;
 const i32 NEED_FEWER_ARGUMENTS=31;
 const i32 NEED_MAIN=32; // Internal E0301 reason, never E0400.
 const i32 NEED_ORDINARY_GENERIC=33;
+const i32 NEED_RETURN_VALUE=34;
+const i32 NEED_LOOP=35;
+const i32 DEAD_STATEMENT=36;
+const i32 NEED_WRITABLE=37;
+const i32 NEED_VALUE_RESULT=38;
+const i32 VOID_ARRAY=39;
+const i32 VOID_POINTER=40;
+const i32 VOID_SLICE=41;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -25125,12 +25160,21 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void conversionSpelling(i32 ty) {
+    if (ty==VOID) { /* void */ irText(211449846); return; }
     if (ty<0) { /* function */ irText(62416317159553766); return; }
     if (enumType(ty)) { certReportName(ty-ENUM_BASE); return; }
     scalarSpelling(ty);
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==NEED_RETURN_VALUE) { /* Return value required */ irText3(7056159264091222738,7632412998792477420,1651442); return; }
+    if (reason==NEED_LOOP) { /* Expected an enclosing loop */ irText3(2362586219771870277,8349589179569026913,63542420936718185); return; }
+    if (reason==DEAD_STATEMENT) { /* Unreachable statement */ irText3(7116711185901991765,7911649233099829996,1914725); return; }
+    if (reason==NEED_WRITABLE) { /* Expected a writable place */ irText3(2362586219771870277,7837819876199485537,447630578290789); return; }
+    if (reason==NEED_VALUE_RESULT) { /* Expected a value */ irText2(2362586219771870277,448251983401057); return; }
+    if (reason==VOID_ARRAY) { /* Expected void, got array */ irText3(2362586219771870277,8421622463554287606,4183807537312); return; }
+    if (reason==VOID_POINTER) { /* Expected void, got pointer */ irText3(2362586219771870277,8421622463554287606,64624512867235872); return; }
+    if (reason==VOID_SLICE) { /* Expected void, got slice */ irText3(2362586219771870277,8421622463554287606,3497130670496); return; }
     if (reason==NEED_FEWER_ARGUMENTS) { /* Too many arguments */ irText3(68604091703228372,62372474410283168,14836); return; }
     if (reason==NEED_MORE_ARGUMENTS) { /* Too few arguments */ irText3(18541263827236820,65789479553202529,115); return; }
     if (reason==NEED_CONSTANT) {
@@ -25414,7 +25458,8 @@ void jsonMessage(i32 code,i32 first,i32 end) {
         typeFailureMessage(io_get(VM_FRAME,jsonTable()+JSON_TYPE_REASON));
         return;
     }
-    if (code==400 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_EXPECTED)==VOID) {
+    if (code==400 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_EXPECTED)==VOID &&
+        io_get(VM_FRAME,jsonTable()+JSON_ACTUAL)==0) {
         /* Parameter cannot be void */ irText3(8271937338812969168,7080172631312855456,3464394281061);
         return;
     }
@@ -70598,6 +70643,7 @@ i32 editorSyntaxRule(i32 k) {
 // Labels are fixed scalars, functions or the byte offset of an enum
 // keyword in the checked snapshot. Never interpolate an identifier.
 void editorTypeLabel(i32 ty) {
+    if (ty==VOID) { /* void */ noteWord(211449846,true,false); return; }
     if (enumType(ty)) {
         noteByte(64,true);
         noteNumber(cast<u64>(start(ty-ENUM_BASE-1)),true);

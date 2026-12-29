@@ -270,6 +270,13 @@ forbidden calls, indexing, member access, propagation, unary operations
 and invalid uses of `result`. The editor distinguishes a forbidden call
 to a user function named `Some` from a misplaced `Some` constructor.
 The constructor name comes from a fixed rule, never from worker text.
+Missing return values and out-of-loop `break` and `continue` highlight
+the entire statement. After a guaranteed exit the editor reports the
+first unreachable statement, including its block if present. Syntax
+errors in the body still take priority. A return with an unexpected
+value highlights the operand. Returning a void call is an error even
+when the containing function returns `void`.
+
 For a bad subscript on a scalar, syntax errors in the index take
 precedence. Otherwise the editor reports that the base requires an
 array or slice before trying to resolve an index name.
@@ -279,7 +286,8 @@ an invalid member of `palette.Shade`, an alias of `palette.Color`, can
 produce `Unknown member 'Blue' of Color`. The private `M@offset length`
 and `Vlength` notes identify the final member or non-value identifier
 within the diagnostic span. A `Texpected actual` note names a fixed
-scalar, `function` or an enum by `@offset`. Each enum offset points to
+scalar, `void`, `function` or an enum by `@offset`. Two `void` labels
+cannot describe a conversion failure. Each enum offset points to
 the `enum` keyword in the same checked source snapshot. The editor
 validates the keyword, scanner trivia, name and opening brace within one
 file. It quotes only ASCII identifiers up to 4,096 bytes. Notes carry
