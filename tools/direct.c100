@@ -434,6 +434,7 @@ const i32 FORMAT_AFTER_JSON = 234;
 const i32 DOCUMENT_FILE = 90;
 const i32 DOCUMENT_PROJECT = 91;
 const i32 CHECK_FORMAT_PROJECT = 107;
+const i32 MANIFEST_REQUEST = 281;
 const i32 INSTALLED_CASES = 132;
 const i32 INSTALLED_DEBUG = 133;
 const i32 INSTALLED_OPT = 134;
@@ -534,10 +535,8 @@ i32 testPlan(i32 end) {
     i32 flag=limit(end+1);
     if (flag>0 && (keyword(end+1,flag)==LINT || keyword(end+1,flag)==ALL_BACKENDS)) {
         if (io_read(flag+1)!=0 || io_read(flag+2)!= -1) { return 2; }
-        send(2); send(0); send(0); send(0);
-        if (keyword(end+1,flag)==LINT) { send(INSTALLED_LINT); }
-        else { send(INSTALLED_MATRIX); }
-        return io_finish();
+        if (keyword(end+1,flag)==LINT) { return suiteRequest(2,INSTALLED_LINT); }
+        return suiteRequest(2,INSTALLED_MATRIX);
     }
     i32 root = 0;
     i32 task = 0;
@@ -580,11 +579,9 @@ i32 testPlan(i32 end) {
         // Only a bare test or a single --opt can select the installed
         // suite. An empty explicit list or root never changes targets.
         if (!options || root != 0 || task!=0) { return 2; }
-        send(index); send(0); send(0); send(0);
-        if (opt == -1) { send(INSTALLED_CASES); }
-        if (opt == 0) { send(INSTALLED_DEBUG); }
-        if (opt == 2) { send(INSTALLED_OPT); }
-        return io_finish();
+        if (opt == 0) { return suiteRequest(index,INSTALLED_DEBUG); }
+        if (opt == 2) { return suiteRequest(index,INSTALLED_OPT); }
+        return suiteRequest(index,INSTALLED_CASES);
     }
     send(index);
     send(root);
@@ -3489,6 +3486,7 @@ i32 caseRows(i32 start,i32 end) {
     while (true) {
         if (rows==4096) { return -1; }
         rows=rows+1;
+        remember(8,rows,p-start);
         p=caseObject(p,rows);
         if (p<0) { return -1; }
         if (io_read(p)==93) { break; }
@@ -3499,15 +3497,48 @@ i32 caseRows(i32 start,i32 end) {
     return rows;
 }
 
-i32 caseList(i32 rows) {
+// Use one route for command planning, preflight, translation and final
+// verification. 0 only lints, 1 interprets, 8 and 9 add native runs.
+bool installedSuite(i32 action) {
+    return (action>=INSTALLED_CASES && action<=INSTALLED_OPT) ||
+        action==INSTALLED_LINT || action==INSTALLED_MATRIX;
+}
+
+i32 suiteRoute(i32 action) {
+    if (action==INSTALLED_LINT || action==MANIFEST_LINT) { return 0; }
+    if (action==INSTALLED_CASES || action==111) { return 1; }
+    if (action==INSTALLED_DEBUG || action==112) { return LOWER_DEBUG; }
+    if (action==INSTALLED_OPT || action==113) { return LOWER_OPT; }
+    if (action==INSTALLED_MATRIX || action==MANIFEST_MATRIX) { return 89; }
+    return -1;
+}
+
+i32 suiteRequest(i32 count,i32 action) {
+    i32 route=suiteRoute(action);
+    if (route<0) { return 2; }
+    send(count); send(0); send(0); send(0); send(MANIFEST_REQUEST);
+    if (installedSuite(action)) { send(0); } else { send(3); }
+    send(action); send(route);
+    return io_finish();
+}
+
+// The framed schedule locates each object in the immutable manifest.
+// The trailer must survive transport before any test can be run.
+i32 caseList(i32 rows,i32 action) {
     if (rows<1) { return 2; }
     i32 row=1;
     while (row<=rows) {
         i32 ignored=io_number(io_get(4,row));
         put(9);
+        if (action!=0) { ignored=io_number(io_get(8,row)); put(9); }
         copyRange(io_get(1,row),io_get(2,row));
         put(10);
         row=row+1;
+    }
+    if (action!=0) {
+        put(61); i32 written=io_number(action);
+        put(58); written=io_number(suiteRoute(action));
+        put(58); written=io_number(rows); put(43);
     }
     return io_finish();
 }
@@ -3929,13 +3960,13 @@ i32 caseRecord(i32 p,i32 row,i32 kind) {
 // all observations, including a failed expectation in any lane.
 //
 // NUL A action SPACE status SPACE irFlag diagnosticFlag SPACE
-// want SPACE bytes SPACE name NUL byte 1 interpreter receipt.
+// want SPACE bytes SPACE name NUL objectOffset SPACE manifestBytes LF
+// byte 1 interpreter receipt followed by the exact snapshotted JSON.
 i32 caseTranslation() {
     i32 p=endDigits(2);
     i32 action=natural(2,p);
-    bool debug=action==112 || action==INSTALLED_DEBUG;
-    bool matrix=action==INSTALLED_MATRIX || action==MANIFEST_MATRIX;
-    if ((!matrix && !debug && action!=113 && action!=INSTALLED_OPT) || io_read(p)!=32) { return 2; }
+    i32 route=suiteRoute(action);
+    if (route<=1 || io_read(p)!=32) { return 2; }
     i32 status=io_read(p+1)-48;
     i32 ir=io_read(p+3)-48;
     i32 diagnostics=io_read(p+4)-48;
@@ -3956,15 +3987,25 @@ i32 caseTranslation() {
     remember(1,1,begin);
     remember(2,1,stop);
     remember(4,1,want);
-    p=caseRecord(stop+1,1,73);
-    if (p<0 || io_read(p)!= -1 || io_get(6,1)!=bytes) { return 2; }
+    p=endDigits(stop+1);
+    i32 offset=natural(stop+1,p);
+    if (offset<1 || io_read(p)!=32) { return 2; }
+    i32 start=p+1;
+    p=endDigits(start);
+    i32 size=natural(start,p);
+    if (size<=offset || size>1048576 || io_read(p)!=10) { return 2; }
+    p=caseRecord(p+1,1,73);
+    if (p<0 || io_get(6,1)!=bytes || io_read(p+size-1)<0 || io_read(p+size)!= -1) { return 2; }
+    // Re-read the selected JSON object, not just the adapter's copy of
+    // the expectation. A damaged plan cannot turn a rejection into a run.
+    i32 end=caseObject(p+offset,1);
+    if (end<0 || end>=p+size || (io_read(end)!=44 && io_read(end)!=93) ||
+        io_get(4,1)!=want || io_get(2,1)-io_get(1,1)!=stop-begin ||
+        !sameRange(begin,stop,io_get(1,1))) { return 2; }
     // C retains the compiler result. In particular, successful
     // translation of a rejection fixture is itself a failed test.
     if (status==1 || diagnostics!=0 || want>=REJECT_CODE) { put(67); }
-    else {
-        if (debug || matrix) { put(48+LOWER_DEBUG); }
-        if (!debug) { put(48+LOWER_OPT); }
-    }
+    else { i32 written=io_number(route); }
     put(10);
     return io_finish();
 }
@@ -4047,10 +4088,8 @@ i32 lintSummary(i32 p,i32 rows) {
 i32 manifestFrame(bool finish) {
     i32 p=endDigits(2);
     i32 action=natural(2,p);
-    bool lint=action==INSTALLED_LINT || action==MANIFEST_LINT;
-    bool matrix=action==INSTALLED_MATRIX || action==MANIFEST_MATRIX;
-    bool installed=(action>=132 && action<=134) || action==INSTALLED_LINT || action==INSTALLED_MATRIX;
-    if ((!installed && !lint && !matrix && (action<111 || action>113)) || io_read(p)!=32) { return 2; }
+    i32 route=suiteRoute(action);
+    if (route<0 || io_read(p)!=32) { return 2; }
     i32 begin=p+1;
     p=endDigits(begin);
     i32 size=natural(begin,p);
@@ -4058,12 +4097,12 @@ i32 manifestFrame(bool finish) {
     p=p+1;
     i32 rows=caseRows(p,p+size);
     if (rows<1 || io_read(p+size)!=0) { return 2; }
-    p=manifestFiles(p+size+1,rows,installed);
+    p=manifestFiles(p+size+1,rows,installedSuite(action));
     if (p<0) { return 2; }
-    if (finish && lint) { return lintSummary(p,rows); }
-    if (finish) { return caseSummary(p,rows,action!=111 && action!=132,matrix); }
+    if (finish && route==0) { return lintSummary(p,rows); }
+    if (finish) { return caseSummary(p,rows,route>1,route==89); }
     if (io_read(p)!= -1) { return 2; }
-    return caseList(rows);
+    return caseList(rows,action);
 }
 
 i32 manifestPlan(i32 start) {
@@ -4091,8 +4130,7 @@ i32 manifestPlan(i32 start) {
         }
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-    send(count);send(0);send(0);send(0);send(action);
-    return io_finish();
+    return suiteRequest(count,action);
 }
 
 // Accept a nonblank UTF-8 fixture even when a lexer error is the test.
@@ -4119,8 +4157,10 @@ i32 fixture() {
             }
         }
     }
-    if (!content) { return 2; }
-    return 0;
+    // Even lint requires a positive receipt for every complete snapshot.
+    if (!content || p>4194304) { return 2; }
+    i32 written=io_number(p); put(43);
+    return io_finish();
 }
 
 // A watch fixes one root and at most one action. Only the interpreter
@@ -8206,7 +8246,7 @@ i32 main() {
         if (io_read(0)==0 && io_read(1)==81) { return manifestFrame(true); }
         if (io_read(0)==0 && io_read(1)==65) { return caseTranslation(); }
         if (io_read(0)==0 && io_read(1)==79) { return caseOutcome(); }
-        return caseList(caseRows(0,caseEnd(0)));
+        return caseList(caseRows(0,caseEnd(0)),0);
     }
     if (io_mode()==50) {
         if (io_read(0)==0 && io_read(1)==65) { return finiteProof(); }

@@ -402,6 +402,7 @@ project=
 pins=
 entries=
 proof_task=
+manifest_route=
 lock_task=
 # An explicit project profile selects the lock writer and lowering pass.
 # The receipt and inventory checks are shared with ordinary applications.
@@ -484,11 +485,18 @@ EOF
         source=$base/main.c100
         if [ "$project" = 62 ]; then entries=project; fi ;;
 
-    132|133|134|238|278)
-        source=$bin/../tests/manifest.json
+    '281 '*)
+        read -r marker manifest_arg actions manifest_route <<EOF
+$actions
+EOF
+        case $manifest_route in 0|1|8|9|89) ;; *) fail 'invalid manifest schedule' ;; esac
+        case $manifest_arg in
+            0) source=$bin/../tests/manifest.json ;;
+            3) source=$3 ;;
+            *) fail 'invalid manifest location' ;;
+        esac
         resolve_source "$@" ;;
     234) actions=70; source=$3; resolve_source "$@" ;;
-    111|112|113|239|279) source=$3; resolve_source "$@" ;;
     280|'280 '*) ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     51|57|'51 '*|'57 '*)
@@ -1860,7 +1868,7 @@ manifest_current() {
         cmp -s -- "$source" "$work/manifest" || fail 'manifest or suite directory changed'
     (directory_names "$cases") > "$work/current"
     cmp -s -- "$work/current" "$work/names" || fail 'fixture directory changed during test'
-    while IFS="$tab" read -r want name; do
+    while IFS="$tab" read -r want offset name; do
         [ -f "$cases/$name" ] && [ ! -L "$cases/$name" ] &&
             cmp -s -- "$cases/$name" "$work/cases/$name" || fail "fixture changed: $name"
     done < "$work/list"
@@ -1897,21 +1905,21 @@ case_translation() {
     diagnostics=0
     if [ -s "$work/module.ll" ]; then module=1; fi
     if [ -s "$work/stderr" ]; then diagnostics=1; fi
-    printf '\000A%s %s %s%s %s %s %s\000\001' "$actions" "$status" "$module" "$diagnostics" \
-        "$want" "$bytes" "$name" > "$work/frame"
-    cat "$work/observation" >> "$work/frame"
+    printf '\000A%s %s %s%s %s %s %s\000%s %s\n\001' "$actions" "$status" "$module" "$diagnostics" \
+        "$want" "$bytes" "$name" "$offset" "$manifest_bytes" > "$work/frame"
+    cat "$work/observation" "$work/manifest" >> "$work/frame"
     "$bin/c100-plan" --symbols < "$work/frame" > "$work/dispatch" || fail "invalid translation for $name"
     IFS= read -r next < "$work/dispatch" || fail 'incomplete native test plan'
     # Accept only a complete plan matching the original suite action.
     dispatch_bytes=$(wc -c < "$work/dispatch")
-    case $actions:$next:$dispatch_bytes in
+    case $manifest_route:$next:$dispatch_bytes in
         *:C:2)
             extra=$(wc -c < "$work/module.ll")
             : > "$work/stdout"
             case_result C "$extra" >> "$work/results" ;;
-        112:8:2|133:8:2) case_native -O=0 N ;;
-        113:9:2|134:9:2) case_native -O=2 N ;;
-        278:89:3|279:89:3)
+        8:8:2) case_native -O=0 N ;;
+        9:9:2) case_native -O=2 N ;;
+        89:89:3)
             case_native -O=0 8
             case_native -O=2 9 ;;
         *) fail 'invalid native test action' ;;
@@ -1929,30 +1937,40 @@ manifest_suite() {
     [ -f "$work/manifest" ] && [ ! -L "$work/manifest" ] || fail 'invalid manifest snapshot'
     (directory_names "$cases") > "$work/names"
     manifest_input M > "$work/frame"
-    "$bin/c100-plan" --symbols < "$work/frame" > "$work/list" || fail 'invalid manifest or case inventory'
-    [ -s "$work/list" ] || fail 'missing test plan'
+    plan=$("$bin/c100-plan" --symbols < "$work/frame") || fail 'invalid manifest or case inventory'
+    lf='
+'
+    rows=${plan##*:}
+    case $plan in *"$lf=$actions:$manifest_route:$rows") ;; *) fail 'incomplete test plan' ;; esac
+    printf '%s\n' "${plan%"$lf"*}" > "$work/list"
+    seen=0
     mkdir "$work/cases"
     : > "$work/results"
     tab=$(printf '\t')
-    while IFS="$tab" read -r want name; do
+    while IFS="$tab" read -r want offset name; do
+        case $name in */*|'') fail 'invalid case name' ;; esac
         input=$cases/$name
         local_case=$work/cases/$name
+        [ ! -e "$local_case" ] || fail 'duplicate case name'
         [ -f "$input" ] && [ ! -L "$input" ] || fail "invalid fixture $name"
         length=$(wc -c < "$input") || fail "cannot inspect fixture $name"
         [ "$length" -le 4194304 ] || fail "oversized fixture $name"
         cp -P -- "$input" "$local_case" || fail 'cannot snapshot fixture'
         [ -f "$local_case" ] && [ ! -L "$local_case" ] || fail 'invalid snapshot'
-        "$bin/c100-plan" --format-map < "$local_case" || fail "invalid source bytes in $name"
-        case $actions in 238|239) printf '\001%s\000' "$name" >> "$work/results" ;; esac
+        receipt=$("$bin/c100-plan" --format-map < "$local_case") || fail "invalid source bytes in $name"
+        [ "$receipt" = "$length+" ] || fail "incomplete fixture check for $name"
+        if [ "$manifest_route" = 0 ]; then printf '\001%s\000' "$name" >> "$work/results"; fi
+        seen=$((seen+1))
     done < "$work/list"
+    [ "$seen+" = "$rows" ] && [ "$seen" -gt 0 ] || fail 'incomplete fixture set'
     manifest_current
-    while IFS="$tab" read -r want name; do
-        case $actions in 238|239) break ;; esac
+    while IFS="$tab" read -r want offset name; do
+        if [ "$manifest_route" = 0 ]; then break; fi
         local_case=$work/cases/$name
         bytes=$(wc -c < "$local_case")
         status=0
         "$bin/c100-ir" --test-interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
-        case $actions in 111|132) case_result I 0 >> "$work/results"; continue ;; esac
+        if [ "$manifest_route" = 1 ]; then case_result I 0 >> "$work/results"; continue; fi
         case_result I 0 > "$work/observation"
         cat "$work/observation" >> "$work/results"
         status=0
@@ -1980,7 +1998,7 @@ manifest_suite() {
     printf '%s\n' "$summary"
     exit "$status"
 }
-case $actions in 111|112|113|132|133|134|238|239|278|279) manifest_suite ;; esac
+if [ -n "$manifest_route" ]; then manifest_suite; fi
 
 
 # The planner records argv positions, never shell words. Keep all
