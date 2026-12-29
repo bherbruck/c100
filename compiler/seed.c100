@@ -5487,6 +5487,22 @@ void batchWorker(i32 worker,i32 input,i32 output,bool cancellable) {
     if (item!=element(output)) { sourceTypeError(worker,MAP_OUTPUT); }
 }
 
+// A full-array batch borrows only named storage, never a temporary.
+// Keep the array node (and its extent) intact for every backend.
+bool batchArray(i32 t) { return kind(t)==ID && arrayType(valueType(t)); }
+
+void batchBorrow(i32 t, bool output) {
+    if (!batchArray(t)) { borrowArgument(t,0); return; }
+    i32 path=borrowPath(t);
+    i32 action=SHARE;
+    if (output) {
+        if (io_get(SYMBOL,path)!=ID) { ownershipError(RES_CONST,t); }
+        action=EXCLUSIVE;
+    }
+    checkAccess(path,t,action,at());
+    hold(t,action);
+}
+
 // Acquire both complete loans in source order, before checking the
 // width expression. Neither view may be invalidated by a later argument.
 i32 parallelBatch(i32 t) {
@@ -5497,8 +5513,9 @@ i32 parallelBatch(i32 t) {
     i32 close=exactSplit(at(),reg(LEX_NEXT),41);
     i32 arity=MAP_ARITY;
     if (cancellable) { arity=TRY_MAP_ARITY; }
-    if (close!=0 && plainArity(at(),close)!=4) {
-        typeFailure(arity,start(t),finish(close));
+    if (close!=0) {
+        i32 args=plainArity(at(),close);
+        if (args!=3 && args!=4) { typeFailure(arity,start(t),finish(close)); }
     }
     i32 outer = reg(HELD);
     i32 count = 0;
@@ -5513,13 +5530,13 @@ i32 parallelBatch(i32 t) {
             // Reserve every admissible input before the output is
             // evaluated. Invalid shapes and element kinds are rejected
             // below even if the two operands alias.
-            if (sliceType(input) && !mutableSlice(input) && batchScalar(element(input))) {
-                borrowArgument(a,0);
-            }
+            if ((batchArray(a) || (sliceType(input) && !mutableSlice(input))) &&
+                batchScalar(element(input))) { batchBorrow(a,false); }
         }
         if (count==2) {
             output=valueType(a);
-            if (!sliceType(input) || mutableSlice(input) || !mutableSlice(output)) {
+            if ((!batchArray(last) && (!sliceType(input) || mutableSlice(input))) ||
+                (!batchArray(a) && !mutableSlice(output))) {
                 if (close==0) { grammarError(41); }
                 // A syntax retry restores the raw tokens. Retain the
                 // original call span before rechecking the module.
@@ -5534,7 +5551,7 @@ i32 parallelBatch(i32 t) {
                 if (cancellable) { rule=RES_TRY_MAP_VIEWS; }
                 ownershipFailure(rule,begin,end);
             }
-            borrowArgument(a,0);
+            batchBorrow(a,true);
             if (!batchScalar(element(input)) || !batchScalar(element(output))) {
                 i32 rule=MAP_SCALAR;
                 if (cancellable) { rule=TRY_MAP_SCALAR; }
@@ -5553,7 +5570,7 @@ i32 parallelBatch(i32 t) {
     expect(41);
     set(END,t,finish(at()-1));
     save(HELD,outer);
-    if (count != 4) { sourceTypeError(t,arity); }
+    if (count != 3 && count != 4) { sourceTypeError(t,arity); }
     i32 ty = VOID;
     if (cancellable) { ty=internTag(USIZE,USIZE,t); }
     set(KIND,t,BATCH);
@@ -6441,13 +6458,29 @@ void batchJob(i32 t) {
     put(41); put(10);
 }
 
+// Only the descriptor is a temporary. A copy of the array would
+// discard successful writes and make alias checks meaningless.
+i32 emitBatchView(i32 t, bool output) {
+    if (!batchArray(t)) { return emit(t,valueType(t)); }
+    i32 base=SLICE_BASE;
+    if (output) { base=MUT_BASE; }
+    i32 ty=base+packElement(element(valueType(t)));
+    ensureSequence(ty);
+    i32 dest=newTemp(ty);
+    put(123); variable(io_get(LEFT,t)); /* .d, */ chars(46100044);
+    num(arrayLength(valueType(t))); put(125); line();
+    return dest;
+}
+
 i32 emitBatch(i32 t) {
     i32 input = io_get(RIGHT,t);
     i32 output = io_get(NEXT,input);
     i32 width = io_get(NEXT,io_get(NEXT,output));
-    i32 a = emit(input,valueType(input));
-    i32 b = emit(output,valueType(output));
-    i32 w = emit(width,USIZE);
+    i32 a = emitBatchView(input,false);
+    i32 b = emitBatchView(output,true);
+    i32 w = 0;
+    if (width!=0) { w = emit(width,USIZE); }
+    else { w = newTemp(USIZE); put(49); line(); }
     i32 v = 0;
     if (valueType(t) != VOID) {
         ensureSequence(valueType(t));
@@ -12880,7 +12913,7 @@ void vmOperand(i32 op,i32 t,i32 arg) {
         irMagnitude(n.size);
         irByte(32);
         set(VM_SIZE,0,4096);
-        docType(valueType(t));
+        docType(vmLiteralType(t));
         return;
     }
     if (op==VM_BINARY || op==VM_UNARY) {
@@ -13084,9 +13117,10 @@ void vmExpr(i32 t, i32 depth) {
     if (op == BATCH) {
         i32 output = io_get(NEXT,b);
         i32 worker = io_get(NEXT,output);
-        vmExpr(b,depth+1);
-        vmExpr(output,depth+1);
-        vmExpr(io_get(NEXT,worker),depth+1);
+        if (vmStorage(b,depth)!=0 || vmStorage(output,depth)!=0) { reject(700,t); }
+        i32 width=io_get(NEXT,worker);
+        if (width!=0) { vmExpr(width,depth+1); }
+        else { vmEmit(VM_LITERAL,0,t); }
         // The worker is a checked, named function. Only this call
         // and its result staging repeat for subsequent inputs.
         vmEmit(VM_MAP,0,t);
@@ -13553,7 +13587,15 @@ void vmRememberBits(i32 t, u64 raw) {
 
 #pure Number vmBits(u64 raw) { return Number{negative:false,size:raw}; }
 
+// Omitted counts use the batch site as their source location. They
+// push the same usize as an explicit one, including the fuel debit.
+i32 vmLiteralType(i32 t) {
+    if (kind(t)==BATCH) { return USIZE; }
+    return valueType(t);
+}
+
 Number vmLiteral(i32 t) {
+    if (kind(t)==BATCH) { return vmBits(1); }
     if (!floatType(valueType(t)) || !floatLeaf(t)) { return foldedLeafValue(t); }
     u64 upper = cast<u64>(io_get(VM_SIZE,t))*RADIX+cast<u64>(io_get(VM_END,t));
     return vmBits(upper*RADIX+cast<u64>(io_get(VM_ADDR,t)));
@@ -16671,7 +16713,7 @@ void nativeInstruction(i32 pc,i32 s) {
     }
     i32 next = pc+1;
     if (op == VM_LITERAL) {
-        vmScalar(valueType(t),t);
+        vmScalar(vmLiteralType(t),t);
         Number n = vmLiteral(t);
         i32 addr = nativePush(t);
         /* store i64  */ irText2(3777857109205187187,32); if (n.negative) { irByte(45); }
@@ -27076,8 +27118,8 @@ void typeFailureMessage(i32 reason) {
     if (reason==BAD_OPTION_SLOT) { /* Incompatible Option payload types */ irText4(7631780056875464521,8058016726280402530,7260857475975090286,3978718771744); return; }
     if (reason==OPTION_FOR_RESULT) { /* Expected Result, got Option */ irText3(2362586219771870277,7440144113430491858,7989288599846140527); return; }
     if (reason==RESULT_FOR_OPTION) { /* Expected Option, got Result */ irText3(2362586219771870277,7440143908052219983,8419998053465340527); return; }
-    if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker, workers) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,2331117683763575712,23590667787483127); return; }
-    if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker, workers) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7338557866091690341); irText(686578); return; }
+    if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,3222267460029512608,6766600366770092960); irText(41); return; }
+    if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7774831137403631973); irText(11202787685); return; }
     if (reason==MAP_SCALAR) { /* parallel_map requires scalar elements */ irText5(6906717971318354160,7632412998792655085,7050815259713270514,8421053378525220978,115); return; }
     if (reason==TRY_MAP_SCALAR) { /* parallel_try_map requires scalar elements */ irText5(6906717971318354160,8233076062397823348,8305146989377321189,7339060925816320227,31115162349); return; }
     if (reason==MAP_WORKER) { /* Expected a named #pure #terminates scalar worker matching the input */ irText6(2362586219771870277,2540473494286340193,8271935050409097968,8305146989897299181,8277577663006847203,7550235360951579371); irText2(7584509579809650537,245201006); return; }
@@ -43155,6 +43197,11 @@ void irFinishFrame() {
     /* br label %body\n}\n */ irText2(2367089200400447842,6179631637721381);
 }
 
+i32 irBatchElement(i32 t) {
+    if (batchArray(t)) { return irItem(valueType(t)); }
+    return irSliceItem(valueType(t));
+}
+
 // A job inherits the caller's depth as an integer, on both the serial
 // and process paths. The thunk exposes only the scalar input to the
 // worker. Its ordinary entry guard owns the precise T0011 span.
@@ -43162,8 +43209,8 @@ void irBatchJob(i32 t) {
     i32 input = io_get(RIGHT,t);
     i32 output = io_get(NEXT,input);
     i32 worker = io_get(NEXT,output);
-    i32 srcTy = irSliceItem(valueType(input));
-    i32 dstTy = irSliceItem(valueType(output));
+    i32 srcTy = irBatchElement(input);
+    i32 dstTy = irBatchElement(output);
     i32 srcPtr = irFresh();
     i32 dstPtr = irFresh();
     i32 index = irFresh();
@@ -43203,11 +43250,18 @@ i32 irBatch(i32 t, i32 depth) {
     i32 worker = io_get(NEXT,output);
     i32 src = irExpr(input,depth+1);
     i32 dst = irExpr(output,depth+1);
-    i32 width = irExpr(io_get(NEXT,worker),depth+1);
-    i32 a = irSlicePart(src,0);
-    i32 n = irSlicePart(src,1);
-    i32 b = irSlicePart(dst,0);
-    i32 m = irSlicePart(dst,1);
+    i32 width = io_get(NEXT,worker);
+    if (width!=0) { width = irExpr(width,depth+1); }
+    else {
+        width = irFresh();
+        irDef(width); /* add i64 0, 1 */ irText2(3477009494428955233,4140); irNum(1); irByte(10);
+    }
+    i32 a = src;
+    if (!batchArray(input)) { a = irSlicePart(src,0); }
+    i32 n = irExtent(valueType(input),src);
+    i32 b = dst;
+    if (!batchArray(output)) { b = irSlicePart(dst,0); }
+    i32 m = irExtent(valueType(output),dst);
     i32 outcome = irFresh();
     irDef(outcome); /* call i64 @batch(i32 %next, ptr @job */ irText4(2335357517893939427,3734226563136778560,2331127131071402034,55660937979148912); irNum(t);
     /* , ptr  */ irText(1130358378540); irRef(a); /* , i64  */ irText(1113585242156); irRef(n);
