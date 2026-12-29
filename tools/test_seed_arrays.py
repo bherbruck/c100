@@ -235,14 +235,33 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         ("type Fn=fn(i32)->i32;type Callbacks=Fn[1025];", "Callbacks"),
         ("type Fn=fn()->void;type Table=Fn[1152921504606846975];type Alias=Table;", "Alias"),
     ]
+    # Wide array metadata must survive enclosing records, both alternatives
+    # of a tag, and another tag or alias. None of these declarations allocates.
+    wide += [
+        ("type A=u8[1025];struct R{A x;};", "R"),
+        ("struct R{u8[1025] x;};type T=Option<R>;", "T"),
+        ("type A=u8[1025];type T=Option<A>;type P=T*;", "T"),
+        ("type T=Result<i32,u8[1025]>;type U=Result<T,T>;", "U"),
+        ("type Row=u8[513];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
+        ("type Fn=fn(i32)->i32;type A=Fn[1025];type T=Option<A>;struct R{T x;};", "R"),
+    ]
     for decl, name in former + wide:
         path.write_text("module demo; " + decl + " i32 main(){u8[1] a=[42];return cast<i32>(a[0]);}")
         compare(path, out, status=42)
     for decl in ("type Big=u8[1152921504606846975];type Double=Big[2];",
-                 "type Fn=fn()->void;type Table=Fn[1152921504606846976];"):
+                 "type Fn=fn()->void;type Table=Fn[1152921504606846976];",
+                 "type A=u8[1152921504606846974];type T=Option<A>;type U=Option<T>;",
+                 "type A=u8[1152921504606846974];type T=Result<u8,A>;struct R{T a;u8 b;};",
+                 "struct R{u8[1152921504606846975] a;u8 b;};",
+                 "type Fn=fn(R)->i32;type Table=Fn[1048576];struct R{Table values;};",
+                 "type Fn=fn(T)->i32;type Table=Fn[1048576];type T=Option<Table>;"):
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path, "E0400")
     for decl in [text + f"void use({name} a){{}}" for text, name in wide] + [
+        "type T=Option<u8[1025]>;void f(){T x=None;}",
+        "type T=Result<i32,u8[1025]>;void f(){T x=Ok(1);}",
+        "type T=Option<u8[1025]>;type H=fn(T)->i32;void f(H h){auto x=h(None);}",
+        "type T=Option<u8[1025]>;type P=T*;void f(P a){}",
         "struct Pair{i32 x;i32 y;};type A=Pair[513];",
         "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[65];struct Pair{i32 x;i32 y;};",
     ]:

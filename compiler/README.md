@@ -382,9 +382,15 @@ dimensions and `2^60 - 1` cells without allocating a value. Layout
 checking performs division before multiplication to catch overflow.
 The compiler records each oversized dimension on its bracket token,
 outside the packed value IDs. The editor can display the exact type.
-Trying to store one of these arrays reports `E0200` with the requested
-width or rank. Arrays of records still need a materializable layout.
-The 64-field and 32-level limits still apply to record declarations.
+A record field or an `Option` or `Result` alternative can describe such
+an array too. For example, `type L=u8[1048576]; type T=Option<L>;`
+declares a 1,048,577-cell layout without allocating it. If an array exceeds
+either storage limit, the containing record or tag also has no runtime
+representation. This includes a one-cell array with more than 32 dimensions.
+Callback signature cycles remain errors. Trying to store a wide array
+directly reports `E0200` with the requested width or rank. Arrays of records
+still need a materializable layout. The 64-field and 32-level limits still
+apply to record declarations.
 
 An attempt to use a larger record as a value, parameter,
 return type, slice element in a binding or pointer target in a binding
