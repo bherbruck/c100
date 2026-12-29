@@ -2207,6 +2207,30 @@ def project_lexical_snapshots(folder, backend):
                 entry.write_text(text)
                 commit(result)
 
+        # Adding a template changes the live interface. Start a fresh
+        # session whose unused callback template keeps the raw shadow
+        # active. Refresh that import before either invalid edit.
+        callback = low + " T apply<T>(fn(T)->T op,T n){return op(n);}"
+        leaf.write_text(callback.ljust(19000))
+        entry.write_text(src)
+        with live_session(cli, "--project", root, *backend) as ask:
+            assert ask("call main")["value"] == 41
+            entry.write_text(src.replace("return 1", "return 3"))
+            rev = ask("reload 1")["revision"]
+            assert rev == 2 and ask("call main")["value"] == 43
+            for path, broken, code in (
+                    (dep, mid.replace("leaf.g()", "leaf.unknown()").ljust(16384), "E0301"),
+                    (leaf, callback.replace("->T op", "->fn_ref(T)->T op").ljust(19000), "E0100")):
+                original = path.read_text()
+                path.write_text(broken)
+                error = ask(f"reload {rev}", False)
+                assert error["revision"] == rev and error["diagnostics"][0]["code"] == code, error
+                assert ask("call main")["value"] == 43
+                path.write_text(original)
+            leaf.write_text(callback.replace("40", "41").ljust(19000))
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call main")["value"] == 44
+
 
 def complex_project_reuse(folder, backend):
     """Restore only the dependency prefix of a fresh, validated project."""
