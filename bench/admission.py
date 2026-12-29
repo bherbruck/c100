@@ -12,17 +12,23 @@ from entry_cost import measure
 from pipeline import OPT, LLC
 
 
-def run(root, compiler, rounds):
+def run(root, compiler, rounds, before=None):
     source = (HERE / "combined.c100").read_text()
     programs, objects = {}, {}
     for layout, text in [("combined", source), ("split", split_program(source))]:
         ir = subprocess.check_output([compiler, "--transform"], input=text.encode())
-        line, = [x for x in ir.splitlines() if b"call i64 @admit44(" in x]
-        if ir.count(line) != 1 or not line.endswith((b")", b") alwaysinline")):
-            raise ValueError("unexpected transform wrapper")
-        for tag, flag in [("ordinary", b""), ("outlined", b" noinline"), ("forced", b" alwaysinline")]:
+        if before:
+            variants = [("before", subprocess.check_output([before, "--transform"], input=text.encode())),
+                        ("after", ir)]
+        else:
+            line, = [x for x in ir.splitlines() if b"call i64 @admit44(" in x]
+            if ir.count(line) != 1 or not line.endswith((b")", b") alwaysinline")):
+                raise ValueError("unexpected transform wrapper")
+            variants = [(tag, ir.replace(line, line.removesuffix(b" alwaysinline") + flag))
+                        for tag, flag in [("ordinary", b""), ("outlined", b" noinline"),
+                                          ("forced", b" alwaysinline")]]
+        for tag, module in variants:
             name = layout + "-" + tag
-            module = ir.replace(line, line.removesuffix(b" alwaysinline") + flag)
             optimized = subprocess.check_output(["opt", *OPT], input=module)
             obj = root / (name + ".o")
             obj.write_bytes(subprocess.check_output(["llc", *LLC, "-o", "-", "-"], input=optimized))
@@ -43,6 +49,7 @@ def run(root, compiler, rounds):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--before", type=Path, help="pair two standalone compilers instead of toggling inlining")
     parser.add_argument("compiler", type=Path, help="standalone c100-ir")
     parser.add_argument("--rounds", type=int, default=31)
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
@@ -52,5 +59,6 @@ if __name__ == "__main__":
         parser.error("choose an available CPU and a positive sample count")
     os.sched_setaffinity(0, {args.cpu})
     with tempfile.TemporaryDirectory(prefix="transform checks ") as tmp:
-        data = run(Path(tmp), args.compiler.resolve(strict=True), args.rounds)
+        data = run(Path(tmp), args.compiler.resolve(strict=True), args.rounds,
+                   args.before.resolve(strict=True) if args.before else None)
     args.json.write_text(json.dumps(data, indent=2) + "\n")
