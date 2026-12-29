@@ -1815,11 +1815,143 @@ i32 nativeRecord(i32 op) {
     return io_finish();
 }
 
+// The adapter supplies raw clock readings. Accept only a complete
+// sequence of lookup, derivation and replay events, in time order.
+// S starts the request, A starts candidate replay, H or R records
+// its decision, D starts fresh derivation, P starts independent replay,
+// C ends replay and E ends staging. The legal traces are SAHE, SDPCE
+// and SARDPCE. Timestamps are decimal nanoseconds from GNU date.
+i32 cacheEvent(i32 p,i32 event,i32 previous) {
+    if (p<0 || io_read(p)!=event) { return -1; }
+    i32 end=scheduleNumber(p+1,9223372036854775807);
+    if (end<0 || io_read(end)!=10) { return -1; }
+    if (previous!=0 && fuzzValue(p+1)<fuzzValue(io_get(2,previous))) { return -1; }
+    remember(2,event,p+1);
+    return end+1;
+}
+
+u64 cacheDuration(i32 first,i32 last) {
+    return fuzzValue(io_get(2,last))-fuzzValue(io_get(2,first));
+}
+
+void cacheNanos(u64 n) {
+    u64 scale=1;
+    while (n/scale>=10) { scale=scale*10; }
+    while (scale>0) {
+        put(48+cast<i32>((n/scale)%10));
+        scale=scale/10;
+    }
+}
+
+// T goals, selector NUL, replay NUL, clock events, certificate NUL,
+// then each two-digit slot and its length-prefixed old record. Fresh
+// derivations also supply a length-prefixed staged record per slot.
+// Do not authorize any replacement until every split exactly matches
+// the checked local goal and corresponding rows in the bound proof.
+i32 cacheTransaction(i32 bound,i32 count,i32 p) {
+    i32 nameEnd=limit(p);
+    if (nameEnd<0 || !taskName(p,nameEnd)) { return 2; }
+    i32 report=nameEnd+1;
+    p=guardReplay(report,p,nameEnd,nameEnd);
+    if (p<0) { return 2; }
+    i32 reportEnd=p-3;
+    p=cacheEvent(p,83,0);
+    if (p<0) { return 2; }
+    bool attempted=io_read(p)==65;
+    bool hit=false;
+    u64 replay=0;
+    u64 derive=0;
+    i32 last=83;
+    if (attempted) {
+        p=cacheEvent(p,65,last);
+        if (p<0) { return 2; }
+        last=io_read(p);
+        if (last!=72 && last!=82) { return 2; }
+        hit=last==72;
+        p=cacheEvent(p,last,65);
+        if (p<0) { return 2; }
+        replay=cacheDuration(65,last);
+    }
+    if (!hit) {
+        p=cacheEvent(p,68,last);
+        p=cacheEvent(p,80,68);
+        p=cacheEvent(p,67,80);
+        if (p<0) { return 2; }
+        derive=cacheDuration(68,80);
+        replay=replay+cacheDuration(80,67);
+        last=67;
+    }
+    p=cacheEvent(p,69,last);
+    if (p<0) { return 2; }
+    u64 elapsed=cacheDuration(83,69);
+    i32 stop=limit(p);
+    if (stop<0 || stop-p>8192 || !sameRange(1,bound,p)) { return 2; }
+    i32 row=p+bound-1;
+    i32 rec=bound+1;
+    i32 hits=0;
+    p=stop+1;
+    i32 i=0;
+    while (i<count) {
+        i32 slot=io_get(1,i);
+        if (io_read(p)!=48+slot/10 || io_read(p+1)!=48+slot%10) { return 2; }
+        p=p+2;
+        i32 rows=io_read(rec+1);
+        i32 head=rec+2;
+        i32 end=limit(head);
+        i32 start=row;
+        while (rows>0 && row<stop) {
+            if (io_read(row)==10) { rows=rows-1; }
+            row=row+1;
+        }
+        i32 size=end-head+row-start;
+        if (rows!=0 || size>8192) { return 2; }
+        i32 old=endDigits(p);
+        i32 bytes=natural(p,old);
+        if (bytes<0 || bytes>8193 || io_read(old)!=10) { return 2; }
+        old=old+1;
+        bool same=bytes==size && sameRange(head,end,old) && sameRange(start,row,old+end-head);
+        if (same) { hits=hits+1; }
+        else { if (hit) { return 2; } }
+        remember(3,i,45);
+        if (!same) { remember(3,i,87); }
+        p=old+bytes;
+        if (!hit) {
+            i32 next=endDigits(p);
+            if (natural(p,next)!=size || io_read(next)!=10) { return 2; }
+            p=next+1;
+            if (!sameRange(head,end,p) || !sameRange(start,row,p+end-head)) { return 2; }
+            p=p+size;
+        }
+        rec=end+1;
+        i=i+1;
+    }
+    if (row!=stop || io_read(p)!=43 || io_read(p+1)!= -1) { return 2; }
+    i=0;
+    while (i<count) { put(io_get(3,i)); i=i+1; }
+    put(10);
+    copyRange(report,reportEnd);
+    /* ,"cacheHit": */ lit(7607027573519339820); lit(954740);
+    if (hit) { /* true */ lit(213743988); }
+    else { /* false */ lit(27354935526); }
+    /* ,"lemmaHits": */ lit(7607010155824877868); lit(122206708);
+    i32 written=io_number(hits);
+    /* ,"lemmas": */ lit(2515127827129110828); lit(58);
+    written=io_number(count);
+    /* ,"derive_ns": */ lit(6902851986974642476); lit(122206702);
+    cacheNanos(derive);
+    /* ,"replay_ns": */ lit(6914018729608909100); lit(122206702);
+    cacheNanos(replay);
+    /* ,"cache_ns": */ lit(7980263392637669676); lit(954739);
+    cacheNanos(elapsed-derive-replay);
+    put(125); put(10);
+    return io_finish();
+}
+
 i32 cachePlan() {
     i32 op=io_read(0);
     if (op==78) { return cacheAdmission(); }
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
-    if (op!=76 && op!=66 && op!=83) { return 2; }
+    if (op!=76 && op!=66 && op!=83 && op!=84) { return 2; }
     i32 bound=limit(1);
     if (bound<2 || bound>8193) { return 2; }
     i32 cursor=bound+1;
@@ -1836,6 +1968,7 @@ i32 cachePlan() {
             i32 p=start;
             while (p<end) { slot=(slot*31+io_read(p))%64; p=p+1; }
         }
+        if (op==84) { remember(1,count,slot); }
         if (op==76) {
             if (slot<10) { put(48); }
             send(slot);
@@ -1849,6 +1982,7 @@ i32 cachePlan() {
         if (io_read(cursor)!= -1) { return 2; }
         return io_finish();
     }
+    if (op==84) { return cacheTransaction(bound,count,cursor); }
     i32 select=0;
     i32 size=bound-1;
     if (op==83) {

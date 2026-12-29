@@ -1189,8 +1189,11 @@ They do not certify a compiled application or change the numerical profile.
     bin/c100 replay-proof examples/midpoint.c100 midpoint build/mid.cert --json
 
 Issuance snapshots the input, produces a candidate and checks it
-independently before publishing it. Failed checks preserve an existing
-file. Both commands accept `--root DIR` and `--locked PIN` for projects.
+independently before publishing it. The C100 planner requires a complete
+replay report for the requested function, including on a
+[proof cache hit](seed-certificates.md#reusing-checked-lemmas).
+Failed checks preserve an existing file. Both commands accept
+`--root DIR` and `--locked PIN` for projects.
 The selected function belongs to the entry module. The checked graph
 may include local and installed imports. Both commands can report the
 checked obligations and the trust boundary in JSON. The [proof guide](seed-certificates.md)

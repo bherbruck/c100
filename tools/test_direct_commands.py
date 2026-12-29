@@ -1553,6 +1553,26 @@ def certificate_cache(folder):
     poisoned = lemma.replace(b"lin 4 1 1 1", b"lin 4 1 1 0")
     assert poisoned != lemma
     try:
+        # A worker can exit zero with unmatched output ending in '}'.
+        # Neither a fresh split nor a hit may publish that transaction.
+        stream.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --replay-proof-project-locked ]; then
+    "${0%/*}/real-ir" "$@"
+    echo '{}'
+    exit 0
+fi
+exec "${0%/*}/real-ir" "$@"
+""")
+        stream.chmod(0o700)
+        target.write_bytes(b"previous")
+        args = ("prove",source,"--certify","midpoint","-o",target,"--json")
+        empty = folder/"cold receipt"
+        for flags in ((),("--proof-cache",cache),("--proof-cache",empty)):
+            run(*args,*flags,status=2)
+            assert target.read_bytes()==b"previous" and slot.read_bytes()==lemma
+        assert not list(empty.iterdir())
+        target.write_bytes(proof)
         stream.write_text('#!/bin/sh\n[ "$1" != --certify-project-locked ] || exit 2\n'
                           'exec "${0%/*}/real-ir" "$@"\n')
         stream.chmod(0o700)
@@ -1617,6 +1637,71 @@ def certificate_cache(folder):
     graph = folder / "graph"
     def bundle(name):
         return run("prove",source,"--certify",name,"--proof-cache",str(graph)+"/","-o",target,"--json")
+    # The fourth split may fail or produce the wrong bytes. Validate
+    # all four rows before replacing even the first slot. A truncated
+    # publication decision must also preserve the previous certificate.
+    planner = folder/"bin/c100-plan"
+    original = planner.with_suffix(".original")
+    prior = target.read_bytes()
+    planner.rename(original)
+    try:
+        planner.write_text("""#!/bin/sh
+set -eu
+tool=${0%/*}/c100-plan.original
+if [ "${1:-}" != --compiler ]; then exec "$tool" "$@"; fi
+cat > plan.frame
+case $(head -c1 plan.frame) in
+    S)
+        echo row >> splits
+        if [ "$(wc -l < splits)" = 4 ]; then
+            case $(cat fault) in
+                fail) exit 2 ;;
+                corrupt) "$tool" --compiler < plan.frame; echo x; exit 0 ;;
+            esac
+        fi ;;
+    T)
+        cp plan.frame captured
+        if [ "$(cat fault)" = truncate ]; then echo W; echo '{}'; exit 0; fi ;;
+esac
+exec "$tool" --compiler < plan.frame
+""")
+        planner.chmod(0o700)
+        for fault in ("fail","corrupt","truncate"):
+            (folder/"fault").write_text(fault)
+            (folder/"splits").write_text("")
+            run("prove",source,"--certify","range","--proof-cache",graph,"-o",target,"--json",status=2)
+            assert (folder/"splits").read_bytes()==b"row\n"*4
+            assert target.read_bytes()==prior and not list(graph.iterdir())
+    finally:
+        original.replace(planner)
+
+    def transaction(frame,status=2):
+        checked = subprocess.run([planner,"--compiler"],input=frame,capture_output=True,env={"PATH":""},timeout=5)
+        assert checked.returncode==status and not checked.stderr,checked
+        if status:
+            assert not checked.stdout
+        else:
+            plan,report = checked.stdout.split(b"\n",1)
+            assert plan==b"WWWW"
+            return json.loads(report)
+
+    captured = (folder/"captured").read_bytes()
+    import re
+    match = re.search(rb'S\d+\nD\d+\nP\d+\nC\d+\nE\d+\n',captured)
+    assert match
+    def clocks(times):
+        return captured[:match.start()]+times+captured[match.end():]
+    elapsed = transaction(clocks(b"S100\nD130\nP170\nC220\nE280\n"),0)
+    assert (elapsed["derive_ns"],elapsed["replay_ns"],elapsed["cache_ns"])==(40,50,90)
+    retry = transaction(clocks(b"S0\nA10\nR50\nD100\nP110\nC160\nE9000000000000000000\n"),0)
+    assert (retry["derive_ns"],retry["replay_ns"],retry["cache_ns"])==(10,90,8999999999999999900)
+    for bad in (b"S10\nD20\nP0\nC30\nE50\n", b"S01\nD2\nP3\nC4\nE5\n",
+                b"S10\nD20\nP30\nE50\n", b"S10\nA20\nH30\nE40\n",
+                b"S10\nD20\nP30\nC40\nE9223372036854775808\n"):
+        transaction(clocks(bad))
+    for damaged in (captured[:-1],captured+b"+",captured[:-2]+b"X+",
+                    captured.replace(b'"function":"range"',b'"function":"wrong"')):
+        transaction(damaged)
     cold = bundle("range")
     assert not cold["cacheHit"] and cold["lemmas"] == 4
     assert bundle("range")["cacheHit"]
