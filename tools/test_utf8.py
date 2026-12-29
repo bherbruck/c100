@@ -17,7 +17,8 @@ EDGES = (0, 1, 127, 128, 2047, 2048, 0xD7FF, 0xE000, 0xFEFF, 0xFFFF, 0x10000, 0x
 MALFORMED = {
     "Truncated": ["c2", "df", "e0", "e0 a0", "ed 9f", "f0", "f0 90", "f4 8f bf"],
     "InvalidLead": ["80", "bf", "f8", "ff"],
-    "InvalidContinuation": ["c2 00", "df c0", "e1 80 7f", "e1 c2", "f0 90 80 c0"],
+    "InvalidContinuation": ["c2 00", "df c0", "e1 80 7f", "e1 c2", "e0 a0 c0", "f0 90 7f",
+                            "f0 90 80 7f", "f0 90 80 c0"],
     "Overlong": ["c0 80", "c1 bf", "e0 80", "e0 9f bf", "f0 80 80 80", "f0 8f bf bf"],
     "Surrogate": ["ed a0", "ed a0 80", "ed bf bf"],
     "OutOfRange": ["f4 90", "f4 90 80 80", "f5 80 80 80", "f7 bf bf bf"],

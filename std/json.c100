@@ -180,6 +180,18 @@ Result<Token, JsonError> literal(slice<u8> bytes, usize start)
     return Ok(Token{kind: kind, start: start, end: end});
 }
 
+// A punctuation token needs neither a payload nor a variable-length scan.
+#pure #terminates
+Kind punctuation(u8 c) {
+    if (c == 123) { return Kind.ObjectStart; }
+    if (c == 125) { return Kind.ObjectEnd; }
+    if (c == 91) { return Kind.ArrayStart; }
+    if (c == 93) { return Kind.ArrayEnd; }
+    if (c == 58) { return Kind.Colon; }
+    if (c == 44) { return Kind.Comma; }
+    return Kind.End;
+}
+
 // Skip JSON whitespace and return one token with a half-open byte span.
 // Pass token.end to the next call. Stop at Kind.End or the first error.
 // Checking the sequence and nesting of tokens is the caller's responsibility.
@@ -199,12 +211,8 @@ Result<Token, JsonError> next(slice<u8> bytes, usize offset) {
     if (c == 45 || digit(c)) { return number_token(bytes, i); }
     if (c == 116 || c == 102 || c == 110) { return literal(bytes, i); }
     usize end = i + 1;
-    if (c == 123) { return Ok(Token{kind: Kind.ObjectStart, start: i, end: end}); }
-    if (c == 125) { return Ok(Token{kind: Kind.ObjectEnd, start: i, end: end}); }
-    if (c == 91) { return Ok(Token{kind: Kind.ArrayStart, start: i, end: end}); }
-    if (c == 93) { return Ok(Token{kind: Kind.ArrayEnd, start: i, end: end}); }
-    if (c == 58) { return Ok(Token{kind: Kind.Colon, start: i, end: end}); }
-    if (c == 44) { return Ok(Token{kind: Kind.Comma, start: i, end: end}); }
+    Kind k = punctuation(c);
+    if (k != Kind.End) { return Ok(Token{kind: k, start: i, end: end}); }
     return Err(JsonError.UnexpectedByte);
 }
 
@@ -231,13 +239,21 @@ Result<Token, JsonError> scan(slice<u8> bytes, usize offset, bool whole) {
         #decreases(bytes.len - offset)
     {
         if (!whole && state == Phase.Done) { break; }
-        Token token = next(bytes, offset)?;
-        Kind k = token.kind;
-        if (k == Kind.End) { break; }
-        usize end = token.end;
+        // Handle one-byte punctuation directly, reserving token construction for
+        // variable-width values and the whitespace-skipping public scanner.
+        Kind k = punctuation(bytes[offset]);
+        usize token_start = offset;
+        usize end = offset + 1;
+        if (k == Kind.End) {
+            Token token = next(bytes, offset)?;
+            k = token.kind;
+            if (k == Kind.End) { break; }
+            end = token.end;
+            token_start = token.start;
+        }
         if (end <= offset || end > bytes.len) { return Err(JsonError.InvalidOffset); }
         offset = end;
-        if (root == Kind.End) { root = k; start = token.start; }
+        if (root == Kind.End) { root = k; start = token_start; }
         if (state == Phase.Done) { return Err(JsonError.UnexpectedToken); }
         if (state == Phase.Colon) {
             if (k != Kind.Colon) { return Err(JsonError.UnexpectedToken); }

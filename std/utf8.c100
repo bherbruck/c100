@@ -10,12 +10,6 @@ pub struct Scalar {
     usize next;
 };
 
-#pure #terminates
-Result<u8, Utf8Error> continuation(u8 byte) {
-    if (byte < 128 || byte > 191) { return Err(Utf8Error.InvalidContinuation); }
-    return Ok(byte - 128);
-}
-
 // Accumulate up to four payloads in base 64. Unused leading groups are zero.
 #pure #terminates
 u32 assemble(u8 a, u8 b, u8 c, u8 d) {
@@ -38,7 +32,11 @@ Result<Scalar, Utf8Error> decode(slice<u8> bytes, usize offset) {
     if (lead > 244) { return Err(Utf8Error.OutOfRange); }
 
     if (available < 2) { return Err(Utf8Error.Truncated); }
-    u8 b = continuation(bytes[offset + 1])?;
+    // Check each continuation before reading the next byte. Return errors
+    // directly so valid bytes do not materialize intermediate Results.
+    u8 byte = bytes[offset + 1];
+    if (byte < 128 || byte > 191) { return Err(Utf8Error.InvalidContinuation); }
+    u8 b = byte - 128;
     if (lead < 224) {
         u32 value = assemble(0, 0, lead - 192, b);
         return Ok(Scalar{value: value, next: offset + 2});
@@ -50,16 +48,36 @@ Result<Scalar, Utf8Error> decode(slice<u8> bytes, usize offset) {
     if (lead == 240 && b < 16) { return Err(Utf8Error.Overlong); }
     if (lead == 244 && b >= 16) { return Err(Utf8Error.OutOfRange); }
     if (available < 3) { return Err(Utf8Error.Truncated); }
-    u8 c = continuation(bytes[offset + 2])?;
+    u8 third = bytes[offset + 2];
+    if (third < 128 || third > 191) { return Err(Utf8Error.InvalidContinuation); }
+    u8 c = third - 128;
     if (lead < 240) {
         u32 value = assemble(0, lead - 224, b, c);
         return Ok(Scalar{value: value, next: offset + 3});
     }
 
     if (available < 4) { return Err(Utf8Error.Truncated); }
-    u8 d = continuation(bytes[offset + 3])?;
+    u8 fourth = bytes[offset + 3];
+    if (fourth < 128 || fourth > 191) { return Err(Utf8Error.InvalidContinuation); }
+    u8 d = fourth - 128;
     u32 value = assemble(lead - 240, b, c, d);
     return Ok(Scalar{value: value, next: offset + 4});
+}
+
+// For a run of ASCII, the number of added scalars is the byte count.
+#pure #terminates
+usize ascii_end(slice<u8> bytes, usize start)
+    #requires(start < bytes.len)
+    #ensures(start < result && result <= bytes.len)
+{
+    usize i = start + 1;
+    while (i < bytes.len && bytes[i] < 128)
+        #invariant(start < i && i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        i = i + 1;
+    }
+    return i;
 }
 
 // Validate the entire byte slice and return its number of Unicode scalars.
@@ -71,6 +89,15 @@ Result<usize, Utf8Error> validate(slice<u8> bytes) {
         #invariant(count <= offset && offset <= bytes.len)
         #decreases(bytes.len - offset)
     {
+        if (bytes[offset] < 128) {
+            usize end = ascii_end(bytes, offset);
+            if (end <= offset || end > bytes.len) { return Err(Utf8Error.InvalidOffset); }
+            // ASCII adds no continuation bytes. Their count (offset - count)
+            // is unchanged, so the new scalar count is end minus that count.
+            count = end - (offset - count);
+            offset = end;
+            continue;
+        }
         Scalar scalar = decode(bytes, offset)?;
         usize next = scalar.next;
         // Check the decoder made progress before advancing the loop.

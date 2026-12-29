@@ -1,0 +1,54 @@
+module textbench;
+import std.utf8;
+import std.json;
+
+// One output word per scalar. On bad input stop at the first invalid
+// sequence and emit an out-of-range sentinel after the valid prefix.
+pub #effects(external_write) void scan(slice<u8> src, slice_mut<u32> dst) {
+    usize at = 0;
+    usize count = 0;
+    while (at < src.len) {
+        match (utf8.decode(src, at)) {
+            Ok(s) => { dst[count] = s.value; at = s.next; }
+            Err(e) => { dst[count] = 1114112; return; }
+        }
+        count = count + 1;
+    }
+}
+
+#pure #terminates
+u32 classify(slice<u8> doc) {
+    match (json.validate(doc)) {
+        Err(e) => { return 0; }
+        Ok(k) => {
+            if (k == json.Kind.ObjectStart) { return 1; }
+            if (k == json.Kind.ArrayStart) { return 2; }
+            if (k == json.Kind.String) { return 3; }
+            if (k == json.Kind.Number) { return 4; }
+            if (k == json.Kind.True) { return 5; }
+            if (k == json.Kind.False) { return 6; }
+            return 7;
+        }
+    }
+}
+
+// Each terminated line is one complete JSON document, valid or invalid.
+pub #effects(external_write) void parse(slice<u8> src, slice_mut<u32> dst) {
+    usize start = 0;
+    usize at = 0;
+    usize count = 0;
+    while (at < src.len) {
+        if (src[at] == 10) {
+            dst[count] = classify(view(src, start, at));
+            count = count + 1;
+            start = at + 1;
+        }
+        at = at + 1;
+    }
+    #check(start == at && count == dst.len);
+}
+
+// Isolate checked export overhead on the same views without parsing.
+pub #effects(external_write) void touch(slice<u8> src, slice_mut<u32> dst) {
+    if (src.len > 0 && dst.len > 0) { dst[0] = cast<u32>(src[0]); }
+}
