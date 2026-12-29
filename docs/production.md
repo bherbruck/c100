@@ -269,8 +269,12 @@ both optimization settings. Keep timing separate from CI correctness.
   and clean shutdown. Client authentication remains open.
 - [x] Accept [one inbound TCP connection](seed-platform.md#one-inbound-tcp-connection)
   on a pinned IPv4 or IPv6 endpoint. Refuse wildcards and close the
-  listener before exposing the accepted stream. Reusable external
-  listeners and peer authentication remain open.
+  listener before exposing the accepted stream.
+- [x] Serve [up to 64 sequential plaintext clients](seed-platform.md#bounded-plaintext-tcp-listener)
+  on one exact numeric endpoint. Check the original deadline, timer and
+  remaining admissions before each accept. Test cancellation, descriptor
+  exhaustion, backpressure and cleanup. Concurrent admission, repeated
+  TLS sessions and peer authentication remain open.
 - [x] Grant [one connected UDP socket](seed-platform.md#one-connected-udp-peer)
   to an exact numeric peer. Check cancellation, mixed keys, sender
   identity, empty and truncated packets, and cleanup on local fixtures.

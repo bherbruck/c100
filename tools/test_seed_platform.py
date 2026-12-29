@@ -1131,7 +1131,7 @@ def local_pin(family, host):
     return ("4:" if family == socket.AF_INET else "6:") + socket.inet_pton(family, host).hex() + ":" + str(port)
 
 
-def incoming_exchange(args, host, pin, *, status=0, audit=None, **options):
+def incoming_exchange(args, host, pin, *, status=0, audit=None, accepted=1, replies=None, **options):
     import time
 
     family = socket.AF_INET if host == "127.0.0.2" else socket.AF_INET6
@@ -1140,33 +1140,39 @@ def incoming_exchange(args, host, pin, *, status=0, audit=None, **options):
     end = time.monotonic() + 30
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as proc:
         try:
-            while time.monotonic() < end and proc.poll() is None:
-                with socket.socket(family, socket.SOCK_STREAM) as conn:
-                    conn.settimeout(5)
-                    try:
-                        conn.connect((host, port))
-                    except ConnectionRefusedError:
-                        time.sleep(0.01)
-                        continue
-                    if status:
-                        assert conn.recv(1) == b""
-                    else:
-                        conn.sendall(b"pi")
-                        if audit:
-                            # Wait for the first successful short read.
-                            first = time.monotonic() + 3
-                            while '"pi", 4)' not in audit.read_text():
-                                assert time.monotonic() < first, audit.read_text()
-                                time.sleep(0.005)
-                        conn.sendall(b"ng")
-                        conn.shutdown(socket.SHUT_WR)
-                        with conn.makefile("rb") as reply:
-                            assert reply.read(5) == b"PING"
-                    break
-            else:
-                raise AssertionError((args, proc.poll(), proc.communicate() if proc.poll() is not None else "timeout"))
+            if replies is None:
+                replies = 0 if status else accepted
+            for attempt in range(accepted):
+                while time.monotonic() < end and proc.poll() is None:
+                    with socket.socket(family, socket.SOCK_STREAM) as conn:
+                        conn.settimeout(5)
+                        try:
+                            conn.connect((host, port))
+                        except ConnectionRefusedError:
+                            time.sleep(0.01)
+                            continue
+                        if attempt>=replies:
+                            assert conn.recv(1) == b""
+                        else:
+                            conn.sendall(b"pi")
+                            if audit:
+                                # Wait for the first successful short read.
+                                first = time.monotonic() + 3
+                                while audit.read_text().count('"pi", 4)')<=attempt:
+                                    assert time.monotonic() < first, audit.read_text()
+                                    time.sleep(0.005)
+                            conn.sendall(b"ng")
+                            conn.shutdown(socket.SHUT_WR)
+                            with conn.makefile("rb") as reply:
+                                assert reply.read(5) == b"PING"
+                        break
+                else:
+                    raise AssertionError((args, proc.poll(), proc.communicate() if proc.poll() is not None else "timeout"))
             data = proc.communicate(timeout=10)
-            assert proc.returncode == status and data == (b"", b""), (args, proc.returncode, data)
+            if status==101:
+                assert proc.returncode==status and not data[0] and data[1].startswith(b"T"), data
+            else:
+                assert proc.returncode == status and data == (b"", b""), (args, proc.returncode, data)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -1174,6 +1180,153 @@ def incoming_exchange(args, host, pin, *, status=0, audit=None, **options):
     with socket.socket(family, socket.SOCK_STREAM) as probe:
         probe.settimeout(2)
         assert probe.connect_ex((host, port)) != 0
+
+
+def batch_example():
+    text = (ROOT/"docs/seed-platform.md").read_bytes()
+    section = text.split(b"### Bounded plaintext TCP listener", 1)[1]
+    return section.split(b"```c100\n", 1)[1].split(b"```", 1)[0]
+
+
+def batch_grants(stream, build, audit=False):
+    flag = "--tcp-serve"
+    pin = "4:7f000002:9000"
+    pair = b"linux_next(i64 until,i64 timer); #extern_c i64 linux_stop()"
+    empty = b"module service; #extern_c i64 "+pair+b"; i32 main(){return 0;}"
+    for bad in (empty.replace(b"i64 timer", b"u64 timer"), empty.replace(b",i64 timer", b""),
+                empty.replace(b"linux_stop()", b"linux_stop(i64 count)")):
+        assert command([stream, MODE], bad, status=1).startswith(b"E0400")
+    for other in (b"linux_peer(i64 until,i64 timer)", b"linux_incoming(i64 until,i64 timer)",
+                  b"linux_udp_peer(i64 until,i64 timer)", b"linux_query(i64 until,i64 timer,slice_mut<u8> data)"):
+        extra = b"#extern_c i64 "+other+b";"
+        for bad in (empty.replace(b"module service;", b"module service;"+extra), empty+extra):
+            assert command([stream, MODE], bad, status=1).startswith(b"E0400")
+    assert command([stream, MODE+"-tls"], empty, status=1).startswith(b"E0400")
+    assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
+    single = command([stream, MODE], empty.replace(pair, b"linux_incoming(i64 until,i64 timer)"))
+    assert b"@quota" not in single and b"--tcp-serve" not in single
+    run(build("batch-single", single), flag, pin, "2", status=2)
+    parser = build("batch-args", command([stream, MODE], empty))
+    for n in ("1", "2", "10", "64"):
+        run(parser, flag, pin, n)
+    for n in ("", "0", "00", "01", "-1", "+2", "2 ", "65", "99", "100", "--opt"):
+        run(parser, flag, pin, n, status=2)
+    for bad in ("4:00000000:1", "4:e0000001:1", "4:7f000002:0", "6:"+"0"*32+":1", "6:fe80"+"0"*28+":1"):
+        run(parser, flag, bad, "2", status=2)
+    for args in ((flag,), (flag, pin), ("--tcp-listen", pin), ("--tcp-listen", pin, "2"),
+                 (flag, pin, "2", "--tcp-peer", pin), (flag, pin, "2", "--input-file", "ignored"),
+                 (flag, pin, "2", flag, pin, "2")):
+        run(parser, *args, status=2)
+
+    def program(label, text):
+        ir = project(stream, MODE+"-project", text)
+        assert b"--tcp-serve" in ir and b"--tcp-listen" not in ir
+        return build("batch-"+label, ir)
+
+    acquire = b"    if (outcome==0) { outcome=net.with_peer(server,budget); }"
+    text = batch_example().replace(b"    i64 stopped=linux_stop();", b"""
+    if (outcome!=0) { #check(linux_next(budget.until,0)==-13); }
+    i64 stopped=linux_stop();
+    #check(linux_stop()==0 && linux_next(budget.until,0)==-13);
+    if (outcome==-125) { return 5; }
+    if (outcome==-110) { return 6; }
+    if (outcome==-5) { return 7; }
+    if (outcome==-24) { return 8; }
+    if (outcome==-22) { return 9; }
+    if (outcome==-16) { return 10; }
+    if (outcome==-9) { return 11; }""")
+    app = program("serve", text)
+    run(app, status=3)
+    log = app.parent/"batch.trace"
+    trace = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network,poll,close,read,timerfd_create"] if audit else []
+
+    def exchange(exe=app, *, count=2, accepted=2, replies=None, status=0, family=socket.AF_INET, fault=None):
+        host = "127.0.0.2" if family == socket.AF_INET else "::1"
+        target = local_pin(family, host)
+        inject = ["-e", "inject="+fault] if fault else []
+        incoming_exchange([*trace, *inject, exe, flag, target, str(count)], host, target, accepted=accepted,
+                          replies=accepted if replies is None else replies, status=status,
+                          audit=log if audit and accepted<10 else None, env={"PATH": ""}, preexec_fn=limit_descriptors)
+        if audit:
+            calls = log.read_text()
+            assert not fault or "(INJECTED)" in calls, calls
+            assert calls.count("socket(")==calls.count("bind(")==calls.count("listen(")==1, calls
+            assert calls.count("accept4(")==accepted and "connect(" not in calls, calls
+            fd, = re.findall(r"^socket\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            peers = re.findall(r"^accept4\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)$", calls, re.M)
+            assert calls.count("close("+fd+")")==1 and len(peers)==accepted, calls
+            # The full-table case recycles an accepted fd as a cancellation timer.
+            timers = re.findall(r"^timerfd_create\(.*\) += (\d+)$", calls, re.M)
+            for key in set(peers+timers):
+                assert key!=fd and calls.count("close("+key+")")==peers.count(key)+timers.count(key), calls
+            if status==0 and count==accepted:
+                assert calls.count("getsockname(")==2*accepted
+                assert calls.rindex("accept4(")<calls.index("close("+fd+")")<calls.rindex("getsockname(")
+            return calls
+
+    # Revocation before first use must not create an endpoint.
+    revoke = text.replace(b"    i64 outcome=net.with_peer(server,budget);", b"""
+    #check(linux_stop()==0);
+    i64 outcome=net.with_peer(server,budget);""")
+    run(*trace, program("revoke", revoke), flag, pin, "64", status=3)
+    if audit:
+        assert "socket(" not in log.read_text(), log.read_text()
+    for family in (socket.AF_INET, socket.AF_INET6):
+        exchange(family=family)
+    # Explicit stop closes a partially used grant. A count of one
+    # cannot be extended to two, even by a valid second admission call.
+    exchange(count=64)
+    exchange(count=1, accepted=1, status=3)
+    changed = text.replace(acquire, b"    if (outcome==0) { outcome=linux_next(budget.until+1,0); }")
+    exchange(program("changed", changed), accepted=1, status=9)
+    busy = text.replace(acquire, b"").replace(b"    i64 outcome=net.with_peer(server,budget);", b"""
+    i64 key=linux_next(budget.until,0);
+    #check(key>0);
+    i64 outcome=linux_next(budget.until,0);
+    #check(linux_close(key)==0);""")
+    exchange(program("busy", busy), accepted=1, replies=0, status=10)
+    timeout = text.replace(b"linux_clock,5000,0", b"linux_clock,600,0")
+    exchange(program("timeout", timeout), accepted=1, status=6)
+    timed = text.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 ms); i32 main()")
+    switched = timed.replace(acquire, b"""
+    i64 t=linux_timer(5000);
+    #check(t>0);
+    outcome=linux_next(budget.until,t);
+    #check(linux_close(t)==0);""")
+    exchange(program("switched", switched), accepted=1, status=9)
+    cancelled = timed.replace(b"auto budget=net.deadline_with(linux_clock,5000,0);", b"""
+    i64 t=linux_timer(750);
+    #check(t>0);
+    auto budget=net.deadline_with(linux_clock,5000,t);""")
+    cancelled = cancelled.replace(b"i64 stopped=linux_stop();", b"#check(linux_close(t)==0); i64 stopped=linux_stop();")
+    exchange(program("cancel", cancelled), accepted=1, status=5)
+    stale = cancelled.replace(b"#check(linux_close(t)==0); i64 stopped", b"i64 stopped")
+    stale = stale.replace(acquire, b"    #check(linux_close(t)==0);\n"+acquire).replace(b"linux_timer(750)", b"linux_timer(5000)")
+    exchange(program("stale", stale), accepted=1, status=11)
+    full = timed.replace(acquire, b"""
+    i64[16] ids=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize i=0;
+    while (i<16) { ids[i]=linux_timer(60000); #check(ids[i]>0); i=i+1; }
+    outcome=linux_next(budget.until,0);
+    while (i>0) { i=i-1; #check(linux_close(ids[i])==0); }""")
+    exchange(program("full", full), count=3, replies=1, status=8)
+    loop = text.replace(acquire, b"""
+    i32 i=1;
+    while (i<64 && outcome==0) { outcome=net.with_peer(server,budget); i=i+1; }
+    #check(linux_next(budget.until,0)==-13);""").replace(b"linux_clock,5000,0", b"linux_clock,30000,0")
+    exchange(program("all", loop), count=64, accepted=64)
+    # Leaving early without an explicit stop still retires the private listener.
+    early = text[:text.index(acquire)]+b"    if (outcome==0) { return 0; } return 1;\n}\n"
+    exchange(program("exit", early), accepted=1)
+    if audit:
+        trap = early.replace(b"return 0; } return 1;", b"#check(false); return 0; } return 1;")
+        exchange(program("trap", trap), accepted=1, status=101)
+        calls = exchange(fault="sendto:error=EAGAIN:when=1")
+        assert calls.count("sendto(")==5 and calls.count("POLLOUT")>=5, calls
+        # Lose the second listener's address or fail its final release.
+        # Neither failure can publish a new stream to the application.
+        exchange(accepted=1, status=3, fault="getsockname:retval=0:when=3")
+        exchange(replies=1, status=7, fault="close:error=EIO:when=2")
 
 
 def listener_grants(stream, build, audit=False):
@@ -1878,6 +2031,7 @@ def main():
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             peer_grants(args.stream, build, args.trace)
             listener_grants(args.stream, build, args.trace)
+            batch_grants(args.stream, build, args.trace)
             resolver_grants(args.stream, build, args.trace)
             udp_grants(args.stream, build, args.trace)
             run(build("scripted", scripted))

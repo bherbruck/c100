@@ -58,7 +58,8 @@ and tools stable throughout. Changes after the final check can go undetected.
 
 On `run` this profile accepts a runtime file path,
 [one TCP peer](#one-outbound-tcp-peer), [one UDP peer](#one-connected-udp-peer),
-[one incoming connection](#one-inbound-tcp-connection) or
+[one incoming connection](#one-inbound-tcp-connection),
+[a bounded listener](#bounded-plaintext-tcp-listener) or
 [one DNS question](#one-explicit-dns-query). It rejects async tasks, result printing, executable caches,
 C API exports, certificate requirements and TLS. Use the separate [TLS commands](seed-tls.md#use-a-project-entry)
 for an OpenSSL-backed example.
@@ -287,9 +288,98 @@ of `net.with_peer` so the library handles stream cleanup on normal returns
 and errors. The listener deadline does not revoke a returned stream.
 The handler uses the same deadline and timer for its own I/O.
 `net.serve` works with a borrowed listener and multiple accepts. Its Linux
-listener keys remain loopback-only. A reusable non-loopback listener
-and a remote acceptance policy remain separate work. For an encrypted
+listener keys remain loopback-only. Use a [bounded grant](#bounded-plaintext-tcp-listener)
+for sequential clients on one external endpoint. For an encrypted
 session, see [inbound TLS](seed-tls.md#inbound-tls-listener).
+
+### Bounded plaintext TCP listener
+
+For more than one independent client, grant `--tcp-serve PIN COUNT`
+instead of `--tcp-listen PIN`. The existing single-connection grant
+still accepts exactly one stream and the two modes cannot be combined.
+Use the same exact unicast [address and port](#one-inbound-tcp-connection).
+COUNT is a canonical decimal integer from 1 through 64. It bounds
+successful accepts, including streams the application later rejects.
+Other clients may complete TCP connection setup in the kernel queue.
+They receive no application service after the limit. There is no
+client authentication or transport encryption.
+
+A server uses `linux_next(until,timer)` for each admission and `linux_stop()`
+when done. This example handles at most two clients in order. Save it
+as `main.c100`.
+
+```c100
+module service;
+import std.net;
+
+#extern_c i64 linux_clock();
+#extern_c i64 linux_stop();
+#extern_c i64 linux_next(i64 until,i64 timer);
+#extern_c i64 linux_wait(i64 key,i64 timer,i32 direction,i32 ms);
+#extern_c i64 linux_read(i64 key,slice_mut<u8> bytes);
+#extern_c i64 linux_write(i64 key,slice<u8> bytes);
+#extern_c i64 linux_shutdown(i64 key);
+#extern_c i64 linux_close(i64 key);
+
+i64 respond(i64 stream,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    u8[4] request=[0,0,0,0];
+    auto got=net.read_exact(io,stream,view_mut(request,0,4),budget);
+    if (got.error!=0) { return got.error; }
+    if (got.count!=4 || request[0]!=112 || request[1]!=105 || request[2]!=110 || request[3]!=103) { return -5; }
+    u8[4] reply=[80,73,78,71];
+    auto sent=net.write_all(io,stream,view(reply,0,4),2,budget);
+    if (sent.error!=0) { return sent.error; }
+    return linux_shutdown(stream);
+}
+
+i32 main() {
+    auto server=net.Client{clock:linux_clock,wait:linux_wait,dial:linux_next,
+                           close:linux_close,handle:respond};
+    auto budget=net.deadline_with(linux_clock,5000,0);
+    i64 outcome=net.with_peer(server,budget);
+    if (outcome==0) { outcome=net.with_peer(server,budget); }
+    i64 stopped=linux_stop();
+    if (outcome==0 && stopped==0) { return 0; }
+    if (outcome==-13) { return 3; }
+    return 1;
+}
+```
+
+With two independent local clients each sending `ping` and expecting
+`PING`, run either command.
+
+```sh
+bin/c100 run main.c100 --linux-loopback --tcp-serve 4:7f000002:9000 2
+bin/c100 run --project . --linux-loopback --tcp-serve 4:7f000002:9000 2
+```
+
+A built executable accepts the same grant at launch. Absent or exhausted
+authority returns `-13`. The first admission creates one private listener,
+separate from the 16 application resource slots. No application key
+provides a way to accept from or connect through this listener. Each call
+checks the exact bound address before accepting and on the new stream.
+Only the stream receives an application key. The last admission closes
+the listener before publishing that key.
+
+Use one absolute deadline at most 60000 ms away and one borrowed timer
+or zero. Changing either argument after the first stream returns `-22`.
+Expiry returns `-110` and cancellation `-125`. A stale timer returns `-9`.
+Calling again with the previous stream still open returns `-16`.
+An acquisition error retires the listener and revokes all remaining
+attempts. A full stream table returns `-24` and closes the rejected socket.
+`net.with_peer` closes each stream on ordinary return, including when
+the handler reports a transfer error. Call `linux_stop` on early return
+to stop accepting, even if the grant still has capacity. It is idempotent
+and leaves already published streams caller-owned. Process exit and
+traps also retire the listener.
+
+This is synchronous admission. Deadline and timer checks run during each
+admission and the handler's explicit budgeted operations. They do not
+interrupt unrelated computation or close an idle listener in the
+background. Use the [separate TLS grant](seed-tls.md#inbound-tls-listener)
+for a single encrypted connection.
 
 ### Ownership and waiting
 
@@ -311,6 +401,9 @@ for provider startup, stream setup, synchronous steps and cleanup.
 | `claimFile` | `@rkeys154` | Revoke a plaintext launch grant before handing its descriptor to the table. |
 | `grantPeer` | `@peert181` | Parse one canonical numeric endpoint into a private address slot. |
 | `connectPeer` | `@peert182` | Enforce the deadline and cancellation, verify the peer and transfer or close the socket. |
+| `serverGrant` | `@quota197` | Validate a numeric listener and bounded admission count. |
+| `serverSocket` | `@quota198` | Reuse one private listener and retire it exactly once. |
+| `serverNext` | `@quota199` | Check the original budget, prior stream and remaining authority. |
 | `udpKind` | `@udpio193` | Select a datagram socket for the granted address family. |
 | `udpTransfer` | `@udpio194` | Isolate connected sockets, constrain sends and verify the sender before publication. |
 | `bindLoopback` | `@binds151` | Select TCP or UDP, the exact loopback address and port zero. |
@@ -441,6 +534,8 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_listen6()` | Bind nonblocking TCP to `::1` on a kernel-selected port and return a listener key. |
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
 | `linux_incoming(until, timer)` | Consume one [listener grant](#one-inbound-tcp-connection) and return an accepted stream after closing the listener. |
+| `linux_next(until, timer)` | Accept the next stream under [one bounded listener grant](#bounded-plaintext-tcp-listener). |
+| `linux_stop()` | Revoke the remaining attempts and retire the private listener. |
 | `linux_query(until, timer, wire)` | Consume [one DNS grant](#one-explicit-dns-query) and replace the request with a verified reply on success. |
 | `linux_peer(until, timer)` | Consume one [outbound grant](#one-outbound-tcp-peer) and return a confirmed TCP stream. |
 | `linux_connected(stream)` | After loopback write readiness, check SO_ERROR and getpeername. Success is 0. |
@@ -938,7 +1033,8 @@ Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. Plaintext programs need an explicit
 [peer grant](#one-outbound-tcp-peer) for an outbound remote connection.
 A separate [listener grant](#one-inbound-tcp-connection) permits one
-inbound connection. A [UDP grant](#one-connected-udp-peer) permits
+inbound connection. A [bounded listener grant](#bounded-plaintext-tcp-listener)
+permits up to 64 sequential accepts under one deadline. A [UDP grant](#one-connected-udp-peer) permits
 messages on one connected socket. A [DNS grant](#one-explicit-dns-query) permits one
 UDP question to a fixed endpoint. Plaintext programs have no system resolver, TLS or filesystem writes. The
 [separate TLS grant](seed-tls.md) supports a loopback pair, a
@@ -962,8 +1058,10 @@ timeouts, cancellation, interrupted receives, short entropy reads
 and failed closes. Connected UDP tests check mixed keys, empty messages,
 table exhaustion and cancellation. They also alter the returned port and
 IPv6 scope after a real receive and verify that no bytes reach the caller.
-TCP tests check grant reuse,
-cancellation, failure to connect, late completion and injected peer
+Bounded listener tests serve 64 clients under a 32-descriptor ceiling,
+inject backpressure and release failures, cancel a second wait, exhaust
+the public handle table and trace private listener cleanup on exit or
+trap. Outbound TCP tests check grant reuse, cancellation, failure to connect, late completion and injected peer
 identity mismatches before any application write. Nonlocal address
 fixtures only exercise argument parsing. The [CLI tests](../tools/test_direct_commands.py)
 also check file and project runs, stale graph refusal and process

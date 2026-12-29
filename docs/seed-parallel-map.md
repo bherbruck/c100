@@ -1106,6 +1106,12 @@ uses the `//+recv` policies. `incomingAddress` (`@incom185`) checks the
 bound and accepted local addresses. `incomingWindow` (`@incom186`)
 checks time and cancellation. `incomingStream` (`@incom187`) closes
 the listener before publishing the single accepted stream.
+The [bounded listener](seed-platform.md#bounded-plaintext-tcp-listener)
+reuses these checks with a private socket. Its `//+srve` block adds
+`serverGrant` (`@quota197`) for the grant and count, `serverSocket`
+(`@quota198`) to bind once and release the listener, and `serverNext`
+(`@quota199`) to consume an admission under the original deadline and
+timer. A failed admission revokes the remaining grant.
 
 [`linux_query`](seed-platform.md#one-explicit-dns-query) adds `//+dnsq`
 to `//+dest`. The `@dnsup188` through `@dnsup192` policies construct a
