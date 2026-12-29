@@ -65,7 +65,11 @@ The [CI workflow](../.github/workflows/ci.yml) runs both comparisons in
 `installed-parity` alongside the offline and runtime tests in
 `installed-checks`. Each job starts from its own clean checkout, verifies
 the bootstrap and builds a standalone archive. The parity job still runs
-the imported corpus if the isolated corpus finds a difference.
+the imported corpus if the isolated corpus finds a difference. It
+also uses its verified stages to run
+`python3 tools/test_seed_parallel_native.py` while the other job
+performs the offline audits. Once the archive comparison in the parity
+job passes, a corpus failure cannot skip the worker tests.
 The `installed-native` check requires both jobs to succeed and their
 extracted archives to have the same SHA-256 digest.
 
