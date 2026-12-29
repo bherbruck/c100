@@ -1211,7 +1211,7 @@ i32 requirementName(i32 start,i32 end) {
     return p;
 }
 
-bool addRequirement(i32 count,i32 index,i32 start,i32 end) {
+bool addSelector(i32 count,i32 index,i32 start,i32 end) {
     i32 nameEnd=requirementName(start,end);
     if (count>=32 || nameEnd<0) { return false; }
     // Preserve ordinary repeated unpinned checks. A pinned function
@@ -1228,6 +1228,15 @@ bool addRequirement(i32 count,i32 index,i32 start,i32 end) {
     ignored=io_set(4,count,start);
     ignored=io_set(5,count,nameEnd);
     return true;
+}
+
+// --require-cert takes an artifact after the selector. Never swallow
+// a graph option as its path, even when a file by that name exists.
+// --derive-cert takes just the selector.
+bool addRequirement(i32 count,i32 index,i32 start,i32 end) {
+    i32 path=end+1;
+    if (io_read(path)<=0 || (io_read(path)==45 && io_read(path+1)==45)) { return false; }
+    return addSelector(count,index,start,end);
 }
 
 bool script(i32 pos, i32 end) {
@@ -1418,7 +1427,7 @@ i32 streamPlan(i32 command, i32 cursor) {
             i32 name = end+1;
             end = limit(name);
             if (end < 0) { return 2; }
-            if (mode == REQUIRE_CERT && requirementName(name,end)<0) { return 2; }
+            if (mode == REQUIRE_CERT && !addRequirement(0,count+2,name,end)) { return 2; }
             if (mode == NATIVE_FLAG && (io_read(name) != 47 || io_read(end+1) != 47)) { return 2; }
             end = limit(end+1);
             if (end < 0) { return 2; }
@@ -2256,15 +2265,11 @@ const i32 PROJECT_SERVE_WATCH = 173;
 
 // Reports and C library publication identify each obligation by its
 // base name. Repeating a name would make its status ambiguous.
-bool distinctRequirements(i32 guards,bool report) {
+bool distinctRequirements(i32 guards) {
     i32 i=0;
     while (i<guards) {
         i32 start=io_get(4,i);
         i32 end=io_get(5,i);
-        if (report) {
-            i32 path=limit(start)+1;
-            if (io_read(path)==45 && io_read(path+1)==45) { return false; }
-        }
         i32 j=0;
         while (j<i) {
             i32 old=io_get(4,j);
@@ -2281,7 +2286,7 @@ bool distinctRequirements(i32 guards,bool report) {
 i32 apiPlan(i32 opt,i32 pin,i32 guards) {
     // Match the C API limit of 16 distinct root functions. Guard names
     // and export names are independent. Compare the base names only.
-    if (guards>16 || !distinctRequirements(guards,false)) { return 2; }
+    if (guards>16 || !distinctRequirements(guards)) { return 2; }
     send(API_SNAPSHOT);
     if (pin==0) { send(API_CREATE_PIN); } else { send(API_COPY_PIN); }
     // Proofs and both emission passes consume this same private graph.
@@ -2406,7 +2411,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
-    if (reportCheck && (!entry || !distinctRequirements(guards,true))) { return 2; }
+    if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
@@ -5060,7 +5065,7 @@ i32 benchPlan(i32 cursor) {
             triple(start+6,end)==118101045 && triple(start+9,end)==99101114 && io_read(start+12)==116) {
             i32 selector=end+1;
             end=limit(selector);
-            if (end<0 || !addRequirement(0,count+2,selector,end)) { return 2; }
+            if (end<0 || !addSelector(0,count+2,selector,end)) { return 2; }
             derive=true;
             guards=1;
             count=count+2;
@@ -5443,7 +5448,7 @@ i32 filePlan(i32 command, i32 end) {
     if (core && (adapterLock || print || task!=0 || api || guards!=0 || local ||
                  reportCheck || object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && exports!=0) { return 2; }
-    if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards,true)))) { return 2; }
+    if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
     send(index);
     send(root);

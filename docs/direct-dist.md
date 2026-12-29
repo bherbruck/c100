@@ -75,6 +75,10 @@ bin/c100 check examples/midpoint.c100 --json \
     --require-cert midpoint@ordered-quotient-v1 build/mid.cert
 ~~~
 
+Pass a path after every `--require-cert FUNCTION[@RULE]`. The planner
+rejects a missing path or one starting with `--` before opening the
+graph. Use `./--locked` to name a file literally called `--locked`.
+
 A guarded check validates the source and any lock before replaying
 proofs. An ordinary source error carries no certificate fields.
 Otherwise the report gives `certificate`, `scope: "typed-ast"`,
