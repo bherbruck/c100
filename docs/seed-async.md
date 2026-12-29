@@ -481,9 +481,13 @@ parameters and results, including arrays, records, enums, `Option` and
   A thin function pointer or a local closure containing only owned value
   copies may survive suspension. Each local copy of a closure counts its
   full environment toward the 8192-word frame limit. A capture by reference
-  or a copied shared pointer or slice must reach its last use before the
-  poll, including uses through closure copies. Loop checks conservatively
-  include possible uses on the next iteration.
+  or a copied shared pointer or slice must reach its last use on the
+  current path before the poll. This includes uses through closure
+  copies. A sibling branch can still use the loan if the suspending
+  branch returns. A loop backedge can reach an earlier read again.
+  For example, a loan used in the loop condition can end before
+  `await yield_now(); break;`, but remains live across a `continue`.
+  The generated C code omits loan bindings from frame saves.
 - In `f(await work())` the callee has already been evaluated. This form is
   valid for a thin function. A capturing closure would keep its environment
   address live while waiting, even with only value captures. Bind the

@@ -3015,9 +3015,13 @@ void readLoan(i32 local) {
 // every enclosing loop that could revisit a use before redefinition:
 // even a sibling read can become reachable on a subsequent iteration.
 void checkLoanUse(i32 local, i32 node, i32 from) {
+    checkLoanPath(local, node, from, 0);
+}
+
+void checkLoanPath(i32 local, i32 node, i32 from, i32 pending) {
     i32 last = lastUse(local);
     if (last >= from) {
-        i32 pending = loanSlot(local);
+        if (pending == 0) { pending = loanSlot(local); }
         if (pending == 0 || last < at()) { reject(500, node); return; }
         if (reg(pending) == 0) { save(pending, node); }
     }
@@ -3632,12 +3636,19 @@ bool sleepName(i32 t) { return (/* sleep_ticks */ finish(t) - start(t) == 11 &&
            triple(start(t) + 6, finish(t)) == 116105099 &&
            triple(start(t) + 9, finish(t)) == 107115000); }
 
-// A wait happens after evaluating the operand. Retain the next
-// token for lexical loan liveness, and the exact set of handles and
-// owners still live before any later operands of this expression.
+// A wait happens after evaluating its operand. Treat each tracked
+// local loan as unavailable on resumption. Record this while parsing,
+// before a later operand of this same expression can read the loan.
+// Branches and loop backedges carry the pending site just as for a
+// conflicting write. Retain the cursor for the lexical fallback.
 void suspensionState(i32 t) {
     set(RIGHT, t, at());
     set(TYPE_BINDING, t, reg(OWNED));
+    i32 i = reg(LOAN_COUNT);
+    while (i > 0) {
+        i = i - 1;
+        checkLoanPath(reg(LOAN_NAMES + i), t, at(), LOAN_SITES + i);
+    }
 }
 
 i32 pauseExpr(i32 t, i32 name) {
@@ -5320,13 +5331,21 @@ i32 transferLocals(i32 t, bool restore) {
     i32 live = -1 - io_get(TYPE_BINDING, t);
     i32 atWord = reg(ARG_WORDS);
     i32 local = reg(SCOPE);
+    i32 loans = reg(LOAN_COUNT);
     if (reg(REGION) != 0) { reject(500, t); }
     while (local != reg(FILE_SCOPE)) {
         i32 ty = bindingType(local);
         if (loan(ty) || sliceType(ty) || callbackRef(ty) || closureLoan(ty)) {
-            i32 from = io_get(RIGHT, t);
-            if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
-            if (lastUse(local) >= from) { reject(500, t); }
+            // No loan is ever spilled. Walk the tracked prefix in
+            // reverse declaration order with the scope chain. Any
+            // unmatched binding must be dead on every iteration.
+            if (loans > 0 && reg(LOAN_NAMES + loans - 1) == local) {
+                loans = loans - 1;
+            } else {
+                i32 from = io_get(RIGHT, t);
+                if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
+                if (lastUse(local) >= from) { reject(500, t); }
+            }
         } else {
             bool needed = true;
             if (ownedPtr(ty) || handle(ty)) {
