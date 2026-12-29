@@ -146,12 +146,30 @@ class ParityGate(unittest.TestCase):
 
     def test_primary_messages(self):
         previous = deepcopy(LITERALS)
-        previous["primaryMessages"] = {"E0001": 2, "E0100": 5}
-        for code in ("E0001", "E0100"):
+        previous["primaryMessages"] = {"E0001": 2, "E0100": 5, "E0400": 7}
+        for code in previous["primaryMessages"]:
             report = deepcopy(previous)
             report["primaryMessages"][code] -= 1
             with self.assertRaisesRegex(SystemExit, "primaryMessages coverage for " + code):
                 enforce_baseline(previous, report)
+
+    def test_message_inventory(self):
+        previous = deepcopy(LITERALS)
+        entry = dict(origin="test.py:12", sha256="1" * 64, code="E0400",
+                     reference="depth 48", standalone="tagged depth 32")
+        previous["messageDifferences"] = [entry]
+        report = deepcopy(previous)
+        del report["messageDifferences"]
+        with self.assertRaisesRegex(SystemExit, "Missing primary"):
+            enforce_baseline(previous, report)
+        for field in ("sha256", "code", "reference", "standalone"):
+            report["messageDifferences"] = [{**entry, field: "different"}]
+            with self.assertRaisesRegex(SystemExit, "New primary"):
+                enforce_baseline(previous, report)
+        report["messageDifferences"] = [{**entry, "origin": "test.py:38"}]
+        enforce_baseline(previous, report)
+        report["messageDifferences"] = []
+        enforce_baseline(previous, report)
 
     def test_outcomes(self):
         for baseline, section, key in (

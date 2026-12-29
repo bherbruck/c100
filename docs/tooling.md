@@ -114,8 +114,13 @@ their source stubs. Separate installation tests exercise their platform
 interfaces. Some literals are deliberately
 unfinished or malformed. With the installed CLI, every isolated
 lexical or syntax rejection must also match the primary message.
-The report counts E0001 and E0100 separately under `primaryMessages`.
-Each count has its own baseline. The [diagnostic suite](../tools/test_seed_diagnostics.py)
+The report counts exact primary messages by code under `primaryMessages`.
+Each count has its own baseline. For matching codes and spans,
+`messageDifferences` lists all other primary message pairs with their
+input hashes. The gate rejects new pairs, including changed wording on
+previously recorded inputs. Generic expansion can hit the standalone
+tagged type limit of 32 before the independent specialization depth of
+48. The two compilers report the limit they actually reached. The [diagnostic suite](../tools/test_seed_diagnostics.py)
 covers incomplete headers, bodies and imported files. It compares
 whole JSON reports on the acceptance manifest. Broader comparisons
 of wording and secondary diagnostics remain open.
