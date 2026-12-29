@@ -428,6 +428,8 @@ const i32 PREPARE_SUPPORT=39;
 const i32 INITIAL_OPTIONS=40;
 const i32 C100_OPTIONS=41;
 const i32 OPEN_IMPORTS_KEY=42;
+const i32 STRICT_KEY=43;
+const i32 DIAGNOSTICS_KEY=44;
 
 i32 fieldName(i32 t) {
     if (/* initializationOptions */ same(t,21,8850614568084993897,7631844893970299489,1898351)) { return INITIAL_OPTIONS; }
@@ -449,6 +451,8 @@ i32 fieldName(i32 t) {
     if (/* arguments */ same(t,9,8352412793914915169,0,0)) { return ARGUMENTS; }
     if (/* file */ same(t,4,213595366,0,0)) { return FILE_KEY; }
     if (/* function */ same(t,8,62416317159553766,0,0)) { return FUNCTION_KEY; }
+    if (/* strict */ same(t,6,4012526844531,0,0)) { return STRICT_KEY; }
+    if (/* diagnostics */ same(t,11,7631859187604550884,14819,0)) { return DIAGNOSTICS_KEY; }
     if (/* query */ same(t,5,32721435377,0,0)) { return QUERY_KEY; }
     if (/* scope */ same(t,5,27348693491,0,0)) { return SCOPE_KEY; }
     if (/* ok */ same(t,2,13807,0,0)) { return OK_KEY; }
@@ -3261,7 +3265,7 @@ bool libraryTool(i32 tool) { return library() && tool>=SEARCH_TOOL && tool<=CAPS
 
 void describe(i32 tool,bool schemaText) {
     if (tool==CHECK_TOOL) { /* Check a root-relative C100 file and its imports */ lit(8233007857788351555); lit(8413765543936210927); lit(2333077414891584361); lit(2362625131370198246); lit(8277549519829006953); lit(14836); }
-    if (tool==PROVE_TOOL) { /* Report proof obligations or issue and replay a certificate for one root function */ lit(8277760869161251538); lit(7481520317158504431); lit(8277197883774237281); lit(7981085729125889184); lit(2374390305219448932); lit(7623934080659804257); lit(2370511000563429603); lit(2371637231574677359); lit(62416317159553766); }
+    if (tool==PROVE_TOOL) { /* Report proof obligations with optional strict checks or issue and replay a certificate for one root function */ lit(8277760869161251538); lit(7481520317158504431); lit(7633183137060256353); lit(7989288599913247860); lit(8414878697062413921); lit(8016916815348904352); lit(7008049274088476786); lit(8774053888736637550); lit(7409498454703485088); lit(8277502892766163433); lit(8421660462205876128); lit(7989288596422882080); }
     if (tool==COVERAGE_TOOL) { /* Report certificate coverage for root functions */ lit(7333693797273711314); lit(7343549232954636914); lit(7336231397916144032); lit(8421660462233154336); lit(7989288596422882080); lit(115); }
     if (tool==INDEX_TOOL) { /* List root functions or checked bindings and references by byte span */ lit(8421660462237414604); lit(7989288596422882080); lit(7191020562332504179); lit(7622829788588749547); lit(8233023729162843118); lit(8343920473185809253); lit(2363215311808655648); lit(232290419); }
     if (schemaText && libraryTool(tool)) {
@@ -3314,8 +3318,12 @@ void schema(i32 tool) {
         /* ,"target":{"type":"string","description":"Only with scope library"} */ lit(2515708164444066092); lit(4198928836328996282); lit(3190131242873731490); lit(8422197041894617634); lit(7844493280520419305); lit(7198585396660129913); lit(7054197561759463535); lit(262716658);
     }
     if (tool==INDEX_TOOL) { /* ,"scope":{"type":"string","enum":["functions","bindings"]} */ lit(4198928833610305836); lit(2482762328823370107); lit(2474881097624500851); lit(7369417114739636069); lit(2515185069410809717); lit(7484321941390135596); lit(263672179); }
-    if (tool==PROVE_TOOL) { /* ,"function":{"type":"string"} */ lit(8058016288103567660); lit(7341403551357112686); lit(7484322424057011490); lit(16034); }
-    /* },"required":[ */ lit(8274193946876876413); lit(24549831269); keyName(key);
+    if (tool==PROVE_TOOL) {
+        /* ,"function":{"type":"string"},"strict":{"type":"boolean"} */ lit(8058016288103567660); lit(7341403551357112686); lit(7484322424057011490); lit(7193316948838137506); lit(7341403551357112692); lit(7046923399931141410); lit(2052462);
+    }
+    emit(125);
+    if (tool==PROVE_TOOL) { /* ,"not":{"required":["strict","function"]} */ lit(2519457327862223148); lit(2506701340772430578); lit(8414878697062444474); lit(7631788786376545826); lit(33750038383); }
+    /* ,"required":[ */ lit(7342459138040697132); lit(191795556); keyName(key);
     /* ],"additionalProperties":false},"annotations":{"readOnlyHint":true}} */ lit(7631814826484340317); lit(7341359514489747311); lit(7047263802940357234); lit(7988687629866072556); lit(2515185069410777711); lit(7971251555389717946); lit(8391485554758401260); lit(33818245874);
 }
 
@@ -3874,9 +3882,51 @@ void checked(i32 id,i32 rc,i32 size,i32 file) {
     report(id,diag.code==0);
 }
 
+// The strict worker orders the unnamed entry first, then imports by
+// path. After filling in the entry name move that initial group past
+// smaller paths, preserving source and code order within each file.
+bool orderIssues() {
+    i32 issues=field(1,DIAGNOSTICS_KEY);
+    if (issues<=0 || io_get(TAG,issues)!=ARRAY) { return false; }
+    i32 first=issues+1;
+    i32 end=io_get(NEXT,issues);
+    if (first==end) { return true; }
+    i32 file=field(first,FILE_KEY);
+    if (!string(file)) { return false; }
+    i32 base=io_get(BASE,file);
+    i32 size=io_get(SIZE,file);
+    i32 mid=0;
+    i32 last=first;
+    i32 item=io_get(NEXT,first);
+    while (item<end) {
+        i32 path=field(item,FILE_KEY);
+        if (!string(path)) { return false; }
+        i32 other=io_get(BASE,path);
+        i32 length=io_get(SIZE,path);
+        i32 i=0;
+        while (i<length && i<size && byte(other+i)==byte(base+i)) { i=i+1; }
+        if (i!=length || i!=size) {
+            if (i==size || (i<length && byte(other+i)>byte(base+i))) { break; }
+            if (mid==0) { mid=io_get(RAW,item); }
+        }
+        last=item;
+        item=io_get(NEXT,item);
+    }
+    if (mid!=0) {
+        i32 start=io_get(RAW,first);
+        i32 stop=io_get(RAW,last)+io_get(SIZE,last);
+        if (byte(mid-1)!=44) { return false; }
+        copy(REPORT,start,mid-start-1);
+        copy(start,mid,stop-mid);
+        put(start+stop-mid,44);
+        copy(start+stop-mid+1,REPORT,mid-start-1);
+    }
+    return true;
+}
+
 // Validate the compiler report as one compact JSON object before
 // embedding it twice. Preserve the ID before recycling the token table.
-void childReport(i32 id, i32 rc, i32 size,i32 file,bool bindings) {
+void childReport(i32 id, i32 rc, i32 size,i32 file,i32 action) {
     // A completed analysis may itself report a blocked obligation.
     // Only accept a compact object consistent with the child status.
     if (rc!=0 && (rc!=1 || io_read(0)!=123)) { checked(id,rc,size,file); return; }
@@ -3887,7 +3937,7 @@ void childReport(i32 id, i32 rc, i32 size,i32 file,bool bindings) {
         // Its fixed ,"file":null, token cannot appear inside a quoted
         // signature because all embedded quotes are escaped. Echo only
         // the validated file argument and parse the expanded object.
-        if (bindings && pos>=8 && io_read(pos)==110 &&
+        if ((action==47 || action==49) && pos>=8 && io_read(pos)==110 &&
             noteWord(pos-8,32804130426294572) && noteWord(pos,12039437038)) {
             set(OUT,n);
             original(file);
@@ -3916,13 +3966,19 @@ void childReport(i32 id, i32 rc, i32 size,i32 file,bool bindings) {
     valid=valid && ok>0 && io_get(TAG,ok)==ATOM;
     if (valid && rc==0) { valid=byte(io_get(BASE,ok))==116; }
     if (valid && rc==1) { valid=byte(io_get(BASE,ok))==102; }
+    if (valid && action==49) {
+        // Never satisfy a strict request with an ordinary inventory
+        // or a certificate from a stale or malformed worker.
+        valid=enabled(field(1,STRICT_KEY));
+        if (valid && rc==1) { valid=orderIssues(); }
+    }
     save(RAW,id,raw); save(TAG,id,tag); save(SIZE,id,length);
     if (!valid) { failure(id,32603); return; }
     set(OUT,n);
     report(id,rc==0);
 }
 
-void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
+void projectQuery(i32 id,i32 tool,i32 value,i32 target,bool strict) {
     if (tool==PROVE_TOOL && target!=0 && !proofName(target)) { failure(id,32602); return; }
     i32 n=0;
     i32 limit=LIMIT;
@@ -3937,14 +3993,14 @@ void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
     }
     if (tool==CHECK_TOOL) { checked(id,checker(22,SOURCE,n),limit,value); return; }
     if (tool==INDEX_TOOL && target!=0) {
-        childReport(id,checker(47,SOURCE,n),limit,value,true);
+        childReport(id,checker(47,SOURCE,n),limit,value,47);
         return;
     }
     if (target==0) {
         i32 action=24;
-        if (tool==PROVE_TOOL) { action=44; }
+        if (tool==PROVE_TOOL) { action=44; if (strict) { action=49; } }
         if (tool==COVERAGE_TOOL) { action=45; }
-        childReport(id,checker(action,SOURCE,n),limit,value,false);
+        childReport(id,checker(action,SOURCE,n),limit,value,action);
         return;
     }
     // Replay reconstructs the goal independently against the same entry
@@ -3952,7 +4008,7 @@ void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
     i32 issued=checker(25,SOURCE,n);
     if (issued!=0) { checked(id,issued,limit,value); return; }
     if (io_read(0)<0 || io_read(8192)>=0) { failure(id,32603); return; }
-    childReport(id,checker(26,SOURCE,n),limit,value,false);
+    childReport(id,checker(26,SOURCE,n),limit,value,26);
 }
 
 bool argument(i32 value) {
@@ -3980,6 +4036,7 @@ void callTool(i32 id,i32 params) {
     i32 target=0;
     i32 triple=0;
     bool scoped=false;
+    i32 strict=0;
     if (args>0) {
         i32 k=args+1;
         while (k<io_get(NEXT,args)) {
@@ -3987,6 +4044,13 @@ void callTool(i32 id,i32 params) {
             if (libraryTool(tool) && key==TARGET_KEY) {
                 if (triple!=0 || !libraryArgument(k+1)) { failure(id,32602); return; }
                 triple=k+1;
+                k=io_get(NEXT,k+1); continue;
+            }
+            if (tool==PROVE_TOOL && key==STRICT_KEY) {
+                if (strict!=0 || io_get(TAG,k+1)!=ATOM || byte(io_get(BASE,k+1))==110) {
+                    failure(id,32602); return;
+                }
+                strict=k+1;
                 k=io_get(NEXT,k+1); continue;
             }
             if (!argument(k+1)) { failure(id,32602); return; }
@@ -4013,7 +4077,8 @@ void callTool(i32 id,i32 params) {
         }
     }
     if (required!=0 && value==0) { failure(id,32602); return; }
-    if (fileTool(tool)) { projectQuery(id,tool,value,target); }
+    if (strict!=0 && target!=0) { failure(id,32602); return; }
+    if (fileTool(tool)) { projectQuery(id,tool,value,target,enabled(strict)); }
     else {
         if (target!=0) { libraryQuery(id,tool,value,triple); }
         else {
