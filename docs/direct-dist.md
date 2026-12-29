@@ -3658,7 +3658,11 @@ last probe and publication. It cannot provide an atomic snapshot of
 several files.
 
 The process reserves a 9 MiB shared mapping for up to 2,052 probes.
-The checked C100 `watchControl` policy bounds row and metadata queries.
+The checked C100 `watchRecord` policy stages the directory, open or
+stat result and exact path attempted. It publishes each row only after
+copying a terminating zero within 4,096 bytes. This preserves nested
+imports and the original paths of proofs, even when opening fails.
+The `watchControl` policy bounds row and metadata queries.
 An interrupted wait starts the next probe immediately. Other wait
 errors stop the foreground watch. Each successful open is closed even
 if reading the file metadata fails. A changed open or stat status is
