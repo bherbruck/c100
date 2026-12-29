@@ -579,6 +579,14 @@ def tasks(folder, compiler, level, tools):
 
     assert project("--project") == ir
     assert project("--project-locked") == ir
+    # The full seven-argument form has both a project grant and a
+    # script. Selection must preserve the explicit lock and print mode.
+    script = ["--input-hex", "00aAfF", "--print-result"]
+    scripted = command([compiler, "--modules", "--async", "answer", *script], bundle)
+    assert command([compiler, "--locked", "--async", "answer", *script], bundle + b"\0\0" + pin) == scripted
+    for flag in ("--project", "--project-locked"):
+        shell = 'exec "$1" "$2" --async answer --input-hex 00AaFf --print-result < "$3" 3< "$4" 4< "$5" 5< "$6"'
+        assert command(["/bin/sh", "-c", shell, "script", compiler, flag, entry, folder, ROOT, lock]) == scripted
     dependency.write_text(WORKERS+"\n")
     assert project("--project-locked", 1) == b"E0304 at [0,0)\n"
     dependency.unlink()
@@ -591,6 +599,14 @@ def tasks(folder, compiler, level, tools):
                 ["--async", "race", "--input-hex", "2"],
                 ["--async", "race", "--input-hex", "2x"],
                 ["--async", "race", "--input-hex", "00"*32769],
+                ["--async", "race", "--input-hex", "00"*32767+"1"],
+                ["--async", "race", "--input-hex", "00"*32767+"0g"],
+                ["--async", "race", "--input-hex", "00"*32768+"f"],
+                ["--async", "race", "--input-hex", "00", "--stdin"],
+                ["--async", "race", "--input-hex", "00", "--print-result", "extra"],
+                ["--project", "--async"], ["--modules", "--async", "race", "--input-tcp", "3"],
+                ["--locked", "--async", "race", "--input-file", "--print-result"],
+                ["--project-locked", "--async", "race", "--input-hex", "22", "--stdin"],
                 ["--check-project", "--async", "race"]):
         command([compiler, *bad], data, 2)
     assert command([compiler, "--async", "rac"], data, 1).startswith(b"E0400 ")

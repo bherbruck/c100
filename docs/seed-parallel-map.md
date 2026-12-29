@@ -466,6 +466,10 @@ The `//+slot` and `//+wait` blocks implement the
 [loopback resource table and waits](seed-platform.md#ownership-and-waiting).
 The `//+live`, `//+mark` and `//+span` blocks implement the
 [native live heap](seed-live-native.md#heap-ownership).
+The compiler-only `//+hexs` and `//+opts` blocks decode scripted bytes
+and select [async compiler options](seed-async.md#direct-llvm-tasks).
+The packer checks the decoder's text handle and two callbacks, then
+the option parser's count, argument vector and three callbacks.
 The compiler-only `//+snap` block implements [bounded snapshot
 reads](direct-dist.md#reading-compiler-snapshots). The packer validates
 four scalar arguments and the kind, read and close callbacks.
