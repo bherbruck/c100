@@ -253,6 +253,37 @@ Root factory(){ return answer; }
             assert proc.wait(timeout=10) == 0
 
 
+def expression_depth(src):
+    # Return and block nesting leave 127 expression slots. The diagnosed
+    # byte must be the first token outside them, even on long inputs.
+    prefix = ("module tasks;async i32 id(i32 x){return x;} i32 f(i32 n){return n;}"
+              " async i32 answer(){return ")
+    start = len(prefix)
+    for head, tail in (("await ", ""), ("spawn ", ""), ("*", ""), ("move ", ""),
+                       ("!", ""), ("f(", ")"), ("(", ")"), ("cast<i32>(", ")"), ("[", "]")):
+        for n in (125, 126, 127, 128, 500):
+            expr = head * n + "0" + tail * n
+            src.write_text(prefix + expr + ";}")
+            literal = start + n * len(head)
+            stop = start + len(expr)
+            if n >= 127:
+                first = start + 127 * len(head)
+                width = {"await ": 5, "spawn ": 5, "move ": 4, "cast<i32>(": 4}.get(head, 1) if n > 127 else 1
+                expected = ("E0100", first, first + width)
+            elif head == "await ":
+                expected = ("E0400", start + len(head), stop)
+            elif head in ("spawn ", "["):
+                expected = ("E0400", start, stop)
+            elif head in ("*", "!", "move "):
+                expected = ("E0500" if head == "move " else "E0400", literal, literal + 1)
+            else:
+                run(CC, "check", src)
+                continue
+            report = json.loads(run(CC, "check", src, "--json", status=1).stdout)
+            d = report["diagnostics"][0]
+            assert (d["code"], d["start"], d["end"]) == expected, (head, n, expected, d)
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         src = Path(directory) / "tasks.c100"
@@ -269,13 +300,14 @@ def main():
             src.write_text("module tasks;\n" + code)
             report = json.loads(run(CC, "check", src, "--json", status=1).stdout)
             assert expected in [d["code"] for d in report["diagnostics"]], (code, report)
+        expression_depth(src)
         trace = live(src, False)
         if STANDALONE:
             assert live(src, True) is None
         else:
             assert trace == live(src, True)
     modes = "live VM and native live refusal" if STANDALONE else "live parity"
-    print(f"Async execution passed {len(CASES)+1} programs, {len(BAD)} rejections and {modes}")
+    print(f"Async execution passed {len(CASES)+1} programs, {len(BAD)} rejections, 45 depth cases and {modes}")
 
 
 if __name__ == "__main__":
