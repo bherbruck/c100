@@ -816,6 +816,13 @@ once more after the final source and lock comparisons. A detected change
 exits 2 without a summary. The checks cannot freeze the filesystem.
 Keep the project and toolchain stable through completion.
 
+The [offline matrix test](../.github/installed-matrix.sh) locks two
+roots with one shared import. It checks the order of all six outcomes
+and matches each native object to a distinct static link and execution
+by path. Five tool observations cover admission, the three passes and
+the final summary. Appending a newline to the import must then produce
+E0304 before any interpreter or native test starts.
+
 ### Verify a project lock set
 
 Use a new directory for each lock set. Each file is an ordinary direct
