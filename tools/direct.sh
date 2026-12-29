@@ -3030,9 +3030,12 @@ fi
 # shell variable. The planner binds the result to this name and mode.
 check_root() {
     printf '\000Q%s%s\000' "$kind" "$name" || exit 2
+    check_report '' "$@"
+}
+check_report() {
     code=0
-    compile --check-json "$kind" "${1:-$source}" "$root" "$bin/.." || code=$?
-    printf '\000%s\000' "$code"
+    compile --check-json "$kind" "${2:-$source}" "$root" "$bin/.." || code=$?
+    printf '\000%s%s\000' "$1" "$code" || exit 2
 }
 check_inputs() {
     source=$base/$name
@@ -3104,12 +3107,13 @@ $names
 EOF
     fi
     # Resolve the graph and lock again without a second semantic pass.
-    # C100 verifies each response before comparing both snapshot sets.
+    # Stream replies directly to the suite scanner. Slash separates
+    # each observed status from any possible raw directory entry.
     check_directories
     kind=$probe
     while IFS= read -r name; do
         check_inputs
-        snapshot_root
+        check_report /
     done <<EOF
 $names
 EOF
