@@ -549,11 +549,13 @@ def live_range_copy(folder):
         active = old + 4096
         shadow = active + 53473280
         live.value = ct.addressof(ct.c_byte.from_buffer(work))
-        dest = live.value + stride
         cell(shadow, 0, 0).value = rows-1
-        for op, source in ((44, shadow), (46, active+stride)):
+        for op, source in ((44, shadow), (46, active+stride), (47, active+13*stride)):
+            # Instructions occupy only the lower half of each bank.
+            limit = rows//2 if op == 47 else rows
+            dest = live.value + (13 if op == 47 else 1)*stride
             for first, last, shift in ((1, 3, 0), (1, 4, 1), (2, 5, -1),
-                                       (rows-4096, rows-4096, 4095), (4097, 4098, -4096)):
+                                       (limit-4096, limit-4096, 4095), (4097, 4098, -4096)):
                 for column in range(3):
                     for i in range(first-1, last+2):
                         cell(dest, column, i+shift).value = -1
@@ -568,20 +570,21 @@ def live_range_copy(folder):
                     assert cell(dest, column, last+shift+1).value == -1
             # A rejected copy must leave even the in-range rows alone.
             cell(dest, 0, 1).value = -7
-            cell(dest, 0, rows-1).value = -8
+            cell(dest, 0, limit-1).value = -8
             for first, last, shift in ((0, 2, 1), (3, 2, 0), (1, 3, -1), (1, 3, -2),
-                                       (rows-2, rows-1, 1), (rows-1, rows, -1)):
+                                       (limit-2, limit-1, 1), (limit-1, limit, -1)):
                 assert copy(op, first+shift*rows, last, old) == 0
             assert copy(op, rows+1, 3, None) == 0
             assert cell(dest, 0, 1).value == -7
-            assert cell(dest, 0, rows-1).value == -8
-        for op in (43, 45, 47):
+            assert cell(dest, 0, limit-1).value == -8
+        for op in (43, 45):
             assert copy(op, rows+1, 3, old) == 0
         cell(shadow, 0, 0).value = 2
         assert copy(44, rows+1, 3, old) == 0
         for addr in (active, ct.addressof(ct.c_byte.in_dll(api, "cells"))):
             live.value = addr
             assert copy(46, rows+1, 3, old) == 0
+            assert copy(47, rows+1, 3, old) == 0
     print("Checked shifted range bounds and protected active tables")
 
 
@@ -646,6 +649,28 @@ i32 main(){return route(1);}
                     trap = ask("call route -1", False)
                     assert trap["trap"] == "T0003", trap
                     assert text[trap["start"]:trap["end"]] == "#check(n>=0 && n<2);", trap
+
+            # Shift instructions independently of source tokens. The
+            # first two expressions use the same token count. Branches,
+            # the loop backedge, direct calls and the check must move.
+            src.write_text(moved)
+            with live_session(folder/"bin/c100", src, *backend) as ask:
+                handle = ask("handle route")["handle"]
+                for rev, (expr, value) in enumerate((
+                    ("(3)", 3), ("2+2", 4), ("(5)", 5), ("6*3-11", 7), ("2", 2)
+                ), 1):
+                    text = moved.replace("return 2;", f"return {expr};")
+                    src.write_text(text)
+                    edit = ask(f"reload {rev}")
+                    assert edit["semantic_reused"] == 3, edit
+                    assert ask(f"call {handle} 0")["value"] == 40
+                    assert ask("call main")["value"] == 40+value
+                    trap = ask(f"call {handle} 2", False)
+                    assert trap["trap"] == "T0003", trap
+                    assert text[trap["start"]:trap["end"]] == "#check(n>=0 && n<2);", trap
+                    src.write_text(text.replace(expr+";", "missing;", 1))
+                    assert ask(f"reload {rev+1}", False)["revision"] == rev+1
+                    assert ask(f"call {handle} 1")["value"] == 40+value
 
             # Empty blocks and a unary minus displace all later bodies
             # by 4095 rows, then 4096. Exercise both directions of the

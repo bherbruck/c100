@@ -46,6 +46,9 @@ def measure(path, original, rounds, reuse=False, reuse_both=False, edit="literal
     if edit == "literal":
         changed = plain.replace(b"48 <= c", b"49 <= c", 1)
         assert plain != changed and plain.count(b"48 <= c") == 1
+    elif edit == "instructions":
+        assert plain.count(b"48 <= c") == 1
+        changed = plain.replace(b"48 <= c", b"48+1 <= c", 1)
     else:
         from compiler_edits import ORIGINAL, EDITS
         assert plain.count(ORIGINAL.encode()) == 1
@@ -139,7 +142,7 @@ if __name__ == "__main__":
     parser.add_argument("after",type=Path)
     parser.add_argument("source",type=Path)
     parser.add_argument("--rounds",type=int,default=21)
-    parser.add_argument("--edit", choices=("literal", "longer", "parentheses", "signature"), default="literal")
+    parser.add_argument("--edit", choices=("literal", "instructions", "longer", "parentheses", "signature"), default="literal")
     parser.add_argument("--edit-cpu", action="store_true",
                         help="measure Linux server and worker CPU over accepted edits after warmup")
     modes = parser.add_mutually_exclusive_group()

@@ -1934,8 +1934,17 @@ low 19 bits of the first index and a signed row displacement in the
 upper 13 bits. The last source row is inclusive. The adapter checks
 both complete ranges against rows 1 through 524,287 before any write.
 It also checks the saved extent for raw tokens and rejects the initial
-table and the active image as destinations. Save, extent and instruction
-operations accept only zero displacement.
+table and the active image as destinations. Save and extent operations
+accept only zero displacement.
+
+Operation 47 uses the same encoding to restore opcodes, arguments
+and source sites. Its source and destination must both fit in rows
+1 through 262,143. Row zero stores the instruction count and the upper
+half of each column belongs to the runtime. Instruction displacement
+is independent of token displacement. The C100 compiler adjusts
+branch targets and token operands separately, resolves call targets
+again and updates the instruction count after processing the copy.
+The normal checked emitter handles large shifts and older adapters.
 
 C100 chooses the ranges, adjusts byte offsets and rebuilds bindings.
 For shifts beyond 4,095 rows in either direction or an older adapter
