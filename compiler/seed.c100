@@ -105,8 +105,17 @@ void set(i32 bank, i32 key, i32 value) {
 
 i32 reg(i32 key) { return io_get(0, key); }
 void save(i32 key, i32 value) { set(0, key, value); }
-void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || ((irApi() || foreignHeader()) && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_write(ch); } }
-void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || ((irApi() || foreignHeader()) && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_number(n); } }
+// Live workers never emit C text. Test this before reading the alias
+// state or checking foreign header profiles on every suppressed byte.
+// LLVM text and live protocol replies have their own output routines.
+bool cText() {
+    i32 active=io_mode();
+    if (active==1 || liveMode()) { return false; }
+    if (reg(ALIAS_CHECK)!=0) { return false; }
+    return active<8 || ((irApi() || foreignHeader()) && io_get(NATIVE_NAMES,3)== -1);
+}
+void put(i32 ch) { if (cText()) { i32 ignored = io_write(ch); } }
+void num(i32 n) { if (cText()) { i32 ignored = io_number(n); } }
 
 // The editor displays diagnostics on the entry buffer, never on a
 // concatenation of source files. The first visits form disjoint
@@ -995,6 +1004,7 @@ u64 magnitude(i32 t, i32 negative) {
 }
 
 void chars(i32 packed) {
+    if (liveMode()) { return; }
     put(packed / 1000000);
     if (packed / 1000 % 1000 != 0) { put(packed / 1000 % 1000); }
     if (packed % 1000 != 0) { put(packed % 1000); }
@@ -1002,7 +1012,7 @@ void chars(i32 packed) {
 
 void integer() { /* int  */ chars(105110116); put(32); }
 void line() { put(59); put(10); }
-void variable(i32 s) { put(118); num(s); }
+void variable(i32 s) { if (!liveMode()) { put(118); num(s); } }
 
 i32 external(i32 t) {
     if (io_host() == 1 && triple(start(t), finish(t)) == 105111095) { return 1; }
@@ -1029,6 +1039,7 @@ i32 hostArity(i32 t) {
 }
 
 void functionName(i32 s) {
+    if (liveMode()) { return; }
     if (external(s) == 1) {
         i32 i = start(s);
         while (i < finish(s)) {
@@ -2524,6 +2535,7 @@ void pointerSuffix(i32 ty) {
 }
 
 void typeName(i32 k) {
+    if (liveMode()) { return; }
     k = storageKind(k);
     if (handle(k)) { /* task  */ chars(116097115); chars(107032000); return; }
     if (objectPointer(k)) {
