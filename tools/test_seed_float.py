@@ -55,6 +55,31 @@ i32 main(){
 }
 """
 
+# The innermost sum rounds to 16777216 in f32, but stays 16777217
+# in the inferred f64 expression. Each fma has exactly one rounding.
+NESTED = """module nested;
+type Small=f32;
+type G=fn(Small arg)->Small
+    #requires(arg==abs(fma(1,2,3)))
+    #ensures(result==fma(abs(-5.0),1.0,0.0));
+Small guard(Small x)
+    #requires(x==abs(fma(1,2,3)))
+    #ensures(result==fma(abs(-5.0),1.0,0.0)){
+    return x;
+}
+i32 main(){
+    Small small=fma(abs(fma(16777216,1,1)),1,-16777216);
+    auto wide=fma(abs(fma(16777216,1,1)),1,-16777216);
+    #check(f32_bits(small)==0 && f64_bits(wide)==4607182418800017408);
+    #check(f32_bits(abs(fma(1.0000000596046448,1,0)))==1065353217);
+    G call=guard;
+    Small y=call(abs(fma(1,2,3)));
+    Small q=fma(abs(-1.0),y,0.0);
+    auto z=fma(y,abs(fma(1,2,3)),12);
+    return cast<i32>(q+z);
+}
+"""
+
 SHADOW = """module names;
 i32 f32(i32 x){return x+1;}
 i32 fma(i32 x){return x+2;}
@@ -162,6 +187,8 @@ BAD = [
     "u32 x=1;auto y=f64_from_bits(x);", "auto y=f32_from_bits(4294967296);",
     "auto x=finite(true);", "auto x=abs(false);", "auto x=fma(1,2);",
     "f32 x=1;f64 y=1;auto z=fma(x,y,1);", "auto x=cast<bool>(1.0);",
+    "f32 y=5;auto z=fma(abs(-1.0),y,0.0);", "f32 y=5;f64 z=fma(abs(-1.0),y,0.0);",
+    "f64 y=5;f32 z=fma(abs(-1.0),y,0.0);", "f32 y=5;auto z=abs(fma(1,2,3))==y;",
     "f32 z=0e4097;", "f64 z=1e-4097;", "f32 z=0."+"0"*1199+";",
     "f32 z=.5;", "f64 z=1.;", "f64 z=1e+;", "f32 z=1.2suffix;",
 ]
@@ -254,7 +281,7 @@ def main():
         src.write_bytes(b"1.0 2e-3 09E+3 1.abc .5 f32 f64 -0.42 " + DOUBLE_ROUND)
         assert len({run(cc,"tokens",src,env=NO_TOOLS)[0] for cc in STAGES}) == 1
         invalid(src, exe)
-        for source in (SHADOW, VALUES, VECTORS):
+        for source in (SHADOW, VALUES, VECTORS, NESTED):
             compare(src,exe,source)
         for trap, body in TRAPS:
             compare(src,exe,"module safety;f64 guard(f64 x) #requires(finite(x))"

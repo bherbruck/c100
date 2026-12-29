@@ -2442,6 +2442,21 @@ u64 taskDestination(i32 ty) {
 }
 
 void rejectConversion(i32 t,i32 want,i32 ty) {
+    // A concrete destination is also the width expected by abs and
+    // fma. Report the incompatible operand without changing any types.
+    while (floatType(want) && floatType(ty) && (kind(t)==ABS || kind(t)==FUSED)) {
+        i32 a=io_get(RIGHT,t);
+        i32 count=1;
+        if (kind(t)==FUSED) { count=3; }
+        while (count>0 && a>t && takesHint(valueType(a),want)) {
+            a=io_get(NEXT,a);
+            count=count-1;
+        }
+        if (count==0 || a<=t || !floatType(valueType(a))) { break; }
+        while (kind(a)==45 && io_get(LEFT,a)==0 && io_get(RIGHT,a)>a) { a=io_get(RIGHT,a); }
+        t=a;
+        ty=valueType(t);
+    }
     if (sourceDetail() || editorDetails()) {
         i32 actual=ty;
         if (actual==INT) { actual=I32; }
@@ -5015,7 +5030,10 @@ i32 floatCall(i32 t, i32 k) {
     expect(40);
     i32 count = 0;
     i32 last = 0;
-    i32 chosen = PENDING_FMA;
+    // The first non-literal operand controls inference. A nested abs
+    // or fma can itself be pending. Keep that choice distinct from
+    // "no operand yet" so a later argument cannot select its width.
+    i32 chosen = 0;
     while (peek() != 41) {
         // In a constant the intrinsic itself is forbidden. Validate
         // argument syntax and arity before any operand name lookup.
@@ -5026,10 +5044,7 @@ i32 floatCall(i32 t, i32 k) {
             else { set(NEXT,last,a); }
             last = a;
             i32 ty = valueType(a);
-            if (chosen == PENDING_FMA && !untypedNumber(ty)) {
-                chosen = ty;
-                if (chosen == PENDING_FMA) { chosen = F64; }
-            }
+            if (chosen == 0 && !untypedNumber(ty)) { chosen = ty; }
         }
         count = count + 1;
         if (peek() != 44) { break; }
@@ -5040,6 +5055,7 @@ i32 floatCall(i32 t, i32 k) {
     set(END,t,finish(at()-1));
     if ((k == FUSED && count != 3) || (k != FUSED && count != 1)) { reject(400,t); }
     if (reg(CLAUSE) == CONST) { rejectClause(t,CLAUSE_INTRINSIC); }
+    if (chosen == 0) { chosen = PENDING_FMA; }
     set(KIND,t,k);
     if (k == FINITE || k == FUSED || k == ABS) {
         if (!floatType(chosen) && chosen != PENDING_FMA) { reject(400,t); }

@@ -320,10 +320,31 @@ def floating_constants(exe, source, tools):
             assert ask("call main")["value"] == 43
 
 
+def nested_float_reload(exe, source, tools):
+    from test_seed_float import NESTED
+    for args in ([exe, "--live", source], native(exe, source, tools)):
+        source.write_text(NESTED)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            # Failed inference, an incompatible typed operand and a
+            # changed third argument in a callback contract all roll back.
+            for bad in (NESTED.replace("Small q=", "auto q="),
+                        NESTED.replace("),y,0.0)", "),wide,0.0)"),
+                        NESTED.replace("arg==abs(fma(1,2,3))", "arg==abs(fma(1,2,4))")):
+                source.write_text(bad)
+                row = ask("reload 1")
+                assert not row["ok"] and row["revision"] == 1 and row["diagnostics"][0]["code"] == "E0400", row
+                assert ask("call main")["value"] == 42
+            source.write_text(NESTED.replace("y,abs(fma(1,2,3))", "y,abs(fma(1,2,4))"))
+            assert ask("reload 1")["revision"] == 2
+            assert ask("call main")["value"] == 47
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
     floating_constants(exe, source, tools)
+    nested_float_reload(exe, source, tools)
     floating_calls(exe, source, tools)
     floating_relocation(exe, source, tools)
     float_record_relocation(exe, source, tools)

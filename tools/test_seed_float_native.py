@@ -5,7 +5,7 @@ from random import Random
 import tempfile
 
 from test_seed_cast_native import domains
-from test_seed_float import BAD, DOUBLE, SHADOW, SINGLE, TRAPS, VECTORS
+from test_seed_float import BAD, DOUBLE, NESTED, SHADOW, SINGLE, TRAPS, VECTORS
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
 from test_seed_stream import command, compile_module
 
@@ -125,6 +125,9 @@ i32 main(){
 
 
 def fixtures():
+    yield "nested", NESTED, None
+    yield "trap_nested_pre", NESTED.replace("call(abs(fma(1,2,3)))", "call(4)"), "T0004"
+    yield "trap_nested_post", NESTED.replace("return x;", "return x+1;"), "T0005"
     yield "skipped", SKIPPED_FLOATS, None
     yield "storage", CELLS, None
     yield "bounds", CELLS.replace("view_mut(p.wide,1,3)", "view_mut(p.wide,2,4)"), "T0006"
