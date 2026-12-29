@@ -3328,9 +3328,37 @@ void untypedConstructor(i32 t) { sourceTypeError(t,constructorRule(kind(t))); }
 // Without a destination, a bare constructor inside alloc or before
 // propagation has no payload type. Report the constructor itself.
 void requireContext(i32 t) {
-    if (kind(t) == 63 && valueType(t) == PENDING_TRY) { reject(400, io_get(LEFT, t)); }
     if (valueType(t) == PENDING_TAG) { untypedConstructor(t); }
-    if (valueType(t) == PENDING_TRY) { reject(400, t); }
+    if (valueType(t)!=PENDING_TRY) { return; }
+    // Follow the operand that needs the success type. Report the
+    // constructor itself, even inside nested arithmetic and intrinsics.
+    i32 root=t;
+    i32 depth=0;
+    while (depth<TREE_LIMIT && valueType(t)==PENDING_TRY) {
+        depth=depth+1;
+        i32 k=kind(t);
+        i32 a=io_get(LEFT,t);
+        if (k==63) {
+            if (valueType(a)==PENDING_TAG) { untypedConstructor(a); }
+            reject(400,a);
+        }
+        if (k==ABS || k==FUSED) {
+            a=io_get(RIGHT,t);
+            i32 count=1;
+            if (k==FUSED) { count=3; }
+            while (count>0 && a!=0 && valueType(a)!=PENDING_TRY) {
+                a=io_get(NEXT,a);
+                count=count-1;
+            }
+            if (count==0) { break; }
+        } else {
+            if (precedence(k)<5) { break; }
+            if (a==0 || valueType(a)!=PENDING_TRY) { a=io_get(RIGHT,t); }
+        }
+        if (a==0) { break; }
+        t=a;
+    }
+    reject(400,root);
 }
 
 // Auto initializers and cast operands have no external type hint.
@@ -3442,6 +3470,8 @@ i32 commonType(i32 t,i32 a,i32 z,i32 hint,i32 groups,i32 prior) {
         // Arithmetic may receive a numeric hint from an enclosing slot.
         // Comparisons have no such hint, so a pending left side is invalid.
         if (precedence(kind(t)) >= 5) { return PENDING_TRY; }
+        requireContext(a);
+        requireContext(z);
         reject(400, t);
     }
     if (handle(x) || handle(y)) {
@@ -3607,8 +3637,11 @@ i32 arrayLiteral(i32 hint) {
             // A constructor stays pending until emit checks the alternative
             // and payload. Use the contextual row only for its shape. In
             // an inferred row the first concrete value must come first.
-            if (tagged(itemHint) && (elem==PENDING_TAG || elem==PENDING_TRY)) { elem=itemHint; }
-            if (elem==PENDING_TRY && scalar(itemHint)) { elem=itemHint; }
+            if (tagged(itemHint) && elem==PENDING_TAG) { elem=itemHint; }
+            // The row supplies the success type of a direct constructor
+            // followed by ?. tryValue still checks the complete tag,
+            // including its error type, before writing any element.
+            if (elem==PENDING_TRY && tagPayload(itemHint) && !sliceType(itemHint)) { elem=itemHint; }
             if (elem==PENDING_TAG || elem==PENDING_TRY) { requireContext(item); }
             if (itemHint==0 && tagged(elem)) { itemHint=elem; }
         }
@@ -3690,7 +3723,7 @@ void storageError(i32 t) {
 
 // The live bitset can mix task handles and owners. Follow lexical
 // bindings from newest to oldest, as in the reference resource list.
-void ownershipExit(i32 begin,i32 end) {
+i32 liveExitReason() {
     i32 reason=RES_EXIT_OWNER;
     if (sourceDetail() || editorDetails()) {
         i32 local=reg(SCOPE);
@@ -3703,7 +3736,11 @@ void ownershipExit(i32 begin,i32 end) {
             local=io_get(LINK,local);
         }
     }
-    ownershipFailure(reason,begin,end);
+    return reason;
+}
+
+void ownershipExit(i32 begin,i32 end) {
+    ownershipFailure(liveExitReason(),begin,end);
 }
 
 // A conflict can be deferred until the next use of a loan, even
@@ -5317,7 +5354,7 @@ i32 primary(i32 hint,i32 groups,i32 prior) {
         expect(41);
         if (reg(CLAUSE)!=CONST && valueType(child)!=INT && !floatHint(valueType(child)) &&
             !numberType(valueType(child))) {
-            if (valueType(child)==PENDING_TAG) { untypedConstructor(child); }
+            requireContext(child);
             typeFailure(NEED_NUMERIC_CAST,start(t),finish(at()-1));
         }
         set(RIGHT, t, child);
@@ -5814,7 +5851,8 @@ i32 tree(i32 min,i32 hint,i32 groups,i32 prior) {
             // operand but before any following argument or store. Save
             // the exact state now. The operand may still need a type
             // hint before we can diagnose the ownership obligation.
-            if (reg(OWNED) != 0 || reg(PENDING_OWNER) != 0) { set(TYPE_BINDING, t, 1); }
+            if (reg(PENDING_OWNER)!=0) { set(TYPE_BINDING,t,RES_EXIT_OWNER); }
+            else { if (reg(OWNED)!=0) { set(TYPE_BINDING,t,liveExitReason()); } }
             advance();
             set(START, t, start(a));
             set(LEFT, t, a);
@@ -6610,7 +6648,9 @@ i32 tryValue(i32 t) {
     }
     i32 v = emit(child, ty);
     // No owner, task, join or pending owner argument may be abandoned.
-    if (io_get(TYPE_BINDING, t) != 0) { reject(500, t); }
+    i32 exitReason=io_get(TYPE_BINDING,t);
+    if (exitReason==RES_EXIT_OWNER || exitReason==RES_EXIT_TASK) { ownershipError(exitReason,t); }
+    if (exitReason!=0) { reject(500,t); }
     /* if(! */ chars(105102040); put(33); temp(v);
     /* .ok){ */ chars(46111107); chars(41123000);
     i32 failure = newTemp(ret);
@@ -7020,7 +7060,7 @@ i32 emit(i32 root, i32 expected) {
                 untypedConstructor(t);
             }
             if (ty==PENDING_TRY && kind(t)!=63) {
-                if ((kind(t)==ABS || kind(t)==FUSED) && !floatType(want)) { reject(400,t); }
+                if ((kind(t)==ABS || kind(t)==FUSED) && !floatType(want)) { requireContext(t); reject(400,t); }
                 if (!numberType(want)) { reject(400,t); }
             }
             if (sliceType(want) || pointer(want)) { reject(500, t); }

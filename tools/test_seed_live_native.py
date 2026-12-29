@@ -3593,6 +3593,17 @@ def tagged_row_edits(exe, source, tools, rows, failures, fault, repair):
             assert ask("call main")["value"] == 43
 
 
+def propagated_row_reload(exe, source, tools):
+    from test_seed_record_native import PROPAGATED_ROWS
+
+    tagged_row_edits(exe, source, tools, PROPAGATED_ROWS, (
+        ("Ok(inc)?", "Some(inc)?", "E0400"),
+        ("Ok([2,41])?", "Ok([41])?", "E0400"),
+        ("#requires(y>0)", "#requires(y>1)", "E0400"),
+        ("Step[1] steps=[Ok(inc)?];", "auto x=alloc(1);Step[1] steps=[Ok(inc)?];free(x);", "E0500"),
+    ), ("steps[0](src.row[1])", "steps[1](1/0)", "steps[1]"), ("[2,41]", "[2,42]"))
+
+
 def packet_row_reload(exe, source, tools):
     from test_seed_record_native import PACKET_ROWS
 
@@ -3723,6 +3734,7 @@ def loan_reload(exe, source, tools):
     owner_callback_reload(exe, source, tools)
     tag_row_reload(exe, source, tools)
     packet_row_reload(exe, source, tools)
+    propagated_row_reload(exe, source, tools)
     reading_reload(exe, source, tools)
     inbox_reload(exe, source, tools)
     callback_row_reload(exe, source, tools)
