@@ -239,6 +239,15 @@ now distinguish a live owner at scope exit from an owner that has
 already been consumed. Project root checks use the same protocol.
 The public `--check` stream keeps its existing output format.
 
+For `E0400`, push and pull diagnostics distinguish invalid calls, generic
+applications, match subjects, C imports, callable signatures and borrow
+arguments. A missing type argument list names the generic function. The
+editor validates the identifier in the checked document, skipping a module
+qualifier and scanner trivia when present. Only an ASCII identifier of up
+to 4096 bytes can be quoted. Malformed spans fall back to a general type
+message and unknown rule numbers invalidate the worker response. Imported
+module errors keep their existing dependency diagnostics.
+
 For root capacity errors (`E0200`), push and pull diagnostics include
 the compiler's resource name, limit and requested count in the message
 when available. This also works under a project grant. The [MCP

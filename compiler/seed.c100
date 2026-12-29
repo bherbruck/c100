@@ -2206,7 +2206,7 @@ void checkEffects() {
         }
         if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s)) ||
             (!directName(t) && !closure(-s) && !fitsBound(declaredBound(s), declaredBound(dest)))) {
-            sourceReason(NEED_COMPATIBLE_FN);
+            typeReason(NEED_COMPATIBLE_FN);
             reject(400, t);
         }
     }
@@ -3602,14 +3602,12 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
 }
 
 void rejectArgument(i32 arg,i32 expected,i32 ty) {
-    if (sourceDetail()) {
-        if (loan(expected) || sliceType(expected)) { sourceReason(NEED_COMPATIBLE_BORROW); }
-        else {
-            if (batchScalar(expected) || (recordType(expected) &&
-                unresolvedIdentifier(start(expected-STRUCT_BASE),finish(expected-STRUCT_BASE)))) {
-                set(VM_FRAME,jsonTable()+JSON_EXPECTED,expected);
-                set(VM_FRAME,jsonTable()+JSON_ACTUAL,ty);
-            }
+    if (loan(expected) || sliceType(expected)) { typeReason(NEED_COMPATIBLE_BORROW); }
+    else {
+        if (sourceDetail() && (batchScalar(expected) || (recordType(expected) &&
+            unresolvedIdentifier(start(expected-STRUCT_BASE),finish(expected-STRUCT_BASE))))) {
+            set(VM_FRAME,jsonTable()+JSON_EXPECTED,expected);
+            set(VM_FRAME,jsonTable()+JSON_ACTUAL,ty);
         }
     }
     reject(400,arg);
@@ -4639,9 +4637,9 @@ i32 primary() {
     if (tag == ARENA) { reject(400, t); }
     if (tag == TYPE_ARG) { reject(301, t); }
     if (tag == TEMPLATE) {
-        if (sourceDetail() && unresolvedIdentifier(start(s),finish(s))) {
+        if (editorDetails() || (sourceDetail() && unresolvedIdentifier(start(s),finish(s)))) {
             diagnosticName(s);
-            sourceReason(NEED_APPLICATION);
+            typeReason(NEED_APPLICATION);
         }
         reject(400, t);
     }
@@ -4738,7 +4736,7 @@ i32 argument(i32 param) {
 i32 invocation(i32 target) {
     if (valueType(target) >= 0 || reg(CLAUSE) != 0) {
         skipGroup();
-        if (valueType(target)>=0) { sourceReason(NEED_CALLABLE); }
+        if (valueType(target)>=0) { typeReason(NEED_CALLABLE); }
         fail(400, start(target), finish(at() - 1));
     }
     i32 s = -valueType(target);
@@ -8209,7 +8207,7 @@ i32 matchStatement() {
     i32 root = tree(1);
     expect(41);
     i32 ty = valueType(root);
-    if (!tagged(ty)) { sourceReason(NEED_TAGGED); reject(400, root); }
+    if (!tagged(ty)) { typeReason(NEED_TAGGED); reject(400, root); }
     permitWait(root);
     i32 v = emit(root, ty);
     obligation(matchToken, root);
@@ -18145,7 +18143,7 @@ bool platformSignature(i32 s, i32 ty, i32 count) {
 void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (loopbackMode() && !platformSignature(s,ty,count)) { fail(400,start(first),finish(at()-1)); }
     if (reg(MODULE_ID) != 1 || mainName(s)) {
-        sourceReason(NEED_ROOT_IMPORT);
+        typeReason(NEED_ROOT_IMPORT);
         fail(400,start(first),finish(at()-1));
     }
     if (sliceType(ty) || loan(ty) || callbackRef(ty)) { ownershipFailure(RES_RETURN,start(first),finish(at()-1)); }
@@ -24876,17 +24874,17 @@ const i32 NEED_COMPATIBLE_FN=11;
 const i32 NEED_COMPATIBLE_BORROW=12;
 const i32 NEED_APPLICATION=13;
 
-// Preserve the independent editor wire format. These reasons only
-// accompany installed source diagnostics and named proof failures.
-void sourceReason(i32 reason) {
+// Share the reason ordinal with the editor. Names and other source
+// details stay local to each diagnostic consumer.
+void typeReason(i32 reason) {
+    if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,reason); }
     if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
 }
 
 // Save the reason only on the failing edge. Use the same code and
 // span as the stream checker. Nested instances share source context.
 void typeFailure(i32 reason,i32 first,i32 last) {
-    if (editorDetails()) { set(CERT_STATE,EDITOR_RULE,reason); }
-    if (sourceDetail()) { set(VM_FRAME,jsonTable()+JSON_TYPE_REASON,reason); }
+    typeReason(reason);
     fail(400,first,last);
 }
 
@@ -32414,7 +32412,7 @@ void discoverCalls(i32 depth,i32 parentItem) {
             if (s == 0 || io_get(PUBLIC, s) == 0) { diagnosticName(name); fail(301, start(base), finish(name)); }
         }
         if (s == 0) { reject(301, name); }
-        if (io_get(SYMBOL, s) != TEMPLATE) { sourceReason(NEED_TEMPLATE); badApplication(site); }
+        if (io_get(SYMBOL, s) != TEMPLATE) { typeReason(NEED_TEMPLATE); badApplication(site); }
         if (jsonDiscovery()) {
             set(VM_FRAME,JSON_TEMPLATE,s);
             set(VM_FRAME,JSON_CALLER,parentItem);
