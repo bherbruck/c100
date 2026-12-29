@@ -327,10 +327,10 @@ def exercise(tmp):
             assert code.encode() in run(cc, "check", path, "--json", status=1).stdout
         reject_build(path, out)
     # Concrete arguments are checked even when T is unused in the body.
-    for n in (257, 512, 513, 768, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193):
+    for n in (257, 512, 513, 768, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16383, 16384, 16385):
         decl = f"void f<T>(){{}}void g(){{f::<u16[{n}]>();}}"
         path.write_text("module limit;" + decl + "i32 main(){return 0;}")
-        if n <= 8192:
+        if n <= 16384:
             compare(path, out, 0)
         else:
             check(path, stages=STAGES[:1])

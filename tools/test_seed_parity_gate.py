@@ -18,7 +18,7 @@ IMPORTS = json.loads((DOCS / "import-parity.json").read_bytes())
 class ParityGate(unittest.TestCase):
     def test_generated_libraries(self):
         cases = Counter(data for _, data in sources())
-        for size in (2049, 4096, 4097, 8192):
+        for size in (2049, 4096, 4097, 8192, 8193, 16384):
             data = f"module app; void f(u8[{size}] a){{}}".encode()
             self.assertIn(data, ARRAY_PARAMETERS)
             self.assertEqual(cases[data], 1)

@@ -72,9 +72,9 @@ python3 tools/test_seed_parity.py --imports --zero build/c100 --cli "$direct/c10
     --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" --baseline docs/import-parity.json --report build/import-parity.json
 ```
 
-The isolated pass also emits and verifies library IR for four generated
-array parameter cases (2,049, 4,096, 4,097 and 8,192 cells) and a public
-library of 2,049 pure slice accessors calling one later declaration.
+The isolated pass also emits and verifies library IR for six generated
+array parameter cases (2,049, 4,096, 4,097, 8,192, 8,193 and 16,384 cells)
+and a public library of 2,049 pure slice accessors calling one later declaration.
 A separate regression requires each generated input to occur exactly
 once. Python literal discovery alone misses computed strings. The large
 library tests binding and token positions across the 2,048 boundary

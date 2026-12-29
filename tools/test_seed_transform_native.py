@@ -1357,6 +1357,46 @@ i32 main() {
 """
 
 
+# The fixed callback is checked against its complete frame type.
+# Public ABI 2 supplies the actual bytes through borrowed views.
+FRAME_WINDOWS = array_tests.WIDE_READERS + """
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    auto codec=reader();
+    auto high=view(src,8192,16384);
+    dst[8192]=codec.window(high,0);
+    usize index=8191;
+    if (src[0]==1) { index=8192; }
+    dst[16383]=codec.window(high,index);
+    return cast<i32>(dst[16383]);
+}
+"""
+
+
+def frame_budget(frames):
+    need = 32768 + frames["transform_main"] + max(frames["reader"], frames["window"])
+    return """
+static uint8_t input[16384], guarded[16386];
+int test_runner(void) {
+    input[8192]=41; input[16383]=42;
+    for (uint8_t mode=0; mode<2; ++mode) {
+        input[0]=mode;
+        for (size_t n=NEED-1; n<=NEED; ++n) {
+            guarded[0]=3; guarded[8193]=7; guarded[16384]=9; guarded[16385]=5;
+            scratch[n]=87;
+            int32_t result=-1;
+            int trap=checked_run(scratch,n,input,16384,guarded+1,16384,&result);
+            CHECK(trap==(n<NEED ? 7 : mode ? 6 : 0));
+            CHECK(scratch[n]==87 && guarded[0]==3 && guarded[16385]==5);
+            CHECK(input[0]==mode && input[8192]==41 && input[16383]==42);
+            CHECK(guarded[8193]==(trap ? 7 : 41) && guarded[16384]==(trap ? 9 : 42));
+            CHECK(result==(trap ? -1 : 42));
+        }
+    }
+    return 0;
+}
+""".replace("NEED", str(need))
+
+
 TAG_ROWS = """module batches;
 type Step=Result<Option<u8>,u8>;
 type Pair=Step[2];
@@ -2238,7 +2278,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
                                             "shift", "fill", "local", "places", "records", "sequences",
                                             "slot_dispatch", "inline_dispatch", "tag_loans", "rows", "tag_slots",
-                                            "matrix_alias", "inactive", "tag_rows"):
+                                            "matrix_alias", "inactive", "tag_rows", "frame_windows"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -2301,7 +2341,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
             if args.cli and name in ("scalar", "gunzip", "arrays", "transform", "bytes", "recovery",
-                                     "packet", "kernels", "combined", "split", "typed", "partial"):
+                                     "packet", "kernels", "combined", "split", "typed", "partial", "frame_windows"):
                 flags = ("--freestanding", "--target",
                          "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
                 env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")
@@ -2477,11 +2517,11 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
             convert = f"B{depth} convert(A{depth} x){{return x;}}"
             data = ("module ranks;" + rows + convert + main).encode()
             assert bool(run(stream, mode, data=data, status=int(depth > 254))) == (depth == 254)
-        for width in (1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097):
+        for width in (1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097, 8191, 8192, 8193):
             rows = f"type Row=u8[{width}];type Table=Row[2];"
             put = "void put(mut Table* p){(*p)[1][0]=42;}"
             data = ("module sizes;" + rows + put + main).encode()
-            assert bool(run(stream, mode, data=data, status=int(width > 4096))) == (width <= 4096)
+            assert bool(run(stream, mode, data=data, status=int(width > 8192))) == (width <= 8192)
 
     # A shared child on both branches must not trigger 2**48 visits.
     aliases = "module tags;type X0=i32;" + "".join(
@@ -2793,6 +2833,7 @@ def main():
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
+        probe(tmp, args, "frame_windows", FRAME_WINDOWS, frame_budget)
         probe(tmp, args, "tag_rows", TAG_ROWS, tag_row_budget)
         probe(tmp, args, "parray", TAGGED_ARRAYS, tagged_array_budget)
         probe(tmp, args, "tagtable", TAGGED_TABLE, cross.MAIN.replace("EXPECTED", "42"), "c100_run")

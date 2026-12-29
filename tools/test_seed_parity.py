@@ -745,7 +745,7 @@ def compare_index(zero, cli, source, origin, totals, flags=()):
 # Keep the previously refused sources in ordinary library emission,
 # indexing and token checks as well as the generated capacity probes.
 ARRAY_PARAMETERS = tuple(f"module app; void f(u8[{n}] a){{}}".encode()
-                         for n in (2049, 4096, 4097, 8192))
+                         for n in (2049, 4096, 4097, 8192, 8193, 16384))
 
 
 def accessor_library():
@@ -760,20 +760,20 @@ def accessor_library():
 def array_capacity(zero, stream, cli, source):
     """Track the installed parameter budget separately from language errors."""
     probes = []
-    for cells in (2047, 2048, 2049, 4096, 4097, 8191, 8192, 8193, 16384):
+    for cells in (2047, 2048, 2049, 4096, 4097, 8191, 8192, 8193, 16383, 16384, 16385, 32768):
         data = f"module app; void f(u8[{cells}] a){{}}".encode()
         source.write_bytes(data)
         revision, reference = check([zero, "check", source, "--json"])
         assert reference is None and revision
         actual = check([stream, "--check"], data)
-        expected = None if cells <= 8192 else ("E0200", 19, 21)
+        expected = None if cells <= 16384 else ("E0200", 19, 21)
         assert actual == expected, (cells, actual)
         if cli:
             messages = []
             observed = check([cli, "check", source, "--json"], primary=messages)
             assert observed == (revision, actual), (cells, observed)
             if actual:
-                assert messages == [f"Exceeded cells per array (limit 8192, requested {cells})"]
+                assert messages == [f"Exceeded cells per array (limit 16384, requested {cells})"]
         probes.append(dict(cells=cells, sha256=hashlib.sha256(data).hexdigest(),
                            reference=reference, standalone=list(actual) if actual else None))
     return probes
@@ -859,7 +859,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
                   inputs=sum(counts.values()), counts=counts, gaps=gaps, groups=groups)
     report["arrayCapacity"] = array_capacity(zero, stream, cli, source)
-    print("Array parameter probes: both accept 2047 through 2049 and 4096 through 4097 and 8191 through 8192, only stage zero accepts 8193 and 16384")
+    print("Array parameter probes: both accept 2047 through 2049 and 4096 through 4097 and 8191 through 8193 and 16383 through 16384, only stage zero accepts 16385 and 32768")
     if cli:
         assert index["modules"] == counts["accepted"]
         print("Checked bindings", json.dumps(index, sort_keys=True))
