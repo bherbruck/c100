@@ -1941,6 +1941,37 @@ def secondary_proof_messages(cli, zero):
                                     env={"PATH": "", "LC_ALL": "C"})
             assert result.returncode in (0, 1) and not result.stderr, result
             assert all(d["code"] != "E0701" for d in json.loads(result.stdout)["diagnostics"]), changed
+        # Only exact, current snapshots justify arithmetic. A narrow
+        # destination, a write or a joined branch can invalidate the bound.
+        for ty, left, right, expr, expected in (
+            ("u8", 254, 1, "a+1", True),
+            ("u8", 255, 1, "a+1", False),
+            ("u8", 254, 1, "a+b", True),
+            ("u8", 254, 2, "a+b", False),
+            ("u8", 127, 2, "b*a", True),
+            ("u8", 128, 2, "b*a", False),
+            ("u16", 254, 2, "a+b", True),
+            ("u32", 65536, 65535, "a*b", True),
+            ("u32", 65536, 65536, "a*b", False),
+            ("u64", 18446744073709551614, 1, "a+b", True),
+            ("u64", 18446744073709551615, 1, "a+b", False),
+            ("u64", 18446744073709551615, 0, "a*b", True),
+        ):
+            src.write_text(f"module app; #terminates {ty} f() {{u8 i=1;{ty} a={left};{ty} b={right};"
+                           f"while(i>0)#decreases(i){{return {expr};}}return 0;}}")
+            for exe in (zero, cli):
+                run(exe, "check", src, "--json", status=int(not expected))
+        for mutation in ("a=255;", "if(change){a=255;}", "if(change){b=2;}"):
+            src.write_text("module app; #terminates u8 f(bool change){u8 i=1;u8 a=254;u8 b=1;"
+                           + mutation + "while(i>0)#decreases(i){return a+b;}return 0;}")
+            for exe in (zero, cli):
+                run(exe, "check", src, "--json", status=1)
+        # The previous iteration writes a, so its initial value cannot
+        # establish a bound on the second trip through the loop.
+        src.write_text("module app; #terminates u8 f(){u8 i=2;u8 a=254;"
+                       "while(i>0)#decreases(i){a=a+1;i=i-1;}return a;}")
+        for exe in (zero, cli):
+            run(exe, "check", src, "--json", status=1)
     print("Matched ordered termination summaries, checked sites and eager counterexamples")
 
 

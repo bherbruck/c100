@@ -125,6 +125,34 @@ the offending operation. A failed `#terminates` obligation gives
 [differential tests](../tools/test_seed_assert.py) compare byte spans,
 generated C, interpreter results, native results and runtime trap locations.
 
+### Termination diagnostics and concrete overflow
+
+The installed JSON checker can include a second error after the termination
+summary. A failed addition, subtraction, multiplication, executable check
+or call precondition can give an `E0700` at its own source span. A
+recursive function can have two diagnostics on the same span, one for
+the call graph and one for termination.
+
+The checker reserves `E0701` for a refutation. In a zero-argument
+function it can evaluate an immediate integer return against a literal
+postcondition or trace an eager arithmetic trap through a constructor
+and a single-field projection. In a loop it can try the maximum value
+of each unsigned parameter and replay the first test and a short-circuit
+exit guard. Only a path that reaches a failing unsigned sum or product
+justifies reporting the arithmetic site. This replay supports literal
+local initializers, a simple decreasing variable, and an optional
+skipped branch before the return. It rejects intervening writes, entry
+contracts and unsupported conditions. Failure to find a witness leaves
+the summary unchanged. A loop that never executes can still be rejected.
+
+Proof of safety uses a separate rule. In a terminating function the
+forward checker can use current literal values for unsigned addition
+and multiplication. It compares against the result type's maximum
+without computing a potentially overflowing result. For example,
+`254 + 2` fits in `u16` but exceeds the `u8` limit. An assignment,
+branch join or loop backedge can invalidate a literal value. The checker
+uses the current binding and keeps all runtime guards.
+
 ### Exact local integer values
 
 A local assertion can use an integer literal returned by a direct call

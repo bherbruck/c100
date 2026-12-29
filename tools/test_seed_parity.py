@@ -1041,7 +1041,7 @@ if __name__ == "__main__":
             raise SystemExit("Unexpected acceptance or insufficient imported graph coverage")
     elif counts["unexpected acceptance"] or counts["accepted"] < 440 or counts["rejected"] < 60:
         raise SystemExit("Unexpected acceptance or insufficient corpus coverage")
-    if args.require_parity and report["gaps"]:
+    if args.require_parity and (report["gaps"] or report.get("secondaryDifferences")):
         raise SystemExit("Standalone check parity incomplete")
     if previous is not None:
         enforce_baseline(previous, report)

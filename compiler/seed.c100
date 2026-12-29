@@ -9250,6 +9250,10 @@ i32 rangeAtom(i32 t) {
 void unitStep(i32 t, i32 x, bool up) {
     i32 p = reg(RANGE_HEAD);
     bool safe = !up && ranged(0, x, true);
+    // A literal snapshot can also prove a unit increment without a
+    // separate upper-bound edge. Keep collecting the relational facts.
+    if (up && terminating(reg(CURRENT)) && literalKey(x) &&
+        keyNumber(x)<literalLimit(valueType(t),0)) { safe=true; }
     while (p != 0) {
         if (reg(p + 1) == 1 || reg(p + 1) == 2) {
             i32 bound = reg(p + 2);
@@ -9263,6 +9267,7 @@ void unitStep(i32 t, i32 x, bool up) {
         }
         p = reg(p);
     }
+    if (!safe && up && jsonDiscovery() && trialOverflow(t)) { set(VM_FRAME,JSON_REFUTATION,t); }
     rangeRequire(safe);
     if (up) { rangeEdge(2, x, t); }
     else { rangeEdge(2, t, x); }
@@ -9739,6 +9744,11 @@ i32 rangeExpr(i32 t, i32 depth) {
     }
     if (k == 42 || k == 43) {
         u64 limit = literalLimit(valueType(t), 0);
+        // Current snapshots, including zero, carry exact values. A
+        // write, branch join or loop frame can replace either with a
+        // fresh key. Never reread a declaration's original initializer.
+        if (terminating(reg(CURRENT)) && literalKey(x) && literalKey(y) &&
+            fitsUnsigned(k,keyNumber(x),keyNumber(y),limit)) { return t; }
         if (fitsUnsigned(k, unsignedMax(a, depth + 1), unsignedMax(b, depth + 1), limit)) {
             return t;
         }
