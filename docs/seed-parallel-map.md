@@ -421,6 +421,10 @@ ld -static --build-id=none -e _start build/threaded.o -o build/threaded
 build/threaded
 ```
 
+For a [single-module async entry](seed-async.md#shared-memory-pair-continuations)
+the raw compiler accepts `--threads --async NAME` with optional `--stdin`.
+The dispatcher still waits at each source-level join.
+
 At active widths 2 through 16 the first synchronous map starts a team,
 and later maps reuse it. If a wider batch needs more workers, checked
 C100 starts only the additional slots. A narrower batch dispatches to a

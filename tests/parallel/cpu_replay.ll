@@ -1,4 +1,4 @@
-; The host test projects a validated native trace onto the private
+; The test projects a hosted or thread-pool recording onto the private
 ; standalone scheduler inputs. Workers, outputs and task choices are
 ; always recomputed by the generated program.
 @turn = internal global i64 0
@@ -77,5 +77,22 @@ define internal void @scriptDone() {
   %step = load i64, ptr @turn
   %same = icmp eq i64 %step, STEPS
   call void @require(i1 %same)
+  ret void
+}
+
+; Private thread profile only. Admit both workers once, then observe
+; two ordered completions per submission. No external worker is started.
+@warm = internal global i1 false
+define internal void @scriptTeam() {
+  %running = load i1, ptr @warm
+  br i1 %running, label %join, label %start
+start:
+  call void @cpuWait(i32 0)
+  call void @cpuWait(i32 0)
+  store i1 true, ptr @warm
+  br label %join
+join:
+  call void @cpuWait(i32 0)
+  call void @cpuWait(i32 0)
   ret void
 }

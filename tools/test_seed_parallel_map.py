@@ -845,47 +845,15 @@ def installed(src, out):
 def standalone_replay(cc, folder, sample, log, opt):
     """Replay the hosted fixture's external events on the fiber scheduler."""
     import struct
-    from test_worker_limits import bind_pair
+    from test_worker_limits import bind_pair, replay_events
     from test_seed_native import tool_env
-    from test_seed_stream import compile_module
     data = log.read_bytes()
     count = struct.unpack_from("<Q", data, 24)[0]
     entries = list(struct.iter_unpack("<19Q", data[40:]))
     assert len(entries) == count and entries[-1][0] == 5 and entries[-1][-1] == 42
-    records = [f"[4 x i64] [i64 {e[2]}, i64 {e[3]}, i64 {e[13]}, i64 {e[-1]}]"
-               for e in entries if e[0] in (2, 3)]
+    records = [(e[2], e[3], e[13], e[-1]) for e in entries if e[0] in (2, 3)]
     unit, _ = run(cc, "emit-llvm", sample, "--async", "observed", "--stdin")
-    unit = bind_pair(unit, 416, 464)
-    # Preserve cpuBatch admission, cancellation, suspension and the actual
-    # checked batch. No launch handshakes in the single-worker replay.
-    poll = b"define internal i1 @task_poll(i32 %depth, i64 %item) {"
-    drive = b"%result = call i32 @drive(ptr %root)"
-    batch, = [line for line in unit.splitlines() if line.startswith(b"  %done = call i64 @batch(")]
-    for old, new in (
-        (poll, poll + b"\n  %lastTurn = load i64, ptr @turn\n  %nextTurn = add i64 %lastTurn, 1"
-                      b"\n  store i64 %nextTurn, ptr @turn"),
-        (drive, drive + b"\n  call void @scriptDone()"),
-        (batch, b"  call void @cpuWait(i32 0)\n" + batch.replace(b"i64 2, i32 %a", b"i64 1, i32 %a")),
-        (b"ptr @input_poll,", b"ptr @scriptInput,"),
-        (b"ptr @input_receive,", b"ptr @scriptReceive,"),
-        (b"ptr @cpuProbe,", b"ptr @scriptJobs,"),
-    ):
-        assert unit.count(old) == 1
-        unit = unit.replace(old, new)
-    unit += (sample.parent / "cpu_replay.ll").read_bytes().replace(
-        b"COUNT", str(len(records)).encode()).replace(b"STEPS", str(entries[-1][2]).encode())
-    events = f"@events = private constant [{len(records)} x [4 x i64]] [{', '.join(records)}]\n"
-    _, exe = compile_module(folder, "offline", unit + events.encode(), int(opt[-1]), tool_env())
-    run(exe, status=42)
-    # These are the only host adapters used for physical readiness.
-    if shutil.which("strace"):
-        _, calls = run("strace", "-qq", "-e", "trace=poll,read,clone,clone3,fork,socketpair", exe, status=42)
-        assert not calls, calls
-    # An impossible readiness bit cannot unpark or feed the reader.
-    bad = events.replace("i64 2, i64 0]", "i64 2, i64 4]", 1)
-    assert bad != events
-    _, exe = compile_module(folder, "bad-event", unit + bad.encode(), int(opt[-1]), tool_env())
-    assert run(exe, status=101)[1] == b"T0012 at [0,0)\n"
+    replay_events(folder, bind_pair(unit, 416, 464), records, entries[-1][2], int(opt[-1]), tool_env())
 
 
 def hosted_pair(cc, folder, staged):

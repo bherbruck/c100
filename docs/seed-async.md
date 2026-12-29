@@ -4,7 +4,8 @@ Stages 1–3 check and compile a subset of [cooperative tasks](tasks.md).
 The C99 backend uses the
 same [scheduler](../runtime/task.c) as the stage-zero interpreter and LLVM
 backend. The [direct LLVM backend](#direct-llvm-tasks) emits its own executor.
-Execution is single-threaded on Linux x86-64. The [standalone
+The Linux x86-64 task dispatcher runs on a single thread. Checked scalar
+batches can use a [worker team](#shared-memory-pair-continuations). The [standalone
 interpreter](direct-dist.md#run-a-cooperative-task) can execute an
 async entry directly with deterministic scripted input.
 
@@ -84,7 +85,16 @@ an optional `--print-result` last. Use a single module or prefix
 `--async` with `--modules`, `--locked`, `--project` or `--project-locked`.
 The last two modes require the usual directory descriptors.
 
-The compiler checks these arguments in two C100 functions from
+For a single module, `bin/c100-ir --threads --async NAME [--stdin]`
+selects the reusable Linux thread pool for ordinary joined scalar maps and
+parallel blocks. The checked `threadTaskOptions` policy accepts just these
+two forms. Without `--stdin`, the byte source is empty. Multi-module and
+project inputs, result printing, scripts and file or TCP inputs remain
+outside this profile. The higher-level `c100` command still rejects
+`--threads` together with `--async`. The task dispatcher remains
+cooperative and waits synchronously at every source-level batch.
+
+For the ordinary profiles the compiler checks arguments in two C100 functions from
 [`tools/pack-ir.c100`](../tools/pack-ir.c100). `taskOptions` checks
 the argument count and flag order, selects the source graph, and
 reserves directory access for an explicit project prefix. A descriptor
@@ -244,6 +254,53 @@ order, overlapping admission, interrupted and failed polls, partial
 launch, two failing workers and reap before unmap. It also replays the
 ordinary one-worker pair using the cold interpreter.
 
+#### Shared-memory pair continuations
+
+The [same fixture](../tests/parallel/cpu_pair.c100) also runs on the
+installed thread backend. Try its ordinary synchronous entry first.
+
+```sh
+bin/c100-ir --threads --async observed --stdin < tests/parallel/cpu_pair.c100 > build/observed.ll
+llc -filetype=obj -O=2 -o build/observed.o build/observed.ll
+ld -static --build-id=none -e _start build/observed.o -o build/observed
+printf AA | build/observed
+echo $?
+```
+
+The expected status is 42. Each job sees a copied scalar. The two
+destination updates remain conditional on successful ordered completion.
+
+Only the private test binds the pair to `@cpuBatch` so other tasks can
+advance while its workers run. The dispatcher parks on one existing
+thread ticket at a time, first during team growth, then in slot order
+during completion. The worker side keeps its own command wait and
+cannot inspect the scheduler. The owner acknowledges a slot only
+after acquiring its ready phase. Cancellation still requires the join.
+
+The C100 [probeTicket policy](../tools/pack-ir.c100) checks the
+expected phase and live thread ID. With no eligible reader an idle
+dispatcher may use the ticket's timed futex wait. With both sources
+pending, it polls the input for at most one millisecond before checking
+the phase again. Runnable tasks and timers force a nonblocking probe.
+The timeout limits the requested sleep. It does not bound scheduling
+delay. On simultaneous readiness the existing `notifyJobs` policy queues
+the reader first. A missing thread, impossible phase or failed probe
+traps at the request after mandatory pool shutdown.
+
+At O0 and O2 the test counts six resumptions across two admissions,
+including two startup handshakes and four completions. It verifies
+two thread creations, arena retirement, a cancelled pair, pool reuse,
+failure during a descriptor wait, startup and completion loss, and the
+lowest-index trap. A [bounded test recorder](../tests/parallel/cpu_capture.ll)
+captures up to 128 fixed-size records of dispatch number, virtual time,
+readiness flags and value. It covers the gated run's four claim bytes
+and committed wake events. The single-worker replay rechecks the same
+two admissions, cancellation and return value without reading stdin,
+starting workers or waiting on kernel events. The replay harness
+rejects an impossible wake mask. These fixtures use a fixed schedule
+of admissions and known successful reads. They do not replay arbitrary
+thread failures or expose a command-line trace format.
+
 #### Hosted pair continuations
 
 The cold LLVM and staged C backends share the [hosted scheduler](../runtime/task.c).
@@ -324,8 +381,8 @@ and result 42 using the ordinary checked serial batch.
 These are private tests. The adapter supplies no portable log format or
 CLI. Public suspension still needs generated continuations with checked
 spills and loan lifetimes, live-generation pinning, general admission,
-installed shared-memory support and replay of the complete installed
-scheduler protocol including worker startup and failure. Virtual timers
+public shared-memory suspension and replay of the complete installed
+scheduler protocol including worker loss and failed startup. Virtual timers
 provide no wall-clock bound. The thread prototype below still uses
 test-only callbacks.
 

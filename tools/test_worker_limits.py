@@ -5,11 +5,13 @@ import os
 import signal
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 
-from test_seed_native import BUILD, ROOT, ZERO, tool_env
+from test_seed_native import BUILD, ROOT, ZERO, run, tool_env
 from test_seed_stream import command, compile_module
 
 sys.path.insert(0, str(ROOT / "bench"))
@@ -205,7 +207,75 @@ def bind_pair(unit, start, end):
                         + body + b"\nbr label %joined\njoined:")
 
 
-def cpu_jobs(folder, stream, tools, observe):
+def bind_events(unit, mode):
+    poll = b"define internal i1 @task_poll(i32 %depth, i64 %item) {"
+    drive = b"%result = call i32 @drive(ptr %root)"
+    for old, new in (
+        (poll, poll + b"\n  %lastTurn = load i64, ptr @turn\n  %nextTurn = add i64 %lastTurn, 1"
+                      b"\n  store i64 %nextTurn, ptr @turn"),
+        (drive, drive + b"\n  call void @" + mode + b"Done()"),
+        (b"ptr @input_poll,", b"ptr @" + mode + b"Input,"),
+        (b"ptr @input_receive,", b"ptr @" + mode + b"Receive,"),
+        (b"ptr @cpuProbe,", b"ptr @" + mode + b"Jobs,"),
+    ):
+        assert unit.count(old) == 1
+        unit = unit.replace(old, new)
+    return unit
+
+
+def replay_events(folder, unit, events, turns, level, tools, threads=False):
+    """Offline scheduler, real checked workers, no physical launch or stdin."""
+    assert 0 < len(events) <= 512
+    unit = bind_events(unit, b"script")
+    batch, = [line for line in unit.splitlines() if line.startswith(b"  %done = call i64 @batch(")]
+    serial = batch.replace(b"i64 2, i32 %a", b"i64 1, i32 %a")
+    assert batch != serial
+    park = b"@scriptTeam()" if threads else b"@cpuWait(i32 0)"
+    unit = unit.replace(batch, b"  call void " + park + b"\n" + serial)
+    unit += (ROOT / "tests/parallel/cpu_replay.ll").read_bytes().replace(
+        b"COUNT", str(len(events)).encode()).replace(b"STEPS", str(turns).encode())
+
+    def compile_events(sequence):
+        rows = [f"[4 x i64] [i64 {s}, i64 {t}, i64 {f}, i64 {v}]" for s, t, f, v in sequence]
+        table = f"@events = private constant [{len(rows)} x [4 x i64]] [{', '.join(rows)}]\n"
+        return compile_module(folder, "offline", unit + table.encode(), level, tools)[1]
+
+    exe = compile_events(events)
+    run(exe, status=42)
+    if shutil.which("strace"):
+        _, calls = run("strace", "-qq", "-e", "trace=poll,read,clone,clone3,fork,socketpair,futex", exe, status=42)
+        assert not calls, calls
+    # An impossible wake mask must not unpark the owner or reader.
+    bad = list(events)
+    i = next(i for i, e in enumerate(bad) if e[2] & 1)
+    bad[i] = (*bad[i][:3], 4)
+    assert run(compile_events(bad), status=101)[1] == b"T0012 at [0,0)\n"
+    if threads:
+        # Reusing a completion at another virtual tick is invalid even
+        # if its owner, mask and place in the sequence still agree.
+        stale = list(events)
+        last = max(i for i, e in enumerate(events) if e[2] & 1 and e[3] & 1)
+        step, tick, flags, ready = stale[last]
+        stale[last] = (step, tick+1, flags, ready)
+        assert run(compile_events(stale), status=101)[1] == b"T0012 at [0,0)\n"
+
+
+def capture_team(folder, live, offline, ports, level, tools):
+    """Record actual thread launches, reader wakes and cancellation drain."""
+    live = bind_events(live, b"capture") + (ROOT / "tests/parallel/cpu_capture.ll").read_bytes()
+    _, exe = compile_module(folder, "capture", live, level, tools)
+    p = subprocess.run([exe], stdin=ports[0], stdout=ports[1], pass_fds=ports[2:],
+                       stderr=subprocess.PIPE, timeout=30)
+    assert p.returncode == 42, p.stderr[:200]
+    events = list(struct.iter_unpack("<4Q", p.stderr))
+    steps, tick, kind, status = events.pop()
+    assert (tick, kind, status) == (14, 0, 0)
+    assert [e[3] for e in events if e[2] == 8] == [65] * 4
+    assert sum(e[3] & 1 for e in events if e[2] != 8) == 6
+    replay_events(folder, offline, events, steps, level, tools, threads=True)
+
+
+def cpu_jobs(folder, stream, tools, observe, threads=False):
     """Bind a checked scalar pair to the private suspending ABI."""
     root = ROOT / "tests/parallel"
     fixture = root / "cpu_pair.c100"
@@ -214,8 +284,10 @@ def cpu_jobs(folder, stream, tools, observe):
     end = sample.index(b"}", start) + 1
     failed = f"T0007 at [{start},{end})\n".encode()
 
+    flags = ["--threads"] if threads else []
+
     def bind(entry, data=sample, gated=False):
-        unit = command([stream, "--async", entry, *(["--stdin"] if gated else [])], data)
+        unit = command([stream, *flags, "--async", entry, *(["--stdin"] if gated else [])], data)
         return bind_pair(unit, start, end)
 
     witness = folder / "pair.trace"
@@ -227,8 +299,21 @@ def cpu_jobs(folder, stream, tools, observe):
                               b" #check(loan[0]==1);")
     site = borrowed.index(b"await yield_now()")
     error = f"E0500 at [{site},{site+len(b'await yield_now()')})\n".encode()
-    assert command([stream, "--async", "pair"], borrowed, 1) == error
-    assert command([stream, "--async", "busy"], sample).count(b"call i1 @cpuBatch(") == 0
+    assert command([stream, *flags, "--async", "pair"], borrowed, 1) == error
+    raw = command([stream, *flags, "--async", "pair"], sample)
+    assert b"call i1 @cpuBatch(" not in raw
+    if threads:
+        raw_input = command([stream, "--threads", "--async", "observed", "--stdin"], sample)
+        assert b"@twait203" in raw and b"@cpuTicketWait" in raw
+        for bad in (["--threads", "--async"], ["--threads", "--async", ""],
+                    ["--threads", "--async", "--stdin"], ["--async", "pair", "--threads"],
+                    ["--threads", "--async", "pair", "--input-file"],
+                    ["--threads", "--async", "pair", "--input-hex", "41"],
+                    ["--threads", "--async", "pair", "--stdin", "--stdin"],
+                    ["--threads", "--async", "pair", "--print-result"],
+                    ["--threads-project", "--async", "pair"],
+                    ["--threads-once", "--async", "pair"]):
+            assert not command([stream, *bad], sample, 2)
     pair = bind("pair")
     busy = bind("busy")
     overlap = sample.replace(b"auto b = spawn pair();", b"auto b = spawn other();") + b"""
@@ -249,26 +334,93 @@ async i32 other(){
     gated = bind("gated", gated=True)
     release, = re.findall(rb"^define internal void (@f\d+)\(i32 %depth\)", gated, re.M)
     job, = re.findall(rb"^define internal i1 @job\d+\(.+?\) \{$", gated, re.M)
+    # There are no physical gates in the single-worker replay.
+    offline = gated.replace(b"call void " + release + b"(", b"call void @noGate(")
+    offline += b"\ndefine internal void @noGate(i32 %depth) { ret void }\n"
     gated = gated.replace(job, job + b"\n  call void @holdJob()")
     gated = gated.replace(b"call void " + release + b"(", b"call void @releaseJobs(")
+    if threads:
+        # A successful invocation must suspend on both launches and each
+        # completion. Count only actual resumes on the owner fiber.
+        park = b"  call void @cpuWait(i32 0)"
+        drive = b"%result = call i32 @drive(ptr %root)"
+        assert gated.count(park) == gated.count(drive) == 1
+        gated = gated.replace(park, park + b"""
+  %lastCount = load i64, ptr @parksSeen
+  %nextCount = add i64 %lastCount, 1
+  store i64 %nextCount, ptr @parksSeen""").replace(drive, drive + b"""
+  %count = load i64, ptr @parksSeen
+  %observed = icmp eq i64 %count, 6
+  call void @require(i1 %observed)""") + b"\n@parksSeen = private global i64 0\n"
+
+    def lose(marker):
+        assert pair.count(marker) == 1
+        return pair.replace(marker, marker + b"""
+  %victim = call ptr @threadTicket(i64 1)
+  %lost = icmp eq ptr %ticket, %victim
+  br i1 %lost, label %broken, label %resume
+broken:
+  call void @exit(i32 2)
+  unreachable
+resume:""")
+
+    def check(exe, status, width, fault="", diagnostic=b"", ports=()):
+        observe(exe, status, 0 if threads else width, fault, diagnostic,
+                threads=width if threads else 0, cpu=True, ports=ports)
+
     for level in (0, 2):
+        if threads:
+            _, exe = compile_module(folder, "cpu-ordinary", raw, level, tools)
+            check(exe, 42, 2)
+            _, exe = compile_module(folder, "cpu-stdin", raw_input, level, tools)
+            assert not command([exe], b"AA", 42)
+            for marker in (b"define internal void @threadStart(ptr %ticket) noinline noreturn {",
+                           b"ptr %staged, i64 %n, ptr %shared, ptr %record, i1 false)"):
+                _, exe = compile_module(folder, "cpu-lost", lose(marker), level, tools)
+                check(exe, 101, 2, diagnostic=failed)
         _, exe = compile_module(folder, "cpu-pair", pair, level, tools)
-        observe(exe, 42, 2, cpu=True)
-        observe(exe, 42, 2, "poll:error=EINTR:when=3", cpu=True)
-        observe(exe, 101, 2, "poll:error=EIO:when=3", failed, cpu=True)
-        observe(exe, 101, 1, "fork:error=EAGAIN:when=2", failed, cpu=True)
+        check(exe, 42, 2)
+        if threads:
+            check(exe, 42, 2, "futex:error=EINTR:when=1")
+            check(exe, 101, (1, 2), "futex:error=EIO:when=1", failed)
+            check(exe, 101, 1, "clone:error=EAGAIN:when=2", failed)
+        else:
+            check(exe, 42, 2, "poll:error=EINTR:when=3")
+            check(exe, 101, 2, "poll:error=EIO:when=3", failed)
+            check(exe, 101, 1, "fork:error=EAGAIN:when=2", failed)
         _, exe = compile_module(folder, "cpu-busy", busy, level, tools)
-        observe(exe, 101, 1, diagnostic=failed, cpu=True)
+        check(exe, 101, 1, diagnostic=failed)
         _, exe = compile_module(folder, "cpu-overlap", ordinary, level, tools)
-        observe(exe, 101, 1, diagnostic=refused, cpu=True)
+        check(exe, 101, 1, diagnostic=refused)
         _, exe = compile_module(folder, "cpu-fail", both, level, tools)
-        observe(exe, 101, 2, diagnostic=trap, cpu=True)
+        check(exe, 101, 2, diagnostic=trap)
         ports = (*os.pipe(), *os.pipe())
         try:
             gate = (root / "cpu_barrier.ll").read_bytes().replace(b"GATE_READ", str(ports[2]).encode())
             gate = gate.replace(b"GATE_WRITE", str(ports[3]).encode())
             _, exe = compile_module(folder, "cpu-gated", gated + gate, level, tools)
-            observe(exe, 42, 2, cpu=True, ports=ports)
+            check(exe, 42, 2, ports=ports)
+            if threads:
+                check(exe, 42, 2, "poll:error=EINTR:when=2", ports=ports)
+                capture_team(folder, gated + gate, offline, ports, level, tools)
+                # A permanent reader-probe failure while both slots are
+                # active must drain before arena release. Open the artificial
+                # test gates on the trap path so even late claims can finish.
+                hook = b"ptr @threadPhaseWait, ptr @input_poll)"
+                drain = b"define internal i1 @trapDrain(i32 %depth) {"
+                assert gated.count(hook) == gated.count(drain) == 1
+                bad = gated.replace(hook, b"ptr @threadPhaseWait, ptr @failProbe)")
+                bad = bad.replace(drain, drain + b"\n  call void @releaseJobs(i32 0)")
+                bad += b"""
+define internal i64 @failProbe(i32 %depth, i64 %timeout) {
+  %p = load i64, ptr @cpuPhase
+  %busy = icmp eq i64 %p, 1
+  %result = select i1 %busy, i64 -5, i64 0
+  ret i64 %result
+}
+"""
+                _, exe = compile_module(folder, "cpu-failed-probe", bad + gate, level, tools)
+                check(exe, 101, 2, diagnostic=failed, ports=ports)
         finally:
             for fd in ports:
                 os.close(fd)
@@ -344,7 +496,7 @@ def async_jobs(folder, stream, tools):
         joined = re.findall(rb"^wait4\((\d+),.* = \1$", calls, re.M)
         assert len(launched) == forks and launched == joined, calls
         assert bool(fault) == (b"(INJECTED)" in calls)
-        if cpu:
+        if cpu and not threads:
             shared, = re.findall(rb"^mmap\(NULL, 1048928, .* = (0x[a-f0-9]+)$", calls, re.M)
             release = b"munmap(" + shared + b", 1048928)"
             assert calls.count(release) == 1 and calls.index(release) > calls.rindex(b"wait4("), calls
@@ -362,7 +514,11 @@ def async_jobs(folder, stream, tools):
         allowed = threads if isinstance(threads, tuple) else (threads,)
         assert len(workers) in allowed and b"clone3(" not in calls, calls
         if threads:
-            assert b"poll(" not in calls and b"sendto(" not in calls
+            assert b"sendto(" not in calls
+            if ports and status == 42:
+                assert b"fd=0, events=POLLIN" in calls and calls.count(b"read(0, ") == 4, calls
+            elif not ports:
+                assert b"poll(" not in calls
             released = []
             for size in (268435456, 1048928):
                 length = str(size).encode()
@@ -372,12 +528,14 @@ def async_jobs(folder, stream, tools):
                 released.append(calls.index(release))
             assert calls.rindex(b"clone(") < released[0] < released[1]
             if status == 42:
-                # Five pairs, two launches and two gate releases each,
-                # plus two final stop requests. The tracer observes only
-                # the owner. Worker notifications run on separate threads.
-                assert calls.count(b"FUTEX_WAKE_PRIVATE") == 22, calls
+                # Two activations per pair and two final stop requests.
+                # The older five-pair fixture also wakes two gates each.
+                # Worker notifications run on untraced threads.
+                wakes = (6 if ports else 4) if cpu else 22
+                assert calls.count(b"FUTEX_WAKE_PRIVATE") == wakes, calls
 
     cpu_jobs(folder, stream, tools, observe)
+    cpu_jobs(folder, stream, tools, observe, threads=True)
     for old, new in (
         (b"bool complete = await replies;", b"bool complete = false;"),
         (b"bool complete = await replies;", b"bool complete = await replies; bool again = await replies;"),

@@ -921,6 +921,7 @@
 - tests/parallel/async_process.ll
 - tests/parallel/async_threads.ll
 - tests/parallel/cpu_barrier.ll
+- tests/parallel/cpu_capture.ll
 - tests/parallel/cpu_pair.c100
 - tests/parallel/cpu_replay.ll
 - tests/replay/scalars.c100
