@@ -403,6 +403,16 @@ including for the minimum signed 64-bit integer. The bounded arithmetic
 rules still accept magnitudes only through the unsigned 32-bit maximum.
 Failure of an arithmetic check retains the runtime guard.
 
+For a checked signed quotient by a positive constant no larger than
+the unsigned 32-bit maximum, divide the two type endpoints by the
+divisor with truncation toward zero. For remainder the magnitude
+is strictly less than the divisor, with either sign possible.
+The direct checker intersects those bounds with guards on the
+same value. A mutable reassignment loses the old range. Both the
+zero-divisor and signed division overflow obligations remain in
+the graph. This preserves the proof for `254 + length` in
+`tools/gzip.c100` when the window size becomes a known constant.
+
 ### Compiler tools
 
 The `--tools` test also runs `c100 prove compiler/seed.c100 --json` on
