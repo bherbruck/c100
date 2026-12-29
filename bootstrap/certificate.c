@@ -2695,7 +2695,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
             fprintf(out,"]");
         }
         if (supported) {
-            fprintf(out,",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
+            fprintf(out,",\"start\":%zu,\"end\":%zu,\"width\":%u",(size_t)fn->span.start,(size_t)fn->span.end,d.width);
             if (numerical_rule(d.rule)) {
                 fprintf(out,",\"absoluteError\":{\"numerator\":\"%" PRIu64
                         "\",\"denominator\":\"%" PRIu64 "\"}",d.product.numerator,d.product.denominator);
@@ -2712,7 +2712,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
             else fprintf(out,",\"divisor\":%u",d.divisor);
         }
         if (!supported && fn && !path)
-            fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
+            fprintf(out,",\"start\":%zu,\"end\":%zu",(size_t)fn->span.start,(size_t)fn->span.end);
         if (d.rule==LITERAL_WINDOW && !status) {
             char text[33];
             literal_hex(&d,text);

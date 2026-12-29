@@ -156,7 +156,7 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     Outcome out=execute(c,fn,args,next->image);
     if (out.trap<0) return fail(b,"evaluation failed");
     if (out.trap) {
-        fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,out.span.start,out.span.end);
+        fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,(size_t)out.span.start,(size_t)out.span.end);
         b->status=101;
         return 2;
     }

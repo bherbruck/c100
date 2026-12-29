@@ -70,7 +70,7 @@ static int drive(Context *c, Program *p, FILE *stream, uint64_t seed, unsigned b
         const char *reason = names[state];
         fprintf(stream,"],\"status\":\"%s\",\"steps\":%" PRIu64 ",\"clock\":%" PRIu64,reason,m->steps,m->now);
         if (out.trap) fprintf(stream,",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",
-                             out.trap,out.span.start,out.span.end);
+                             out.trap,(size_t)out.span.start,(size_t)out.span.end);
         if (status==1) {
             if (entry->type->elem->is_signed) fprintf(stream,",\"value\":%" PRId32,(int32_t)out.value);
             else fprintf(stream,",\"value\":%" PRIu32,(uint32_t)out.value);
@@ -79,7 +79,7 @@ static int drive(Context *c, Program *p, FILE *stream, uint64_t seed, unsigned b
         if (outcome) result = state;
         if (ferror(stream)) result = -1;
     } else if (status < 0) {
-        fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,out.span.start,out.span.end);
+        fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,(size_t)out.span.start,(size_t)out.span.end);
         result = 101;
     } else if (p->print_result) {
         int printed = entry->type->elem->is_signed ?

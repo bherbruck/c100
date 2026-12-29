@@ -200,7 +200,7 @@ void write_diagnostics(Context *ctx, FILE *out) {
         json_string(out, d->code);
         fputs(",\"severity\":\"error\",\"file\":", out);
         json_string(out, filename(d->span));
-        fprintf(out, ",\"start\":%zu,\"end\":%zu,\"message\":", d->span.start, d->span.end);
+        fprintf(out, ",\"start\":%zu,\"end\":%zu,\"message\":", (size_t)d->span.start, (size_t)d->span.end);
         json_string(out, d->message);
         fputc('}', out);
     }
@@ -216,8 +216,8 @@ void print_diagnostics(Context *ctx, bool json) {
         puts("}");
     } else {
         for (Diagnostic *d = ctx->diagnostics; d; d = d->next)
-            fprintf(stderr, "%s:%zu-%zu: %s %s\n", filename(d->span), d->span.start,
-                    d->span.end, d->code, d->message);
+            fprintf(stderr, "%s:%zu-%zu: %s %s\n", filename(d->span), (size_t)d->span.start,
+                    (size_t)d->span.end, d->code, d->message);
     }
 }
 

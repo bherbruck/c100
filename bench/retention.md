@@ -260,3 +260,30 @@ python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c1
 python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
     --lines 0 600 1200 1800 6000 6300 -- build/subject.c100
 ```
+
+## 0.127 editor regression
+
+At `ec14a02`, the 2,688,839-byte compiler source crossed the retention
+limit by 126,960 bytes. The editor silently fell back to cold checking.
+We now store file-local byte offsets in 32 bits (source files are limited
+to 16 MiB) and allocate runs of 16 syntax nodes in the arena so that the
+smaller nodes also save space between adjacent allocations. Public spans,
+the retention limit and invalidation rules are unchanged.
+
+Using the GCC 14.2.0 Linux x86-64 probe above at `-O2`, we opened
+the same document, changed one byte, then restored it.
+
+| Added lines | Open before (bytes) | Open after (bytes) | Functions checked on edit and repair before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 67,235,824 | 63,104,384 | 1,980 each | 1 each |
+| 1,200 | 68,942,768 | 64,614,624 | 2,020 each | 1 each |
+
+Build the probe separately at `ec14a02` and with this change and run
+the following in both builds. Larger sources can still exceed the
+limit. The editor then discards the snapshot and does a full check.
+
+```sh
+git show ec14a02:compiler/seed.c100 >build/subject.c100
+python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
+    --lines 0 1200 -- build/subject.c100
+```

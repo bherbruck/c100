@@ -88,7 +88,7 @@ static void move_bytes(Emitter *e, Pointer dst, Pointer src, uint64_t bytes) {
 static void fail_if(Emitter *e, unsigned bad, unsigned code, Span sp) {
     line("  br i1 %%v%u, label %%fail%u, label %%ok%u\nfail%u:\n", bad, bad, bad, bad);
     line("  call void @rt_fail(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n  unreachable\nok%u:\n",
-         code, sp.start, sp.end, bad);
+         code, (size_t)sp.start, (size_t)sp.end, bad);
 }
 /* Mirror runtime/cast.h on the full source cell, even if its high bits
  * are noncanonical. Only negative magnitudes wrap at the source width.
@@ -188,7 +188,7 @@ static unsigned floating_operand(Emitter *e, unsigned at, unsigned bits, const c
 static void floating(Emitter *e, Ins x) {
     unsigned op=(x.imm>>16)&65535, bits=x.imm&65535;
     const char *type=bits==32 ? "float" : "double";
-    line("  call void @rt_float_env(ptr %%m, i64 %zu, i64 %zu)\n",x.span.start,x.span.end);
+    line("  call void @rt_float_env(ptr %%m, i64 %zu, i64 %zu)\n",(size_t)x.span.start,(size_t)x.span.end);
     if (op==FP_NEG || op==FP_ABS || op==FP_FINITE) {
         uint64_t sign=UINT64_C(1)<<(bits-1);
         unsigned a=load(e,x.a), z=++e->id;
@@ -355,7 +355,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     case K_READ_BYTE:
         d = ptr(e,x.dst);
         line("  call void @rt_read_byte(ptr %%m, i32 %u, ptr %%v%u, i64 %zu, i64 %zu)\n  ret void\n",
-             pc+1,d,x.span.start,x.span.end);
+             pc+1,d,(size_t)x.span.start,(size_t)x.span.end);
         return;
     case K_PAUSE:
         a = load(e,x.a);
@@ -718,7 +718,7 @@ static void recursive_body(Emitter *e, const Function *f, const Leaf *leaf,
     line("exhausted:\n  %%reason = lshr i64 %%budget, 32\n"
          "  %%trap = trunc i64 %%reason to i32\n"
          "  call void @rt_fail(ptr %%m, i32 %%trap, i64 %zu, i64 %zu)\n  unreachable\n}\n",
-         f->origin.start,f->origin.end);
+         (size_t)f->origin.start,(size_t)f->origin.end);
 }
 
 #include "reduction.h"
@@ -744,7 +744,7 @@ static void coroutine(Emitter *e, Function *f) {
          "i32 %u, i32 %u, i32 %u, i64 %zu, i64 %zu)\n"
          "  store i64 %%handle, ptr %%out\n  ret void\n}\n",
          f->id,f->id,f->input,f->slots,f->result,
-         e->patch ? f->id : f->origin.start,e->patch ? 0 : f->origin.end);
+         e->patch ? f->id : (size_t)f->origin.start,e->patch ? 0 : (size_t)f->origin.end);
     line("define internal void @poll%u(ptr %%m, ptr %%out, ptr %%frame) {\n"
          "  %%resume = call i32 @rt_pc(ptr %%m)\n"
          "  switch i32 %%resume, label %%invalid [i32 0, label %%i0\n",f->id);
@@ -882,7 +882,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                  "failed:\n  call void @rt_fail(ptr %%m, i32 %%status, i64 %zu, i64 %zu)\n"
                  "  unreachable\ndone:\n  ret void\n}\n"
                  "declare i32 @c100_shim_%s(ptr,ptr)\n",
-                 f->name,f->origin.start,f->origin.end,f->name);
+                 f->name,(size_t)f->origin.start,(size_t)f->origin.end,f->name);
             continue;
         }
         if (host && f->name && !strncmp(f->name, "io_", 3)) {
@@ -916,7 +916,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             bool sparse=core && packed && (local || scratch_clears(f,&work,offsets,&clears));
             line("  %s = call ptr @%s(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
                  local ? "%reserved" : "%frame", sparse ? "c100_reserve" : "rt_enter",
-                 f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
+                 f->slots, selected ? f->id : (size_t)f->origin.start, selected ? 0 : (size_t)f->origin.end);
             if (sparse) {
                 line("  ; scratch-clear=%u\n",clears);
                 for (unsigned j=0; j<clears; ++j) {
@@ -957,7 +957,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (selected) x.span = (Span){NULL,f->id,i+1};
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
-                     x.span.start, x.span.end);
+                     (size_t)x.span.start, (size_t)x.span.end);
             if ((local || hot) && packed) {
                 if (backedge && i==backedge) {
                     line("  br label %%slow%" PRIu64 "\n",x.imm);

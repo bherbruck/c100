@@ -683,7 +683,7 @@ static Function *lookup(Snapshot *s, const char *name) {
 static void result(Snapshot *s, Type *t, Outcome out) {
     if (out.trap < 0) fputs(",\"error\":\"execution failed\"",s->out);
     else if (out.trap) fprintf(s->out,",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",
-                              out.trap,out.span.start,out.span.end);
+                              out.trap,(size_t)out.span.start,(size_t)out.span.end);
     else {
         uint64_t x = out.value;
         fputs(",\"value\":",s->out);

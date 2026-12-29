@@ -283,7 +283,7 @@ static int test_sample(Catalogue *c, Sample *s) {
         if (out.trap<0 || out.trap==FUEL)
             fprintf(stderr,"c100 test: could not complete %s within the execution limits\n",s->path);
         else if (out.trap) {
-            fprintf(stderr,"FAIL %s T%04d at [%zu,%zu)\n",s->path,out.trap,out.span.start,out.span.end);
+            fprintf(stderr,"FAIL %s T%04d at [%zu,%zu)\n",s->path,out.trap,(size_t)out.span.start,(size_t)out.span.end);
             status=1;
         } else if ((uint32_t)out.value) {
             fprintf(stderr,"FAIL %s returned %" PRId32 "\n",s->path,(int32_t)out.value);
