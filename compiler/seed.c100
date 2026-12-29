@@ -32256,6 +32256,15 @@ bool irCoreScalar(i32 k) {
     return k == BOOL || enumType(k) || integerWidth(k) != 0 || irCoreThin(k);
 }
 
+// Record fields and tag branches may each own a one-dimensional
+// array. The layout pass has checked every edge and forward reference.
+// Validate its element once, retaining the complete logical width for
+// the containing value. A second array dimension is still unsupported.
+bool irCoreMember(i32 k) {
+    if (arrayType(k)) { k=arrayElement(k); }
+    return irCorePayload(k);
+}
+
 // A checked tag stores the full width of its largest branch. Both
 // branches must meet the transform profile even when only one is used.
 // internTag rejects callable payloads before registration in transform
@@ -32267,19 +32276,15 @@ bool irCorePayload(i32 k) {
         i32 tagState=io_get(PATH_BYTES,tagStateIndex);
         if (tagState!=0) { return tagState==1; }
         set(PATH_BYTES,tagStateIndex,-1);
-        if (!irCorePayload(successType(k)) ||
-            (errorType(k)!=0 && !irCorePayload(errorType(k)))) { return false; }
+        if (!irCoreMember(successType(k)) ||
+            (errorType(k)!=0 && !irCoreMember(errorType(k)))) { return false; }
         set(PATH_BYTES,tagStateIndex,1);
         return true;
     }
     if (!recordType(k)) { return irCoreScalar(k); }
     i32 field = io_get(ARITY,k-STRUCT_BASE);
     while (field != 0) {
-        i32 ty=valueType(field);
-        // defineRecord has already bounded the layout height and
-        // checked each array edge, including forward references.
-        if (arrayType(ty)) { ty=arrayElement(ty); }
-        if (!irCorePayload(ty)) { return false; }
+        if (!irCoreMember(valueType(field))) { return false; }
         field = io_get(LINK,field);
     }
     return true;

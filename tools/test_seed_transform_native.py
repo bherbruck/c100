@@ -670,6 +670,91 @@ int test_runner(void) {
         "LEAF", str(frames["set_byte"])).replace("RECURSE", str(frames["descend"]))
 
 
+TAGGED_ARRAYS = """module parray;
+struct Head { i32 count; };
+struct Row { Head head; u8[3] bytes; };
+struct Packet { Option<Row[2]> rows; };
+type Error = u8[3];
+type Wide = Result<Packet,Error>;
+type Small = Result<i32,Error>;
+Wide read(u8 key) #ensures(key != 5) {
+    if (key == 1) { return Err([3, 4, 7]); }
+    if (key == 2) { return Ok(Packet{rows: None}); }
+    auto row = Row{head: Head{count: 40}, bytes: [1, 2, 3]};
+    return Ok(Packet{rows: Some([row, row])});
+}
+Small reduce(u8 key) {
+    auto packet = read(key)?;
+    match (packet.rows) {
+        Some(rows) => {
+            rows[0].head.count = 11;
+            rows[1].bytes[1] = 13;
+        }
+        None => { return Ok(-13); }
+    }
+    match (packet.rows) {
+        Some(rows) => {
+            usize i = 1;
+            if (key == 3) { i = 2; }
+            return Ok(rows[0].head.count + cast<i32>(rows[i].bytes[1]));
+        }
+        None => { return Ok(-14); }
+    }
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 17;
+    auto value = reduce(src[0]);
+    match (value) {
+        Ok(n) => { return n; }
+        Err(bytes) => { dst[0] = bytes[1]; return -cast<i32>(bytes[2]); }
+    }
+}
+"""
+
+
+def tagged_array_budget(frames):
+    # The wide tag contains two records with packed byte arrays. On
+    # failure, ? forwards a short byte-array error into a narrower tag.
+    return """
+int test_runner(void) {
+    const uint8_t cases[] = {0, 1, 2, 3, 5, 0};
+    const int traps[] = {0, 0, 0, 6, 5, 0};
+    const int values[] = {42, -7, -13, 0, 0, 42};
+    for (unsigned i = 0; i < 6; ++i) {
+        for (size_t n = NEED-1; n <= NEED; ++n) {
+            int32_t result = 83;
+            uint8_t out = 23;
+            scratch[n] = 123456;
+            int trap = checked_run(scratch,n,cases+i,1,&out,1,&result);
+            CHECK(trap == (n < NEED ? 7 : traps[i]));
+            CHECK(result == (trap ? 83 : values[i]));
+            CHECK(out == (trap ? 23 : i == 1 ? 4 : 17));
+            CHECK(scratch[n] == 123456);
+        }
+    }
+    return 0;
+}
+""".replace("NEED", str(2 + sum(frames.values())))
+
+
+TAGGED_TABLE = """module tagtable;
+type Op = fn(i32) -> i32;
+i32 inc(i32 n) { return n + 1; }
+i32 twice(i32 n) { return n * 2; }
+i32 main() {
+    Option<Op[2]> table = Some([inc, twice]);
+    match (table) {
+        Some(ops) => { ops[1] = inc; }
+        None => { return 1; }
+    }
+    match (table) {
+        Some(ops) => { return ops[1](21); }
+        None => { return 2; }
+    }
+}
+"""
+
+
 NESTED_TAGS = """module tagged;
 struct Item { i32 n; Option<i32> extra; };
 type Read = Result<i32,Option<i32>>;
@@ -1382,7 +1467,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
-                                            "nested", "dispatch", "grid", "capture", "borrow", "shift"):
+                                            "nested", "parray", "dispatch", "grid", "capture", "borrow", "shift"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1519,7 +1604,7 @@ def reject(stream):
                  reader.replace("slice", "slice_mut"),
                  reader.replace("i32", "usize"), reader.replace("slice<u8> b",""),
                  reader.replace(" b)", " b,i32 n)"), reader.replace("_main(", "_main<T>("),
-                 reader+"Option<Option<i32[2]>> nested(){return None;}", "async "+reader,
+                 reader+"type Row=i32[2];Option<Option<Row[2]>> nested(){return None;}", "async "+reader,
                  "i32 unused(){return 0;}", entry+"i32 main(){return 0;}", entry+"i32 bytes_main(slice<u8> b){return 0;}",
                  entry.replace("slice_mut", "slice"), entry.replace("<u8>", "<i8>"),
                  entry.replace("i32", "u32"), entry.replace(",slice_mut<u8> y", ""),
@@ -1552,6 +1637,15 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
             assert p.returncode == 1 and not p.stdout, (mode, body, p)
             assert p.stderr == b"E0200 at [0,0)\n", (mode, body, p.stderr)
 
+    # Check both inhabited and absent alternatives, including an unused
+    # branch, through each raw stream before the unsupported rank cases.
+    for mode in ("--transform", "--transform-aarch64"):
+        for body in ("Option<Option<i32[2]>> nested(){return None;}",
+                     "Option<i32[2]> f(){return Some([1,2]);}",
+                     "struct T { Option<i32[2]> o; }; Option<T> f(){return None;}",
+                     "Result<i32, Option<u8[2]>> f(){return Ok(42);}"):
+            assert run(stream, mode, data=("module tags;" + reader + body).encode())
+
     # A shared child on both branches must not trigger 2**32 visits.
     aliases = "module tags;type X0=i32;" + "".join(
         f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32))
@@ -1578,14 +1672,16 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
                   "u8[2] a=[1,2];return f(view_mut(a,0,1),view_mut(a,0,1));}"),
         ("E0500", "type F=fn(i32)->i32; i32 bad(F[2] a){auto v=view(a,0,1);a[0]=a[1];return v[0](1);}"),
         ("E0700", "type A=i32[2];struct T { A[2] n; }; i32 f(T a){return a.n[0][0];}"),
-        ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
+        ("E0700", "type A=i32[2];Option<A[2]> f(){return Some([[1,2],[3,4]]);}"),
+        ("E0500", "i32 f(Option<u8[2]> data){match(data){Some(bytes)=>{"
+                  "auto v=view(bytes,0,2);bytes[0]=1;return cast<i32>(v[0]);}None=>{return 0;}}}"),
         ("E0500", "struct T { u8[3] b; }; i32 f(T x){auto b=view(x.b,0,2);"
                   "x.b[1]=7;return cast<i32>(b[1]);}"),
         ("E0500", "struct T { i32 n; }; struct U { T[2] t; }; i32 f(U x){"
                   "auto b=view_mut(x.t,0,2);x.t[1].n=5;return b[1].n;}"),
         ("E0400", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){x.t.n=true;return x.t.n;}"),
-        ("E0700", "struct T { Option<i32[2]> o; }; Option<T> f(){return None;}"),
-        ("E0700", "Result<i32, Option<u8[2]>> f(){return Ok(42);}"),
+        ("E0700", "type A=i32[2];struct T { Option<A[2]> o; }; Option<T> f(){return None;}"),
+        ("E0700", "type A=u8[2];Result<i32,Option<A[2]>> f(){return Ok(42);}"),
         ("E0400", "Option<i32> f(Result<i32,u8> x){return Some(x?);}"),
         ("E0400", "Result<i32,u8> f(Result<i32,u16> x){return Ok(x?);}"),
         ("E0500", "i32 f(){auto a=[1,2];auto x=view(a,0,2);a[0]=0;return x[0];}"),
@@ -1677,6 +1773,8 @@ def main():
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
+        probe(tmp, args, "parray", TAGGED_ARRAYS, tagged_array_budget)
+        probe(tmp, args, "tagtable", TAGGED_TABLE, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "nested", NESTED_TAGS, nested_budget)
         for name in ("seed_tags", "ws", "partial", "seed_structs", "seed_nested"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
