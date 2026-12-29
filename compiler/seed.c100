@@ -3640,7 +3640,7 @@ i32 allocationType(i32 t, i32 hint) {
 }
 
 // Named loans were checked at the ID. An immediate *(&place)
-// consumes a checked scalar address as a value before the next operand.
+// loads a scalar or synchronous thin function before the next operand.
 // Owners still need a named live slot. Aggregate roots remain named.
 i32 dereference(i32 a) {
     i32 ty = valueType(a);
@@ -3649,8 +3649,10 @@ i32 dereference(i32 a) {
         needOwner(a);
         checkAccess(io_get(LEFT, a), a, READ, a);
     }
-    if (kind(a) != ID && !(kind(a) == ADDRESS && loan(ty) && scalar(pointee(ty)))) {
-        reject(200, a);
+    if (kind(a) != ID) {
+        if (kind(a) != ADDRESS || !loan(ty)) { reject(200, a); }
+        i32 item = pointee(ty);
+        if (!scalar(item) && !irCoreThin(item)) { reject(200, a); }
     }
     if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
     return pointee(ty);
@@ -32352,8 +32354,10 @@ bool irCoreScalar(i32 k) {
 // records, arrays and tags cannot acquire pointer fields.
 bool irCoreLoan(i32 k) {
     if (!loan(k)) { return false; }
-    i32 item = pointee(k);
-    return item > 0 && irCoreScalar(item);
+    // A synchronous thin function occupies one checked slot. The
+    // address names the slot, never code. samePointer checks signature,
+    // contracts and effects before any conversion between aliases.
+    return irCoreScalar(pointee(k));
 }
 
 // Record fields and tag branches may each own a one-dimensional

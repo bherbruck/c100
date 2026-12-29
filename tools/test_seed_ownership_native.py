@@ -55,6 +55,7 @@ def fixtures():
     yield scalar.IMMEDIATE_TRAP, b"T0006"
     yield scalar.THIN_HEAP, 42
     yield scalar.THIN_LOANS, 42
+    yield scalar.THIN_SLOTS, 42
     yield scalar.THIN_TRAP, b"T0004"
     for program in (views.POINTERS, views.ORDER, views.RECORDS, views.INDEX_PATH):
         yield program, 42

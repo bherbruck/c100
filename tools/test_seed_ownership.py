@@ -36,6 +36,38 @@ i32 main(){
 }
 """
 
+THIN_SLOTS = """module slots;
+type Op = fn(i32)->i32 #noalloc;
+type Other = fn(i32)->i32 #noalloc;
+struct Dispatch { i32 key; Op call; };
+i32 inc(i32 n) { return n+1; }
+i32 dec(i32 n) { return n-1; }
+i32 swap(mut Other* slot) { *slot = dec; return 41; }
+Op save(Op* slot) { return *slot; }
+i32 main() {
+    Op local = inc;
+    auto target = &mut local;
+    auto saved = save(&*target);
+    #check((*target)(swap(&mut *target)) == 42);
+    #check((*target)(43) == 42 && saved(41) == 42);
+    Op[2] ops = [inc,dec];
+    auto ref = &mut ops[1];
+    *ref = saved;
+    auto shared = &*ref;
+    auto get = fn[shared](i32 n)->i32 { return (*shared)(n); };
+    #check(get(41) == 42 && ops[0](41) == 42);
+    auto driver = Dispatch{key:7,call:inc};
+    auto entry = &mut driver.call;
+    *entry = dec;
+    #check(driver.key == 7 && driver.call(43) == 42);
+    auto viewSlot = &mut view_mut(ops,0,1)[0];
+    *viewSlot = dec;
+    #check(ops[0](43) == 42);
+    return (*(&local))(43);
+}
+"""
+
+
 THIN_LOANS = THIN_PREFIX + """
 struct Table{Op entry;};
 own Op* create(){return alloc(inc);}
@@ -471,6 +503,7 @@ TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
 
 def thin_checks(src, out):
     compare(src, out, THIN_HEAP)
+    compare(src, out, THIN_SLOTS)
     compare(src, out, THIN_LOANS)
     compare(src, out, THIN_TRAP, b"T0004")
     for code, cases in THIN_BAD.items():

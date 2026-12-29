@@ -114,7 +114,9 @@ Moving or borrowing an existing slot retains the exact callback type,
 including its declared effect bound, termination requirement and async
 calling convention. Equivalent aliases are allowed. A call through
 `(*p)` reads its target once before evaluating the arguments, even when
-an argument replaces the value in the slot.
+an argument replaces the value in the slot. An immediate read such as
+`(*(&f))(41)` works for a synchronous thin function binding and follows
+the same evaluation order.
 
 Use `&f` or `&mut f` on a local thin binding, or borrow a callback field
 or array element. A function declaration itself has no addressable slot.

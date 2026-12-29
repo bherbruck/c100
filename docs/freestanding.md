@@ -291,6 +291,15 @@ mock clock, wait and transfer functions through `std.net` driver records.
 All targets come from checked code in the object. No callback pointer
 crosses the embedding boundary.
 
+The scalar loan rules also apply to [thin function slots](seed-ownership.md#thin-function-slots)
+in local bindings, fields, arrays and views. For `type Op = fn(i32) -> i32;`,
+an internal helper can read through `Op*` or replace the function through
+`mut Op*`. Slot aliases must agree on the signature, contracts and effect
+bound. A call such as `(*p)(arg)` loads the target before evaluating
+`arg`. If the argument replaces the slot, the current call still uses
+the original target. Function declarations, capturing lambdas and
+`fn_ref` parameters do not provide addressable thin slots.
+
 A [capturing lambda](../examples/callables.c100) can copy local values
 or share them with `&` inside its capture list. Copied captures retain
 their original values. Shared captures keep a read-only loan for the
@@ -306,8 +315,8 @@ point, workers and tasks.
 Unsupported operations in unused concrete functions also cause rejection.
 The wider language profile remains available through the stage-zero driver.
 
-A scalar loan occupies one cell. Taking an address charges one cell for
-the unary expression plus the cost of locating the borrowed place. For
+A loan of a scalar or thin function occupies one cell. Taking an address
+charges one cell for the unary expression plus the cost of locating the place. For
 a field or indexed element, this is the same path as for an assignment.
 For a reborrow, locating the place loads the parent pointer from its
 binding. It does not read the pointee. An immediate read adds one cell
