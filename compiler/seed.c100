@@ -3022,23 +3022,28 @@ i32 loanSlot(i32 local) {
 }
 
 // Only called on a definite rejection. A view source may already
-// conflict with a loan dereferenced or indexed later on this path.
+// conflict with a loan or a closure called later on this path.
 // Check the tracked prefix once, then walk a single suffix to the
-// cached last use. Do not predict uses across control flow.
-i32 firstViewConflict(i32 node) {
+// cached last use. Do not predict uses across control flow. The
+// final element access follows all moves within its index operand.
+i32 firstViewConflict(i32 node, i32 before) {
     i32 first = node;
     i32 use = 0;
     i32 i = reg(LOAN_COUNT);
     while (i > 0) {
         i = i - 1;
         i32 site = reg(LOAN_SITES + i);
-        if (site > 2 && site < first && kind(site) == ID &&
-            kind(site-1) == 40 && viewKeyword(kind(site-2))) {
-            i32 last = io_get(TYPE_BINDING,reg(LOAN_NAMES + i));
-            if (last >= at() && (kind(last-1) == 42 || kind(last+1) == 91)) {
-                first = site;
-                use = last;
-            }
+        if (site <= 2 || site >= before) { continue; }
+        i32 local = reg(LOAN_NAMES + i);
+        i32 last = io_get(TYPE_BINDING,local);
+        if (last < at()) { continue; }
+        bool direct = kind(site) == ID && kind(site-1) == 40 && viewKeyword(kind(site-2));
+        bool called = (direct || kind(site) == 46 || kind(site) == MOVE) &&
+                      kind(last+1) == 40 && closure(bindingType(local));
+        if (called || (direct && (kind(last-1) == 42 || kind(last+1) == 91))) {
+            first = site;
+            before = site;
+            use = last;
         }
     }
     i32 t = first;
@@ -3056,7 +3061,7 @@ i32 firstViewConflict(i32 node) {
 // While checking an invalid mutable address on a shared view, keep
 // the first flow error until the complete place has been type checked.
 void rejectConflict(i32 node) {
-    if (reg(LOAN_PLACE) == 0) { reject(500,firstViewConflict(node)); }
+    if (reg(LOAN_PLACE) == 0) { reject(500,firstViewConflict(node,node)); }
     else { if (reg(LOAN_PLACE) < 0) { save(LOAN_PLACE,node); } }
 }
 
@@ -4624,7 +4629,7 @@ i32 tree(i32 min) {
             set(START, t, start(a));
             set(END, t, finish(at() - 1));
             if (!sequence(valueType(a))) { reject(400, t); }
-            if (owner != 0 && !liveOwner(owner)) { reject(500, t); }
+            if (owner != 0 && !liveOwner(owner)) { reject(500,firstViewConflict(t,at())); }
             if (mutableSlice(valueType(a))) { includeEffects(reg(CURRENT), EXTERNAL); }
             set(KIND, t, INDEX);
             set(LEFT, t, a);
@@ -5570,7 +5575,7 @@ i32 taskValue(i32 t) {
         /* CANCELLED() */ chars(67065078); chars(67069076); chars(76069068); chars(40041000); line();
         return v;
     }
-    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { reject(500,firstViewConflict(t)); }
+    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { reject(500,firstViewConflict(t,t)); }
     i32 v = 0;
     if (k == WAIT || k == SPAWN) {
         if (kind(a) == ID) { v = atom(a); }
