@@ -282,7 +282,9 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
     }
     if (code==200 && !namedEntry()) {
         save(SPILLS,0);
-        if (id!=0 && !editorProject()) {
+        // Editor workers also understand this bounded detail line.
+        // Imported failures have already been remapped or returned.
+        if (id!=0) {
             capacityMessage(id,limit,requested,true);
             noteByte(10,true);
         }

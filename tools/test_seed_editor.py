@@ -630,6 +630,17 @@ def graph_session(driver, folder, zero, trace):
                     assert ask("hover", position=point) == hover
                     c.notify("textDocument/didClose", textDocument={"uri":dep.as_uri()})
                     assert not c.diagnostics(dep.as_uri(), None)
+                    # Graph workers preserve the bounded E0200 detail for
+                    # root failures through both push and pull diagnostics.
+                    other = {"uri": (workspace / "limit.c100").as_uri()}
+                    oversized = "module demo; void f(u8[257] a){}"
+                    c.notify("textDocument/didOpen", textDocument=dict(other, text=oversized, version=1))
+                    item, = c.diagnostics(other["uri"], 1)
+                    assert item["code"] == "E0200" and item["message"] == (
+                        "Exceeded cells per array (limit 256, requested 257)"), item
+                    assert c.request("textDocument/diagnostic", textDocument=other)["items"] == [item]
+                    c.notify("textDocument/didClose", textDocument=other)
+                    assert not c.diagnostics(other["uri"], None)
                 shifted = "\n\n" + library
                 dep.write_bytes(shifted.encode())
                 assert ask("definition", position=point) == [dict(uri=dep.as_uri(), range=span(shifted, declaration))]

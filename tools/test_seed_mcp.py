@@ -94,7 +94,9 @@ def parity(args, direct):
         assert proved["certificate"] == "checked" and proved["function"] == "midpoint"
         assert proved["rule"] == "ordered-quotient-v1" and not proved["whole_program"]
         assert not proved["native_code"] and proved["scope"] == "typed-ast"
-    return declarations, goals
+    issue, = invalid["diagnostics"]
+    assert issue["file"] == ("bad.c100" if direct else str(args[2] / "bad.c100"))
+    return declarations, goals, {**issue, "file": "bad.c100"}
 
 
 def reports(args):
@@ -440,7 +442,8 @@ def projects(exe, stream, folder, trace):
     nested = root / "nested.c100"
     nested.write_text("module nested; i32 f(){return missing;}")
     start = text.encode().index(b"import extra;")
-    expected = {"code": "E0301", "start": start, "end": start + len("import extra;"), "dependency": True}
+    expected = {"code": "E0301", "start": start, "end": start + len("import extra;"), "dependency": True,
+                "severity": "error", "file": entry.name, "message": "Unresolved name or module"}
     for item in query(project, [check, index, prove, inventory, coverage, detail]):
         assert report(item)["diagnostics"] == [expected], item
 
@@ -471,6 +474,73 @@ def projects(exe, stream, folder, trace):
     (root / "std/math.c100").write_text("module std.math;")
     assert not report(query(plain, [check])[0])["ok"]
     assert report(query(project, [check])[0])["diagnostics"][0]["code"] == "E0302"
+
+
+def installed_diagnostics(driver, project):
+    """Every analysis uses the same root rejection as check --json."""
+    requests = []
+    expected = []
+    for i, source in enumerate((
+            "void huge(u8[1152921504606846975] a){} i32 main(){return 0;}",
+            "i32 main(){return missing;}",
+            "i32 main(){return "+"n"*4096+";}",
+            "i32 main(){return "+"n"*4097+";}",
+            "i32 main(){return true;}")):
+        src = project / f'diag 🌙 "{i}".c100'
+        src.write_text("module demo; /* α */\r\n"+source)
+        result = subprocess.run([driver, "check", src.name, "--json"], env=ENV, cwd=project,
+                                capture_output=True, timeout=20)
+        assert result.returncode == 1, result
+        issue, = json.loads(result.stdout)["diagnostics"]
+        assert issue["file"] == src.name and issue["severity"] == "error"
+        if not i:
+            assert issue["resource"] == "cells-per-array" and issue["requested"] == 2**60-1
+        for tool, kwargs in (("check", {}), ("index", {}), ("prove", {}),
+                             ("index", {"scope": "bindings"}), ("certificate_coverage", {}),
+                             ("prove", {"function": "main"})):
+            requests.append(call(tool, len(requests), file=src.name, **kwargs))
+            expected.append(issue)
+    replies = query([driver, "mcp", project], requests)
+    assert len(replies) == len(requests)
+    for i, (reply, issue) in enumerate(zip(replies, expected)):
+        assert reply["id"] == i and report(reply)["diagnostics"] == [issue], reply
+
+
+def malformed_diagnostics(exe, stream, folder, level, tools):
+    """An invalid worker response must not become a source diagnostic."""
+    # Mirror the editor worker's stdout channel. The first byte chooses
+    # the exit status, the rest is the simulated diagnostic payload.
+    stub = b"""module fake;
+i32 io_read(i32 i){return -1;} i32 io_write(i32 c){return 0;}
+i32 io_finish(){return 0;}
+i32 main(){
+    i32 i=1;
+    while(io_read(i)>=0){ i32 n=io_write(io_read(i)); i=i+1; }
+    i32 flushed=io_finish();
+    return io_read(0)-48;
+}
+"""
+    _, fake = compile_module(folder, "diagnostics", command([stream, "--compiler"], stub), level, tools)
+    header = b"1E0200 at [0,1)\n"
+    note = b"Exceeded cells per array (limit 256, requested 257)\n"
+    valid = header+note
+    requests = []
+    for i, data in enumerate((valid, valid[1:], b"0"+valid[1:], valid[:-1], valid+b"extra\n",
+                              valid.replace(b"257", b"0257"), valid.replace(b"256", b"01"),
+                              valid.replace(b"257", b"18446744073709551616"),
+                              valid.replace(b"257", b"-1"), valid.replace(b"cells", b'cells"'),
+                              b"1E0301 at [0,1)\n"+note, b"1E5000 at [0,1)\n",
+                              b"1E0301 at [0,999)\n", header)):
+        path = folder / f"case{i}.c100"
+        path.write_bytes(data)
+        requests.append(call("check", i, file=path.name))
+    results = query([exe, "--mcp", fake, folder], requests)
+    assert len(results) == len(requests)
+    assert report(results[0])["diagnostics"][0]["requested"] == 257
+    for reply in results[1:-1]:
+        assert "result" not in reply and reply["error"]["code"] == -32603, reply
+    issue, = report(results[-1])["diagnostics"]
+    assert issue["message"] == "Unsupported construct or compiler limit" and "resource" not in issue
 
 
 def installed_library(driver, project, locked):
@@ -611,6 +681,7 @@ def entries(exe, stream, folder, level, tools, trace):
     base = [driver, "mcp", "--project", project]
     locked = [*base, "--locked", pins]
     installed_library(driver, project, locked)
+    installed_diagnostics(driver, project)
     for args in ([driver, "mcp", "--project"], [*base, "--locked", pin], [*locked, "--locked", pins]):
         command(args, status=2)
     calls = [call("check", 1, file=src.name), call("prove", 2, file=src.name),
@@ -706,6 +777,18 @@ def entries(exe, stream, folder, level, tools, trace):
             if proc.poll() is None:
                 proc.kill()
     assert src.read_text() == body and pin.read_bytes() == expected and dep.read_text() == local
+    # A pinned entry can change its own source. Every worker must
+    # retain the reason for a capacity failure at the root.
+    src.write_text(body+"\nvoid huge(u8[257] a){}")
+    for reply in query(locked, calls):
+        issue, = report(reply)["diagnostics"]
+        assert issue["code"] == "E0200" and issue["resource"] == "cells-per-array"
+        assert issue["limit"] == 256 and issue["requested"] == 257
+    src.write_text("module demo; i32 main(){return missing;}")
+    for reply in query(base, calls):
+        issue, = report(reply)["diagnostics"]
+        assert issue["file"] == "main.c100" and issue["severity"] == "error"
+        assert issue["code"] == "E0301" and issue["message"] == "Unresolved name or module"
     src.write_text("module demo;")
     assert all(not report(r)["ok"] for r in query(base, calls))
     src.write_text("module demo; i32 main(){#prove(false); return 0;}")
@@ -768,6 +851,7 @@ def main():
                 assert proc.returncode == 2, (invalid, proc)
             sub = folder / str(level)
             sub.mkdir()
+            malformed_diagnostics(exe, stream, sub, level, tools)
             pinning(exe, stream, sub, args.trace)
             projects(exe, stream, sub, args.trace)
             entries(exe, stream, sub, level, tools, args.trace)

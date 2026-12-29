@@ -201,6 +201,12 @@ span must be one ASCII identifier. A longer name or an entire
 server uses the checked dependency snapshot for related locations,
 even when the entry and dependency use different line endings.
 
+For root capacity errors (`E0200`), push and pull diagnostics include
+the compiler's resource name, limit and requested count in the message
+when available. This also works under a project grant. The [MCP
+server](seed-mcp.md#source-diagnostics) exposes the same counts as
+JSON fields.
+
 ## Navigation in unsaved documents
 
 Once the source checks successfully, the editor resolves names using
