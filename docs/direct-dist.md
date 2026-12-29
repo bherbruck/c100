@@ -1147,6 +1147,9 @@ The benchmark reads the clock twice per relocated function. Clock
 overhead and any descheduling are included. Microsecond resolution
 can round short intervals to zero. Interactive sessions skip this timing.
 
+The [compiler edit comparison](../bench/live-words.md) measures exact
+source comparisons and lists the remaining costs of unchanged bodies.
+
 The raw two-file protocol may receive identical sources. In that case
 an exact hit skips compilation and charges the full reload to `publish`.
 The public command requires a distinct edit.
