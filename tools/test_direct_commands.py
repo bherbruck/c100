@@ -540,6 +540,38 @@ def exercise_programs(folder):
     print("Standalone tests passed case ordering, imports, full results, traps and cleanup")
 
 
+def test_pipeline_protocol(planner):
+    """No partial producer can publish an LLVM profile or cache identity."""
+    def check(frame, status=2, output=b""):
+        p = subprocess.run([planner, "--editor-check"], input=frame, capture_output=True,
+                           env={"PATH": ""}, timeout=10)
+        assert (p.returncode, p.stdout, p.stderr) == (status, output, b""), (frame[:100], p)
+
+    version = b"19.1.7~vendor+1"
+    banner = b"Debian LLVM version " + version + b" (tag)\r\n  Targets:\n\0+"
+    first = b"L/path with\nspaces/llc-19\0"
+    second = b"O" + version + b"\0"
+    check(first+b"\0"+banner, 0, b"S"+version)
+    check(first+b"/other/opt\0"+banner, 0, b"E"+version)
+    check(first+b"off\0"+banner, 0,
+          b'{"schema":1,"pipeline":"codegen","llc":"19.1.7~vendor+1","opt":null,"level":2}')
+    check(second+banner, 0,
+          b'{"schema":1,"pipeline":"default<O2>","llc":"19.1.7~vendor+1","opt":"19.1.7~vendor+1","level":2}')
+    check(second+banner.replace(b"+1", b"+2"), 4, b"19.1.7~vendor+2")
+    check(second+banner.replace(b"~vendor+1", b""), 4, b"19.1.7")
+    for name in (b"wrapper", b"llc-", b"llc-next", b"another-llc"):
+        prefix = b"L/bin/"+name+b"\0"
+        check(prefix+b"\0"+banner, 3)
+        check(prefix+b"offx\0"+banner, 0, b"E"+version)
+    for prefix in (first+b"\0", first+b"off\0", second):
+        for invalid in (banner[:-1], banner[:-2], banner[:-1]+b"-", banner+b"\0+",
+                        banner.replace(b"vendor", b"ven\0dor"), b"prefix\n"+banner,
+                        b'LLVM version 19.1.7"\0+', b"\0+"):
+            check(prefix+invalid)
+    check(b"O19.1.7 suffix\0"+banner)
+    check(b"L/bin/llc\0"+banner)
+
+
 def exercise_optimizer(folder):
     cli = folder / "bin/c100"
     source = folder / "opt.c100"
@@ -595,6 +627,18 @@ def exercise_optimizer(folder):
     for version in ("19", "19.1.", "wrong", "19.1.7!"):
         fake(other, ": > lowered", version)
         command(*build, status=2, C100_LLC=str(backend))
+    # Bash and dash discard NUL bytes in command substitutions. Neither
+    # the raw version nor a complete banner followed by failure is valid.
+    for query in ("printf 'LLVM version 19.1.\\0007\\n'",
+                  "printf 'LLVM version 19.1.7\\n'; exit 1"):
+        other.write_text('#!/bin/sh\nif [ "$1" = --version ]; then '+query+
+                         '; exit 0; fi\n: > lowered\nexit 1\n')
+        for backend_tool, optimizer in ((llc, other), (other, opt)):
+            pair = dict(C100_LLC=str(backend_tool), C100_OPT=str(optimizer))
+            assert not command("toolchain", status=2, **pair).stdout
+            command(*build, status=2, **pair)
+            assert not marker.exists() and not lower.exists()
+            assert output.stat().st_ino == inode and output.read_bytes() == original
     empty = tools / "empty"
     fake(empty, "exit 0")
     for value in (str(opt), str(tools / "missing"), str(empty), "true"):
@@ -4306,6 +4350,7 @@ if __name__ == "__main__":
         exercise_tasks(folder)
         test_case_modes(folder)
         exercise_programs(folder)
+        test_pipeline_protocol(folder / "bin/c100-plan")
         exercise_optimizer(folder)
         export_tests(folder)
         export_projects(folder)

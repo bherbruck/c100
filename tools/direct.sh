@@ -275,42 +275,43 @@ resolve_llvm() {
     case $resolved in */*) ;; *) fail 'expected a filesystem executable' ;; esac
     [ -f "$resolved" ] && [ -x "$resolved" ] || fail "cannot execute $resolved"
 }
-llvm_version() {
-    banner=$(LC_ALL=C "$1" --version < /dev/null) || fail "cannot query $1"
-    version=$(printf '%s\n' "$banner" | "$bin/c100-plan" --editor-check) ||
-        fail "unrecognized LLVM version from $1"
-    [ -n "$version" ] || fail 'missing LLVM version'
+# Keep the raw bytes on a pipe. A shell variable would silently strip
+# NULs and could turn a malformed version into a matching release.
+llvm_banner() {
+    if LC_ALL=C "$1" --version < /dev/null; then printf '\000+'
+    else printf '\000-'; fi
 }
 pipeline() {
     resolve_llvm "${C100_LLC:-llc}"
     codegen=$resolved
     optimizer=
-    opt_json=null
-    passes=codegen
-    if [ "${C100_OPT:-}" != off ]; then
-        case ${C100_OPT:-} in
-            '')
-                pipeline_base=${codegen##*/}
-                case $pipeline_base in
-                    llc|llc-[0-9]*) candidate=${codegen%/*}/opt${pipeline_base#llc} ;;
-                    *) fail 'set C100_OPT to a matching opt executable or off for codegen only' ;;
-                esac
-                [ -x "$candidate" ] || fail 'missing matching opt beside llc. Set C100_OPT to its path or off for codegen only' ;;
-            *) candidate=$C100_OPT ;;
-        esac
-        resolve_llvm "$candidate"
-        optimizer=$resolved
-    fi
-    llvm_version "$codegen"
-    llc_version=$version
-    if [ -n "$optimizer" ]; then
-        llvm_version "$optimizer"
-        [ "$version" = "$llc_version" ] || fail "LLVM version mismatch (llc $llc_version, opt $version)"
-        opt_json="\"$version\""
-        passes='default<O2>'
-    fi
-    pipeline_json=$(printf '{"schema":1,"pipeline":"%s","llc":"%s","opt":%s,"level":2}' \
-        "$passes" "$llc_version" "$opt_json")
+    selection=$(
+        (printf 'L%s\000%s\000' "$codegen" "${C100_OPT:-}" && llvm_banner "$codegen") |
+            "$bin/c100-plan" --editor-check
+    ) || {
+        if [ "$?" = 3 ]; then fail 'set C100_OPT to a matching opt executable or off for codegen only'; fi
+        fail "cannot read LLVM version from $codegen"
+    }
+    case $selection in
+        '{'*'}') pipeline_json=$selection; return 0 ;;
+        S?*)
+            pipeline_base=${codegen##*/}
+            candidate=${codegen%/*}/opt${pipeline_base#llc}
+            [ -x "$candidate" ] || fail 'missing matching opt beside llc. Set C100_OPT to its path or off for codegen only' ;;
+        E?*) candidate=$C100_OPT ;;
+        *) fail 'incomplete LLVM selection' ;;
+    esac
+    resolve_llvm "$candidate"
+    optimizer=$resolved
+    llc_version=${selection#?}
+    pipeline_json=$(
+        (printf 'O%s\000' "$llc_version" && llvm_banner "$optimizer") |
+            "$bin/c100-plan" --editor-check
+    ) || {
+        if [ "$?" = 4 ]; then fail "LLVM version mismatch (llc $llc_version, opt $pipeline_json)"; fi
+        fail "cannot read LLVM version from $optimizer"
+    }
+    case $pipeline_json in '{'*'}') ;; *) fail 'incomplete LLVM profile' ;; esac
 }
 if [ "$actions" = 181 ]; then
     pipeline

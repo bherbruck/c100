@@ -103,8 +103,12 @@ slots, validates exact keys, checks both copies of a static executable
 and emits records. The shell adapter obtains tool identities, locks
 the private directory and handles file publication. With `--opt 2`, the
 adapter runs a matching LLVM `opt` on checked IR before llc unless
-`C100_OPT=off` selects code generation alone. The planner validates
-the version words from both tools. Saving a VM failure also requires
+`C100_OPT=off` selects code generation alone. The planner selects the
+[optimization profile](direct-dist.md#llvm-optimization), checks whether
+a sibling optimizer is allowed, compares release words from successful
+version queries and emits the profile shared by reporting and the cache.
+The adapter resolves filesystem paths and pipes the raw tool output and
+exit status to C100. Saving a VM failure also requires
 GNU `ln -T` for exclusive hard-link publication. For standalone C libraries using ABI 1
 or ABI 2, the planner emits a GNU ld export list and checks the resulting ELF function symbols.
 For imported adapters the planner checks ELF symbol types and executable
