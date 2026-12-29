@@ -1069,8 +1069,12 @@ optimizer.
 
 From a trusted, stable installation, run `PATH='' bin/c100 test --examples`.
 The C100 planner requires a checked reference to every public function
-before starting any example. The interpreter runs each selected installed
-file once, in path order. The synchronous entry is `i32 main()`. Async
+before starting any example. It checks each catalogue path against the
+same filename rules as the installation scan. Only direct, visible
+`.c100` children of `examples` with ASCII letters, digits, dots, underscores
+or hyphens qualify. The planner chooses the entry and graph revision
+for each file. The interpreter runs each selected installed file once,
+in path order. The synchronous entry is `i32 main()`. Async
 examples use `async i32 example()` with an empty input script and virtual
 time. No application receives network or filesystem privileges.
 
@@ -4023,7 +4027,8 @@ PATH='' /opt/c100/bin/c100 ci --plan
 ```
 
 Use `c100 ci` to execute the jobs in that order. The C100 planner
-selects the full sequence before the launcher starts the first job.
+uses the same job names for preview and execution. The launcher checks
+the entire schedule before displaying a name or starting the first job.
 
 1. Check the packaged modules example against its import lock.
 2. Resolve and run all published standard library examples.
