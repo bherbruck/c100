@@ -1200,9 +1200,9 @@ records each have a separate range of declaration numbers above the
 token positions. Tagged types keep the full introducing token separate
 from the hash chain link. Array IDs store the low eight bits of length
 minus one. Above 256 elements, the interned row pairs the element ID with
-the upper three bits of that length code. The chain link uses the low 14
+the upper four bits of that length code. The chain link uses the low 14
 bits of the second row word, including zero for the end of a chain.
-Bits 14–16 carry the upper length bits and bits 17–25 cache the
+Bits 14–17 carry the upper length bits and bits 18–26 cache the
 element's dimension count (0 through 256). The lookup compares both
 keys before reusing a rank. The largest encodable array type ID is
 812,670,975, below the first slice ID of 900,000,000.
