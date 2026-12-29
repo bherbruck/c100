@@ -670,6 +670,13 @@ prefix to the raw stack and dispatches policy results. It handles the
 no-option stream, ordinary task fallback, live mailbox allocation and
 the read syscall. It publishes the length after the checked loop succeeds.
 
+The compiler-only `//+targ` block implements `io_async` task and printing
+queries. It preserves the negative input-source tags, bounds byte
+indices to the 32 KiB script buffer and compares a nonempty source
+span with the entire NUL-terminated task name. An early terminator
+stops the scan. The adapter supplies the current pointers and counts
+and retains the platform floating-point environment probe.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
