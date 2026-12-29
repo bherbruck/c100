@@ -28755,13 +28755,17 @@ i32 ivFact(i32 i,i32 col) {
     return io_get(VM_HIGH,5*i+col);
 }
 // Tags are token kinds below 512 or internal codes down to -74.
-// Store their signed ten-bit residue next to the 19-bit token index.
+// Store their signed ten-bit residue next to a signed 20-bit token. Negative tokens encode the opposite match arm.
 // Untouched cells still decode as the all-zero sentinel.
 const i32 IV_EVENT_RADIX=1024;
 i32 ivEvent(i32 i,i32 col) {
     if (col>=2) { return io_get(VM_ARG,3*i+col-1); }
     i32 head=io_get(VM_ARG,3*i);
-    if (col==1) { return head/IV_EVENT_RADIX; }
+    if (col==1) {
+        i32 token=head/IV_EVENT_RADIX;
+        if (token>=TOKEN_CELLS) { return token-2*TOKEN_CELLS; }
+        return token;
+    }
     i32 tag=head%IV_EVENT_RADIX;
     if (tag>=512) { return tag-IV_EVENT_RADIX; }
     return tag;
@@ -28779,6 +28783,7 @@ void ivBegin(i32 s) {
 void ivNote(i32 op,i32 t,i32 root,i32 end) {
     i32 n=ivInc(IV_EVENTS,87000)*3;
     if (op<0) { op=op+IV_EVENT_RADIX; }
+    if (t<0) { t=t+2*TOKEN_CELLS; }
     set(VM_ARG,n,t*IV_EVENT_RADIX+op);
     set(VM_ARG,n+1,root);
     set(VM_ARG,n+2,end);
