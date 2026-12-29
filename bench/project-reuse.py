@@ -37,7 +37,7 @@ def compare(args, root):
         "module app; import mid; i32 entry(i32 x){return mid.step(x)+2;} i32 main(){return entry(39);}")
     (root / "mid.c100").write_text("module mid; import leaf; pub i32 step(i32 x){return leaf.f0(x);}")
     (root / "leaf.c100").write_text("module leaf;\n" + "".join(
-        f"pub i32 f{i}(i32 n){{if(n<0){{return n;}} return n+1;}}\n" for i in range(128)))
+        f"pub i32 f{i}(i32 n){{if(n<0){{return n;}} return n+1;}}\n" for i in range(args.leaf_functions)))
     sample = Path(__file__).resolve().parents[1] / "examples/project"
     engines = [("vm", args.samples, [])]
     if args.native_samples:
@@ -49,7 +49,8 @@ def compare(args, root):
     runs = []
     workloads = [
             ("example", sample, ("42) == 42", "41) == 41"), ["main"], [0, 0], 3),
-            ("transitive", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44], 131)]
+            ("transitive", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44],
+             args.leaf_functions + 3)]
     guard = []
     if args.quotient:
         with (root / "main.c100").open("a") as src:
@@ -59,14 +60,15 @@ def compare(args, root):
         subprocess.run([args.before, "prove", root / "main.c100", "--certify", "midpoint",
                         "-o", proof], check=True, stdout=subprocess.DEVNULL, timeout=60)
         guard = ["--require-cert", "midpoint@ordered-quotient-v1", proof]
-        workloads = [("guarded", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44], 132)]
+        workloads = [("guarded", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44],
+                      args.leaf_functions + 4)]
     for workload, directory, edit, call, expected, count in workloads:
         for engine, samples, backend in engines:
             for pair in range(args.pairs):
                 for name, cli in builds[::1 if pair % 2 == 0 else -1]:
                     row = run(cli, directory, edit, call, expected, count, samples, backend, guard)
                     runs.append(dict(workload=workload, build=name, pair=pair, **row))
-    return dict(compiler_sha256=hashes, runs=runs)
+    return dict(compiler_sha256=hashes, leaf_functions=args.leaf_functions, runs=runs)
 
 
 if __name__ == "__main__":
@@ -78,9 +80,13 @@ if __name__ == "__main__":
     parser.add_argument("--llc", default=shutil.which("llc"))
     parser.add_argument("--ld", default=shutil.which("ld"))
     parser.add_argument("--pairs", type=int, default=2)
+    parser.add_argument("--leaf-functions", type=int, default=128,
+                        help="number of scalar definitions in the transitive dependency")
     parser.add_argument("--samples", type=int, default=19)
     parser.add_argument("--native-samples", type=int, default=5, help="zero to omit native")
     args = parser.parse_args()
+    if args.leaf_functions < 1:
+        parser.error("expected a positive number of leaf functions")
     if args.pairs < 1 or not 1 <= args.samples <= 256 or not 0 <= args.native_samples <= 256:
         parser.error("expected positive pair count and valid sample counts")
     if args.native_samples and (not args.llc or not args.ld):
