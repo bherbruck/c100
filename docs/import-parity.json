@@ -10,13 +10,13 @@
   },
   "bindings": {
     "accuracyNames": 3,
-    "api": 794,
+    "api": 795,
     "arenaNames": 2,
-    "calls": 1218,
-    "modules": 480,
-    "projectReferences": 564,
+    "calls": 1219,
+    "modules": 504,
+    "projectReferences": 567,
     "standardReferences": 1277,
-    "symbols": 10141,
+    "symbols": 10151,
     "taskEvents": 113,
     "templateNames": 17,
     "templates": 17
@@ -25,10 +25,10 @@
     "callers": 5,
     "inputs": 4
   },
-  "corpusSHA256": "bb794707c40eb5af0c227dd2c477278db0c48de80c5422ceb6a1895eedb92eb4",
+  "corpusSHA256": "b93dc997a4cc31a4c7f8c8fb1f9c9e841eeaf257bba33bbb192a867800552573",
   "counts": {
-    "accepted": 480,
-    "rejected": 1003
+    "accepted": 504,
+    "rejected": 1074
   },
   "gaps": [],
   "groups": {
@@ -40,8 +40,8 @@
       "accepted": 43
     },
     "literal": {
-      "accepted": 405,
-      "rejected": 1003
+      "accepted": 429,
+      "rejected": 1074
     },
     "std": {
       "accepted": 25
@@ -51,40 +51,40 @@
       "accepted": 5
     }
   },
-  "inputs": 1483,
+  "inputs": 1578,
   "installedCLI": true,
   "libraryLLVM": {
-    "verified": 305
+    "verified": 328
   },
   "llvm": {
     "explicitAdapter": 9,
-    "verified": 166
+    "verified": 167
   },
   "messageDifferences": [],
   "mode": "imports",
   "nativeO0": {
-    "matchedResult": 150,
+    "matchedResult": 151,
     "matchedTrap": 16
   },
   "nativeO2": {
-    "matchedResult": 150,
+    "matchedResult": 151,
     "matchedTrap": 16
   },
   "outcomes": {
     "reference": {
-      "accepted": 480,
-      "rejected": 1003
+      "accepted": 504,
+      "rejected": 1074
     },
     "standalone": {
-      "accepted": 480,
-      "rejected": 1003
+      "accepted": 504,
+      "rejected": 1074
     }
   },
   "primaryMessages": {
     "E0001": 24,
-    "E0100": 377,
+    "E0100": 408,
     "E0200": 12,
-    "E0301": 521,
+    "E0301": 561,
     "E0302": 19,
     "E0303": 15,
     "E0400": 34,
@@ -92,13 +92,18 @@
   },
   "revisionMismatches": 0,
   "schema": 1,
+  "secondaryDiagnostics": {
+    "diagnostics": 3,
+    "inputs": 3
+  },
+  "secondaryDifferences": [],
   "tokens": {
-    "accepted": 1479,
+    "accepted": 1574,
     "rejected": 4,
-    "spans": 91663
+    "spans": 93300
   },
   "vm": {
-    "matchedResult": 150,
+    "matchedResult": 151,
     "matchedTrap": 16
   }
 }
