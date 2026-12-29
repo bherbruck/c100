@@ -465,12 +465,13 @@ def specialized_types(exe, stream, folder, level, tools):
         header + issue + b"Ti32 %0\n",
         header + issue + b"Tpointer i32\n", header + issue + b"Ti32 pointer!\n",
         header + issue + b"Tvoid slice\n", header + issue + b"Tslice u8\n",
+        header + issue + b"Ti32 array\n", header + issue + b"Tusize array!\n",
         header + issue + b"Tvoid void\n", header + issue + b"Tvoidx bool\n",
-        header + issue + b"Ti32 void!\n", header + issue + b"R99\n", header + issue + b"R034\n",
+        header + issue + b"Ti32 void!\n", header + issue + b"R102\n", header + issue + b"R034\n",
         header + b"E0401 at [120,124)\nR2\n", header + b"E0401 at [120,124)\nR01\n",
         b"E0301 at [0,0)\nR1\n", b"E0301 at [0,1)\nR1\n",
         header + b"E0301 at [100,100)\nR1\n",
-        header + b"E0100 at [120,124)\nR23\n", header + b"E0100 at [120,124)\nR01\n",
+        header + b"E0100 at [120,124)\nR24\n", header + b"E0100 at [120,124)\nR01\n",
         header + b"E0100 at [120,124)\nR0\n", header + b"E0100 at [120,124)\nR1\ntrailing",
     ]
     # A struct offset must refer to a whole, named declaration in the
@@ -1312,6 +1313,27 @@ def batch_hovers(args, folder):
             complete(11, "module s;#pure #terminates i32 keep(i32 x){return x;}"
                          "void f(i32[2] input){auto output=parallel_(input,keep);}",
                      "parallel_", "parallel_map", "parallel_map(input, output, worker[, workers]) -> void")
+            from test_seed_parallel_map import INDEXED
+            client.change(uri, 12, INDEXED)
+            assert not client.diagnostics(uri, 12)
+            head = span(INDEXED, "parallel")
+            assert ask("hover", head)["contents"]["value"].startswith("parallel for (i in input")
+            assert ask("definition", head) == []
+            index_hover = ask("hover", span(INDEXED, "position", 2))
+            assert index_hover["contents"]["value"] == "usize position"
+            for name, index in (("input", 2), ("position", 1), ("position", 2)):
+                target = ask("definition", span(INDEXED, name, index))
+                declaration = ("parallel for (position" if name=="position"
+                               else "u32[5] input = [5, 4, 1, 2, 3];")
+                assert target == [{"uri": uri, "range": span(INDEXED, declaration)}], target
+            for version, expr, msg in (
+                (13, INDEXED.replace("input[position]", "input[x]"), "Expected the parallel for index"),
+                (14, INDEXED.replace("input[position]", "output[position]"), "Expected the parallel for input"),
+                (15, INDEXED.replace("input, 3", "input, output"), "Expected usize, got array"),
+                (16, INDEXED.replace("position in", "position of"), "Expected 'in'"),
+            ):
+                client.change(uri, version, expr)
+                assert msg in client.diagnostics(uri, version)[0]["message"]
             client.request("shutdown")
             client.notify("exit")
             assert proc.wait(timeout=10) == 0

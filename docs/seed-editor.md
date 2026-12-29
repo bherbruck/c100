@@ -702,7 +702,10 @@ suffix. Their lower seven bits still identify the original symbol kind.
 A use selects its type via the existing declaration offset.
 
 NAV7 adds name-only rows for checked calls to `parallel_map` and
-`parallel_try_map`. Their hovers describe the destination, worker
+`parallel_try_map` and the leading `parallel` token of a checked
+[indexed loop](parallel-map.md#indexed-parallel-loops). The inferred
+`usize` index has its own local row and resolves only within the assignment.
+The intrinsic hovers describe the destination, worker
 requirements, optional count and return type. The editor checks the
 row bounds and spelling against the corresponding source snapshot.
 The rows have no declaration, references or rename target. Ordinary
@@ -718,7 +721,7 @@ newer table versions. A missing terminator, invalid type, unsupported
 tag flag or version, or oversized row invalidates the entire response
 before caching. NAV5 requires at least one explicit scalar local or
 parameter. NAV6 requires at least one marked field, constant or alias.
-NAV7 requires at least one checked batch row (tag 30 or 31).
+NAV7 requires at least one checked batch row (tag 30, 31 or 32).
 
 For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. The private GRF1

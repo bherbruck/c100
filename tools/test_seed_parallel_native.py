@@ -3356,6 +3356,17 @@ def exercise(folder, stream, tools):
         isolated = command([stream, "--isolated-result"], text.encode())
         threaded = command([stream, "--threads-result"], text.encode())
         forced_serial = command([stream, "--serial-result"], text.encode())
+        if name == "indexed":
+            # Align the call delimiters and following source spans. A
+            # loop needs exactly the same IR, including trap sites, as
+            # the whole-array map for each scheduling backend.
+            from test_seed_parallel_map import INDEXED_CALL
+            direct = "parallel_map(input, output, add_five, 3".ljust(len(INDEXED_CALL)-1) + ");"
+            mapped = text.replace(INDEXED_CALL+"\n", direct)
+            assert mapped != text and len(mapped) == len(text)
+            for mode, module in (("--print-result", ir), ("--isolated-result", isolated),
+                                 ("--threads-result", threaded), ("--serial-result", forced_serial)):
+                assert command([stream, mode], mapped.encode()) == module, mode
         for cc in SEEDS:
             assert command([cc, "emit-llvm", src, "--print-result"]) == ir
         for level in (0, 2):
@@ -3368,9 +3379,9 @@ def exercise(folder, stream, tools):
                     race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
                     _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                     assert run(reversed_order, status=status) == reference, (name, level)
-            if name == "siblings-trap":
+            if name in ("siblings-trap", "indexed-trap"):
                 for variant in (ir, isolated, threaded, forced_serial):
-                    _, observed = compile_module(folder, "siblings", watch_output(variant, packed=True), level, tools)
+                    _, observed = compile_module(folder, "rollback", watch_output(variant, packed=True), level, tools)
                     assert run(observed, status=status) == reference, (name, level)
             if name == "mixed-claims":
                 for variant in (ir, isolated, threaded):

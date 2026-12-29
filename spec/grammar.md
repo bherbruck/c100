@@ -51,3 +51,19 @@ capture    = [ "&" ] ID ;
 ```
 
 Repeated binary operations associate left. Prefix operators nest right. No assignment expressions. An expression statement must be a call returning void. alloc, free, view and view_mut are reserved intrinsic names parsed as calls. In statement position prefer a full declaration prefix ending in ID = over expression syntax when both match. A product is never an assignable place. Use aliases for complex function results or nested declarators. Reject recursive aliases, infinitely sized records, duplicate flags and void in stored positions. Resolve qualified names after parsing. Synchronize diagnostics at balanced delimiters, semicolons and top-level declaration starts. Bound parser nesting and report resource exhaustion cleanly.
+
+## Indexed loop extension
+
+Both compilers also implement this contextual statement form.
+
+```ebnf
+stmt       = indexed | ... ;
+indexed    = "parallel" "for" "(" ID "in" ID [ "," ( INT | ID ) ] ")"
+             "{" ID "[" ID "]" "=" ID "(" ID "[" ID "]" ")" ";" "}" ;
+```
+
+Only the `parallel for (` prefix in statement position selects this form.
+`parallel`, `for` and `in` remain valid identifiers elsewhere. Both
+subscripts must repeat the index name and the worker argument must
+index the header's array. See [indexed parallel loops](../docs/parallel-map.md#indexed-parallel-loops)
+for the remaining static requirements and execution rules.

@@ -746,11 +746,61 @@ static Node *arm(Parser *p) {
     return finish(p, n);
 }
 
+static Node *loop_id(Parser *p, NodeKind kind) {
+    Node *n=node(p,kind);
+    n->name=id(p);
+    return finish(p,n);
+}
+
+/* Contextual statement, never a call through a potentially shadowing
+ * parallel_map declaration. Keep index uses for checking and navigation
+ * without creating a second, separately executable loop body. */
+static Node *parallel_for(Parser *p) {
+    Node *n=node(p,N_CALL);
+    n->flags=F_PARALLEL_FOR;
+    n->left=loop_id(p,N_ID);
+    n->left->name="parallel_map";
+    expect(p,"for");
+    expect(p,"(");
+    Node *index=loop_id(p,N_LOCAL);
+    extend_node(p->ctx,n)->detail.loop_names=index;
+    expect(p,"in");
+    Node *input=loop_id(p,N_ID);
+    Node *width=NULL;
+    if (eat(p,",")) width=kind(p->token)==INT ? atom(p) : loop_id(p,N_ID);
+    expect(p,")");
+    expect(p,"{");
+    Node *output=loop_id(p,N_ID);
+    expect(p,"[");
+    Node *write=loop_id(p,N_ID);
+    expect(p,"]");
+    expect(p,"=");
+    Node *worker=loop_id(p,N_ID);
+    expect(p,"(");
+    Node *read=loop_id(p,N_ID);
+    expect(p,"[");
+    Node *use=loop_id(p,N_ID);
+    expect(p,"]");
+    expect(p,")");
+    expect(p,";");
+    expect(p,"}");
+    n->args=input;
+    input->next=output;
+    output->next=worker;
+    worker->next=width;
+    index->next=write;
+    write->next=read;
+    read->next=use;
+    return finish(p,n);
+}
+
 static Node *statement(Parser *p) {
     Token *t = p->token;
     if (is(t, "{")) return block(p);
     Node *n = node(p, N_EXPR);
-    if (is(t, "scope") && is(ahead(t, 1), "{") &&
+    if (is(t,"parallel") && is(ahead(t,1),"for") && is(ahead(t,2),"(")) {
+        n->left=parallel_for(p);
+    } else if (is(t, "scope") && is(ahead(t, 1), "{") &&
         !(kind(ahead(t, 2)) == ID && is(ahead(t, 3), ":")) &&
         !(is(ahead(t, 2), "}") && is(ahead(t, 3), ";"))) {
         advance(p);
@@ -921,6 +971,7 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
             extend_node(p->ctx,copy)->clause_offset = n->extra->clause_offset;
             CHILD(extra->params); CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
             CHILD(extra->clauses); CHILD(extra->other); CHILD(extra->captures);
+            if (n->flags & F_PARALLEL_FOR) CHILD(extra->detail.loop_names);
         }
         CHILD(right); CHILD(args);
         if (n->kind == N_ACCURACY) {

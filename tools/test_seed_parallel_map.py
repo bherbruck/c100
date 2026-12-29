@@ -327,7 +327,24 @@ i32 main() {
 """
 
 
+INDEXED_BODY = "output[position] = add_five(input[position]);"
+INDEXED_CALL = "parallel for (position in input, 3) { " + INDEXED_BODY + " }"
+INDEXED = BATCH.replace("parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);", INDEXED_CALL)
+
+
 def whole_cases():
+    yield "indexed", INDEXED, 0
+    yield "indexed-trap", INDEXED.replace("#requires(x <= 4294967290)",
+        "#requires(x != 1) #requires(x != 4) #requires(x <= 4294967290)"), "T0004"
+    yield "indexed-width", INDEXED.replace("input, 3", "input, 17"), "T0006"
+    # No global keyword or implicit call through a shadowable name.
+    # An untaken loop with zero width must not launch or trap.
+    yield "indexed-scope", INDEXED.replace("i32 main()",
+        "usize parallel_map(usize n){return n;}i32 main()").replace(INDEXED_CALL,
+        "usize parallel=2; usize for=parallel_map(parallel); usize in=for; "
+        "if(false){" + INDEXED_CALL.replace(", 3", ", 0") + "}" +
+        INDEXED_CALL.replace(", 3", "") + INDEXED_CALL.replace(", 3", ", in") +
+        "usize position=1; #check(position==1);"), 0
     yield "siblings", SIBLINGS, 0
     # Item zero succeeds but must never publish its nonzero byte when
     # item one traps. The direct LLVM test watches that destination.
@@ -413,8 +430,47 @@ def sibling_rejections(reject):
            "void run(u8[4] a){use(view(a,0,2),view_mut(a,2,4));}", "E0500")
 
 
+def indexed_rejections(reject):
+    for old, new, code in (
+        ("position in", "position of", "E0100"),
+        ("input, 3", "input, 2+1", "E0100"),
+        ("input, 3", "input, 18446744073709551616", "E0401"),
+        ("input, 3", "input, unknown", "E0301"),
+        ("input, 3", "input, None", "E0400"),
+        ("add_five(input", "result(input", "E0400"),
+        ("input, 3", "input, output", "E0400"),
+        ("output[position]", "input[position]", "E0500"),
+        ("output[position]", "output[position+1]", "E0100"),
+        ("input[position]", "input[position-1]", "E0100"),
+        ("input[position]", "input[other]", "E0400"),
+        ("output[position]", "output[other]", "E0400"),
+        ("input[position]", "output[position]", "E0400"),
+        ("input[position]", "&input[position]", "E0100"),
+        (INDEXED_BODY, "continue;", "E0100"),
+        (INDEXED_BODY, "return 1;", "E0100"),
+        (INDEXED_BODY, INDEXED_BODY + "output[position]=0;", "E0100"),
+        (INDEXED_BODY, "count = count + 1;", "E0100"),
+        ("parallel for", "usize position=2;parallel for", "E0302"),
+        ("return 0;", "return cast<i32>(position);", "E0301"),
+        ("u32[5] output", "const u32[5] output", "E0500"),
+        ("u32[5] output = [0, ", "u32[4] output = [", "E0400"),
+        ("#pure ", "", "E0400"),
+        ("#terminates", "", "E0400"),
+        ("i32 main()", "#noalloc i32 main()", "E0600"),
+    ):
+        reject(INDEXED.replace(old, new), code)
+    for borrow in ("view_mut(input,0,5)", "view(output,0,5)"):
+        reject(INDEXED.replace(INDEXED_CALL, "auto alias=" + borrow + ";" + INDEXED_CALL +
+                               "#check(alias[0]==0);"), "E0500")
+    reject(INDEXED.replace(INDEXED_CALL, "auto s=view(input,0,5);" + INDEXED_CALL.replace(
+        "input", "s")), "E0400")
+    reject(INDEXED.replace(INDEXED_CALL, "auto f=add_five;" + INDEXED_CALL.replace(
+        "add_five", "f")), "E0400")
+
+
 def each_invalid_map(reject):
     """Exercise the same failures in stage builds and installed diagnostics."""
+    indexed_rejections(reject)
     sibling_rejections(reject)
     for old, new, code in (
         ("auto output =", "u32[5] output =", "E0400"),

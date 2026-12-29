@@ -763,6 +763,23 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
         BAD(n,"Expected %s(input, output, worker[, workers])",name);
     Node *output=fresh ? NULL : input->next, *worker=fresh ? input->next : output->next;
     Type *a=expr(c,input,NULL), *b=fresh ? NULL : expr(c,output,NULL);
+    if (n->flags & F_PARALLEL_FOR) {
+        Node *index=node_extra(n)->detail.loop_names;
+        Node *write=index->next, *read=write->next, *use=read->next;
+        if (a->kind!=TY_ARRAY || b->kind!=TY_ARRAY || a->length!=b->length)
+            BAD(n,"Expected fixed arrays of equal length in parallel for");
+        Symbol *saved=c->locals;
+        index->type=USIZE;
+        bind(c,index,false);
+        c->locals=saved;
+        if (!IS(write->name,index->name)) BAD(write,"Expected the parallel for index");
+        if (!IS(read->name,input->name)) BAD(read,"Expected the parallel for input");
+        if (!IS(use->name,index->name)) BAD(use,"Expected the parallel for index");
+        write->binding=use->binding=index;
+        write->type=use->type=USIZE;
+        read->binding=input->binding;
+        read->type=a;
+    }
     if (fresh && (a->kind!=TY_ARRAY || input->kind!=N_ID || !place(input,false)))
         BAD(n,"Returning parallel_map requires a named fixed array");
     /* Keep the original places visible to ownership analysis. A temporary
@@ -817,6 +834,7 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
 }
 
 static Type *call(Checker *c, Node *n, Type *expected) {
+    if (n->flags & F_PARALLEL_FOR) return parallel_map(c,n,false);
     if (!node_extra(n)->type_args && n->left->kind == N_ID) {
         Type *t = float_builtin(c,n,expected);
         if (t) return t;

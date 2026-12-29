@@ -928,6 +928,7 @@ const i32 DUPLICATE_FLAG= -4;
 const i32 PRIVATE_PROTOTYPE= -5;
 const i32 MISPLACED_DIRECTIVE= -6;
 const i32 PARSER_NESTING= -7;
+const i32 NEED_FOR_IN= -8;
 
 void expectedSyntax(i32 k) { expectedAt(k,at()); }
 
@@ -936,7 +937,7 @@ void expectedAt(i32 k,i32 token) {
     if (reg(RETRY_SYNTAX)<0 && reg(DIAGNOSTIC_SITE)!=0) { return; }
     if (k==ID) { k=NEED_IDENTIFIER; }
     if (k==NEED_EXPRESSION || k==NEED_IDENTIFIER || k==NEED_BLOCK_END ||
-        k==DUPLICATE_FLAG || k==PRIVATE_PROTOTYPE || k==MISPLACED_DIRECTIVE || k==PARSER_NESTING || k==INT || k==ARM_ARROW || k==45062 ||
+        k==DUPLICATE_FLAG || k==PRIVATE_PROTOTYPE || k==MISPLACED_DIRECTIVE || k==PARSER_NESTING || k==NEED_FOR_IN || k==INT || k==ARM_ARROW || k==45062 ||
         (k>0 && k<128 && punctuation(k)!=0)) {
         if (editorDetails()) {
             set(CERT_STATE,EDITOR_TOKEN,k);
@@ -2490,6 +2491,7 @@ bool conversionLabel(i32 ty) {
 }
 
 bool spellConversion(i32 expected,i32 actual) {
+    if (expected==USIZE && arrayType(actual)) { return true; }
     if (batchScalar(expected) && (pointer(actual) || sliceType(actual))) { return true; }
     if ((expected==VOID || handle(expected)) && recordType(actual)) { return declarationLabel(actual-STRUCT_BASE); }
     if (handle(actual)) {
@@ -5731,12 +5733,16 @@ i32 parallelBatch(i32 t) {
     i32 ty = VOID;
     if (fresh) { ty=output; }
     if (cancellable) { ty=internTag(USIZE,USIZE,t); }
+    i32 tag=NAV_MAP;
+    if (cancellable) { tag=NAV_TRY_MAP; }
+    return finishBatch(t,ty,tag);
+}
+
+i32 finishBatch(i32 t,i32 ty,i32 tag) {
     // Only a resolved intrinsic has this hover. A shadowing function
     // uses the ordinary declaration and reference records. Preserve
     // the original token boundaries even for a parenthesized callee.
     if (navigating() && !bindingIndex()) {
-        i32 tag=NAV_MAP;
-        if (cancellable) { tag=NAV_TRY_MAP; }
         navDeclaration(t,tag,t,t);
     }
     if (bindingIndex()) { bindingSite(t,true); }
@@ -11981,9 +11987,88 @@ void rejectVoidArray(i32 root) {
     sourceTypeError(root,VOID_ARRAY);
 }
 
+void voidStatement(i32 target,i32 delimiter) {
+    permitWait(target);
+    i32 ignored = emit(target, VOID);
+    if (inventoryMode()) { ivNote(0,target,target,target); }
+    if (irMode()) { i32 unused = irExpr(target,0); }
+    if (interpreting()) { vmExpr(target,0); }
+    obligation(delimiter, target);
+}
+
+void indexedName(i32 name) {
+    save(CURSOR,name+1);
+    if (resultName(name)) { sourceTypeError(name,CLAUSE_RESULT); }
+    i32 s=lookup(name);
+    if (s==0 && variantName(name)==NONE) { sourceTypeError(name,CLAUSE_NONE); }
+    if (s==0) { reject(301,name); }
+    i32 ignored=namedValue(name,s);
+}
+
+// parallel for (i in source[, width]) { dest[i] = job(source[i]); }
+// The single assignment proves the entire read and write sets. Resolve
+// all names in the outer scope, reserving the index for exactly its two
+// checked positions. There is no synthetic local or second body to run.
+void indexedBatch(i32 t) {
+    syntaxIndexedBatch();
+    i32 end=at();
+    i32 index=t+3;
+    i32 input=t+5;
+    i32 width=0;
+    i32 output=t+8;
+    if (kind(t+6)==44) { width=t+7; output=output+2; }
+    i32 worker=output+5;
+    indexedName(input);
+    indexedName(output);
+    if (!batchArray(input) || !batchArray(output) ||
+        arrayLength(valueType(input))!=arrayLength(valueType(output))) {
+        typeFailure(FOR_ARRAYS,start(t),finish(end-1));
+    }
+    i32 scopeBase=reg(SCOPE);
+    declare(index,ID,index,index);
+    set(VALUE,index,USIZE);
+    save(SCOPE,scopeBase);
+    if (equal(output+2,index)==0) { sourceTypeError(output+2,FOR_INDEX); }
+    if (equal(output+7,input)==0) { sourceTypeError(output+7,FOR_INPUT); }
+    if (equal(output+9,index)==0) { sourceTypeError(output+9,FOR_INDEX); }
+    if (navigating()) {
+        navUse(output+2,index);
+        navUse(output+7,io_get(LEFT,input));
+        navUse(output+9,index);
+        if (!bindingIndex()) { navDeclaration(index,13,t,index); navInferred(index,USIZE); }
+    }
+    // Resolve the header before lending the arrays. A width is a
+    // literal or a plain name, never a call or a projection.
+    if (width!=0) {
+        if (kind(width)==INT) { set(VALUE,width,INT); }
+        else { indexedName(width); }
+    }
+    i32 outer=reg(HELD);
+    if (batchScalar(element(valueType(input)))) { batchBorrow(input,0); }
+    if (io_mode()==CHECK_JSON) { i32 ignored=batchSibling(input,output,0,0); }
+    batchBorrow(output,input);
+    if (io_mode()==CHECK_JSON) { set(VM_FRAME,JSON_MAP_INPUT,0); }
+    if (!batchScalar(element(valueType(input))) || !batchScalar(element(valueType(output)))) {
+        typeFailure(MAP_SCALAR,start(t),finish(end-1));
+    }
+    indexedName(worker);
+    i32 confirmed=batchWorker(worker,valueType(input),valueType(output),false);
+    save(HELD,outer);
+    save(CURSOR,end);
+    set(RIGHT,t,input);
+    set(NEXT,input,output);
+    set(NEXT,output,worker);
+    set(NEXT,worker,width);
+    set(END,t,finish(end-1));
+    i32 target=finishBatch(t,VOID,NAV_FOR);
+    voidStatement(target,end-2);
+    line();
+}
+
 i32 statement() {
     i32 t = at();
     i32 k = peek();
+    if (indexedBatchHead(t)) { indexedBatch(t); return 0; }
     // A branch or loop needs a join analysis. Stop carrying scalar
     // snapshots across it. A later proof must fail closed.
     if (reg(POLLING)!=0 && (k==IF || k==WHILE || (k==ID && matchHead(t)))) { save(WRITES, -1); }
@@ -12521,12 +12606,7 @@ i32 valueStatement(i32 t, i32 k) {
                  valueType(target)==INT || floatHint(valueType(target)) || scalar(valueType(target)))) {
                 typeFailure(NEED_VOID_STATEMENT, start(t), finish(at()));
             }
-            permitWait(target);
-            i32 ignored = emit(target, VOID);
-            if (inventoryMode()) { ivNote(0,target,target,target); }
-            if (irMode()) { i32 unused = irExpr(target,0); }
-            if (interpreting()) { vmExpr(target,0); }
-            obligation(at(), target);
+            voidStatement(target,at());
         }
     }
     expect(59);
@@ -27571,6 +27651,9 @@ const i32 OPTION_FOR_RESULT=95;
 const i32 RESULT_FOR_OPTION=96;
 const i32 MAP_FIXED=97;
 const i32 MAP_RESULT=98;
+const i32 FOR_ARRAYS=99;
+const i32 FOR_INDEX=100;
+const i32 FOR_INPUT=101;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -27609,6 +27692,9 @@ void typeFailureMessage(i32 reason) {
     if (reason==RESULT_FOR_OPTION) { /* Expected Option, got Result */ irText3(2362586219771870277,7440143908052219983,8419998053465340527); return; }
     if (reason==MAP_FIXED) { /* Returning parallel_map requires a named fixed array */ irText6(7484322286086730450,7839556827545630752,8494799975708391135,7051655195771107689,7263148749891384045,4183807537312); return; }
     if (reason==MAP_RESULT) { /* Returning parallel_map requires a scalar worker result */ irText6(7484322286086730450,7839556827545630752,8494799975708391135,7198585133614070121,7774831137550530145,8419998053532449125); return; }
+    if (reason==FOR_ARRAYS) { /* Expected fixed arrays of equal length in parallel for */ irText6(2362586219771870277,8279169752094356710,8199510343628422369,8417152038111752437,7054193383993659496,64667991364171372); return; }
+    if (reason==FOR_INDEX) { /* Expected the parallel for index */ irText4(2362586219771870277,7837331041908520052,7584566991174447852,253325934); return; }
+    if (reason==FOR_INPUT) { /* Expected the parallel for input */ irText4(2362586219771870277,7837331041908520052,7584566991174447852,245201006); return; }
     if (reason==MAP_ARITY) { /* Expected parallel_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,8425042442001854701,3236354783383900204,3222267460029512608,6766600366770092960); irText(41); return; }
     if (reason==TRY_MAP_ARITY) { /* Expected parallel_try_map(input, output, worker[, workers]) */ irText6(2362586219771870277,6906717971318354160,7589061315683842420,8425035347680655470,7774831137404041968,7774831137403631973); irText(11202787685); return; }
     if (reason==MAP_SCALAR) { /* parallel_map requires scalar elements */ irText5(6906717971318354160,7632412998792655085,7050815259713270514,8421053378525220978,115); return; }
@@ -27895,6 +27981,7 @@ void jsonMessage(i32 code,i32 first,i32 end) {
     if (code==100 && sourceDetail() && io_get(VM_FRAME,jsonTable()+JSON_TOKEN)!=0 &&
         io_get(VM_FRAME,jsonTable()+JSON_TOKEN_START)==first) {
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==PARSER_NESTING) { /* Parser nesting limit exceeded */ irText4(7339886174560628944,7913863611659483763,7263064985824672361,12901); return; }
+        if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==NEED_FOR_IN) { /* Expected 'in' */ irText2(2362586219771870277,83604647); return; }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==NEED_BLOCK_END) { /* Unclosed block */ irText2(2362586188647823189,28932044386); return; }
         if (io_get(VM_FRAME,jsonTable()+JSON_TOKEN)==PRIVATE_PROTOTYPE) {
             /* Expected a private synchronous C import prototype */ irText6(2362586219771870277,7343549885814935649,7989327766524688800,8132274989620329199,8064187263113574767,213662964); return;
@@ -33537,6 +33624,7 @@ const i32 NAV_INFERRED=27;
 const i32 NAV_CAPTURE=28;
 const i32 NAV_MAP=30;
 const i32 NAV_TRY_MAP=31;
+const i32 NAV_FOR=32;
 void navInferred(i32 s,i32 k) {
     if (s>=navLimit()) { return; }
     set(VM_ARG,s,NAV_INFERRED);
@@ -34506,7 +34594,7 @@ i32 navScalars(i32 initial) {
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
         i32 tag=io_get(VM_ARG,t);
-        if (tag==NAV_MAP || tag==NAV_TRY_MAP) { version=7; }
+        if (tag==NAV_MAP || tag==NAV_TRY_MAP || tag==NAV_FOR) { version=7; }
         if ((tag==8 || tag==14 || tag==26 || (tag==13 && io_get(SYMBOL,t)!=ARENA)) &&
             io_get(VM_LOW,t)<io_get(VM_SITE,t)) {
             i32 ty=bindingDisplayType(t,tag);
@@ -37864,7 +37952,29 @@ void syntaxArm() {
     syntaxBlock();
 }
 
+// The same narrow grammar drives normal checks, syntax recovery and
+// unused templates. None of these words is reserved elsewhere.
+bool indexedBatchHead(i32 t) {
+    return kind(t)==ID && kind(t+1)==ID && kind(t+2)==40 &&
+        longWord(t, /* parallel */ 112097114,97108108,101108000)==1 &&
+        word(t+1, /* for */ 102111114,0)==1;
+}
+
+void syntaxIndexedBatch() {
+    advance(); advance(); syntaxNeed(40); syntaxId();
+    if (peek()!=ID || word(at(), /* in */ 105110000,0)!=1) {
+        expectedSyntax(NEED_FOR_IN); syntaxError(); return;
+    }
+    advance(); syntaxId();
+    if (syntaxTake(44)) { if (!syntaxTake(INT)) { syntaxId(); } }
+    syntaxNeed(41); syntaxNeed(123);
+    syntaxId(); syntaxNeed(91); syntaxId(); syntaxNeed(93); syntaxNeed(61);
+    syntaxId(); syntaxNeed(40); syntaxId(); syntaxNeed(91); syntaxId();
+    syntaxNeed(93); syntaxNeed(41); syntaxNeed(59); syntaxNeed(125);
+}
+
 void syntaxStatement() {
+    if (indexedBatchHead(at())) { syntaxIndexedBatch(); return; }
     if (scopeHead(at())) { advance(); syntaxRegion(FAIL_SCOPE); return; }
     if (peek()==123) { syntaxBlock(); return; }
     if (peek()==ID && matchHead(at())) {
@@ -99872,6 +99982,7 @@ const i32 EDITOR_TOKEN_START=445080;
 // punctuation or literal bytes from the rejected source into a note.
 i32 editorSyntaxRule(i32 k) {
     if (k==PARSER_NESTING) { return 22; }
+    if (k==NEED_FOR_IN) { return 23; }
     if (k<=NEED_EXPRESSION && k>=PRIVATE_PROTOTYPE) { return -k; }
     if (k==INT) { return 6; }
     if (k==ARM_ARROW) { return 7; }
