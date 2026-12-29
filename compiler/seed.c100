@@ -224,26 +224,37 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
 }
 
 void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
+    if ((code==400 || code==500) && id==0 && reg(RETRY_SYNTAX)==1 &&
+        reg(DEPTH)<=8 && reg(LAMBDA_TAIL)!=0) {
+        auto earlier=lambdaReturnFailure(begin,end,code==500);
+        if (earlier.first!=0) {
+            code=earlier.code;
+            begin=start(earlier.first);
+            end=finish(earlier.last);
+            limit=0;
+            requested=0;
+            typeReason(earlier.rule);
+            // Discard both parts of the consumer's failed conversion.
+            // A literal mismatch has its own destination and type.
+            i32 actual=0;
+            if (earlier.expected!=0) { actual=BOOL; }
+            if (sourceDetail()) {
+                set(VM_FRAME,jsonTable()+JSON_EXPECTED,earlier.expected);
+                set(VM_FRAME,jsonTable()+JSON_ACTUAL,actual);
+            }
+            if (editorDetails()) {
+                set(CERT_STATE,EDITOR_EXPECTED,earlier.expected);
+                set(CERT_STATE,EDITOR_ACTUAL,actual);
+                set(CERT_STATE,EDITOR_VALUE,0);
+            }
+        }
+    }
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
     // Array widths can exceed the materialization budget before the
     // declaration reaches its initializer. Keep a syntax failure first.
     if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH ||
          id==CAP_CELLS_PER_ARRAY) && reg(RETRY_SYNTAX)==1) {
-        if (code==400 && id==0 && reg(DEPTH)<=8 && reg(LAMBDA_TAIL)!=0) {
-            i32 missing=missingLambdaReturn(begin,end);
-            if (missing!=0) {
-                code=301;
-                begin=start(missing);
-                end=finish(missing);
-                typeReason(0);
-                if (editorDetails()) {
-                    set(CERT_STATE,EDITOR_ACTUAL,0);
-                    set(CERT_STATE,EDITOR_EXPECTED,0);
-                    set(CERT_STATE,EDITOR_VALUE,0);
-                }
-            }
-        }
         // A syntax retry resets DEPTH. Keep room for a recovery walk
         // only when the original checker is near the top of its stack.
         if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }
@@ -2584,6 +2595,7 @@ void conversion(i32 t, i32 want) {
     if (closure(ty) || closure(want) || callbackRef(ty)!=callbackRef(want) ||
         (ty<0 && want<0 && asyncDecl(-ty)!=asyncDecl(-want))) {
         if (ty<0 && want<0) { typeReason(NEED_COMPATIBLE_FN); }
+        if (closure(ty) && batchScalar(want)) { rejectConversion(t,want,ty); return; }
         reject(400,t);
     }
     if (tagged(want) && tagged(ty)) {
@@ -4717,51 +4729,96 @@ void bindCaptures(i32 s) {
     set(SYMBOL, s + 1, size);
 }
 
-// A lifted body normally waits for the specialization queue. If its
-// consumer has already failed, a missing name in the first return can
-// otherwise disappear behind that failure. Look only inside the pending
-// literal. Do not check a body in the caller's ownership or proof state.
-bool lambdaHasName(i32 s,i32 t) {
+// A lifted body normally waits for the specialization queue. A failed
+// consumer can hide an earlier error in its first return. Resolve names
+// against the literal's captures, parameters and module only. Negative
+// bindings are locals with no accessible module signature.
+i32 lambdaBinding(i32 s,i32 t) {
     i32 cap=firstCapture(s);
     while (cap!=0) {
-        if (equal(cap,t)==1) { return true; }
+        if (equal(cap,t)==1) { return -1; }
         cap=nextCapture(cap);
     }
     i32 p=firstType(s);
     i32 n=io_get(ARITY,s);
     while (n>0) {
-        if (equal(typeEnd(p)+1,t)==1) { return true; }
+        if (equal(typeEnd(p)+1,t)==1) { return -1; }
         n=n-1;
         if (n>0) { p=nextType(p); }
     }
-    return lookupIn(t,io_get(TYPE_BINDING,s))!=0;
+    return lookupIn(t,io_get(TYPE_BINDING,s));
 }
 
-i32 missingLambdaReturn(i32 begin,i32 end) {
+struct ReturnFailure { i32 first; i32 last; i32 code; i32 rule; i32 expected; };
+
+// Diagnostic-only walk. Never check the deferred body in the caller's
+// mutable scope, emit code or change the specialization queue.
+ReturnFailure lambdaReturnFailure(i32 begin,i32 end,bool storage) {
+    auto keep=ReturnFailure{first:0,last:0,code:0,rule:0,expected:0};
     i32 s=reg(LAMBDA_TAIL);
     if (s==0 || kind(s)!=FN || io_get(PUBLIC,s)!=reg(MODULE_ID) ||
-        start(s)<begin || finish(s)>end || s==reg(CURRENT)) { return 0; }
+        start(s)<begin || finish(s)>end || s==reg(CURRENT)) { return keep; }
+    // Allocation and aggregate storage reject a capturing literal before
+    // its queued body runs. Never replace an enclosing ownership failure
+    // (for example free with the wrong arity) or a capture-list error.
+    if (storage && (start(s)!=begin || finish(s)!=end || firstCapture(s)==0)) { return keep; }
     i32 parent=io_get(PUBLIC,s-1);
-    if (parent!=0 && parent!=reg(CURRENT)) { return 0; }
+    if (parent!=0 && parent!=reg(CURRENT)) { return keep; }
     i32 t=io_get(PUBLIC,s+1)+1;
-    i32 stop=io_get(VALUE,s+1)-1;
     i32 ty=io_get(SYMBOL,s);
-    if (ty==VOID || t>=stop || kind(t)!=RETURN || kind(stop)!=59) { return 0; }
+    if (ty==VOID || kind(t)!=RETURN) { return keep; }
     t=t+1;
-    // Only peel complete grouping pairs and unshadowed constructors
-    // whose expected payload is known. Other trees need normal checking.
-    while (t+1<stop && kind(stop-1)==41) {
-        if (kind(t)==40) { t=t+1; stop=stop-1; continue; }
-        if (kind(t)!=ID || kind(t+1)!=40 || !tagged(ty)) { return 0; }
+    i32 stop=exactSplit(t,io_get(VALUE,s+1),59);
+    // Only whole groups and one-argument calls supply payload hints.
+    // Leave deeply nested and malformed syntax to the syntax retry.
+    i32 depth=0;
+    while (t<stop && depth<128) {
+        depth=depth+1;
+        if (kind(t)==40 && exactSplit(t+1,stop,41)==stop-1) {
+            t=t+1;
+            stop=stop-1;
+            continue;
+        }
+        if (kind(t)==TRUE || kind(t)==FALSE) {
+            if (t+1==stop && numberType(ty)) {
+                return ReturnFailure{first:t,last:t,code:400,rule:0,expected:ty};
+            }
+            return keep;
+        }
+        if (kind(t)!=ID) { return keep; }
+        bool sole=t+1==stop;
+        i32 binding=lambdaBinding(s,t);
         i32 tag=variantName(t);
-        if (tag==0 || tag==NONE || !compatibleTag(tag,ty) || lambdaHasName(s,t)) { return 0; }
-        if (positiveTag(tag)) { ty=successType(ty); } else { ty=errorType(ty); }
+        if (sole || precedence(kind(t+1))!=0) {
+            if (resultName(t)) { return ReturnFailure{first:t,last:t,code:400,rule:CLAUSE_RESULT,expected:0}; }
+            if (binding!=0) { return keep; }
+            if (tag!=NONE) { return ReturnFailure{first:t,last:t,code:301,rule:0,expected:0}; }
+            if (ty==0 || (sole && compatibleTag(NONE,ty))) { return keep; }
+            i32 reason=CLAUSE_NONE;
+            if (sole && tagged(ty)) { reason=INVALID_NONE; }
+            return ReturnFailure{first:t,last:t,code:400,rule:reason,expected:0};
+        }
+        if (kind(t+1)!=40 || exactSplit(t+2,stop,41)!=stop-1 || ty==0) { return keep; }
+        if (binding==0 && tag!=0 && tag!=NONE) {
+            if (!tagged(ty)) {
+                return ReturnFailure{first:t,last:stop-1,code:400,rule:constructorRule(tag),expected:0};
+            }
+            if (!compatibleTag(tag,ty)) {
+                return ReturnFailure{first:t,last:t,code:400,rule:invalidAlternative(tag),expected:0};
+            }
+            if (positiveTag(tag)) { ty=successType(ty); } else { ty=errorType(ty); }
+        } else {
+            // An ordinary one-argument function can shadow a constructor.
+            // Its argument can still have an unknown name, but never
+            // borrow a type hint from the enclosing tagged return.
+            if (binding<=0 || kind(binding+1)!=40 || io_get(ARITY,binding)!=1) { return keep; }
+            ty=0;
+        }
+        if (exactSplit(t+2,stop-1,44)!=0) { return keep; }
         t=t+2;
         stop=stop-1;
     }
-    if (t+1!=stop || kind(t)!=ID || variantName(t)!=0 || resultName(t) ||
-        lambdaHasName(s,t)) { return 0; }
-    return t;
+    return keep;
 }
 
 // A lambda parameter cannot shadow a visible local. Only explicit captures
