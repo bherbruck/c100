@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 import test_aarch64 as cross
+import test_buffer_ranges as intervals
 import test_compress as compression
 import test_reduction as reduction
 import test_transform as abi
@@ -1614,6 +1615,31 @@ def packet_budget(frames):
     return cross.PACKET.replace("needed > 6", f"needed == {5+sum(frames.values())}")
 
 
+def admission_limits(tmp, args):
+    # Make only the integer policy callable. Never pass synthetic
+    # addresses to the entry point that dereferences them.
+    ir = run(args.stream, "--transform", data=abi.SOURCE.encode(), env={"PATH": ""})
+    declaration = b"define internal i64 @admit44("
+    assert ir.count(declaration) == 1
+    ir = ir.replace(declaration, b"define i64 @admit44(")
+    for level in ("0", "2", "opt"):
+        module = ir
+        if level == "opt":
+            module = run(args.opt, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+        obj, so = tmp/"admit.o", tmp/("admit" + level + ".so")
+        run(args.llc, "-relocation-model=pic", "-filetype=obj",
+            "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
+        run(args.ld, "-shared", "-z", "defs", obj, "-o", so)
+        budget = ct.CDLL(str(so)).admit44
+        budget.argtypes = [ct.c_int32] + [ct.c_uint64]*7
+        budget.restype = ct.c_uint64
+        for params in intervals.vectors():
+            _, cells, _, n, _, m, _ = params
+            expected = cells-n-m if intervals.valid(*params) else 0
+            actual = budget(0, *params)
+            assert actual == expected, (level, params, actual, expected)
+
+
 def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     src = tmp / (name + ".c100")
     src.write_text(source)
@@ -1958,6 +1984,7 @@ def main():
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
+        admission_limits(tmp, args)
         local_graph(tmp, args.stream)
         entry_helpers(tmp, args)
         probe(tmp, args, "local", LOCAL_LOANS, local_budget)

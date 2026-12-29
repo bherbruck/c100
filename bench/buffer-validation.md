@@ -8,8 +8,12 @@ a range before use. The scratch budget must still leave at least one
 cell after both slices. The call ABI and staging copies are unchanged.
 
 The [range test](../tools/test_buffer_ranges.py) sorts intervals using
-unbounded integers. It checks 51,409 cases at each optimization level,
-including adjacent addresses, zero lengths and LP64 limits.
+unbounded integers. It checks 51,416 cases per optimization level,
+including adjacent addresses, zero lengths and LP64 limits. The
+[standalone test](../tools/test_seed_transform_native.py) also runs
+those cases against the packed integer policy and checks the exact
+remaining scratch budget. Synthetic addresses never reach a load or
+store.
 [Transform tests](../tools/test_transform.py) exercise real storage and
 trap rollback. A host still needs to provide accessible storage.
 
