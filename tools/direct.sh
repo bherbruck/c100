@@ -102,7 +102,7 @@ help_text() {
         'each --c-api command accepts repeated --export NAME selectors' \
         'C library builds accept up to 16 --require-cert NAME[@RULE] CERT pairs with distinct names' \
         'c100 build FILE [--root DIR] [--locked PIN] [--threads | --serial] [--opt 0|2] [--print-result] -o FILE' \
-        'synchronous file and project builds with default workers also accept --cache DIR' \
+        'synchronous file and project builds also accept --cache DIR' \
         'c100 run FILE --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--root DIR] [--locked PIN]' \
         'c100 run --project DIR --async NAME --trace [--seed N] [--steps N] [--input-hex HEX] [--locked PINS]' \
         'c100 run FILE [--root DIR] [--locked PIN] [--threads | --serial] [--opt 0|2] [--print-result]' \

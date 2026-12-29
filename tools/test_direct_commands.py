@@ -553,6 +553,9 @@ def input_selectors(folder):
          "14 3 0 13 23:6 236:0 72:11 39:8 61 39 11 41"),
         ("prove --project root --entry --async job --strict --json", "8 3 0 0 157:6 157 1"),
         ("replay-proof --project root --entry half art --async job --json", "9 3 0 0 23:8 39:5 40:6 61 40"),
+        ("build --project root --cache cache --locked pins --threads --require-cert half art -o out",
+         "13 3 7 13 182:5 61 290 47 10 11 295 8 10 11"),
+        ("build test --serial --cache cache --print-result -o out", "8 0 0 8 182:5 290 303 8 10 11"),
         ("build --project root --cache cache --locked pins --require-cert half art -o out",
          "12 3 7 12 182:5 61 290 47 9 10 5 8 10 11"),
         ("check --project root --entry --c-api --export hi --export there --c-declarations reviewed",
@@ -6732,7 +6735,7 @@ def thread_commands(folder):
     lib.write_bytes(prior)
     for target in (file,project):
         for bad in (["--threads"],["--async","entry"],["--linux-loopback"],
-                    ["--cache",root/"cache"],["--c-api"],["--freestanding"],
+                    ["--cache",root/"cache","--cache",root/"cache"],["--c-api"],["--freestanding"],
                     ["--c-object",root/"app.o"]):
             assert not invoke("build",*target,"--threads",*bad,"-o",out,status=2)
         assert not invoke("check",*target,"--threads",status=2)
@@ -6741,11 +6744,56 @@ def thread_commands(folder):
         for service, args in (("live",[]),("serve",["--session","forbidden"])):
             for selector in ("--threads","--serial"):
                 assert not invoke(service,*target,*args,"--native","/llc","/ld",selector,status=2)
-        for bad in (["--serial"],["--threads"],["--cache",root/"cache"],["--async","entry"]):
+        for bad in (["--serial"],["--threads"],["--cache",root/"cache","--cache",root/"cache"],["--async","entry"]):
             assert not invoke("build",*target,"--serial",*bad,"-o",out,status=2)
     assert out.read_bytes()==b"previous" and not (root/"cache").exists()
     assert not list(root.glob(".c100.*"))
     assert invoke("run",*locked,"--print-result","--threads")==b"42\n"
+    # Share one store across all worker profiles. The checked LLVM includes
+    # the worker implementation, so changing just the selector must miss.
+    import json
+    cache = root / "cache"
+    for opt in ("0", "2"):
+        binaries = set()
+        for selection in ([], ["--threads"], ["--serial"]):
+            binary = None
+            for expected, target in (("miss", file), ("hit", locked)):
+                r = subprocess.run([cli, "build", *target, "--cache", cache,
+                                    *selection, "--opt", opt, "--print-result", "-o", out],
+                                   env=dict(os.environ, C100_REPORT_CACHE="1"), cwd=root,
+                                   capture_output=True, timeout=60)
+                assert r.returncode == 0 and not r.stdout, r
+                assert json.loads(r.stderr) == {"schema": 1, "nativeCache": expected}, r
+                if binary is None:
+                    binary = out.read_bytes()
+                    assert binary not in binaries
+                    binaries.add(binary)
+                    out.write_bytes(b"replace me")
+                else:
+                    assert out.read_bytes() == binary
+            cmd = [out]
+            if shutil.which("strace"):
+                trace = root / "cached.trace"
+                cmd = ["strace", "-f", "-qq", "-e", "trace=clone,fork,vfork", "-o", trace, out]
+            assert subprocess.check_output(cmd, timeout=15) == b"42\n"
+            if len(cmd) > 1:
+                calls = trace.read_text()
+                if selection == ["--threads"]:
+                    assert calls.count("CLONE_THREAD") == 3 and calls.count("CLONE_VM") == 3, calls
+                elif selection == ["--serial"]:
+                    assert "clone(" not in calls and "fork(" not in calls, calls
+                else:
+                    assert "fork(" in calls and "CLONE_VM" not in calls, calls
+            # A warm executable does not authorize stale source, even when
+            # the edit would leave its LLVM and slot unchanged.
+            lib.write_bytes(prior + b" // stale")
+            try:
+                for target in (pinned, locked):
+                    assert not invoke("build", *target, *selection, "--opt", opt, "--print-result",
+                                      "--cache", cache, "-o", out, status=1)
+                    assert out.read_bytes() == binary
+            finally:
+                lib.write_bytes(prior)
     print("Threaded file and project commands preserve pinned graphs and reject mixed backends")
 
 
@@ -6815,6 +6863,27 @@ case "$WHEN:$2" in proof:of=*/guard.*.final) printf ' ' >> "$CHANGE" ;; esac
                 assert not p.stdout and subprocess.check_output([product])==b"42\n"
             else:
                 assert p.stdout==b"42\n" and product.read_bytes()==b"previous"
+    # Even a matching cached translation must pass the final proof and
+    # pin checks. The wrappers see the same tool paths on both attempts.
+    import json
+    for target, mode, path in ((locked, "--serial", lib), ([*project, "--locked", pins], "--threads", pin)):
+        args = [cli, "build", *target, mode, *guard, "--cache", root / mode, "-o", product]
+        def cached(when):
+            return subprocess.run(args, cwd=root, env=dict(env, WHEN=when, CHANGE=str(path),
+                                  C100_REPORT_CACHE="1"), capture_output=True, timeout=60)
+        first = cached("normal")
+        assert first.returncode == 0 and json.loads(first.stderr)["nativeCache"] == "miss", first
+        original = path.read_bytes()
+        product.write_bytes(b"previous")
+        try:
+            stale = cached("proof")
+            assert path.read_bytes() == original + b" " and stale.returncode == 2, stale
+            assert not stale.stdout and product.read_bytes() == b"previous"
+        finally:
+            path.write_bytes(original)
+        warm = cached("normal")
+        assert warm.returncode == 0 and json.loads(warm.stderr)["nativeCache"] == "hit", warm
+        assert subprocess.run([product], timeout=15).returncode == 42
     print("Locked executable builds and runs rejected late edits and recovered")
 
 

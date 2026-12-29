@@ -3848,7 +3848,7 @@ i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matr
 // them before sending any path selectors or actions to the adapter.
 bool validProjectProfile(bool entry,bool api,bool local,bool imports,bool core,
                          bool print,i32 task,i32 guards,i32 nativeCache,i32 workers) {
-    if (workers!=0 && (api || imports || core || local || task!=0 || nativeCache!=0)) { return false; }
+    if (workers!=0 && (api || imports || core || local || task!=0)) { return false; }
     if (local && (!entry || task!=0 || api || print || guards!=0 || nativeCache!=0)) { return false; }
     if (imports && (!entry || api || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return false; }
     if (core && (!entry || api || imports || local || task!=0 || print || guards!=0 || nativeCache!=0)) { return false; }
@@ -8094,7 +8094,7 @@ i32 filePlan(i32 command, i32 end) {
                  object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && (exports!=0 || (command==C_HEADER && guards!=0))) { return 2; }
     if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards)))) { return 2; }
-    if (workers!=0 && (api || importProfile || adapter!=0 || object!=0 || core || local || task!=0 || nativeCache!=0)) { return 2; }
+    if (workers!=0 && (api || importProfile || adapter!=0 || object!=0 || core || local || task!=0)) { return 2; }
     if (reportCheck && (api || importProfile)) { return 2; }
     if (declarations!=0 && !api && !importProfile && adapter==0 && object==0) { return 2; }
     if ((importProfile || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }

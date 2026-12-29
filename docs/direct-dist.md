@@ -1013,8 +1013,14 @@ call and idle threads can serve subsequent calls. Workers exit and release
 their stacks at program shutdown. A fatal signal
 can end the entire program. Leave both worker selectors off for process isolation.
 
-This mode excludes `--async`, network and C adapter profiles, freestanding
-targets and `--cache`. These combinations fail before translation.
+Synchronous builds support [`--cache DIR`](build-cache.md#standalone-builds)
+with either selector. For example, add `--cache build/map-cache` to
+the build above and set `C100_REPORT_CACHE=1` to see whether the compiler
+reused the executable. Switching to `--serial` changes the generated
+map runtime. The same cache can hold both builds.
+
+This mode excludes `--async`, network and C adapter profiles and
+freestanding targets. These combinations fail before translation.
 The raw directory forms are `--threads-project` and
 `--threads-project-locked`, with an optional `-result` suffix. They
 use the same descriptors as `--project` and `--project-locked`.

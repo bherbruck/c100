@@ -104,6 +104,16 @@ builds use the code generator directly. Proof certificates remain subject
 to their own checks. Foreign adapters, platform programs, async entries,
 shared libraries, object-only builds and `run` reject the cache option.
 
+The same cache can serve the default process pool, `--threads` and
+`--serial`. A build still checks and translates the selected graph
+under the requested policy. A map compiled for shared-memory threads
+has a different runtime in its LLVM input from one compiled for process
+workers or serial execution. Each must match its own translation to hit.
+A file and a locked project that emit identical LLVM can reuse a record.
+The [worker tests](../tools/test_direct_commands.py) run the cached
+executables and check the process and thread creation calls at both
+optimization levels. They also reject stale pins and late source changes.
+
 Use a private, trusted directory owned by the current user with mode 0700.
 Its parent must exist. Keep output files outside it. The file adapter
 uses Linux directory descriptors, `flock`, `stat`, `id`, `chmod` and
