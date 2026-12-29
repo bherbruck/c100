@@ -1615,6 +1615,25 @@ def aggregate_clauses(cli, zero):
             assert json.loads(run(compiler, "check", path, "--json"))["ok"]
 
 
+def borrowed_operands(cli, zero):
+    """An immediate address still requires a place with storage."""
+    targets = [(), ("--freestanding", "--target", "x86_64-pc-linux-gnu"),
+               ("--freestanding", "--target", "aarch64-linux-gnu")]
+    with tempfile.TemporaryDirectory() as name:
+        src = Path(name) / "borrow.c100"
+        for operand in ("1", "mut 1", "true", "mut false", "-1", "(1)", "(1+1)",
+                        "1.0", "mut 1.0", "cast<i32>(1)"):
+            src.write_text(f"module borrow; i32 main(){{auto n=*(&{operand});return 0;}}")
+            for flags in targets:
+                args = ("check", src, "--json", *flags)
+                expected = json.loads(run(zero, *args, status=1))
+                actual = json.loads(run(cli, *args, status=1))
+                assert actual == expected, (operand, flags, actual, expected)
+                d, = actual["diagnostics"]
+                assert d["code"] == "E0500" and d["message"] == "Borrow requires a compatible place"
+    print("Invalid scalar borrow diagnostics matched hosted and freestanding checks")
+
+
 def freestanding(cli, zero):
     """Exercise the transform checker with JSON as its only output."""
     def compare(*args, code=None):
@@ -1995,5 +2014,6 @@ if __name__ == "__main__":
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     guarded_checks(args.cli.resolve(), args.zero.resolve())
     aggregate_clauses(args.cli.resolve(), args.zero.resolve())
+    borrowed_operands(args.cli.resolve(), args.zero.resolve())
     freestanding(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())
