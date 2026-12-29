@@ -735,7 +735,13 @@ still needs replay.
 `lemmas` counts the reachable declarations including
 the root. `lemmaHits` counts records that match the checked local
 derivations, including unchanged records on a partial miss. The direct
-timings use elapsed wall time in nanoseconds around complete subprocesses.
+timings measure elapsed nanoseconds around complete subprocesses.
+For each event the installed C100 planner uses its existing Linux
+`clock_gettime(CLOCK_MONOTONIC)` adapter once. The checked policy validates
+both fields and the range 0 through 2^63 − 1 before splitting the
+sample into three base-1,000,000,000 limbs. The planner reconstructs the
+decimal nanosecond value, including zero. No external date utility or
+wall clock adjustment enters the measurement.
 `derive_ns` covers fresh issuance, `replay_ns` covers all locked replay
 attempts and `cache_ns` includes goal reconstruction, slot reads and
 staging. The measurement ends before final plan validation and slot
