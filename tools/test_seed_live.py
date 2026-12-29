@@ -1363,6 +1363,25 @@ pub i32 answer(){return f190()+f4601();}
             assert ask("reload 2")["semantic_checked"] == 1
             assert ask("call main")["value"] == 46
 
+        # 14 tokens including EOF, plus a unary minus and 31,493 pairs
+        # of braces, place the two module IDs exactly 63,001 tokens
+        # apart. Both answer names hash to the same bucket even after
+        # adding the module ID. The small caller has no index of its own.
+        entry.write_text("module app; import left; import right; "
+                         "i32 main(){return left.answer()+right.answer();}")
+        left.write_text("module left; pub i32 answer(){" + "{}"*31493 + "return -10;}")
+        second = "module right; pub i32 answer(){" + "{}"*550 + "return 52;}"
+        right.write_text(second)
+        with live_session(cli, "--project", root, *backend) as ask:
+            assert ask("call main")["value"] == 42
+            right.write_text(second.replace("pub ", ""))
+            rejected = ask("reload 1", False)
+            assert rejected["diagnostics"][0]["code"] == "E0301", rejected
+            assert ask("call main")["value"] == 42
+            right.write_text(second.replace("52", "53"))
+            assert ask("reload 1")["semantic_checked"] == 1
+            assert ask("call main")["value"] == 43
+
 
 def complex_project_reuse(folder, backend):
     """Restore only the dependency prefix of a fresh, validated project."""

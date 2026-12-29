@@ -4039,7 +4039,7 @@ i32 primary() {
         set(END, t, finish(member));
         set(RIGHT, t, s);
         i32 target = io_get(VALUE, s);
-        s = lookupIn(member, io_get(SYMBOL, target));
+        s = lookupMember(member,target);
         if (s != 0 && io_get(PUBLIC, s) == 0) { s = 0; }
         if (peek() == 123) { return construct(t, s); }
         if (s == 0) { reject(301, t); }
@@ -11322,6 +11322,7 @@ const i32 LIVE_NAMES = 393216;
 // During checking only, index the head of the exact module scope.
 // Earlier snapshots and local prefixes still walk their own chains.
 // Hash collisions use the same full byte comparison as a linear search.
+const i32 LIVE_MODULE = 66995;
 const i32 LIVE_STARTED = 66998;
 const i32 LIVE_ROOT = 66999;
 const i32 LIVE_BUCKETS = 199000;
@@ -11336,13 +11337,34 @@ i32 liveBucket(i32 t) {
     return LIVE_BUCKETS+hash;
 }
 
-i32 liveLookup(i32 t) {
-    i32 p = io_get(VM_FRAME,liveBucket(t));
-    while (p != 0) {
-        if (equal(t,p) == 1) { return p; }
-        p = io_get(VM_LOW,p);
+// Module IDs are token positions. Adding the module to a bucket
+// spreads repeated private names across the shared table. Check
+// membership by the exact token interval, even on a hash collision.
+i32 liveScopeBucket(i32 t,i32 m) {
+    if (m==0) { return liveBucket(t); }
+    return LIVE_BUCKETS+(liveBucket(t)-LIVE_BUCKETS+m)%63001;
+}
+
+i32 liveScopeLookup(i32 t,i32 m) {
+    i32 stop=TOKEN_CELLS;
+    if (m!=0) { stop=io_get(OPERAND,m); }
+    i32 p=io_get(VM_FRAME,liveScopeBucket(t,m));
+    while (p!=0) {
+        if (p>m && p<stop && equal(t,p)==1) { return p; }
+        p=io_get(VM_LOW,p);
     }
     return 0;
+}
+
+i32 liveLookup(i32 t) { return liveScopeLookup(t,io_get(VM_FRAME,LIVE_MODULE)); }
+
+bool liveLargeScope(i32 m) { return io_get(OPERAND,m)-m>=1024; }
+
+i32 lookupMember(i32 t,i32 m) {
+    if (liveProject() && io_get(VM_FRAME,LIVE_MODULE)!=0 && liveLargeScope(m)) {
+        return liveScopeLookup(t,m);
+    }
+    return lookupIn(t,io_get(SYMBOL,m));
 }
 
 const i32 LIVE_SIMPLE = 67000;
@@ -11538,34 +11560,44 @@ bool liveSimple(i32 t,i32 stop) {
 // starting inside a local scope must walk its prefix before using this
 // table. The index lives in otherwise unused pre-execution stack cells.
 // This optimization does not authorize reusing any type or body checks.
-void liveIndexScope(i32 first) {
+void liveIndexScope(i32 first,i32 m) {
     i32 s=first;
     while (s!=0) {
-        i32 bucket=liveBucket(s);
+        i32 bucket=liveScopeBucket(s,m);
         set(VM_LOW,s,io_get(VM_FRAME,bucket));
         set(VM_FRAME,bucket,s);
         s=io_get(LINK,s);
     }
-    set(VM_FRAME,LIVE_ROOT,first);
+    if (m==0) { set(VM_FRAME,LIVE_ROOT,first); }
 }
 
 void liveIndexModule() {
     if (io_get(VM_FRAME,LIVE_SIMPLE)!=0 || io_get(VM_FRAME,LIVE_STARTED)!=0) { return; }
-    liveIndexScope(io_get(SYMBOL,1));
+    liveIndexScope(io_get(SYMBOL,1),0);
     set(VM_FRAME,LIVE_STARTED,1);
 }
 
-// A scalar project borrows the table for one module and one pass.
-// Only its top-level declarations and qualifiers own these slots.
-// Their name spans and LINK chains are unchanged by body checking.
-// The separate plan markers in VM_LOW are keyed by opening braces.
-void liveReleaseScope() {
-    i32 s=io_get(VM_FRAME,LIVE_ROOT);
-    set(VM_FRAME,LIVE_ROOT,0);
+void liveReleaseScope(i32 s,i32 m) {
     while (s!=0) {
-        set(VM_FRAME,liveBucket(s),0);
+        set(VM_FRAME,liveScopeBucket(s,m),0);
         set(VM_LOW,s,0);
         s=io_get(LINK,s);
+    }
+}
+
+// During body checking all signatures are final, including those in
+// imports not yet visited. Only top-level declarations and qualifiers
+// own these VM_LOW cells. The separate reuse markers use opening braces.
+// No lookup can observe a partially built or partially cleared table.
+void liveBodyScopes(bool build) {
+    i32 m=reg(MODULE_HEAD);
+    while (m!=0) {
+        if (liveLargeScope(m)) {
+            i32 first=io_get(SYMBOL,m);
+            if (build) { liveIndexScope(first,m); }
+            else { liveReleaseScope(first,m); }
+        }
+        m=io_get(LINK,m);
     }
 }
 
@@ -31670,6 +31702,10 @@ void visitModules(Phase phase) {
     // All signatures are resolved before any body. For JSON checks
     // report the first failing body in source discovery order, like
     // the bootstrap. Preserve dependency order for lowering and replay.
+    bool scalarGraph=(phase==Phase.Declarations || phase==Phase.Bodies) &&
+        liveProject() && m!=1 && !liveRequired() && io_get(VM_FRAME,LIVE_SIMPLE)!=0;
+    bool scopes=scalarGraph && phase==Phase.Bodies && reg(LEX_NEXT)>=1024;
+    if (scopes) { liveBodyScopes(true); }
     bool diagnosticOrder=phase==Phase.Bodies && io_mode()==CHECK_JSON;
     i32 row=0;
     if (diagnosticOrder) { m=1; }
@@ -31686,14 +31722,14 @@ void visitModules(Phase phase) {
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
-        // Long declaration lists otherwise scan all preceding names at
-        // every insertion and again when each body finds its signature.
-        // Only accelerate the exact current scope. Imported names still
-        // resolve through the other module's own declaration chain.
-        bool projectIndex=(phase==Phase.Declarations || phase==Phase.Bodies) &&
-            liveProject() && reg(MODULE_HEAD)!=1 && !liveRequired() &&
-            io_get(VM_FRAME,LIVE_SIMPLE)!=0 && io_get(OPERAND,m)-m>=1024;
-        if (projectIndex) { liveIndexScope(reg(SCOPE)); }
+        // Declarations see only this module's prefix. Bodies see every
+        // complete indexed module but only through its own namespace.
+        bool projectIndex=scalarGraph && phase==Phase.Declarations && liveLargeScope(m);
+        if (projectIndex) { liveIndexScope(reg(SCOPE),0); }
+        if (scopes) {
+            set(VM_FRAME,LIVE_MODULE,m);
+            if (liveLargeScope(m)) { set(VM_FRAME,LIVE_ROOT,reg(SCOPE)); }
+        }
         // The early passes have no completed type links for retry,
         // but rejected JSON checks can still inspect raw declarations.
         if (io_mode()==CHECK_JSON) { save(RETRY_SYNTAX,2); }
@@ -31708,7 +31744,9 @@ void visitModules(Phase phase) {
         if (phase == Phase.Declarations) { collectDeclarations(projectIndex); }
         if (phase == Phase.Calls) { discoverCalls(1,0); }
         if (phase == Phase.Bodies) { checkBodies(); }
-        if (projectIndex) { liveReleaseScope(); }
+        if (projectIndex) { liveReleaseScope(io_get(VM_FRAME,LIVE_ROOT),0); }
+        if (projectIndex || scopes) { set(VM_FRAME,LIVE_ROOT,0); }
+        if (scopes) { set(VM_FRAME,LIVE_MODULE,0); }
         save(RETRY_SYNTAX,0);
         set(SYMBOL, m, reg(SCOPE));
         if (diagnosticOrder) {
@@ -31717,6 +31755,7 @@ void visitModules(Phase phase) {
             m=io_get(VM_FRAME,4096+row);
         } else { m = io_get(LINK, m); }
     }
+    if (scopes) { liveBodyScopes(false); }
 }
 
 // The transform surface is intentionally closed. Restrict value types

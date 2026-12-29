@@ -1968,10 +1968,12 @@ constants, effects and the final interface check still run on each edit.
 
 For unguarded scalar projects with imports, modules of at least 1,024
 tokens use a temporary name index while collecting declarations and
-checking bodies. The index covers one module's exact top-level scope at
-a time. Hash collisions require a spelling comparison. Local names
-and qualified lookups in other modules still follow their own scopes.
-The checker clears the index before visiting the next module.
+checking bodies. During declarations only the current module's top-level
+prefix is visible through the index. During body checking all large
+modules share the same bounded table. Each indexed lookup checks the
+target module's token interval and exact spelling. Local scopes and
+small modules retain their original links, and qualified calls still
+require public visibility. The checker clears the table after the pass.
 
 For each match the checker relocates instruction addresses and source
 spans, remaps calls and constant references to their current declarations
