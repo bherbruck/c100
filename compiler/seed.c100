@@ -26034,6 +26034,40 @@ u64 ivNegativeSize(i32 r) {
     return ivUnsigned(ivTerm(r,2));
 }
 
+// Use mathematical signed values only within the symmetric u32
+// magnitude budget. In particular, never negate a signed i64 minimum.
+i64 ivSmallSigned(i32 ref) {
+    if (ivKnown(ref)>=0) { return ivKnown(ref); }
+    if (ivExactNegative(ref)) {
+        u64 n=ivNegativeSize(ref);
+        if (n<=4294967295) { return -cast<i64>(n); }
+    }
+    return IV_ABSENT;
+}
+
+// Only exact scalar operands enter this rule. Keep the source-level
+// arithmetic guards independent of the resulting mathematical value.
+i32 ivSignedFold(i32 op,i32 a,i32 b) {
+    i64 x=ivSmallSigned(a);
+    if (x==IV_ABSENT) { return 0; }
+    i64 y=ivSmallSigned(b);
+    if (y==IV_ABSENT) { return 0; }
+    i64 n=0;
+    if (op==43) { n=x+y; }
+    if (op==45) { n=x-y; }
+    if (op==42) {
+        if (y!=0 && ivEndpointMagnitude(x)>4294967295/ivEndpointMagnitude(y)) { return 0; }
+        n=x*y;
+    }
+    if (op==47 || op==37) {
+        if (y==0) { return 0; }
+        if (op==47) { n=x/y; } else { n=x%y; }
+    }
+    if (n< -4294967295 || n>4294967295) { return 0; }
+    if (n>=0) { return ivUInt(n); }
+    return ivNew(45,ivNumber(0),ivUInt(-n),0,0);
+}
+
 i32 ivOp(i32 op,i32 a,i32 b) {
     if (a==0 || (op!=33 && b==0)) { return 0; }
     if (op==LE || op==60 || op==EQ) {
@@ -26071,12 +26105,42 @@ i32 ivOp(i32 op,i32 a,i32 b) {
         if (op==37 && y!=0) { n=x%y; }
         if (n>=0 && n<=4294967295) { return ivUInt(n); }
     }
+    if ((op==43 || op==45 || op==42 || op==47 || op==37) &&
+        ((x<0 || y<0) || (op==45 && x>0 && x<y))) {
+        i32 folded=ivSignedFold(op,a,b);
+        if (folded!=0) { return folded; }
+    }
     return ivNew(op,a,b,0,0);
 }
 
 i32 ivBound(i32 ty,i32 x) {
     if (x==0) { return 0; }
     i32 width=cast<i32>(integerWidth(ty));
+    if (ivExactNegative(x)) {
+        return ivTruth(width<0 && ivNegativeSize(x)<=literalLimit(ty,1));
+    }
+    // The exact product can exceed u64. Compare one unsigned magnitude
+    // with the destination limit divided by the other. Handle zero
+    // before choosing the sign or taking the quotient.
+    if (width!=0 && ivTerm(x,0)==42) {
+        i32 a=ivTerm(x,1);
+        i32 b=ivTerm(x,2);
+        bool leftNeg=ivExactNegative(a);
+        bool rightNeg=ivExactNegative(b);
+        if ((leftNeg || ivExactPositive(a)) && (rightNeg || ivExactPositive(b))) {
+            u64 leftSize=0;
+            u64 rightSize=0;
+            if (leftNeg) { leftSize=ivNegativeSize(a); } else { leftSize=ivUnsigned(a); }
+            if (rightNeg) { rightSize=ivNegativeSize(b); } else { rightSize=ivUnsigned(b); }
+            if (leftSize==0 || rightSize==0) { return ivNumber(1); }
+            i32 sign=0;
+            if (leftNeg!=rightNeg) {
+                if (width>0) { return ivNumber(0); }
+                sign=1;
+            }
+            return ivTruth(leftSize<=literalLimit(ty,sign)/rightSize);
+        }
+    }
     i64 n=ivKnown(x);
     if (n>=0) {
         if (width==8) { return ivTruth(n<=255); }
@@ -28093,7 +28157,9 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
     if (op==47 || op==37) {
         ivGuard(t,IV_NZ,ivOp(33,ivOp(EQ,y,ivNumber(0)),0));
         if (integerWidth(ty)<0) {
-            ivGuard(t,IV_DIV,ivDivisionGuard(ty,x,y));
+            i32 divCheck=ivDivisionGuard(ty,x,y);
+            ivGuard(t,IV_DIV,divCheck);
+            if (ivLiteral(divCheck)==0) { return 0; }
             // Qualify only this fresh operation after emitting both
             // guards. A folded literal already carries its own bound.
             if (ivTerm(termRef,0)==op && ivKnown(y)>0) {

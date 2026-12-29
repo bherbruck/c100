@@ -302,6 +302,16 @@ guarded. If any endpoint calculation would overflow `i64`, this rule
 declines the proof. Each intermediate operation and narrowing has a
 separate obligation. Runtime checks remain in place.
 
+The standalone checker evaluates exact signed addition, subtraction,
+multiplication, quotient and remainder when the magnitudes fit in
+32 unsigned bits. Division truncates toward zero. A nonzero remainder
+has the dividend's sign. Each original arithmetic check remains visible.
+For larger literal products, compare one magnitude against the type
+limit divided by the other. Zero is handled separately. This decides
+overflow even when the mathematical product exceeds 64 bits. The
+[arithmetic tests](../tools/test_seed_inventory.py) include 270 signed
+byte expressions and 233 signed and unsigned 64-bit products.
+
 A scalar integer call that completes normally supplies a value of
 its declared type. When the analysis cannot substitute a body or a
 verified result, it can retain a fresh `call-result` term in the
@@ -438,7 +448,22 @@ host functions, including an `io_get` that always returns zero.
 For example, this model reports a zero divisor in `transferLocals`
 after `reject`. The real host exits on `io_error`. The inventory alone
 cannot establish path feasibility, host behavior or safety of the
-installed compiler.
+installed compiler. The placeholder `io_read` also returns -1 for every
+byte. Both checkers consequently refute unsigned conversions of
+`io_read(i) - 48` in four digit readers. In the actual compiler the
+lexer selects decimal tokens from an input buffer. A refuted cast
+provides no converted value to later arithmetic. In this model two
+subtractions using those results therefore lose their former proofs.
+The constant remainder `-1 % 16` also rules out the branch for hex digits
+above nine in `ivSnippet`, eliminating three generated checks. The
+runtime still checks actual input bytes.
+
+When checked as ordinary source, the certificate tools also substitute
+-1 for every call of `io_goal`. Refuting the unsigned conversions in
+`cert.operand`, `derive.take` and `derive.affine` leaves four dependent
+array accesses without a usable index. Their bounds checks remain
+guarded. The placeholder input also removes six obligations on unreachable
+paths in `direct.descriptor` and `dist.octal`.
 
 The analyzer visits the left operand before simplifying a short-circuit
 condition. In `y+1==0 && false` the addition can still trap. The true
