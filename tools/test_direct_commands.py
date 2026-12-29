@@ -4176,6 +4176,65 @@ def rooted_bench_commands(folder):
     print("File benchmarks passed rooted imports, private locks, native links and stale input rejection")
 
 
+def bench_plans(planner):
+    """All six benchmark modes have fixed positional fields and a numeric control tail."""
+    edit = ["--replace", "quoted $from", "to\nline"]
+    call = ["--call", "step", "-7", "true"]
+    native = ["--native", "/bin/llc local", "/bin/ld"]
+    root = ["--root", "root"]
+    locked = ["--locked", "pin"]
+    proof = ["--require-cert", "inc", "evidence"]
+    derive = ["--derive-cert", "inc"]
+    for project, rooted, pinned, backend in product((False, True), repeat=4):
+        if project and rooted:
+            continue
+        graph = project or rooted or pinned
+        if project:
+            action = 246 if backend else 245
+        elif graph:
+            action = 244 if backend else 243
+        else:
+            action = 248 if backend else 247
+        for guard in ([[], proof, derive] if project else [[]]):
+            args = ["bench", "--project", "dir"] if project else ["bench", "source"]
+            if rooted:
+                args += root
+            args += edit + guard
+            if pinned:
+                args += locked
+            if backend:
+                args += native
+            if guard:
+                args += ["--warmup", "0", "--samples", "256"]
+            args += call
+
+            def position(flag):
+                return args.index(flag)+2 if flag in args else 0
+
+            expected = [len(args), position("--project" if project else "--root"),
+                        position("--locked"), 0]
+            if project:
+                expected += [61]
+            expected += [action, position("--call")-1, position("--replace"), position("--native")]
+            if guard == proof:
+                expected += [47, position("--require-cert"), position("--require-cert")+1]
+            elif guard == derive:
+                expected += [235, position("--derive-cert"), 0]
+            else:
+                expected += [0, 0, 0]
+            expected += [256, 0] if guard else [30, 3]
+            if graph:
+                expected += [int(pinned)]
+            data = ("\0".join(args)+"\0\0").encode()
+            assert invoke(planner, data, 0).split() == [str(i).encode() for i in expected], args
+    # A partially valid request must never produce a usable prefix.
+    for extra in (root + root, proof, derive, locked + locked, native + native,
+                  ["--samples", "0"], ["--warmup", "65"]):
+        args = ["bench", "source", *edit, *extra, *call]
+        assert not invoke(planner, ("\0".join(args)+"\0\0").encode(), 2), args
+    print("Benchmark planner matched file, rooted and project controls for VM and native")
+
+
 def bench_commands(folder):
     import json
     import shutil
@@ -4384,6 +4443,7 @@ if __name__ == "__main__":
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(archive.extractfile(entry).read())
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
+        bench_plans(folder/"bin/c100-plan")
         bench_commands(folder)
         rooted_bench_commands(folder)
         project_bench_commands(folder)

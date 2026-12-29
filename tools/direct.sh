@@ -2095,23 +2095,31 @@ perform() {
     done
 }
 case $actions in
-    '192 '*|'205 '*)
-        read -r op skip samples warm fromarg backendarg options <<EOFPLAN
+    '247 '*|'248 '*|'243 '*|'244 '*|'245 '*|'246 '*)
+        read -r op skip fromarg backendarg guard namearg certarg controls <<EOFPLAN
 $actions
 EOFPLAN
+        case $op in
+            247) kind=--bench; scope=file ;;
+            248) kind=--bench-native; scope=file ;;
+            243) kind=--bench-rooted; scope=rooted ;;
+            244) kind=--bench-rooted-native; scope=rooted ;;
+            245) kind=--bench-project; scope=project ;;
+            246) kind=--bench-project-native; scope=project ;;
+        esac
         scratch
-        kind=--bench
         if [ "$project" = 61 ]; then
-            kind=--bench-project
-            case $options in
-                '235 '*) pick "${options#235 }" "$@"; selector=$selected ;;
-                '47 '*) live_guard "$@"; guard_copy "$evidence" "$work/proof" ;;
-                '') ;;
+            case $guard in
+                235) pick "$namearg" "$@"; selector=$selected ;;
+                47)
+                    pick "$namearg" "$@"; selector=$selected
+                    pick "$certarg" "$@"; evidence=$selected
+                    guard_copy "$evidence" "$work/proof" ;;
+                0) ;;
                 *) fail 'invalid benchmark proof plan' ;;
             esac
         else
-            if [ "$dirarg" != 0 ] || [ "$pinarg" != 0 ]; then
-                kind=--bench-rooted
+            if [ "$scope" = rooted ]; then
                 watch_input "$source"
                 entry=$leaf
                 base=$path
@@ -2132,29 +2140,22 @@ EOFPLAN
         { printf 'E%s\000%s\000' "$from" "$to"; cat "$work/original"; } > "$work/input"
         "$bin/c100-plan" --compiler < "$work/input" > "$work/candidate" ||
             fail 'expected one unambiguous change within the source limit'
-        if [ "$op" = 205 ]; then
+        if [ "$backendarg" != 0 ]; then
             pick "$backendarg" "$@"; bench_llc=$selected
             pick "$((backendarg+1))" "$@"; bench_ld=$selected
         fi
         shift "$skip"
         {
-            printf 'call %s %s' "$samples" "$warm"
-            if [ "$kind" != --bench ]; then
-                if [ -n "$pin" ]; then printf ' 1'; else printf ' 0'; fi
-            fi
-            printf '\ncall'
+            printf 'call %s\ncall' "$controls"
             printf ' %s' "$@"
             printf '\n'
         } > "$work/arguments"
-        if [ "$op" = 205 ]; then
-            set -- "$kind-native" "$work/original" "$work/candidate" "$bench_llc" "$bench_ld"
-        else
-            set -- "$kind" "$work/original" "$work/candidate"
-        fi
-        if [ "$kind" != --bench ]; then
-            case $options in
-                '235 '*) set -- "$@" --derive-cert "$selector" ;;
-                '47 '*) set -- "$@" --require-cert "$selector" "$work/proof" ;;
+        set -- "$kind" "$work/original" "$work/candidate"
+        if [ "$backendarg" != 0 ]; then set -- "$@" "$bench_llc" "$bench_ld"; fi
+        if [ "$scope" != file ]; then
+            case $guard in
+                235) set -- "$@" --derive-cert "$selector" ;;
+                47) set -- "$@" --require-cert "$selector" "$work/proof" ;;
             esac
             # Both cold checks and every timed reload consume one private
             # lock. Never use a candidate's own imports as its reference.
@@ -2164,7 +2165,7 @@ EOFPLAN
             else
                 compile --lock-project > "$work/main.c100.lock" || fail 'cannot snapshot benchmark graph'
             fi
-            if [ "$kind" = --bench-rooted ]; then
+            if [ "$scope" = rooted ]; then
                 "$bin/c100-ir" "$@" "$entry" < "$work/arguments" 3< "$root" 4< "$bin/.." 5< "$work" 6< "$base" > "$work/report" ||
                     fail 'file benchmark failed during reload, execution or result comparison'
                 directory "$base"
@@ -2184,7 +2185,7 @@ EOFPLAN
                 [ -f "$supplied" ] && [ ! -L "$supplied" ] &&
                     cmp -s -- "$supplied" "$pin" || fail 'stale benchmark lock'
             fi
-            if [ "${options%% *}" = 47 ]; then
+            if [ "$guard" = 47 ]; then
                 guard_copy "$evidence" "$work/final-proof"
                 cmp -s -- "$work/proof" "$work/final-proof" || fail 'stale benchmark certificate'
             fi

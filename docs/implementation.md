@@ -61,7 +61,8 @@ The optional [direct package](direct-dist.md) carries four static
 executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
 The [standalone benchmark](direct-dist.md#time-edits-to-the-compiler)
-uses the planner to validate arguments and generate the edited snapshot.
+uses the planner to validate arguments, select the engine and module
+scope, prepare sampling and lock controls and generate the edited snapshot.
 The compiler checks both cold results and computes nearest ranks
 over a private interpreted or native session. In the
 [native benchmark](../bench/native-compiler.md) the compiler pins

@@ -1164,9 +1164,18 @@ bytes must fit in 4 MiB. A source containing NUL is rejected.
 
 Select a synchronous function returning an integer or Boolean in
 the entry module. Pass up to 64 integer or Boolean arguments.
-The planner checks their syntax. The interpreter
-checks types and ranges. Choose 1 to 256 samples and 0 to 64 warmups.
-The defaults are 30 and 3 respectively.
+The planner checks their syntax. The interpreter checks types and ranges.
+Choose 1 to 256 samples and 0 to 64 warmups. The defaults are 30 and 3
+respectively.
+
+The C100 planner selects a file, rooted file or project benchmark and
+its interpreted or native engine. Either `--root` or `--locked` selects
+the rooted mode for a file. The planner emits the sample and warmup
+counts together with a lock indicator for rooted files and projects.
+The indicator is one when the caller supplied the lock. It stays zero
+when the adapter creates a private lock from the original graph.
+The adapter forwards these decimal fields and takes paths, the function
+name and argument values from the original argument vector.
 
 For an interpreted benchmark, you can also select a zero-argument
 async function returning `i32` or `u32`. For example, from the source
