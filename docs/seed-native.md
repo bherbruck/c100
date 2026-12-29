@@ -46,7 +46,7 @@ fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. Each stored record or fixed array can
-use up to 2,048 logical cells. A record also needs to fit in 1,023
+use up to 4,096 logical cells. A record also needs to fit in 1,023
 storage words. An unused record or tag declaration can contain larger
 scalar and thin callback arrays
 up to the target address limit. The checker validates every field and

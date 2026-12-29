@@ -123,7 +123,7 @@ trap with T0006. A valid empty batch starts no worker.
 
 Each range uses its own element width for alignment, wrap and overlap
 checks. A `u8` range can begin at any byte. Other scalar views require
-eight-byte alignment. Both widths allow up to 2,048 logical cells per
+eight-byte alignment. Both widths allow up to 4,096 logical cells per
 backing array. Workers stage one private word per result at either
 width. The successful commit to a `u8` view stores only the low byte
 of each staged word and leaves neighboring bytes untouched.
@@ -557,6 +557,9 @@ scalar inputs and five callbacks. The shared `//+dial` block controls
 Those two functions each take two scalar inputs and four callbacks. A
 third function checks the endpoint identity for TCP and UDP. It takes
 two scalar inputs and one callback for reading address fields.
+Both profiles include `//+pair` to [match TCP peers](seed-platform.md#matching-the-accepted-stream).
+The packer verifies three scalar inputs plus callbacks to resolve a key,
+read local and remote addresses and validate endpoint identity.
 Plaintext programs also include
 `//+data` for [stream and file transfers](seed-platform.md#operation-results),
 with four scalar inputs and three callbacks.

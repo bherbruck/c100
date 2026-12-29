@@ -33,8 +33,14 @@ class ParityGate(unittest.TestCase):
             symbol_rows(expected, actual, Path(__file__), Counter(), lambda path: path)
 
     def test_array_capacity(self):
-        previous = dict(LITERALS, arrayCapacity=[dict(cells=2049, standalone=["E0200", 19, 21])])
-        for changed in ([], [dict(cells=2049, standalone=None)]):
+        old = dict(cells=2049, sha256="a"*64, reference=None, standalone=["E0200", 19, 21])
+        previous = dict(LITERALS, arrayCapacity=[old])
+        fixed = dict(previous, arrayCapacity=[dict(old, standalone=None)])
+        enforce_baseline(previous, fixed)
+        with self.assertRaisesRegex(SystemExit, "Array capacity"):
+            enforce_baseline(fixed, previous)
+        for changed in ([], [dict(old, sha256="b"*64, standalone=None)],
+                        [dict(old, standalone=["E0200", 20, 21])]):
             with self.assertRaisesRegex(SystemExit, "Array capacity"):
                 enforce_baseline(previous, dict(previous, arrayCapacity=changed))
 

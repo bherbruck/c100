@@ -608,23 +608,23 @@ def record_arrays():
     # Exercise the old and new limits through forward declarations,
     # aliases and inactive alternatives in both native and VM tests.
     for i, field in enumerate(("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;")):
-        for n in (129, 257, 512, 513, 1024, 1025):
+        for n in (129, 257, 512, 513, 1024, 1025, 2048, 2049):
             text = (f"module forward;struct Outer{{{field}}};type Rows=Row[{n}];"
                     "struct Row{u8 x;u8 y;};i32 main(){return 0;}")
             yield f"rows_{i}_{n}", text, 2 * n
-    for cells in (257, 512, 513, 1023, 1024, 2048):
+    for cells in (257, 512, 513, 1023, 1024, 2048, 2049, 4096):
         text = LARGE.replace("u8[256]", f"u8[{cells - 1}]") + "type List=Packet[1];"
         yield f"packet_array_{cells}", text, cells
 
 
 def record_limits():
     for _, text, cells in record_arrays():
-        if cells > 2048:
+        if cells > 4096:
             yield text
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
     # Both bounds matter, and a tag keeps its full union width.
-    for fields in ("u64[877] a;u8[1171] b;", "u8[2048] a;bool b;", "Option<u8[1023]> v;"):
+    for fields in ("u64[877] a;u8[1171] b;", "u8[4096] a;bool b;", "Option<u8[1023]> v;"):
         yield f"module limits;struct S{{{fields}}};void use(S value){{}}i32 main(){{return 0;}}"
 
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
@@ -774,7 +774,7 @@ i32 main(){invoke();return 42;}
 """, 42
     yield "full_layout", LARGE, 0
     for name, text, cells in record_arrays():
-        if cells <= 2048:
+        if cells <= 4096:
             yield name, text, 0
     yield "poll_copy", "module limits;struct S{u8[1024] a;};async void use(S x){auto copy=x;}i32 main(){return 0;}", 0
     yield "record_frame", record_frame(8), 42

@@ -243,7 +243,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
 
     # Shared tagged aliases above the value limit still need bounded
     # layout checks. Expanding this graph would visit 2^31 leaves.
-    unused = "struct S{u8[2048] a;u8 other;};"
+    unused = "struct S{u8[4096] a;u8 other;};"
     path.write_text("module demo;" + unused + "i32 main(){return 0;}")
     compare(path, out, 0)
     aliases = "type X0=S;" + "".join(f"type X{i+1}=Result<X{i},X{i}>;" for i in range(31))
@@ -261,12 +261,12 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     # fitting width and the next larger width for each array stride.
     oversized = []
     for n, width in ((129, 65), (256, 128), (257, 129), (512, 256), (513, 257),
-                     (1024, 512), (1025, 513)):
+                     (1024, 512), (1025, 513), (2048, 1024), (2049, 1025)):
         forward = (f"struct Outer{{Rows values;}};type Rows=Row[{n}];"
                    "struct Row{i32 a;i32 b;};")
         nested = f"struct Row{{u8[{width}] data;}};type Rows=Row[4];"
         for decl, cells in ((forward, 2 * n), (nested, 4 * width)):
-            if cells > 2048:
+            if cells > 4096:
                 oversized.append((decl, "E0200"))
             else:
                 path.write_text("module demo;" + decl + "i32 main(){return 0;}")

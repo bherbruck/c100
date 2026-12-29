@@ -95,7 +95,7 @@ The seed emits declarations in dependency order. Record, tagged union
 and callback dependencies share a maximum height of 32. Cycles are
 rejected, including a callback taking a record containing that callback.
 Each callback occupies one cell. A stored record or fixed array can hold
-2,048 logical cells. A record must also fit in 1,023 storage words.
+4,096 logical cells. A record must also fit in 1,023 storage words.
 Signature dependencies count toward depth even though the function
 body occupies no space in the record.
 
@@ -143,7 +143,7 @@ generic instance. An array of two rows of three callbacks cannot
 replace three rows of two. A mutable slice of rows also requires a
 mutable source. The 256-edge resolved type limit allows 255 dimensions
 for a local table of `fn(i32)->i32` and 254 for a by-value parameter.
-The 2,048-cell limit applies across all rows.
+The 4,096-cell limit applies across all rows.
 
 When addressed, callback arrays of up to 256 elements use one interned
 row per element declaration. They share the 8,192 row limit with wide
