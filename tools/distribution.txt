@@ -332,6 +332,8 @@
 - bench/watch-compiler.json
 - bench/watch-compiler.py
 - bench/watch-incremental.json
+- bench/worker_limits.py
+- bench/workers.c100
 - bootstrap/README.md
 - bootstrap/accept.c
 - bootstrap/bench.c
@@ -1146,6 +1148,7 @@
 - tools/test_watch.py
 - tools/test_watch_events.c
 - tools/test_window_certificate.py
+- tools/test_worker_limits.py
 - tools/test_write_certificate.py
 - tools/test_ws.py
 - tools/verify_package.c
