@@ -192,7 +192,7 @@ WAIT_FAULTS = ("wait4:error=EINTR:when=1", "wait4:error=EINTR:when=1+2",
                "wait4:retval=0:when=3")
 
 
-def inject(folder, exe, fault, workers, text):
+def inject(folder, exe, fault, workers, text, *, pooled=False):
     # Observe just the parent, including repeated waits on the same PID.
     log = folder / "trace"
     # A sibling exiting can cause a kernel restart of wait4. strace
@@ -211,6 +211,18 @@ def inject(folder, exe, fault, workers, text):
     launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
     reaped = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
     assert len(launched) == workers and launched == reaped, trace
+    if pooled:
+        assert trace.count("mmap(NULL, 1048928,") == 1, trace
+        assert trace.count("shutdown(") == workers, trace
+        drops = re.findall(r"^munmap\(([^,]+), (\d+)\)", trace, re.M)
+        if fault.startswith("mmap:error"):
+            assert not drops, trace
+        else:
+            assert len(drops) == 1 and drops[0][1] == "1048928", trace
+            assert trace.rfind("wait4(") < trace.index("munmap("), trace
+            if fault != "mmap:retval=0":
+                address = re.search(r"^mmap\(.*\) += (0x[0-9a-f]+)", trace, re.M)[1]
+                assert drops[0][0] == address, trace
     if fault=="mmap:retval=0":
         # A successful mapping at zero cannot be represented as a handle.
         # Release exactly its requested length before reporting failure.
@@ -361,6 +373,27 @@ def pooled_faults(folder, ir, text, level, tools):
     last = text.index(";", first)
     assert command([abnormal], status=101) == f"T0007 at [{first},{last})\n".encode()
     if text == BATCH:
+        # Detach before any worker is stopped. A nested shutdown here
+        # must observe an empty pool and do no work or unmapping.
+        mark = b"define internal i1 @poolJoin(i32 %depth, i64 %n) {\n"
+        assert observed_ir.count(mark) == 1
+        checked = observed_ir.replace(mark, mark + b"""  %base = load ptr, ptr @poolBase
+  %count = load i64, ptr @poolCount
+  %empty = icmp eq ptr %base, null
+  %zero = icmp eq i64 %count, 0
+  %both = and i1 %empty, %zero
+  br i1 %both, label %repeat, label %bad
+repeat:
+  %idle = call i1 @poolStop()
+  br i1 %idle, label %continue, label %bad
+bad:
+  call void @exit(i32 99)
+  unreachable
+continue:
+""")
+        _, nested = compile_module(folder, "nested", checked, level, tools)
+        counts(folder, nested, b"0\n", 3)
+        inject(folder, nested, "fork:error=EAGAIN:when=2", 1, text, pooled=True)
         # A byte alone cannot grant work or let the owner inspect
         # staged output. Force the wrong release value on each side.
         publish = b"store atomic i32 %word, ptr %p release, align 4"
@@ -378,18 +411,19 @@ def pooled_faults(folder, ir, text, level, tools):
                                capture_output=True, timeout=15)
         assert (calls.returncode, calls.stdout, calls.stderr) == (0, b"0\n", b""), calls
         assert log.read_text().count("(INJECTED)") == 8, log.read_text()
-    for fault, workers in (("mmap:error=ENOMEM", 0), ("socketpair:error=EMFILE", 0),
+    for fault, workers in (("mmap:error=ENOMEM", 0), ("mmap:retval=0", 0),
+                           ("socketpair:error=EMFILE", 0),
                            ("fork:error=EAGAIN:when=2", 1), ("close:error=EIO:when=2", 2),
                            ("read:error=EIO:when=2", 2), ("sendto:error=EIO:when=2", 3),
                            ("read:error=EIO:when=5", 3), ("read:error=EINTR:when=4", 3),
                            ("sendto:error=EINTR:when=2", 3), ("read:retval=2:when=2", 2),
                            ("sendto:retval=0:when=2", 3)):
-        inject(folder, observed, fault, workers, text)
+        inject(folder, observed, fault, workers, text, pooled=True)
     # Shutdown follows the last committed batch. Failures here affect
     # process status and still require complete child reaping.
     for fault in ("shutdown:error=EIO:when=2", "close:error=EIO:when=4",
                   *WAIT_FAULTS, "munmap:error=ENOMEM"):
-        inject(folder, raw, fault, 3, text)
+        inject(folder, raw, fault, 3, text, pooled=True)
 
 
 def exercise(folder, stream, tools):
@@ -468,7 +502,7 @@ bool never(usize i){#check(false);return false;}
 bool all(usize i){#check(i<16);return true;}
 bool extra(usize i){#check(i>=2 && i<4);return true;}
 bool fail(usize i){#check(i<2);return i!=1;}
-bool stop(usize i){#check(i<2);return false;}
+bool stopTwo(usize i){#check(i<2);return false;}
 usize outcome(slice<u8> data,usize i){
     u8 index=data[16*i];
     if(index==0){return 65536;}
@@ -1136,7 +1170,41 @@ void commitBytes(usize output,usize scratch,usize count,usize packed){
     #check(output==8 && scratch==16 && count==65536 && packed==1);
 }
 void noCommit(usize output,usize scratch,usize count,usize packed){#check(false);}
+isize mapPool(usize bytes){#check(bytes==1048928);return 304;}
+isize unmapPool(isize handle,usize bytes){#check(handle==304 && bytes==1048928);return 0;}
+isize zeroPool(isize handle,usize bytes){#check(handle==0 && bytes==1048928);return -5;}
+void installPool(isize handle){#check(handle==304);}
+void noInstall(isize handle){#check(false);}
+bool noGrowth(usize existing,usize width){#check(false);return false;}
+bool partialGrowth(usize existing,usize width){#check(existing==0 && width==3);return false;}
+bool firstGrowth(usize existing,usize width){#check(existing==0 && width==3);return true;}
+bool reusePool(usize existing,usize width){#check(existing==16 && width==3);return true;}
+bool failPool(usize width){#check(width==3);return false;}
+bool startPool(usize width){#check(width==3);return true;}
+void preparePool(usize frame,isize handle){#check(frame==8 && handle==304);}
+void stagePool(usize frame,isize handle){#check(frame==8 && handle==304);}
+void pooledPolicy(){
+    #check(!pooledBatch(0,5,3,0,0,badRead,unexpected,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,6,0,0,badRead,unexpected,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,65537,3,0,0,badRead,unexpected,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,3,0,1,badRead,unexpected,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,3,304,17,badRead,unexpected,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,3,0,0,refused,unexpected,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,3,0,0,nullMap,zeroPool,noInstall,noGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,3,0,0,mapPool,unexpected,installPool,partialGrowth,discardCopy,never,noOutcome,discardCopy));
+    #check(!pooledBatch(8,5,3,0,0,mapPool,unexpected,installPool,firstGrowth,preparePool,failPool,noOutcome,discardCopy));
+    #check(pooledBatch(8,5,3,0,0,mapPool,unexpected,installPool,firstGrowth,preparePool,startPool,successfulBatch,stagePool));
+    #check(pooledBatch(8,5,3,304,16,badRead,unexpected,noInstall,reusePool,preparePool,startPool,failedBatch,discardCopy));
+    #check(retirePool(0,0,badAction,never,unexpected));
+    #check(!retirePool(0,1,badAction,never,unexpected));
+    #check(!retirePool(-1,0,badAction,never,unexpected));
+    #check(retirePool(304,0,idle,all,unmapPool));
+    #check(retirePool(304,3,idle,startPool,unmapPool));
+    #check(!retirePool(304,3,idle,startPool,failedDrop));
+    #check(!retirePool(304,3,idle,failPool,unmapPool));
+}
 void batchPolicy(){
+    pooledPolicy();
     #check(!isolatedBatch(0,5,3,badRead,unexpected,forbidStart,noOutcome,discardCopy));
     #check(!isolatedBatch(8,5,1,badRead,unexpected,forbidStart,noOutcome,discardCopy));
     #check(!isolatedBatch(8,5,6,badRead,unexpected,forbidStart,noOutcome,discardCopy));
@@ -1221,7 +1289,7 @@ i32 main(){
     #check(dispatchTeam(16,all,all));
     #check(!dispatchTeam(4,fail,never) && !dispatchTeam(4,all,fail));
     #check(stopTeam(0,never) && stopTeam(16,all));
-    #check(!stopTeam(17,never) && !stopTeam(2,stop));
+    #check(!stopTeam(17,never) && !stopTeam(2,stopTwo));
     u8[64] records=[ZEROS];
     #check(firstFailure(view(records,0,64),outcome)==4);
     records[0]=7; records[16]=8; records[32]=2; records[48]=5;
@@ -1239,6 +1307,12 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("pool-zero", POLICY_CASE.replace("nullMap,zeroPool", "nullMap,unexpected")),
+        ("pool-install", POLICY_CASE.replace("installPool,partialGrowth", "noInstall,partialGrowth")),
+        ("pool-prepare", POLICY_CASE.replace("preparePool,failPool", "discardCopy,failPool")),
+        ("pool-stage", POLICY_CASE.replace("successfulBatch,stagePool", "successfulBatch,discardCopy")),
+        ("pool-detach", POLICY_CASE.replace("0,idle,all,unmapPool", "0,badAction,all,unmapPool")),
+        ("pool-retire", POLICY_CASE.replace("failPool,unmapPool", "failPool,unexpected")),
         ("wire-publish", POLICY_CASE.replace("publishWork,forbidden,sendWire", "badLink,forbidden,sendWire")),
         ("wire-receive", POLICY_CASE.replace("takeDone,readWire)==1", "forbidden,readWire)==1")),
         ("wire-dispatch", POLICY_CASE.replace("stopWire,badAction", "workWire,badAction")),
@@ -1287,7 +1361,7 @@ def checked_policy(folder, stream, tools):
         ("isolated-cleanup", POLICY_CASE.replace("openGate,failJoin", "openGate,checkLast")),
         ("pool-cleanup", POLICY_CASE.replace("failReader,closeGood,firstJoined", "failReader,closeGood,neverJoin")),
         ("wrong-size", POLICY_CASE.replace("true,8440,badRead,sameSize", "true,8448,badRead,sameSize")),
-        ("cleanup", POLICY_CASE.replace("stopTeam(2,stop)", "stopTeam(3,stop)")),
+        ("cleanup", POLICY_CASE.replace("stopTeam(2,stopTwo)", "stopTeam(3,stopTwo)")),
         ("file-rollback", POLICY_CASE.replace("fakeOpen,errorInput,fakeRelease", "fakeOpen,errorInput,forbiddenInput")),
         ("tcp-rollback", POLICY_CASE.replace("badLow,forbiddenInput,fakeRelease", "badLow,forbiddenInput,forbiddenInput")),
         ("rollback", POLICY_CASE.replace("testReserve,denied,testRelease", "testReserve,denied,unexpected")),
@@ -1329,10 +1403,10 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 57
+    assert len(definitions) >= 59
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
-    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works", "apply", "wires", "loops", "batch", "drain"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors", "teams", "apply"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files", "drops"}),
@@ -1358,7 +1432,7 @@ def checked_policy(folder, stream, tools):
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
                 + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3
                 + ["bytes", "parks", "ports", "admit", "teams", "apply", "plain", "times", "dgram", "peers", "flows"]
-                + ["input", "tcpin", "drops", "wires", "loops"])
+                + ["input", "tcpin", "drops", "wires", "loops", "batch", "drain"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage", "admit", "plain"):
@@ -1383,7 +1457,7 @@ def checked_policy(folder, stream, tools):
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
               b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port", b"core", b"isol", b"send", b"line", b"time", b"pack", b"peer", b"data",
-              b"emit", b"name", b"drop", b"wire", b"loop")
+              b"emit", b"name", b"drop", b"wire", b"loop", b"team", b"halt")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1412,11 +1486,11 @@ def checked_policy(folder, stream, tools):
                        (43, b"115"), (44, b"1152921504606846975"), (45, b"264"), (46, b"65537"),
                        (48, b"60000"), (49, b"65507"), (50, b"-13"), (51, b"65536"),
                        (52, b"255"), (53, b"2147483647"), (54, b" 0\n"),
-                       (55, b"2147483647"), (56, b" 2\n")):
+                       (55, b"2147483647"), (56, b" 2\n"), (57, b"1048928"), (58, b"1048928")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56):
+        if i in (41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1498,7 +1572,7 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     for i, group in ((45, b"isol"), (46, b"send"), (48, b"time"), (49, b"pack"), (50, b"peer"), (51, b"data"),
                      (52, b"emit"), (53, b"name"), (54, b"drop"),
-                     (55, b"wire"), (56, b"loop")):
+                     (55, b"wire"), (56, b"loop"), (57, b"team"), (58, b"halt")):
         original = definitions[i]
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"i64 %p", b"ptr %p", 1),

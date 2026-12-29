@@ -250,6 +250,8 @@ job adapter passes the original caller depth unchanged.
 | `resolveBatch` | `@apply46` | Publish successful batches, return the cancelled index or propagate a worker trap. |
 | `exchangeWorker` | `@wires55` | Publish or verify the handshake flag and retry interrupted one-byte transfers on either endpoint. |
 | `serveWorker` | `@loops56` | Acknowledge startup, normal returns and checked traps, then dispatch only authorized jobs. |
+| `pooledBatch` | `@batch57` | Acquire or reuse shared storage, grow the team, prepare and dispatch work, and stage successful results. |
+| `retirePool` | `@drain58` | Detach the pool, stop and join all recorded workers, then release the mapping. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -284,6 +286,20 @@ reply, the resulting EOF still fails the batch. After a checked trap the
 worker restarts the same loop on its clean stack, acknowledges the recorded
 failure and waits for another activation.
 
+The pool owns one 1,048,928-byte mapping. A negative mapping result
+acquires nothing. A mapping at address zero cannot serve as the live
+handle, so the owner unmaps its full length and reports `T0007`.
+The owner installs a new mapping before starting any workers. If even
+the first launch fails, the trap path can still retire that mapping.
+A later batch reuses it, including when fewer workers are requested.
+The owner inspects outcomes after the last acknowledgment and stages
+results in private scratch only if every job succeeded.
+
+Retirement clears the handle and worker count before stopping the
+recorded workers. A repeated shutdown sees an empty pool and succeeds.
+The owner attempts to unmap once after all waits, including when a
+worker could not be joined cleanly. A failed unmap also fails shutdown.
+
 For isolation the parent records only successful launches in a private
 array of 16 PID slots. The checked launch loop allows work only if the
 whole team started and the parent closed its reader. The owner publishes
@@ -310,8 +326,10 @@ decision. A clean abort exits without work. A failed close, an unexpected
 byte or another read error fails the child.
 
 C100 functions call private typed operations supplied by the runtime.
-An opaque launch handle refers to one stack-local job description for
-the duration of the isolated call. The child uses its fork snapshot.
+The two parallel execution modes share a private stack-local job
+description and adapters for mapping, inspection and staging. Isolated
+children use their fork snapshots. Persistent workers read only their
+current job fields and input from the shared mapping.
 Direct LLVM still handles atomic operations, memory layout and transfers,
 stack reset, individual system calls and typed job invocation.
 Each claim is one index. CPU quotas and job cost do not yet adjust the
@@ -396,7 +414,8 @@ budget so the entry rejects with status 7 before accessing caller memory.
 The native wrapper still copies the validated bytes and publishes the
 output and result only after a successful call.
 The `//+isol` and `//+send` blocks supply isolated batch setup and shared
-[publication policy](#checked-scheduling-policy).
+[publication policy](#checked-scheduling-policy). Persistent pools use
+`//+team` to acquire or reuse shared storage and `//+halt` for teardown.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -413,7 +432,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all fifty-seven runtime
+The two-input verification additionally checks all fifty-nine runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
@@ -430,5 +449,7 @@ checks the wait order and retry count for interrupted waits, unexpected
 return values and wait errors. It also covers resource failures, partial
 launches, child read failures and teardown. Pool tests force stale
 flags on each side and interrupt the first send and read in both the
-owner and every worker. See the [pool measurements](../bench/pool.md) for dispatch,
+owner and every worker. They also force a mapping at address zero,
+repeat shutdown during cleanup and check the address, length and order
+of every unmap after a failed launch or join. See the [pool measurements](../bench/pool.md) for dispatch,
 copy and geometry workloads.
