@@ -235,6 +235,9 @@
 - bench/transform-results.md
 - bench/transform-vector.json
 - bench/transform.py
+- bench/type-walk-after.json
+- bench/type-walk-before.json
+- bench/type-walk.json
 - bench/validation-frame.json
 - bench/validation-staging.json
 - bench/watch-compiler.json
@@ -361,6 +364,7 @@
 - docs/0.134.md
 - docs/0.135.md
 - docs/0.136.md
+- docs/0.137.md
 - docs/0.14.md
 - docs/0.15.md
 - docs/0.16.md
