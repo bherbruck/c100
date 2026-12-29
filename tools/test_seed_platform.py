@@ -102,6 +102,67 @@ def declarations(source):
     return b"\n".join(line for line in source.splitlines() if line.startswith(b"#extern_c "))
 
 
+# Keep two clients queued before entering the borrowed-listener loop.
+# Do not send a response until the handler has received a complete byte.
+SERVER = b"module server;\nimport std.net;\n" + declarations(APP) + b"""
+net.Driver driver() {
+    return net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+}
+i64 echo(i64 peer,i64 until,i64 timer) {
+    auto budget=net.Budget{until:until,timer:timer};
+    u8[1] b=[0];
+    auto got=net.read_exact(driver(),peer,view_mut(b,0,1),budget);
+    if (got.error!=0) { return got.error; }
+    if (got.count!=1) { return -32; }
+    return net.write_all(driver(),peer,view(b,0,1),1,budget).error;
+}
+i64 prepare(i64 listener,u8 value,net.Budget budget) {
+    i64 key=linux_connect(listener);
+    #check(key>0 && net.ready(driver(),key,budget,1)==0 && linux_connected(key)==0);
+    u8[1] b=[value];
+    #check(net.write_all(driver(),key,view(b,0,1),1,budget).count==1);
+    #check(linux_shutdown(key)==0);
+    return key;
+}
+void finish(i64 key,u8 value,net.Budget budget) {
+    u8[2] b=[0,77];
+    auto got=net.read_exact(driver(),key,view_mut(b,0,2),budget);
+    #check(got.error==0 && got.count==1 && got.eof && b[0]==value && b[1]==77);
+    #check(linux_close(key)==0);
+}
+i32 main() {
+    i64 listener=linux_listen();
+    #check(listener>0);
+    auto server=net.Server{clock:linux_clock,wait:linux_wait,accept:linux_accept,
+                           close:linux_close,handle:echo};
+    auto budget=net.deadline(driver(),5000,0);
+    i64 a=prepare(listener,21,budget);
+    i64 b=prepare(listener,42,budget);
+    auto first=net.serve(server,listener,2,budget);
+    #check(first.error==0 && first.count==2);
+    finish(a,21,budget);
+    finish(b,42,budget);
+    // Cancellation on an empty queue does not consume the listener.
+    i64 timer=linux_timer(5);
+    #check(timer>0);
+    auto cancel=net.serve(server,listener,1,net.deadline(driver(),2000,timer));
+    #check(cancel.count==0 && cancel.error==-125 && linux_close(timer)==0);
+    i64 c=prepare(listener,88,budget);
+    i64 d=linux_connect(listener);
+    #check(d>0 && net.ready(driver(),d,budget,1)==0 && linux_connected(d)==0);
+    #check(linux_shutdown(d)==0);
+    auto second=net.serve(server,listener,3,budget);
+    #check(second.count==1 && second.error==-32);
+    finish(c,88,budget);
+    u8[1] empty=[99];
+    auto eof=net.read_exact(driver(),d,view_mut(empty,0,1),budget);
+    #check(eof.eof && eof.count==0 && empty[0]==99);
+    #check(linux_close(d)==0 && linux_close(listener)==0);
+    return 0;
+}
+"""
+
+
 # Queue two clients at the same address and listening port. A check
 # of only the listener endpoint would admit the wrong client.
 PAIRED = b"module paired;\n" + declarations(APP) + b"""
@@ -646,6 +707,36 @@ def trace(folder, app, v6=False):
                 assert calls.count(f"close({fd})") == 1
 
 
+def trace_server(folder, app):
+    """A retry on the second accept must not repeat the first handler."""
+    log = folder / "server.log"
+    for code in ("EINTR", "EAGAIN"):
+        run(shutil.which("strace"), "-qq", "-o", log, "-e",
+            f"inject=accept4:error={code}:when=2", app)
+        calls = log.read_text()
+        assert calls.count("INJECTED") == 1 and calls.count("accept4(") == 5, calls
+        # The OS can immediately reuse an integer after close. Track
+        # consecutive lifetimes, including the failed handler at EOF.
+        active, peer, count = set(), None, 0
+        for line in calls.splitlines():
+            opened = re.match(r"(socket|timerfd_create|accept4)\(.*\) += (\d+)$", line)
+            if opened:
+                kind, fd = opened.groups()
+                assert fd not in active, line
+                active.add(fd)
+                if kind == "accept4":
+                    assert peer is None, line
+                    peer = fd
+                    count += 1
+            closed = re.match(r"close\((\d+)\) += 0$", line)
+            if closed:
+                fd = closed.group(1)
+                active.remove(fd)
+                if fd == peer:
+                    peer = None
+        assert count == 4 and not active and peer is None, calls
+
+
 def trace_rollback(folder, app):
     # Every failed acquisition releases the earlier handles. A failed
     # exchange still retires all three stream and listener resources.
@@ -841,6 +932,7 @@ def main():
     v6 += [command([args.stream, MODE], ipv6(source)) for source in (DATAGRAMS, RESOURCES)]
     pressure = [project(args.stream, MODE+"-project", source)
                 for source in (PRESSURE, ipv6(PRESSURE))]
+    servers = [project(args.stream, MODE+"-project", src) for src in (SERVER, ipv6(SERVER))]
     paired = [command([args.stream, MODE], src) for src in (PAIRED, ipv6(PAIRED))]
     mixed = command([args.stream, MODE], MIXED)
     denied = command([args.stream, MODE], V6_FAILURE)
@@ -856,6 +948,11 @@ def main():
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             run(build("scripted", scripted))
             run(build("pair-script", pair_script))
+            for index, server in enumerate(servers):
+                serving = build(f"serve{index}", server)
+                run(serving)
+                if args.trace:
+                    trace_server(folder, serving)
             for index, ir in enumerate(pair_limits):
                 run(build(f"pair-limit-{index}", ir))
             run(build("resources", resources))

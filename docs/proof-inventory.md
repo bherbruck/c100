@@ -505,14 +505,16 @@ source is outside these counts.
 
 ### Standard library coverage
 
-Stage zero and the standalone compiler both prove all 1,916 obligations
+Stage zero and the standalone compiler both prove all 1,919 obligations
 for an entry importing all 25 standard modules. The test compares each
 source occurrence. Eight obligations come from `std.net.with_connection`
-and six from `std.net.with_datagrams`. The TLS control, budget and transfer
+and six from `std.net.with_datagrams`. The bounded server loop adds
+two thin callback checks and one counter overflow check. Its shared
+accept helper retains the existing callback check. The TLS control, budget and transfer
 helpers add 24 obligations.
 
 Checking each module in its own importer also passes all 25 strict
-runs. That counts 2,154 obligations because imported dependencies recur
+runs. That counts 2,157 obligations because imported dependencies recur
 in different reports. To check a single module, import it in a fresh
 local entry file.
 
@@ -616,7 +618,7 @@ and one view. No previously proved occurrence was lost. Stage zero
 alone proved 18 occurrences, and the standalone compiler alone proved
 14. Neither run reported refutations or timeouts.
 
-Both compilers now accept strict checking of all 228 DNS and 71
+Both compilers now accept strict checking of all 228 DNS and 74
 transport obligations through ordinary imports. The installed CLI
 can check these modules without a network connection or native build.
 

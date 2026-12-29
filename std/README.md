@@ -43,7 +43,9 @@ example](../examples/seed_library.c100) for synchronous library calls.
 stream transfers, bounded file reads and datagram boundaries under an
 absolute deadline. Its `read_file` helper acquires a read-only key, checks
 for EOF and releases it after success or failure.
-Its `with_connection` helper owns a listener and both ends of a
+Its [`serve` loop](../docs/seed-platform.md#serving-a-bounded-batch)
+borrows a listener, processes one accepted peer at a time and reports
+how many completed before an error. Its `with_connection` helper owns a listener and both ends of a
 local exchange until the handler returns. `with_datagrams` owns a pair
 of bound UDP endpoints and releases them even on a failed exchange.
 Applications supply clock, readiness and I/O callbacks.

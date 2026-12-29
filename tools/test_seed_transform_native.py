@@ -1517,14 +1517,21 @@ int test_runner(void) {
 
 def example_budget(frames, *, transport=None):
     # The deepest path in each example is selected by its own checks.
-    if transport=="udp":
+    if transport=="server":
+        calls = ("main", "server_lifetime", "serve", "next_peer", "ready_with", "poll", "wait")
+    elif transport=="udp":
         calls = ("main", "datagram_lifetime", "with_datagrams", "after_close")
     elif "find" in frames:
         calls = ("main", "find", "insertion_index", "lower_bound")
+    elif "server_lifetime" in frames and transport is None:
+        paths = [("server_lifetime", "serve", "next_peer", "ready_with", "poll", "wait"),
+                 ("lifetime", "with_connection", "accept_connected", "next_peer", "ready_with", "poll", "wait"),
+                 ("file_lifetime", "read_file", "fill", "ready_with", "poll", "wait")]
+        calls = ("main",) + max(paths, key=lambda path: sum(frames[name] for name in path))
     elif "file_lifetime" in frames and transport!="tcp":
         calls = ("main", "file_lifetime", "read_file", "fill", "ready_with", "poll", "wait")
     elif "with_connection" in frames:
-        calls = ("main", "lifetime", "with_connection", "accept_connected",
+        calls = ("main", "lifetime", "with_connection", "accept_connected", "next_peer",
                  "ready_with", "poll", "wait")
     elif "text_header" in frames:
         calls = ("main", "text_header", "parse_header", "finish")
@@ -2203,7 +2210,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         mode = "--transform-aarch64" if arm else "--transform"
         if name in ("packet", "gunzip"):
             ir = imported_ir(args, mode, src, arm)
-        elif name in ("seed_tags", "ws", "partial", "partial_tcp", "partial_udp", "entry_names"):
+        elif name in ("seed_tags", "ws", "partial", "partial_tcp", "partial_server", "partial_file", "partial_udp", "entry_names"):
             ir = project_ir(args.stream, mode+"-project", src)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
@@ -2240,7 +2247,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             expected = expected[4:] + expected[:4]  # std.search, root
         if name == "ws":
             expected = expected[6:] + expected[2:6] + expected[:2]  # std.io, std.ws, root
-        if name in ("partial", "partial_tcp", "partial_udp"):
+        if name in ("partial", "partial_tcp", "partial_server", "partial_file", "partial_udp"):
             # The root ends with main. Use the stage-zero boundary so
             # adding callbacks never moves a root frame into std.net.
             root_end = next(i for i, (fn, _) in enumerate(slots, 1) if fn == "main")
@@ -2677,12 +2684,14 @@ int test_runner(void) {
 def partial_examples(tmp, args):
     source = (ROOT/"examples/partial.c100").read_text()
     probe(tmp, args, "partial", source, example_budget, "c100_run")
-    # File callbacks dominate the combined scratch high-water mark.
-    # Retain independent exact TCP and UDP thresholds and rollback
-    # one cell below each requirement.
-    assert source.count("i32 main()") == 1 and source.count("file_lifetime(budget);") == 1
-    tcp = source.replace("file_lifetime(budget);", "")
-    probe(tmp, args, "partial_tcp", tcp, lambda f: example_budget(f, transport="tcp"), "c100_run")
+    # Keep each independent high-water mark under test even if the
+    # deepest callback chain changes after a library edit.
+    assert source.count("i32 main()") == 1
+    for transport, case in (("tcp", "lifetime"), ("server", "server_lifetime"), ("file", "file_lifetime")):
+        text = source.replace("i32 main()", "i32 full_example()")
+        text += "\ni32 main(){" + case + "(net.Budget{until:20,timer:0});return 0;}\n"
+        probe(tmp, args, "partial_"+transport, text,
+              lambda f: example_budget(f, transport=transport), "c100_run")
     udp = source.replace("i32 main()", "i32 full_example()")
     udp += "\ni32 main(){datagram_lifetime();return 0;}\n"
     probe(tmp, args, "partial_udp", udp, lambda f: example_budget(f, transport="udp"), "c100_run")

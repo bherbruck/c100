@@ -47,6 +47,40 @@ void datagram_lifetime() {
     pair.bind_client=bind_server;
     #check(net.with_datagrams(pair)==-5);
 }
+i64 handle(i64 peer,i64 until,i64 timer) {
+    #check(peer==12 && until==20 && timer==0);
+    return 0;
+}
+i64 reject_peer(i64 peer,i64 until,i64 timer){return -32;}
+i64 positive_peer(i64 peer,i64 until,i64 timer){return 1;}
+i64 no_peer(i64 peer,i64 until,i64 timer){#check(false);return -5;}
+i64 no_accept(i64 key){#check(false);return -5;}
+i64 exhausted(i64 key){return -24;}
+
+void server_lifetime(net.Budget budget) {
+    auto server=net.Server{clock:clock,wait:wait,accept:open_peer,close:close_key,handle:handle};
+    auto ok=net.serve(server,4,3,budget);
+    #check(ok.count==3 && ok.error==0);
+    server.close=close_failure;
+    auto closed=net.serve(server,4,1,budget);
+    #check(closed.count==0 && closed.error==-4);
+    server.handle=reject_peer;
+    #check(net.serve(server,4,1,budget).error==-32);
+    server.handle=positive_peer;
+    #check(net.serve(server,4,1,budget).error==-5);
+    server.handle=no_peer;
+    server.close=no_close;
+    server.accept=accept;
+    #check(net.serve(server,4,1,budget).error==-5);
+    server.accept=exhausted;
+    #check(net.serve(server,4,1,budget).error==-24);
+    server.accept=no_accept;
+    #check(net.serve(server,0,1,budget).error==-9);
+    #check(net.serve(server,4,0,budget).error==0);
+    #check(net.serve(server,4,1,net.Budget{until:7,timer:0}).error==-110);
+    #check(net.serve(server,4,1,net.Budget{until:20,timer:9}).error==-125);
+}
+
 void lifetime(net.Budget budget) {
     auto io=net.Tcp{clock:clock,wait:wait,connected:connected,accept:open_peer};
     auto endpoints=net.Endpoints{listen:open_listener,connect:open_client,close:close_key,exchange:exchange};
@@ -118,6 +152,7 @@ i32 main() {
     auto budget=net.deadline(driver,13,0);
     #check(budget.until==20);
     lifetime(budget);
+    server_lifetime(budget);
     file_lifetime(budget);
     datagram_lifetime();
     auto tcp=net.Tcp{clock:clock,wait:wait,connected:connected,accept:accept};
