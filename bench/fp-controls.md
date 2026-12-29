@@ -1,5 +1,55 @@
 # Strict floating-point control checks
 
+## Where public calls spend CPU time
+
+A Linux x86-64 run of [0.179](../docs/0.179.md) split thread CPU
+time into user and system time. The 512-point checked body took
+**1.77× C17**. The same work through the public transactional adapter
+took **5.29×**. Both measurements use full O2. The private test bridge
+bypasses ABI validation and rollback and is unsuitable as a public API.
+
+| Input | C17 µs | Checked body µs | Public µs | Public / C17 | Public system share | Minor faults per public call |
+|---|---:|---:|---:|---:|---:|---:|
+| One point | 1.105 | 1.100 | 9.906 | 8.96× | 61.2% | 1 |
+| 512 points | 5.191 | 9.197 | 27.469 | 5.29× | 42.2% | 7 |
+| 8,192 faces | 309.474 | — | 892.308 | 2.88× | 12.7% | 137 |
+| 8,192 faces, first index invalid | 2.252 | — | 151.072 | 67.09× | 58.4% | 137 |
+
+Each public call incurred one minor fault per 4 KiB staging page
+in every retained batch. The C17 and private controls incurred none.
+No run recorded a major fault. Both mesh inputs have identical view
+sizes. A bad first index still pays for the whole private mapping,
+even though the solver returns before doing any geometry.
+
+For 512 points, all three copy loops already use vector loads and
+stores on this build. Measure mapping and publication separately
+before tuning the copies. For a valid large mesh, most time stays in
+user space. Reducing system time alone looks insufficient to reach
+the 618.948 µs target. Check indexing and arithmetic in the solver too.
+System time includes all kernel work on the thread. This experiment
+cannot charge it all to specific syscalls or page faults.
+
+### Measurement details
+
+The [samples](fp-controls.json) under `system_cost_0_179` record the
+compiler digest, versions and counts per batch. Build geometry with
+the public, body and C17 paths of [fp_controls.py](fp_controls.py).
+Use its public and C17 paths for mesh. Run the geometry and mesh
+fixtures in table order on CPU 2 with three warmups and 31 measured
+rounds per fixture. Shuffle the listed paths each round with
+`Random(582).sample` using C17, body if available, then public as the
+starting order. Prepare fresh geometry buffers or reset the mesh
+outside each timed batch. Check every status, then verify complete
+results and guard words outside the timer. The Python call is included.
+
+Times are medians of the per-call thread CPU times in each batch.
+For each batch, bracket the thread timer with Linux `getrusage` for
+`RUSAGE_THREAD`. The system share divides the sum of system deltas
+by the sum of user and system deltas over the retained rounds. These
+counters have different granularity from the thread clock. Their
+combined totals differed from it by at most 2.5% on this run.
+Other jobs shared the machine. Treat the split as approximate.
+
 ## Sharing a check with private helpers
 
 In 0.178 the public mesh solver checks floating-point controls **once
