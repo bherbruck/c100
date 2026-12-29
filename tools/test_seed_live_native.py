@@ -3343,17 +3343,92 @@ i32 main(){return tick(41);}
         check(args, nested)
 
 
+def unused_async_reload(exe, source, tools):
+    """An uninstantiated declaration has no code, handle or task state."""
+    from test_seed_generics import UNUSED_ASYNC
+    base = UNUSED_ASYNC
+    source.write_text(base)
+    changed = base.replace("unresolved(x)", "unresolved(x+1)")
+    bad = changed.replace("return await child;", "return await child+;")
+    used = changed.replace("42", "dormant::<i32>(42)")
+    concrete = changed.replace("i32 main", "async i32 run(){return 44;} i32 main")
+    compiled = native(exe, source, tools)
+    with loan_session(compiled) as ask:
+        row = ask("status")
+        assert row["native"] and row["semantic_checked"] == row["native_emitted"] == 1, row
+        assert ask("handle main")["handle"] == "@1"
+        for hidden in ("handle dormant", "call dormant", "call @2"):
+            assert ask(hidden)["error"] == "unknown function"
+        source.write_text(changed)
+        row = ask("reload 1")
+        assert row["ok"] and row["revision"] == 2, row
+        assert row["native_reused"] == 1 and row["native_emitted"] == 0, row
+        for text, code in ((bad, "E0100"), (used, "E0700"), (concrete, "E0700")):
+            source.write_text(text)
+            cold, = batch(compiled, "", 1)
+            row = ask("reload 2")
+            assert not row["ok"] and row["revision"] == 2 and row["diagnostics"] == cold["diagnostics"], row
+            assert row["diagnostics"][0]["code"] == code, row
+            assert ask("call @1")["value"] == 42
+        source.write_text(changed.replace("dormant<T>", "dormant<T,U>"))
+        assert ask("reload 2")["error"] == "incompatible interface"
+        assert ask("call @1")["value"] == 42
+        source.write_text(changed.replace("42", "43"))
+        assert ask("reload 2")["revision"] == 3
+        assert ask("call @1")["value"] == 43
+
+    edit = source.with_suffix(".candidate")
+    source.write_text(base)
+    edit.write_text(base.replace("42", "43"))
+    report, = batch([exe, "--bench-native", source, edit, tools["C100_LLC"], tools["C100_LD"]],
+                    "call 1 0\ncall main\n")
+    assert report["engine"] == "standalone-native" and report["results"] == [42,43], report
+    assert report["totals"]["semantic_checked"] == report["totals"]["native_emitted"] == 1, report
+
+    # Only a concrete root gets a callable slot. The locked dependency
+    # is still part of the snapshot, even for a template-only edit.
+    with tempfile.TemporaryDirectory(dir=source.parent) as td:
+        root = Path(td)
+        pins = root / "locks"
+        pins.mkdir()
+        source_text = "module client;import pending;i32 main(){return pending.value();}"
+        (root / "main.c100").write_text(source_text)
+        dep = root / "pending.c100"
+        dep.write_text(base.replace("i32 main()", "pub i32 value()"))
+        grants = [exe, root, source.parent, pins, tools["C100_LLC"], tools["C100_LD"]]
+        shell = ["/bin/sh", "-c"]
+        args = [*shell, 'exec "$1" --live-project-native-locked "$5" "$6" 3< "$2" 4< "$3" 5< "$4"',
+                "session", *grants]
+
+        def issue():
+            lock = command([*shell, 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                            "pin", *grants])
+            (pins / "main.c100.lock").write_bytes(lock)
+
+        issue()
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            assert ask("handle dormant")["error"] == "unknown function"
+            dep.write_text(changed.replace("i32 main()", "pub i32 value()"))
+            row = ask("reload 1")
+            assert row["revision"] == 1 and row["diagnostics"][0]["code"] == "E0304", row
+            assert ask("call main")["value"] == 42
+            issue()
+            row = ask("reload 1")
+            assert row["ok"] and row["revision"] == 2 and row["native_reused"] == 2, row
+            dep.write_text("module pending;pub async T dormant<T>(T x){return x;}"
+                           "async i32 run(){return await dormant::<i32>(42);}"
+                           "pub i32 value(){return 43;}")
+            issue()
+            row = ask("reload 2")
+            assert row["revision"] == 2 and row["diagnostics"][0]["code"] == "E0700", row
+            assert ask("call main")["value"] == 42
+
+
 def generic_reload(exe, source, tools):
     """Reorder, remove and restore private slots under unchanged public callers."""
     from test_seed_native import ZERO
-    from test_seed_generics import UNUSED_ASYNC
-
-    # Accepting an uninstantiated async body at check time cannot
-    # introduce task declarations into the native live profile.
-    source.write_text(UNUSED_ASYNC)
-    refused, = batch(native(exe, source, tools), "", 1)
-    assert not refused["ok"] and refused["revision"] == 0, refused
-    assert refused["diagnostics"][0]["code"] == "E0700", refused
+    unused_async_reload(exe, source, tools)
     generic_callback_reload(exe, source, tools)
 
     base = """module tuples;

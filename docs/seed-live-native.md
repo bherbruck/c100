@@ -181,7 +181,12 @@ If an alternative holds an array of tagged values, each inner slot
 includes its own discriminant and space for its larger alternative.
 A rejected recursive layout or conflicting loan on reload leaves the
 previous generation callable.
-Tasks, async callbacks, async templates and foreign code are outside this profile.
+An unused async template is checked for syntax and has no native slot
+or public handle. Editing its body can reuse unchanged synchronous code.
+Changing a locked import still requires a new pin. A concrete async
+declaration, an async specialization, an async callback or foreign
+code remains outside this profile. A failed reload leaves earlier
+handles bound to the running generation.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
