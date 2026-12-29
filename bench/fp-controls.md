@@ -561,3 +561,41 @@ Both workloads run their complete output and guard checks before
 timing. Each row has three warmup batches and 31 measured pairs with
 randomized order using seed 846. The runner verifies buffers after
 each batch. Timing is separate from CI correctness checks.
+
+## Live native workers
+
+We compared the 0.193 stream compiler with the activation-local check
+on Linux x86-64 using LLVM 19 and GNU ld. The benchmark captures the
+actual module and call packet submitted by each compiler, checks
+against the VM and rebuilds the worker at the shipping `llc -O=0`.
+Each sample launches a fresh worker for 250,000 iterations of binary64
+addition and multiplication followed by a checked integer conversion.
+The expected result is 500001. We discard one warm-up pair, randomize
+the order within each pair and measure child CPU and elapsed time
+including process startup. Builds and tracing are outside the timer.
+
+| Pairs | CPU | Median worker CPU (ms), before → after | Median elapsed (ms), before → after |
+| ---: | ---: | ---: | ---: |
+| 31 | 2 | 73.882 → 72.284 | 91.370 → 78.370 |
+| 51 | 1 | 73.547 → 72.319 | 82.752 → 82.922 |
+
+The two runs reduced median CPU time by 2.2% and 1.7%. Other builds
+shared the host. Elapsed results varied too much to claim a wall time
+improvement. Text grew from 10,430 to 10,494 bytes and the object grew
+from 19,432 to 19,496 bytes. The loop now needs one control probe in
+place of 500,001. The per-instruction fuel debits, operand stack traffic
+and calls to checked runtime helpers remain. This measures operation
+execution in a live worker and excludes publication and client latency.
+
+[Raw samples](fp-live.json) can be reproduced with both stream compilers,
+`strace`, LLVM, GNU binutils and an allowed CPU number.
+
+```sh
+python3 bench/fp_controls.py --live /old/bin/c100-ir --stream /new/bin/c100-ir \
+    --cpu 2 --rounds 31 --json /tmp/live.json
+```
+
+A separate test instruments the worker at O0 and O2. It counts probes
+on taken and skipped branches and across nested calls, enables
+flush-to-zero at a chosen probe and checks the exact failing span.
+The timing runs use the original worker code.

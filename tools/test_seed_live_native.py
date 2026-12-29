@@ -361,6 +361,96 @@ def propagated_float_reload(exe, source, tools):
             assert ask("call main")["value"] == 43
 
 
+def fp_worker(exe, source, tools, commands):
+    log = source.with_suffix(".fp-trace")
+    args = [shutil.which("strace"), "-f", "-qq", "-xx", "-s", "1048576",
+            "-e", "trace=pwrite64", "-o", log, *native(exe, source, tools)]
+    results = batch(args, commands)[1:]
+    assert results == batch([exe, "--live", source], commands)[1:]
+    writes = [bytes.fromhex(raw.replace("\\x", "")) for raw in
+              re.findall(r'pwrite64\(\d+, "([^"]*)", ', log.read_text())]
+    module, startup, *packets = writes
+    assert not any(startup) and len(packets) == len(results)
+    return module, packets, results
+
+
+def live_fp_controls(exe, source, tools):
+    """Count real probes in a replay of the emitted worker and its requests."""
+    import struct
+
+    text = """module controls;
+i32 identity(i32 n){return n;}
+i32 fold(i32 n){
+    if(n==0){return 0;}
+    f64 x=1.0;
+    if(n<0){return cast<i32>(cast<f64>(1/(n+1)));}
+    while(n>0){x=(x+2.0)*1.0;n=n-1;}
+    return cast<i32>(x);
+}
+i32 both(i32 n){
+    f32 y=cast<f32>(n);
+    i32 m=identity(n);
+    if(m==1){return cast<i32>(y+3.0);}
+    return cast<i32>(y-2.0);
+}
+i32 nested(i32 n){
+    f64 y=cast<f64>(n);
+    i32 m=fold(n);
+    return cast<i32>(y+cast<f64>(m));
+}
+"""
+    source.write_text(text)
+    commands = "call fold 0\ncall fold 40\ncall fold -1\ncall both 1\ncall both 9\ncall nested 5\nquit\n"
+    module, packets, results = fp_worker(exe, source, tools, commands)
+    assert module.count(b"%fpReady = alloca i1") == 3
+    # Use the unused last argument of these one-argument packets to
+    # induce FTZ at probe K. Keep the actual control reads and guards.
+    hook = b"define i1 @fpEnv() {\n"
+    report = b"  call void @write(i64 1, ptr %a, i64 16)"
+    assert module.count(hook) == module.count(report) == 1
+    module = module.replace(hook, b"""@probes = internal global i32 0
+@badControl = internal constant i32 40832
+define i1 @fpEnv() {
+  %prior = load i32, ptr @probes
+  %count = add i32 %prior, 1
+  store i32 %count, ptr @probes
+  %stop = load i32, ptr getelementptr (i32, ptr @request, i32 192)
+  %bad = icmp eq i32 %count, %stop
+  br i1 %bad, label %fault, label %probe
+fault:
+  call void asm sideeffect "ldmxcsr ($0)", "r,~{memory}"(ptr @badControl)
+  br label %probe
+probe:
+""").replace(report, b"  call void @write(i64 1, ptr @probes, i64 4)\n"+report)
+    obj, worker = source.with_suffix(".fp.o"), source.with_suffix(".fp")
+
+    def run(index, fault=0):
+        packet = packets[index]
+        assert len(packet) == 193*4 and not any(packet[-4:])
+        reply = subprocess.run([worker], input=packet[:-4]+struct.pack("<i", fault),
+                               check=True, capture_output=True, timeout=5)
+        return struct.unpack("<5i", reply.stdout)
+
+    for level in (0, 2):
+        subprocess.run([tools["C100_LLC"], "-filetype=obj", f"-O={level}", "-o", obj, "-"],
+                       input=module, check=True, timeout=15)
+        subprocess.run([tools["C100_LD"], "-o", worker, obj], check=True, timeout=15)
+        for i, (expected, value) in enumerate(((0, 0), (1, 81), (0, None), (2, 4), (2, 7), (3, 16))):
+            count, code, a, b, c = run(i)
+            assert count == expected, (i, count)
+            if value is None:
+                assert code == -2 and run(i, 1) == (count, code, a, b, c)
+            else:
+                assert code > 0 and c == value == results[i]["value"]
+        for i, k, owner, site in ((1, 1, "fold", "x+2.0"), (3, 2, "both", "y+3.0"),
+                                 (4, 2, "both", "y-2.0"), (5, 2, "fold", "x+2.0"),
+                                 (5, 3, "nested", "cast<f64>(m)")):
+            count, code, start, end, fn = run(i, k)
+            pos = text.index(site)-text.index("i32 "+owner+"(")
+            assert (count, code, start, end) == (k, -14, pos, pos+len(site)), (i, k, start, end, fn)
+
+
+
 def floating(exe, source, tools):
     """Cross-check rounded cells, ordinary traps and the scalar packet."""
     from test_seed_float_native import fixtures
@@ -5042,6 +5132,7 @@ def exercise(exe, folder, tools):
     published_effects(exe, source, tools)
     captures(exe, source, tools)
     capture_reload(exe, source, tools)
+    live_fp_controls(exe, source, tools)
     floating(exe, source, tools)
     enum_values(exe, source, tools)
     tagged(exe, source, tools)

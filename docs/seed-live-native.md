@@ -137,6 +137,17 @@ builds. Arithmetic NaNs are canonical. A fused multiply-add rounds once.
 A failed integer conversion traps with `T0009`. An incompatible floating
 environment traps with `T0014`. Neither trap advances step state.
 
+Each live native activation tests MXCSR and the x87 control word on
+the first executed operation requiring strict controls, after its
+operands and fuel debit. A skipped path cannot trap. The successful
+check covers later operations and loop iterations in the same frame.
+Direct and indirect calls, parallel maps, allocation and release clear
+readiness. Each callee and each worker starts with its own unchecked
+frame. No bit survives a return, a new invocation or a reload. This
+relies on the closed guest instruction set and its control-preserving
+runtime helpers. A future operation that may change the controls must
+also invalidate readiness. See the [worker measurements](../bench/fp-controls.md#live-native-workers).
+
 ### Borrowed views
 
 For a borrowed view, save the following module and try `call tick 41`.

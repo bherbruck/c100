@@ -17107,7 +17107,12 @@ void nativeInstruction(i32 pc,i32 s) {
     i32 arg = io_get(VM_ARG,pc);
     i32 t = io_get(VM_SITE,pc);
     /* pc */ irText(12784); irNum(pc); /* :\n */ irText(1338);
+    // Every PC can be entered by a backedge or a short-circuit jump.
+    // Keep readiness in this activation, never in a revision or worker.
+    irFpJoin();
     nativeTick(t);
+    if ((op==VM_CALL || op==VM_INVOKE || op==VM_MAP || op==VM_ALLOC || op==VM_FREE) &&
+        io_get(NATIVE_NAMES,IR_FP_STATE)>0) { irFpBarrier(); }
     if (op==VM_MAP) { nativeMap(pc); return; }
     if (op == VM_RETURN) {
         if (io_get(VM_FRAME,LIVE_BORROW_OWNER)==s) { /* call void @unlend(i32 %depth)\n */ irText4(7265361395332100323,2939086041532686368,8422178951854332393,169192); }
@@ -17186,6 +17191,24 @@ void nativeInstruction(i32 pc,i32 s) {
     nativePC(next);
 }
 
+// Avoid emitting a stack slot for integer-only workers. This scan is
+// only a size optimization. An unrecognized operation still probes.
+bool nativeFpFrame(i32 pc) {
+    while (io_get(VM_OP,pc)!=VM_RETURN) {
+        i32 op=io_get(VM_OP,pc);
+        if (op==VM_FLOAT) { return true; }
+        if (op==VM_BINARY || op==VM_UNARY) {
+            i32 t=io_get(VM_SITE,pc);
+            if (floatType(valueType(t)) ||
+                (op==VM_BINARY && floatType(valueType(io_get(LEFT,t)))) ||
+                (kind(t)==CAST && floatType(valueType(io_get(RIGHT,t))))) { return true; }
+        }
+        if (op==VM_MAP) { pc=pc+2; }
+        pc=pc+1;
+    }
+    return false;
+}
+
 void nativeFunction(i32 s) {
     i32 count = io_get(ARITY,s);
     if (count > 64) { reject(700,s); }
@@ -17215,6 +17238,11 @@ void nativeFunction(i32 s) {
             /* define void @fn */ irText2(8064965270285431524,3807086391913); irNum(id); /* (i32 %depth, i32 %a, i32 %b) nounwind comdat {\n */ irText6(8127749562200552616,2684367060838593652,7082615833379739233,7985972268028891177,2371575279789854820,1403);
         }
     }
+    set(NATIVE_NAMES,IR_FP_STATE,0);
+    if (nativeFpFrame(io_get(VM_ADDR,s))) {
+        irFpFrame();
+        set(NATIVE_NAMES,IR_FP_STATE,1);
+    }
     //|  %localsp = call ptr @guestsp(ptr @sp)
     //|  %localowner = call ptr @guestowner(ptr @owner)
     irBlob(13866710295182673665,8102984417563611337,8004025360208597212,15855769206695947895,2818966160,0,0,0,0,0,0,0);
@@ -17239,6 +17267,7 @@ void nativeFunction(i32 s) {
         pc = pc+1;
     }
     nativeInstruction(pc,s);
+    set(NATIVE_NAMES,IR_FP_STATE,0);
     save(SOURCE_BASE,0);
     /* }\n */ irText(1405);
 }
@@ -40093,6 +40122,10 @@ void irStore(i32 name, i32 ty, i32 root, bool fresh) {
 // Magnitude two means the current continuation is already checked.
 const i32 IR_FP_STATE = TOKEN_CELLS-1;
 
+void irFpFrame() {
+    /* %fpReady = alloca i1\nstore i1 false, ptr %fpReady\n */ irText6(2374403118409200421,2360888404450234429,2363206177122326761,3227901595417581801,5972222986778654752,2939760869);
+}
+
 void irFpJoin() {
     i32 state = io_get(NATIVE_NAMES,IR_FP_STATE);
     if (state == 2 || state == -2) { set(NATIVE_NAMES,IR_FP_STATE,state/2); }
@@ -42747,6 +42780,7 @@ void irFloatEnv(i32 t) {
     // Other profiles keep it private to the current function frame.
     bool reuse = !liveMode() && reg(TASK_RUNTIME)==0 && reg(POLLING)==0 && !irTransform();
     i32 state = io_get(NATIVE_NAMES,IR_FP_STATE);
+    if (liveMode()) { reuse=state>0; }
     if (reuse && (state == 2 || state == -2)) { return; }
     i32 ready = 0;
     if (reuse && state >= 0) {
@@ -44520,7 +44554,7 @@ void irFinishFrame() {
         /* %fpReady = getelementptr i32, ptr %api, i64 2\n */ irText6(2374403118409200421,7911614186138488893,3734191726917400421,7010560455828051506,3621124682503894256,10);
     }
     if (!irApi() && io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
-        /* %fpReady = alloca i1\nstore i1 false, ptr %fpReady\n */ irText6(2374403118409200421,2360888404450234429,2363206177122326761,3227901595417581801,5972222986778654752,2939760869);
+        irFpFrame();
     }
     set(NATIVE_NAMES,IR_FP_STATE,0);
     if (irTransform()) { /* %needed = add i64 0,  */ irText3(4413970936864798501,2335357517877031072,529968); irNum(io_get(NATIVE_NAMES,1)+1); irByte(10); }
