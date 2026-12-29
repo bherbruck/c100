@@ -15,6 +15,7 @@ import test_compress as compression
 import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
+from test_seed_ownership import THIN_SLOTS
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -718,15 +719,43 @@ i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
 """
 
 
-def dispatch_budget(frames):
+SLOT_DISPATCH = """module dispatch;
+type Op = fn(slice_mut<u8> out, i32 n) -> i32 #requires(n >= 0);
+struct Driver { Op call; };
+i32 set_byte(slice_mut<u8> out, i32 n) #requires(n >= 0) {
+    out[0] = 17; #check(n != 1);
+    return 42;
+}
+i32 descend(slice_mut<u8> out, i32 n) #requires(n >= 0) {
+    if (n == 0) { out[0] = 19; return 43; }
+    Op again = descend;
+    return (*(&again))(out, n - 1);
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0] = 5;
+    Op[2] table = [set_byte, descend];
+    usize index = cast<usize>(src[0]);
+    auto driver = Driver{call: descend};
+    auto slot = &mut driver.call;
+    *slot = table[index];
+    table[0] = descend;
+    i32 n = 256 + cast<i32>(src[1]);
+    if (src[0] == 0) { n = cast<i32>(src[1]); }
+    if (src[1] == 2) { n = -1; }
+    return (*(&*slot))(dst, n);
+}
+"""
+
+
+def dispatch_budget(frames, guarded=False):
     # At depth 511 the last callee fits. One deeper must trap before
     # consuming another frame. A failed call cannot publish earlier writes.
     return """
 int test_runner(void) {
-    const uint8_t input[][2] = {{0,0}, {0,1}, {1,254}, {1,255}, {2,0}};
-    const int traps[] = {0,3,0,11,6};
-    for (size_t i = 0; i < 5; ++i) {
-        size_t needed = ROOT + (i < 2 ? LEAF : i < 4 ? 511*RECURSE : 0);
+    const uint8_t input[][2] = {{0,0}, {0,1}, {1,254}, {1,255}, {2,0}, {0,2}};
+    const int traps[] = {0,3,0,11,6,4};
+    for (size_t i = 0; i < CASES; ++i) {
+        size_t needed = ROOT + (i < 2 || i == 5 ? LEAF : i < 4 ? 511*RECURSE : 0);
         for (size_t n = needed-1; n <= needed; ++n) {
             int32_t result = 81;
             uint8_t dst = 99;
@@ -741,7 +770,8 @@ int test_runner(void) {
     return 0;
 }
 """.replace("ROOT", str(frames["transform_main"]+3)).replace(
-        "LEAF", str(frames["set_byte"])).replace("RECURSE", str(frames["descend"]))
+        "LEAF", str(frames["set_byte"])).replace("RECURSE", str(frames["descend"])).replace(
+        "CASES", "6" if guarded else "5")
 
 
 LOCAL_LOANS = """module local;
@@ -1717,7 +1747,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         caller(tmp, tests, arm, symbol)
         if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation", "typed",
                                             "nested", "parray", "dispatch", "grid", "capture", "borrow",
-                                            "shift", "fill", "local", "places"):
+                                            "shift", "fill", "local", "places", "slot_dispatch"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -1958,6 +1988,19 @@ i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(
         ("E0500", "i32 f(){auto a=[1,2];auto p=&mut a[0];auto q=&*p;a[1]=0;return *q;}"),
         ("E0500", "i32 get(mut i32* a,i32* b){return *a+*b;}"
                   "i32 f(){i32 x=1;auto p=&mut x;return get(&mut *p,&*p);}"),
+        ("E0400", "type F=fn(i32)->i32;void bad(mut F* p,i32 n){*p=fn[n](i32 x)->i32{return x+n;};}"),
+        ("E0400", "type F=fn(i32)->i32;void bad(mut F* p){*p=fn(i64 x)->i32{return 1;};}"),
+        ("E0400", "type F=fn(i32)->i32;void bad(F* p){*p=fn(i32 x)->i32{return x;};}"),
+        ("E0400", "type F=fn(i32)->i32 #noalloc;type G=fn(i32)->i32;"
+                  "void bad(mut F* p){mut G* q=&mut *p;}"),
+        ("E0400", "type F=fn(i32 n)->i32 #requires(n>0);type G=fn(i32 n)->i32 #requires(n>1);"
+                  "void bad(F* p){G* q=&*p;}"),
+        ("E0500", "type F=fn(i32)->i32;void bad(mut F* p){auto q=&*p;"
+                  "auto use=fn[q]()->i32{return (*q)(1);};*p=fn(i32 x)->i32{return x;};auto n=use();}"),
+        ("E0500", "type F=fn(i32)->i32;void both(F* a,mut F* b){}"
+                  "void bad(mut F* p){both(&*p,&mut *p);}"),
+        ("E0500", "type F=fn(i32)->i32;i32 inc(i32 x){return x+1;}void bad(){auto p=&inc;}"),
+        ("E0500", "type F=fn(i32)->i32;F* bad(F* p){return &*p;}"),
         ("E0400", "i32 f(){return parallel_map(1);}"),
         ("E0301", "type F=f32;i32 f(){return missing;}"),
         ("E0500", "i32 f(){i32 n=4;auto op=fn[&n](i32 x)->i32{return x+n;};n=9;return op(2);}"),
@@ -2075,6 +2118,8 @@ def main():
               cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         probe(tmp, args, "grid", GRID, grid_budget)
         probe(tmp, args, "dispatch", DISPATCH, dispatch_budget)
+        probe(tmp, args, "slot_dispatch", SLOT_DISPATCH, lambda f: dispatch_budget(f, guarded=True))
+        probe(tmp, args, "slots", THIN_SLOTS, cross.MAIN.replace("EXPECTED", "42"), "c100_run")
         for name in ("seed_dispatch", "seed_lambdas", "callables"):
             probe(tmp, args, name, (ROOT/"examples"/(name+".c100")).read_text(),
                   cross.MAIN.replace("EXPECTED", "0"), "c100_run")
