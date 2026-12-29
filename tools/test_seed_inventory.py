@@ -2002,6 +2002,65 @@ u64 sign(i64 n){return cast<u64>(n%10);}
                 assert checks[-1]["status"] == "proved", (m, a, b, c)
 
 
+def failed_cast_results(path, compare, cli, zero, traps):
+    source = """module uncertain;
+u8 negative(){u8 d=cast<u8>(-1);return 255-d;}
+u8 high(){u8 d=cast<u8>(256);return 254-d;}
+u64 digit(i32 v){u64 d=cast<u64>(-49);return 18446744073709551615-d;}
+u64 adjacent(i32 v){u64 d=cast<u64>(-49);return 18446744073709551614-d;}
+u8 unrelated(u8 x){u8 d=cast<u8>(-1);return d-x;}
+u8 separate(){u8 x=cast<u8>(-1);u8 y=cast<u8>(-1);return x-y;}
+u8 sibling(){u8 d=cast<u8>(-1);return d+1;}
+i8 signed(){i8 d=cast<i8>(128);return d-1;}
+u8 grouped(bool run,u8 x){if(run){u8 d=cast<u8>(-1);}return x+1;}
+"""
+    path.write_text(source)
+
+    def rows(data, fn):
+        return [g for g in data["obligations"] if g["function"] == fn]
+
+    for flags, mode in (((), "guarded"), (("--strict",), "blocked")):
+        for data in compare(path, *flags, status=int(bool(flags))):
+            graph = data["inventory"]["formulas"]
+            for fn in ("negative", "digit", "high", "adjacent", "unrelated", "separate", "sibling", "signed", "grouped"):
+                *casts, last = rows(data, fn)
+                assert casts and all(c["status"] == "refuted" and c["enforcement"] == mode for c in casts)
+                if fn in ("negative", "digit"):
+                    assert last["status"] == "proved"
+                else:
+                    assert last["status"] == "unknown" and last["enforcement"] == mode
+                root = graph["roots"][last["id"]-1]
+                assert not list(checks.chain(graph, root))
+                if fn == "grouped":
+                    continue
+                # A fresh arbitrary value of the destination type is
+                # the only fact about each failed result. The source
+                # value and other evaluations cannot fix its value.
+                refs = {t["id"] for t in graph["terms"] if t.get("role") == "expression" and
+                        (t["source"]["start"], t["source"]["end"]) in
+                        {(c["start"], c["end"]) for c in casts}}
+                assert len(refs) == len(casts)
+                if fn in ("negative", "digit"):
+                    test = graph["terms"][root["predicate"]-1]
+                    assert test["op"] == "le" and test["args"][0] in refs
+                    atom = graph["terms"][test["args"][0]-1]
+                    assert atom["type"]["name"] == ("u8" if fn == "negative" else "u64")
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"] and not data["refuted"]
+
+    for expr, site in (("negative()", "cast<u8>(-1)"), ("digit(0)", "cast<u64>(-49)")):
+        start = source.index(site)
+        result = traps(source + "i32 main(){return cast<i32>(" + expr + ");}", b"T0009")
+        assert result.strip() == f"T0009 at [{start},{start+len(site)})".encode()
+
+    path.write_text("module uncertain;void f(){u8 x=cast<u8>(-1);u8 y=cast<u8>(-1);#prove(x==y);}")
+    for cc in (cli, zero):
+        r = subprocess.run([cc, "prove", path, "--json"], capture_output=True, timeout=15)
+        assert r.returncode == 1
+        diag, = json.loads(r.stdout)["diagnostics"]
+        assert diag["code"] == "E0700" and path.read_bytes()[diag["start"]:diag["end"]] == b"#prove(x==y);"
+
+
 def entry_guards(path, compare, cli, zero, traps):
     source = """module pre;
 i32 both(i32 x,i32 y) #requires(x>=0 && y>=0){return x;}
@@ -3537,6 +3596,7 @@ def exercise(folder, cli, zero):
         return oracle.stderr
 
     guarded_paths(path, compare, cli, zero, traps)
+    failed_cast_results(path, compare, cli, zero, traps)
     returned_guards(path, compare, cli, zero, traps)
     extra_bounds(path, compare, cli, zero, traps)
     signed_steps(path, compare, cli, zero, traps)
