@@ -226,7 +226,10 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
 void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
-    if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH) && reg(RETRY_SYNTAX)==1) {
+    // Array widths can exceed the materialization budget before the
+    // declaration reaches its initializer. Keep a syntax failure first.
+    if ((code==301 || code==302 || code==400 || id==CAP_POSTFIX_DEPTH ||
+         id==CAP_CELLS_PER_ARRAY) && reg(RETRY_SYNTAX)==1) {
         // A syntax retry resets DEPTH. Keep room for a recovery walk
         // only when the original checker is near the top of its stack.
         if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }

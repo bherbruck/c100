@@ -18,6 +18,34 @@ def run(*argv, status=0):
     return p.stdout
 
 
+def array_syntax(cli, zero):
+    """Parse errors precede array materialization, including in imported bodies."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        entry, dep = root / "main.c100", root / "arrayorder.c100"
+        for body in ("module arrayorder;void f(){/* λ */ i32[16385] a;}",
+                     "module arrayorder;void f(){/* λ */ i32[16385] a=;}",
+                     "module arrayorder;void f(){/* λ */ const u8[16385] a;}",
+                     "module arrayorder;void f(){/* λ */ i32[16385] a=[1,];}",
+                     "module arrayorder;void f(){/* λ */ u8[32768] bytes=;}",
+                     "module arrayorder;void f(){/* λ */ i32[16385] a=[1];return +;}"):
+            for imported in (False, True):
+                entry.write_text("module app;import arrayorder;" if imported else body)
+                dep.write_text(body)
+                source = dep if imported else entry
+                a, b = (json.loads(run(exe, "check", entry, "--json", "--root", root, status=1))
+                        for exe in (zero, cli))
+                assert a == b, (body, a, b)
+                diag, = b["diagnostics"]
+                assert diag["file"] == str(source) and diag["code"] == "E0100", diag
+                if not imported:
+                    p = subprocess.run([cli.with_name("c100-ir"), "--check"], input=entry.read_bytes(),
+                                       capture_output=True, timeout=10)
+                    assert p.returncode == 1 and not p.stdout
+                    assert p.stderr == f'E0100 at [{diag["start"]},{diag["end"]})\n'.encode(), p
+    print("Array syntax and imported failure ordering matched the bootstrap")
+
+
 def resources(cli, zero):
     """Keep the original span and refusal while identifying exhausted storage."""
     stream = cli.with_name("c100-ir")
@@ -3884,6 +3912,7 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
+    array_syntax(args.cli.resolve(), args.zero.resolve())
     resources(args.cli.resolve(), args.zero.resolve())
     local_declarations(args.cli.resolve(), args.zero.resolve())
     pointer_aliases(args.cli.resolve(), args.zero.resolve())
