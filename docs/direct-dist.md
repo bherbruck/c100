@@ -1638,11 +1638,13 @@ and installed standard modules. Positive inventory time budgets are
 unavailable. The ordinary inventory keeps runtime guards on optional
 unknowns. It does not issue a certificate.
 
-One reporting difference remains for a file such as
-`module simple; i32 zero(){return 0;}`. A zero budget sets `timeout`
-in the standalone report even when no proof query runs. The bootstrap
-sets it only when the verifier consults the exhausted budget. Both
-report zero obligations and exit successfully for this example.
+A zero budget sets the JSON `timeout` flag and adds `(timeout)` to the
+text summary only when the verifier consults the exhausted budget.
+For example, `module simple; i32 zero(){return 0;}` reports zero
+obligations and `"timeout":false`. A branch or a precondition can
+require a decision even when no obligation is emitted. Unsupported
+predicates also consult the budget and retain their own classification.
+The flag describes the analysis of the entire graph, including imports.
 
 Omit `--json` on an entry or file proof for a line per obligation, with
 its source location, verdict and enforcement, followed by totals. A

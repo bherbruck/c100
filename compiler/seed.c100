@@ -28147,6 +28147,7 @@ const i32 IV_LOOP=22;
 const i32 IV_PLACE=23;
 const i32 IV_INLINE_DEPTH=39;
 const i32 IV_AT_EXIT=40;
+const i32 IV_QUERIED=41;
 i32 iv(i32 i) { return io_get(VM_FRAME,i); }
 void ivSet(i32 i,i32 n) { set(VM_FRAME,i,n); }
 i32 ivInc(i32 i,i32 maximum) {
@@ -28156,6 +28157,14 @@ i32 ivInc(i32 i,i32 maximum) {
     return n;
 }
 void ivTick() { i32 ignored=ivInc(IV_BUDGET,2000000); }
+
+// The timeout flag records budget use. A generated obligation
+// consults the budget even for an unsupported predicate. Branch, tag and
+// consistency decisions can consult it without generating any obligation.
+// Keep reporting separate from all analysis and enforcement decisions.
+bool ivReportedTimeout() {
+    return ivExpired() && (iv(IV_GOALS)!=0 || iv(IV_QUERIED)!=0);
+}
 
 // Definitions store the name, module, event interval, obligation and
 // exit counts, and the recognized ordered quotient (if any).
@@ -30409,6 +30418,7 @@ i32 ivExpr(i32 t,i32 depth) {
         if (op==PAUSE) { ivSet(IV_NOW,-1); }
         if (op==ALLOC || op==SCOPED) { ivGuard(t,IV_ALLOC,0); }
         if (op==63) {
+            ivSet(IV_QUERIED,1);
             i32 saved=iv(IV_CHAIN);
             i32 test=0;
             i32 incoming=iv(IV_PRUNE);
@@ -30480,6 +30490,7 @@ i32 ivExpr(i32 t,i32 depth) {
     i32 previous=iv(IV_CHAIN);
     i32 dead=iv(IV_PRUNE);
     if (op==AND || op==OR) {
+        ivSet(IV_QUERIED,1);
         // Preserve the known side of a conjunction/disjunction. An
         // unsupported operand becomes an unconstrained, fresh boolean.
         if (x==0) { x=ivNew(IV_VAR,-8,a,BOOL,iv(IV_OWNER)); }
@@ -30904,6 +30915,7 @@ void ivAnalyze(i32 f) {
     i32 q=io_get(ARITY,s-1);
     while (q!=0) {
         if (kind(q)==REQUIRES) {
+            ivSet(IV_QUERIED,1);
             i32 test=ivExpr(io_get(LEFT,q),0);
             if (!ivExpired() && ivContradiction(test)) {
                 ivRecord(q,q,IV_EMPTY,test,0,0);
@@ -30968,6 +30980,7 @@ void ivAnalyze(i32 f) {
             continue;
         }
         if (op==IV_MATCH) {
+            ivSet(IV_QUERIED,1);
             ivFork();
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));
@@ -31044,6 +31057,7 @@ void ivAnalyze(i32 f) {
         ivSet(IV_PLACE,0);
         ivSet(IV_REQUIRED,0);
         if (op==IF || op==WHILE) {
+            ivSet(IV_QUERIED,1);
             ivFork();
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));
@@ -31728,11 +31742,12 @@ void ivTextReport() {
     irNum(iv(64+IV_PROVED)); /*  proved,  */ irText(2331056114058967072);
     irNum(iv(64+IV_UNSUPPORTED)+iv(64+IV_OPEN)+iv(64+IV_TIMEOUT)); /*  unknown,  */ irText2(3232985843765066400,32);
     irNum(iv(64+IV_FAILED)); /*  refuted */ irText(56743215391930656);
-    if (ivExpired()) { /*  (timeout) */ irText2(8425037735927813152,41); }
+    if (ivReportedTimeout()) { /*  (timeout) */ irText2(8425037735927813152,41); }
     irByte(10);
 }
 
 void ivReport() {
+    ivSet(IV_QUERIED,0);
     i32 i=1;
     while (i<=iv(IV_FNS)) { ivAnalyze(i); i=i+1; }
     if (textEntry()) { ivTextReport(); return; }
@@ -31743,7 +31758,7 @@ void ivReport() {
     // report can exceed the command planner's input limit.
     if (io_mode()==INV_STRICT && ivNamedReport() && io_async(-2,0)==49 && iv(IV_BLOCK)==0) {
         /* ],"obligationVersion":1,"strict": */ irText4(7048035999156835933,7631291489579693300,8423571211728500591,2002236536050); ivBool(ivStrict());
-        /* ,"timeout": */ irText2(8425037735927812396,7458); ivBool(ivExpired());
+        /* ,"timeout": */ irText2(8425037735927812396,7458); ivBool(ivReportedTimeout());
         /* ,"goals": */ irText(4198990265089380652); irNum(iv(IV_GOALS));
         /* ,"symbolic": */ irText2(7627337548884136236,954723); ivCount(0);
         /* ,"guarded": */ irText2(7263061097034928428,7458); irNum(iv(IV_GUARD));
@@ -31755,7 +31770,7 @@ void ivReport() {
     i=1;
     while (i<=iv(IV_GOALS)) { ivSep(i); ivReportGoal(i); i=i+1; }
     /* ],"strict": */ irText2(8414878697062438493,7458); ivBool(ivStrict());
-    /* ,"timeout": */ irText2(8425037735927812396,7458); ivBool(ivExpired());
+    /* ,"timeout": */ irText2(8425037735927812396,7458); ivBool(ivReportedTimeout());
     /* ,"proved": */ irText2(2506701479815680300,58); irNum(iv(64+IV_PROVED));
     /* ,"unknown": */ irText2(7993818380318363948,7458); irNum(iv(64+IV_UNSUPPORTED)+iv(64+IV_OPEN)+iv(64+IV_TIMEOUT));
     /* ,"refuted": */ irText2(7263131570167124268,7458); irNum(iv(64+IV_FAILED));

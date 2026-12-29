@@ -491,6 +491,59 @@ def entry_diagnostics(cli, zero, trace):
                        cli.parent.parent, status=2)
 
 
+def zero_budget_queries(cli, zero):
+    """Consulting the verifier budget and emitting proof rows are distinct."""
+    root = work / "zero budget"
+    root.mkdir()
+    path = root / "main.c100"
+    for body, queried, analysis in (
+            ("i32 zero(){return 0;}", False, None),
+            ("bool cmp(i32 a){return a<5;}", False, None),
+            ("#pure i32 id(i32 a){return a;}i32 f(){return id(1);}", False, None),
+            ("void implicit(){} void f(){implicit();}", False, None),
+            ("async i32 f(){await yield_now();return 1;}", False, None),
+            ("i32 f(i32 a)#requires(a>=0){return a;}", True, None),
+            ("i32 f(bool b){if(b){return 1;}return 0;}", True, None),
+            ("void f(bool b){while(b){break;}}", True, None),
+            ("bool f(bool b){return false && b;}", True, None),
+            ("bool f(bool b){return b || true;}", True, None),
+            ("i32 f(Option<i32> p){match(p){Some(x)=>{return x;}None=>{return 0;}}}", True, None),
+            ("Option<i32> f(Option<i32> p){i32 q=p?;return Some(q);}", True, None),
+            ("void f(){auto p=alloc(1);free(p);}", True, "unsupported"),
+            ("type Op=fn(i32)->i32;i32 f(Op op){return op(1);}", True, "unsupported"),
+            ("#terminates void f(){}", True, "timeout"),
+            ("void f(){#prove(true);}", True, "timeout")):
+        path.write_text("module probe;" + body)
+        flags = ("prove", path, "--timeout", "0")
+        status = int(analysis == "timeout")
+        direct = report(cli, *flags, "--json", status=status, offline=False)
+        ref = report(zero, *flags, "--json", status=status)
+        assert direct["timeout"] is ref["timeout"] is queried, body
+        for key in ("diagnostics", "proved", "unknown", "refuted"):
+            assert direct[key] == ref[key], (body, key)
+        expected = [] if analysis is None else [analysis]
+        for result in (direct, ref):
+            assert [g["analysis"] for g in result["obligations"]] == expected, body
+        assert sites(direct) == sites(ref) and occurrences(direct) == occurrences(ref)
+        assert run(cli, *flags, status=status) == run(zero, *flags, status=status), body
+
+    # The decision accumulates across functions and modules. A different
+    # budget on the same locked graph must still produce an ordinary report.
+    leaf = root / "leaf.c100"
+    pins = work / "budget pins"
+    path.write_text("module demo;import leaf;i32 main(){return leaf.pick(1);}")
+    leaf.write_text("module leaf;i32 private_id(i32 a)#requires(a>0){return a;}"
+                    "pub i32 pick(i32 a){return a;}")
+    run(zero, "lock", "--project", root, "--entry", "-o", pins)
+    args = ("prove", "--project", root, "--entry", "--locked", pins)
+    for options in (("--timeout", "0"), ()):
+        current = report(cli, *args, *options, "--json")
+        ref = report(zero, *args, *options, "--json")
+        assert current["timeout"] is ref["timeout"] is bool(options)
+        assert current["obligations"] == ref["obligations"] == []
+        assert run(cli, *args, *options) == run(zero, *args, *options)
+
+
 def strict_expired_files(cli, zero, trace):
     """A file inventory may combine strict and zero budget without a main."""
     root = work / "strict file limits"
@@ -513,8 +566,8 @@ def strict_expired_files(cli, zero, trace):
     # A completed inventory without blocked obligations is successful.
     path.write_text("module library; i32 zero(){return 0;}")
     clean = report(cli, "prove", path, *flags, "--json", quiet=True)
-    assert clean["strict"] and not clean["obligations"]
-    assert run(cli, "prove", path, *backward).startswith(b"0 proved, 0 unknown, 0 refuted")
+    assert clean["strict"] and not clean["timeout"] and not clean["obligations"]
+    assert run(cli, "prove", path, *backward) == run(zero, "prove", path, *backward)
 
     leaf, pin = root / "leaf.c100", root / "reviewed.lock"
     leaf.write_text("module leaf;pub i32 add(i32 a){return a+1;}")
@@ -986,6 +1039,7 @@ if __name__ == "__main__":
         work = Path(folder)
         finite_domains(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_inputs(opts.cli.resolve(), opts.zero.resolve())
+        zero_budget_queries(opts.cli.resolve(), opts.zero.resolve())
         strict_expired_files(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
