@@ -429,7 +429,8 @@ jobs:
           python3 tools/test_seed_transform_native.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100
           python3 bench/pipeline.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --check
           python3 bench/geometry.py --standalone build/c100-ir-linux-x86_64/bin/c100 --stage0 build/c100 --check --points 128
-          python3 bench/map_scaling.py --stream "$direct" --standalone-only --calls 2 --check
+          # Use only the configured absolute tool paths, even on runners with LLVM aliases.
+          PATH= "$(command -v python3)" bench/map_scaling.py --stream "$direct" --standalone-only --calls 2 --check
           python3 bench/mesh_views.py --standalone build/c100-ir-linux-x86_64/bin/c100 --standalone-only --check
           python3 bench/alloc.py --standalone build/c100-ir-linux-x86_64/bin/c100 --standalone-only --check
           python3 bench/text.py --standalone build/c100-ir-linux-x86_64/bin/c100 --standalone-only --check
