@@ -46,16 +46,18 @@ fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A fixed array can itself be the element of another array or a view.
 A record can contain inline arrays, including arrays of records
 with their own array fields. The checker allows 1,023 logical cells
-per stored record and 1,024 per stored fixed array. An unused record or
+per stored record and 2,048 per stored fixed array. An unused record or
 tag declaration can contain larger scalar and thin callback arrays
 up to the target address limit. The checker validates every field and
 alternative, including the discriminant, without allocating LLVM storage
 for the layout. Arrays of records still have the stored array limit.
 Each byte counts as one logical cell. A record containing a full
 1,024-byte array exceeds the stored record limit even before adding
-other fields. The checker charges each copied cell and one identifier
-against the function's
-1,024 temporary slots and each captured value against the closure's
+other fields. The checker charges an identifier and one slot per
+copied cell against the function's 1,024 temporary slots. Synchronous
+one-dimensional `u8` temporaries use their packed width, rounded up
+separately for each array. A 2,048-byte copy takes 257 temporary slots.
+Captured values retain their full logical cost against the closure's
 256-cell budget.
 
 In the private direct layout, `u8` arrays store consecutive bytes.
@@ -117,8 +119,9 @@ checked C100 function validates a positive word count before multiplying
 by eight. The owner ceiling is 1,055 words, enough for the largest
 materializable 1,023-cell record plus 32 tag cells. The independent
 type, temporary and nesting limits still apply. The compiler supplies
-the same private width for allocation and release, including byte arrays
-packed into words. Even an empty record uses a physical word.
+the same private width for allocation and release. A 2,048-byte
+array requires 256 words. Larger non-byte array parameters remain
+subject to the full temporary budget when initializing an owner. Even an empty record uses a physical word.
 
 Programs with owners also embed [`ownerStorage`](../tools/pack-ir.c100).
 Each executable has one page-aligned 4,096-byte zero-initialized bank,

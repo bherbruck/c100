@@ -98,13 +98,13 @@ def resources(cli, zero):
 
         def arrays_refused(body, token, cells):
             d = check(body)
-            capacity(d, "cells-per-array", 1024, cells)
+            capacity(d, "cells-per-array", 2048, cells)
             raw = src.read_bytes()
             lo = raw.rindex(token)
             hi = lo+len(token)
             assert d == dict(code="E0200", severity="error", file=str(src), start=lo, end=hi,
-                             resource="cells-per-array", limit=1024, requested=cells,
-                             message=f"Exceeded cells per array (limit 1024, requested {cells})")
+                             resource="cells-per-array", limit=2048, requested=cells,
+                             message=f"Exceeded cells per array (limit 2048, requested {cells})")
             proof = json.loads(run(cli, "prove", src, "--json", status=1))
             assert proof["diagnostics"] == [d] and "inventory" not in proof
             graph = json.loads(run(cli, "check", entry, "--root", src.parent, "--json", status=1))
@@ -113,29 +113,37 @@ def resources(cli, zero):
             for mode in ("--check", "--print-result", "--interpret"):
                 p = subprocess.run([stream, mode], input=raw, capture_output=True, timeout=10)
                 assert (p.returncode, p.stdout, p.stderr) == (1, b"", expected), (mode, p)
-            # Known capacity gap beyond 1024 cells. Keep the independent
+            # Known capacity gap beyond 2048 cells. Keep the independent
             # C99 acceptance visible even when the standalone limit fires.
-            if cells <= 2048:
+            if cells <= 4096:
                 assert json.loads(run(zero, "check", src, "--json"))["ok"]
 
         arrays_ok("void f(u8[257] a){}")
         arrays_ok("struct Pair{u8 a;u8 b;}; void f(Pair[129] a){}")
-        for count in (256, 511, 512, 513, 768, 769, 1023, 1024):
+        for count in (256, 511, 512, 513, 768, 769, 1023, 1024, 1025, 1280, 1536, 1793, 2048):
             arrays_ok(f"void f(u8[{count}] a){{}}")
         arrays_ok("struct Pair{u8 a;u8 b;}; void f(Pair[256] a){}")
-        for count in (1025, 1280, 1536, 2**60 - 1):
+        for count in (2049, 2304, 3072, 2**60 - 1):
             arrays_refused(f"void f(u8[{count}] a){{}}", b"u8", count)
-        for count in (257, 512):
+        for count in (257, 512, 513, 768, 1024):
             arrays_ok(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}")
-        for count in (513, 768):
+        for count in (1025, 1536):
             arrays_refused(f"struct Pair{{u8 a;u8 b;}}; void f(Pair[{count}] a){{}}", b"Pair", count*2)
-        # A full-width parameter needs no temporary. A literal also
-        # needs its destination identifier, exhausting the independent cap.
+        # Parameters require no temporary. Standalone synchronous byte arrays
+        # pack eight elements per slot. Other arrays retain logical charges.
         arrays_ok("u8 f(u8[1024] a){return a[1023];}")
         arrays_ok("type Row=u8[512];type Grid=Row[2];void f(Option<Grid> a){}")
         values = ",".join(["42"] * 1023)
         arrays_ok("type A=u8[1023]; A f(){return [" + values + "];}")
-        capacity(check("type A=u8[1024]; A f(){return [" + values + ",42];}"))
+        arrays_ok("type A=u8[1024]; A f(){return [" + values + ",42];}")
+        capacity(check("type A=u16[1024]; A f(){return [" + values + ",42];}"))
+        arrays_ok("type A=u8[2048]; A f(){return [" + values + ",42," + values + ",42];}")
+        arrays_ok("type A=u8[2048];type B=Option<A>;type C=Result<u16,B>;void use(C x){}")
+        # Each of four unaligned copies is rounded independently.
+        arrays_ok("void f(u8[2040] x){auto a=x;auto b=x;auto c=x;auto d=x;}")
+        capacity(check("void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}"),
+                 slots, 1024, 1028)
+        capacity(check("async void f(u8[1024] x){auto a=x;}"))
         assert check(f"void f(u8[{2**60}] a){{}}")["code"] == "E0400"
         capacity(check("void f(" + ",".join(f"u8 v{i}" for i in range(65)) + "){}"),
                  "parameters-per-function", 64, 65)
@@ -155,9 +163,9 @@ def resources(cli, zero):
         check(rows, status=0)
         arrays_ok(rows + "void use(Grid x){}")
         arrays_ok(rows.replace("129", "256") + "void use(Grid x){}")
-        for count in (257, 512):
+        for count in (257, 512, 513, 768, 1024):
             arrays_ok(rows.replace("129", str(count)) + "void use(Grid x){}")
-        for count in (513, 768):
+        for count in (1025, 1536):
             wider = rows.replace("129", str(count))
             check(wider, status=0)  # Declaring an alias does not materialize it.
             arrays_refused(wider + "void use(Grid x){}", b"Grid", count*2)
@@ -168,7 +176,7 @@ def resources(cli, zero):
                    for item in symbols)
         arrays_ok(aliases + "struct Box{Big v;};")
         for use in ("void take(Alias v){}", "type Take=fn(Big)->void;"):
-            capacity(check(aliases + use), "cells-per-array", 1024, 2**60 - 1)
+            capacity(check(aliases + use), "cells-per-array", 2048, 2**60 - 1)
         # Enclosing layouts must retain the full width and rank. In
         # particular, no truncated payload may reach either runtime.
         declarations = (
@@ -203,7 +211,7 @@ def resources(cli, zero):
         # Keep the last valid program live after either failed edit.
         for edit, resource, limit, requested in (
                 (at_limit.replace("void f", "i32 main") + "return 0;}", slots, 1024, 1025),
-                ("void f(u8[1025] a){} i32 main(){return 0;}", "cells-per-array", 1024, 1025)):
+                ("void f(u8[2049] a){} i32 main(){return 0;}", "cells-per-array", 2048, 2049)):
             check("i32 main(){return 42;}", status=0)
             with subprocess.Popen([stream, "--live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, env={"PATH": ""}) as child:

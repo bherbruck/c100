@@ -315,9 +315,9 @@ i32 main(){{
     yield "wide_limit", text, 42
     yield "wide_guard", text.replace("tail[1]=42;", "a[512]=1/0;"), ("T0006", "a[512]")
 
-    # The same low byte can represent four different lengths. Keep all
-    # four aliases in one module, then borrow, mutate and release a
-    # highest-band value. No access mode can lose the upper length bits.
+    # Retain the first four lengths with the same low byte. Keep the
+    # aliases in one module, then borrow, mutate and release a
+    # fourth-band value. No access mode can lose the upper length bits.
     yield "upper_owner", f"""module upper;
 type Small=u16[1];
 type First=u16[257];
@@ -474,6 +474,47 @@ i32 main(){{
 """, 42
 
 
+def packed_arrays():
+    # All eight lengths have the same low byte. Keep the high three
+    # bits across by-value copies, pointer ranks and a final partial word.
+    yield "packed_copies", f"module copies;i32 main(){{u8[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}", 42
+    ranks = "".join(f"type R{i}=u8[{1+i*256}];usize n{i}(R{i}* p){{return (*p).len;}}" for i in range(8))
+    values = ",".join(str(i % 256) for i in range(1793))
+    yield "packed_owner", f"""module owned;
+{ranks}
+void change(mut R7* p){{
+    auto tail=view_mut(*p,1791,1793);
+    #check(tail[0]==255 && tail[1]==0);
+    tail[1]=42;
+}}
+i32 main(){{
+    own R7* p=alloc([{values}]);
+    #check(n7(&*p)==1793);
+    change(&mut *p);
+    auto code=cast<i32>((*p)[1792]);
+    free(p);
+    return code;
+}}
+""", 42
+    # Equal widths in the tag cache and the old declaration-only marker
+    # must not cause a cycle. Keep distinct adjacent layouts in one unit.
+    values = ",".join(str(i % 256) for i in range(2048))
+    source = f"""module packed;
+type A=u8[2048];
+type Tag=Result<A,u8>;
+void accept(Option<Tag> value){{}}
+A copy(A x){{x[2047]=42;return x;}}
+i32 main(){{
+    A a=[{values}];
+    A b=copy(a);
+    #check(a[2047]==255 && b.len==2048);
+    return cast<i32>(b[2047]);
+}}
+"""
+    yield "packed_value", source, 42
+    yield "packed_guard", source.replace("x[2047]=42", "x[2048]=1/0"), ("T0006", "x[2048]")
+
+
 def cases():
     yield from scoped_arrays()
     yield from wide_arrays()
@@ -485,6 +526,7 @@ def cases():
 
 def array_fixtures():
     yield from nested_arrays()
+    yield from packed_arrays()
     yield "copy", COPY, 42
     yield "widths", widths(), 42
     yield "tables", tables(), 42
@@ -578,7 +620,10 @@ def rejection(folder, env):
         ("E0200", f"i32 main(){{i32 n=0;i32[512] a=[{','.join(['n']*512)}];auto b=a;return 42;}}"),
         ("E0400", f"i32 main(){{u16[257] a={table(257)};u16[1] b=a;return 42;}}"),
         ("E0500", f"i32 main(){{u16[512] a={table(512)};auto p=&a;a[511]=1;return cast<i32>((*p)[0]);}}"),
-        ("E0200", f"i32 main(){{u8[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
+        ("E0200", f"i32 main(){{u16[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
+        ("E0200", "void f(u8[2041] x){auto a=x;auto b=x;auto c=x;auto d=x;}i32 main(){return 42;}"),
+        ("E0400", "type A=u8[769];type B=u8[1793];void f(A* p){}void g(B* p){f(p);}i32 main(){return 42;}"),
+        ("E0200", "void f(u8[2049] x){} i32 main(){return 42;}"),
     )):
         src.write_text("module unsupported; " + decl)
         run(ZERO, "check", src, status=int(code in ("E0400", "E0401", "E0500", "E0600")))

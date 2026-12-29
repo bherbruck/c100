@@ -850,7 +850,7 @@ def wide_frames(folder, exe):
 
 def layouts(exe):
     # Preserve the self-hosted layout budgets and whole-record loans.
-    array_requests = {text: cells for _, text, cells in record_arrays() if cells > 1024}
+    array_requests = {text: cells for _, text, cells in record_arrays() if cells > 2048}
     for code, text in [
         ("E0200", deep(33)),
         ("E0400", TAG_FLOW.replace("Err(8)?", "None?")),
@@ -870,7 +870,7 @@ def layouts(exe):
         assert expected.startswith(code.encode() + b" at ["), expected
         if text in array_requests:
             cells = array_requests[text]
-            assert expected.endswith(f"Exceeded cells per array (limit 1024, requested {cells})\n".encode()), expected
+            assert expected.endswith(f"Exceeded cells per array (limit 2048, requested {cells})\n".encode()), expected
         assert command([exe, "--interpret"], text.encode(), 1) == expected
 
 

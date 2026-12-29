@@ -2232,17 +2232,19 @@ every condition test. Proof-only expressions never run.
 Enums, records and fixed arrays have value semantics. Arguments,
 assignments and returns copy the whole value. The interpreter accepts
 up to 64 fields per record, 32 levels of nested records, 1,023 scalar
-slots per stored record and 1,024 per fixed array. [Unused record
+slots per stored record and 2,048 per fixed array. [Unused record
 declarations](../compiler/README.md) can describe larger layouts within
 the target address range. Fields occupy consecutive
 slots in declaration order. Even an empty record occupies one slot.
 A record containing a `u8[256]` and a flag occupies 257 slots, so one
 such record fits in an array. Changing the buffer to `u8[512]` produces
-a 513-slot record. One such record fits in an array. Two would require
-1,026 slots, so the standalone compiler reports `E0200` for
+a 513-slot record. Three such records fit in an array. Four require
+2,052 slots, so the standalone compiler reports `E0200` for
 `cells-per-array`. Each array inside a record must also fit independently.
-A 1,024-cell array parameter fits, but creating a temporary copy would
-exceed the separate 1,024-slot limit by at least one identifier.
+A `u16[2048]` parameter fits, but a temporary copy would exceed
+the separate 1,024-slot limit. Synchronous `u8[2048]` copies cost
+256 temporary slots plus one identifier each. The interpreter reserves
+the full 2,048 cells for each copy on its value stack.
 For a nested array the limit covers the entire value, including all
 rows. With `type Row=i32[3]; type Table=Row[2];`, a table uses six slots.
 Each index has its own bounds check. Assigning `auto row=a[1];` copies
@@ -2255,7 +2257,7 @@ array aliases can describe up to 256 dimensions and `2^60 - 1` cells.
 The compiler checks layout arithmetic even if no value is ever stored.
 For example,
 `struct Row { u8[2] bytes; bool valid; };` uses three slots, so an array
-of 170 rows fits and an array of 171 exceeds the limit. Aliases retain
+of 682 rows fits and an array of 683 exceeds the limit. Aliases retain
 the same layout and enum identity.
 
 Pass

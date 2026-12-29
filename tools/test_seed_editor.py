@@ -716,16 +716,16 @@ def graph_session(driver, folder, zero, trace):
                 other = {"uri": (workspace / "limit.c100").as_uri()}
                 regression = "module demo; void f(u8[257] a){}"
                 c.open(other["uri"], regression)
-                for version, count in enumerate((512, 513, 768, 769, 1024, 1025, 257), 2):
+                for version, count in enumerate((512, 513, 768, 769, 1024, 1025, 2048, 2049, 257), 2):
                     text = regression.replace("257", str(count))
                     c.change(other["uri"], version, text)
                     issues = c.diagnostics(other["uri"], version)
                     if direct:
                         assert c.request("textDocument/diagnostic", textDocument=other)["items"] == issues
                     symbols = c.request("textDocument/documentSymbol", textDocument=other)
-                    if direct and count > 1024:
+                    if direct and count > 2048:
                         assert issues == [dict(code="E0200", severity=1, source="c100", range=span(text, "u8"),
-                                              message=f"Exceeded cells per array (limit 1024, requested {count})")]
+                                              message=f"Exceeded cells per array (limit 2048, requested {count})")]
                         assert not symbols
                     else:
                         # Known gap: stage zero accepts the larger arrays too.

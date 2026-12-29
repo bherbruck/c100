@@ -527,6 +527,17 @@ def sequences(exe, source, tools):
             start = text.encode().index(span.encode())
             assert (value["trap"], value["start"], value["end"]) == (code, start, start+len(span.encode()))
 
+    # Packed temporary accounting does not reduce the logical width of
+    # guest frames. Both engines must trap at the same recursive call.
+    for width in (1025, 2048):
+        values = ",".join(["0"] * width)
+        text = (f"module stack; type Big=u8[{width}]; i32 f(Big xs,bool yes){{return f(xs,yes);}}"
+                f"i32 main(){{return f([{values}],true);}}")
+        source.write_text(text)
+        failure, = compare("call main\nquit\n")
+        site = text.index("f(xs,yes)")
+        assert (failure["trap"], failure["start"], failure["end"]) == ("T0010", site, site+len("f(xs,yes)"))
+
     # A borrowed destination can survive a call or a successful '?',
     # while propagation discards the descriptor and the partial sum.
     source.write_text("""module arrays;
