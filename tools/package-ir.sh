@@ -431,6 +431,34 @@ printf 'ok\n' | cmp - "$work/receipt" >&2 || fail "missing catalog verification"
     5< "$work/catalog.lock" > "$work/catalog.json" || fail "strict library proof failed"
 [ -s "$work/catalog.json" ] || fail "empty library proof report"
 
+# Rebuild the library as a single locked unit without a process entry.
+# Compare compiler outputs before sending either one to the backend.
+if [ -n "$self" ]; then
+    for generation in stage2 stage3; do
+        base=$work/catalog-$generation
+        "$work/$generation" --inventory-strict-locked < "$work/catalog.c100" \
+            3< "$work/examples" 4< "$work" 5< "$work/catalog.lock" \
+            > "$base.json" 2> "$base.err" || fail "strict library proof failed $generation"
+        [ ! -s "$base.err" ] && cmp "$work/catalog.json" "$base.json" >&2 ||
+            fail "self-rebuild mismatch $generation library proof"
+        "$work/$generation" --project-locked-emit-llvm < "$work/catalog.c100" \
+            3< "$work/examples" 4< "$work" 5< "$work/catalog.lock" \
+            > "$base.ll" 2> "$base.err" || fail "library lowering failed $generation"
+        [ ! -s "$base.err" ] && [ -s "$base.ll" ] ||
+            fail "self-rebuild mismatch $generation library IR"
+    done
+    cmp "$work/catalog-stage2.ll" "$work/catalog-stage3.ll" >&2 ||
+        fail "self-rebuild mismatch library IR"
+    for generation in stage2 stage3; do
+        base=$work/catalog-$generation
+        "$llc" -filetype=obj -O=2 -o "$base.o" - < "$base.ll"
+        [ -f "$base.o" ] && [ ! -L "$base.o" ] && [ -s "$base.o" ] ||
+            fail "missing library object $generation"
+    done
+    cmp "$work/catalog-stage2.o" "$work/catalog-stage3.o" >&2 ||
+        fail "self-rebuild mismatch library object"
+fi
+
 # Recompute a binary64 product with the integer reference evaluator.
 # A neighboring output word must fail even though the input pair and
 # claimed bound are unchanged. Neither probe uses host floating point.

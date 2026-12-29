@@ -2720,6 +2720,12 @@ refuted obligation blocks publication, including a failure in an unused
 private function. The inventory covers symbolic safety, separately
 from certificate replay and numerical accuracy. The offline audit
 checks that the verifier read each staged standard module.
+During self-rebuild, stages 2 and 3 independently replay strict proof
+checking and emit LLVM IR over the same locked catalog. Each must read
+every staged module exactly once per operation. Both reports must match
+the candidate compiler’s report. The adapter compares the complete IR,
+then runs llc on each copy and compares object bytes before publication.
+These are temporary library objects. Neither is linked into a program.
 Packaging and self-rebuild require the exact top-level list of
 `std/*.c100` sources in the adapter. Hidden names including `.c100`
 itself and symlinked inputs are rejected. The adapter checks the
