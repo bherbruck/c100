@@ -235,6 +235,9 @@ compare_module() {
 # The adapter still compares complete streams, including diagnostics.
 compare_replay() {
     mode=$2
+    # Keep each lock until its own compiler has consumed it on fd 5.
+    result=out
+    case $1 in G|N|S) result=pin ;; esac
     printf '%s' "$1" >> "$work/replay"
     for generation in stage2 stage3; do
         status=0
@@ -242,6 +245,10 @@ compare_replay() {
             G|N|S)
                 "$work/$generation" "$mode" < "$work/$fixture" \
                     3< "$work/${fixture%/*}" 4< "$work" \
+                    > "$work/$generation.pin" 2> "$work/$generation.err" || status=$? ;;
+            g|n|s)
+                "$work/$generation" "$mode" < "$work/$fixture" \
+                    3< "$work/${fixture%/*}" 4< "$work" 5< "$work/$generation.pin" \
                     > "$work/$generation.out" 2> "$work/$generation.err" || status=$? ;;
             *)
                 "$work/$generation" "$mode" < "$work/$fixture" \
@@ -255,7 +262,7 @@ compare_replay() {
         # Compare every nonempty stream. Two readable empty regular files
         # already agree, without a separate process.
         printf '%s' "$status" >> "$work/replay"
-        for part in out err; do
+        for part in "$result" err; do
             stream=$work/$generation.$part
             [ -f "$stream" ] && [ ! -L "$stream" ] && [ -r "$stream" ] ||
                 fail "self-rebuild mismatch $fixture $mode $part"
@@ -283,10 +290,18 @@ compare_cases() {
                 printf '%s\000' "$fixture" >> "$work/replay"
                 compare_replay T --tokens
                 case $fixture in
-                    examples/network/secure.c100) compare_replay S --linux-loopback-tls-lock ;;
-                    examples/network/frames.c100) compare_replay G --lock-project ;;
-                    examples/network/*) compare_replay N --linux-loopback-lock ;;
-                    examples/*) compare_replay G --lock-project ;;
+                    examples/network/secure.c100)
+                        compare_replay S --linux-loopback-tls-lock
+                        compare_replay s --linux-loopback-tls-project-locked ;;
+                    examples/network/frames.c100)
+                        compare_replay G --lock-project
+                        compare_replay g --project-locked-emit-llvm ;;
+                    examples/network/*)
+                        compare_replay N --linux-loopback-lock
+                        compare_replay n --linux-loopback-project-locked ;;
+                    examples/*)
+                        compare_replay G --lock-project
+                        compare_replay g --project-locked-emit-llvm ;;
                 esac ;;
         esac
     done

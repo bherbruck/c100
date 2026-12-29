@@ -4153,6 +4153,9 @@ i32 rebuildReplay() {
                     if (scheduleText(network,3501182218995)>=0) { grant=83; }
                 }
                 p=replayPair(p,grant,0);
+                // The corresponding lowercase mode must emit LLVM
+                // from the verified lock under the same grants.
+                p=replayPair(p,grant+32,0);
             }
             if (p<0) { return 2; }
         }

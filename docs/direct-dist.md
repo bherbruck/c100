@@ -3145,20 +3145,28 @@ fail if a trap returns normally, a rejected program produces LLVM,
 or a successful translation emits nothing. The installed test command
 also checks the interpreter's actual values, diagnostic codes and spans.
 
-Both stages also check the 37 packaged examples and compare the complete
-project locks. A lock includes the entry and its resolved dependencies.
-The 33 ordinary checks include the shared frames library. Three examples
-use the Linux loopback profile and one uses loopback TLS. Lock generation
-does not open sockets or load the TLS provider. The offline audit counts
-the 59 standard module reads and three local frames imports per stage.
-It rejects unexpected imports, writes and unsafe path resolution.
+Both stages generate locks for all 37 packaged examples. Each stage
+uses its own lock to generate LLVM, including for libraries without an
+entry point. The adapter compares the complete locks and the emitted
+modules before either stage can publish. The planner requires both
+outputs in the right order under the same profile. The 33 ordinary
+examples include the shared frames library. Three examples use the
+Linux loopback profile and one uses loopback TLS. This step opens no
+sockets and loads no TLS provider.
+
+For each stage the offline audit expects 59 standard module reads and
+three local frames imports during locking. Lowering must repeat those
+reads under the same profiles. The separate library compilation must
+read all 25 standard modules in one process. The audit rejects extra
+imports, duplicate reads, writes and unsafe path resolution.
 
 On the 97-source package, the original replay phase used 899 successful
 process launches. A single C100 verdict replaces 175 status comparisons.
 The adapter skips `cmp` for pairs of empty, readable regular files.
 Every nonempty pair still goes through `cmp`. This reduced the same
-work to 532 launches. The 37 new example comparisons bring the total
-to 643, including the shell, 424 compiler runs and 37 lock comparisons.
+work to 532 launches. Lock comparisons brought the total to 643.
+Adding the locked LLVM comparisons brings it to 754, including the
+shell, 498 compiler runs and 74 comparisons for the examples.
 To check the count, trace
 `execve` with `strace -f` for the `compare_cases` block and its verdict
 in [package-ir.sh](../tools/package-ir.sh). Count successful launches,
