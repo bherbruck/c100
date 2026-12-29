@@ -30708,8 +30708,12 @@ i32 ivExpr(i32 t,i32 depth) {
                 return ivNew(IV_VAR,-4,ignored,ty,a);
             }
         }
-        if (op==46 && kind(a)==ID && recordType(valueType(a)) && integerWidth(ty)!=0 &&
-            iv(IV_OWNER)==iv(IV_CONTEXT)) { return ivNew(IV_VAR,-10,t,ty,t); }
+        // Each field read has a fresh value of its declared type, even
+        // in a specialized helper. Never equate two reads or infer the
+        // contents of the argument from the caller's record literal.
+        if (op==46 && kind(a)==ID && recordType(valueType(a)) && integerWidth(ty)!=0) {
+            return ivNew(IV_VAR,-10,t,ty,iv(IV_OWNER));
+        }
         if (op==LENGTH && arrayType(valueType(a))) { return ivNumber(arrayLength(valueType(a))); }
         if (op==LENGTH && sliceType(valueType(a))) { return ignored; }
         return 0;
@@ -31735,9 +31739,9 @@ void ivReportTerm(i32 i) {
             ivSource(ivFn(f,1),ivTerm(i,5),ivTerm(i,5));
             /* ,"container": */ irText2(7985875715284848940,122206565); irNum(b);
         } else {
-            // An inlined condition has the caller's term namespace
-            // but its expression still belongs to the callee's file.
-            if (a== -8) { ivSource(ivFn(ivTerm(i,5),1),b,b); }
+            // An inlined condition or field read has the caller's term
+            // namespace but its expression belongs to the callee's file.
+            if (a== -8 || a== -10) { ivSource(ivFn(ivTerm(i,5),1),b,b); }
             else { ivSource(ivFn(f,1),b,ivTerm(i,5)); }
         }
         if (a>=0) { /* ,"input": */ irText(4198994976398004524); irNum(a); }

@@ -1563,6 +1563,41 @@ i32 loop(bool call,i32 t){
             assert run.stderr.strip() == b"T0001 at [%d,%d)" % (g["start"], g["end"])
 
 
+def specialized_fields(path, compare, cli, zero):
+    # Separate calls retain distinct atoms and the helper's module.
+    dep = path.with_name("coords.c100")
+    dep.write_text("""module coords;
+pub struct Pair { i32 x; i32 y; };
+pub Pair diff(Pair p,Pair q){return Pair{x:p.x-q.x,y:p.y-q.y};}
+""")
+    path.write_text("""module sample;
+import coords;
+type Pair=coords.Pair;
+i32 first(Pair a,Pair b){auto d=coords.diff(a,b);auto e=coords.diff(a,b);return e.x;}
+i32 bad(){return first(Pair{x:2147483647,y:0},Pair{x:-1,y:0});}
+""")
+    for flags, state in (((), "guarded"), (("--strict",), "blocked")):
+        direct, reference = compare(path, *flags, status=int(bool(flags)))
+        for data in (direct, reference):
+            goals = data["obligations"]
+            assert Counter(g["function"] for g in goals) == {"first": 4, "diff": 2}
+            assert all(g["analysis"] == "inconclusive" and g["origin"] == "coords"
+                       and g["enforcement"] == state for g in goals)
+        caller = next(g["functionId"] for g in direct["obligations"] if g["function"] == "first")
+        graph = direct["inventory"]["formulas"]
+        fields = [v for v in graph["terms"] if v.get("role") == "field" and
+                  v["functionId"] == caller and v["source"]["module"] == "coords"]
+        assert len({v["id"] for v in fields}) == 8
+        src = dep.read_bytes()
+        assert Counter(src[v["source"]["start"]:v["source"]["end"]] for v in fields) == {
+            b"p.x": 2, b"q.x": 2, b"p.y": 2, b"q.y": 2}
+    start = src.index(b"p.x-q.x")
+    for cc in (cli, zero):
+        run = subprocess.run([cc, "eval", path, "bad"], capture_output=True, timeout=15)
+        assert run.returncode == 101 and run.stderr.strip() == b"T0001 at [%d,%d)" % (start, start + 7)
+    dep.unlink()
+
+
 def record_return_calls(path, compare, cli, zero):
     # Only the checked field expressions specialize. A projected record
     # field remains opaque, and the body keeps its own guarded occurrence.
@@ -1920,6 +1955,7 @@ def exercise(folder, cli, zero):
         return native, ref
 
     private_snapshots(folder/"snapshots.c100", compare, cli, zero)
+    specialized_fields(folder/"fields.c100", compare, cli, zero)
     shifted_branches(folder/"shift.c100", compare, cli, zero)
     record_return_calls(folder/"records.c100", compare, cli, zero)
     guarded_calls(folder/"guarded.c100", compare)

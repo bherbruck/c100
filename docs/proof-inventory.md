@@ -78,6 +78,13 @@ helper's own context. The inventory does not infer field values from
 the record or specialize an effectful helper. Async calls and early
 propagation remain separate.
 
+Each integer field read from a named record has a fresh variable of
+the field's declared type. When `p.x - q.x` is checked in a specialized
+call, these variables belong to the caller's formula graph. Their
+source spans still refer to the helper's module. Repeating the call
+creates new variables, even for the same arguments. A type range alone
+cannot establish that an arbitrary signed subtraction fits.
+
 A `#terminates` caller can also follow nested unannotated scalar helpers after
 the [termination pass](../compiler/README.md) checks the complete acyclic
 graph. The inventory follows at most 32 return expressions along a chain.
@@ -566,7 +573,9 @@ lost 25 at occurrences with fewer visits. All 48 excess visits in
 the ordinary source model and does not show a reachable runtime fault.
 
 The standalone checker kept the same 10,239 occurrences and verdicts.
-Only six occurrences appear exclusively in stage
+Fresh field variables reduced unsupported checks from 329 to 223.
+The 66 restored record checks above now have inconclusive predicates
+and remain guarded. Only six occurrences appear exclusively in stage
 zero, four in `visitModules` and two in `jsonEarlier`. The standalone-only
 count rose from 162 to 171, including 37 in `vmRun`. No common occurrence
 was proved by one checker and refuted by the other.
