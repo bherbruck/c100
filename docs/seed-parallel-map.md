@@ -708,6 +708,15 @@ out-of-byte cells fail before the open. Both successful and failed
 opens are reported to the watcher. The platform adapter retains the
 directory-mode gate, raw word and byte access, and the syscalls.
 
+The compiler-only `//+exec` block launches the pinned native compiler,
+linker and live images. The child redirects input and output, marks all
+descriptors above 2 close-on-exec and grants the prior object on 3 only
+for a relocatable merge. Setup errors and a returned `execveat` both
+exit the child with status 99. The parent retries an interrupted wait
+for its own child and accepts only a matching PID and a clean exit.
+The host supplies the fixed argument vectors, pinned descriptors and
+the syscall adapters.
+
 Policy function names use a five-byte prefix and an unpadded decimal
 ordinal. The formatter handles 0 through 999. Each group and function
 signature still requires an explicit entry in the packer. The output
