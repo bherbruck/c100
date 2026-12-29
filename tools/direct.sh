@@ -29,6 +29,7 @@ help_text() {
         'c100 mcp [ROOT] | mcp --project DIR [--locked PINS]' \
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 status [--json] | index|status FILE [--bindings] [--root DIR] [--locked PIN]' \
+        'c100 index|status --project DIR [--bindings] [--locked PINS]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 bench --project DIR --replace FROM TO [--locked PINS] [--require-cert NAME[@RULE] CERT | --derive-cert NAME[@RULE]] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 bench FILE --replace FROM TO [--root DIR] [--locked PIN] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
@@ -940,7 +941,22 @@ case $actions in
             { [ "$?" = 1 ] && exit 1; fail 'incomplete certificate scan or tool failure'; }
         exit 0 ;;
     186)
-        if [ -n "$pin" ]; then compile --bindings 1; else compile --bindings 0; fi
+        if [ "$project" = 61 ]; then
+            # Use the editor worker's pinned entry and dependency checks.
+            # Stream its checked report unchanged, keeping stderr separate.
+            exec 6>&1
+            status=0
+            if [ -n "$pins" ]; then
+                reason=$("$bin/c100-ir" --mcp-locked --editor-bindings </dev/null 3<"$root" 4<"$bin/.." 5<"$pins" 2>&1 >&6 6>&-) || status=$?
+            else
+                reason=$("$bin/c100-ir" --mcp-main --editor-bindings </dev/null 3<"$root" 4<"$bin/.." 2>&1 >&6 6>&-) || status=$?
+            fi
+            if [ "$status" = 1 ]; then
+                printf '\000I%s\000' "$reason" | "$bin/c100-plan" --interpret >&2 || fail 'invalid binding diagnostic'
+                exit 1
+            fi
+            [ "$status" = 0 ] && [ -z "$reason" ] || fail 'project index failed'
+        elif [ -n "$pin" ]; then compile --bindings 1; else compile --bindings 0; fi
         exit 0 ;;
     90)
         if [ -n "$pin" ]; then compile --document 1; else compile --document 0; fi
