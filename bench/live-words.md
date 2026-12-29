@@ -70,3 +70,5 @@ done
 The [live tests](../tools/test_seed_live.py) cover unaligned changes,
 every final fragment length, identity hits, failed replacements, shifted
 callers and the four MiB input limit.
+
+See the [256-byte block study](live-blocks.md) for larger compiler edits.
