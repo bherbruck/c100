@@ -170,7 +170,7 @@ toward the layout depth limit of 32 and the 1,023-cell limit per stored
 record. Larger declarations are checked without allocating storage
 and cannot be used as values. This includes record fields and tagged
 alternatives with oversized scalar or thin callback arrays. Each stored
-fixed array occupies at most 1,024 guest cells, counting the full width
+fixed array occupies at most 2,048 guest cells, counting the full width
 of records and nested arrays.
 Tasks, async callbacks, async templates and foreign code are outside this profile.
 There is no automatic interpreter fallback.

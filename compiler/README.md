@@ -340,23 +340,27 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-Each stored fixed array can hold up to 1,024 logical cells. The seed can store
+Each stored fixed array can hold up to 2,048 logical cells. The seed can store
 a record value of up to 1,023 cells. An array counts its length times
 the size of its element.
 A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. An array with one such record fits.
 A record with a `u8[512]` buffer and the same length field costs 513
-cells. A one-element array of this record fits. Two elements require
-1,026 cells. The seed reports `E0200` with `cells-per-array`, a limit
-of 1,024 and a request for 1,026. Stage zero accepts the larger array.
+cells. An array of three such records fits. Four elements require
+2,052 cells. The seed reports `E0200` with `cells-per-array`, a limit
+of 2,048 and a request for 2,052. Stage zero accepts the larger array.
 
-The array and temporary limits are independent. A 1,024-cell parameter
-can be indexed directly. A function returning an array of 1,023 integer
-literals can spend all 1,024 temporary slots on the result, including
-one identifier. A 1,024-element literal needs at least 1,025 slots and
-fails with `temporary-slots-per-function`. Other expressions, retained
-copies and spills can exhaust this budget sooner.
+The array and temporary limits are independent. A 2,048-cell parameter
+can be indexed directly. A synchronous `u8[2048]` temporary takes
+257 slots, one identifier and 256 eight-byte words. Each byte array
+rounds up separately. Other array types, including nested arrays and
+arrays in records, retain their logical charges. An array of 1,023
+`u16` literals uses all 1,024 temporary slots. A `u16[1024]` literal
+requires at least 1,025 and fails with `temporary-slots-per-function`.
+Other expressions, retained copies and spills can exhaust the budget
+sooner. Async temporaries, frame widths in the VM, transform scratch
+and capture limits continue to count one logical cell per byte.
 The checker resolves forward references before enforcing both bounds,
 including arrays inside `Option` and `Result`. Nested arrays use a type
 alias for each inner dimension. For example, `type Row=u8[3];` and
@@ -364,7 +368,7 @@ alias for each inner dimension. For example, `type Row=u8[3];` and
 separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
 its storage. Stored arrays support up to 32 dimensions. The 8,192-entry
 row type table is shared by array types used as elements of arrays or
-slices and element types of arrays with 257 through 1,024 elements.
+slices and element types of arrays with 257 through 2,048 elements.
 For the latter, repeated uses share one entry per element type and
 256-element length band.
 
@@ -1134,7 +1138,9 @@ may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
-each scalar cell in a copied record or array. A slice temporary costs two
+each scalar cell in a copied record or array. A synchronous one-dimensional
+`u8` array temporary uses one slot per eight bytes or fraction thereof
+in addition to its identifier. A slice temporary costs two
 slots. A direct synchronous call to a named function with integer
 or Boolean parameters and result can retire the argument slots once the
 call finishes. All arguments must be nonnegative integer literals,
@@ -1153,7 +1159,7 @@ records each have a separate range of declaration numbers above the
 token positions. Tagged types keep the full introducing token separate
 from the hash chain link. Array IDs store the low eight bits of length
 minus one. Above 256 elements, the interned row pairs the element ID with
-the upper two bits of that length code. The chain link uses the low 14
+the upper three bits of that length code. The chain link uses the low 14
 bits of the second row word, including zero for the end of a chain.
 The lookup compares both keys before reusing a rank. The largest encodable array type ID is 812,670,975, below the first
 slice ID of 900,000,000.

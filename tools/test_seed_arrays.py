@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
 
     # Packing a u8 buffer must retain the entire length, including the
     # partial final word just beyond the original single-byte limit.
-    for n in (257, 512, 513, 768, 769, 1000):
+    for n in (257, 512, 513, 768, 769, 1000, 1025, 1536, 1793, 2048):
         values = ",".join(str(i % 256) for i in range(n))
         path.write_text(f"module limit;type Buf=u8[{n}];i32 main(){{Buf a=[{values}];"
                         f"#check(a.len=={n} && a[{n-1}]=={(n-1)%256});"
@@ -221,6 +221,19 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         ("type Fn=fn(i32)->i32;type Callbacks=Fn[1024];", "Callbacks"),
         ("struct Pair{i32 x;i32 y;};type A=Pair[257];", "A"),
         ("struct Box{Rows r;};type Row=Pair[8];type Rows=Row[33];struct Pair{i32 x;i32 y;};", "Box"),
+        ("type A=i32[1025];", "A"),
+        ("type Row=u8[513];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[1025];", "Callbacks"),
+        ("type A=u8[1025];type T=Option<A>;type P=T*;", "T"),
+        ("type T=Result<i32,u8[1025]>;type U=Result<T,T>;", "U"),
+        ("type T=Option<u8[1025]>;type P=T*;", "P"),
+        ("struct Pair{i32 x;i32 y;};type A=Pair[513];", "A"),
+        ("type A=i32[2048];", "A"),
+        ("type Row=u8[1024];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[2048];", "Callbacks"),
+        ("struct Pair{i32 x;i32 y;};type A=Pair[1024];", "A"),
+        ("type T=Option<u8[2047]>;", "T"),
+        ("type T=Result<u8[2048],u8>;type U=Option<T>;", "U"),
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path)
@@ -230,9 +243,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
     # An unused alias has no storage requirement. Request storage
     # and confirm failure leaves the old binary in place.
     wide = [
-        ("type A=i32[1025];", "A"),
-        ("type Row=u8[513];type Table=Row[2];", "Table"),
-        ("type Fn=fn(i32)->i32;type Callbacks=Fn[1025];", "Callbacks"),
+        ("type A=i32[2049];", "A"),
+        ("type Row=u8[1025];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[2049];", "Callbacks"),
         ("type Fn=fn()->void;type Table=Fn[1152921504606846975];type Alias=Table;", "Alias"),
     ]
     # Wide array metadata must survive enclosing records, both alternatives
@@ -240,10 +253,14 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
     wide += [
         ("type A=u8[1025];struct R{A x;};", "R"),
         ("struct R{u8[1025] x;};type T=Option<R>;", "T"),
-        ("type A=u8[1025];type T=Option<A>;type P=T*;", "T"),
-        ("type T=Result<i32,u8[1025]>;type U=Result<T,T>;", "U"),
         ("type Row=u8[513];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
         ("type Fn=fn(i32)->i32;type A=Fn[1025];type T=Option<A>;struct R{T x;};", "R"),
+        ("type A=u8[2049];struct R{A x;};", "R"),
+        ("struct R{u8[2049] x;};type T=Option<R>;", "T"),
+        ("type A=u8[2049];type T=Option<A>;type P=T*;", "T"),
+        ("type T=Result<i32,u8[2049]>;type U=Result<T,T>;", "U"),
+        ("type Row=u8[1025];type Table=Row[2];struct R{Table x;};struct S{R r;};", "S"),
+        ("type Fn=fn(i32)->i32;type A=Fn[2049];type T=Option<A>;struct R{T x;};", "R"),
     ]
     for decl, name in former + wide:
         path.write_text("module demo; " + decl + " i32 main(){u8[1] a=[42];return cast<i32>(a[0]);}")
@@ -261,9 +278,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         "type T=Option<u8[1025]>;void f(){T x=None;}",
         "type T=Result<i32,u8[1025]>;void f(){T x=Ok(1);}",
         "type T=Option<u8[1025]>;type H=fn(T)->i32;void f(H h){auto x=h(None);}",
-        "type T=Option<u8[1025]>;type P=T*;void f(P a){}",
-        "struct Pair{i32 x;i32 y;};type A=Pair[513];",
-        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[65];struct Pair{i32 x;i32 y;};",
+        "type T=Option<u8[2049]>;type P=T*;void f(P a){}",
+        "struct Pair{i32 x;i32 y;};type A=Pair[1025];",
+        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[129];struct Pair{i32 x;i32 y;};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         # The cold IR also rejects the maximal layout as a parameter.

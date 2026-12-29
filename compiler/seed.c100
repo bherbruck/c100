@@ -1178,7 +1178,7 @@ i32 addressType(i32 access, i32 item) {
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
 
-// Nested sequences and arrays of length 257..1024 carry an interned
+// Nested sequences and arrays of length 257..2048 carry an interned
 // element rank. Both bands lie above primitives and below task IDs.
 // Pointer payloads use these same ranks shifted past the record band.
 // This table follows tag origins in path scratch and outlives block-local
@@ -1247,7 +1247,9 @@ i32 element(i32 k) {
 
 // The wide rank carries the upper bits of length minus one. Keep the
 // storage budget distinct from the containing record's layout budget.
-const i32 ARRAY_CELLS = 1024;
+// Lengths through 2048 use three high bits in an existing interned row.
+// IDs, nested ranks and pointer payloads keep their original bit ranges.
+const i32 ARRAY_CELLS = 2048;
 // The largest standalone record temporary must fit with its identifier.
 // Additional temporaries in the same function still count independently.
 const i32 TEMP_SLOTS = 1024;
@@ -1378,12 +1380,14 @@ i32 internTag(i32 a, i32 b, i32 t) {
     return k;
 }
 
-// A materializable payload costs at most 1024 array cells plus
+// A materializable payload costs at most 2048 array cells plus
 // 32 discriminants. The two larger codes store the heavier alternative
 // of a declaration-only tag. Follow that edge alone on a cache hit, so
 // a shared binary DAG costs at most one depth-bounded walk per edge.
-const i32 LAYOUT_OK = 2048;
-const i32 LAYOUT_ERR = 2049;
+// A full-width array or a tag containing one must never look like a
+// declaration-only cache entry. There are 19 bits above the depth fields.
+const i32 LAYOUT_OK = 4096;
+const i32 LAYOUT_ERR = 4097;
 bool declarationOnly(i32 k) {
     if (largeArray(k)) { return true; }
     if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE) < 0; }
@@ -2392,8 +2396,16 @@ void temp(i32 x) { put(116); num(x); }
 
 i32 declareTemp(i32 k) {
     i32 x = reg(TEMP) + 1;
-    // Charge each copied field against the temporary budget.
-    if (objectTypeID(k)) { x = x + tagCells(k); }
+    // A standalone byte array is contiguous in C and in direct LLVM.
+    // Charge whole eight-byte words, rounding each copy separately.
+    // Records, tags, nested arrays and coroutine spills retain the
+    // conservative logical width. VM and transform frames also charge
+    // their full logical widths independently of this temporary budget.
+    if (arrayType(k) && arrayElement(k)==U8 && reg(POLLING)==0 && !asyncDecl(reg(CURRENT))) {
+        x = x + (arrayLength(k)+7)/8;
+    } else {
+        if (objectTypeID(k)) { x = x + tagCells(k); }
+    }
     if (sliceType(k)) { x = x + 1; }
     if (closure(k)) { x = x + io_get(SYMBOL, -k + 1); }
     if (x > TEMP_SLOTS) { exhausted(at(),CAP_TEMPORARY_SLOTS_PER_FUNCTION,TEMP_SLOTS,x); }
@@ -35663,7 +35675,7 @@ i32 irExtent(i32 k, i32 storage) {
 i32 irCellAddress(i32 k, i32 storage, i32 index) {
     if (sliceType(k)) { storage = irSlicePart(storage,0); }
     // The bounds check uses elements. Scale only after that check,
-    // when the entire checked array layout fits in 1024 cells.
+    // when the entire checked array layout fits in ARRAY_CELLS.
     i32 stride = irCells(element(k));
     if (stride > 1) {
         i32 scaled = irFresh();
@@ -53594,7 +53606,7 @@ void nativeRuntime4() {
 
 // A descriptor stores a checked stack index in the high half and
 // an element count in the low half. Views only narrow a borrowed
-// array. The type checker caps each array at 1024 cells, so offsets
+// array. The type checker caps each array at 2048 cells, so offsets
 // after the full unsigned comparison fit in the guest index type.
 // Forward copies permit extraction from a temporary into its prefix.
 void nativeStorage0() {

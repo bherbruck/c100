@@ -565,7 +565,7 @@ def record_arrays():
     # Exercise the old and new limits through forward declarations,
     # aliases and inactive alternatives in both native and VM tests.
     for i, field in enumerate(("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;")):
-        for n in (129, 257, 512, 513):
+        for n in (129, 257, 512, 513, 1024, 1025):
             text = (f"module forward;struct Outer{{{field}}};type Rows=Row[{n}];"
                     "struct Row{u8 x;u8 y;};i32 main(){return 0;}")
             yield f"rows_{i}_{n}", text, 2 * n
@@ -576,7 +576,7 @@ def record_arrays():
 
 def record_limits():
     for _, text, cells in record_arrays():
-        if cells > 1024:
+        if cells > 2048:
             yield text
     yield record_layout(1024) + "i32 main(){return 0;}"
     yield from storage_errors()
@@ -726,7 +726,7 @@ i32 main(){invoke();return 42;}
 """, 42
     yield "full_layout", LARGE, 0
     for name, text, cells in record_arrays():
-        if cells <= 1024:
+        if cells <= 2048:
             yield name, text, 0
     yield "record_frame", record_frame(8), 42
     # Store a complete 257-cell record and check that indexing its final
