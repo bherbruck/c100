@@ -719,6 +719,9 @@ def compiler_edit(args, folder):
 def diagnostic_details(launch, folder):
     """Use only checked source spans and reject stale diagnostic reasons."""
     cases = [
+        ("const i32 input=1; void f(i32 /* λ */ input){}", "E0302", "i32 /* λ */ input",
+         "Name 'input' is reserved or already visible"),
+        ("const i32 f=0; i32 call(){return f();}", "E0400", "f()", "Expected a callable value"),
         ("i32 f(){}", "E0400", "i32 f(){}", "Missing return on a reachable path"),
         ("i32 f(){return true;}", "E0400", "true", "Expected i32, got bool"),
         ("void f(){auto x=alloc(1);}", "E0500", "auto x=alloc(1);", "Live owner at scope exit"),
@@ -750,7 +753,7 @@ def diagnostic_details(launch, folder):
                 assert c.request("textDocument/documentSymbol", textDocument=doc) == []
                 # The public stream still has the original one-line error.
                 start = text.encode().index(token.encode())
-                expected = f"{code} at [{start},{start+len(token)})\n".encode()
+                expected = f"{code} at [{start},{start+len(token.encode())})\n".encode()
                 raw = subprocess.run([launch[-1], "--check"], input=text.encode(), capture_output=True, timeout=10)
                 assert raw.returncode == 1 and not raw.stdout and raw.stderr == expected, raw
             c.change(uri, 100, source + "i32 f(){return 1;}")
