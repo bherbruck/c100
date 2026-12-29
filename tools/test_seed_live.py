@@ -425,6 +425,14 @@ def live_token_edits(folder):
                     value = 42
                     for old, new in [
                             (b"20+22", b"30-23"),
+                            # Both token and byte displacements, followed
+                            # by undo and a change beyond the fast path.
+                            (b"20+22", b"1+2+3+4+5"),
+                            (b"20+22", b"  6"),
+                            (b"20+22", b"1+"*68+b"2"),
+                            (b"20+22", b"7"),
+                            (b"20+22", b"((((3))))"),
+                            (b"20+22", b"20+22 /* long */"),
                             (b"20+22", b"1+2+3"),
                             (b"20+22", b"  9  "),
                             (b"20+22", b"15/**"),

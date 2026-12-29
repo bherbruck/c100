@@ -1542,20 +1542,23 @@ can rewrite all three during lowering, so only the copy made before
 parsing is eligible. Each candidate has its own storage. Only a successful
 publication can replace the previous image.
 
-For an equal-length edit, the compiler still validates the complete
+For every edit, the compiler still validates the complete
 input, including UTF-8 and comments. It compares the raw prefix in
 eight-byte words. The copied tokens must end at least two bytes before
 the first uncertain byte, preserving the scanner's lookahead for a
 decimal point followed by a digit. Scanning resumes from that token's
 end, including any comment or space before the next token.
 
-A suffix is eligible only after the compiler has compared every byte
-from 128 bytes past the first uncertain word to the end of the file.
-The scanner must finish a real token at the same byte position and
-token number as before, within that matching suffix. Without a match it
-scans through EOF. Other lengths, project inputs and proof requirements
-use the full scanner. The declaration, effect and body reuse checks are
-independent of the lexer.
+The compiler compares every suffix byte starting 128 bytes past the
+first uncertain word in the shorter file, adjusting for the difference
+in file lengths. To reuse tokens, both scans must finish a real token
+at the same point in that matching suffix. The old token number can
+differ. The compiler moves overlapping token ranges in the appropriate
+direction and adjusts byte offsets through EOF. It resumes scanning if
+the boundaries differ, the token limit would be exceeded or a right
+shift would require rescanning more than 128 tokens. Projects and
+guarded inputs still use the full scanner. Declaration, effect and
+body checks remain independent of the lexer.
 
 ### Running the raw file session
 
