@@ -510,7 +510,7 @@ def peer_cli_cases(cli, folder, tools, source, exercise):
 
 # Keep the actual OpenSSL releases. Check ordered session, context and
 # provider cleanup also on failed verification, timeout and cancellation.
-def lifecycle(module):
+def lifecycle(module, sessions=1):
     for i, symbol in enumerate((b"SSL_free", b"SSL_CTX_free", b"OPENSSL_cleanup"), 1):
         call = b"call void @"+symbol+b"("
         assert module.count(call) == 1
@@ -519,13 +519,13 @@ def lifecycle(module):
     assert module.count(old) == 1
     return module.replace(old, b"""  call void @tls_cleanup()
   %events_seen = load i64, ptr @events
-  %ordered = icmp eq i64 %events_seen, 123
+  %ordered = icmp eq i64 %events_seen, SESSIONS23
   %exit_code = select i1 %ordered, i32 %code, i32 99
-  %n = zext i32 %exit_code to i64""") + EVENT_LOG
+  %n = zext i32 %exit_code to i64""".replace(b"SESSIONS", b"1"*sessions)) + EVENT_LOG
 
 
 def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
-                    env=None, trace=False, cli=False):
+                    env=None, trace=False, cli=False, clients=None):
     """Use only local numeric addresses with the disposable test root."""
     import time
     from test_seed_platform import local_pin
@@ -534,56 +534,58 @@ def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
     port = int(pin.rsplit(":", 1)[1])
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_verify_locations(str(folder/"root.pem"))
-    if case == "legacy":
-        context.maximum_version = ssl.TLSVersion.TLSv1_2
+    clients = (case,) if clients is None else clients
     log = folder/"tls-server.log"
     launch = [pin if x == "PIN" else x for x in args]
     if trace:
-        events = "execve" if cli else "network,poll,close"
+        events = "execve" if cli else "network,poll,close,timerfd_create"
         launch = [shutil.which("strace"), "-f", "-qq", "-s", "512", "-o", log, "-e", events, *launch]
     with subprocess.Popen(launch, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=env or {"PATH": ""}) as proc:
         try:
-            end = time.monotonic()+(45 if cli else 8)
-            while proc.poll() is None and time.monotonic()<end:
-                with socket.socket(family, socket.SOCK_STREAM) as raw:
-                    raw.settimeout(6)
-                    try:
-                        raw.connect((host, port))
-                    except ConnectionRefusedError:
-                        time.sleep(0.01)
-                        continue
-                    if case == "stall":
-                        assert raw.recv(1) == b""
-                    elif case == "plaintext":
-                        raw.sendall(b"ping\n")
-                        assert b"PING" not in raw.recv(4096)
-                    else:
-                        name = "other.test" if case == "identity" else "localhost"
+            end = time.monotonic()+(45 if cli else 30 if len(clients)>2 else 8)
+            for case in clients:
+                context.maximum_version = (ssl.TLSVersion.TLSv1_2 if case=="legacy"
+                                           else ssl.TLSVersion.MAXIMUM_SUPPORTED)
+                while proc.poll() is None and time.monotonic()<end:
+                    with socket.socket(family, socket.SOCK_STREAM) as raw:
+                        raw.settimeout(6)
                         try:
-                            session = context.wrap_socket(raw, server_hostname=name)
-                        except ssl.SSLCertVerificationError:
-                            assert case == "identity"
-                        except ssl.SSLError:
-                            assert case == "legacy"
+                            raw.connect((host, port))
+                        except ConnectionRefusedError:
+                            time.sleep(0.01)
+                            continue
+                        if case in ("stall", "rejected"):
+                            assert raw.recv(1) == b""
+                        elif case == "plaintext":
+                            raw.sendall(b"ping\n")
+                            assert b"PING" not in raw.recv(4096)
                         else:
-                            assert case not in ("identity", "legacy")
-                            with session:
-                                assert session.version() == "TLSv1.3"
-                                session.sendall(b"pi")
-                                if case == "partial":
-                                    assert session.recv(1) == b""
-                                elif case != "abrupt":
-                                    session.sendall(b"ng")
-                                    assert session.recv(2) == b"PI" and session.recv(2) == b"NG"
-                                    if case == "ok":
-                                        session.unwrap().close()
-                                    elif case == "shutdown":
-                                        # Do not reply to the close alert.
-                                        proc.wait(timeout=6)
-                    break
-            else:
-                raise AssertionError((launch, proc.poll(), proc.communicate() if proc.poll() is not None else "timeout"))
+                            name = "other.test" if case == "identity" else "localhost"
+                            try:
+                                session = context.wrap_socket(raw, server_hostname=name)
+                            except ssl.SSLCertVerificationError:
+                                assert case == "identity"
+                            except ssl.SSLError:
+                                assert case == "legacy"
+                            else:
+                                assert case not in ("identity", "legacy")
+                                with session:
+                                    assert session.version() == "TLSv1.3" and not session.session_reused
+                                    session.sendall(b"pi")
+                                    if case == "partial":
+                                        assert session.recv(1) == b""
+                                    elif case != "abrupt":
+                                        session.sendall(b"ng")
+                                        assert session.recv(2) == b"PI" and session.recv(2) == b"NG"
+                                        if case == "ok":
+                                            session.unwrap().close()
+                                        elif case == "shutdown":
+                                            # Do not reply to the close alert.
+                                            proc.wait(timeout=6)
+                        break
+                else:
+                    raise AssertionError((launch, proc.poll(), proc.communicate() if proc.poll() is not None else "timeout"))
             out, err = proc.communicate(timeout=6)
             assert proc.returncode == status and not out, (case, launch, status, proc.returncode, out, err[:300])
         finally:
@@ -594,32 +596,49 @@ def inbound_session(folder, args, *, family=socket.AF_INET, case="ok", status=0,
         if cli:
             passed = [line for line in calls.splitlines() if pin in line]
             assert len(passed) == 2 and '/product"' in passed[1], passed
-            assert f'"--tls-listen", "chain $file", "key $file", "{pin}"' in passed[1], passed
+            flag = "--tls-serve" if len(clients)>1 else "--tls-listen"
+            count = ', "2"' if len(clients)>1 else ''
+            assert f'"{flag}", "chain $file", "key $file", "{pin}"'+count in passed[1], passed
         else:
-            assert "connect(" not in calls and calls.count("accept4(") == calls.count("bind(") == 1, calls
-            assert calls.count("getsockname(") == 2 and f"htons({port})" in calls, calls
+            total = len(clients)
+            assert "connect(" not in calls and calls.count("accept4(")==total, calls
+            assert calls.count("bind(")==calls.count("listen(")==1 and f"htons({port})" in calls, calls
+            quota = int(args[args.index("--tls-serve")+4]) if "--tls-serve" in args else 1
+            waited = total<quota and status in (5, 6)
+            assert calls.count("getsockname(")==2*total+int(waited), calls
             if family == socket.AF_INET6:
                 assert "IPV6_V6ONLY, [1], 4) = 0" in calls
             fd, = re.findall(r"socket\(.*SOCK_STREAM\|SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)", calls)
-            stream, = re.findall(r"accept4\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)", calls)
+            peers = re.findall(r"accept4\(.*SOCK_CLOEXEC\|SOCK_NONBLOCK.*\) += (\d+)", calls)
+            assert len(peers)==total and fd not in peers
             active = calls[calls.index("accept4("):]
-            assert active.count("close("+fd+")") == active.count("close("+stream+")") == 1, active
-            assert active.index("close("+fd+")") < active.index("getsockname("+stream+",")
+            assert active.count("close("+fd+")")==1, active
+            # The table-exhaustion case can reuse a retired descriptor as a timer.
+            timers = re.findall(r"timerfd_create\(.*\) += (\d+)$", active, re.M)
+            for key in set(peers+timers):
+                assert active.count("close("+key+")")==peers.count(key)+timers.count(key), active
+            # Exhaustion closes the private listener before session installation.
+            closed = active.index("close("+fd+")")
+            assert closed>active.rindex("accept4(")
+            assert (closed<active.rindex("getsockname("+peers[-1]+",")) == (quota==total)
     return pin
 
 
-def server_cli_cases(cli, folder, tools, example, trace):
+def server_cli_cases(cli, folder, tools, example, trace, batch=False):
     planner = cli.with_name("c100-plan")
-    root = folder/"server $root"
+    label = "batch" if batch else "server"
+    root = folder/(label+" $root")
     root.mkdir()
     entry = root/"main.c100"
     entry.write_bytes(example)
     project = ("--project", root)
-    lock, pins = folder/"server.lock", folder/"server pins"
-    flag, cert, key = "--tls-listen", "chain $file", "key $file"
+    lock, pins = folder/(label+".lock"), folder/(label+" pins")
+    flag, cert, key = ("--tls-serve" if batch else "--tls-listen"), "chain $file", "key $file"
     shutil.copyfile(folder/"local.pem", folder/cert)
     shutil.copyfile(folder/"leaf.key", folder/key)
-    grant = (flag, cert, key, "4:7f000002:9000")
+    count = ("2",) if batch else ()
+    pin = "4:7f000002:9000"
+    grant = (flag, cert, key, pin, *count)
     env = dict(tools, PATH=os.environ["PATH"], TMPDIR=str(folder), CC="/missing/cc")
 
     def plan(words, expected=b""):
@@ -632,17 +651,21 @@ def server_cli_cases(cli, folder, tools, example, trace):
         assert proc.returncode == status and not proc.stdout, (args, proc.returncode, proc.stderr[:300])
         return proc.stderr
 
-    plan(["run", entry, *grant, MODE], b"7 0 0 0 317:4 291 43 8 46 12")
+    plan(["run", entry, *grant, MODE], b"8 0 0 0 319:4 291 43 8 46 12" if batch else b"7 0 0 0 317:4 291 43 8 46 12")
     plan(["run", *project, MODE, *grant, "--locked", pins, "--opt", "2"],
-         b"12 3 10 0 44:0 317:6 61 290 43 9 46 12")
+         b"13 3 11 0 44:0 319:6 61 290 43 9 46 12" if batch else b"12 3 10 0 44:0 317:6 61 290 43 9 46 12")
     for selection in ((entry,), project):
         for args in (["build", *selection, MODE, *grant, "-o", "out"],
                      ["lock", *selection, MODE, *grant, "-o", "out"],
                      ["run", *selection, *grant], ["run", *selection, "--linux-loopback", *grant],
                      ["run", *selection, MODE, *grant[:-1]]):
             plan(args)
-        for extra in (grant, LAUNCH, ("--tls-peer", "root.pem", "localhost", grant[-1]),
-                      ("--tcp-listen", grant[-1]), ("--udp-peer", grant[-1]), ("--input-file", cert),
+        if batch:
+            for bad in ("0", "01", "65", "+1", "-1", "2 ", "--opt", "--tls-listen", ""):
+                plan(["run", *selection, MODE, *grant[:-1], bad])
+        for extra in (grant, LAUNCH, ("--tls-listen", cert, key, pin), ("--tls-serve", cert, key, pin, "2"),
+                      ("--tcp-serve", pin, "2"), ("--tls-peer", "root.pem", "localhost", pin),
+                      ("--tcp-listen", pin), ("--udp-peer", pin), ("--input-file", cert),
                       ("--async", "task"), ("--cache", "cache"), ("--print-result",), ("--threads",)):
             plan(["run", *selection, MODE, *grant, *extra])
             plan(["run", *selection, MODE, *extra, *grant])
@@ -661,14 +684,15 @@ def server_cli_cases(cli, folder, tools, example, trace):
     linker.chmod(0o700)
     for selection, snapshot in (((entry,), lock), (project, pins)):
         base = ("run", *selection, MODE)
-        call(*base, "--locked", snapshot, status=2, tls_listen_slot="1", C100_TLS_LISTEN=grant[-1])
+        call(*base, "--locked", snapshot, status=2, tls_listen_slot="1", tls_batch="1", C100_TLS_LISTEN=pin, C100_TLS_SERVE=pin)
         call(*base, *LAUNCH, status=2)
         for chain, private in (("missing", key), (cert, root), (root, key), (cert, "missing")):
-            err = call(*base, flag, chain, private, grant[-1], C100_LLC="/absent", status=2)
+            err = call(*base, flag, chain, private, pin, *count, C100_LLC="/absent", status=2)
             assert b"expected a readable TLS file" in err
         for family, options in ((socket.AF_INET, ()), (socket.AF_INET6, ("--locked", snapshot, "--opt", "2"))):
-            args = [cli, *base, *options, flag, cert, key, "PIN"]
-            target = inbound_session(folder, args, family=family, env=env, cli=True, trace=trace)
+            args = [cli, *base, *options, flag, cert, key, "PIN", *count]
+            target = inbound_session(folder, args, family=family, env=env, cli=True, trace=trace,
+                                     clients=("ok", "ok") if batch else None)
             assert graph.read_bytes() == lock.read_bytes() == expected and target.encode() not in expected
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
             held.bind(("127.0.0.2", 0))
@@ -676,12 +700,145 @@ def server_cli_cases(cli, folder, tools, example, trace):
             for changed in (entry, lock if snapshot == lock else graph):
                 saved = changed.read_bytes()
                 try:
-                    call(*base, "--locked", snapshot, flag, cert, key, target, status=2,
+                    call(*base, "--locked", snapshot, flag, cert, key, target, *count, status=2,
                          C100_LD=linker, REAL=tools["C100_LD"], CHANGE=changed)
                     assert changed.read_bytes() == saved+b" "
                 finally:
                     changed.write_bytes(saved)
-    print("TLS listener passed installed file and project launches, credential slots and stale graph checks")
+    print(flag, "passed installed file and project launches, credential slots and stale graph checks")
+
+
+def secure_batch(folder, stream, tools, level, trace, cli=None):
+    text = (ROOT/"docs/seed-tls.md").read_bytes().split(b"## Inbound TLS listener", 1)[1]
+    single = text.split(b"```c100\n", 1)[1].split(b"i32 main()", 1)[0]
+    body = text.split(b"## Bounded TLS listener", 1)[1].split(b"```c100\n", 1)[1].split(b"```", 1)[0]
+    example = single.replace(b"#extern_c i64 linux_admit(i64 until,i64 timer);\n", b"")+body
+    empty = b"module inbound; "+body.split(b"i32 main()", 1)[0]+b"i32 main(){return 0;}"
+    for bad in (empty.replace(b"i64 timer", b"u64 timer"), empty.replace(b",i64 timer", b""),
+                empty.replace(b"tls_stop()", b"tls_stop(i64 key)"), empty.replace(b"i64 linux", b"u64 linux")):
+        assert command([stream, MODE], bad, status=1).startswith(b"E0400")
+    assert command([stream, "--linux-loopback"], empty, status=1).startswith(b"E0400")
+    assert command([stream, "--modules"], empty, status=1).startswith(b"E0700")
+    for other in (b"linux_admit(i64 until,i64 timer)", b"linux_dial(i64 until,i64 timer)",
+                  b"linux_next(i64 until,i64 timer)", b"linux_stop()", b"linux_listen()", b"linux_listen6()",
+                  b"linux_connect(i64 key)", b"linux_accept(i64 key)", b"linux_paired(i64 x,i64 y)",
+                  b"linux_read(i64 key,slice_mut<u8> data)", b"linux_write(i64 key,slice<u8> data)"):
+        extra = b"#extern_c i64 "+other+b";"
+        for bad in (empty.replace(b"module inbound;", b"module inbound;"+extra), empty+extra):
+            assert command([stream, MODE], bad, status=1).startswith(b"E0400")
+
+    def compile_server(label, src, sessions=None):
+        ir = project(stream, MODE+"-project", src)
+        for name in (b"@servr196", b"@quota199", b"@incom187", b"--tls-serve", b"@batch_stop"):
+            assert name in ir
+        for name in (b"call ptr @TLS_client_method(", b"--tls-listen", b"--tls-peer", b"--tcp-serve",
+                     b"@c100_import_linux_next", b"@c100_import_linux_write", b"@c100_import_linux_admit"):
+            assert name not in ir
+        return build(folder, "batch-"+label, ir if sessions is None else lifecycle(ir, sessions), level, tools)
+
+    acquire = b"    if (outcome==0) { outcome=net.with_peer(server,budget); }"
+    source = example.replace(b"    i64 stopped=linux_tls_stop();", b"""
+    i64 stopped=linux_tls_stop();
+    #check(linux_tls_stop()==0 && linux_tls_next(budget.until,0)==-13);
+    if (outcome==-13) { return 3; }
+    if (outcome==-125) { return 5; }
+    if (outcome==-110) { return 6; }
+    if (outcome==-24) { return 7; }
+    if (outcome==-22) { return 8; }
+    if (outcome==-16) { return 9; }""")
+    app = compile_server("grant", source)
+    flag, cert, key, pin = "--tls-serve", "local.pem", "leaf.key", "4:7f000002:9000"
+    grant = (flag, cert, key, pin)
+    log = folder/"tls-batch-start.log"
+    audit = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network"] if trace else []
+    for args in ((), LAUNCH, grant, (*grant, "2", *LAUNCH), ("--tls-listen", cert, key, pin),
+                 ("--tls-listen", cert, key, pin, "2"), ("--tcp-serve", pin, "2"),
+                 ("--tls-peer", "root.pem", "localhost", pin, "2"),
+                 (flag, "missing", key, pin, "2"), (flag, cert, "root.key", pin, "2"),
+                 (flag, cert, "encrypted.key", pin, "2"), (flag, cert, "-o", pin, "2"),
+                 (flag, cert, key, "4:00000000:1", "2"), (flag, cert, key, "6:"+"0"*32+":1", "2"),
+                 *((*grant, n) for n in ("", "0", "01", "65", "+1", "-1", "2 ", "--opt", "100"))):
+        result = subprocess.run([*audit, app, *args], cwd=folder, input=b"", capture_output=True, timeout=6, env={"PATH": ""})
+        assert result.returncode==2 and not result.stdout, (args, result.returncode, result.stderr[:120])
+        if trace:
+            assert "bind(" not in log.read_text()
+
+    def exchange(exe, clients=("ok", "ok"), count=2, status=0, family=socket.AF_INET):
+        inbound_session(folder, [exe, flag, cert, key, "PIN", str(count)], clients=clients, trace=trace,
+                        family=family, status=status)
+
+    checked = compile_server("live", source, 2)
+    for family in (socket.AF_INET, socket.AF_INET6):
+        exchange(checked, family=family)
+    exchange(checked, count=64)
+    exchange(app, ("ok",), count=1, status=3)
+    for failure in ("legacy", "identity", "plaintext", "abrupt"):
+        exchange(checked, ("ok", failure), status=1)
+    # The second session must work after a failed handshake on the first.
+    retry = source.replace(acquire, b"    #check(outcome!=0); outcome=net.with_peer(server,budget);")
+    exchange(compile_server("retry", retry, 2), ("plaintext", "ok"))
+    timed = source.replace(b"i32 main()", b"#extern_c i64 linux_timer(i32 ms); i32 main()")
+    timer = timed.replace(b"auto budget=net.deadline_with(linux_clock,5000,0);", b"""
+    i64 t=linux_timer(850);
+    #check(t>0);
+    auto budget=net.deadline_with(linux_clock,5000,t);""")
+    timer = timer.replace(b"i64 stopped=linux_tls_stop();", b"#check(linux_close(t)==0); i64 stopped=linux_tls_stop();")
+    timer = timer.replace(b"if (got.error!=0)", b"""
+    if (got.error==-125) {
+        #check(got.count==2 && request[0]==112 && request[1]==105 && request[2]==0 && request[3]==0);
+    }
+    if (got.error!=0)""")
+    exchange(compile_server("cancel", timer, 1), ("ok",), status=5)
+    cancelled = compile_server("time", timer, 2)
+    for failure in ("stall", "partial", "shutdown"):
+        exchange(cancelled, ("ok", failure), status=5)
+    timeout = source.replace(b"linux_clock,5000,0", b"linux_clock,650,0")
+    exchange(compile_server("deadline", timeout, 1), ("ok",), status=6)
+    changed = source.replace(acquire, b"""
+    outcome=linux_tls_next(budget.until+1,0);
+    #check(linux_tls_next(budget.until,0)==-13);""")
+    exchange(compile_server("changed", changed, 1), ("ok",), status=8)
+    busy = source.replace(acquire, b"").replace(b"    i64 outcome=net.with_peer(server,budget);", b"""
+    i64 key=linux_tls_next(budget.until,0);
+    #check(key>0);
+    i64 outcome=linux_tls_next(budget.until,0);
+    #check(linux_close(key)==0);""")
+    exchange(compile_server("busy", busy, 1), ("rejected",), status=9)
+    trap = busy.replace(b"#check(key>0);", b"#check(key==0);")
+    exchange(compile_server("trap", trap, 1), ("rejected",), status=101)
+    # A full key table retires the rejected socket and listener exactly once.
+    full = timed.replace(acquire, b"""
+    i64[16] ids=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    usize i=0;
+    while (i<16) { ids[i]=linux_timer(60000); #check(ids[i]>0); i=i+1; }
+    outcome=linux_tls_next(budget.until,0);
+    #check(linux_tls_next(budget.until,0)==-13);
+    while (i>0) { i=i-1; #check(linux_close(ids[i])==0); }""")
+    exchange(compile_server("full", full, 1), ("ok", "rejected"), count=3, status=7)
+    # Fail descriptor attachment on the second admission, after the first
+    # SSL object was released. A third admission must already be revoked.
+    failed = source.replace(b"    i64 stopped=linux_tls_stop();", b"""
+    #check(outcome==-71 && linux_tls_next(budget.until,0)==-13);
+    i64 stopped=linux_tls_stop();""")
+    ir = lifecycle(project(stream, MODE+"-project", failed), 2)
+    attach = b"%r = call i32 @SSL_set_fd(ptr %ssl, i32 %raw)"
+    assert ir.count(attach)==1
+    ir = ir.replace(attach, b"""%previous = load i64, ptr @events
+  %first = icmp eq i64 %previous, 0
+  br i1 %first, label %attach, label %failed
+attach:
+  %r = call i32 @SSL_set_fd(ptr %ssl, i32 %raw)""")
+    assert ir.count(b"  ret i1 %bound\n}")==1
+    ir = ir.replace(b"  ret i1 %bound\n}", b"  ret i1 %bound\nfailed:\n  ret i1 false\n}")
+    exchange(build(folder, "batch-attach", ir, level, tools), ("ok", "rejected"), count=3, status=1)
+    loop = source.replace(acquire, b"""
+    i32 i=1;
+    while (i<64 && outcome==0) { outcome=net.with_peer(server,budget); i=i+1; }
+    #check(linux_tls_next(budget.until,0)==-13);""").replace(b"linux_clock,5000,0", b"linux_clock,30000,0")
+    exchange(compile_server("limit", loop), ("ok",)*64, count=64)
+    if cli:
+        server_cli_cases(cli, folder, tools, example, trace, batch=True)
+    print("Bounded TLS listener passed independent sessions, grant limits, handshake errors, cancellation and cleanup", level)
 
 
 def server_only(folder, stream, tools, level, trace, cli=None):
@@ -719,6 +876,7 @@ def server_only(folder, stream, tools, level, trace, cli=None):
     log = folder/"server-start.log"
     audit = [shutil.which("strace"), "-qq", "-o", log, "-e", "trace=network"] if trace else []
     for args in ((), LAUNCH, ("--tls-peer", "root.pem", "localhost", pin), ("--tcp-listen", pin),
+                 ("--tls-serve", cert, key, pin, "2"),
                  (flag, cert, key), (flag, cert, key, pin, "extra"), (flag, cert, key, pin, *LAUNCH),
                  (flag, "missing", key, pin), (flag, cert, "missing", pin), (flag, cert, "root.key", pin),
                  (flag, "root.key", key, pin), (flag, cert, "encrypted.key", pin),
@@ -1252,6 +1410,7 @@ def main():
             command([compile_module(folder, "scripted", scripted, level, tools)[1]])
             client_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             server_only(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
+            secure_batch(folder, args.stream, tools, level, args.trace, args.cli.resolve() if args.cli and level==0 else None)
             startup_failures(folder, modules["secure"], level, tools, args.trace)
             setup_failures(folder, setup_module, level, tools, args.trace)
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}

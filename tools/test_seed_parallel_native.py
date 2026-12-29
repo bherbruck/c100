@@ -7755,6 +7755,8 @@ def checked_policy(folder, stream, tools):
     modules.append((command([stream, "--linux-loopback-tls"], dial), modules[-1][1] | {"peert", "clien"}))
     admit = peer.replace(b"linux_peer(", b"linux_admit(")
     modules.append((command([stream, "--linux-loopback-tls"], admit), modules[-2][1] | {"peert", "incom", "servr"}))
+    secured = peer.replace(b"linux_peer(", b"linux_tls_next(")
+    modules.append((command([stream, "--linux-loopback-tls"], secured), modules[-1][1] | {"quota"}))
     modules.append((pack_ir, {"snaps", "relay", "hexes", "picks", "saves", "pause", "lives", "frame", "local", "image", "fetch", "serve", "lbase", "wopts", "probe", "track", "entry", "grnts", "ident", "facts", "child", "reply", "efdes", "query", "cmdls", "mcpin", "eopen", "estab", "edsel", "proof", "route", "prfix", "edits", "flags", "multi", "front", "stdin", "argio", "trial", "pfile", "paths", "spawn", "tools", "clock", "notes", "pulls", "certs", "banks", "boots", "bound", "calls", "extra", "issue", "limit", "digit", "coord", "start", "slide", "split", "pgrnt"}))
     modules.append((views, {"views", "cells"}))
     fixture = command([stream, "--test-print-result"], b"module fixture; i32 main(){return 42;}")

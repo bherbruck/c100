@@ -378,8 +378,9 @@ traps also retire the listener.
 This is synchronous admission. Deadline and timer checks run during each
 admission and the handler's explicit budgeted operations. They do not
 interrupt unrelated computation or close an idle listener in the
-background. Use the [separate TLS grant](seed-tls.md#inbound-tls-listener)
-for a single encrypted connection.
+background. For encrypted sessions, choose the separate TLS grant
+for [one connection](seed-tls.md#inbound-tls-listener) or
+[a bounded batch](seed-tls.md#bounded-tls-listener).
 
 ### Ownership and waiting
 
@@ -1039,7 +1040,8 @@ messages on one connected socket. A [DNS grant](#one-explicit-dns-query) permits
 UDP question to a fixed endpoint. Plaintext programs have no system resolver, TLS or filesystem writes. The
 [separate TLS grant](seed-tls.md) supports a loopback pair, a
 [verified outbound client](seed-tls.md#outbound-tls-client) or an
-[inbound server](seed-tls.md#inbound-tls-listener). Use a trusted launch path.
+[inbound server](seed-tls.md#inbound-tls-listener) with a single or
+[bounded](seed-tls.md#bounded-tls-listener) listener. Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
 nonblocking regular file read may block on storage. The deadline does
