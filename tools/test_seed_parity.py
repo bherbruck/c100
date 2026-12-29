@@ -57,7 +57,8 @@ def literals(path):
 
 # Keep shipped inputs in separate coverage groups. A new test literal
 # should never hide the loss of a real application or tool.
-TREES = {"examples": "example", "tests": "test", "bench": "benchmark", "tools": "tool"}
+TREES = {"examples": "example", "tests": "test", "bench": "benchmark", "tools": "tool",
+         "compiler": "compiler"}
 
 
 def isolated_files():
@@ -555,9 +556,12 @@ def compare_native(cli, opt, source, origin, reference, level, flags=(), bound=F
         return "unboundedLoopExcluded"
     exe = source.parent / ("probe-O" + level)
     assert not exe.exists()
+    # The compiler itself has several MiB of source. Give LLVM time to
+    # optimize that one program. Execution keeps the ordinary deadline.
+    build_timeout = 600 if origin == "compiler/seed.c100" else 30
     compiled = subprocess.run([cli, "build", source, *flags, "--print-result", "--opt", level, "-o", exe],
                               input=b"", env=dict(os.environ, C100_OPT=str(opt), LC_ALL="C"),
-                              capture_output=True, timeout=30)
+                              capture_output=True, timeout=build_timeout)
     assert compiled.returncode == 0 and exe.is_file(), (origin, level, compiled.stderr[:500])
     native = subprocess.run([exe], input=b"", preexec_fn=bound_task_mappings if bound else None,
                             env={"PATH": "", "LC_ALL": "C"},
@@ -625,7 +629,7 @@ def symbol_rows(expected, actual, source, totals, location):
 
 def read_index(argv, origin):
     proc = subprocess.run(argv, capture_output=True, env={"PATH": "", "LC_ALL": "C"},
-                          timeout=20)
+                          timeout=120 if origin == "compiler/seed.c100" else 20)
     assert proc.returncode == 0 and not proc.stderr, (origin, argv, proc.stderr[:160])
     report = json.loads(proc.stdout)
     assert report["ok"], (origin, argv)

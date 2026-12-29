@@ -80,8 +80,8 @@ output. The `tokens` counts distinguish successful scans, rejected scans
 and total spans. Each imported variant counts its entry once.
 
 The second command checks imported graphs. Its baseline keeps separate
-counts for standard modules, examples, tests, benchmarks, tools and
-literal graphs. More accepted
+counts for standard modules, examples, tests, benchmarks, tools,
+compiler sources and literal graphs. More accepted
 examples cannot offset a lost rejection in the literal corpus. The gate
 also checks verified emissions, explicit adapters, interpreter and native
 results, traps and revision mismatches. The corpus hash records the
@@ -97,7 +97,7 @@ incomplete. Each graph runs in a fresh directory. The test compares
 acceptance, revision and the first error's code, file and byte range.
 The second command compares LLVM emission for every accepted graph.
 It verifies the standalone module with LLVM. For an `i32 main()` entry
-it also compares both interpreters and the O2 executable. It checks exact outputs, statuses,
+it also compares both interpreters and the O0 and O2 executables. It checks exact outputs, statuses,
 trap codes and byte ranges. Foreign programs must reject a missing
 adapter. Only run these options on trusted sources. Omit the three
 execution and verification flags for check-only operation. The
@@ -113,13 +113,17 @@ For the first command, the [recorded report](check-parity.json)
 lists the remaining differences and the SHA-256 of each differing input. The corpus digest covers the concatenated
 binary digests of the inputs in scan order. Compare digests before
 comparing totals across versions. The scan includes import-free files under
-`examples`, `tests`, `bench` and `tools`, then unique import-free module
+`examples`, `tests`, `bench`, `tools` and `compiler`, then unique import-free module
 literals from the Python validation sources. An identical literal
 cannot double-count a file. Each group has its own acceptance and
 rejection coverage gate. The two suites together cover every C100
-source in those four directories. Tools run as ordinary programs with
-their source stubs. Separate installation tests exercise their platform
-interfaces. Some literals are deliberately
+source in those five directories. The gate also checks that every C100
+file in the source distribution appears in a suite, including the
+standard module probes. The compiler, bootstrap coordinator and tools
+run as ordinary programs with their source stubs. This compares the
+compiler's own tokens, bindings, emitted IR validity and stubbed entry
+result. The [self-rebuild](self-rebuild.md) exercises actual compilation
+through the installed platform adapter. Some literals are deliberately
 unfinished or malformed. With the installed CLI, both suites require the same
 primary message on lexical and syntax rejections.
 The report counts exact primary messages by code under `primaryMessages`.
@@ -183,7 +187,7 @@ adapter, host input or executable search path. The job treats a timeout
 as a failure.
 
 With `--compare-native`, each program that has a stage-zero execution
-result is also built with `c100 build --opt 2 --print-result` using
+result is also built with `c100 build --print-result` at `--opt 0` and `--opt 2` using
 the installed CLI and the same LLVM optimizer. No object cache or
 foreign adapter is requested. The test runs each fresh executable with
 empty standard input and an empty PATH. It compares the exit status,
