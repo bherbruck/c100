@@ -18,8 +18,9 @@ LAUNCH = ("--tls", "root.pem", "local.pem", "leaf.key")
 # The server withholds its handshake. Exercise a real stalled client,
 # cancellation, refusal of application bytes and irreversible failure.
 STALLED = b"""
-    i64 rc=linux_handshake(client);
+    auto control=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_handshake};
     auto budget=net.deadline_with(linux_clock,2000,0);
+    i64 rc=linux_handshake(client);
     while (rc==-115) {
         #check(net.ready_with(linux_clock,linux_wait,client,budget,1)==0);
         rc=linux_handshake(client);
@@ -27,6 +28,8 @@ STALLED = b"""
     #check(rc==-11 && linux_wait(client,0,0,1)==-110);
     i64 timer=linux_timer(5);
     #check(timer>0 && linux_wait(client,timer,0,2000)==-125);
+    #check(net.tls_complete(control,client,net.deadline_with(linux_clock,2000,timer))==-125);
+    #check(net.tls_complete(control,client,net.deadline_with(linux_clock,20,0))==-110);
     #check(linux_handshake(timer)==-9 && linux_close(timer)==0);
     #check(linux_finish(timer)==-9 && linux_close(timer)==-9);
     u8[1] data=[99];
@@ -113,6 +116,8 @@ CANCELLED = b"""
     i64 timer=linux_timer(5);
     #check(timer>0 && linux_wait(server,timer,0,2000)==-125);
     auto stop=net.deadline_with(linux_clock,2000,timer);
+    auto control=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_finish};
+    #check(net.tls_pair(control,client,server,stop)==-125);
     auto writer=net.tls_write_all(transport(),client,view(reply,0,2),1,stop);
     #check(writer.error==-125 && writer.count==0 && !writer.eof);
     #check(send(client,view(reply,0,2),budget));
@@ -157,7 +162,46 @@ i64 push(i64 key,slice<u8> bytes){
     if (key==2 && bytes[0]==72) { return -11; }
     return 1;
 }
+i64 step(i64 key){
+    if (key==1 || key==8) { return 0; }
+    if (key==2 || key==4) { return -115; }
+    if (key==3 || key==5 || key==9) { return -11; }
+    if (key==6) { return 1; }
+    if (key==10) { return -71; }
+    #check(false);
+    return -71;
+}
+i64 poll_step(i64 key,i64 timer,i32 direction,i32 ms){
+    if (timer==1) { #check(ms==0); return -125; }
+    if (ms==10) {
+        #check((key==2 && direction==1) || (key==3 && direction==0));
+        return -110;
+    }
+    if (ms==1) { #check(key==4 && direction==1); return -125; }
+    #check(ms==0);
+    if (key==2) { #check(direction==1); return 0; }
+    if (key==3) { #check(direction==0); return -9; }
+    if (key==9) { #check(direction==0); return -125; }
+    #check((key==4 && direction==1) || (key==5 && direction==0));
+    return -11;
+}
+void controls(){
+    auto io=net.TlsControl{clock:now,wait:poll_step,step:step};
+    auto budget=net.Budget{until:17,timer:0};
+    auto stop=net.Budget{until:17,timer:1};
+    #check(net.tls_pair(io,1,8,budget)==0);
+    #check(net.tls_pair(io,7,7,budget)==-22 && net.tls_pair(io,0,7,budget)==-22);
+    #check(net.tls_pair(io,6,7,budget)==-5 && net.tls_pair(io,10,7,budget)==-71);
+    #check(net.tls_pair(io,7,1,stop)==-125);
+    #check(net.tls_pair(io,2,3,budget)==-9 && net.tls_pair(io,2,9,budget)==-125);
+    #check(net.tls_pair(io,4,5,budget)==-125);
+    #check(net.tls_pair(io,1,3,budget)==-110 && net.tls_pair(io,2,1,budget)==-110);
+    #check(net.tls_complete(io,1,budget)==0 && net.tls_complete(io,6,budget)==-5);
+    #check(net.tls_complete(io,2,budget)==-110 && net.tls_complete(io,3,budget)==-110);
+    #check(net.tls_complete(io,7,stop)==-125 && net.tls_complete(io,0,budget)==-22);
+}
 i32 main(){
+    controls();
     auto io=net.Tls{clock:now,wait:wait_for,pull:pull,push:push};
     auto budget=net.Budget{until:17,timer:2};
     u8[2] data=[71,72];
@@ -192,6 +236,17 @@ def variant(body):
     start = APP.index(b"{", APP.index(b"bool exchange(")) + 1
     end = APP.index(b"\n}", start)
     source = APP[:start] + body + APP[end:]
+    source += b"""
+bool pending(i64 status) {
+    return status==-11 || status==-115;
+}
+
+i32 want_direction(i64 status) {
+    if (status==-115) { return 1; }
+    return 0;
+}
+
+"""
     if body == TRUNCATED:
         source = source.replace(b"return linux_close(server)==0 && ok;", b"return linux_close(server)==-9 && ok;")
     return source
@@ -221,7 +276,7 @@ def credentials(folder):
 
 
 def rejection(stream):
-    plain_driver = TRANSFER_SCRIPT.replace(b"net.Tls", b"net.Driver").replace(
+    plain_driver = TRANSFER_SCRIPT.replace(b"net.Tls{", b"net.Driver{").replace(
         b"pull:pull,push:push", b"read:pull,write:push")
     assert project(stream, "--project", plain_driver, status=1).startswith(b"E0400")
     for sig in ("linux_paired(i64 stream)", "linux_paired(i64 client,u64 peer)",

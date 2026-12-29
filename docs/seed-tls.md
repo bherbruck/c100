@@ -149,6 +149,34 @@ buffer. Program exit, including a checked trap, releases remaining live
 handles and provider contexts. The single-threaded process blocks SIGPIPE
 so a failed socket write can be handled as a provider error.
 
+## Drive a handshake or shutdown
+
+`net.TlsControl` carries the clock, wait and step callbacks without
+granting application reads or writes. Use `linux_handshake` as the step
+before exchanging data and `linux_finish` after it. Both helpers return
+zero on completion or a negative error. They borrow the keys. Keep the
+same operation through a pending retry, and close both keys on failure.
+
+```c100
+auto start=net.TlsControl{clock:linux_clock,wait:linux_wait,step:linux_handshake};
+if (net.tls_pair(start,client,server,budget)!=0) { return false; }
+```
+
+Use `tls_pair` when both endpoints run on this thread. Each round
+advances only unfinished peers. A blocked peer can require either
+read or write readiness. When both are blocked, both readiness results
+are checked before retrying. A ready client cannot hide a cancelled or
+invalid server. If neither is ready, the wait is at most one millisecond
+before another round. After one peer finishes, only the unfinished peer
+can consume the remaining budget.
+
+Use `net.tls_complete(start,key,budget)` when the other peer makes
+progress independently. It waits only in the direction requested by the
+provider. Both helpers check the same absolute deadline on retries and
+honor timer cancellation before a new step. Neither grants network
+access, extends the loopback address policy or changes how the provider
+authenticates a peer.
+
 ## Transfer a complete buffer
 
 The [example](../examples/network/secure.c100) constructs a
