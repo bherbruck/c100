@@ -28369,15 +28369,17 @@ void ivClose(i32 s,i32 body) {
     // contextual literal type. Never infer a theorem from its name.
     if (body!=0 && kind(s)==ID && !asyncDecl(s) && kind(body+1)==RETURN) {
         ivPut(f,8,certKeepRange(s,body));
-        // Ordinary calls may specialize one side-effect-free scalar
-        // return, excluding early propagation paths and async frames.
+        // Ordinary calls may specialize one side-effect-free return,
+        // excluding early propagation paths and async frames. A record
+        // literal contributes checks for each field expression, without
+        // summarizing the result or giving its projections a value.
         i32 i=body+2;
         while (i<io_get(VALUE,s+1)) {
             if (kind(i)==63) { return; }
             i=i+1;
         }
         i32 root=reg(LAST_EXPR);
-        if (batchScalar(io_get(SYMBOL,s))) { ivPut(f,9,root); }
+        if (batchScalar(io_get(SYMBOL,s)) || kind(root)==RECORD) { ivPut(f,9,root); }
         // A negative field is only a known constructor tag. Never
         // substitute its payload or evaluate it in a different scope.
         if (compatibleTag(kind(root),io_get(SYMBOL,s))) { ivPut(f,9,-root); }
@@ -30263,7 +30265,8 @@ i32 ivCall(i32 t,i32 depth) {
     }
     i32 value=0;
     i32 level=iv(IV_INLINE_DEPTH);
-    bool inlineCall=fresh && pure && ivFn(child,9)>0 && (outer || (total && unmarked && level<32));
+    bool inlineCall=fresh && pure && ivFn(child,9)>0 &&
+        (outer || (total && unmarked && level<32 && batchScalar(valueType(t))));
     if (total && unmarked && !handle(valueType(t))) {
         if (!inlineCall) { ivGuard(t,IV_CALL_TOTAL,0); }
         else {

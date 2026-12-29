@@ -1398,6 +1398,55 @@ def byte_offsets(path, report, cli):
     assert not checks_by_start and proved >= 56
 
 
+def record_return_calls(path, compare, cli, zero):
+    # Only the checked field expressions specialize. A projected record
+    # field remains opaque, and the body keeps its own guarded occurrence.
+    path.write_text("""module literal;
+struct Pair { i32 a; i32 b; };
+Pair sums(i32 x,i32 y){return Pair{a:x+1,b:y-1};}
+Pair diff(Pair a,Pair b){return Pair{a:a.a-b.a,b:a.b-b.b};}
+i32 first(){
+ auto x=sums(3,8);
+ auto y=sums(9,5);
+ auto z=diff(x,y);
+ return z.a;
+}
+i32 wrong(){return sums(2147483647,0).a;}
+i32 last(){return sums(0,-2147483648).b;}
+i32 main(){return first();}
+Pair wrap(i32 x){return Pair{a:sums(x,0).a,b:sums(8,0).b};}
+i32 limit(){return wrap(2147483647).a;}
+i32 write(mut i32* p){*p=3;return 5;}
+Pair touch(mut i32* p,i32 x){return Pair{a:write(p),b:x+1};}
+i32 effect(){i32 p=0;return touch(&mut p,4).b;}
+""")
+    for flags, state in (((), "guarded"), (("--strict",), "blocked")):
+        for data in compare(path, *flags, status=int(bool(flags))):
+            goals = data["obligations"]
+            assert len(goals) == 19 and all(g["kind"] == "overflow" for g in goals)
+
+            def verdicts(fn):
+                return Counter(g["status"] for g in goals if g["function"] == fn)
+
+            assert verdicts("sums") == verdicts("diff") == {"unknown": 2}
+            assert verdicts("first") == {"proved": 4, "unknown": 2}
+            assert verdicts("wrong") == verdicts("last") == {"proved": 1, "refuted": 1}
+            assert verdicts("wrap") == {"proved": 3, "unknown": 1}
+            assert verdicts("touch") == {"unknown": 1}
+            # A second inline level and an effectful call contribute no
+            # additional occurrences. Their lexical checks are retained.
+            assert not verdicts("limit") and not verdicts("effect")
+            for goal in goals:
+                if goal["status"] != "proved":
+                    assert goal["enforcement"] == state
+    for fn, expr in (("wrong", b"x+1"), ("last", b"y-1")):
+        start = path.read_bytes().index(expr)
+        for cc in (cli, zero):
+            result = subprocess.run([cc, "eval", path, fn], capture_output=True, timeout=15)
+            assert result.returncode == 101
+            assert result.stderr.strip() == b"T0001 at [%d,%d)" % (start, start + len(expr))
+
+
 def guarded_calls(path, compare):
     # An inferred helper is safe on the checked incoming edge. It has no
     # declaration-level guarantee and may overflow on an unrelated call.
@@ -1705,6 +1754,7 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    record_return_calls(folder/"records.c100", compare, cli, zero)
     guarded_calls(folder/"guarded.c100", compare)
     nested_calls(folder/"nested.c100", compare)
     mutation_calls(folder/"mutate.c100", compare, cli, zero)

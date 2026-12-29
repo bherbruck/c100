@@ -66,13 +66,19 @@ The pass walks checked expressions after ordinary verification. It
 records concrete declarations, generic instances with first-use locations,
 lambdas, input types, assumptions, normal exits and propagation. Sites and
 obligations have separate IDs. Pruned branches and short-circuit operands
-can have a selected site with no generated obligation. Direct scalar
+can have a selected site with no generated obligation. Direct
 return expressions can add specialized checks in another function's
 context. A separate pass joins those checks to their lexical owner.
 Active terms and facts refer to earlier IDs in the same analysis context.
 
-An ordinary caller specializes one direct, pure scalar return expression.
-A `#terminates` caller can also follow nested unannotated helpers after
+An ordinary caller specializes one direct, pure scalar return expression
+or the field initializers of a directly returned record literal. A field
+such as `a:x+1` gets an overflow check for each call and one in the
+helper's own context. The inventory does not infer field values from
+the record or specialize an effectful helper. Async calls and early
+propagation remain separate.
+
+A `#terminates` caller can also follow nested unannotated scalar helpers after
 the [termination pass](../compiler/README.md) checks the complete acyclic
 graph. The inventory follows at most 32 return expressions along a chain.
 Each call binds its own arguments. A check in a nested helper retains
