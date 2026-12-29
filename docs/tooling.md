@@ -70,8 +70,11 @@ also uses its verified stages to run
 `python3 tools/test_seed_parallel_native.py` while the other job
 performs the offline audits. Once the archive comparison in the parity
 job passes, a corpus failure cannot skip the worker tests.
-The `installed-native` check requires both jobs to succeed and their
-extracted archives to have the same SHA-256 digest.
+A third job, `installed-rebuild`, independently builds and hashes the tar
+archive for the command planner and self-rebuild tests. It runs the
+rollback tests even if the command planner tests fail, then checks the
+archive again on success. The `installed-native` check requires all three
+jobs to succeed and all three tar archives to have the same SHA-256 digest.
 
 With a freshly built bootstrap, unpacked standalone compiler, matching
 LLVM `opt` and `llc`, and GNU `ld` on PATH, run

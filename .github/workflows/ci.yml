@@ -414,12 +414,6 @@ jobs:
         env:
           C100_OPT: /usr/lib/llvm-18/bin/opt
         run: sh .github/installed-package-ir.sh
-      - name: Cross-check the packaged C100 command planner on the test host
-        env:
-          C100_OPT: /usr/lib/llvm-18/bin/opt
-        run: python3 tools/test_direct_commands.py
-      - name: Check self-rebuild rollback and cross-generation publication
-        run: C100_OPT=/usr/lib/llvm-18/bin/opt python3 tools/test_direct_self.py
       - name: Identify and extract the standalone compiler
         id: unpack
         run: |
@@ -486,8 +480,44 @@ jobs:
           python3 tools/test_extension_flow.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_tls.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --trace
 
+  installed-rebuild:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      C100_LLC: /usr/lib/llvm-18/bin/llc
+      C100_LD: /usr/bin/ld
+    outputs:
+      archive: ${{ steps.package.outputs.archive }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare the cold bootstrap and separate reference tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 strace lld qemu-user libssl-dev openssl
+          "$C100_LLC" --version
+          "$C100_LD" --version
+          sh bootstrap/stage0.sh
+          build/c100 bootstrap --verify
+      - name: Build the archive for command and publication tests
+        id: package
+        run: |
+          sh tools/package-ir.sh
+          sha256sum build/c100-ir-linux-x86_64.tar > build/test-archive.sha256
+          echo "archive=$(cut -d ' ' -f1 build/test-archive.sha256)" >> "$GITHUB_OUTPUT"
+      - name: Cross-check the packaged C100 command planner on the test host
+        env:
+          C100_OPT: /usr/lib/llvm-18/bin/opt
+        run: python3 tools/test_direct_commands.py
+      - name: Check self-rebuild rollback and cross-generation publication
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: C100_OPT=/usr/lib/llvm-18/bin/opt python3 tools/test_direct_self.py
+      - name: Confirm both suites used the original package
+        run: sha256sum -c build/test-archive.sha256
+
   # Run the corpus independently of the slower runtime and offline audits.
-  # Rebuild from this checkout and compare the exact archive used by both jobs.
+  # Rebuild from this checkout and compare the exact archive used by all three jobs.
   installed-parity:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -552,22 +582,27 @@ jobs:
   # Preserve the original required check name. A skipped dependency cannot
   # turn this check green, even if another job produced a valid archive.
   installed-native:
-    needs: [installed-checks, installed-parity]
+    needs: [installed-checks, installed-parity, installed-rebuild]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require both suites to pass on identical standalone releases
+      - name: Require all three suites to pass on identical standalone releases
         shell: bash
         env:
           CHECKS: ${{ needs.installed-checks.result }}
           PARITY: ${{ needs.installed-parity.result }}
+          REBUILD: ${{ needs.installed-rebuild.result }}
           CHECKS_ARCHIVE: ${{ needs.installed-checks.outputs.archive }}
           PARITY_ARCHIVE: ${{ needs.installed-parity.outputs.archive }}
+          REBUILD_ARCHIVE: ${{ needs.installed-rebuild.outputs.archive }}
         run: |
           printf 'installed-checks %s %s\n' "$CHECKS" "$CHECKS_ARCHIVE"
           printf 'installed-parity %s %s\n' "$PARITY" "$PARITY_ARCHIVE"
+          printf 'installed-rebuild %s %s\n' "$REBUILD" "$REBUILD_ARCHIVE"
           test "$CHECKS" = success
           test "$PARITY" = success
+          test "$REBUILD" = success
           [[ "$CHECKS_ARCHIVE" =~ ^[0-9a-f]{64}$ ]]
           test "$CHECKS_ARCHIVE" = "$PARITY_ARCHIVE"
+          test "$CHECKS_ARCHIVE" = "$REBUILD_ARCHIVE"
