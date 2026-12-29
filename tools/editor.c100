@@ -1057,7 +1057,7 @@ bool ruleNote(i32 code,i32 first,i32 note) {
     i32 limit=0;
     if (code==100) { limit=21; }
     if (code==301) { limit=1; }
-    if (code==400) { limit=72; }
+    if (code==400) { limit=76; }
     if (code==500) { limit=31; }
     if (code==600) { limit=7; }
     if (code==700 || code==701) { limit=4; }
@@ -1494,6 +1494,10 @@ void ruleMessage(i32 code,i32 reason,i32 base,i32 low,i32 high) {
         if (reason==68) { /* spawn requires an enclosing scope */ lit(8199868578174367859); lit(2368195245197014261); lit(7484322457060964197); lit(3500632766880); return; }
         if (reason==69) { /* Expected a named handle or a cold call */ lit(2362586219771870277); lit(7512447482903367777); lit(2370508613918209889); lit(7045462869755351137); lit(13932); return; }
         if (reason==70) { /* Expected a task or join handle */ lit(2362586219771870277); lit(8277197610209316961); lit(7981400015752656160); lit(1668708); return; }
+        if (reason==73) { /* Array length must be positive */ lit(7983669410688448833); lit(2371655028577024615); lit(7631815344864637666); lit(13046); return; }
+        if (reason==74) { /* Array size overflows target address space */ lit(8850643125282847041); lit(8059644078295076965); lit(8415995795778058743); lit(2371091530352504992); lit(27321202803); return; }
+        if (reason==75) { /* Record size overflows target address space */ lit(7630930822924137170); lit(7840145930889736954); lit(7336305584437525487); lit(8351810705767813236); lit(3497113958816); return; }
+        if (reason==76) { /* Tagged value overflows target address space */ lit(7056158916974604500); lit(7414499173570542316); lit(7486539085670905836); lit(8343986099980876389); lit(447630586728563); return; }
         if (reason==72) { /* To propagate after suspension, write (await task)? */ lit(7477034757365708756); lit(8271937369814956641); lit(7631273904383556000); lit(7343584936333096815); lit(8377209114366333984); lit(16999184865); return; }
         if (reason==71) { /* spawn requires a cold task */ lit(8199868578174367859); lit(7152143949371323637); lit(60744784466753135); return; }
         if (reason==66) { /* Expected alloc(arena, value) */ lit(2362586219771870277); lit(7342421304231540321); lit(7344160496042062062); lit(41); return; }

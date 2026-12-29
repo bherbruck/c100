@@ -194,13 +194,16 @@ def resources(cli, zero):
         full = f"Option<u8[{largest-1}]>"
         arrays_ok(f"type Max={full}[1];")
         arrays_ok(f"struct Full{{Result<u8[{largest//3-1}],u8>[3] archive;}};")
-        for body in (f"type Max={full}[2];", f"struct Full{{{full}[2] archive;}};",
+        for body in ("type Empty=u8[0];", "void f(i32[0] p){}", "type T=void[0];",
+                     "type Fn=fn()->void;type F=Fn[0];", "type T=u8[18446744073709551615];",
+                     f"void f(u8[{largest+1}] p){{}}", f"type T=Result<u8[{largest}],u8>;",
+                     f"pub struct Full{{u8[{largest}] archive;u8 extra;}};",
+                     f"type Max={full}[2];", f"struct Full{{{full}[2] archive;}};",
                      f"type Top={full}[1];type More=Option<Top>;",
                      f"struct Full{{{full}[1] archive;u8 extra;}};"):
             d = check(body)
             ref, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
-            assert d["code"] == ref["code"] == "E0400", (body, d)
-            assert (d["start"], d["end"]) == (ref["start"], ref["end"]), (body, d, ref)
+            assert d == ref and d["code"] == "E0400", (body, d, ref)
         # A record may fit in logical cells but exceed 1023 words.
         # Its enclosing row never becomes a stored or callable slot.
         entry_record = "struct Entry{u64[1024] data;};"
@@ -232,8 +235,7 @@ def resources(cli, zero):
                      f"type T={exact}[1];struct Header{{u8[{largest}] bytes;}};"):
             d = check(body)
             ref, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
-            assert d["code"] == ref["code"] == "E0400", (body, d)
-            assert (d["start"], d["end"]) == (ref["start"], ref["end"]), (body, d, ref)
+            assert d == ref and d["code"] == "E0400", (body, d, ref)
         # The row itself fits. A literal containing 2^17 such rows
         # crosses INT32_MAX without requiring any backing storage.
         for items in (131071, 131072):
@@ -435,8 +437,7 @@ def resources(cli, zero):
         for extra in ("type U=Option<T>;", "struct X{T a;u8 b;};"):
             d = check(declarations[1] + extra)
             expected, = json.loads(run(zero, "check", src, "--json", status=1))["diagnostics"]
-            assert d["code"] == "E0400"
-            assert (d["start"], d["end"]) == (expected["start"], expected["end"])
+            assert d == expected and d["code"] == "E0400", (extra, d, expected)
         generic = check(unknown)
         assert generic["code"] == "E0200" and not {"resource", "requested", "limit"}.intersection(generic)
         for mode in ("interpret", "emit-llvm"):

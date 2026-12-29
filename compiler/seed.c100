@@ -1737,7 +1737,7 @@ u64 layoutCells(i32 k, i32 site) {
         u64 count=arrayExtent(key+1);
         u64 width=layoutCells(io_get(VALUE,key),site);
         if (width==0 || count==0 || count>MAX_LAYOUT/width) {
-            fail(400,start(first),finish(key+2));
+            typeFailure(ARRAY_OVERFLOW,start(first),finish(key+2));
         }
         saveExtent(key,width*count);
         return width*count;
@@ -1779,8 +1779,8 @@ u64 layoutCells(i32 k, i32 site) {
     if (b > a) { a = b; code = LAYOUT_ERR; }
     if (a >= MAX_LAYOUT) {
         i32 intro = io_get(PATH_BYTES,TAG_ORIGINS+(k-TAG_BASE))%TOKEN_CELLS;
-        if (tagSpelling(intro)) { fail(400,start(intro),finish(payloadEnd(intro))); }
-        reject(400,site);
+        if (tagSpelling(intro)) { typeFailure(TAG_OVERFLOW,start(intro),finish(payloadEnd(intro))); }
+        typeFailure(TAG_OVERFLOW,start(site),finish(site));
     }
     if (!declarationOnly(successType(k)) && !declarationOnly(errorType(k))) {
         code = cast<i32>(a+1);
@@ -2007,15 +2007,15 @@ i32 declarationArray(i32 t,i32 elem,u64 n) {
             // Declaration-only tags can exceed the runtime cell type.
             // Check every product before narrowing or publishing a row.
             u64 width=layoutCells(inner,t);
-            if (stride>MAX_LAYOUT/width) { fail(400,start(t),finish(payloadEnd(t)+3)); }
+            if (stride>MAX_LAYOUT/width) { typeFailure(ARRAY_OVERFLOW,start(t),finish(payloadEnd(t)+3)); }
             stride=stride*width;
         }
         else { if (!scalar(inner) && !irThin(inner)) { return 0; } } }
     }
     i32 arrayKey=payloadEnd(t)+1;
     if (dimensions>TYPE_EDGES) { typeFailure(NEED_RESOLVED_DEPTH,start(t),finish(arrayKey+2)); }
-    if (n==0 || n>MAX_LAYOUT || (stride!=0 && n>MAX_LAYOUT/stride)) {
-        fail(400,start(t),finish(arrayKey+2));
+    if (n>MAX_LAYOUT || (stride!=0 && n>MAX_LAYOUT/stride)) {
+        typeFailure(ARRAY_OVERFLOW,start(t),finish(arrayKey+2));
     }
     if (opaque) {
         checkElement(elem,t);
@@ -2140,7 +2140,7 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
     // budget. Overflow belongs to the complete tagged type.
     if ((largeArray(a) && arrayExtent(a-LARGE_ARRAY_BASE)==MAX_LAYOUT) ||
         (largeArray(b) && arrayExtent(b-LARGE_ARRAY_BASE)==MAX_LAYOUT)) {
-        fail(400,start(t),finish(end));
+        typeFailure(TAG_OVERFLOW,start(t),finish(end));
     }
     if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { ownershipFailure(RES_STORAGE, start(t), finish(end)); }
     if (!tagPayload(layoutElement(a)) || (middle != end && !tagPayload(layoutElement(b)))) { fail(400, start(t), finish(end)); }
@@ -2190,6 +2190,7 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
     if (kind(last + 2) != INT) { expectedAt(INT,last+2); reject(100, last + 2); }
     if (kind(last + 3) != 93) { expectedAt(93,last+3); reject(100, last + 3); }
     if (pointer(elem) || sliceType(elem) || callbackRef(elem)) { ownershipFailure(RES_STORAGE, start(t), finish(last + 3)); }
+    if (elem==VOID) { typeFailure(NEED_VALUE_RESULT,start(t),finish(last+3)); }
     i32 i = start(last + 2);
     u64 n = 0;
     while (i < finish(last + 2)) {
@@ -2200,12 +2201,13 @@ i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
         n = n * 10 + digitValue;
         i = i + 1;
     }
+    if (n==0) { typeFailure(ZERO_ARRAY_LENGTH,start(t),finish(last+3)); }
     if (payload || arrayAliasRhs(t)) {
         i32 wide=declarationArray(t,elem,n);
         if (wide!=0) { return wide; }
     }
-    if (elem == VOID || n == 0 || n > 1152921504606846975 / cast<u64>(cells(elem))) {
-        fail(400, start(t), finish(last + 3));
+    if (n>MAX_LAYOUT/cast<u64>(cells(elem))) {
+        typeFailure(ARRAY_OVERFLOW,start(t),finish(last+3));
     }
     if (n > cast<u64>(ARRAY_CELLS)) {
         diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,n*cast<u64>(cells(elem)));
@@ -26344,6 +26346,10 @@ const i32 NEED_HANDLE_EXPRESSION=69;
 const i32 NEED_TASK_HANDLE=70;
 const i32 NEED_COLD_TASK=71;
 const i32 AWAIT_PROPAGATION=72;
+const i32 ZERO_ARRAY_LENGTH=73;
+const i32 ARRAY_OVERFLOW=74;
+const i32 RECORD_OVERFLOW=75;
+const i32 TAG_OVERFLOW=76;
 
 void sourceTypeError(i32 t,i32 reason) {
     typeReason(reason);
@@ -26376,6 +26382,10 @@ void conversionSpelling(i32 ty) {
 }
 
 void typeFailureMessage(i32 reason) {
+    if (reason==ZERO_ARRAY_LENGTH) { /* Array length must be positive */ irText4(7983669410688448833,2371655028577024615,7631815344864637666,13046); return; }
+    if (reason==ARRAY_OVERFLOW) { /* Array size overflows target address space */ irText5(8850643125282847041,8059644078295076965,8415995795778058743,2371091530352504992,27321202803); return; }
+    if (reason==RECORD_OVERFLOW) { /* Record size overflows target address space */ irText5(7630930822924137170,7840145930889736954,7336305584437525487,8351810705767813236,3497113958816); return; }
+    if (reason==TAG_OVERFLOW) { /* Tagged value overflows target address space */ irText5(7056158916974604500,7414499173570542316,7486539085670905836,8343986099980876389,447630586728563); return; }
     if (reason==AWAIT_PROPAGATION) { /* To propagate after suspension, write (await task)? */ irText6(7477034757365708756,8271937369814956641,7631273904383556000,7343584936333096815,8377209114366333984,16999184865); return; }
     if (reason==NEED_ASYNC_BODY) { /* This operation requires an async function body */ irText6(8271920069592380500,8199868578157722209,2368195245197014261,7992650215785920993,7268678986454694499,121); return; }
     if (reason==NEED_SPAWN_SCOPE) { /* spawn requires an enclosing scope */ irText4(8199868578174367859,2368195245197014261,7484322457060964197,3500632766880); return; }
@@ -34038,9 +34048,13 @@ void layoutCycle(i32 s) {
         }
         t=t+1;
     }
+    declarationFailure(s,NEED_TYPE_CYCLE);
+}
+
+void declarationFailure(i32 s,i32 reason) {
     i32 first=s-1;
     if (first>1 && kind(first-1)==PUB) { first=first-1; }
-    typeFailure(NEED_TYPE_CYCLE,start(first),finish(io_get(OPERAND,s)));
+    typeFailure(reason,start(first),finish(io_get(OPERAND,s)));
 }
 
 void recordLayout() {
@@ -34227,7 +34241,7 @@ i32 defineRecord(i32 s, i32 depth) {
         if (edges<path) { edges=path; }
         u64 width = layoutCells(ty,field);
         if (declarationOnly(ty)) { opaque=true; }
-        if (width > MAX_LAYOUT-total) { fail(400,start(s-1),finish(io_get(OPERAND,s))); }
+        if (width > MAX_LAYOUT-total) { declarationFailure(s,RECORD_OVERFLOW); }
         total = total + width;
         if (arrayType(ty) || tagged(ty)) { ensureSequence(ty); }
         field = io_get(LINK, field);
