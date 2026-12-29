@@ -380,10 +380,16 @@ known to be checked. At a control-flow join or loop header it uses a
 private readiness bit. The bit can only become true after a successful
 probe on that path. Ordinary functions clear it on return from calls, including
 indirect calls, foreign code and parallel work. A recursive call or
-a worker gets a fresh bit. In the single-pass direct emitter, if a call
-has already been emitted before the first numerical operation, a
-backedge might revisit that call. Such a function only uses straight-line
-reuse. There is no process-wide or thread-local cache.
+a worker gets a fresh bit. There is no process-wide or thread-local cache.
+
+In the single-pass direct emitter, a call before the first numerical
+operation and outside all loops needs no explicit reset. The bit is
+still false and no backedge can revisit the call in this activation.
+For example, reading an input length before a numerical loop allows
+one probe on the first nonempty iteration. If a call in a loop test
+or body was already emitted before the first numerical operation,
+that call can execute again. The emitter keeps only straight-line
+reuse in that function.
 
 The direct C API has one exception. Each public call, including a staged
 view call, starts with a false bit beside its private status and fuel.
@@ -400,9 +406,16 @@ MXCSR modes independently between calls to the same exported chain,
 including a skipped loop and a failed check before the first iteration.
 See [mesh measurements](../bench/fp-controls.md#sharing-a-check-with-private-helpers).
 
-Coroutine dispatch retains separate checks. The standalone live emitter
-and stage-zero runtime cast helper also retain their own checks. The
-embedding contract still requires stable controls during ordinary
+For integer-to-float casts the stage-zero LLVM emitter now uses the
+same guarded single conversion as the direct compiler. It uses the
+declared integer width and signedness and rounds directly to the target
+format. Even the largest u64 rounds to at most 2^64, finite in both
+formats. The runtime helper retains its own checks for conversions
+from floats, including truncation and the T0009 range guard. The
+stage-zero interpreter still uses the software conversion in both
+directions. Coroutine dispatch retains separate checks.
+
+The embedding contract still requires stable controls during ordinary
 execution, including signal handling. A probe cannot be atomic with
 the following arithmetic. These changes leave the masks, arithmetic
 instructions, proof replay and acceptance rules unchanged.

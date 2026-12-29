@@ -85,6 +85,43 @@ i32 cold(bool early){
     return 7;
 }
 
+i32 prefix(bool skip){
+    i32 i=nested(1);
+    f32 sum=0.0;
+    while(i<4 && !skip){
+        sum=sum+cast<f32>(i);
+        i=i+1;
+    }
+    return 7;
+}
+
+bool again(i32 i){
+    if(i==1){i32 ignored=change(1);}
+    return i<2;
+}
+
+i32 guard_call(){
+    i32 i=0;
+    while(again(i)){
+        f64 y=cast<f64>(i);
+        i=i+1;
+    }
+    return 7;
+}
+
+i32 after_probe(bool stop){
+    i32 i=0;
+    while(i<2){
+        f32 y=cast<f32>(i+1);
+        if(i==0){
+            i32 ignored=change(1);
+            if(stop){break;}
+        }
+        i=i+1;
+    }
+    return 7;
+}
+
 i32 main(){
     i32 n=scenario();
     if(n<=3){return branch(n);}
@@ -92,7 +129,13 @@ i32 main(){
     if(n==6){return backedge();}
     if(n==7){return operand();}
     if(n<=9){return post(n==8);}
-    return cold(n==10);
+    if(n<=11){return cold(n==10);}
+    if(n<=13){return prefix(n==13);}
+    if(n==14){return guard_call();}
+    if(n<=16){return after_probe(n==16);}
+    if(n==17){f64 x=cast<f64>(nested(1));return 7;}
+    f32 y=cast<f32>(2147483647+nested(1));
+    return 7;
 }
 """
 
@@ -105,7 +148,7 @@ int32_t c100_import_change(int32_t n) {
         unsigned word=0x077f;
         __asm__ __volatile__("fldcw %0" : : "m"(word) : "memory");
     } else {
-        unsigned word=mode==2 ? 0x3f80 : 0x1fbf;
+        unsigned word=mode==2 ? 0x3f80 : mode==3 ? 0x1fbf : mode==4 ? 0x9f80 : 0x1fc0;
         __asm__ __volatile__("ldmxcsr %0" : : "m"(word) : "memory");
     }
     return n;
@@ -245,7 +288,37 @@ SITES = (
     None,          # the other return leaves controls intact
     "w+0.75",      # first use in the branch
     "w*4.0",       # bypass the branch, check at the join
+    "cast<f32>(i)", # first use after a nonrepeating call
+    None,          # empty loop, even with invalid controls
+    "cast<f64>(i)", # a call in the loop test can change the second iteration
+    "cast<f32>(i+1)", # call after the probe, then back to the same cast
+    None,          # break before the next iteration
+    "cast<f64>(nested(1))", # the operand itself changes the environment
+    "2147483647+nested(1)", # operand overflow wins over the cast guard
 )
+
+
+def loop_ir(folder, driver, standalone):
+    source = folder / "loop.c100"
+    source.write_text("""module prefix;
+i32 count(){return 3;}
+i32 main(){
+    i32 n=count();
+    f32 sum=0.0;
+    while(n>0){sum=sum+cast<f32>(n);n=n-1;}
+    #check(sum==6.0);
+    return 0;
+}
+""")
+    # A call before a loop cannot invalidate the bit on its backedge.
+    # Probe at the cast and reload at the exit, which the empty path
+    # might reach unchecked. The addition needs no intervening probe.
+    ir = subprocess.check_output([driver, "emit-llvm" if standalone else "llvm", source])
+    probe = b"call i1 @fpEnv()" if standalone else b"call void @rt_float_env("
+    assert ir.count(b"%fpReady = alloca i1") == 1
+    assert ir.count(b"load i1, ptr %fpReady") == ir.count(probe) == 2
+    assert ir.index(probe) < ir.index(b"sitofp i32") < ir.index(b"fadd float") < ir.rindex(probe)
+    assert b"call i64 @rt_float_cast(" not in ir
 
 
 def check(argv, status=0, error=b"", env=None):
@@ -263,13 +336,16 @@ def verify(folder, driver, level):
     adapter.write_text(ADAPTER)
     build = [driver, "build", source, "--opt", level]
     check([*build, "--c-imports", adapter, "-o", executable])
-    # Default, x87 rounding, MXCSR rounding and sticky flags (not modes).
-    for mode in range(4):
+    # Default, x87 rounding, MXCSR rounding, sticky flags, FTZ and DAZ.
+    modes = range(6)
+    for mode in modes:
         for index, site in enumerate(SITES):
             env = dict(PATH="", FP_CASE=str(index), FP_MODE=str(mode))
             if site == "#check(false);":
                 trap = "T0003"
-            elif site and mode in (1, 2):
+            elif site == "2147483647+nested(1)":
+                trap = "T0001"
+            elif site and mode in (1, 2, 4, 5):
                 trap = "T0014"
             else:
                 check([executable], 7, env=env)
@@ -288,7 +364,7 @@ def verify(folder, driver, level):
     check([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
            "-I", library, adapter, library / "libc100.so", "-o", caller])
     check([caller], env={"PATH": ""})
-    print(f"{driver} O{level} passed 48 FP paths and 26 export calls", flush=True)
+    print(f"{driver} O{level} passed {len(modes)*len(SITES)} FP paths and 26 export calls", flush=True)
 
 
 if __name__ == "__main__":
@@ -301,4 +377,6 @@ if __name__ == "__main__":
     for compiler in (args.zero, args.installed):
         for opt in ("0", "2"):
             with TemporaryDirectory() as tmp:
+                if opt == "0":
+                    loop_ir(Path(tmp), compiler.resolve(strict=True), compiler == args.installed)
                 verify(Path(tmp), compiler.resolve(strict=True), opt)

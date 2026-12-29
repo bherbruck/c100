@@ -41364,8 +41364,8 @@ void irStore(i32 name, i32 ty, i32 root, bool fresh) {
 }
 
 // Compiler-only state, above TOKEN_LIMIT. Positive means this function
-// needs a private readiness bit, zero means no FP or opaque call yet.
-// A prior call without that bit may be reached again by a backedge,
+// needs a private readiness bit. Zero means no check or repeatable
+// barrier yet. A prior loop call may be reached again by a backedge,
 // so negative states only reuse guards along a straight-line path.
 // Magnitude two means the current continuation is already checked.
 const i32 IR_FP_STATE = TOKEN_CELLS-1;
@@ -41383,7 +41383,15 @@ void irFpBarrier() {
     if (irApi() || io_get(NATIVE_NAMES,IR_FP_STATE) > 0) {
         /* store i1 false, ptr %fpReady\n */ irText4(2333890478679521907,8421873579854606566,7260812599750119538,1401);
         set(NATIVE_NAMES,IR_FP_STATE,1);
-    } else { set(NATIVE_NAMES,IR_FP_STATE,-1); }
+    } else {
+        // Before the first probe, an ordinary call outside every loop
+        // can see only the fresh false bit and cannot be revisited in
+        // this activation. LOOP_TOKEN covers the guard as well as the
+        // body. Never undo a previous loop barrier by returning to zero.
+        if (reg(LOOP_TOKEN)!=0 || io_get(NATIVE_NAMES,IR_FP_STATE)!=0) {
+            set(NATIVE_NAMES,IR_FP_STATE,-1);
+        }
+    }
 }
 
 void irLabel(i32 n) { irFpJoin(); irSingleLabel(n); }
