@@ -4536,6 +4536,10 @@ void commandPolicy(){
     #check(editorInvoke(80,0,3,44,17,noImage,noCommand)==-1);
     #check(editorInvoke(80,2,3,22,17,failMapImage,noCommand)==-1);
 }
+isize editorMetadata(isize fd,slice_mut<isize> fields){
+    #check(fd==8 && fields.len==2);
+    fields[0]=33188;fields[1]=41;return 0;
+}
 isize sourceMetadata(isize fd,slice_mut<isize> fields){
     #check(fd==8 && fields.len==8);
     fields[0]=33188;
@@ -4592,7 +4596,7 @@ void openPolicy(){
     #check(editorOpen(0,noReopen,noStat,noCloseTask)==-1);
     #check(editorOpen(7,failReopen,noStat,noCloseTask)==-1);
     #check(editorOpen(7,reopenGrant,reopenedStatError,closeOwner)==-1);
-    #check(editorOpen(7,reopenGrant,sourceMetadata,closeOwner)==-1);
+    #check(editorOpen(7,reopenGrant,editorMetadata,closeOwner)==-1);
     #check(editorOpen(7,reopenGrant,sourceFolder,closeOwner)==-1);
     #check(editorOpen(7,reopenGrant,ownerExecute,noCloseTask)==8);
     #check(editorOpen(7,reopenGrant,groupExecute,noCloseTask)==8);
@@ -7671,7 +7675,7 @@ def checked_policy(folder, stream, tools):
         ("editor-scope", POLICY_CASE.replace("editorRoute(70,46,0,0)", "editorRoute(80,46,0,0)")),
         ("proof-scope", POLICY_CASE.replace("proofOptions(29,3,0", "proofOptions(27,3,0")),
         ("editor-query", POLICY_CASE.replace("editorQuery(2221,3", "editorQuery(2212,3")),
-        ("editor-mode", POLICY_CASE.replace("reopenGrant,sourceMetadata,closeOwner", "reopenGrant,ownerExecute,closeOwner")),
+        ("editor-mode", POLICY_CASE.replace("reopenGrant,editorMetadata,closeOwner", "reopenGrant,ownerExecute,closeOwner")),
         ("editor-frame", POLICY_CASE.replace("11,5,0,1,fullLaunchFrame", "11,5,0,1,launchFrame")),
         ("mcp-size", POLICY_CASE.replace("sourceMetadata,sourceLong,keepEntry", "sourceMetadata,projectBytes,keepEntry")),
         ("mcp-scope", POLICY_CASE.replace("editorInvoke(70,2,3,25", "editorInvoke(70,1,3,25")),
