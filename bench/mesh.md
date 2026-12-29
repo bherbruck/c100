@@ -76,7 +76,7 @@ grid64. Face IDs start at zero.
 
 The measured contiguous driver uses arrays of up to 256 cells. It fits
 85 xyz vertices, 64 output quadruples and a separate summary. The
-[current compiler limit](../compiler/README.md) is 512 cells per array.
+[current compiler limit](../compiler/README.md) is 1,024 cells per array.
 The driver and these measurements still use the original sizes.
 The complete flat grid8192 packet contains 4,225 vertices and 8,192
 triangles. C100 rejects it with status 3. The three controls use dynamic

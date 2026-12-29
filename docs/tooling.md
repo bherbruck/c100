@@ -109,15 +109,18 @@ type category. Additional template declarations, arena names and
 parameter uses in accuracy annotations are counted separately. The
 editor and MCP tests also exercise name resolution across imports.
 
-The LLVM check selects accepted inputs containing the text `i32 main()`
-with optional whitespace. For each, CI requests LLVM from both backends
+The LLVM check reads the independent compiler's checked root API and
+selects synchronous `main` functions without parameters returning `i32`.
+It resolves local and imported result aliases with the symbol index.
+The same rule applies to imported graphs. A comment cannot supply an
+entry point. For each, CI requests LLVM from both backends
 without a foreign adapter and runs the LLVM verifier on each standalone
 program. Cases requiring an explicit C adapter count separately. The
 bootstrap driver reports E0600 and the raw emitter reports E0700 for those
 cases. Neither may publish partial output. CI enforces the recorded minimum
 number of verified programs and fails on any new emission refusal outside
-that adapter boundary. This is a narrow sample of literal entry points.
-It omits aliases and other signatures. Async entries have a separate
+that adapter boundary. This sample excludes parameterized functions, generic
+instantiations and other result types. Async entries have a separate
 comparison below.
 
 With `--compare-vm`, the job runs each verified main in the direct
@@ -136,8 +139,9 @@ results and trap spans. The baseline records separate minimum counts
 for successful results and traps.
 
 The same interpreter comparison also selects each distinct name
-matching a literal zero-argument `async i32` or `async u32` declaration
-in an accepted module. It runs the entry with an empty input script
+declared as a zero-argument async function returning `i32` or `u32`
+in the checked API of an accepted single-file module. This includes
+result aliases. It runs the entry with an empty input script
 and verifies the standalone LLVM IR. The native comparison requires the
 same result or trap as stage zero. Counts in `async` are per entry.
 The two intentionally endless entries in one digest-pinned module

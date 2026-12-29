@@ -26,6 +26,25 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# These literals are part of the same static sweep as the compiler tests.
+# Both main and run must be executed. The comment must never select ghost.
+ENTRY_ALIASES = b"""module alias_entry;
+type Count=i32;
+type Answer=u32;
+// async i32 ghost()
+Count main(){return -41;}
+async Answer run(){await yield_now();return 42;}
+"""
+ENTRY_DEPENDENCY = b"""module result_alias;
+pub type Count=i32;
+pub Count answer(){return 42;}
+"""
+IMPORTED_ENTRY = b"""module imported_entry;
+import result_alias;
+result_alias.Count main(){return result_alias.answer();}
+"""
+
+
 def literals(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):
@@ -172,9 +191,17 @@ def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
                 revision, expected = check([zero, *args], files=files)
                 actual, got = check([cli, *args], files=files)
                 data = files[ENTRY]
-                if opt and expected is None and got is None and re.search(rb"\bi32\s+main\s*\(\s*\)", data):
+                if opt and expected is None and got is None:
                     source = root / ENTRY
                     flags = ["--root", root]
+                    bindings = read_index([zero, "index", source, *flags], origin)
+                    assert bindings["revision"] == revision, origin
+                    main, _ = entry_points(bindings)
+                    if data == IMPORTED_ENTRY:
+                        assert main, origin
+                else:
+                    main = False
+                if main:
                     emitted = verify_emission(zero, None, opt, source, data, origin, flags, cli)
                     emission[emitted] += 1
                     if vm and emitted == "verified":
@@ -340,15 +367,13 @@ def compare_vm(zero, stream, source, data, origin, digest, cli=None, flags=()):
     return "matchedTrap", reference
 
 
-def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, tasks):
+def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, tasks, names):
     """Exercise zero-argument task entries on an empty input script."""
     def invoke(*args, stdin=b""):
         return subprocess.run(args, input=stdin, env={"PATH": "", "LC_ALL": "C"},
                               capture_output=True, timeout=30)
 
-    names = re.findall(rb"\basync\s+[iu]32\s+(\w+)\s*\(\s*\)", data)
-    for token in dict.fromkeys(names):
-        name = token.decode()
+    for name in names:
         case = f"{origin} ({name})"
         flags = ["--async", name]
         emitted = invoke(stream, *flags, "--print-result", stdin=data)
@@ -473,18 +498,42 @@ def symbol_rows(expected, actual, source, totals):
             raise AssertionError(r)
 
 
+def read_index(argv, origin):
+    proc = subprocess.run(argv, capture_output=True, env={"PATH": "", "LC_ALL": "C"},
+                          timeout=20)
+    assert proc.returncode == 0 and not proc.stderr, (origin, argv, proc.stderr[:160])
+    report = json.loads(proc.stdout)
+    assert report["ok"], (origin, argv)
+    return report
+
+
+def entry_points(report):
+    """Use the checked root API. A comment, template or nested name is not an entry."""
+    prefix = report["module"] + "."
+    aliases = {item["id"]: item["type"] for item in report["symbols"]
+               if item["kind"] == "alias"}
+    main = False
+    tasks = []
+    for row in report["api"]:
+        if row["parameters"] or row["typeArguments"] or not row["id"].startswith(prefix):
+            continue
+        name = row["id"][len(prefix):]
+        if not re.fullmatch(r"[a-zA-Z_]\w*", name):
+            continue
+        result = row["result"]
+        key = result if "." in result else prefix + result
+        result = aliases.get(key, result)
+        if row["kind"] == "sync" and name == "main" and result == "i32":
+            main = True
+        if row["kind"] == "async" and result in ("i32", "u32"):
+            tasks.append(name)
+    return main, tasks
+
+
 def compare_index(zero, cli, source, origin, totals):
     """Check full rows, preserving duplicate calls in different instantiations."""
-    def index(argv):
-        proc = subprocess.run(argv, capture_output=True, env={"PATH": "", "LC_ALL": "C"},
-                              timeout=20)
-        assert proc.returncode == 0 and not proc.stderr, (origin, argv, proc.stderr[:160])
-        report = json.loads(proc.stdout)
-        assert report["ok"], (origin, argv)
-        return report
-
-    expected = index([zero, "index", source])
-    actual = index([cli, "index", source, "--bindings"])
+    expected = read_index([zero, "index", source], origin)
+    actual = read_index([cli, "index", source, "--bindings"], origin)
     for key in ("revision", "module", "executor", "target", "runtimeABI"):
         assert actual[key] == expected[key], (origin, key, expected[key], actual[key])
 
@@ -508,6 +557,7 @@ def compare_index(zero, cli, source, origin, totals):
     except AssertionError as exc:
         raise AssertionError((origin, "symbols", str(exc))) from exc
     totals["modules"] += 1
+    return expected
 
 
 def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
@@ -533,9 +583,15 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
             assert actual_contexts == contexts, (origin, actual_contexts, contexts)
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
-        if cli and got is None and expected is None:
-            compare_index(zero, cli, source, origin, index)
-        if opt and got is None and expected is None and re.search(rb"\bi32\s+main\s*\(\s*\)", data):
+        main, names = False, []
+        if (cli or opt) and got is None and expected is None:
+            bindings = (compare_index(zero, cli, source, origin, index) if cli else
+                        read_index([zero, "index", source], origin))
+            assert bindings["revision"] == revision, origin
+            main, names = entry_points(bindings)
+            if data == ENTRY_ALIASES:
+                assert main and names == ["run"], origin
+        if opt and main:
             kind = verify_emission(zero, stream, opt, source, data, origin)
             emission[kind] += 1
             if vm and kind == "verified":
@@ -544,7 +600,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
                 if native:
                     optimized[compare_native(cli, opt, source, origin, reference)] += 1
         if vm and got is None and expected is None:
-            compare_tasks(zero, stream, cli, opt, source, data, origin, digest.hex(), native, tasks)
+            compare_tasks(zero, stream, cli, opt, source, data, origin, digest.hex(), native, tasks, names)
         if got == expected:
             counts["rejected" if got else "accepted"] += 1
             continue
@@ -567,7 +623,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
         print("Checked bindings", json.dumps(index, sort_keys=True))
         report["bindings"] = index
     if opt:
-        print("LLVM emission for accepted i32 main() literals", json.dumps(emission, sort_keys=True))
+        print("LLVM emission for checked i32 main() declarations", json.dumps(emission, sort_keys=True))
         report["llvm"] = emission
     if vm:
         assert sum(execution.values()) == emission["verified"]
