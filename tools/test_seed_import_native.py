@@ -1239,6 +1239,25 @@ int32_t c100_import_start(int32_t x){
         out, err = run(*guarded, *prebuilt, status=2)
         assert not out and b"C declarations changed" in err and app.read_bytes() == previous
     reviewed.write_bytes(contract)
+    # File adapters must honor the same C100 graph after linking as
+    # project adapters, including the object-only path without a header.
+    wrapper.write_text('#!/bin/sh\nset -eu\n"$REAL_LD" "$@"\nprintf " " >> "$EDIT"\n')
+    for args, targets in (([*locked, *prebuilt], (src, pin, lib)),
+                          ([*locked, *source], (pin,)),
+                          ([*graph, *source], (lib,)),
+                          ([*graph, *prebuilt, *check], (src,))):
+        for target in targets:
+            saved = target.read_bytes()
+            with patch.dict(os.environ, REAL_LD=os.environ.get("C100_LD") or "ld",
+                            EDIT=str(target), C100_LD=str(wrapper), TMPDIR=str(work)):
+                for command in (["build", *args, "-o", app], ["run", *args]):
+                    try:
+                        out, err = run(cli, *command, status=2)
+                        assert not out and err and app.read_bytes()==previous
+                        assert target.read_bytes()==saved+b" " and not list(work.glob(".c100.*"))
+                    finally:
+                        target.write_bytes(saved)
+    assert clean(cli, "run", *locked, *prebuilt, status=42) == expected
     installed_adapter_symbols(work, cli, locked, obj, app)
     # A separately selected provider is only linked for a trusted adapter.
     consumer = work/"consumer.c"

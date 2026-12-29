@@ -2300,15 +2300,15 @@ perform() {
                     "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'invalid x86-64 ELF adapter or import function'
                 fi
                 snapshot_declarations
-                if [ -n "$foreign_source" ] || [ -n "$declarations" ]; then
-                    # Projects already hold one private root and lock.
-                    # File adapters need the same pair for the two passes.
-                    if [ "$project" != 61 ]; then
-                        lock_writer=--c-imports-lock
-                        proof_snapshot
-                    fi
-                    import_header
+                # Projects already hold one private root and lock.
+                # File adapters with an explicit pin need that snapshot
+                # even if there is no separate header pass.
+                if [ "$project" != 61 ] && { [ -n "$pin" ] || [ -n "$foreign_source" ] || [ -n "$declarations" ]; }; then
+                    lock_writer=--c-imports-lock
+                    proof_snapshot
+                    review_launch=1
                 fi
+                if [ -n "$foreign_source" ] || [ -n "$declarations" ]; then import_header; fi
                 if [ -n "$pin" ]; then compile --c-imports-project-locked > "$work/module.ll"
                 else compile --c-imports-project > "$work/module.ll"; fi ;;
             129)
