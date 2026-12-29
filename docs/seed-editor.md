@@ -505,10 +505,18 @@ If typing `pl(42)` instead gives an unresolved name (`E0301`), request
 completion immediately after `pl`. The server tries the first eight
 distinct longer spellings with that prefix found in the open text.
 It marks the result incomplete if more spellings remain. Each edit
-must pass a full check and bind that occurrence to a declaration in
-the open file. In this case, a function with the wrong number of
-arguments cannot qualify. Local variables and parameters can qualify
-when they are visible at that use and their types fit the expression.
+must pass a full check. A visible declaration in the open file can
+qualify, including a parameter or local with a compatible type.
+
+The checker can also resolve a candidate to a map intrinsic. Starting
+at `parallel_`, the server tries both built-in names before names in
+the document, within the same eight trials. For example, completion
+after `parallel_` in `parallel_(input, output, add_five);` can offer
+`parallel_map` even on first use. Its detail shows the same signature
+and default worker count as hover. Overlapping input and output,
+an invalid worker or a mismatched result prevents the suggestion.
+If a user function shadows the intrinsic, the server shows that
+function’s own signature when the replacement checks.
 
 At an existing local or parameter reference, place the cursor after a
 prefix to see other local bindings. The server tries up to eight

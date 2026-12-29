@@ -2402,11 +2402,16 @@ i32 symbolAt(i32 pos,i32 end) {
 void completionItem(i32 base,i32 size,i32 i,i32 start,i32 stop,i32 rangeBase) {
     i32 tag=navSymbol(i);
     i32 category=completionKind(tag);
+    bool batch=tag==NAV_MAP || tag==NAV_TRY_MAP;
+    if (batch) { category=3; }
     if (tag==NAV_INFERRED || tag==13 || tag==NAV_SCALAR) { category=6; }
     i32 name=coord(i+1);
     i32 last=coord(i+4);
     /* {"label": */ lit(4198959238484791675); sourceText(base+name,base+last);
     /* ,"kind": */ lit(32804096603509036); number(category);
+    if (batch) {
+        /* ,"detail": */ lit(2511221951389307180); lit(58); batchHover(tag);
+    }
     if (tag==NAV_INFERRED && navNext(i)-i-14<=512) {
         /* ,"detail": */ lit(2511221951389307180); lit(58); emit(34); checkedDisplayType(i); emit(34);
     }
@@ -2466,19 +2471,31 @@ bool repairStable(i32 base,i32 size,i32 n) {
 
 // Reserve 16 graph-index cells after the file directory, disjoint
 // from active graph rows. Rename uses these cells only during its request.
-bool seenRepair(i32 base,i32 at,i32 width,i32 count) {
+bool seenRepair(i32 at,i32 width,i32 count) {
     i32 i=0;
     while (i<count) {
         i32 row=1024+i*2;
-        if (io_get(GRAPH_FILES,row+1)==width && equal(base+at,base+io_get(GRAPH_FILES,row),width)) { return true; }
+        if (io_get(GRAPH_FILES,row+1)==width && equal(at,io_get(GRAPH_FILES,row),width)) { return true; }
         i=i+1;
     }
     return false;
 }
 
-// Try up to eight distinct spellings from this document. Spelling is
-// only a probe. The compiler must accept the entire speculative edit
-// and bind that exact occurrence to a root declaration of the same name.
+// The two builtins have no declaration to scan. Keep their spellings
+// in the change scratch until repairStable reuses it after all trials.
+void batchSpelling(i32 address,u64 suffix) {
+    u64 head=6906717971318354160;
+    while (head>0) {
+        put(address,cast<i32>(head%128)); head=head/128; address=address+1;
+    }
+    while (suffix>0) {
+        put(address,cast<i32>(suffix%128)); suffix=suffix/128; address=address+1;
+    }
+}
+
+// Try up to eight distinct spellings. The entire speculative edit
+// must check and bind the occurrence to a declaration in this file
+// or to a checked intrinsic. Local replacements must remain local.
 i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
     // Legacy project mode has no stable graph to compare across trials.
     if (io_mode()==80 && !graphMode()) { return 0; }
@@ -2510,16 +2527,30 @@ i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
     i32 count=0;
     bool more=false;
     i32 cursor=0;
-    while (cursor<size) {
-        cursor=triviaEnd(base+cursor,base+size)-base;
-        if (cursor<0 || cursor==size) { break; }
-        if (!labelByte(byte(base+cursor))) { cursor=cursor+1; continue; }
-        i32 at=cursor;
-        while (cursor<size && labelByte(byte(base+cursor))) { cursor=cursor+1; }
-        i32 width=cursor-at;
-        if (width<prefixSize || width>4096 || !equal(base+at,base+start,prefixSize) ||
-            (width==stop-start && equal(base+at,base+start,width)) ||
-            seenRepair(base,at,width,attempts)) { continue; }
+    i32 builtins=0;
+    if (localUse==0 && prefixSize>=9 && prefixSize<16 && packed(base+start,base+pos)==6906717971318354160) {
+        batchSpelling(RIGHT,1847533);
+        batchSpelling(RIGHT+16,495943564556660);
+        builtins=2;
+    }
+    while (cursor<size || builtins>0) {
+        i32 at=0;
+        i32 width=0;
+        if (builtins>0) {
+            at=RIGHT; width=12;
+            if (builtins==1) { at=RIGHT+16; width=16; }
+            builtins=builtins-1;
+        } else {
+            cursor=triviaEnd(base+cursor,base+size)-base;
+            if (cursor<0 || cursor==size) { break; }
+            if (!labelByte(byte(base+cursor))) { cursor=cursor+1; continue; }
+            at=base+cursor;
+            while (cursor<size && labelByte(byte(base+cursor))) { cursor=cursor+1; }
+            width=base+cursor-at;
+        }
+        if (width<prefixSize || width>4096 || !equal(at,base+start,prefixSize) ||
+            (width==stop-start && equal(at,base+start,width)) ||
+            seenRepair(at,width,attempts)) { continue; }
         if (attempts==8) { more=true; break; }
         i32 delta=width-(stop-start);
         i32 next=size+delta;
@@ -2529,22 +2560,27 @@ i32 repairCompletion(i32 slot,i32 base,i32 size,i32 pos,i32 localUse) {
         save(GRAPH_FILES,1025+attempts*2,width);
         attempts=attempts+1;
         copy(LEFT,base,start);
-        copy(LEFT+start,base+at,width);
+        copy(LEFT+start,at,width);
         copy(LEFT+start+width,base+stop,size-stop);
         i32 end=navigation(-1,LEFT,next);
         if (end<0) { return -1; }
         if (end==0) { continue; }
         if (graph!=0 && !repairGraph(graph,delta)) { return -1; }
         i32 use=symbolAt(start,end);
-        if (use==0 || io_read(use)!=0 || coord(use+1)!=start || coord(use+4)!=start+width) { continue; }
-        i32 name=coord(use+7);
-        if (name>=next) { continue; }
-        i32 decl=symbolAt(name,end);
-        if (decl==0 || io_read(decl)==0 || coord(decl+1)!=name || coord(decl+4)!=name+width ||
-            !equal(LEFT+name,LEFT+start,width)) { continue; }
-        if (completionKind(navSymbol(decl))==0) {
-            if (localDeclaration(decl,end,LEFT,next)==0) { continue; }
-        } else { if (localUse!=0) { continue; } }
+        if (use==0 || coord(use+1)!=start || coord(use+4)!=start+width) { continue; }
+        i32 decl=use;
+        if (io_read(use)==0) {
+            i32 name=coord(use+7);
+            if (name>=next) { continue; }
+            decl=symbolAt(name,end);
+            if (decl==0 || io_read(decl)==0 || coord(decl+1)!=name || coord(decl+4)!=name+width ||
+                !equal(LEFT+name,LEFT+start,width)) { continue; }
+            if (completionKind(navSymbol(decl))==0) {
+                if (localDeclaration(decl,end,LEFT,next)==0) { continue; }
+            } else { if (localUse!=0) { continue; } }
+        } else {
+            if (localUse!=0 || (io_read(use)!=NAV_MAP && io_read(use)!=NAV_TRY_MAP)) { continue; }
+        }
         if (count==0) { /* {"items":[ */ lit(4198990300533379451); lit(91); }
         else { emit(44); }
         // Shorter replacements can move line checkpoints inside the

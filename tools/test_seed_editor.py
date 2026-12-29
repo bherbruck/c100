@@ -1280,6 +1280,33 @@ def batch_hovers(args, folder):
             client.change(uri, 5, source.replace("add_five, 3", "missing"))
             assert client.diagnostics(uri, 5)
             assert ask("hover", span(source, "parallel_map", 1)) is None
+            # A partial spelling need not occur in full anywhere in
+            # the document. The compiler must check the replacement.
+            def complete(version, text, prefix, name, detail=None):
+                client.change(uri, version, text)
+                assert client.diagnostics(uri, version)
+                where = span(text, prefix)
+                reply = ask("completion", {"start": where["end"]})
+                if not name:
+                    assert reply == [], reply
+                    return
+                item, = reply["items"]
+                assert not reply["isIncomplete"]
+                assert item["label"] == name and item["kind"] == 3
+                assert item["textEdit"] == {"range": where, "newText": name}
+                assert item["detail"].startswith(detail), item
+                assert ask("hover", where) is None
+
+            partial = batch.replace("parallel_map", "/*🌙*/parallel_").replace(
+                "view(input, 0, 5), view_mut(output, 0, 5), add_five, 3", "input, output, add_five")
+            complete(6, partial, "parallel_", "parallel_map", "parallel_map(input, output, worker[, workers]) -> void")
+            trial = other.replace("parallel_try_map", "parallel_tr", 1)
+            complete(7, trial, "parallel_tr", "parallel_try_map",
+                     "parallel_try_map(input, output, worker[, workers]) -> Result<usize, usize>")
+            complete(8, partial.replace("input, output,", "input, input,"), "parallel_", None)
+            complete(9, partial.replace("add_five);", "missing);"), "parallel_", None)
+            complete(10, "module s;i32 f(){return parallel_m(1);}i32 parallel_map(i32 n){return n;}",
+                "parallel_m", "parallel_map", "i32 parallel_map(i32 n)")
             client.request("shutdown")
             client.notify("exit")
             assert proc.wait(timeout=10) == 0
