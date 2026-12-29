@@ -892,6 +892,8 @@ enforce IPv6 isolation. Only plaintext uses `//+shut` to authorize
 a TCP half-close. Their checked signatures require two scalar
 arguments and three callbacks for creation, and one scalar argument
 and two callbacks for shutdown.
+The `//+prnt` block formats [printed entry results](seed-native.md).
+It takes the raw value, a signedness selector and a line writer.
 The `//+time` block controls [cancellation timer setup](seed-platform.md#ownership-and-waiting)
 with a signed delay and four callbacks.
 The `//+msec` block validates and converts the monotonic network clock.
