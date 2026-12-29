@@ -1533,6 +1533,25 @@ def reject(stream):
             assert p.returncode == 1 and not p.stdout, (mode, text, p)
             assert re.fullmatch(rb"E0[0-9]{3} at \[[0-9]+,[0-9]+\)\n", p.stderr), p.stderr
 
+    # Float spellings and batch operations are contextual. They may be
+    # ordinary values even when a call uses the same argument count.
+    shadows = b"""module shadows;
+i32 parallel_map(i32 x){return x;}
+i32 parallel_try_map(i32 x){return x;}
+i32 finite(i32 x){return x;}
+i32 f64_from_bits(i32 x){return x;}
+i32 main(){i32 f64=42; i32 f32=f64; return parallel_map(finite(parallel_try_map(f64_from_bits(f32))));}
+"""
+    for mode in ("--transform", "--transform-aarch64"):
+        assert run(stream, mode, data=shadows).startswith(b"; c100_run")
+        for body in ("type F=f64;", "struct S { f32 x; };", "type Op=fn(f64)->f64;",
+                     "const f64 pi=1;", "i32 f(){auto x=f32_from_bits(0);return 0;}",
+                     "bool f(){return finite(1);}", "i32 f(){auto x=0.5;return 0;}"):
+            data = ("module test;" + body + main).encode()
+            p = subprocess.run([stream, mode], input=data, capture_output=True, timeout=10)
+            assert p.returncode == 1 and not p.stdout, (mode, body, p)
+            assert p.stderr == b"E0200 at [0,0)\n", (mode, body, p.stderr)
+
     # A shared child on both branches must not trigger 2**32 visits.
     aliases = "module tags;type X0=i32;" + "".join(
         f"type X{i+1}=Result<X{i},X{i}>;" for i in range(32))
@@ -1545,6 +1564,8 @@ def reject(stream):
     # Unsupported representations, bad shapes and conflicting loans
     # must fail before either object stream can publish any LLVM text.
     for code, function in (
+        ("E0400", "i32 f(){return parallel_map(1);}"),
+        ("E0301", "type F=f32;i32 f(){return missing;}"),
         ("E0500", "i32 f(){i32 n=4;auto op=fn[&n](i32 x)->i32{return x+n;};n=9;return op(2);}"),
         ("E0500", "i32 f(){auto a=[1,2];auto op=fn[&a]()->i32{return a[0];};a[0]=6;return op();}"),
         ("E0500", "type F=fn_ref(i32)->i32;F bad(F f){return f;}"),
