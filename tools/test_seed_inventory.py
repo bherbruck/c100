@@ -788,8 +788,8 @@ def signed_distances(path, report, cli, zero):
                     "reversed": ["unknown"]*2}, rows
     expired = report(cli, path, "--timeout", "0")
     assert occurrences(expired) == occurrences(direct)
-    assert all(g["analysis"] == ("unsupported" if g["function"] == "stale" else "timeout")
-               for g in expired["obligations"])
+    # Reassignment now has a formula even though its old range is lost.
+    assert all(g["analysis"] == "timeout" for g in expired["obligations"])
     for call in ("keyword -2147483648 1", "stale 1 2 32767", "unrelated 0 10 2147483647",
                  "narrow 127 128", "reversed 0 2147483647"):
         results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
@@ -1324,9 +1324,17 @@ def mutation_calls(path, compare, cli, zero):
                 p = subprocess.run([cc, "eval", path, "g", "42"], capture_output=True, timeout=30)
                 assert p.returncode == 101 and p.stderr.strip() == f"T0004 at [{start},{start+len(guard)})".encode()
 
+    for body, expected in (
+        ("if(x==2){x=0;}return h(x);", ["unknown", "proved"]),
+        ("if(x==2){x=0;return h(x);}return 1;", ["refuted", "refuted"]),
+    ):
+        path.write_text(source(body,"i32 x,bool y"))
+        for data in compare(path, "--strict", status=1):
+            rows = [g for g in data["obligations"] if g["function"] == "g"]
+            assert [g["status"] for g in rows] == expected, (body, rows)
+            assert rows[0]["enforcement"] == "blocked"
+
     for body in (
-        "if(x==2){x=0;}return h(x);",
-        "if(x==2){x=0;return h(x);}return 1;",
         "x=1;auto p=&mut x;*p=0;return h(x);",
         "x=0;auto p=&mut x;*p=1;return h(x);",
         "x=0;auto b=y && h(x)>0;return x;",
@@ -1353,6 +1361,40 @@ def mutation_calls(path, compare, cli, zero):
     path.write_text(source("x=0;return x;", post="#ensures(result==x)"))
     for d in compare(path, "--strict", status=1):
         assert d["obligations"][-1]["enforcement"] == "blocked"
+
+
+def branch_values(path, compare, cli, zero):
+    # Only reaching arms contribute to a join. The entry term remains
+    # available to ensures, independently of assignment in either arm.
+    path.write_text("""module join;
+        i32 h(i32 x)#requires(x>0){return x;}
+        i32 returned(i32 x,bool pick){if(pick){x=0;return 0;}else{x=1;}return h(x);}
+        i32 other(i32 x,bool pick){if(pick){x=1;}else{x=0;return 0;}return h(x);}
+        i32 joined(i32 x,bool pick){if(pick){x=0;}return h(x);}
+        i32 killed(i32 x,bool pick){if(pick){x=0;}else{x=1;}return h(x);}
+        i32 saved(i32 x,bool pick)#ensures(result==x){auto a=x;if(pick){x=0;}return a;}
+        i32 lost(i32 x,bool pick)#ensures(result==x){if(pick){x=0;}return x;}
+        i32 local(bool pick){i32 n=1;if(pick){n=0;}return h(n);}
+        i32 nested(i32 x,bool a,bool b){if(a){if(b){x=0;}else{return 1;}}else{x=2;}return h(x);}
+        i32 left(i32 x,Option<i32> y){match(y){Some(z)=>{x=0;}None=>{return 1;}}return h(x);}
+        i32 right(i32 x,Option<i32> y){match(y){None=>{return 1;}Some(z)=>{x=0;}}return h(x);}
+        i32 maybe(i32 x,Option<i32> y){match(y){Some(z)=>{x=0;}None=>{x=1;}}return h(x);}
+        i32 main(){return maybe(1,Some(1));}
+    """)
+    for run in compare(path, "--strict", status=1):
+        verdicts = [(g["function"], g["status"]) for g in run["obligations"]]
+        assert verdicts == [
+            ("returned", "proved"), ("other", "proved"), ("joined", "unknown"),
+            ("killed", "unknown"), ("saved", "proved"), ("lost", "unknown"),
+            ("local", "unknown"), ("nested", "unknown"), ("left", "refuted"),
+            ("right", "refuted"), ("maybe", "unknown")], verdicts
+    for call in ("joined 1 true", "killed 1 true", "local true", "nested 1 true true",
+                 "lost 1 true", "main"):
+        trap = b"T0005 at " if call.startswith("lost") else b"T0004 at "
+        results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True, timeout=15)
+                   for cc in (cli, zero)]
+        assert all(r.returncode == 101 and r.stderr.startswith(trap) for r in results), results
+        assert results[0].stderr == results[1].stderr
 
 
 def inventory_diagnostics(folder, compare, cli):
@@ -1463,6 +1505,7 @@ def exercise(folder, cli, zero):
     guarded_calls(folder/"guarded.c100", compare)
     nested_calls(folder/"nested.c100", compare)
     mutation_calls(folder/"mutate.c100", compare, cli, zero)
+    branch_values(folder/"branches.c100", compare, cli, zero)
     inventory_diagnostics(folder, compare, cli)
     checks.CC=cli
     checks.field_dispatch(folder/"table.c100")
