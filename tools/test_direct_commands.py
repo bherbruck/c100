@@ -2236,6 +2236,36 @@ exit "$rc"
     huge = "f"*8192
     src.write_text((folder / "examples/midpoint.c100").read_text().replace("midpoint", huge))
     refuse("7", "limit", "--certify", huge, "-o", out)
+    # The mandatory retry succeeds without running inventory analysis.
+    # Require the original, complete and matching stdout/stderr pair.
+    def check_inventory(packet, want=None):
+        response = subprocess.run([proxy / "c100-plan", "--interpret"], input=packet,
+                                  capture_output=True, timeout=10, env={"PATH": ""})
+        assert response.returncode == 0 and not response.stderr, response
+        if want is None:
+            assert json.loads(response.stdout) == {
+                "schema": 1, "revision": None, "ok": False, "diagnostics": []
+            }, response
+        else:
+            assert response.stdout == want, response
+
+    for counter, bound in (("functions", 20000), ("events", 65000), ("sites", 32000),
+                           ("goals", 21000), ("analysis-steps", 2000000),
+                           ("terms", 256000), ("facts", 43000)):
+        message = f"Exceeded inventory {counter.replace('-', ' ')} (limit {bound}, requested {bound+1})"
+        error = dict(severity="error", code="E0200", start=0, end=0, resource="inventory-"+counter,
+                     limit=bound, requested=bound+1, message=message)
+        report = json.dumps(dict(schema=1, ok=False, diagnostics=[error]), separators=(",", ":")).encode()+b"\n"
+        first = b"\0O5\0E0200 at [0,0)\n"+message.encode()+b"\n\0"
+        packet = first+b"\0000\0I"+report+b"\0+"
+        check_inventory(packet, report)
+    for bad in (packet.replace(b"O5", b"O4"), packet.replace(b"\0000\0I", b"\0001\0I"),
+                packet.replace(b"\0000\0I", b"x\0000\0I"), packet.replace(b"facts", b"terms"),
+                packet.replace(b"43000", b"43001"), packet.replace(b"43001", b"43002"),
+                packet.replace(b"Exceeded", b"Changed", 1), packet.replace(b"[0,0)", b"[1,1)"),
+                packet.replace(b'"ok":false', b'"ok":true'), packet.replace(report, report+report),
+                packet.replace(report, report[:-1]), packet[:-1], packet+b"\0"):
+        check_inventory(bad)
     print("Standalone proof retries rejected malformed, unrelated and contradictory reports")
 
 
