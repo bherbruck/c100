@@ -819,15 +819,22 @@ C100_REPORT_PIPELINE=1 bin/c100 run examples/modules.c100 --opt 2 --print-result
 `C100_OPT=off` selects code generation alone, including on llc-only
 installations. An unset or empty value selects the full pipeline.
 Use `C100_LLC` to select a trusted executable. Otherwise the adapter
-looks up `llc` on PATH. It looks for `opt` in the same directory
-as that executable, preserving version suffixes such as `llc-19`.
-It never searches the rest of PATH for a substitute. For a wrapper
-or a different layout, set `C100_OPT` to the matching executable.
-Use absolute paths for both tools to avoid any PATH lookup.
+looks up `llc` on PATH. The C100 planner chooses code generation alone,
+an explicit optimizer or the sibling of the resolved `llc`. For the
+sibling lookup the executable must be named `llc` or have a suffix
+starting with a hyphen and a digit. The adapter preserves that suffix,
+so `llc-19` selects `opt-19` from the same directory. It never searches
+the rest of PATH for a substitute. For a wrapper or a different layout,
+set `C100_OPT` to the matching executable. Use absolute paths for both
+tools to avoid any PATH lookup.
 
-The C100 planner reads each tool's LLVM version from its first banner
-line. Full mode requires identical version words, including package
-suffixes. Use trusted installation directories and keep them stable.
+The adapter pipes each raw `--version` banner and a completion marker
+to the planner. A failed command, an embedded NUL or a missing marker
+invalidates the query. The planner reads the LLVM version from the
+first line. Full mode requires identical version words, including
+package suffixes. The planner emits a single JSON profile for both
+reporting and the native cache key only after the selected tools pass
+these checks. Use trusted installation directories and keep them stable.
 Versions identify releases, and cannot authenticate executables.
 An unavailable, mismatched or failing tool returns 2 without replacing
 a previous output. The optimizer must successfully produce nonempty IR

@@ -3915,42 +3915,106 @@ i32 fuzzSave() {
     return io_finish();
 }
 
-// Read the release word in the first line of LLVM --version.
-// Distribution prefixes are common. Compare the complete version,
-// including a package suffix. Emit only bytes safe for a JSON string.
-i32 llvmVersion() {
-    i32 i=0;
-    while (i<256 && io_read(i)>=32 && io_read(i)<=126) {
-        if ((i==0 || io_read(i-1)==32) &&
-            triple(i,i+13)==76076086 && triple(i+3,i+13)==77032118 &&
-            triple(i+6,i+13)==101114115 && triple(i+9,i+13)==105111110 &&
-            io_read(i+12)==32) {
-            i=i+13;
-            i32 first=i;
-            i32 dots=0;
-            bool digit=false;
-            while (i<first+96) {
-                i32 c=io_read(i);
-                if (c<0 || c==10 || c==13 || c==32) {
-                    if (!digit || dots!=2) { return 2; }
-                    return io_finish();
-                }
-                if (c>=48 && c<=57) { digit=true; }
-                else {
-                    if (c==46 && digit && dots<2) { dots=dots+1; digit=false; }
-                    else {
-                        if (dots!=2 || !digit || !((c>=65 && c<=90) ||
-                            (c>=97 && c<=122) || c==45 || c==43 || c==46 || c==126 || c==95)) { return 2; }
-                    }
-                }
-                put(c);
-                i=i+1;
+// Each LLVM query ends with the raw banner, a NUL and the adapter's
+// success byte. Reject embedded NULs and failed or incomplete producers
+// before trusting a release word or publishing any part of a cache key.
+i32 llvmWord(i32 first,i32 end) {
+    i32 i=first;
+    i32 dots=0;
+    bool digit=false;
+    while (i<first+96) {
+        i32 c=io_read(i);
+        if (i==end || c==10 || c==13 || c==32) {
+            if (!digit || dots!=2) { return -1; }
+            return i;
+        }
+        if (caseDigit(c)) { digit=true; }
+        else {
+            if (c==46 && digit && dots<2) { dots=dots+1; digit=false; }
+            else {
+                if (dots!=2 || !digit || !((c>=65 && c<=90) ||
+                    (c>=97 && c<=122) || c==45 || c==43 || c==46 || c==126 || c==95)) { return -1; }
             }
-            return 2;
         }
         i=i+1;
     }
-    return 2;
+    return -1;
+}
+
+// Distribution prefixes are common. Match LLVM version on line one.
+i32 llvmBanner(i32 first,i32 end) {
+    i32 i=first;
+    while (i<first+256 && i+13<end && io_read(i)>=32 && io_read(i)<=126) {
+        if ((i==first || io_read(i-1)==32) &&
+            triple(i,i+13)==76076086 && triple(i+3,i+13)==77032118 &&
+            triple(i+6,i+13)==101114115 && triple(i+9,i+13)==105111110 &&
+            io_read(i+12)==32) { return i+13; }
+        i=i+1;
+    }
+    return -1;
+}
+
+// Only llc or llc-<digit>... admits an implicit sibling optimizer.
+// The adapter resolves names and keeps all paths in literal arguments.
+bool llvmSibling(i32 end) {
+    i32 base=end;
+    while (base>1 && io_read(base-1)!=47) { base=base-1; }
+    return base>1 && triple(base,end)==108108099 &&
+        (base+3==end || (io_read(base+3)==45 && caseDigit(io_read(base+4))));
+}
+
+i32 llvmProfile(i32 first,i32 end,bool full) {
+    /* {"schema":1,"pipeline":" */ lit(2505047228301496699); lit(7839574320510343354); lit(1183873333097);
+    if (full) { /* default<O2> */ lit(5726840842060673764); lit(7986); }
+    else { /* codegen */ lit(487283312113635); }
+    /* ","llc":" */ lit(2482762259001546274);
+    copyRange(first,end);
+    /* ","opt": */ lit(32804646907581986);
+    if (full) { put(34); copyRange(first,end); put(34); }
+    else { /* null */ lit(228276974); }
+    /* ,"level":2} */ lit(4198959243861889324); lit(16050);
+    return io_finish();
+}
+
+// L, resolved llc, NUL, C100_OPT, NUL, banner frame. Return the
+// codegen profile or a continuation (E explicit, S sibling) and the
+// canonical release word. O, that word, NUL, banner frame completes
+// the full profile. The second query validates both words independently.
+i32 llvmPipeline() {
+    i32 tool=io_read(0);
+    if (tool!=76 && tool!=79) { return 2; }
+    i32 end=limit(1);
+    if (end<0) { return 2; }
+    i32 config=end;
+    if (tool==76) {
+        config=end+1;
+        if (io_read(config)!=0) { config=limit(config); }
+        if (config<0) { return 2; }
+    }
+    i32 stop=limit(config+1);
+    if (stop<0 || io_read(stop+1)!=43 || io_read(stop+2)!= -1) { return 2; }
+    i32 first=llvmBanner(config+1,stop);
+    if (first<0) { return 2; }
+    i32 last=llvmWord(first,stop);
+    if (last<0) { return 2; }
+    if (tool==76) {
+        if (config==end+4 && triple(end+1,config)==111102102) {
+            return llvmProfile(first,last,false);
+        }
+        if (config==end+1) {
+            if (!llvmSibling(end)) { return 3; }
+            put(83);
+        } else { put(69); }
+        copyRange(first,last);
+        return io_finish();
+    }
+    if (llvmWord(1,end)!=end) { return 2; }
+    if (end-1!=last-first || !sameRange(1,end,first)) {
+        copyRange(first,last);
+        if (io_finish()!=0) { return 2; }
+        return 4;
+    }
+    return llvmProfile(first,last,true);
 }
 
 // Discovery consumes only checked, NUL-framed compiler metadata. No
@@ -5463,7 +5527,7 @@ i32 entryFailure() {
 
 i32 main() {
     if (io_mode()==89) { return discover(true); }
-    if (io_mode()==81) { return llvmVersion(); }
+    if (io_mode()==81) { return llvmPipeline(); }
     if (io_mode()==85) { return normalizeSchedule(); }
     if (io_mode()==82) {
         if (io_read(0)==67) { return scheduleWords(); }
