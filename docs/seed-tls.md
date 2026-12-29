@@ -228,9 +228,10 @@ a fresh budget to finish consuming the original data.
 
 ## Checked operation state
 
-Six functions in [the C100 runtime source](../tools/pack-ir.c100)
-control startup, session setup and each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
-compares the six embedded functions with a fresh compilation. Plaintext
+Eight functions in [the C100 runtime source](../tools/pack-ir.c100)
+control startup, session setup, each synchronous TLS step and cleanup.
+The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
+compares the eight embedded functions with a fresh compilation. Plaintext
 programs omit them.
 
 | Function | Generated symbol | Responsibility |
@@ -241,6 +242,8 @@ programs omit them.
 | `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
 | `dispatchTls` | `@pumps74` | Select a single provider operation and distinguish verification results, errors and the first shutdown alert. |
 | `tlsOutcome` | `@steps32` | Check the provider result, choose the next state and authorize any read prefix. |
+| `releaseSession` | `@purge148` | Detach and free the session, then wipe the entire record buffer. |
+| `retireProvider` | `@purge149` | Disarm the provider, drain keys, release contexts and finish cleanup once. |
 
 The startup policy checks the argument count before the adapter reads
 the flag. Only a successful grant lets the adapter read path pointers
@@ -253,13 +256,23 @@ OpenSSL calls. Contexts and paths remain opaque in C100.
 
 The slot table consumes the descriptor on reservation, including a
 failed reservation. After a successful reservation the new key owns
-the descriptor and any OpenSSL object. C100 borrows the opaque session
-handle only for setup. A client requires both an exact DNS SAN match
-during verification and successful SNI configuration. A server selects
-the accept state. Setup returns the key only on success. If allocation,
-attachment or identity configuration fails, the policy revokes the key
+the descriptor and any OpenSSL object. C100 passes the opaque session
+handle to callbacks for setup and teardown. A client requires both an
+exact DNS SAN match during verification and successful SNI configuration.
+A server selects the accept state. Setup returns the key only on success.
+If allocation, attachment or identity configuration fails, the policy revokes the key
 once and reports -71 even if closing the descriptor fails. OpenSSL
 owns the protocol, trust store, certificate validation and session memory.
+
+Revocation clears the key before releasing a session. The policy detaches
+the handle before calling `SSL_free` and wipes all 16,384 bytes of the
+staging buffer before closing the descriptor. A slot without a session
+skips both provider calls. On exit, including a trap or partial startup,
+the policy clears the provider grant and both context pointers before
+draining live keys. The policy never retries a failed close or skips later
+closes. The policy keeps the first close error, releases each distinct
+non-null context and calls `OPENSSL_cleanup` once. Process exit preserves
+the original exit status. A second cleanup does nothing.
 
 An invalid key fails before the provider sees a request. Switching
 operations while one is pending is a fatal protocol error, even for an
@@ -306,6 +319,10 @@ precede any reads of the supplied files. Four session probes force
 allocation, descriptor attachment, DNS name setup and SNI setup to fail
 individually in the provider adapter. Each requires -71. The trace checks
 for one close per socket, client first, without accepting a peer.
+A teardown probe installs a session and a second descriptor in the real
+slot table. It checks revocation before session release, both ends of
+the cleansed record, further cleanup after an interrupted first close,
+and the order and count of context releases and provider shutdown.
 The [scripted policy tests](../tools/test_seed_parallel_native.py) also
 compare stage zero, the standalone interpreter and native execution for
 retry decisions, verifier errors and exact prefix lengths. The

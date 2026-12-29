@@ -331,6 +331,105 @@ def run(exe, args=LAUNCH, status=0, trace=False):
             assert "ping" not in rest and "PING" not in rest
 
 
+def teardown_probe(folder, stream, tools):
+    # Keep the emitted slot table, publication, revocation and actual buffer
+    # cleansing. Replace only process entry, provider handles and Linux close.
+    module = command([stream, MODE],
+                     b"module probe; #extern_c i64 linux_listen(); i32 main(){return 0;}")
+    for name in (b"SSL_free", b"SSL_CTX_free", b"OPENSSL_cleanup"):
+        call = b"call void @" + name + b"("
+        assert module.count(call) == 1
+        module = module.replace(call, b"call void @probe_" + name + b"(")
+
+    def substitute(signature, body):
+        nonlocal module
+        first = module.index(signature + b" {") + len(signature) + 2
+        module = module[:first] + body + module[module.index(b"\n}", first):]
+
+    # Record revocation, both close attempts, both context releases and
+    # provider shutdown in that order. The first close fails with EINTR.
+    # Repeat with aliased contexts to check that only one release occurs.
+    module += b"""
+@events = internal global i64 0
+define internal void @record(i64 %id) {
+  %old = load i64, ptr @events
+  %shift = mul i64 %old, 10
+  %next = add i64 %shift, %id
+  store i64 %next, ptr @events
+  ret void
+}
+define internal void @probe_SSL_free(ptr %handle) {
+  %slot = getelementptr %Resource, ptr @resources, i64 0, i32 3
+  %session = load ptr, ptr %slot
+  %detached = icmp eq ptr %session, null
+  %key = call i64 @slot_key(i32 0, i64 0)
+  %revoked = icmp eq i64 %key, 0
+  %valid = icmp eq ptr %handle, inttoptr (i64 87 to ptr)
+  %active = load i1, ptr @tls_started
+  %gone = and i1 %detached, %revoked
+  %ready = and i1 %gone, %valid
+  %id = select i1 %ready, i64 1, i64 9
+  %event = select i1 %active, i64 9, i64 %id
+  call void @record(i64 %event)
+  ret void
+}
+define internal void @probe_SSL_CTX_free(ptr %handle) {
+  %id = ptrtoint ptr %handle to i64
+  call void @record(i64 %id)
+  ret void
+}
+define internal void @probe_OPENSSL_cleanup() {
+  call void @record(i64 6)
+  ret void
+}
+"""
+    substitute(b"define internal i64 @retire_fd(i32 %depth, i64 %fd)", b"""
+  %first = getelementptr %Resource, ptr @resources, i64 0, i32 6, i64 0
+  %last = getelementptr i8, ptr %first, i64 16383
+  %a = load i8, ptr %first
+  %b = load i8, ptr %last
+  %bytes = or i8 %a, %b
+  %clean = icmp eq i8 %bytes, 0
+  %id = sub i64 %fd, 69
+  %event = select i1 %clean, i64 %id, i64 9
+  call void @record(i64 %event)
+  %fail = icmp eq i64 %fd, 71
+  %status = select i1 %fail, i64 -4, i64 0
+  ret i64 %status""")
+    substitute(b"define void @c100_start(ptr %stack) noreturn", b"""
+  call void @tls_cleanup()
+  store i1 true, ptr @tls_started
+  store ptr inttoptr (i64 4 to ptr), ptr @tls_ca
+  store ptr inttoptr (i64 5 to ptr), ptr @tls_server
+  call void @publish_key(i32 0, i64 0, i64 1, i64 2, i64 71, i64 2)
+  call void @publish_key(i32 0, i64 1, i64 2, i64 4, i64 72, i64 3)
+  %slot = getelementptr %Resource, ptr @resources, i64 0, i32 3
+  store ptr inttoptr (i64 87 to ptr), ptr %slot
+  %first = getelementptr %Resource, ptr @resources, i64 0, i32 6, i64 0
+  %last = getelementptr i8, ptr %first, i64 16383
+  store i8 1, ptr %first
+  store i8 2, ptr %last
+  call void @tls_cleanup()
+  call void @tls_cleanup()
+  store i1 true, ptr @tls_started
+  store ptr inttoptr (i64 4 to ptr), ptr @tls_ca
+  store ptr inttoptr (i64 4 to ptr), ptr @tls_server
+  call void @tls_cleanup()
+  %log = load i64, ptr @events
+  %ordered = icmp eq i64 %log, 12345646
+  %client = load ptr, ptr @tls_ca
+  %server = load ptr, ptr @tls_server
+  %a = icmp eq ptr %client, null
+  %b = icmp eq ptr %server, null
+  %empty = and i1 %a, %b
+  %ok = and i1 %ordered, %empty
+  %status = select i1 %ok, i32 0, i32 99
+  call void @exit(i32 %status)
+  unreachable""")
+    for level in (0, 2):
+        run(build(folder, "teardown", module, level, tools), args=())
+
+
 def startup_failures(folder, module, level, tools, trace):
     # Keep the unmodified C100 policy, substituting one failing provider
     # primitive per program. Startup errors must precede all application I/O.
@@ -579,6 +678,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
         credentials(folder)
+        teardown_probe(folder, args.stream, tools)
         if args.cli:
             cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):

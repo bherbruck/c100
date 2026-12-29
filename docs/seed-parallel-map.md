@@ -863,6 +863,9 @@ The setup signature requires a descriptor, a role and six callbacks.
 The `//+pump` block dispatches one TLS step. The packer checks the four
 scalar arguments, four operation callbacks, error and verification
 callbacks, and the completion and publication callbacks.
+The `//+wipe` block governs session teardown and provider retirement.
+The packer checks two scalar arguments and three callbacks for a
+session, then three scalar arguments and four callbacks for the provider.
 The `//+join` and `//+take` blocks handle [task joins and result
 consumption](seed-async.md#checked-fifo-scheduler).
 The `//+args` and `//+copy` blocks check [borrowed ranges in C exports](seed-exports.md#checked-export-ranges)
