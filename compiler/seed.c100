@@ -2230,8 +2230,12 @@ bool conversionLabel(i32 ty) {
 }
 
 bool spellConversion(i32 expected,i32 actual) {
-    if (handle(actual) && (tagged(expected) || arrayType(expected))) { return true; }
-    return conversionLabel(expected) && (conversionLabel(actual) || handle(actual));
+    if (handle(expected) && recordType(actual)) { return declarationLabel(actual-STRUCT_BASE); }
+    if (handle(actual)) {
+        if (tagged(expected) || arrayType(expected)) { return true; }
+        if (recordType(expected)) { return declarationLabel(expected-STRUCT_BASE); }
+    }
+    return (conversionLabel(expected) || handle(expected)) && (conversionLabel(actual) || handle(actual));
 }
 
 // The task conversion vocabulary names only the outer constructor.
@@ -3162,6 +3166,33 @@ void badOperands(i32 t,i32 a,i32 z) {
     reject(400,t);
 }
 
+// On the failure path only, distinguish a numeric return chain from
+// arithmetic nested in a comparison. Look past groups without binding
+// callees or evaluating the remaining operands. A call argument cannot
+// borrow a return hint from its containing function.
+bool directArithmetic(i32 first) {
+    i32 before=first-1;
+    while (before>1) {
+        if (kind(before)==40) { before=before-1; continue; }
+        if (precedence(kind(before))<5) { break; }
+        i32 left=kind(before-1);
+        if (left!=INT && left!=DECIMAL && left!=ID) { return false; }
+        before=before-2;
+    }
+    if (before<=0 || kind(before)!=RETURN) { return false; }
+    i32 next=at();
+    while (kind(next)!=59) {
+        i32 k=kind(next);
+        if (k==0 || k==123 || k==125 || k==44) { return false; }
+        if (k==40) { next=recoverGroup(next,40,41); continue; }
+        if (k==91) { next=recoverGroup(next,91,93); continue; }
+        i32 level=precedence(k);
+        if (level>0 && level<5) { return false; }
+        next=next+1;
+    }
+    return true;
+}
+
 i32 commonType(i32 first,i32 t, i32 a, i32 z) {
     i32 x = valueType(a);
     i32 y = valueType(z);
@@ -3181,11 +3212,17 @@ i32 commonType(i32 first,i32 t, i32 a, i32 z) {
     if (handle(x) || handle(y)) {
         // The root token of a call is its opening parenthesis. Test
         // the source expression's first token for the return context.
-        if (precedence(kind(t))>=5 && kind(first-1)==RETURN && peek()==59 && reg(CURRENT)>0) {
+        if (precedence(kind(t))>=5 && reg(CURRENT)>0 && directArithmetic(first)) {
             arithmeticHint(a,z);
         }
-        if (handle(y) && !untypedNumber(x)) { rejectConversion(z,x,y); }
-        reject(400,t);
+        // Handle type IDs describe the callee. Only two references to
+        // one binding denote the same invocation. Independent calls
+        // require a conversion diagnostic even for the same callee.
+        if (x==y && kind(a)==ID && kind(z)==ID && io_get(LEFT,a)==io_get(LEFT,z)) {
+            badOperands(t,a,z);
+        }
+        if (untypedNumber(x)) { rejectConversion(a,y,x); }
+        rejectConversion(z,x,y);
     }
     if (pointer(x) || pointer(y)) { reject(400, t); }
     if (recordType(x) || recordType(y) || sequence(x) || sequence(y)) { reject(400, t); }
@@ -25558,6 +25595,7 @@ void typeFailure(i32 reason,i32 first,i32 last) {
 }
 
 void conversionSpelling(i32 ty) {
+    if (recordType(ty)) { certReportName(ty-STRUCT_BASE); return; }
     if (tagged(ty) || arrayType(ty)) { irText(taskDestination(ty)); return; }
     if (joinHandle(ty)) { /* join handle */ irText2(7268114091415861226,13036); return; }
     if (handle(ty)) { /* cold task */ irText(7775332411744401379); return; }
@@ -30531,17 +30569,18 @@ i32 editorFileAt(i32 pos) {
     return i;
 }
 
-i32 enumFile(i32 ty) {
+i32 labelFile(i32 ty) {
+    if (recordType(ty)) { return editorFileAt(start(ty-STRUCT_BASE-1)); }
     if (!enumType(ty)) { return 0; }
     return editorFileAt(start(ty-ENUM_BASE-1));
 }
 
 // GRF3 supplies only the dependency snapshots needed to locate an
-// imported enum declaration or the offending expression. A root
+// imported type declaration or the offending expression. A root
 // diagnostic retains its root span, even with an imported type.
 bool editorTypeGraph(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
-    i32 x=enumFile(io_get(CERT_STATE,EDITOR_EXPECTED));
-    i32 y=enumFile(io_get(CERT_STATE,EDITOR_ACTUAL));
+    i32 x=labelFile(io_get(CERT_STATE,EDITOR_EXPECTED));
+    i32 y=labelFile(io_get(CERT_STATE,EDITOR_ACTUAL));
     if (x==0 && y==0) { return false; }
     i32 item=editorFileAt(begin);
     i32 count=0;
@@ -75362,8 +75401,13 @@ i32 editorSyntaxRule(i32 k) {
 }
 
 // Labels are fixed scalars, functions, task kinds or the byte offset
-// of an enum in the checked snapshot. Never interpolate an identifier.
+// of an enum or struct in the checked snapshot. Never interpolate an identifier.
 void editorTypeLabel(i32 ty) {
+    if (recordType(ty)) {
+        noteByte(37,true);
+        noteNumber(cast<u64>(start(ty-STRUCT_BASE-1)),true);
+        return;
+    }
     if (tagged(ty) || arrayType(ty)) { noteWord(taskDestination(ty),true,false); return; }
     if (joinHandle(ty)) {
         /* join handle */ noteWord(7268114091415861226,true,false); noteWord(13036,true,false);
@@ -75387,7 +75431,8 @@ bool editorTypeNote(i32 code) {
     if (length==0 && expected==0) { return false; }
     // Legacy workers have no dependency snapshot. MCP entry workers
     // also load their own root, unlike disk-free and file requests.
-    if ((enumType(expected) || enumType(actual)) && io_mode()!=EDITOR_BUFFER && !editorOverlay() &&
+    bool usesSource=enumType(expected) || enumType(actual) || recordType(expected) || recordType(actual);
+    if (usesSource && io_mode()!=EDITOR_BUFFER && !editorOverlay() &&
         (editorEntry() || io_get(CERT_STATE,EDITOR_EDGES)!=0)) { return false; }
     save(SPILLS,0);
     if (code==301) {
@@ -75403,6 +75448,9 @@ bool editorTypeNote(i32 code) {
             noteNumber(cast<u64>(length),true);
         } else {
             noteByte(84,true);
+            // An inferred task can set the expected type of its peer
+            // in a binary expression, never of a declared destination.
+            if (handle(expected)) { noteByte(33,true); }
             editorTypeLabel(expected);
             noteByte(32,true);
             editorTypeLabel(actual);
