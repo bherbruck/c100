@@ -250,3 +250,60 @@ taskset -c 2 python3 bench/live-compiler.py build/prev build/stage2 \
 taskset -c 2 python3 bench/live-compiler.py build/prev build/stage2 \
   build/before.c100 --after-source compiler/seed.c100 --rounds 31 --reuse-both --edit-cpu
 ```
+
+## Register and block numbers
+
+The [number encoding](../docs/direct-dist.md#edit-llvm-templates)
+compares each numbered register or block with the previous one.
+Of 45,482 spellings across 373 template runs, 44,959 fit in two bytes
+and 523 needed four. Repeated instructions can now share a copy even
+when each one refers to different registers. Decoding restores the
+original text before LLVM sees it.
+
+| Artifact | Original | Number changes |
+| --- | ---: | ---: |
+| Packed bytes before padding | 339,041 | 221,165 |
+| Generated calls | 3,727 | 2,499 |
+| Compiler source bytes | 3,848,721 | 3,542,997 |
+| Token spans | 488,762 | 455,856 |
+| LLVM bytes emitted by 0.169 | 15,484,210 | 14,654,302 |
+| O0 object bytes | 3,828,952 | 3,572,360 |
+| O0 executable bytes | 3,448,688 | 3,190,672 |
+
+The two O0 executables emitted identical LLVM on both the revised
+compiler and the packer. The revised compiler also reproduced its
+own LLVM, object and executable after adopting the runtime changes
+since 0.169. The [independent decoder](../tools/test_seed_parallel_native.py)
+expanded every embedded block back to the original text. It checks
+both limits of the small change encoding, leading zeros, repeated
+copies, carry between base-224 digits and commands split across calls.
+
+### Measuring the compiler
+
+Use the [same procedure](#rebuilding-and-editing-the-actual-compiler)
+with the standalone 0.169 package, sources at `d679a404` and
+`c3ec7cdb`, and the script from this report. Pin emission to logical
+CPU 2 and editing to CPU 1, on the same shared host as above. Use eight
+alternating pairs for emission, discarding the first pair, and 31
+timed pairs after two warmups for editing. [Raw samples](pack-labels.json)
+include both source hashes, rejected edit latency and CPU measurements.
+
+The revised checker inspected 50 of 2,327 functions on every edit.
+The original checker inspected 49 of 2,326 on its own source and 50 of
+2,327 on the revised source. Both reused 2,277 and kept the previous
+result callable after rejecting an invalid identifier.
+
+| Input and engine | Emit median CPU ms | Emit median elapsed ms | Edit mean CPU ms | Edit median elapsed ms | Edit P95 ms | Peak process KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed, original | 2641.58 | 20483.43 | 213.23 | 1258.84 | 1623.27 | 69484 |
+| Fixed, number changes | 2615.96 | 18752.65 | 220.32 | 1334.74 | 1724.71 | 68924 |
+| Own, original | 2962.10 | 16212.27 | 224.19 | 1784.47 | 2193.45 | 74100 |
+| Own, number changes | 2659.96 | 15889.99 | 217.42 | 1715.08 | 2394.58 | 68984 |
+
+On its own source, the revised compiler used 10.2% less median CPU
+for emission and 3.0% less mean CPU per edit. On identical input,
+emission CPU fell 1.0% and editing CPU rose 3.3%. Edit P95 increased
+in both runs. The host was heavily loaded. These measurements
+establish a smaller bootstrap input and executable, with limited
+evidence for a change in interactive latency. The timings exclude
+LLVM optimization and linking.
