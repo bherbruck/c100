@@ -578,8 +578,9 @@ bin/c100 build --project app --async read_one --locked pins --input-hex 2a --pri
 ./reader
 ```
 
-The last three executions each print `42`. Only the interpreter runs
-without LLVM or a linker. The lock pins dependencies. Selection of a
+The last three executions each print `42`. The interpreter and
+[scripted traces](#trace-one-schedule) run without LLVM or a linker.
+The lock pins dependencies. Selection of a
 task is checked anew on every command and does not change the graph
 revision. A missing or incompatible entry gives `E0400`. Stale imports
 give `E0304` before launch or publication. The optional input is an
@@ -2876,15 +2877,21 @@ bin/c100 eval examples/packets.c100 example --trace --seed 1 --steps 250 --input
 bin/c100 run examples/cancel.c100 --async race --trace --seed 3 --steps 250 --input-hex ff
 ```
 
-The file command `run FILE --async NAME --trace` uses the same offline
-interpreter as `eval`. It accepts `--root DIR` and `--locked PIN` and
-requires a parameterless async i32 or u32 task. The planner checks the
+Both `run FILE --async NAME --trace` and `run --project DIR --async NAME --trace`
+use the same offline interpreter as `eval`. A file accepts `--root DIR` and
+`--locked PIN`. A project uses `DIR/main.c100` and optionally checks
+`PINS/main.c100.lock` with `--locked PINS`. For the project reader above, run
+
+```sh
+bin/c100 run --project app --async read_one --trace --locked pins --input-hex 2a
+```
+
+Select a parameterless async i32 or u32 task. The planner checks the
 selected graph revision, function, seed, budget and input bytes against
 the trace before writing stdout. An edit between entry checking and
 execution that changes the revision suppresses the trace. The source
 files remain editable throughout the command. No native toolchain or temporary
 files are needed. Omit `--opt`, `--print-result` and live input options.
-The project form of `run` does not accept `--trace`.
 
 For `eval`, after the entry name, pass `--trace` followed by optional `--seed N`,
 `--steps N` and `--input-hex HEX` in any order. Seed zero

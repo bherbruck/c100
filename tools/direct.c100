@@ -3688,6 +3688,72 @@ i32 corePlan(i32 command,i32 target,i32 pin,i32 opt,bool reportCheck) {
     return io_finish();
 }
 
+// A trace always uses the scripted VM. Project traces resolve the entry
+// and optional lock through the same APP route as project eval.
+bool validTrace(bool trace,i32 seed,i32 steps,i32 task,i32 input,bool print,i32 opt,i32 guards) {
+    if (!trace) { return seed==0 && steps==0; }
+    return task!=0 && !print && opt<0 && (input==0 || input==HEX) && guards==0;
+}
+
+i32 tracePlan(bool project,i32 seed,i32 steps) {
+    bindArgument(SEED_ARG,seed);
+    bindArgument(TRACE_STEPS,steps);
+    if (project) { send(APP); }
+    send(RUN_TRACE);
+    return io_finish();
+}
+
+i32 projectLockPlan(bool api,bool entry,i32 pin,i32 task) {
+    // Only lowering selects a task. Both inventory passes still
+    // validate the complete graph and the original entry bytes.
+    bindArgument(APP_VERIFY,task);
+    // Finish writing every private lock before checking any member
+    // of the set for publication. Revisit the complete graph after
+    // the last member. Existing sets skip only the write pass.
+    if (api) {
+        if (pin==0) { send(API_LOCK_SET); }
+        send(API_VERIFY_SET);
+    } else { if (entry) {
+        if (pin==0) { send(APP_LOCK); }
+        send(APP_VERIFY);
+    } else {
+        if (pin==0) { send(SUITE_LOCK); }
+        send(SUITE_VERIFY);
+    } }
+    send(RECHECK_SET);
+    return io_finish();
+}
+
+i32 projectExecution(i32 command,i32 opt,i32 pin,i32 guards,bool entry,bool matrix,bool print,bool reportCheck) {
+    if (matrix) {
+        // Each child gets its own bounded test process. Pin the same
+        // graph for both translations even without a caller lock set.
+        send(ALL_BACKENDS);
+        i32 step=0;
+        while (step<11) {
+            send(matrixStep(step));
+            step=step+1;
+        }
+        return io_finish();
+    }
+    emitRequirements(guards);
+    // Both forms of native application execution need a stable graph.
+    // The launcher rechecks the same private lock before exec or rename.
+    bool pinned=pin!=0 || guards!=0 || command==BUILD || command==RUN;
+    if (command==CHECK) {
+        if (reportCheck) { send(REPORT_CHECK); return io_finish(); }
+        if (entry) {
+            if (pinned) { send(CHECK_PIN_MAIN); } else { send(CHECK_MAIN); }
+        } else {
+            if (pinned) { send(VERIFY_PIN); } else { send(VERIFY); }
+        }
+        return io_finish();
+    }
+    if (command==INTERPRET) { send(VM_RUN); return io_finish(); }
+    if (command==TEST && opt<0) { send(TEST_VM); return io_finish(); }
+    return applicationActions(command,opt,pinned,print || command==TEST);
+}
+
 i32 projectPlan(i32 command,i32 start) {
     i32 end=limit(start);
     if (command==INDEX || command==SERVE) { end=editorDirectory(start); }
@@ -3702,6 +3768,9 @@ i32 projectPlan(i32 command,i32 start) {
     i32 target=0;
     bool native=command==RUN || command==BUILD;
     bool scripted=native || command==TEST || command==EMIT_LLVM || command==INTERPRET;
+    bool trace=false;
+    i32 seed=0;
+    i32 steps=0;
     bool local=false;
     bool secure=false;
     i32 credentials=0;
@@ -3740,6 +3809,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==RUN_TRACE && command==RUN && !trace) { trace=true; continue; }
         if (key==ALL_BACKENDS && command==TEST && !matrix) { matrix=true; continue; }
         if (key==BINDINGS && command==INDEX && !bindings) { bindings=true; continue; }
         if (key==EXTEND && (command==LIVE || command==SERVE) && !grow) { grow=true; continue; }
@@ -3801,6 +3871,16 @@ i32 projectPlan(i32 command,i32 start) {
         if (key==TARGET_FLAG && target==0) {
             target=keyword(start,end);
             if (target!=X86_TARGET && target!=ARM_TARGET) { return 2; }
+            continue;
+        }
+        if (key==SEED_ARG && command==RUN && seed==0) {
+            if (scheduleWord(start)!=end) { return 2; }
+            seed=index;
+            continue;
+        }
+        if (key==TRACE_STEPS && command==RUN && steps==0) {
+            if (io_read(start)==48 || scheduleNumber(start,10000)!=end) { return 2; }
+            steps=index;
             continue;
         }
         if (key==TASK && (scripted || command==LOCK || command==CHECK || command==INDEX || command==SERVE) &&
@@ -3871,6 +3951,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
     if (matrix && opt>=0) { return 2; }
+    if (!validTrace(trace,seed,steps,task,input,print,opt,guards)) { return 2; }
     if (reportCheck && (!entry || !distinctRequirements(guards))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
@@ -3904,27 +3985,9 @@ i32 projectPlan(i32 command,i32 start) {
     }
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
-    if (command==LOCK) {
-        // Only lowering selects a task. Both inventory passes still
-        // validate the complete graph and the original entry bytes.
-        bindArgument(APP_VERIFY,task);
-        // Finish writing every private lock before checking any member
-        // of the set for publication. Revisit the complete graph after
-        // the last member. Existing sets skip only the write pass.
-        if (api) {
-            if (pin==0) { send(API_LOCK_SET); }
-            send(API_VERIFY_SET);
-        } else { if (entry) {
-            if (pin==0) { send(APP_LOCK); }
-            send(APP_VERIFY);
-        } else {
-            if (pin==0) { send(SUITE_LOCK); }
-            send(SUITE_VERIFY);
-        } }
-        send(RECHECK_SET);
-        return io_finish();
-    }
+    if (command==LOCK) { return projectLockPlan(api,entry,pin,task); }
     launchArguments(task,input,dataArg,credentials);
+    if (trace) { return tracePlan(true,seed,steps); }
     bindArgument(BUILD_CACHE,nativeCache);
     if (entry) { send(APP); } else { send(SUITE); }
     if (!api) {
@@ -3958,33 +4021,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (backend!=0) { service=PROJECT_NATIVE; }
         return servicePlan(service,grow,backend,0,guards,derive,0,0,index);
     }
-    if (matrix) {
-        // Each child gets its own bounded test process. Pin the same
-        // graph for both translations even without a caller lock set.
-        send(ALL_BACKENDS);
-        i32 step=0;
-        while (step<11) {
-            send(matrixStep(step));
-            step=step+1;
-        }
-        return io_finish();
-    }
-    emitRequirements(guards);
-    // Both forms of native application execution need a stable graph.
-    // The launcher rechecks the same private lock before exec or rename.
-    bool pinned=pin!=0 || guards!=0 || command==BUILD || command==RUN;
-    if (command==CHECK) {
-        if (reportCheck) { send(REPORT_CHECK); return io_finish(); }
-        if (entry) {
-            if (pinned) { send(CHECK_PIN_MAIN); } else { send(CHECK_MAIN); }
-        } else {
-            if (pinned) { send(VERIFY_PIN); } else { send(VERIFY); }
-        }
-        return io_finish();
-    }
-    if (command==INTERPRET) { send(VM_RUN); return io_finish(); }
-    if (command==TEST && opt<0) { send(TEST_VM); return io_finish(); }
-    return applicationActions(command,opt,pinned,print || command==TEST);
+    return projectExecution(command,opt,pin,guards,entry,matrix,print,reportCheck);
 }
 
 // The private --symbols entry validates a complete tests/manifest.json
@@ -7900,8 +7937,7 @@ i32 filePlan(i32 command, i32 end) {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
-    if (!trace && (seed!=0 || steps!=0)) { return 2; }
-    if (trace && (task==0 || print || opt>=0 || (input!=0 && input!=HEX))) { return 2; }
+    if (!validTrace(trace,seed,steps,task,input,print,opt,guards)) { return 2; }
     if (nativeCache!=0 && (api || task!=0 || core || local || adapter!=0 || object!=0)) { return 2; }
     if (target!=0 && !core) { return 2; }
     if (core && (importProfile || print || task!=0 || api || guards!=0 || local ||
@@ -7919,12 +7955,7 @@ i32 filePlan(i32 command, i32 end) {
     adapterArguments(declarations,object,adapter);
     bindArgument(BUILD_CACHE,nativeCache);
     launchArguments(task,input,argument,credentials);
-    if (trace) {
-        bindArgument(SEED_ARG,seed);
-        bindArgument(TRACE_STEPS,steps);
-        send(RUN_TRACE);
-        return io_finish();
-    }
+    if (trace) { return tracePlan(false,seed,steps); }
     if (command==CHECK && importProfile) { planSelector(FOREIGN_LOCK,0); }
     if (!api) {
         if (native && !core && !local) {
