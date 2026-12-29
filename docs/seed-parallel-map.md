@@ -252,6 +252,7 @@ job adapter passes the original caller depth unchanged.
 | `serveWorker` | `@loops56` | Acknowledge startup, normal returns and checked traps, then dispatch only authorized jobs. |
 | `pooledBatch` | `@batch57` | Acquire or reuse shared storage, grow the team, prepare and dispatch work, and stage successful results. |
 | `retirePool` | `@drain58` | Detach the pool, stop and join all recorded workers, then release the mapping. |
+| `launchWorker` | `@forks59` | Manage the socket pair, register every launched PID and drop inherited owner endpoints before worker readiness. |
 
 Before dispatch, C100 computes the input and output sizes independently.
 A byte view uses one byte per element. Other views need eight aligned
@@ -294,6 +295,20 @@ the first launch fails, the trap path can still retire that mapping.
 A later batch reuses it, including when fewer workers are requested.
 The owner inspects outcomes after the last acknowledgment and stages
 results in private scratch only if every job succeeded.
+
+A new socket pair belongs to the next unused slot. If `fork` fails,
+the owner closes both endpoints. After a successful fork the owner
+closes its copy of the child endpoint and records the PID and owner
+endpoint before acting on a close or handshake failure. Cleanup can
+therefore join even a child that never announced readiness.
+
+The child closes the new owner endpoint, then the owner endpoints of
+all previously launched workers in slot order. The table contains only
+live owner endpoints. A descriptor number previously used by a child
+may already identify one of the new endpoints. Descriptor zero is
+valid. No close is retried. A failed close in the child causes exit 2
+before binding a job record or announcing readiness. On success the
+native adapter enters the worker on the clean process stack.
 
 Retirement clears the handle and worker count before stopping the
 recorded workers. A repeated shutdown sees an empty pool and succeeds.
@@ -415,7 +430,8 @@ The native wrapper still copies the validated bytes and publishes the
 output and result only after a successful call.
 The `//+isol` and `//+send` blocks supply isolated batch setup and shared
 [publication policy](#checked-scheduling-policy). Persistent pools use
-`//+team` to acquire or reuse shared storage and `//+halt` for teardown.
+`//+team` to acquire or reuse shared storage, `//+fork` for worker
+launch and `//+halt` for teardown.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -432,7 +448,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all fifty-nine runtime
+The two-input verification additionally checks all sixty runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
@@ -451,5 +467,8 @@ launches, child read failures and teardown. Pool tests force stale
 flags on each side and interrupt the first send and read in both the
 owner and every worker. They also force a mapping at address zero,
 repeat shutdown during cleanup and check the address, length and order
-of every unmap after a failed launch or join. See the [pool measurements](../bench/pool.md) for dispatch,
-copy and geometry workloads.
+of every unmap after a failed launch or join. Per-process traces verify
+which endpoints close before the first readiness signal, including
+descriptor reuse during growth and a failed inherited close. See the
+[pool measurements](../bench/pool.md) for dispatch, copy and geometry
+workloads.
