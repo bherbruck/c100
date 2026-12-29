@@ -1695,9 +1695,7 @@ bool sameRange(i32 at, i32 end, i32 input) {
     return true;
 }
 
-// A slot is a length, a newline and an untrusted binary record. Count
-// exact bytes even for oversized records or embedded NULs. An empty
-// record denotes a miss. The adapter reads at most 8193 bytes per slot.
+// A split request selects a one-based row followed by a newline.
 i32 cacheNumber(i32 at) {
     i32 n=0;
     while (true) {
@@ -1887,40 +1885,62 @@ void cacheNanos(u64 n) {
     }
 }
 
-// A slot may contain a damaged lemma that must be rederived. Never
-// replace unrelated files. The reader takes one extra byte to make
-// oversized records miss without copying unbounded input.
-bool proofSlotRecord(i32 stamp,i32 stop,i32 record,i32 size) {
-    if (io_read(stamp)==48) { return size==0; }
-    if (size<12 || size>8193) { return false; }
-    u64 bytes=cacheSlotSize(stop);
-    if (bytes>8193) { bytes=8193; }
-    if (cast<u64>(size)!=bytes) { return false; }
-    /* C100-LEMMA 1 */
-    return scheduleText(scheduleText(record,5592087976064325827),806977)>=0;
+// A proof slot is the checked identity, then exactly the byte count
+// from the file stamp (capped at 8193) and a final +. Never scan for
+// a sentinel in the untrusted binary bytes. A damaged recognized lemma
+// can cause a miss, but unrelated files must never be replaced.
+struct ProofSlot { i32 record; i32 end; };
+
+ProofSlot parseProofSlot(i32 stamp,i32 slot) {
+    ProofSlot bad=ProofSlot{record:-1,end:-1};
+    i32 start=cacheSlotStamp(stamp,slot);
+    if (start<0) { return bad; }
+    i32 size=0;
+    if (io_read(stamp)==49) {
+        u64 bytes=cacheSlotSize(start);
+        if (bytes>8193) { bytes=8193; }
+        /* C100-LEMMA 1 */
+        if (bytes<12 || scheduleText(scheduleText(start,5592087976064325827),806977)<0) { return bad; }
+        size=cast<i32>(bytes);
+    }
+    if (io_read(start+size)!=43) { return bad; }
+    return ProofSlot{record:start,end:start+size+1};
 }
 
-// P validates the first observation before any derivation or replay.
-// Keep only its checked identity. The slot record may contain NUL.
+// P admits one observation at a time before joining multiple slots.
+// Reject a short read even when the next slot could fill the gap.
 i32 proofObservation() {
     if (!caseDigit(io_read(2)) || !caseDigit(io_read(3))) { return 2; }
     i32 slot=(io_read(2)-48)*10+(io_read(3)-48);
     if (slot>=64) { return 2; }
-    i32 stop=cacheSlotStamp(1,slot);
-    if (stop<0) { return 2; }
-    i32 end=stop;
-    while (end-stop<=8193 && io_read(end)>=0) { end=end+1; }
-    if (end==stop || io_read(end)!= -1 || io_read(end-1)!=43 ||
-        !proofSlotRecord(1,stop,stop,end-stop-1)) { return 2; }
-    copyRange(1,stop);
+    ProofSlot row=parseProofSlot(1,slot);
+    if (row.end<0 || io_read(row.end)!= -1) { return 2; }
+    copyRange(1,row.end);
     return io_finish();
+}
+
+// Validate all rows before the first possible cache miss. The very
+// same lookup is embedded in both transaction and publication requests.
+i32 proofInputs(i32 p,i32 count) {
+    i32 i=0;
+    while (i<count) {
+        ProofSlot row=parseProofSlot(p,io_get(1,i));
+        if (row.end<0) { return -1; }
+        remember(8,i,p);
+        remember(4,i,row.record);
+        remember(5,i,row.end-row.record-1);
+        p=row.end;
+        i=i+1;
+    }
+    if (io_read(p)!=43) { return -1; }
+    return p+1;
 }
 
 // QT repeats the complete T transaction. The adapter appends the
 // requested writes NUL, current bound certificate NUL and, per row,
-// old and new stamps, length-prefixed current slot and (on a miss)
-// the staged lemma NUL. Require the final + before publishing a plan.
-// A concurrent eviction may cost a hit, never a checked certificate.
+// the new observation and (on a miss) the staged lemma NUL. Require
+// the final + before publishing a plan. A concurrent eviction may cost
+// a hit, never a checked certificate.
 bool proofPublication(i32 p,i32 product,i32 stop,i32 count,bool hit) {
     i32 i=0;
     while (i<count) {
@@ -1933,17 +1953,13 @@ bool proofPublication(i32 p,i32 product,i32 stop,i32 count,bool hit) {
     i=0;
     while (i<count) {
         i32 slot=io_get(1,i);
-        i32 before=p;
-        i32 current=cacheSlotStamp(before,slot);
-        if (current<0 || !proofSlotRecord(before,current,io_get(4,i),io_get(5,i))) { return false; }
-        i32 end=cacheSlotStamp(current,slot);
-        if (end<0) { return false; }
-        i32 next=endDigits(end);
-        i32 size=natural(end,next);
-        if (io_read(next)!=10 || !proofSlotRecord(current,end,next+1,size)) { return false; }
-        bool same=current-before==end-current && sameRange(before,current,current) &&
-            size==io_get(5,i) && sameRange(next+1,next+1+size,io_get(4,i));
-        p=next+1+size;
+        i32 before=io_get(8,i);
+        i32 priorEnd=io_get(4,i)+io_get(5,i)+1;
+        i32 current=p;
+        ProofSlot row=parseProofSlot(current,slot);
+        if (row.end<0) { return false; }
+        bool same=priorEnd-before==row.end-current && sameRange(before,priorEnd,current);
+        p=row.end;
         if (!hit) {
             i32 staged=io_get(6,i);
             i32 bytes=io_get(7,i);
@@ -1970,9 +1986,9 @@ bool proofPublication(i32 p,i32 product,i32 stop,i32 count,bool hit) {
     return io_read(p)==43 && io_read(p+1)== -1;
 }
 
-// T goals, selector NUL, replay NUL, clock events, certificate NUL,
-// then each two-digit slot and its length-prefixed old record. Fresh
-// derivations also supply a length-prefixed staged record per slot.
+// T lookup, selector NUL, replay NUL, clock events, certificate NUL.
+// Fresh derivations also supply a staged record and NUL per slot.
+// The manifest and the replayed certificate determine all row sizes.
 // Do not authorize any replacement until every split exactly matches
 // the checked local goal and corresponding rows in the bound proof.
 i32 cacheTransaction(i32 base,i32 bound,i32 count,i32 p) {
@@ -2020,9 +2036,6 @@ i32 cacheTransaction(i32 base,i32 bound,i32 count,i32 p) {
     p=stop+1;
     i32 i=0;
     while (i<count) {
-        i32 slot=io_get(1,i);
-        if (io_read(p)!=48+slot/10 || io_read(p+1)!=48+slot%10) { return 2; }
-        p=p+2;
         i32 rows=io_read(rec+1);
         i32 head=rec+2;
         i32 end=limit(head);
@@ -2033,32 +2046,25 @@ i32 cacheTransaction(i32 base,i32 bound,i32 count,i32 p) {
         }
         i32 size=end-head+row-start;
         if (rows!=0 || size>8192) { return 2; }
-        i32 old=endDigits(p);
-        i32 bytes=natural(p,old);
-        if (bytes<0 || bytes>8193 || io_read(old)!=10) { return 2; }
-        old=old+1;
-        remember(4,i,old);
-        remember(5,i,bytes);
+        i32 old=io_get(4,i);
+        i32 bytes=io_get(5,i);
         bool same=bytes==size && sameRange(head,end,old) && sameRange(start,row,old+end-head);
         if (same) { hits=hits+1; }
         else { if (hit) { return 2; } }
         remember(3,i,45);
         if (!same) { remember(3,i,87); }
-        p=old+bytes;
         if (!hit) {
-            i32 next=endDigits(p);
-            if (natural(p,next)!=size || io_read(next)!=10) { return 2; }
-            p=next+1;
-            if (!sameRange(head,end,p) || !sameRange(start,row,p+end-head)) { return 2; }
+            if (!sameRange(head,end,p) || !sameRange(start,row,p+end-head) ||
+                io_read(p+size)!=0) { return 2; }
             remember(6,i,p);
             remember(7,i,size);
-            p=p+size;
+            p=p+size+1;
         }
         rec=end+1;
         i=i+1;
     }
     if (row!=stop || io_read(p)!=43) { return 2; }
-    if (base==2) {
+    if (io_read(0)==81) {
         if (!proofPublication(p+1,product,stop,count,hit)) { return 2; }
     } else { if (io_read(p+1)!= -1) { return 2; } }
     i=0;
@@ -2091,6 +2097,10 @@ i32 cachePlan() {
     if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     i32 base=1;
     if (op==81 && io_read(1)==84) { op=84; base=2; }
+    if (op==84) {
+        if (io_read(base)!=66) { return 2; }
+        base=base+1;
+    }
     if (op!=76 && op!=66 && op!=83 && op!=84) { return 2; }
     i32 bound=limit(base);
     if (bound<=base || bound-base>8192) { return 2; }
@@ -2108,7 +2118,7 @@ i32 cachePlan() {
             i32 p=start;
             while (p<end) { slot=(slot*31+io_read(p))%64; p=p+1; }
         }
-        if (op==84) { remember(1,count,slot); }
+        if (op==84 || op==66) { remember(1,count,slot); }
         if (op==76) {
             if (slot<10) { put(48); }
             send(slot);
@@ -2122,7 +2132,12 @@ i32 cachePlan() {
         if (io_read(cursor)!= -1) { return 2; }
         return io_finish();
     }
-    if (op==84) { return cacheTransaction(base,bound,count,cursor); }
+    if (op==84 || op==66) {
+        cursor=proofInputs(cursor,count);
+        if (cursor<0) { return 2; }
+        if (op==84) { return cacheTransaction(base,bound,count,cursor); }
+        if (io_read(cursor)!= -1) { return 2; }
+    }
     i32 select=0;
     i32 size=bound-1;
     if (op==83) {
@@ -2142,10 +2157,8 @@ i32 cachePlan() {
         i32 width=end-head;
         i32 stop=cursor+8192;
         if (op==66) {
-            i32 bytes=cacheNumber(cursor);
-            if (bytes<0 || bytes>8193) { return 2; }
-            while (io_read(cursor)!=10) { cursor=cursor+1; }
-            cursor=cursor+1;
+            i32 bytes=io_get(5,i-1);
+            cursor=io_get(4,i-1);
             if (bytes<=width || bytes>8192 || !sameRange(head,end,cursor)) { return 3; }
             stop=cursor+bytes;
             cursor=cursor+width;
@@ -2165,7 +2178,7 @@ i32 cachePlan() {
         rec=end+1;
         i=i+1;
     }
-    if (io_read(cursor)!= -1) { return 2; }
+    if (op==83 && io_read(cursor)!= -1) { return 2; }
     return io_finish();
 }
 

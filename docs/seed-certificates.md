@@ -692,12 +692,25 @@ replayed certificate. A missing or corrupt final row stops the whole
 plan before the first replacement. A hit requires an exact match for
 every existing row and authorizes no writes.
 
+For each slot the planner checks the owner, directory and file identity,
+then uses the observed file size to delimit the binary record. The reader
+takes at most 8,193 bytes, so an oversized recognized record is always
+a miss. A short read or an incomplete observation aborts the request.
+The planner validates all observations against the expected slot order
+before deciding whether to derive new evidence, even if the first slot
+is absent. It reuses those exact bytes in the transaction and compares
+them with fresh observations before publication.
+
 Before the first rename, the planner compares the private certificate
 and all staged lemmas against those checked bytes again. It checks the
 requested directory against the open descriptor and compares each
 destination's identity, metadata and bounded contents with the original
 observation. It skips a slot if another writer has installed a recognized
 record there or removed the old one. New slots use a no-clobber rename.
+If that rename leaves the staged file in place, the adapter requires
+a fresh planner observation of a recognized competing record in that
+slot, regardless of the utility's exit status. The current certificate
+still comes from the checked private copy.
 Unrelated files, unsafe paths, a changed directory or damaged staging
 abort publication.
 
