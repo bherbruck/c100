@@ -232,23 +232,66 @@ compare_module() {
 # Use the same private input snapshots for both generations. Keep the
 # streams separate, including the diagnostics of expected rejections.
 # The installed test planner checks the expected observations below.
+# Both stages read the private copy that the package will contain.
+compare_replay() {
+    for generation in stage2 stage3; do
+        status=0
+        "$work/$generation" "$mode" < "$work/$fixture" \
+            > "$work/$generation.out" 2> "$work/$generation.err" || status=$?
+        case "$mode/$status" in
+            */0|*/1|--test-interpret/101) ;;
+            *) fail "failed $generation $mode $fixture (status $status)" ;;
+        esac
+        printf '%s\n' "$status" > "$work/$generation.status"
+    done
+    for part in status out err; do
+        cmp "$work/stage2.$part" "$work/stage3.$part" >&2 ||
+            fail "self-rebuild mismatch $fixture $mode $part"
+    done
+}
+compare_tokens() {
+    mode=--tokens
+    compare_replay
+    if [ "$status" = 0 ]; then
+        [ -s "$work/stage3.out" ] && [ ! -s "$work/stage3.err" ] ||
+            fail "incomplete token stream $fixture"
+    else
+        [ -s "$work/stage3.err" ] && [ ! -s "$work/stage3.out" ] ||
+            fail "incomplete lexical rejection $fixture"
+    fi
+}
 compare_cases() {
+    for fixture in $files; do
+        case "$fixture" in
+            tests/cases/*) continue ;;
+            *.c100)
+                compare_tokens
+                [ "$status" = 0 ] || fail "unexpected lexical rejection $fixture" ;;
+        esac
+    done
     for fixture in $corpus; do
+        compare_tokens
+        scanned=$status
+        if [ "$scanned" = 1 ]; then cp "$work/stage3.err" "$work/lexical"; fi
+        mode=--check
+        compare_replay
+        checked=$status
+        if [ "$scanned" = 1 ]; then
+            [ "$checked" = 1 ] && cmp "$work/lexical" "$work/stage3.err" >&2 ||
+                fail "self-rebuild mismatch $fixture lexical rejection"
+        fi
+        if [ "$checked" = 1 ]; then cp "$work/stage3.err" "$work/rejection"; fi
         for mode in --test-interpret --test-print-result; do
-            for generation in stage2 stage3; do
-                status=0
-                "$work/$generation" "$mode" < "$work/$fixture" \
-                    > "$work/$generation.out" 2> "$work/$generation.err" || status=$?
-                case "$mode/$status" in
-                    */0|*/1|--test-interpret/101) ;;
-                    *) fail "failed $generation $mode $fixture (status $status)" ;;
-                esac
-                printf '%s\n' "$status" > "$work/$generation.status"
-            done
-            for part in status out err; do
-                cmp "$work/stage2.$part" "$work/stage3.$part" >&2 ||
-                    fail "self-rebuild mismatch $fixture $mode $part"
-            done
+            compare_replay
+            # A trap means the program passed checking. A rejected input
+            # must give exactly the same primary diagnostic in every mode.
+            if [ "$checked" = 1 ]; then
+                [ "$status" = 1 ] && [ -s "$work/rejection" ] &&
+                    cmp "$work/rejection" "$work/stage3.err" >&2 ||
+                    fail "self-rebuild mismatch $fixture $mode rejection"
+            elif [ "$status" = 1 ]; then
+                fail "self-rebuild mismatch $fixture $mode accepted by --check"
+            fi
         done
     done
 }
