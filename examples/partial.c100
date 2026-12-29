@@ -35,6 +35,18 @@ i64 close_failure(i64 key){if(key==12){return -4;}return -9;}
 i64 exchange(i64 client,i64 peer){#check(client==8 && peer==12);return 0;}
 i64 reject_exchange(i64 client,i64 peer){return -32;}
 i64 no_exchange(i64 client,i64 peer){#check(false);return -5;}
+i64 bind_server(){return 12;}
+i64 bind_client(){return 8;}
+void datagram_lifetime() {
+    auto pair=net.DatagramPair{bind_server:bind_server,bind_client:bind_client,close:close_key,exchange:exchange};
+    #check(net.with_datagrams(pair)==0);
+    pair.close=close_failure;
+    pair.exchange=reject_exchange;
+    #check(net.with_datagrams(pair)==-32);
+    pair.exchange=no_exchange;
+    pair.bind_client=bind_server;
+    #check(net.with_datagrams(pair)==-5);
+}
 void lifetime(net.Budget budget) {
     auto io=net.Tcp{clock:clock,wait:wait,connected:connected,accept:open_peer};
     auto endpoints=net.Endpoints{listen:open_listener,connect:open_client,close:close_key,exchange:exchange};
@@ -61,6 +73,7 @@ i32 main() {
     auto budget=net.deadline(driver,13,0);
     #check(budget.until==20);
     lifetime(budget);
+    datagram_lifetime();
     auto tcp=net.Tcp{clock:clock,wait:wait,connected:connected,accept:accept};
     #check(net.accept_connected(tcp,4,8,budget)==4);
     #check(net.accept_connected(tcp,4,7,budget)==-111);
