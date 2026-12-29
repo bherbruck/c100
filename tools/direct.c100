@@ -5,6 +5,7 @@ module direct;
 // and fixed actions. An invalid invocation never exposes a partial plan.
 i32 io_host() { return 0; }
 i32 io_mode() { return 0; }
+i32 io_async(i32 offset, i32 index) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
 i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
 i32 io_read(i32 index) { return -1; }
@@ -2487,6 +2488,106 @@ bool suiteName(i32 p,i32 end) {
         p=p+1;
     }
     return true;
+}
+
+// A project formatter sends relative names, one per mismatch, then
+// =files failures LF. Paths are display data only. Reject empty and
+// escaping components and duplicate names before any diagnostic.
+i32 formatName(i32 p) {
+    i32 first=p;
+    i32 part=p;
+    i32 key=0;
+    while (io_read(p)!=10) {
+        i32 c=io_read(p);
+        if (c<32 || c>126) { return -1; }
+        if (c==47) {
+            if (p==part || p-part>255 || (io_read(part)==46 &&
+                (p-part==1 || (p-part==2 && io_read(part+1)==46)))) { return -1; }
+            part=p+1;
+        }
+        key=(key*131+c)%65536;
+        p=p+1;
+    }
+    if (!suiteName(part,p)) { return -1; }
+    while (io_get(0,key)!=0) {
+        if (sameRange(first,p+1,io_get(0,key)-1)) { return -1; }
+        key=(key+1)%65536;
+    }
+    i32 stored=io_set(0,key,first+1);
+    return p+1;
+}
+
+// P validates a raw report followed by NUL status NUL +. A source
+// rejection has no report. Preserve the LF across shell substitution
+// with a final +. D prints the paths with the supplied project root.
+// S publishes totals only after any mismatch report is repeated
+// exactly, including the producer status and final success marker.
+i32 formatResults() {
+    if (io_async(-2,-2)!=2) { return 2; }
+    i32 op=io_async(-2,0);
+    i32 start=0;
+    if (op==68) {
+        while (io_read(start)>0) { start=start+1; }
+        if (io_read(start)!=0) { return 2; }
+        start=start+1;
+    }
+    if (op==80 && io_read(0)==0 && io_read(1)==49 && io_read(2)==0 &&
+        io_read(3)==43 && io_read(4)== -1) { return 1; }
+    i32 p=start;
+    i32 seen=0;
+    while (io_read(p)!=61) {
+        if (seen==16384) { return 2; }
+        p=formatName(p);
+        if (p<0) { return 2; }
+        seen=seen+1;
+    }
+    i32 names=p;
+    i32 split=endDigits(p+1);
+    i32 files=natural(p+1,split);
+    if (files<1 || files>16384 || files<seen || io_read(split)!=32) { return 2; }
+    i32 lf=endDigits(split+1);
+    if (natural(split+1,lf)!=seen || io_read(lf)!=10) { return 2; }
+    p=lf+1;
+    if (op==80) {
+        if (io_read(p)!=0 || io_read(p+1)!=48 || io_read(p+2)!=0 ||
+            io_read(p+3)!=43 || io_read(p+4)!= -1) { return 2; }
+        copyRange(0,p); put(43);
+        if (io_finish()!=0) { return 2; }
+        if (seen!=0) { return 3; }
+        return 0;
+    }
+    if (io_read(p)!=43) { return 2; }
+    if (op==68) {
+        if (seen==0 || io_read(p+1)!= -1) { return 2; }
+        i32 at=start;
+        while (at<names) {
+            /* c100 fmt: would reformat  */ lit(4245125549251107043); lit(7342137495221173152); lit(144749486716902);
+            copyRange(0,start-1); put(47);
+            while (io_read(at)!=10) { put(io_read(at)); at=at+1; }
+            put(10);
+            at=at+1;
+        }
+        return io_finish();
+    }
+    if (op!=83) { return 2; }
+    if (seen!=0) {
+        if (io_read(p+1)!=0 || !sameRange(0,p,p+2)) { return 2; }
+        p=p+p+2;
+        if (io_read(p)!=0 || io_read(p+1)!=48 || io_read(p+2)!=0) { return 2; }
+        p=p+3;
+    }
+    if (io_read(p)!=43 || io_read(p+1)!= -1) { return 2; }
+    /* Checked  */ lit(18457702426047555);
+    i32 written=io_number(files);
+    /*  project file */ lit(2371584109437564960); lit(213595366);
+    if (files!=1) { put(115); }
+    put(44); put(32); written=io_number(seen);
+    /*  formatting failure */ lit(7631863104369586976); lit(8280909487922492398); lit(101);
+    if (seen!=1) { put(115); }
+    put(10);
+    if (io_finish()!=0) { return 2; }
+    if (seen!=0) { return 1; }
+    return 0;
 }
 
 // Decode a single successful compiler report for both root checks
@@ -8052,6 +8153,7 @@ i32 entryFailure() {
 }
 
 i32 main() {
+    if (io_mode()==100) { return formatResults(); }
     if (io_mode()==89) { return discover(true); }
     if (io_mode()==81) { return llvmPipeline(); }
     if (io_mode()==85) { return normalizeSchedule(); }

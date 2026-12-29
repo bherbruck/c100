@@ -979,9 +979,11 @@ compile() {
 # Keep private report frames on an anonymous pipe. The join checks for
 # two identical complete passes and the final success byte before writing.
 format_report() {
+    result=0
     (graph_pass --format-project && graph_pass --format-project && printf '\002') |
         "$bin/c100-ir" --format-project J |
-        "$bin/c100-fmt" --format-project C
+        "$bin/c100-fmt" --format-project C || result=$?
+    printf '\000%s\000+' "$result"
 }
 graph_pass() {
     while IFS= read -r name; do
@@ -1095,42 +1097,21 @@ case $actions in
             { [ "$?" = 1 ] && exit 1; fail 'incomplete documentation snapshot or capacity failure'; }
         exit 0 ;;
     107)
-        report=$(format_report) || { [ "$?" = 1 ] && exit 1; fail 'invalid or incomplete project format check'; }
-        # The formatter only returns printable relative paths and a
-        # checked count. These names are display data, never file inputs.
-        seen=0
-        files=
-        while IFS= read -r line; do
-            [ -z "$files" ] || fail 'surplus formatter output'
-            case $line in
-                =*)
-                    counts=${line#=}
-                    files=${counts%% *}
-                    failures=${counts#* }
-                    case $files in ''|*[!0-9]*) fail 'invalid formatter count' ;; esac
-                    [ "$failures" = "$seen" ] && [ "$files" -ge "$seen" ] &&
-                        [ "$files" -gt 0 ] || fail 'inconsistent formatter counts' ;;
-                *)
-                    printf 'c100 fmt: would reformat %s/%s\n' "${root%/}" "$line" >&2
-                    seen=$((seen+1)) ;;
-            esac
-        done <<EOF
-$report
-EOF
-        [ -n "$files" ] || fail 'missing formatter counts'
-        # Diagnostics can block on the consumer. Before publishing a
-        # summary, check the inventory, locks and formatting results
-        # again if any paths were printed.
-        if [ "$seen" -gt 0 ]; then
-            current_report=$(format_report) || fail 'project changed during format check'
-            [ "$current_report" = "$report" ] || fail 'format report changed'
-        fi
-        file_word=files
-        failure_word=failures
-        if [ "$files" = 1 ]; then file_word=file; fi
-        if [ "$failures" = 1 ]; then failure_word=failure; fi
-        printf 'Checked %s project %s, %s formatting %s\n' "$files" "$file_word" "$failures" "$failure_word"
-        if [ "$failures" != 0 ]; then exit 1; fi
+        status=0
+        report=$(format_report | "$bin/c100-plan" --format-project P) || status=$?
+        case $status in
+            0) ;;
+            1) exit 1 ;;
+            3) printf '%s\000%s' "${root%/}" "$report" |
+                "$bin/c100-plan" --format-project D >&2 || fail 'invalid format diagnostics' ;;
+            *) fail 'invalid or incomplete project format check' ;;
+        esac
+        # Diagnostics can block. Recheck after they reach the consumer.
+        {
+            printf '%s' "$report" || exit 2
+            if [ "$status" = 3 ]; then printf '\000' && format_report; fi
+        } | "$bin/c100-plan" --format-project S ||
+            { [ "$?" = 1 ] && exit 1; fail 'project format report changed'; }
         exit 0 ;;
 esac
 # Multi-pass proof requests use one root snapshot and one private lock.
