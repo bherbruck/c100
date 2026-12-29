@@ -226,8 +226,9 @@ arrays and shared or mutable slices can hold scalars or records. The
 view, then sums the records through a shared view.
 Only byte slices cross the embedding boundary.
 
-`Option` and `Result` accept scalars, records and other tagged values
-as success or error payloads. The [lookup example](../examples/seed_tags.c100)
+`Option` and `Result` accept scalars, records, fixed arrays and other
+tagged values as success or error payloads. This includes arrays of
+nested records and arrays of thin functions. The [lookup example](../examples/seed_tags.c100)
 distinguishes a missing value from a failed search with a nested
 `Result<Option<usize>, LookupError>`. The [WebSocket parser](../std/ws.c100)
 returns a record with an optional mask offset. Both branches of each
@@ -250,11 +251,11 @@ callee cannot store or return it. A concrete lambda uses its own entry
 and environment. Borrowing a thin function binding adds a typed adapter
 that reads the live binding before forwarding to the checked function.
 
-The direct profile excludes callable or array payloads of tagged types,
+The direct profile excludes functions stored directly as tag payloads,
 arrays of arrays, allocation, pointer operations, floating point,
-workers and tasks. Unsupported
-operations in unused concrete functions also cause rejection. The wider
-language profile remains available through the stage-zero driver.
+workers and tasks. Unsupported operations in unused concrete functions
+also cause rejection. The wider language profile remains available
+through the stage-zero driver.
 
 A slice descriptor costs two scratch cells regardless of element width.
 An array costs its length times the logical width of its element.
@@ -275,6 +276,9 @@ one offset. A temporary base also pays for evaluating the complete
 record. An inline array initializer reserves the full logical width of
 its temporary even when LLVM writes the elements directly into a field.
 A tagged value holds a discriminant and space for its largest payload.
+For example, `Result<i32, u8[3]>` costs four logical cells even when
+the native error payload fits into a single word. Matching a stored tag
+gives the binder an independent copy, including nested record arrays.
 Each `?` evaluates its operand once and reserves a success slot and
 a separate failure result at the enclosing function's full width.
 The failure path transfers only the tag and error payload, zeroes any

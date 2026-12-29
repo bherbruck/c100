@@ -1720,9 +1720,14 @@ def freestanding(cli, zero):
                 "i32 bytes_main(slice<u8> a){return 1;}")
         source.write_text(data)
         compare(source, *flags)
-        # Hosted code also accepts an array payload under the tag.
-        # Transforms reject this layout when charging the function frame.
         data = data.replace("i32 n;", "Option<i32[2]> n;")
+        source.write_text(data)
+        for target in targets:
+            compare(source, *flags, "--target", target)
+        # Hosted code accepts arrays of arrays under the same tag.
+        # Transforms reject that layout when charging the function frame.
+        data = data.replace("struct Pair", "type Row=i32[2];struct Pair")
+        data = data.replace("Option<i32[2]>", "Option<Row[2]>")
         source.write_text(data)
         assert json.loads(run(cli, "check", source, "--json"))["ok"]
         report = json.loads(run(cli, "check", source, *flags, status=1))
