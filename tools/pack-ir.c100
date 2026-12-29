@@ -3229,6 +3229,54 @@ isize taskInput(isize begin,isize end,isize printing,usize fixture,
     return 0;
 }
 
+// A native revision owns an executable and a relocatable object as a
+// pair. Reserve both before the worker starts. On return, only a commit
+// selects the replacement. Discard a failed or byte-identical trial.
+// Each close consumes its descriptor even on error and must not be retried.
+type ImageState = fn(isize image,isize object,isize trial,isize pending)->void;
+usize nativeImage(isize action,isize commit,isize image,isize object,
+                  isize trial,isize pending,PacketFile openImage,PacketFile openObject,
+                  ImageState publish,InspectInput release) {
+    if (image!=-1 || object!=-1) {
+        if (image<3 || object<3 || image==object) { return 0; }
+    }
+    if (action==31) {
+        if (trial!=-1 || pending!=-1) { return 0; }
+        isize first=openImage();
+        if (first<0 || first==image || first==object) { return 0; }
+        if (first>=3) {
+            isize second=openObject();
+            if (second>=0 && second!=image && second!=object && second!=first) {
+                if (second>=3) {
+                    publish(image,object,first,second);
+                    return 1;
+                }
+                isize dropped=release(second);
+            }
+        }
+        isize closed=release(first);
+        return 0;
+    }
+    if (action!=33 || trial<3 || pending<3 || trial==pending ||
+        trial==image || trial==object || pending==image || pending==object) {
+        return 0;
+    }
+    isize discard=trial;
+    isize scratch=pending;
+    if (commit==1) {
+        publish(trial,pending,-1,-1);
+        discard=image;
+        scratch=object;
+    } else {
+        publish(image,object,-1,-1);
+    }
+    if (discard>=3) {
+        isize released=release(discard);
+        isize removed=release(scratch);
+    }
+    return 1;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -3499,6 +3547,7 @@ void emit(i32 size) {
 // @front120 and @front121 select editor, MCP and live sessions.
 // @stdin122 bounds the compiler input and rejects incomplete frames.
 // @argio123 checks task queries, script indices and argument names.
+// @trial124 reserves, publishes and discards native generation pairs.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -3635,6 +3684,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+srvc\n */ 748572197004193583)) { return 96; }
     if (bytesAt(p+4,/* //+sget\n */ 753338532665962287)) { return 97; }
     if (bytesAt(p+4,/* //+targ\n */ 749693625866858287)) { return 98; }
+    if (bytesAt(p+4,/* //+imgs\n */ 753059282314538799)) { return 99; }
     return 0;
 }
 
@@ -3773,6 +3823,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==120 || index==121) { ints=2; limit=7; }
     if (index==122) { ints=1; limit=2; }
     if (index==123) { ints=9; limit=10; }
+    if (index==124) { ints=6; limit=10; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -3987,6 +4038,7 @@ i32 policyBytes(i32 p,i32 policy,slice_mut<i32> starts) {
     if (policy==96) { first=120; limit=122; prefix=500069003878; }
     if (policy==97) { first=122; limit=123; prefix=474214593651; }
     if (policy==98) { first=123; limit=124; prefix=478509757025; }
+    if (policy==99) { first=124; limit=125; prefix=465490768500; }
     return policyBodies(p,first,limit,prefix,starts);
 }
 
@@ -4027,14 +4079,14 @@ i32 policyBodies(i32 p,i32 first,i32 limit,u64 prefix,slice_mut<i32> starts) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=123))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43 || index==44 || (index>=46 && index<=53) || index==55 || index==56 || index==59 || index==60 || index==61 || (index>=63 && index<=66) || index==68 || index==69 || index==71 || index==74 || index==75 || index==76 || index==77 || index==79 || index==80 || (index>=83 && index<=85) || index==87 || index==91 || index==92 || index==94 || index==98 || index==100 || (index>=104 && index<=107) || (index>=109 && index<=111) || (index>=113 && index<=124))) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool guardedReturn=index==36 || index==37 || index==44 || index==47 || index==79;
         i32 calls=0;
-        if (index>=36 && index<=123) {
+        if (index>=36 && index<=124) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (guardedReturn) { extension=position; }
@@ -4165,9 +4217,9 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[98] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[99] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     // One start per policy function and one final end offset.
-    i32[125] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    i32[126] starts=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
         0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,
@@ -4207,7 +4259,7 @@ i32 main() {
         }
         i32 n=0;
         if (policy!=0) {
-            n=policyBytes(p,policy,view_mut(starts,0,125));
+            n=policyBytes(p,policy,view_mut(starts,0,126));
             if (n<0) { return 2; }
             renderPolicy(n);
             policy=0;
@@ -4242,7 +4294,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=98)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=99)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
