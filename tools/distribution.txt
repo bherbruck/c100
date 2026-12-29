@@ -46,6 +46,8 @@
 - bench/compiler-0.124.md
 - bench/compiler-0.136.md
 - bench/compiler-0.152.md
+- bench/compiler-declarations.json
+- bench/compiler-declarations.md
 - bench/compiler-edits.json
 - bench/compiler-edits.md
 - bench/compiler-instructions.json
