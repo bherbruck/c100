@@ -26183,6 +26183,7 @@ const i32 IV_SAFE=2;
 const i32 IV_BOUND=3;
 const i32 IV_REQUIRES=4;
 const i32 IV_ENSURES=5;
+const i32 IV_INDUCTION=6;
 void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
     if (predicate==0 || iv(IV_PRUNE)!=0) { return; }
     i32 n=ivInc(IV_FACTS,IV_FACT_LIMIT);
@@ -26197,7 +26198,7 @@ void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
     // Skip derived guards in the bounded path view in O(1). These
     // indices sit above the last possible certReturnSlot entry.
     i32 path=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
-    if (role==IV_SOURCE || role==IV_REQUIRES) { path=n; }
+    if (role==IV_SOURCE || role==IV_REQUIRES || role==IV_INDUCTION) { path=n; }
     set(CERT_STATE,IV_PATH_BASE+n,path);
     ivSet(IV_CHAIN,n);
 }
@@ -26438,13 +26439,13 @@ i64 ivSmallUpper(i32 ref,i32 depth) {
     return -1;
 }
 
-// Compare mathematical sums and products, retaining operand order.
+// Compare mathematical sums, differences and products in operand order.
 // Variable identity is the exact term, never a source spelling. Two
 // independent memory reads therefore cannot share a successful guard.
 bool ivSameMath(i32 x,i32 y,i32 depth) {
     if (ivSameValue(x,y)) { return true; }
     i32 op=ivTerm(x,0);
-    if (depth>=3 || (op!=43 && op!=42) || ivTerm(y,0)!=op) { return false; }
+    if (depth>=3 || (op!=43 && op!=42 && op!=45) || ivTerm(y,0)!=op) { return false; }
     return ivSameMath(ivTerm(x,1),ivTerm(y,1),depth+1) &&
         ivSameMath(ivTerm(x,2),ivTerm(y,2),depth+1);
 }
@@ -26489,7 +26490,7 @@ bool ivFits(i32 t,i32 predicate) {
     }
     i32 ref=ivTerm(upper,1);
     if (ivRangeFits(ty,ref)) { return true; }
-    if ((op==43 || op==42) && ivEarlierGuard(ty,ref)) { return true; }
+    if ((op==43 || op==42 || op==45) && ivEarlierGuard(ty,ref)) { return true; }
     if (op==45) { return false; }
     if (op==43 && ivSpace(ty,ref,0)) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
@@ -26822,9 +26823,19 @@ IvRange ivSignedInput(i32 ref,i32 ty) {
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0 && iv(IV_RELATIONS)>0 && r.lo<=r.hi) {
         ivTick();
-        ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
-        if (ivFact(f,0)==IV_SOURCE) {
-            r=ivSignedFact(ivFact(f,1),ivFact(f,7)!=0,ref,r,0);
+        if (ivFact(f,0)==IV_INDUCTION) {
+            // Keep the source-only bound if the entered iteration is
+            // infeasible. Never use an empty range to discharge a check.
+            i32 test=ivFact(f,1);
+            if (ivTerm(test,1)==ref || ivTerm(test,2)==ref) {
+                IvRange tight=ivSignedFact(test,true,ref,r,0);
+                if (tight.lo<=tight.hi) { r=tight; }
+            }
+        } else {
+            ivSet(IV_RELATIONS,iv(IV_RELATIONS)-1);
+            if (ivFact(f,0)==IV_SOURCE) {
+                r=ivSignedFact(ivFact(f,1),ivFact(f,7)!=0,ref,r,0);
+            }
         }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
@@ -28337,15 +28348,58 @@ void ivFreshLocals() {
 // including both arms and nested loops, before checking the header.
 // A large body falls back to forgetting all locals. This scan is
 // separate from the proof search and never guesses at a missing end.
+// A tracked signed counter begins at an exact value. Every assignment
+// to that binding, even in a nested branch or loop, must add a literal
+// or every one must subtract a literal. An overflowing update traps
+// before the next iteration. No step size or progress is assumed.
+i32 ivStrideCandidate(i32 root) {
+    i32 op=kind(root);
+    if (op!=60 && op!=LE && op!=62 && op!=GE) { return 0; }
+    i32 t=io_get(LEFT,root);
+    if (kind(t)!=ID || integerWidth(valueType(t))>=0) { return 0; }
+    i32 name=io_get(LEFT,t);
+    if (!ivTracks(name) || io_get(ARITY,name)!=0 || io_get(VM_LOW,name)!=1) { return 0; }
+    i32 initial=io_get(VM_MID,name);
+    if (initial<=0 || ivSmallConstant(initial)==IV_ABSENT) { return 0; }
+    return name;
+}
 void ivLoopLocals(i32 header) {
     if (iv(IV_NLOCALS)==0) { return; }
     i32 token=ivEvent(header,1);
+    i32 root=ivEvent(header,2);
+    i32 candidate=ivStrideCandidate(root);
+    i32 initial=0;
+    if (candidate!=0) { initial=io_get(VM_MID,candidate); }
+    i32 step=0;
     i32 i=header+1;
     while (i<=ivFn(iv(IV_CONTEXT),3) && i-header<=1024) {
         i32 op=ivEvent(i,0);
         i32 name=ivEvent(i,1);
-        if (op== -2 && name==token) { return; }
-        if ((op== -7 || op== -4) && ivTracks(name)) { set(VM_MID,name,0); }
+        if (op== -2 && name==token) {
+            if (candidate!=0 && step!=0 && !ivExpired()) {
+                i32 t=io_get(LEFT,root);
+                i32 ref=ivNew(IV_VAR,-7,t,valueType(t),t);
+                set(VM_MID,candidate,ref);
+                i32 bound=0;
+                if (step==43) { bound=ivOp(LE,initial,ref); }
+                else { bound=ivOp(LE,ref,initial); }
+                ivLearn(IV_INDUCTION,bound,0,token,true);
+            }
+            return;
+        }
+        if ((op== -7 || op== -4) && ivTracks(name)) {
+            set(VM_MID,name,0);
+            if (candidate==name) {
+                i32 rhs=ivEvent(i,2);
+                i32 left=io_get(LEFT,rhs);
+                i32 right=io_get(RIGHT,rhs);
+                i32 update=kind(rhs);
+                if (op!= -7 || (update!=43 && update!=45) || (step!=0 && update!=step) ||
+                    kind(left)!=ID || io_get(LEFT,left)!=name || kind(right)!=INT) {
+                    candidate=0;
+                } else { step=update; }
+            }
+        }
         i=i+1;
     }
     ivFreshLocals();
@@ -29108,6 +29162,7 @@ void ivReportFact(i32 i) {
     /* ,"role":" */ irText(2482762327728623916);
     if (role==IV_SOURCE) { /* source */ irText(3497149691891); }
     if (role==IV_SAFE) { /* guard */ irText(27084225255); }
+    if (role==IV_INDUCTION) { /* induction */ irText(7989288596437284713); }
     if (role==IV_BOUND) { /* division-bound */ irText2(3305008048610587876,27076163554); }
     if (role==IV_REQUIRES) { /* callee-requires */ irText2(7342194702287581411,3978722704113); }
     if (role==IV_ENSURES) { /* callee-ensures */ irText2(7983394699234455779,31083772659); }

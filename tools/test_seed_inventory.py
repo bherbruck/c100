@@ -545,6 +545,59 @@ i32 main(){return 0;}
             assert pair[0].stderr.startswith(b"T0001 at ")
 
 
+def signed_induction(path, compare, report, cli, denied):
+    # Bound arbitrary iteration headers. The initializer cannot replace
+    # the current value and an overflowing increment still traps.
+    source = ["module stride;"]
+    for ty in ("i8", "i16", "i32", "i64"):
+        for start, guard, step in ((-3, "<8", "+"), (8, ">= -3", "-")):
+            source.append(f"void f{len(source)}(bool flag){{{ty} i= {start};while(i{guard}){{"
+                          f"auto n=12*i;if(flag){{i=i{step}1;}}else{{i=i{step}2;}}}}}}")
+    path.write_text("\n".join(source))
+    data = report(cli, path, "--strict")
+    assert data["proved"] == 24
+    facts = [f for f in data["inventory"]["formulas"]["facts"] if f["role"] == "induction"]
+    assert len(facts) == 8
+    for fact in facts:
+        spot = fact["basis"]
+        assert path.read_bytes()[spot["start"]:spot["end"]] == b"while"
+        assert fact["source"] is None and fact["positive"]
+    timed = report(cli, path, "--timeout", "0", status=0)
+    assert timed["proved"] == 0 and timed["timeout"]
+
+    # A placeholder that always returns zero can make the entered loop
+    # infeasible. Retain the ordinary proof of the increment from i < 0.
+    # An inconsistent interval alone must never justify the multiplication.
+    path.write_text("module stride;i32 limit(){return 0;}"
+                    "void f(){i32 i=0;while(i<limit()){auto p=4*i;i=i+1;}}")
+    data = report(cli, path)
+    assert [(g["expression"], g["status"]) for g in data["obligations"]] == [
+        ("4*i", "unknown"), ("i+1", "proved")]
+
+    source = ("module stride;void reset(mut i8* p){*p= -100;}"
+              "void f(bool flag){i8 i=0;while(i<8){auto n=12*i;BODY}}"
+              "i32 main(){f(true);return 0;}")
+    for body in ("if(flag){i= -100;}i=i+1;", "reset(&mut i);i=i+1;",
+                 "if(flag){i=i-100;}else{i=i+1;}",
+                 "while(i==0){i= -100;}i=i+1;", "i=i+1;if(flag){i=i-20;continue;}"):
+        denied(source.replace("BODY", body), "overflow", b"T0001")
+    for body in ("i8 i=0;while(i<12){auto n=12*i;i=i+1;}",
+                 "i8 i=0;while(i<8){i=i+12;auto n=12*i;}",
+                 "i8 i=0;while(i<8){i=i+12;break;}auto n=12*i;",
+                 "i8 i=120;while(i<=127){i=i+8;}"):
+        denied("module stride;i32 main(){" + body + "return 0;}", "overflow", b"T0001")
+
+    for expr in ("x-y", "-x", "3*(x-y)"):
+        path.write_text("module repeat;i32 f(i32 x,i32 y){auto n=" + expr + ";return " + expr + ";}")
+        data, _ = compare(path)
+        count = 2 if expr.startswith("3") else 1
+        assert [g["status"] for g in data["obligations"]] == ["unknown"]*count + ["proved"]*count
+    for body in ("if(flag){auto v= -x;}return -x;", "auto v=y-x;return x-y;"):
+        args = "-128,0" if "flag" in body else "127,-1"
+        denied("module repeat;i8 f(i8 x,i8 y,bool flag){" + body +
+               "}i32 main(){auto n=f(" + args + ",false);return 0;}", "overflow", b"T0001")
+
+
 def signed_constants(path, compare, report, cli, zero, denied):
     # Mathematical reference uses unbounded integers. A negative
     # remainder follows the dividend and / truncates toward zero.
@@ -1543,6 +1596,7 @@ def exercise(folder, cli, zero):
     short_circuit_results(path, compare, cli, zero)
     folded_constants(path, compare, report, cli, zero)
     signed_constants(path, compare, report, cli, zero, denied)
+    signed_induction(path, compare, report, cli, denied)
     signed_distances(path, report, cli, zero)
     signed_quotients(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
