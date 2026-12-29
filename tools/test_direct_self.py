@@ -291,7 +291,8 @@ def installed_ci(folder, install, env):
     before = inventory(install)
     cli = install / "bin/c100"
     names = ["check-lock", "examples", "fuzz", "issue", "replay",
-             "acceptance-O0", "acceptance-O2", "self-rebuild"]
+             "acceptance-O0", "acceptance-O2", "async-O2",
+             "core-x86_64", "core-aarch64", "self-rebuild"]
 
     def invoke(*options, status=0, **overrides):
         p = subprocess.run([cli, "ci", *options], cwd=folder, capture_output=True,
@@ -309,6 +310,21 @@ def installed_ci(folder, install, env):
                     ["--opt", "0"], ["--opt", "02"], ["--plan", "bad"], ["--opt"], [""]):
         p = invoke(*options, status=2, PATH="")
         assert not p.stdout and b"CI " not in p.stderr
+
+    # A truncated, repeated or reordered plan must fail before even
+    # listing the first job. Only the two trusted tool files are present.
+    with tempfile.TemporaryDirectory(dir=folder) as scratch:
+        stub = Path(scratch)
+        shutil.copy2(cli, stub / "c100")
+        planner = stub / "c100-plan"
+        for jobs in ("", "254 255", "254 256 255", "254 255 255 256"):
+            planner.write_text("#!/bin/sh\nread -r input || :\n"
+                               f"echo '2 0 0 0 221 222 223 224 225 226 227 228 {jobs} 229'\n")
+            planner.chmod(0o700)
+            reply = subprocess.run([stub / "c100", "ci", "--plan"], cwd=folder,
+                                   env={"PATH": ""}, timeout=5, capture_output=True)
+            assert reply.returncode == 2 and not reply.stdout, reply
+            assert b"incomplete installed validation plan" in reply.stderr, reply
 
     # No later example, proof or native command may run with stale inputs.
     lock = install / "examples/modules.lock"
@@ -329,7 +345,10 @@ def installed_ci(folder, install, env):
     assert observed == names, observed
     assert p.stdout.count(b"26 cases, 0 failures") == 2 and b"stages 2 and 3" in p.stdout, p.stdout[-500:]
     assert inventory(install) == before
-    print("Installed CI passed lock, examples, trials, replay, O0, O2 and self-verification")
+    assert b"2 passed, 0 failed, 0 errors" in p.stdout
+    for name in (b"channels", b"clock"):
+        assert b"/examples/" + name + b".c100 --async example" in p.stderr, p.stderr[-500:]
+    print("Installed CI passed lock, examples, trials, replay, O0, O2, tasks, core targets and self-verification")
 
 
 def exercise(folder, archive):
