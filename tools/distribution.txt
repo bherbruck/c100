@@ -1077,6 +1077,7 @@
 - tools/test_seed_mutable.py
 - tools/test_seed_native.py
 - tools/test_seed_nested.py
+- tools/test_seed_numeric_contexts.py
 - tools/test_seed_ownership.py
 - tools/test_seed_ownership_native.py
 - tools/test_seed_parallel_map.py
