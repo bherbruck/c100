@@ -46,6 +46,24 @@
       "cells": 8193,
       "reference": null,
       "sha256": "8e8422c3a77bcb69bda4b17f8962f14c01e8bdf8ddb430d1145e04b5b71e35a0",
+      "standalone": null
+    },
+    {
+      "cells": 16383,
+      "reference": null,
+      "sha256": "d9a439de86fd6a67d44a89aee8b1ec37f64905a796ba754611bb5dd609833f29",
+      "standalone": null
+    },
+    {
+      "cells": 16384,
+      "reference": null,
+      "sha256": "cc19fc017c519cc183e064d09e4f954ed8175e69a8cff277daa75d9d8f61d47c",
+      "standalone": null
+    },
+    {
+      "cells": 16385,
+      "reference": null,
+      "sha256": "8554f4445f5814343acac179007501166abff4d1a137f114217e713754eca04a",
       "standalone": [
         "E0200",
         19,
@@ -53,9 +71,9 @@
       ]
     },
     {
-      "cells": 16384,
+      "cells": 32768,
       "reference": null,
-      "sha256": "cc19fc017c519cc183e064d09e4f954ed8175e69a8cff277daa75d9d8f61d47c",
+      "sha256": "f3739a2ee536fb78351deff0fe68e5b69d1c75452c94c0db74ee586df9d980bf",
       "standalone": [
         "E0200",
         19,
@@ -76,11 +94,11 @@
   },
   "bindings": {
     "accuracyNames": 10,
-    "api": 7899,
+    "api": 7926,
     "arenaNames": 46,
-    "calls": 52675,
-    "modules": 1030,
-    "symbols": 184038,
+    "calls": 52915,
+    "modules": 1042,
+    "symbols": 184853,
     "taskEvents": 320,
     "templateNames": 121,
     "templates": 121
@@ -89,10 +107,10 @@
     "callers": 12,
     "inputs": 3
   },
-  "corpusSHA256": "0c06c1b44ac089a4b0928d462992791d5dae9d37522ed7791c3a670e1d0992ab",
+  "corpusSHA256": "c770f71044d25eeded7c1a835de6c8f7fe227a4fb88a1b03c05c35e4a9a68a9f",
   "counts": {
-    "accepted": 1030,
-    "rejected": 177
+    "accepted": 1042,
+    "rejected": 183
   },
   "gaps": [],
   "groups": {
@@ -106,8 +124,8 @@
       "accepted": 32
     },
     "literal": {
-      "accepted": 950,
-      "rejected": 170
+      "accepted": 962,
+      "rejected": 176
     },
     "test": {
       "accepted": 22,
@@ -117,30 +135,30 @@
       "accepted": 19
     }
   },
-  "inputs": 1207,
+  "inputs": 1225,
   "installedCLI": true,
   "libraryLLVM": {
     "explicitAdapter": 7,
-    "verified": 548
+    "verified": 558
   },
   "llvm": {
     "explicitAdapter": 15,
-    "verified": 460
+    "verified": 462
   },
   "messageDifferences": [],
   "nativeO0": {
-    "matchedResult": 386,
-    "matchedTrap": 73,
+    "matchedResult": 387,
+    "matchedTrap": 74,
     "unboundedLoopExcluded": 1
   },
   "nativeO2": {
-    "matchedResult": 386,
-    "matchedTrap": 73,
+    "matchedResult": 387,
+    "matchedTrap": 74,
     "unboundedLoopExcluded": 1
   },
   "primaryMessages": {
     "E0001": 2,
-    "E0100": 72,
+    "E0100": 78,
     "E0301": 30,
     "E0302": 1,
     "E0400": 26,
@@ -157,14 +175,14 @@
   },
   "secondaryDifferences": [],
   "tokens": {
-    "accepted": 1205,
+    "accepted": 1223,
     "rejected": 2,
-    "spans": 846575
+    "spans": 852693
   },
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 385,
+    "matchedResult": 386,
     "matchedResultWithExplicitFuel": 1,
-    "matchedTrap": 73
+    "matchedTrap": 74
   }
 }
