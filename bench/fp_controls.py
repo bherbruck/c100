@@ -31,12 +31,12 @@ def compile_ir(ir, obj, full=True):
     return lib
 
 
-def build(folder, compiler, workload, label, full):
+def build(folder, compiler, workload, label, full, memory_trial=False):
     ir = geometry.run(compiler, "--c-api", data=(HERE/(workload+".c100")).read_bytes(),
                       env={"PATH": ""})
     if ir.count(REGISTER) != 1:
         raise ValueError("expected one unmodified FP helper")
-    if label == "after":
+    if memory_trial and label == "after":
         ir = ir.replace(REGISTER, MEMORY)
     obj = folder/(label+workload+("-full" if full else "-fast")+".o")
     lib = compile_ir(ir, obj, full)
@@ -51,14 +51,19 @@ def study(args, folder):
         cases[name] = mesh_views.Buffers(data, code)
     rng = Random(846)
     report = {}
+    if args.staging:
+        report["compilers"] = {k: geometry.digest(p) for k, p in
+                               (("before", args.staging), ("after", args.stream))}
+        report["cpu"] = args.cpu
     for full in (False, True):
         fns = {}
         mode = "full" if full else "fast"
         row = report[mode] = dict(text={}, samples={})
         for label in ("before", "after"):
-            lib, geo_size = build(folder, args.stream, "geometry", label, full)
+            stream = args.staging if label == "before" and args.staging else args.stream
+            lib, geo_size = build(folder, stream, "geometry", label, full, not args.staging)
             geo = geometry.validate(lib, geometry.ABI, inputs)
-            lib, mesh_size = build(folder, args.stream, "mesh", label, full)
+            lib, mesh_size = build(folder, stream, "mesh", label, full, not args.staging)
             fn = mesh_views.load(lib, mode)
             for packet in cases.values():
                 packet.reset()
@@ -239,10 +244,12 @@ def reuse_study(args, folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--chains", type=Path, metavar="OLD_STREAM",
+    compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--staging", type=Path, metavar="OLD_STREAM",
+                         help="compare public views from two unmodified stream compilers")
+    compare.add_argument("--chains", type=Path, metavar="OLD_STREAM",
                       help="measure NaN packing in the checked and public geometry calls")
-    mode.add_argument("--reuse", type=Path, nargs=3,
+    compare.add_argument("--reuse", type=Path, nargs=3,
                         metavar=("OLD_STREAM", "OLD_STAGE0", "NEW_STAGE0"),
                         help="compare unmodified compiler pairs and C17 on both workloads")
     parser.add_argument("--rounds", type=int, default=31)
@@ -253,6 +260,8 @@ if __name__ == "__main__":
         parser.error("select a permitted CPU and positive sample count")
     os.sched_setaffinity(0, {args.cpu})
     args.stream = args.stream.resolve(strict=True)
+    if args.staging:
+        args.staging = args.staging.resolve(strict=True)
     with TemporaryDirectory() as tmp:
         run_study = chain_study if args.chains else reuse_study if args.reuse else study
         args.json.write_text(json.dumps(run_study(args, Path(tmp)), indent=2) + "\n")

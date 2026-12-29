@@ -40311,17 +40311,34 @@ br label %body
     irBlob(939341590172969477,939339417575360818,14487240202219238711,1385195590986632452,230542322579016961,13046089400155440141,755772003470514464,0,0,0,0,0);
 }
 
+// Private anonymous mappings normally fault on first touch. Only
+// request Linux MAP_POPULATE for dense staging spanning 2..256 pages.
+// This is a hint. No caller bytes or mapping handles are shared.
 void irExportPages() {
+    //|define internal i64 @view_mapping(i64 %size, i64 %flags) "warn-stack-size"="8192" {
+    //|  %handle = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 %size, i64 3, i64 %flags, i64 -1, i64 0)
+    //|  ret i64 %handle
+    //|}
+    //|define internal i64 @map_bytes(i32 %depth, i64 %size) "warn-stack-size"="8192" {
+    //|  %handle = call i64 @view_mapping(i64 %size, i64 34)
+    //|  ret i64 %handle
+    //|}
     //|define internal i64 @map_views(i32 %depth, i64 %size) "warn-stack-size"="8192" {
-    //|  %handle = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 %size, i64 3, i64 34, i64 -1, i64 0)
+    //|  %many = icmp ugt i64 %size, 4096
+    //|  %bounded = icmp ule i64 %size, 1048576
+    //|  %dense = and i1 %many, %bounded
+    //|  %flags = select i1 %dense, i64 32802, i64 34
+    //|  %handle = call i64 @view_mapping(i64 %size, i64 %flags)
     //|  ret i64 %handle
     //|}
     //|define internal i64 @unmap_views(i32 %depth, i64 %handle, i64 %size) "warn-stack-size"="8192" {
     //|  %rc = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 11, i64 %handle, i64 %size)
     //|  ret i64 %rc
     //|}
-    irBlob(10414284422986253057,8603398620289458541,7526764862220580467,8584459201889886661,16225743533136244417,4121136853726422394,13215961585603846706,2336758117351604068,2363376494436526963,2486588033969255202,16679188866751642685,16679192167056894308);
-    irBlob(9131674859702005809,3544821634197644220,9041442236259860154,11485589496538390050,14641534025357041459,755771681291623848,2306568691600298757,8252576494444819458,80104956534792035,12672470048291500429,45047505778,0);
+    irBlob(10414284422986253057,8097873861781318006,7312404888592815728,2459010972179719877,3272927898229457271,3546622352519690977,7532000425736811065,7914267683304989879,14728572217045250848,9377238190004576800,8674468861514104098,8675313739658519783);
+    irBlob(13419010796309983719,3583878742828891262,8766203268830247473,16268632675170787965,3287465014010537338,745630167667886897,6877103754290989693,14087414349666482530,10664839679354369136,3761525803735094278,6413441601050771740,8481537826966012181);
+    irBlob(3783698215391425639,16100195525004245296,3536174253264384612,9730649555631354928,11413449156404158564,9730627344094836589,1946292590369364482,3761525151690689695,78941645158613279,2242795556501512108,152950256617959937,3572482726344921502);
+    irBlob(7165983323647248177,687370,0,0,0,0,0,0,0,0,0,0);
 }
 
 // Only the opaque table handle is converted back to a pointer. Caller
@@ -40457,7 +40474,8 @@ i32 irApiReserve(i32 s, i32 ty, i32 count) {
 
 // Store actual pointers in the frame. The integers used for address
 // comparisons never become staging sources or publication destinations.
-void irExportCapture(i32 s,i32 ty,i32 count) {
+bool irExportCapture(i32 s,i32 ty,i32 count) {
+    bool dense=true;
     if (ty!=VOID) { /* store ptr %result, ptr %ranges\n */ irText4(8280361622994418291,3236315372462052000,7981444147097450528,22868711); }
     i32 p=firstType(s);
     i32 base=irExportResultCells(ty);
@@ -40466,6 +40484,8 @@ void irExportCapture(i32 s,i32 ty,i32 count) {
         i32 k=namedType(p);
         i32 frameCell=irExportField(base);
         if (sliceType(k)) {
+            // Packed u8 storage touches only one byte per charged cell.
+            if (element(k)==U8) { dense=false; }
             i32 length=irExportField(base+1);
             i32 offset=irExportField(base+2);
             /* store ptr %buf */ irText2(8280361622994418291,27627393696); irNum(i); /* , ptr  */ irText(1130358378540); irRef(frameCell); irByte(10);
@@ -40483,6 +40503,7 @@ void irExportCapture(i32 s,i32 ty,i32 count) {
         p=nextType(p);
         i=i+1;
     }
+    return dense;
 }
 
 // Reuse the C-import copy loops. For an export, %buf is the caller's
@@ -40619,10 +40640,12 @@ void irExportCallback(i32 s,i32 ty,i32 count,bool stage) {
 
 void irExportTransaction(i32 s,i32 ty,i32 count) {
     i32 used=irApiReserve(s,ty,count);
-    irExportCapture(s,ty,count);
+    bool dense=irExportCapture(s,ty,count);
     /* %frame = ptrtoint ptr %ranges to i64\n */ irText5(2340327193659093797,2371632626740804208,7484287218305776240,3777857111892441573,10);
     /* %status = call i64 @stage37(i32 0, i64 %frame, i64  */ irText6(4414037461605104037,3777857111071420832,3992325887744598048,7584256944501486760,7339609097733937718,1113585242156); irRef(used);
-    /* , ptr @map_views, ptr @unmap_views, ptr @execute */ irText6(7051230771937021996,2331122698656002032,7051435989056404080,2331122698656002032,7191091008214186608,1669749); irNum(s);
+    if (dense) { /* , ptr @map_views */ irText2(7051230771937021996,509891491770352); }
+    else { /* , ptr @map_bytes */ irText2(7051230771937021996,509277076238320); }
+    /* , ptr @unmap_views, ptr @execute */ irText4(7992483094057455660,8354062201165459693,8704051835181994028,27357180389); irNum(s);
     /* , ptr @publish */ irText2(8494071502555844652,28160194146); irNum(s);
     /* )\n%code = trunc i64 %status to i32\nret i32 %code\n}\n */ irText6(4413975303499105577,3950363992034949664,8353001996582211636,8220416902784875040,7154673427417676389,377174454895);
     irExportCallback(s,ty,count,true);
