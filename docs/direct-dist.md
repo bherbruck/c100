@@ -3666,6 +3666,14 @@ order after the session name. The raw forms are `--serve NAME FILE`
 and `--serve-watch NAME FILE`, optionally followed by the two absolute
 tool paths, then the optional certificate triple.
 
+The checked C100 `startServer` policy validates the raw argument count
+before reading any optional slots. It checks a trailing proof request
+before opening either tool. Only a project server can use `--async NAME`
+in place of those tools. The policy stages the session name and
+initializes a project watch table when needed before publishing the
+server role and task name. The Linux adapter reads the argument stack,
+pins the requested executables and allocates the watch table.
+
 The live single-module restrictions apply. Async tasks can run with
 [manual reload](#resume-a-task-from-another-client) or with
 [automatic updates](#save-an-edit-while-a-task-runs).
