@@ -3585,10 +3585,10 @@ def map_reload(exe, source, tools):
     for name, text, expected in cases():
         source.write_text(text)
         lines = "call main\nquit\n"
-        result = batch(native(exe, source, tools), lines)
+        result = batch(native(exe, source, tools), "call main --pool\n"+lines)
         assert result[0]["native"], (name, result)
         reference = batch([exe, "--live", source], lines)
-        assert result[1:] == reference[1:], (name, result, reference)
+        assert result[1] == result[2] == reference[1], (name, result, reference)
         assert result[1].get("trap", result[1].get("value")) == expected, name
 
     # The map loop must charge both the call and staging instruction
@@ -3659,6 +3659,219 @@ i32 twice(i32 n){return run(run(n));}
             denied = ask("reload 6")
             assert not denied["ok"] and denied["diagnostics"][0]["code"] == "E0500", denied
             assert ask("call twice 38")["value"] == 42
+
+    pool_lifetime(exe, source, tools)
+    pool_project(exe, source, tools)
+
+
+def pool_lifetime(exe, source, tools):
+    """Each published invocation owns all its workers, including on failure."""
+    original = """module cohort;
+#pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}
+i32 run(i32 x){
+    auto a=[0,x,2,3];auto b=[0,0,0,0];
+    parallel_map(a,b,inc,2);
+    parallel_map(b,a,inc,3);
+    return a[1];
+}
+"""
+    source.write_text(original)
+    args = native(exe, source, tools)
+    vm = [exe, "--live", source]
+    invalid = batch(vm, "call run --pool 1\nstep run --pool\nquit\n")
+    assert all(not r["ok"] for r in invalid[1:]), invalid
+    with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+        folder = Path(tmp)
+        trace = [shutil.which("strace"), "-qq", "-ff", "-o", folder / "events",
+                 "-e", "trace=fork,wait4,socketpair,shutdown,munmap,write", *args]
+        with loan_session(trace) as ask:
+            handle = ask("handle run")["handle"]
+            assert ask(f"step {handle} --pool")["value"] == 2
+            assert ask("call run 40")["value"] == 42
+            changed = original.replace("n+1", "n+2")
+            source.write_text(changed)
+            patch = ask("reload 1")
+            assert patch["native_emitted"] == patch["native_reused"] == 1, patch
+            assert ask(f"step {handle} --pool")["value"] == 6
+            source.write_text(changed.replace("n+2", "n+2147483647"))
+            rejected = ask("reload 2")
+            assert rejected["revision"] == 2 and rejected["diagnostics"][0]["code"] == "E0700"
+            assert ask("call run --pool 38")["value"] == 42
+            # Retain the edited worker through a caller-only patch. The
+            # second batch fails after the first worker team has grown.
+            shifted = "  "+changed.replace("return a[1]", "return a[1]+1")
+            source.write_text(shifted)
+            patch = ask("reload 2")
+            assert patch["native_emitted"] == patch["native_reused"] == 1, patch
+            trap = ask("call run --pool 88")
+            assert trap == ask("call run 88") and trap["trap"] == "T0004", trap
+            assert shifted[trap["start"]:trap["end"]] == "#requires(n<90)"
+            assert ask(f"step {handle} --pool")["value"] == 11
+            assert not ask("step run --pool --pool")["ok"]
+
+        # There are five pooled calls across three revisions. Within a
+        # call, the second map recruits only one additional worker.
+        logs = [f.read_text() for f in folder.glob("events.*")]
+        owners = [log for log in logs if "socketpair(" in log]
+        assert len(owners) == 5, len(owners)
+        for log in owners:
+            launched = re.findall(r"^fork\(\)\s+= (\d+)$", log, re.M)
+            reaped = re.findall(r"^wait4\((\d+),.* = \1$", log, re.M)
+            assert launched == reaped and len(launched) == 3, log
+            assert log.count("shutdown(") == 3, log
+            assert log.rfind("wait4(") < log.index("munmap(") < log.index("write(1,"), log
+
+    source.write_text("""module bits;
+#pure #terminates f64 keep(f64 x){return x;}
+f64 run(f64 x){
+    auto a=[0.0,x,2.0];auto b=[0.0,0.0,0.0];
+    parallel_map(a,b,keep,3);
+    return b[1];
+}
+""")
+    _, pooled, direct = batch(args, "call run --pool --bits 7ff0000000000001\n"
+                                   "call run --bits 7ff0000000000001\nquit\n")
+    assert pooled == direct and pooled["result_bits"] == "7ff0000000000001"
+
+    # Owned inputs and outputs live above the logical operand stack.
+    # A shifted second input must still be visible to a reused worker.
+    # On cancellation the destination owner must retain the first result.
+    owned = """module owned;
+#pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}
+#pure #terminates Option<i32> keep(i32 n){
+    if(n==0){return None;}
+    return Some(n);
+}
+i32 run(i32 x){
+    auto a=alloc([0,x,2,3,0]);auto b=alloc([0,0,0,0,0]);
+    parallel_map(view(*a,1,4),view_mut(*b,1,4),inc,3);
+    parallel_map(view(*b,1,4),view_mut(*a,1,4),inc,2);
+    auto answer=parallel_try_map(view(*a,1,5),view_mut(*b,0,4),keep,3);
+    match(answer){Ok(n)=>{#check(false);}Err(i)=>{#check(i==3);}}
+    #check((*b)[0]==0 && (*b)[1]==x+1 && (*b)[2]==3 && (*b)[3]==4);
+    i32 value=(*a)[1];
+    free(a);free(b);
+    return value;
+}
+"""
+    source.write_text(owned)
+    for x, expected in ((40, 42), (89, "T0004")):
+        lines = f"call run {x}\nquit\n"
+        _, checked = batch(vm, lines)
+        _, pool, serial = batch(args, f"call run --pool {x}\n"+lines)
+        assert checked == serial == pool, (checked, serial, pool)
+        assert pool.get("trap", pool.get("value")) == expected, pool
+
+    # Keep declared effects stable using the same indirect call. The
+    # first map needs new entry and trap handlers. Later removal and
+    # reintroduction should keep the existing runtime.
+    full = original.replace("i32 run", "i32 copy(i32 n){return n;} type Op=fn(i32)->i32; i32 run")
+    full = full.replace("auto a=", "Op f=copy; x=f(x); auto a=")
+    initial = full[:full.index("auto a=")] + "return x;}"
+    source.write_text(initial)
+    with loan_session(args) as ask:
+        assert ask("step run --pool")["value"] == 0
+        for rev, (text, emitted, value) in enumerate(((full, 3, 2), (initial, 1, 2), (full, 1, 4)), 1):
+            source.write_text(text)
+            response = ask(f"reload {rev}")
+            assert response["native_emitted"] == emitted, response
+            assert ask("step run --pool")["value"] == value
+
+    # Failed startup and final retirement both refuse the pending step.
+    # A subsequent serial invocation sees the unchanged initial state.
+    source.write_text(original)
+    for fault, site in (("socketpair:error=EMFILE:when=2", "parallel_map(a,b,inc,2)"),
+                        ("shutdown:error=EIO:when=1", "parallel_map(b,a,inc,3)")):
+        log = source.with_suffix(".pool")
+        traced = [shutil.which("strace"), "-qq", "-f", "-o", log,
+                  "-e", "trace=socketpair,shutdown", "-e", "inject="+fault, *args]
+        _, failed, ok = batch(traced, "step run --pool\nstep run\nquit\n")
+        assert "INJECTED" in log.read_text()
+        assert failed["trap"] == "T0007" and original[failed["start"]:failed["end"]] == site, failed
+        assert ok["value"] == 2, ok
+    pool_budget(exe, source, tools)
+
+
+def pool_project(exe, source, tools):
+    """Editing one pinned worker retains the caller and its public handle."""
+    with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+        root = Path(tmp)
+        entry = root / "main.c100"
+        leaf = root / "worker.c100"
+        lock = root / "main.c100.lock"
+        entry.write_text("""module main; import worker;
+i32 run(i32 x){
+    auto a=[0,x,2,3];auto b=[0,0,0,0];
+    parallel_map(a,b,worker.inc,2);
+    return b[1];
+}
+""")
+        body = "module worker; pub #pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}"
+        leaf.write_text(body)
+        grants = [exe, root, source.parent, root, tools["C100_LLC"], tools["C100_LD"]]
+        shell = ["/bin/sh", "-c"]
+        args = [*shell, 'exec "$1" --live-project-native-locked "$5" "$6" 3< "$2" 4< "$3" 5< "$4"',
+                "session", *grants]
+
+        def issue():
+            lock.write_bytes(command([*shell, 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                                      "lock", *grants]))
+
+        issue()
+        with loan_session(args) as ask:
+            handle = ask("handle run")["handle"]
+            assert ask(f"call {handle} --pool 41")["value"] == 42
+            edited = body.replace("n+1", "n+2")
+            leaf.write_text(edited)
+            assert ask("reload 1")["diagnostics"][0]["code"] == "E0304"
+            assert ask(f"call {handle} --pool 41")["value"] == 42
+            issue()
+            patch = ask("reload 1")
+            assert patch["native_emitted"] == patch["native_reused"] == 1, patch
+            assert ask(f"call {handle} --pool 40")["value"] == 42
+            trap = ask(f"call {handle} --pool 90")
+            assert trap["trap"] == "T0004" and trap["origin"] == "worker"
+            assert edited[trap["start"]:trap["end"]] == "#requires(n<90)"
+
+
+def pool_budget(exe, source, tools):
+    """A test guest reads a small budget from one unused packet word."""
+    with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+        folder = Path(tmp)
+        log = folder / "module.trace"
+        args = [shutil.which("strace"), "-qq", "-f", "-s", "524288", "-o", log,
+                "-e", "trace=pwrite64", *native(exe, source, tools)]
+        assert batch(args, "quit\n")[0]["native"]
+        row, = [r for r in log.read_text().splitlines() if "define internal i32 @liveBatch(" in r]
+        module, _ = json.JSONDecoder().raw_decode(row.split(", ", 1)[1])
+        site = "  %selector = load i32, ptr @request"
+        assert module.count(site) == 1
+        probe = module.replace(site, """  %extra = getelementptr i32, ptr @request, i32 192
+  %testBudget = load i32, ptr %extra
+  store i32 %testBudget, ptr @fuel
+"""+site)
+        for level in (0, 2):
+            _, image = compile_module(folder, "meter", probe.encode(), level, tools)
+
+            def invoke(budget, flag):
+                request = (2+flag).to_bytes(4, "little") + bytes(764) + budget.to_bytes(4, "little")
+                packet = command([image], request)
+                assert len(packet) == 16, packet
+                return packet
+
+            # Sweep every guest instruction boundary including worker
+            # prologues, staging, aggregate exhaustion and outer return.
+            for budget in range(256):
+                serial = invoke(budget, 0)
+                pooled = invoke(budget, 1048576)
+                assert serial == pooled, (budget, serial, pooled)
+                code = int.from_bytes(serial[:4], "little", signed=True)
+                if code > 0:
+                    assert budget > 30 and int.from_bytes(serial[12:], "little") == 2
+                    break
+                assert code == -10, (budget, serial)
+            else:
+                raise AssertionError("budget did not reach the return")
 
 
 def frame_reader_reload(exe, source, tools):

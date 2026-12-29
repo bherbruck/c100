@@ -196,7 +196,9 @@ hosted packaging.
   runtime to Clang. Stages 1–3 instead pass a C translation unit and the
   seed header. Tasks add `task.o` and a hosted or shared entry object.
   Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
-  and pthreads. The interpreter and live generations execute serially.
+  and pthreads. The interpreter and hosted live generations execute serially.
+  [Standalone native live calls](seed-live-native.md#ordered-map-calls)
+  can use an invocation-local process pool for checked scalar maps.
   [Direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
   use a bounded Linux process pool, shared mappings and socket pairs.
   The raw isolated modes retain fresh workers per batch. Both preserve

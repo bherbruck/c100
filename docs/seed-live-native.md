@@ -213,9 +213,23 @@ shell command.
 
 A native live function can call `parallel_map` and `parallel_try_map`
 with checked scalar views and a named, pure, terminating worker.
-These calls use serial native execution even with a larger valid worker
-count. The [static native backends](seed-parallel-map.md) can run jobs
-in separate processes.
+Calls run serially by default. In an interactive native file or project
+session, add `--pool` after the function name or handle to allow
+[Linux worker processes](seed-parallel-map.md#direct-llvm-workers) for
+that invocation. For example, run the following commands with
+[batch.c100](../examples/parallel/batch.c100) open.
+
+```text
+call main --pool
+call main
+```
+
+Both calls return zero. The first starts three workers and joins them
+before replying. The second runs entirely on the caller. The same
+option works with `step NAME --pool` and `call NAME --pool --bits ARG ...`.
+Named sessions, automatic actions, benchmarks and the interpreter have
+no pooled call option. Empty batches and effective widths of one never
+start a team.
 
 The call validates both lengths, disjoint ranges and a width of 1 to
 16, including on empty inputs. A private stack interval holds one cell
@@ -231,6 +245,52 @@ caller can link to a retained worker. Each invocation keeps one immutable
 image until it returns or traps. Tests change each side independently,
 check the trap range after relocation and verify that a rejected proof
 leaves the prior pairing callable.
+
+### Pool lifetime and replay
+
+The session validates the command and sets bit 20 of the guest selector
+only for a pooled call into a map-aware image. The guest clears this bit
+before dispatch. Images without maps skip the pool runtime. The first
+compatible edit adding a map rebuilds the complete guest, including its
+entry, trap handler and reply path. Later edits can retain the runtime
+even when they remove the last map.
+
+The pool is private to the sealed executable for one invocation. It
+grows on demand to at most 16 processes. A later map in the same call
+can use a different worker, width and caller depth. Each worker inherits
+that image, so its function pointer always denotes code from the same
+generation as the caller. The owner waits for every completion before
+reading results. It closes all links, joins all workers and releases
+the shared mapping before sending a value or trap to the session.
+Startup or dispatch failure raises `T0007` at the map. A final shutdown
+failure raises `T0007` at the last pooled map. Neither advances step
+state. Reload runs between invocations. No worker crosses the boundary.
+
+The [checked scheduler](seed-parallel-map.md#checked-scheduling-policy)
+handles claims, cancellation, report validation and cleanup. Workers
+receive copies of scalar inputs. For an owned input the caller first
+checks the allocation extent and snapshots it in the reserved staging
+interval. The caller checks any owned destination before copying even
+the first result. Workers never access the caller's live heap through a
+shared pointer.
+
+Each dispatch writes the remaining guest instruction budget at byte 284
+of the pool mapping. The depth word carries the stack top in bits 0–17,
+the caller depth in bits 18–27 and the optional result flag in bit 28.
+Each worker uses a private guest stack and budget. It replaces each
+consumed input cell with that job's instruction count. After a successful
+batch the owner checks the counts and subtracts their sum once. The
+shared budget limits the committed computation. Speculative work by
+multiple workers can consume more CPU.
+
+A trap stops claims and publishes a private `[0,1)` marker. The owner
+replays a trapped, cancelled or over-budget batch in order, starting
+with the original stack and budget. Pure jobs cannot perform external
+effects. This recovers the first failing index, exact instruction and
+declaration-relative source span. Replay cannot turn a failed batch
+into a successful commit. A malformed report fails the call.
+The process pool needs the [same Linux operations](seed-parallel-map.md#fresh-processes-and-runtime-limits)
+as a static process pool. It has no timeout for a suspended worker.
 
 ## Stack loans and scoped arenas
 
@@ -789,6 +849,12 @@ into isolated copies of emitted code to check runtime rejection.
 Borrowed callback tests include nested active frames, forwarding across
 calls, shifted borrow sites in locked imports, and rejection of invalid
 creator and target identities.
+The map suite compares the interpreter, serial native and pooled native
+results. It checks pool growth and joins before replies across caller and
+worker edits, the first map added to a running session, owned views,
+rejected proofs and injected launch and shutdown failures. Guest copies
+with smaller instruction budgets sweep the execution of two maps at
+O0 and O2 and compare every response word.
 The suite exercises rollback after failed calls, failed publication,
 descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function
