@@ -813,7 +813,13 @@ exercise_cli() {
         if (editor==2 && $2=="/install/bin/.." && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { catalogs++; next }
         if (editor==2 && $2=="/install" && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { roots++; next }
         if (editor==2 && $1=="openat2(4, " && $2=="examples/midpoint.c100" &&
-            /O_RDONLY/ && /RESOLVE_NO_SYMLINKS/ && /RESOLVE_BENEATH/) { documents++; next }
+            /O_RDONLY/ && /O_NOFOLLOW/ && /RESOLVE_NO_XDEV/ && /RESOLVE_NO_SYMLINKS/ && /RESOLVE_BENEATH/) {
+            # Reopen the same name beneath the pinned root while the
+            # original file descriptor is still held for comparison.
+            if (documentFD[$NF]++) reject()
+            documents++
+            next
+        }
         if ($2!="/install/bin/c100-ir" || $0 !~ /O_PATH/ || $0 !~ /O_NOFOLLOW/) reject()
         pins++
     }
@@ -1259,7 +1265,7 @@ exercise_cli() {
         # two guarded checks, two C libraries and both task launches.
         if (bad || runSnapshots!=taskRuns || graphChecks!=10+taskRuns ||
             editors!=1 || editorBuffers!=1 || pins!=2 || servers!=1 ||
-            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
+            roots!=1 || catalogs!=1 || documents!=2 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=2 ||
             identities!=1 || bindings!=1 || queries!=7 || synchronous!=26 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             goodProof!=1 || badProof!=1 || revalidated!=1 || pinnedProofs!=2 || fileReplays!=2 ||
             publicationTools!=5 || issueSources!=2 || pinSources!=2 || pinDestinations!=1 ||
