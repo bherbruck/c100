@@ -450,11 +450,14 @@ with tempfile.TemporaryDirectory(prefix="watch project $ ") as tmp:
         root.mkdir()
     for args in ((), ("",), (root, "--json"), (root, "--root", work), (root, "--entry"),
                  (root, "--locked", ""), (root, "--call", "main", "--locked", work),
-                 (root, "--require-cert", "x@invalid", "proof"), (root, "--derive-cert", "main"),
+                 (root, "--require-cert", "x@invalid", "proof"), (root, "--derive-cert", "main@invalid"),
                  (root, "--host", work), (root, "--call"), (root, "--step", "tick", "1")):
         run("watch", "--project", *args, status=2)
     if STANDALONE:
         root.rmdir()
+    else:
+        # The hosted watcher only accepts supplied artifacts.
+        run("watch", "--project", root, "--derive-cert", "main", status=2)
     for native in (False, True):
         if STANDALONE:
             installed_watch(native)
@@ -465,6 +468,26 @@ with tempfile.TemporaryDirectory(prefix="watch project $ ") as tmp:
 
     root.mkdir()
     src = root / "main.c100"
+    if STANDALONE:
+        # A bare selector is valid. The installed watcher must stay up
+        # for a repair, then keep its last proof if a later edit fails.
+        program = "module demo; " + FUN + " i32 main(){return 0;}"
+        bad = program.replace("a+(b-a)/2", "a")
+        src.write_text(bad)
+        with watching("--derive-cert", "midpoint", "--call", "midpoint", "40", "48") as (read, quiet):
+            initial = read(0, False, failedCertificate="midpoint")
+            assert "activeCertificate" not in initial and initial["diagnostics"][0]["code"] == "E0700"
+            write(src, program)
+            cert = read(1)["activeCertificate"]
+            assert cert["function"] == "midpoint" and cert["evidence"] == "derived"
+            read(1, value=44)
+            write(src, bad)
+            read(1, False, failedCertificate="midpoint", activeCertificate=cert)
+            quiet()
+            write(src, program.replace("/2", "/4"))
+            read(2)
+            read(2, value=42)
+            quiet()
     src.write_text("module demo; " + FUN + " i32 main(){return 0;}")
     with watching("--require-cert", "midpoint@branch-selection-v1", work / "midpoint proof",
                   "--call", "main") as (read, quiet):
