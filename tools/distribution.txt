@@ -38,11 +38,14 @@
 - bench/compaction.md
 - bench/compiler-0.124.md
 - bench/compiler-0.136.md
+- bench/compiler-edits.json
+- bench/compiler-edits.md
 - bench/compiler-o2-cost.json
 - bench/compiler-o2-full.json
 - bench/compiler-o2-llc.json
 - bench/compiler-o2.json
 - bench/compiler-o2.md
+- bench/compiler_edits.py
 - bench/diagnostics-results.md
 - bench/diagnostics.py
 - bench/direct-frames.json
@@ -365,6 +368,7 @@
 - docs/0.135.md
 - docs/0.136.md
 - docs/0.137.md
+- docs/0.138.md
 - docs/0.14.md
 - docs/0.15.md
 - docs/0.16.md
