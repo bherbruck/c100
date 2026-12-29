@@ -11752,8 +11752,10 @@ void livePlan() {
                 i32 brace=io_get(VM_FRAME,LIVE_OPEN+ordinal);
                 while (i<brace) {
                     i32 symbol=io_get(SYMBOL,i);
-                    if (symbol==CONST) { set(VM_MID,j,i); }
-                    if (symbol==STRUCT && !liveMapRecord(i,j)) { return; }
+                    // MODULE and CONST keywords store token indices
+                    // in SYMBOL. Only names carry declaration tags.
+                    if (symbol==CONST && kind(i)==ID) { set(VM_MID,j,i); }
+                    if (symbol==STRUCT && kind(i)==ID && !liveMapRecord(i,j)) { return; }
                     i=i+1; j=j+1;
                 }
                 i=io_get(VALUE,s+1)+1;
