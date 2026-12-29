@@ -160,7 +160,7 @@ both optimization settings. Keep timing separate from CI correctness.
   cooperative executor responsive while joining. A compiler-generated
   dispatcher covers two named scalar workers. Broader scopes still
   need capture checking and heterogeneous result types. Extend
-  the [private join](seed-async.md#multiplexing-pooled-process-jobs-and-input)
+  the [raw thread join](seed-async.md#shared-memory-pair-continuations)
   to general admission, multiple waiters, replay of external completions,
   live generation ownership and equivalent execution in all backends.
 - [ ] [#14](https://github.com/bherbruck/c100/issues/14) Support [whole-array and slice calls](parallel-map.md#whole-arrays-and-slices)
@@ -212,7 +212,8 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] [#11](https://github.com/bherbruck/c100/issues/11) Prove [disjoint input and output views](parallel-map.md#disjoint-views-of-one-fixed-array) with literal bounds on one named fixed array for both map operations. Preserve the loans through later arguments and the join.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Join [two scalar assignments](parallel-map.md#parallel-blocks) in one synchronous block, including two distinct workers with matching signatures. Check active loans, stale proofs, reverse-order traps, both destinations on failure, partial thread startup, serial replay and live reload.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Exercise [private hosted continuations](seed-async.md#hosted-pair-continuations) with checked cold LLVM and staged C worker objects. Verify timer and input progress, ordered failures, cancellation, ownership and mandatory drain.
-- [x] [#15](https://github.com/bherbruck/c100/issues/15) Run a [single-module async entry on the installed thread backend](seed-async.md#shared-memory-pair-continuations). In the private suspending fixture, verify six ordered ticket wakes, a competing stdin reader, cancellation drain, pool reuse, lost workers and offline replay.
+- [x] [#13](https://github.com/bherbruck/c100/issues/13) Lower [`await parallel`](seed-async.md#shared-memory-pair-continuations) in the installed single-module thread profile. Verify checked suspension, two real workers, timer cancellation, ordered traps, atomic publication and pool reuse.
+- [x] [#15](https://github.com/bherbruck/c100/issues/15) Run a [single-module async entry on the installed thread backend](seed-async.md#shared-memory-pair-continuations). In the gated suspending fixture, verify six ordered ticket wakes, a competing stdin reader, cancellation drain, pool reuse, lost workers and offline replay.
 - [x] [#15](https://github.com/bherbruck/c100/issues/15) Record and replay [private pair readiness](seed-async.md#private-pair-replay) across hosted backends. Reject invalid events before using them, recompute checked results and verify the successful fixture's input, wake order and virtual time on the standalone scheduler.
 - [x] [#15](https://github.com/bherbruck/c100/issues/15) Multiplex [process job acknowledgments and task input](seed-async.md#multiplexing-pooled-process-jobs-and-input) in the private installed scheduler. Test a virtual timer, cancellation before publication, pool reuse, competing submissions and cleanup on a failed poll.
 - [x] [#13](https://github.com/bherbruck/c100/issues/13) Exercise [shared-memory completion](seed-async.md#waiting-for-shared-memory-work) in the private FIFO prototype with two real Linux threads. Cancel the coordinator, reject early retirement and drain after worker loss or partial clone.

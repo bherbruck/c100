@@ -232,8 +232,13 @@ def replay_events(folder, unit, events, turns, level, tools, threads=False):
     assert batch != serial
     park = b"@scriptTeam()" if threads else b"@cpuWait(i32 0)"
     unit = unit.replace(batch, b"  call void " + park + b"\n" + serial)
+    # The explicit await in the thread profile shifts the fixture's
+    # checked policy by one token. Never select an arbitrary unary job.
+    policy = b"@f354" if threads else b"@f353"
+    checked = unit.split(b"define internal i32 " + policy + b"(", 1)[1].split(b"\n}", 1)[0]
+    assert b"or i32 0, 8192" in checked
     unit += (ROOT / "tests/parallel/cpu_replay.ll").read_bytes().replace(
-        b"COUNT", str(len(events)).encode()).replace(b"STEPS", str(turns).encode())
+        b"COUNT", str(len(events)).encode()).replace(b"STEPS", str(turns).encode()).replace(b"@f353", policy)
 
     def compile_events(sequence):
         rows = [f"[4 x i64] [i64 {s}, i64 {t}, i64 {f}, i64 {v}]" for s, t, f, v in sequence]
@@ -275,19 +280,112 @@ def capture_team(folder, live, offline, ports, level, tools):
     replay_events(folder, offline, events, steps, level, tools, threads=True)
 
 
+def awaited_pairs(folder, stream, tools, observe):
+    """No test bridge, IR rewriting, injected scheduler or host calls."""
+    source = (ROOT / "tests/parallel/cpu_await.c100").read_bytes()
+    args = [stream, "--threads", "--async", "run"]
+    site = source[source.index(b"await parallel"):source.index(b"}", source.index(b"await parallel")) + 1]
+
+    def reject(text, code, marker=None, cli=args):
+        error = command(cli, text, 1)
+        if marker is None:
+            assert error.startswith(code + b" at ["), error
+        else:
+            at = text.index(marker)
+            assert error.startswith(code + f" at [{at},{at + len(marker)})\n".encode()), error
+        return error
+
+    reject(source, b"E0600", site, [stream, "--async", "run"])
+    reject(source.replace(b"async i32 solve", b"i32 solve"), b"E0400", site)
+    reject(source.replace(b", suspend", b""), b"E0600")
+    for bound in (b"#noblock", b"#noalloc"):
+        reject(source.replace(b"#effects", bound + b" #effects"), b"E0600")
+    reject(source.replace(b"right = add_ten", b"left = add_ten"), b"E0400")
+    reject(source.replace(b"left = next_value", b"b = next_value"), b"E0400")
+    reject(source.replace(b"#pure ", b"", 1), b"E0400")
+    reject(source.replace(b"next_value(a)", b"next_value(a+1)"), b"E0100")
+    for before, after in (
+        (b"auto p=alloc(9);", b"free(p);"),
+        (b"arena region {", b"}"),
+        (b"auto p=&a;", b"#check(*p==21);"),
+        (b"i32[1] data=[1];auto p=view(data,0,1);", b"#check(p[0]==1);"),
+        (b"i32[1] data=[1];auto p=view_mut(data,0,1);", b"p[0]=2;"),
+        (b"i32[1] data=[1];auto p=view(data,0,1);while(a>0){#check(p[0]==1);", b"a=a-1;}"),
+    ):
+        reject(source.replace(site, before + site + after), b"E0500", site)
+    reject(source.replace(site, b"auto p=&left;" + site + b"#check(*p==96);"), b"E0500")
+    # Fifteen parameters of 256 cells and one of 252, counted twice.
+    # Four locals and four private pair cells fill the 8192-cell frame.
+    params = b",".join(f"u8[256] z{i}".encode() for i in range(15))
+    wide = (source.split(b"#effects")[0] + b"async void wide(" + params + b",u8[252] last){"
+            b"i32 left=1;i32 right=2;i32 a=1;i32 b=2;" + site + b"}async i32 run(){return 0;}")
+    assert b"call i1 @cpuBatch(" in command(args, wide)
+    assert b"requested 8194" in reject(wide.replace(b"[252]", b"[253]"), b"E0200", site)
+
+    # A sibling's existing task handle can cross a CPU suspension, and
+    # must still be consumed exactly once on this return path.
+    handles = source.split(b"#effects")[0] + b"""
+async i32 clock(){await sleep_ticks(2);return 3;}
+async i32 run(){
+    scope {
+        auto timer=spawn clock();
+        i32 a=21;i32 b=7;
+        i32 left=1;i32 right=2;
+        await parallel { left=next_value(a); right=add_ten(b); }
+        i32 now=await timer;
+        return left+right+now;
+    }
+}
+"""
+    reject(handles.replace(b"await timer", b"3"), b"E0500", b"return left+right+now;")
+    reject(handles.replace(b"return left", b"i32 again=await timer;return left"), b"E0500")
+    sibling = command(args, handles)
+    live = command(args, source)
+    failed = command(args, source.replace(b"spawn solve(21, 10)", b"spawn solve(100, 99)"))
+    first = source.index(b"#requires")
+    trap = f"T0004 at [{first},{first+len(b'#requires(n < 100)')})\n".encode()
+    packed = command(args, b"""module packed;
+#pure #terminates u8 scale(bool b){if(b){return 255;}return 42;}
+#pure #terminates bool flip(u8 b){return b==42;}
+async i32 run(){
+    bool a=true;bool b=false;u8 x=0;u8 y=0;
+    auto p=&a;#check(*p);
+    await parallel { x=scale(a); y=scale(b); }
+    #check(x==255 && y==42);
+    await parallel { a=flip(x); b=flip(y); }
+    #check(!a && b);
+    return 42;
+}
+""")
+    for level in (0, 2):
+        for program, count in ((live, 2), (packed, 2), (sibling, 1)):
+            _, exe = compile_module(folder, "joined", program, level, tools)
+            observe(exe, 42, 0, threads=2, cpu=True, pairs=count)
+        # Cancellation suppresses successful publication only. The
+        # lower-index worker's checked trap must still win after drain.
+        _, exe = compile_module(folder, "cancelled-failure", failed, level, tools)
+        observe(exe, 101, 0, threads=2, cpu=True, diagnostic=trap)
+
+
 def cpu_jobs(folder, stream, tools, observe, threads=False):
-    """Bind a checked scalar pair to the private suspending ABI."""
+    """Exercise source-level thread joins and the private process adapter."""
     root = ROOT / "tests/parallel"
     fixture = root / "cpu_pair.c100"
     sample = fixture.read_bytes()
     start = sample.index(b"parallel {")
     end = sample.index(b"}", start) + 1
+    prefix = b"await " if threads else b""
+    end += len(prefix)
     failed = f"T0007 at [{start},{end})\n".encode()
 
     flags = ["--threads"] if threads else []
 
     def bind(entry, data=sample, gated=False):
+        data = data[:start] + prefix + data[start:]
         unit = command([stream, *flags, "--async", entry, *(["--stdin"] if gated else [])], data)
+        if threads:
+            assert unit.count(b"call i1 @cpuBatch(") == 1
+            return unit
         return bind_pair(unit, start, end)
 
     witness = folder / "pair.trace"
@@ -326,6 +424,7 @@ async i32 other(){
 }
 """
     ordinary = bind("busy", overlap)
+    overlap = overlap[:start] + prefix + overlap[start:]
     other = overlap.index(b"parallel_map(")
     refused = f"T0007 at [{other},{overlap.index(b';',other)})\n".encode()
     both = bind("pair", sample.replace(b"a = 21", b"a =100").replace(b"b = 10", b"b = 99"))
@@ -366,7 +465,7 @@ resume:""")
 
     def check(exe, status, width, fault="", diagnostic=b"", ports=()):
         observe(exe, status, 0 if threads else width, fault, diagnostic,
-                threads=width if threads else 0, cpu=True, ports=ports)
+                threads=width if threads else 0, cpu=True, ports=ports, pairs=2 if ports else 1)
 
     for level in (0, 2):
         if threads:
@@ -473,7 +572,7 @@ def async_jobs(folder, stream, tools):
         binding = (root / "async_jobs.ll").read_bytes().replace(b"@JOB", job)
         return unit + b"\n" + binding + (root / platform).read_bytes()
 
-    def observe(exe, status, forks, fault="", diagnostic=b"", threads=0, cpu=False, ports=()):
+    def observe(exe, status, forks, fault="", diagnostic=b"", threads=0, cpu=False, ports=(), pairs=1):
         trace = folder / "drain.trace"
         args = ["strace", "-qq", "-o", trace, "-e", "trace=fork,wait4,poll,read,sendto,shutdown,clone,clone3,futex,mmap,munmap"]
         if fault:
@@ -531,11 +630,12 @@ def async_jobs(folder, stream, tools):
                 # Two activations per pair and two final stop requests.
                 # The older five-pair fixture also wakes two gates each.
                 # Worker notifications run on untraced threads.
-                wakes = (6 if ports else 4) if cpu else 22
+                wakes = (2 * pairs + 2) if cpu else 22
                 assert calls.count(b"FUTEX_WAKE_PRIVATE") == wakes, calls
 
     cpu_jobs(folder, stream, tools, observe)
     cpu_jobs(folder, stream, tools, observe, threads=True)
+    awaited_pairs(folder, stream, tools, observe)
     for old, new in (
         (b"bool complete = await replies;", b"bool complete = false;"),
         (b"bool complete = await replies;", b"bool complete = await replies; bool again = await replies;"),

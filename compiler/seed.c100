@@ -518,6 +518,7 @@ const i32 ACCURACY = 357;
 const i32 C_IMPORT = 358;
 const i32 BATCH = 359;
 const i32 TOTAL_FLOAT_RETURN = 360;
+const i32 PAIR_WAIT = 361;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve disjoint declaration ranges above lexer codes, token indexes
@@ -3936,7 +3937,7 @@ void ownershipExit(i32 begin,i32 end) {
 void loanConflict(i32 site) {
     i32 k=kind(site);
     i32 reason=RES_CONFLICT;
-    if (k==PAUSE || k==WAIT || k==READ_BYTE) { reason=RES_PAUSE_LOAN; }
+    if (k==PAUSE || k==WAIT || k==READ_BYTE || k==PAIR_WAIT) { reason=RES_PAUSE_LOAN; }
     ownershipError(reason,site);
 }
 
@@ -12132,9 +12133,31 @@ void pairWrite(i32 dest,i32 output) {
     }
 }
 
-void pairBatch(i32 t) {
+// A statement boundary has no reserved assignment place or partially
+// evaluated call. Keep the suspension record on the await token, apart
+// from the pair's array links. No loan or live owner may cross the wait.
+void pairSuspension(i32 site) {
+    set(KIND,site,PAIR_WAIT);
+    set(END,site,finish(at()-1));
+    suspensionState(site);
+    set(TYPE_BINDING,site,-1-io_get(TYPE_BINDING,site));
+    // The direct backend preserves the continuation on the fiber stack.
+    // Apply the ordinary frame bound including both copied scalar arrays.
+    i32 words=transferLocals(site,false)+4;
+    if (words>8192) { exhausted(site,CAP_ASYNC_FRAME_WORDS,8192,words); }
+    if (reg(FRAME_WORDS)<words) { save(FRAME_WORDS,words); }
+    includeEffects(reg(CURRENT),8);
+}
+
+void pairBatch(i32 t,bool waiting) {
     syntaxPair();
     i32 end=at();
+    if (waiting) {
+        if (reg(POLLING)==0 || reg(CLAUSE)!=0) {
+            typeFailure(NEED_ASYNC_BODY,start(t-1),finish(end-1));
+        }
+        if (io_mode()!=156 || reg(TASK_ENTRY)==0) { fail(600,start(t-1),finish(end-1)); }
+    }
     i32 input=t+3;
     i32 output=t+10;
     pairArray(t,input,t+6,false);
@@ -12149,6 +12172,10 @@ void pairBatch(i32 t) {
     set(NEXT,output,t+4);
     set(END,t,finish(end-1));
     i32 target=finishBatch(t,VOID,NAV_PAIR);
+    if (waiting) {
+        pairSuspension(t-1);
+        set(START,t,start(t-1));
+    }
     voidStatement(target,end-2);
     pairWrite(t+2,output);
     pairWrite(t+9,output);
@@ -12222,7 +12249,8 @@ void indexedBatch(i32 t) {
 i32 statement() {
     i32 t = at();
     i32 k = peek();
-    if (pairHead(t)) { pairBatch(t); return 0; }
+    if (pairHead(t)) { pairBatch(t,false); return 0; }
+    if (awaitPairHead(t)) { advance(); pairBatch(t+1,true); return 0; }
     if (indexedBatchHead(t)) { indexedBatch(t); return 0; }
     // A branch or loop needs a join analysis. Stop carrying scalar
     // snapshots across it. A later proof must fail closed.
@@ -39264,6 +39292,10 @@ bool pairHead(i32 t) {
         longWord(t, /* parallel */ 112097114,97108108,101108000)==1;
 }
 
+bool awaitPairHead(i32 t) {
+    return kind(t)==ID && kind(t+1)==ID && word(t, /* await */ 97119097,105116000)==1 && pairHead(t+1);
+}
+
 void syntaxPair() {
     advance(); syntaxNeed(123);
     i32 i=0;
@@ -39296,6 +39328,7 @@ void syntaxIndexedBatch() {
 
 void syntaxStatement() {
     if (pairHead(at())) { syntaxPair(); return; }
+    if (awaitPairHead(at())) { advance(); syntaxPair(); return; }
     if (indexedBatchHead(at())) { syntaxIndexedBatch(); return; }
     if (scopeHead(at())) { advance(); syntaxRegion(FAIL_SCOPE); return; }
     if (peek()==123) { syntaxBlock(); return; }
@@ -46031,6 +46064,20 @@ void irBatchJob(i32 t) {
     /* ret i1 true\n}\n */ irText2(8280010364290937586,2946675445);
 }
 
+void irPublishPair(i32 output,i32 dst) {
+    i32 dest=io_get(LEFT,output);
+    i32 i=0;
+    while (dest!=0) {
+        i32 ty=valueType(dest);
+        i32 index=irFresh();
+        irDef(index); /* add i64 0,  */ irText2(3477009494428955233,4140); irNum(i); irByte(10);
+        i32 value=irReadItem(irElementAddress(dst,index,ty),ty);
+        /* store  */ irText(1126864517747); irValue(ty,value); irSlot(io_get(LEFT,dest));
+        dest=io_get(NEXT,dest);
+        i=i+1;
+    }
+}
+
 // Evaluate the borrowed views and the dynamic worker count once in
 // source order. Only the root module name occupies token number two.
 i32 irBatch(i32 t, i32 depth) {
@@ -46047,6 +46094,28 @@ i32 irBatch(i32 t, i32 depth) {
     i32 dst=0;
     if (output==t || kind(output)==ARRAY) { dst=irBuffer(valueType(output)); }
     else { dst=irExpr(output,depth+1); }
+    if (kind(output)==ARRAY && kind(t-1)==PAIR_WAIT) {
+        i32 publish=irFresh();
+        irDef(publish); /* call i1 @cpuBatch(i32 %next, ptr @job */ irText5(4629919537806651619,2941289975185766499,8426682895079086569,8058348238607749164,98); irNum(t);
+        /* , ptr  */ irText(1130358378540); irRef(src);
+        /* , ptr  */ irText(1130358378540); irRef(dst);
+        if (element(valueType(input))==U8) { /* , i1 true */ irText(7344187514107351084); }
+        else { /* , i1 false */ irText2(8347852033230524460,101); }
+        if (element(valueType(output))==U8) { /* , i1 true */ irText(7344187514107351084); }
+        else { /* , i1 false */ irText2(8347852033230524460,101); }
+        /* , i32  */ irText(1113042079788); irNum(start(t)-reg(SOURCE_BASE));
+        /* , i32  */ irText(1113042079788); irNum(finish(t)-reg(SOURCE_BASE)); /* )\n */ irChars(41010000);
+        // A worker failure traps before this branch. Cancellation skips
+        // both destination stores after the mandatory ordered drain.
+        i32 commit=irFresh();
+        i32 joined=irFresh();
+        irBranch(publish,commit,joined);
+        irLabel(commit);
+        irPublishPair(output,dst);
+        irJump(joined);
+        irLabel(joined);
+        return 0;
+    }
     i32 width = io_get(NEXT,worker);
     if (width!=0) { width = irExpr(width,depth+1); }
     else {
@@ -46070,19 +46139,7 @@ i32 irBatch(i32 t, i32 depth) {
     /* , i32  */ irText(1113042079788); irNum(start(t)-reg(SOURCE_BASE));
     /* , i32  */ irText(1113042079788); irNum(finish(t)-reg(SOURCE_BASE)); /* )\n */ irChars(41010000);
     if (output==t) { return dst; }
-    if (kind(output)==ARRAY) {
-        i32 dest=io_get(LEFT,output);
-        i32 i=0;
-        while (dest!=0) {
-            i32 ty=valueType(dest);
-            i32 index=irFresh();
-            irDef(index); /* add i64 0,  */ irText2(3477009494428955233,4140); irNum(i); irByte(10);
-            i32 value=irReadItem(irElementAddress(dst,index,ty),ty);
-            /* store  */ irText(1126864517747); irValue(ty,value); irSlot(io_get(LEFT,dest));
-            dest=io_get(NEXT,dest);
-            i=i+1;
-        }
-    }
+    if (kind(output)==ARRAY) { irPublishPair(output,dst); }
     if (!tagged(valueType(t))) { return 0; }
     // Success returns the length. A cancellation index is strictly
     // smaller. Both Result alternatives carry one usize payload.

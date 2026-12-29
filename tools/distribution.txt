@@ -920,6 +920,7 @@
 - tests/parallel/async_jobs.ll
 - tests/parallel/async_process.ll
 - tests/parallel/async_threads.ll
+- tests/parallel/cpu_await.c100
 - tests/parallel/cpu_barrier.ll
 - tests/parallel/cpu_capture.ll
 - tests/parallel/cpu_pair.c100

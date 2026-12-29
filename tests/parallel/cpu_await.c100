@@ -1,0 +1,33 @@
+module cpu_await;
+
+// Raw Linux thread profile. Ordinary parallel blocks still join synchronously.
+#pure #terminates
+i32 next_value(i32 n) #requires(n < 100) { return n + 1; }
+#pure #terminates
+i32 add_ten(i32 n) #requires(n < 99) { return n + 10; }
+
+#effects(alloc, external_write, block, spawn, suspend)
+async i32 solve(i32 a, i32 b) {
+    i32 left = 96;
+    i32 right = 97;
+    await parallel {
+        left = next_value(a);
+        right = add_ten(b);
+    }
+    if (cancelled()) {
+        #check(left == 96 && right == 97);
+        return 17;
+    }
+    return left + right;
+}
+
+async i32 run() {
+    scope {
+        auto pending = spawn solve(21, 10);
+        await sleep_ticks(7);
+        request_cancel(pending);
+        i32 first = await pending;
+        #check(first == 17 && now_ticks() == 7);
+        return await solve(21, 10);
+    }
+}

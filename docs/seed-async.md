@@ -91,8 +91,9 @@ parallel blocks. The checked `threadTaskOptions` policy accepts just these
 two forms. Without `--stdin`, the byte source is empty. Multi-module and
 project inputs, result printing, scripts and file or TCP inputs remain
 outside this profile. The higher-level `c100` command still rejects
-`--threads` together with `--async`. The task dispatcher remains
-cooperative and waits synchronously at every source-level batch.
+`--threads` together with `--async`. An ordinary batch waits synchronously.
+Use [`await parallel`](#shared-memory-pair-continuations) to let the
+cooperative dispatcher run other tasks while two CPU jobs finish.
 
 For the ordinary profiles the compiler checks arguments in two C100 functions from
 [`tools/pack-ir.c100`](../tools/pack-ir.c100). `taskOptions` checks
@@ -219,8 +220,8 @@ checks, staging, trap reporting and teardown.
 #### Multiplexing pooled process jobs and input
 
 The installed Linux x86-64 emitter now includes a private `@cpuBatch`
-entry when a selected async program uses the process pool. No C100 syntax
-calls it yet. The [test harness](../tools/test_worker_limits.py) binds
+entry when a selected async program uses the process pool. This process
+entry remains private. The [test harness](../tools/test_worker_limits.py) binds
 one checked [pair](../tests/parallel/cpu_pair.c100) with copied inputs,
 a private result array and an explicit suspension check. It keeps the
 generated job dispatcher, contracts, input reader, driver and worker
@@ -270,8 +271,46 @@ echo $?
 The expected status is 42. Each job sees a copied scalar. The two
 destination updates remain conditional on successful ordered completion.
 
-Only the private test binds the pair to `@cpuBatch` so other tasks can
-advance while its workers run. The dispatcher parks on one existing
+In this raw Linux x86-64 profile the experimental statement
+[`await parallel`](../spec/grammar.md#suspending-pair-extension) suspends
+the calling task while its two jobs run. Build the [cancellation and
+reuse example](../tests/parallel/cpu_await.c100) directly.
+
+```sh
+bin/c100-ir --threads --async run < tests/parallel/cpu_await.c100 > build/await.ll
+llc -filetype=obj -O=2 -o build/await.o build/await.ll
+ld -static --build-id=none -e _start build/await.o -o build/await
+build/await
+echo $?
+```
+
+The first call gets cancelled after seven virtual ticks and checks
+that both sentinel values survived. The next call reuses both workers
+and returns 42. No external scheduler or runtime object is needed.
+
+* In an async body, prefix an ordinary [parallel block](parallel-map.md#parallel-blocks)
+  with `await`. Its two named pure, terminating workers may differ.
+  The same signature, loan and destination checks apply. Neither arm
+  can capture a binding. Inputs are copied in order before admission.
+* The compiler checks suspension at the statement boundary. A live
+  loan, live owner or active arena cannot cross it. Four private cells
+  for the two inputs and two results count toward the 8192-word
+  logical frame limit. The continuation stays on the task's fiber.
+  Add `suspend` to the batch effects `alloc, external_write, block, spawn`.
+  Both `#noalloc` and `#noblock` still reject the operation.
+* The join creates no user-visible task handle and cannot be skipped.
+  The pool admits one pair at a time. A competing submission or map
+  traps with T0007 at the competing request. For a pair this includes
+  the `await` prefix. A worker trap preserves its original span, with
+  the first arm winning ties even during cancellation.
+* Cancellation marks the task. Even a previously marked caller still
+  joins both jobs. After successful drain a marked owner skips both
+  destination stores and continues with `cancelled()` true. Otherwise
+  the two stores run without intervening user code or dispatch.
+  In either case the compiler forgets previous facts about both values.
+
+The compiler emits a call to `@cpuBatch` followed by the conditional
+publication. The dispatcher parks on one existing
 thread ticket at a time, first during team growth, then in slot order
 during completion. The worker side keeps its own command wait and
 cannot inspect the scheduler. The owner acknowledges a slot only
@@ -287,7 +326,10 @@ delay. On simultaneous readiness the existing `notifyJobs` policy queues
 the reader first. A missing thread, impossible phase or failed probe
 traps at the request after mandatory pool shutdown.
 
-At O0 and O2 the test counts six resumptions across two admissions,
+At O0 and O2 [the test](../tools/test_worker_limits.py) runs the example
+unchanged. It also prefixes the synchronous fixture's block with `await`
+and adds test-only worker gates and a recorder. In that run it counts
+six resumptions across two admissions,
 including two startup handshakes and four completions. It verifies
 two thread creations, arena retirement, a cancelled pair, pool reuse,
 failure during a descriptor wait, startup and completion loss, and the
@@ -379,10 +421,10 @@ fiber scheduler. It checks the same eight dispatches, seven virtual ticks
 and result 42 using the ordinary checked serial batch.
 
 These are private tests. The adapter supplies no portable log format or
-CLI. Public suspension still needs generated continuations with checked
-spills and loan lifetimes, live-generation pinning, general admission,
-public shared-memory suspension and replay of the complete installed
-scheduler protocol including worker loss and failed startup. Virtual timers
+CLI. Extending the raw thread statement to other backends still needs
+checked continuation lowering there, editor and project support,
+live-generation pinning, general admission and replay of the complete
+installed scheduler protocol including worker loss and failed startup. Virtual timers
 provide no wall-clock bound. The thread prototype below still uses
 test-only callbacks.
 
